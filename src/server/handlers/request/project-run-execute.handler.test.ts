@@ -21153,6 +21153,13 @@ describe("knowledge ingest progress persistence", () => {
         const canonicalRunId = "99999999-9999-4999-8999-999999999999";
         let progressAttempts = 0;
         let cursor = 0;
+        const warnings: Array<{ run_id?: string; context?: Record<string, unknown> }> = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+          if (
+            entry.message ===
+              "[project-run-execute] Advisory run event was not recorded; continuing without it"
+          ) warnings.push(entry);
+        });
         const eventToken = createProjectRunEventToken({ runId, projectId, canonicalRunId });
         const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
           runId,
@@ -21204,7 +21211,7 @@ describe("knowledge ingest progress persistence", () => {
                 appended_count: events.length,
               });
             }, () => handler.handle(signed.request, ctx)),
-        );
+        ).finally(unsubscribe);
         assertExists(result.response);
         const payload = await result.response.json();
         assertEquals(payload.success, keepsResult, JSON.stringify(payload));
@@ -21213,8 +21220,16 @@ describe("knowledge ingest progress persistence", () => {
         if (keepsResult) {
           // Success also proves the mandatory lane survived: a disabled lane fails the run.
           assertEquals(payload.result, { kind: "knowledge_ingest" });
+          // The one warning names the response status, so a 400 reads apart from a 500.
+          assertEquals(warnings.length, 1);
+          assertEquals(warnings[0]?.run_id, runId);
+          assertEquals(
+            warnings[0]?.context?.status,
+            rejection === "network" ? undefined : Number(rejection),
+          );
           return;
         }
+        assertEquals(warnings.length, 0);
         assertEquals(payload.result, undefined);
         assertStringIncludes(
           String(payload.error),

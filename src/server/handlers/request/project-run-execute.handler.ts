@@ -3052,12 +3052,12 @@ function createProjectRunObservationMirror(input: {
     events: Record<string, unknown>[],
     executionEntryOccurrenceId?: string,
     stepObservation?: { kind: "step_started" | "step_ended"; step_id: string; event_index: number },
-    advisory = false,
+    advisory?: { rejectedStatus?: number },
   ) => {
     if (disabled || events.length === 0) return;
     // An advisory batch may be lost without losing the lane, unless the rejection
     // says this writer no longer holds authority over the run.
-    let fatal = !advisory;
+    let fatal = advisory === undefined;
     const ordinal = ++appendOrdinal;
     const requiresCursor = projectRunObservationBatchRequiresCursor(events);
     if (requiresCursor && latestEventId <= 0) {
@@ -3136,6 +3136,7 @@ function createProjectRunObservationMirror(input: {
           );
           if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
             const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
+            if (advisory) advisory.rejectedStatus = status;
             if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
             if (fatal) disabled = true;
             throw new DurableRunEventPersistenceError(
@@ -3175,8 +3176,9 @@ function createProjectRunObservationMirror(input: {
   };
   const appendAdvisory = async (event: Record<string, unknown>) => {
     if (advisoryLaneClosed) return;
+    const attempt: { rejectedStatus?: number } = {};
     try {
-      await append([snapshotProjectRunObservationEvent(event)], undefined, undefined, true);
+      await append([snapshotProjectRunObservationEvent(event)], undefined, undefined, attempt);
     } catch (error) {
       if (disabled) throw error;
       // Stop offering advisory events; each further attempt would hold the
@@ -3184,7 +3186,12 @@ function createProjectRunObservationMirror(input: {
       advisoryLaneClosed = true;
       serverLogger.warn(
         "[project-run-execute] Advisory run event was not recorded; continuing without it",
-        { runId: input.runId, error: telemetryErrorType(error) },
+        {
+          runId: input.runId,
+          error: telemetryErrorType(error),
+          // The response status tells a rejected write from one that never arrived.
+          ...(attempt.rejectedStatus === undefined ? {} : { status: attempt.rejectedStatus }),
+        },
       );
     }
   };
@@ -3520,7 +3527,9 @@ async function withProjectRunRuntimeObservations<T>(
   });
   bindRuntimeObservationWriterCapability(sink, runtimeObservationWriterCapability);
   // Progress-style events share the run's writer but must not take the mandatory
-  // lane down with them when one write is lost.
+  // lane down with them when one write is lost. The advisory lane is ordered on the
+  // mirror's queue only, not on the mandatory sink's persistence tail, so it suits
+  // work that emits no mandatory-sink events of its own while it reports progress.
   projectRunAdvisoryEventSinks.set(
     sink,
     createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
