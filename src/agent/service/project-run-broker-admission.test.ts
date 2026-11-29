@@ -1,7 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { claimProjectRunBrokerAdmission } from "./project-run-broker-admission.ts";
+import {
+  claimProjectRunBrokerAdmission,
+  observeProjectRunBrokerAdmission,
+} from "./project-run-broker-admission.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 const projectId = "11111111-1111-4111-8111-111111111111",
   canonicalRunId = "22222222-2222-4222-8222-222222222222",
@@ -40,9 +43,26 @@ const receipt = () => ({
   request_sha256: "b".repeat(64),
   runtime_configuration: reference(),
   expires_at: "2099-01-01T00:00:00.000Z",
+  execution_expires_at: new Date(Date.now() + 600000).toISOString(),
 });
 
 describe("project-run broker admission", () => {
+  it("observes through the read-only endpoint without consuming again", async () => {
+    let calls = 0;
+    await observeProjectRunBrokerAdmission({
+      ...input(),
+      fetch(url) {
+        calls++;
+        assertEquals(
+          String(url),
+          `https://api.example.test/v3/runs/${canonicalRunId}/runtime/project-admission/observe`,
+        );
+        return Promise.resolve(Response.json(receipt()));
+      },
+    });
+    assertEquals(calls, 1);
+  });
+
   it("sends only the paired execution credentials, digest and exact reference once", async () => {
     let calls = 0;
     const result = await claimProjectRunBrokerAdmission({
@@ -65,7 +85,8 @@ describe("project-run broker admission", () => {
         return Promise.resolve(Response.json(receipt()));
       },
     });
-    assertEquals(result, { expiresAtMs: Date.parse("2099-01-01T00:00:00.000Z") });
+    assertEquals(result.expiresAtMs, Date.parse("2099-01-01T00:00:00.000Z"));
+    assert(result.executionExpiresAtMs > Date.now());
     assertEquals(calls, 1);
   });
   it("accepts a matching workflow receipt", async () => {
@@ -110,10 +131,16 @@ describe("project-run broker admission", () => {
   }
   it("refuses expired admission and unsupported response shapes", async () => {
     for (
-      const value of [{ ...receipt(), expires_at: "2000-01-01T00:00:00.000Z" }, {
-        ...receipt(),
-        accepted: false,
-      }, { ...receipt(), credentials: "private-unexpected" }]
+      const value of [
+        { ...receipt(), expires_at: "2000-01-01T00:00:00.000Z" },
+        { ...receipt(), execution_expires_at: "2000-01-01T00:00:00.000Z" },
+        { ...receipt(), execution_expires_at: new Date(Date.now() + 172800000).toISOString() },
+        {
+          ...receipt(),
+          accepted: false,
+        },
+        { ...receipt(), credentials: "private-unexpected" },
+      ]
     ) {
       await assertRejects(() =>
         claimProjectRunBrokerAdmission({

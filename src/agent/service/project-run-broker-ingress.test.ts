@@ -66,6 +66,63 @@ async function fixture(value = body(), altered = false) {
   };
 }
 describe("admitted project dispatch ordering", () => {
+  it("aborts active dispatch when read-only ownership is refused without consuming again", async () => {
+    const f = await fixture(), owner = new AbortController();
+    let admissions = 0, observations = 0;
+    const request = new Request(f.request, { signal: owner.signal });
+    let rescue: ReturnType<typeof setTimeout> | undefined;
+    const work = dispatchAdmittedProjectRun({
+      request,
+      context: f.context,
+      apiUrl: "https://api.example.test",
+      resolveSource: () => Promise.resolve("fixed-source"),
+      fetch(url, init) {
+        if (String(url).endsWith("/observe")) {
+          observations++;
+          return Promise.resolve(new Response(null, { status: 409 }));
+        }
+        admissions++;
+        return Promise.resolve(Response.json({
+          version: 1,
+          accepted: true,
+          identity: {
+            project_id: projectId,
+            canonical_run_id: body().canonicalRunId,
+            public_run_id: body().runId,
+            kind: "task",
+          },
+          attempt_id: body().executionAttemptId,
+          request_sha256: JSON.parse(String(init?.body)).request_sha256,
+          runtime_configuration: body().runtimeConfiguration,
+          expires_at: new Date(Date.now() + 100).toISOString(),
+          execution_expires_at: new Date(Date.now() + 10000).toISOString(),
+        }));
+      },
+      dispatch(_source, _selected, _deadline, signal) {
+        return new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        );
+      },
+    });
+    try {
+      await Promise.race([
+        work,
+        new Promise<never>((_resolve, reject) => {
+          rescue = setTimeout(
+            () => reject(new Error("Ownership monitor failed to stop dispatch")),
+            1000,
+          );
+        }),
+      ]);
+      assertEquals(admissions, 1);
+      assertEquals(observations, 1);
+    } finally {
+      clearTimeout(rescue);
+      owner.abort();
+      await work;
+    }
+  });
+
   it("resolves fixed source before admission and dispatches only after a matching receipt", async () => {
     const value = await fixture(), order: string[] = [];
     const request = sealIngressCredentials(value.request);
@@ -98,12 +155,13 @@ describe("admitted project dispatch ordering", () => {
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: body().runtimeConfiguration,
           expires_at: "2099-01-01T00:00:00.000Z",
+          execution_expires_at: new Date(Date.now() + 600000).toISOString(),
         }));
       },
       dispatch(source, selected, expiresAtMs) {
         order.push("dispatch");
         assertEquals(source, "fixed-source");
-        assertEquals(expiresAtMs, selected.signatureExpiresAtMs);
+        assertEquals(expiresAtMs > selected.signatureExpiresAtMs, true);
         return Promise.resolve("done");
       },
     });
@@ -141,6 +199,7 @@ describe("admitted project dispatch ordering", () => {
                 request_sha256: JSON.parse(String(init?.body)).request_sha256,
                 runtime_configuration: body().runtimeConfiguration,
                 expires_at: "2099-01-01T00:00:00.000Z",
+                execution_expires_at: new Date(Date.now() + 600000).toISOString(),
               }),
             );
           },

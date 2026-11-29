@@ -1,3 +1,7 @@
+import {
+  runWithProjectEnv,
+  runWithTrustedProjectEnv,
+} from "#veryfront/server/project-env/storage.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
@@ -6,7 +10,10 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { projectWorkflowRedisPrefix } from "./project-run-execute.handler.ts";
+import {
+  projectWorkflowRedisPrefix,
+  projectWorkflowRedisUrl,
+} from "./project-run-execute.handler.ts";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const reference = {
   version: 1 as const,
@@ -23,6 +30,41 @@ const scope = {
   runtimeConfiguration: reference,
 };
 describe("captured workflow persistence scope", () => {
+  it("selects only the captured project's persistence URL and never host fallback", () => {
+    const previous = Deno.env.get("REDIS_URL");
+    Deno.env.set("REDIS_URL", "redis://host-private.invalid");
+    try {
+      const identity = { projectId: id(1), environmentId: id(2) };
+      assertEquals(
+        runWithTrustedProjectEnv(
+          { REDIS_URL: "redis://captured-a.invalid" },
+          identity,
+          () => projectWorkflowRedisUrl(id(1), scope),
+        ),
+        "redis://captured-a.invalid",
+      );
+      assertEquals(
+        runWithTrustedProjectEnv({}, identity, () => projectWorkflowRedisUrl(id(1), scope)),
+        undefined,
+      );
+      assertThrows(() =>
+        runWithProjectEnv(
+          { REDIS_URL: "redis://untrusted.invalid" },
+          () => projectWorkflowRedisUrl(id(1), scope),
+        )
+      );
+      assertThrows(() =>
+        runWithTrustedProjectEnv({ REDIS_URL: "redis://foreign.invalid" }, {
+          projectId: id(99),
+          environmentId: id(2),
+        }, () => projectWorkflowRedisUrl(id(1), scope))
+      );
+    } finally {
+      if (previous === undefined) Deno.env.delete("REDIS_URL");
+      else Deno.env.set("REDIS_URL", previous);
+    }
+  });
+
   it("keeps legacy namespaces unchanged", () => {
     assertEquals(
       projectWorkflowRedisPrefix("project"),

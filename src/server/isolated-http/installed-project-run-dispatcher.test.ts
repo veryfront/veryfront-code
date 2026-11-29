@@ -145,6 +145,7 @@ async function fixture(mode: "ok" | "missing-source" | "denied" | "stopped" = "o
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: reference,
           expires_at: "2099-01-01T00:00:00.000Z",
+          execution_expires_at: new Date(Date.now() + 600000).toISOString(),
         }),
       );
     },

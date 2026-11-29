@@ -1,5 +1,9 @@
+import { createProjectRunOwnershipMonitor } from "./project-run-ownership-monitor.ts";
 import { prepareProjectRunBrokerIngress } from "./project-run-broker-ingress.ts";
-import { claimProjectRunBrokerAdmission } from "./project-run-broker-admission.ts";
+import {
+  claimProjectRunBrokerAdmission,
+  observeProjectRunBrokerAdmission,
+} from "./project-run-broker-admission.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -21,7 +25,7 @@ export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
   fetch?: typeof globalThis.fetch;
   /** Read-only registry validation; must not allocate or evaluate project code. */
   resolveSource(selection: Selection, signal: AbortSignal): Promise<TSource>;
-  /** Called only after exact API admission. Lifetime must not exceed expiresAtMs. */
+  /** Called after exact admission, bounded by execution expiry and a continuously observed ownership signal. */
   dispatch(
     source: TSource,
     selection: Selection,
@@ -66,5 +70,29 @@ export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
   request.signal.throwIfAborted();
   const expiresAtMs = Math.min(selected.signatureExpiresAtMs, receipt.expiresAtMs);
   if (expiresAtMs <= now()) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
-  return dispatch(source, selected, expiresAtMs, request.signal);
+  const monitor = createProjectRunOwnershipMonitor({
+    initialExpiresAtMs: receipt.expiresAtMs,
+    executionDeadlineAtMs: receipt.executionExpiresAtMs,
+    ownerSignal: request.signal,
+    observe: (signal) =>
+      observeProjectRunBrokerAdmission({
+        apiUrl,
+        authToken,
+        eventToken,
+        projectId: selected.projectId,
+        canonicalRunId: selected.canonicalRunId,
+        runId: selected.runId,
+        kind: selected.kind,
+        attemptId: selected.executionAttemptId,
+        requestSha256: selected.requestSha256,
+        runtimeConfiguration: selected.runtimeConfiguration,
+        signal,
+        fetch: transport,
+      }),
+  });
+  try {
+    return await dispatch(source, selected, receipt.executionExpiresAtMs, monitor.signal);
+  } finally {
+    await monitor.close();
+  }
 }

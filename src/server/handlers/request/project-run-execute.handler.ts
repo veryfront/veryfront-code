@@ -1,4 +1,7 @@
-import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
+import {
+  getProjectEnv,
+  getTrustedProjectEnvIdentity,
+} from "#veryfront/server/project-env/storage.ts";
 import {
   type ExecutorProjectRunInstall,
   getExecutorProjectRunInstallSchema,
@@ -1331,12 +1334,34 @@ export function projectWorkflowRedisConfig(
   };
 }
 
+/** Captured workflows may use only their installed project's persisted-state credential. */
+export function projectWorkflowRedisUrl(
+  projectId: string,
+  target: ProjectWorkflowRedisTargetScope = {},
+): string | undefined {
+  if (target.runtimeConfiguration === undefined) {
+    return getHostEnv("REDIS_URL")?.trim() || undefined;
+  }
+  // Validate the complete retained namespace before reading any project credential.
+  projectWorkflowRedisPrefix(projectId, target);
+  const identity = getTrustedProjectEnvIdentity();
+  if (
+    identity?.projectId !== projectId ||
+    identity.environmentId !== target.runtimeConfiguration.environmentId
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({
+      detail: "Captured workflow environment scope is unavailable",
+    });
+  }
+  return getProjectEnv("REDIS_URL")?.trim() || undefined;
+}
+
 async function createRuntimeWorkflowClient(
   config: WorkflowClientConfig | undefined,
   options: { projectId: string } & ProjectWorkflowRedisTargetScope,
 ): Promise<WorkflowClientView> {
   const clientConfig = withRuntimeStepRegistries(config);
-  const redisUrl = getHostEnv("REDIS_URL")?.trim();
+  const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
   if (!redisUrl) {
     return Object.assign(createWorkflowClient(clientConfig), {
       statePersistence: "ephemeral" as const,

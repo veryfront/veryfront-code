@@ -22,6 +22,7 @@ const getReceipt = defineSchema((v) =>
     request_sha256: v.string().regex(/^[a-f0-9]{64}$/),
     runtime_configuration: getRuntimeConfigurationReferenceSchema(),
     expires_at: v.string().datetime(),
+    execution_expires_at: v.string().datetime(),
   }).strict()
 );
 const getSelection = defineSchema((v) =>
@@ -37,21 +38,24 @@ const getSelection = defineSchema((v) =>
 const now = Date.now, parseDate = Date.parse;
 
 /** Consume only paired run authority; never send a source credential or accept a replacement selection. */
-export async function claimProjectRunBrokerAdmission(input: {
-  apiUrl: string;
-  authToken: string;
-  eventToken: string;
-  projectId: string;
-  canonicalRunId: string;
-  runId: string;
-  kind: "task" | "workflow";
-  attemptId: string;
-  requestSha256: string;
-  runtimeConfiguration: RuntimeConfigurationReference;
-  signal: AbortSignal;
-  timeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
-}): Promise<Readonly<{ expiresAtMs: number }>> {
+async function readProjectRunAdmission(
+  input: {
+    apiUrl: string;
+    authToken: string;
+    eventToken: string;
+    projectId: string;
+    canonicalRunId: string;
+    runId: string;
+    kind: "task" | "workflow";
+    attemptId: string;
+    requestSha256: string;
+    runtimeConfiguration: RuntimeConfigurationReference;
+    signal: AbortSignal;
+    timeoutMs?: number;
+    fetch?: typeof globalThis.fetch;
+  },
+  operation: "consume" | "observe",
+): Promise<Readonly<{ expiresAtMs: number; executionExpiresAtMs: number }>> {
   const expected = getSelection().parse({
     projectId: input.projectId,
     canonicalRunId: input.canonicalRunId,
@@ -76,7 +80,7 @@ export async function claimProjectRunBrokerAdmission(input: {
   return postRuntimeAdmission({
     url: `${input.apiUrl.replace(/\/+$/, "")}/runs/${
       encodeURIComponent(expected.canonicalRunId)
-    }/runtime/project-admission`,
+    }/runtime/project-admission${operation === "observe" ? "/observe" : ""}`,
     headers: {
       authorization: `Bearer ${authToken}`,
       "content-type": "application/json",
@@ -109,7 +113,25 @@ export async function claimProjectRunBrokerAdmission(input: {
       if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now()) {
         throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
       }
-      return Object.freeze({ expiresAtMs });
+      const executionExpiresAtMs = parseDate(receipt.execution_expires_at);
+      if (
+        !Number.isSafeInteger(executionExpiresAtMs) || executionExpiresAtMs <= now() ||
+        executionExpiresAtMs - now() > 86_400_000
+      ) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+      return Object.freeze({ expiresAtMs, executionExpiresAtMs });
     },
   });
+}
+
+/** Consume the dispatch once before allocation. Never retry an ambiguous claim. */
+export function claimProjectRunBrokerAdmission(
+  input: Parameters<typeof readProjectRunAdmission>[0],
+) {
+  return readProjectRunAdmission(input, "consume");
+}
+/** Recheck existing ownership only; never consumes admission or renews a credential/lease. */
+export function observeProjectRunBrokerAdmission(
+  input: Parameters<typeof readProjectRunAdmission>[0],
+) {
+  return readProjectRunAdmission(input, "observe");
 }
