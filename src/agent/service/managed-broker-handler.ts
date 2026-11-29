@@ -1,3 +1,10 @@
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import {
+  inheritHostedToolApprovalCapability,
+  registerHostedToolApprovalCapability,
+} from "../hosted/tool-approval-capability.ts";
+import { bindHostedToolRunAuthorization } from "../hosted/terminal-credential.ts";
+import { getHostedToolApprovalRunId } from "../hosted/tool-run-authorization.ts";
 import {
   RUNTIME_EVENT_PERSISTENCE_HEADER,
   RUNTIME_EVENT_PERSISTENCE_MODE,
@@ -95,6 +102,9 @@ export function createManagedBrokerHandler<TAuthorization>(options: {
     ingress: BrokerRuntimeAgentIngress<TAuthorization>;
     signal: AbortSignal;
   }): Promise<ManagedBrokerPreparation>;
+  /** Host-only approval transport; never populated from request/project data. */
+  approvalApiBaseUrl?: string;
+  approvalFetch?: typeof fetch;
   onExecutionError?: (error: unknown, runId: string) => void;
 }) {
   const inferenceApiBaseUrl = options.inferenceApiBaseUrl;
@@ -157,6 +167,39 @@ function snapshotManagedResumeToolCall(
   >;
 }
 
+type ApprovalBrokerIngress =
+  | BrokerRuntimeAgentIngress<unknown>
+  | ManagedDurableAgentIngressResult
+  | ManagedAgUiAgentIngressResult;
+const getCanonicalApprovalRunIdSchema = defineSchema((v) => v.string().uuid());
+
+function brokerOwnedApprovalCredential(
+  ingress: ApprovalBrokerIngress,
+  runId: string,
+): { authToken: string; approvalRunId: string } | undefined {
+  if ("privateAuthority" in ingress) {
+    const { privateAuthority, executor } = ingress;
+    const cursor = privateAuthority.projectEventPersistence ?? executor.run.eventCursor;
+    const identity = getCanonicalApprovalRunIdSchema().safeParse(cursor?.canonicalRunId ?? runId);
+    // Signed execution identity, never the source credential or an unverified legacy alias.
+    return identity.success && executor.run.runId === runId &&
+        privateAuthority.apiAuthToken.length > 0
+      ? { authToken: privateAuthority.apiAuthToken, approvalRunId: identity.data }
+      : undefined;
+  }
+  const broker = Object.getOwnPropertyDescriptor(ingress, "broker")?.value;
+  if (!broker || typeof broker.getParsedRequest !== "function") return undefined;
+  const parsed = broker.getParsedRequest();
+  // A public durableRootRun/runId field is insufficient: require the private canonical ingress proof.
+  const carrier = { projectId: parsed.projectId, runId };
+  bindHostedToolRunAuthorization(carrier, parsed);
+  const approvalRunId = getHostedToolApprovalRunId(carrier, carrier);
+  if (approvalRunId === undefined) return undefined;
+  return typeof parsed.authToken === "string" && parsed.authToken.length > 0
+    ? { authToken: parsed.authToken, approvalRunId }
+    : undefined;
+}
+
 function brokerOwnedKnowledgeAuthToken(ingress: unknown): string | undefined {
   if (ingress === null || typeof ingress !== "object") return undefined;
   const privateAuthorityDescriptor = Object.getOwnPropertyDescriptor(ingress, "privateAuthority");
@@ -204,6 +247,9 @@ export function createManagedAgUiBrokerHandler(options: {
     ingress: ManagedAgUiAgentIngressResult;
     signal: AbortSignal;
   }): Promise<ManagedBrokerPreparation>;
+  /** Host-only approval transport; never populated from request/project data. */
+  approvalApiBaseUrl?: string;
+  approvalFetch?: typeof fetch;
   onExecutionError?: (error: unknown, runId: string) => void;
 }) {
   const owner = getHostedExecutorOwnerSchema().parse(options.owner);
@@ -264,6 +310,9 @@ export function createManagedDurableBrokerHandler(options: {
     ingress: ManagedDurableAgentIngressResult;
     signal: AbortSignal;
   }): Promise<ManagedBrokerPreparation>;
+  /** Host-only approval transport; never populated from request/project data. */
+  approvalApiBaseUrl?: string;
+  approvalFetch?: typeof fetch;
   onExecutionError?: (error: unknown, runId: string) => void;
 }) {
   const owner = getHostedExecutorOwnerSchema().parse(options.owner);
@@ -304,6 +353,7 @@ export function createManagedDurableBrokerHandler(options: {
         if (persistence === prepared.start.persistence) return prepared;
         const start = { ...prepared.start, persistence };
         inheritHostedAgentPauseCapability(start, prepared.start);
+        inheritHostedToolApprovalCapability(start, prepared.start);
         return { ...prepared, start };
       }
       const {
@@ -319,6 +369,7 @@ export function createManagedDurableBrokerHandler(options: {
         },
       };
       inheritHostedAgentPauseCapability(start, prepared.start);
+      inheritHostedToolApprovalCapability(start, prepared.start);
       return { ...prepared, start };
     },
     async parse(request, signal) {
@@ -358,7 +409,7 @@ export function createManagedDurableBrokerHandler(options: {
   });
 }
 
-function createManagedBrokerIngressHandler<TIngress>(options: {
+function createManagedBrokerIngressHandler<TIngress extends ApprovalBrokerIngress>(options: {
   broker: ManagedExecutorStarter;
   responseMode: "detached" | "sse";
   maxActiveRuns?: number;
@@ -374,6 +425,9 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
   >;
   prepare(input: { ingress: TIngress; signal: AbortSignal }): Promise<ManagedBrokerPreparation>;
   createInferenceResolver(ingress: TIngress): AgentModelRuntimeResolver | undefined;
+  /** Host-only approval transport; never populated from request/project data. */
+  approvalApiBaseUrl?: string;
+  approvalFetch?: typeof fetch;
   onExecutionError?: (error: unknown, runId: string) => void;
 }) {
   const knowledgeApiBaseUrl = options.knowledgeApiBaseUrl;
@@ -387,12 +441,17 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
   const active = new Map<string, { accepted: boolean; settled: Promise<void> }>();
   const lifetime = new AbortController();
   const executions = new Set<Promise<void>>();
+  // Includes authentication/body reads before a run reservation exists.
+  const admissions = new Set<Promise<void>>();
+  let draining = false;
   let closed = false;
 
   async function handle(request: Request): Promise<Response> {
-    if (closed || options.signal?.aborted) {
+    if (closed || draining || options.signal?.aborted) {
       return Response.json({ errorCode: "BROKER_UNAVAILABLE" }, { status: 503 });
     }
+    const admission = Promise.withResolvers<void>();
+    admissions.add(admission.promise);
     try {
       const signal = AbortSignal.any([
         request.signal,
@@ -402,7 +461,8 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
       const parsed = await options.parse(request, signal);
       if (isResponseLike(parsed)) return parsed;
       const { ingress, runId, runKey } = parsed;
-      assertAvailable(closed, signal);
+      // A parse already in flight when draining began cannot acquire a late reservation.
+      assertAvailable(closed || draining, signal);
       const existing = active.get(runKey);
       if (existing) {
         if (!existing.accepted) {
@@ -435,6 +495,21 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
       try {
         const prepared = await options.prepare({ ingress, signal });
         preparedCleanup = prepared.cleanup;
+        const executionCredential = brokerOwnedApprovalCredential(ingress, runId);
+        if (executionCredential !== undefined) {
+          registerHostedToolApprovalCapability(prepared.start, {
+            runId,
+            apiUrl: options.approvalApiBaseUrl ?? resolveHostOwnedSourceApiBaseUrl(),
+            authToken: executionCredential.authToken,
+            approvalRunId: executionCredential.approvalRunId,
+            signal: AbortSignal.any([
+              prepared.executionSignal,
+              lifetime.signal,
+              ...(options.signal ? [options.signal] : []),
+            ]),
+            ...(options.approvalFetch ? { fetch: options.approvalFetch } : {}),
+          });
+        }
         if (
           prepared.eventPersistence !== undefined && (
             prepared.eventPersistence !== RUNTIME_EVENT_PERSISTENCE_MODE ||
@@ -480,6 +555,7 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
           knowledgeApiBaseUrl,
         );
         inheritHostedAgentPauseCapability(start, prepared.start);
+        inheritHostedToolApprovalCapability(start, prepared.start);
         const runtime = await options.broker.start(start, {
           onAdmitted(settled) {
             admissionSettled = settled;
@@ -609,11 +685,50 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
         { errorCode: aborted ? "BROKER_INGRESS_ABORTED" : "BROKER_EXECUTION_SETUP_FAILED" },
         { status: aborted ? 499 : 500 },
       );
+    } finally {
+      admissions.delete(admission.promise);
+      admission.resolve();
+    }
+  }
+
+  const pendingWork =
+    () => [...admissions, ...[...active.values()].map((run) => run.settled), ...executions];
+  const beginDrain = () => {
+    draining = true;
+  };
+  /** Stop new starts, then await owned admissions/executions without cancelling them.
+   * A false result leaves forced abort/close to the process owner's cleanup phase.
+   */
+  async function drain({ timeoutMs }: { timeoutMs: number }): Promise<boolean> {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 300_000) {
+      throw new TypeError("Invalid managed broker drain timeout");
+    }
+    beginDrain();
+    if (!pendingWork().length) return true;
+    if (timeoutMs === 0) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      // Preparation can register execution after the first snapshot; reservation
+      // retirement can precede its durable finalizer. Recheck all owners without
+      // renewing the single total grace window.
+      while (true) {
+        const pending = pendingWork();
+        if (!pending.length) return true;
+        if (!await Promise.race([Promise.allSettled(pending).then(() => true), expired])) {
+          return false;
+        }
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
   async function close(): Promise<void> {
     closed = true;
+    beginDrain();
     lifetime.abort();
     await Promise.allSettled(
       [...active.values()].map((run) => run.settled).concat([...executions]),
@@ -622,6 +737,8 @@ function createManagedBrokerIngressHandler<TIngress>(options: {
 
   return {
     handle,
+    beginDrain,
+    drain,
     close,
     get active() {
       return active.size;

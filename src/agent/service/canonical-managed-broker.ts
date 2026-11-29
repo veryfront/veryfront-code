@@ -72,6 +72,8 @@ export function createCanonicalManagedBrokerHandler<T>(
     signal: options.signal,
     inferenceApiBaseUrl: options.inferenceApiBaseUrl,
     knowledgeApiBaseUrl: apiUrl,
+    approvalApiBaseUrl: options.approvalApiBaseUrl ?? apiUrl,
+    approvalFetch: options.approvalFetch ?? transport,
     resolveIngressOptions: (input) => ({
       ...resolveIngressOptions(input),
       pauseApiBaseUrl: apiUrl,
@@ -154,6 +156,9 @@ export function createCanonicalManagedBrokerHandler<T>(
         conversationId: run.conversationId,
         messageId: run.messageId,
         status: lifecycle.status,
+        ...(ingress.executor.runtimeConfiguration
+          ? { runtimeConfiguration: ingress.executor.runtimeConfiguration }
+          : {}),
       };
       const prepared = await prepareExecutor({ ingress, signal });
       let persistence: ReturnType<typeof createManagedBrokerPersistence> | undefined;

@@ -6,7 +6,7 @@ import { compileAllMDX, watchMDX } from "veryfront/build";
 import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/errors";
 import { join } from "veryfront/platform/path";
 import { runtime } from "#cli/runtime-adapter";
-import { privateTextTrim } from "#veryfront/security/private-text.ts";
+import { privateTextTrim } from "#cli/private-text";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";

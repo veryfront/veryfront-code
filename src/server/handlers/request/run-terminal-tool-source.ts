@@ -1,4 +1,7 @@
-import { isCanonicalFileMutationTool } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  isCanonicalFileMutationTool,
+  isRunEventWriterTool,
+} from "#veryfront/tool/platform-tool-policy.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -17,7 +20,7 @@ import {
   createRemoteMCPToolSourceFactoryWithTransport,
   type RemoteMCPToolSourceConfig,
 } from "#veryfront/tool";
-import type { RemoteToolSource } from "#veryfront/tool";
+import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
 import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
@@ -28,14 +31,24 @@ import {
 /**
  * Builds the platform MCP source for one control-plane run. The API-minted
  * terminal credential is attached only to finalize calls from the dispatched
- * run's own terminal control. Delegates retain ordinary run-bound authorization
- * without inheriting terminal authority.
+ * run's own terminal control. When a file writer is bound to a run and project,
+ * that run's own project calls, reads included, carry its event authority;
+ * canonical file mutations always do. Delegates retain ordinary run-bound
+ * authorization without inheriting terminal or event authority.
  */
 export function createRunPlatformToolSource(
   config: RemoteMCPToolSourceConfig & { headers: Record<string, string> },
   terminal: { token: string; runId: string } | null,
   createSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource,
-  fileWriter: { readonly apiBaseUrl: string; readonly token: string } | null = null,
+  fileWriter:
+    | {
+      readonly apiBaseUrl: string;
+      readonly token: string;
+      /** The verified run and project the writer authority was issued for. */
+      readonly runId?: string;
+      readonly projectId?: string;
+    }
+    | null = null,
 ): RemoteToolSource {
   const hostApi = resolveHostOwnedSourceApiBaseUrl();
   createSource ??= createRemoteMCPToolSourceFactoryWithTransport({
@@ -60,13 +73,24 @@ export function createRunPlatformToolSource(
     });
   }
   const retainedMutationSource = mutationSource;
+  // Project calls by the verified current run, reads included, carry its exact-run
+  // event authority so that project mutations are accepted. Delegates, other runs
+  // and other projects stay on the ordinary source, create_run keeps its own
+  // admission route, and run event log tools stay runtime-only. Terminal tools
+  // never take this route, with or without a terminal authority to send instead.
+  const isCurrentRunProjectCall = (name: string, context: ToolExecutionContext | undefined) =>
+    !!fileWriter?.runId && !!fileWriter.projectId &&
+    context?.projectId === fileWriter.projectId && context.runId === fileWriter.runId &&
+    hasCurrentTerminalRunCredentialAuthority(context) &&
+    name !== "create_run" && name !== "veryfront__create_run" && !isRunEventWriterTool(name) &&
+    !isTerminalRunToolName(name);
   const fileSource: RemoteToolSource = retainedMutationSource
     ? {
       id: ordinary.id,
       dispose: (context) => disposeRemoteToolSources([ordinary, retainedMutationSource], context),
       listTools: (context) => ordinary.listTools(context),
       executeTool: (name, args, context) =>
-        isCanonicalFileMutationTool(name)
+        isCanonicalFileMutationTool(name) || isCurrentRunProjectCall(name, context)
           ? retainedMutationSource.executeTool(name, args, context)
           : ordinary.executeTool(name, args, context),
     }

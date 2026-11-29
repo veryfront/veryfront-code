@@ -251,6 +251,29 @@ const reactIdentitiesByGraph = new WeakMap<
   ReturnType<typeof captureSSRReactRuntimeIdentity>
 >();
 
+const walkedByGraph = new WeakMap<DependencyHashCache, Set<string>>();
+
+/**
+ * Claim the dependency walk of one module for one load.
+ *
+ * A module already in the cache still has its dependencies checked, because a
+ * file can disappear between loads. One check per load is enough: without the
+ * claim, every importer repeats it, and a graph of barrel files is then walked
+ * once per import path instead of once per module.
+ *
+ * @returns true the first time `moduleKey` is claimed for `graph`.
+ */
+function claimDependencyWalk(graph: DependencyHashCache, moduleKey: string): boolean {
+  let walked = walkedByGraph.get(graph);
+  if (!walked) {
+    walked = new Set();
+    walkedByGraph.set(graph, walked);
+  }
+  if (walked.has(moduleKey)) return false;
+  walked.add(moduleKey);
+  return true;
+}
+
 function getGraphReactRuntimeIdentity(
   graph: DependencyHashCache,
 ): ReturnType<typeof captureSSRReactRuntimeIdentity> {
@@ -882,14 +905,17 @@ export class SSRModuleLoader {
         )
       ) {
         globalModuleCache.set(filePathCacheKey, cachedEntry);
-        await this.depValidator.ensureDependenciesExist(
-          code,
-          filePath,
-          depth,
-          observerSignal,
-          importChain,
-          importNode,
-        );
+        if (claimDependencyWalk(dependencyHashCache, contentCacheKey)) {
+          await this.depValidator.ensureDependenciesExist(
+            code,
+            filePath,
+            depth,
+            observerSignal,
+            importChain,
+            importNode,
+            dependencyHashCache,
+          );
+        }
         return cachedEntry;
       }
     }
@@ -914,6 +940,7 @@ export class SSRModuleLoader {
             observerSignal,
             importChain,
             importNode,
+            dependencyHashCache,
           );
           if (!await cachedCodeUsesResolvedDependencies(redisCode, resolvedDependencies)) {
             logger.debug("Distributed cache has stale dependency outputs, re-transforming", {
@@ -981,6 +1008,7 @@ export class SSRModuleLoader {
           observerSignal,
           importChain,
           importNode,
+          dependencyHashCache,
         );
         return entry;
       }
@@ -1057,6 +1085,11 @@ export class SSRModuleLoader {
       });
     });
     globalInProgress.set(inProgressKey, transformPromise);
+    // The leader walks its own dependencies, so a later cache hit for this
+    // module in the same load has nothing left to check. A follower does not
+    // claim: its leader may belong to another load, which registered neither
+    // this load's CSS nor its missing dependencies.
+    claimDependencyWalk(dependencyHashCache, contentCacheKey);
     const sharedSignal = registerInProgressTransformObservers(inProgressKey, transformPromise);
     const leaderWait = waitForInProgressTransform(
       transformPromise,

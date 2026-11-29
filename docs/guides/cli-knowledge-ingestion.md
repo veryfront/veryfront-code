@@ -255,6 +255,12 @@ With `--json`, the command returns a machine-readable run result with
 The exact `stats` shape varies by source type, but the top-level result fields
 are stable.
 
+The command exits `1` when `failed` has at least one entry, with or without
+`--json`, including when other sources in the same run were ingested. It prints
+the result first, so the output still names every source. Skipped sources do not
+change the exit code. A failed entry with a `published` receipt means the
+document was written before a later step failed.
+
 `metadata.okf_bundle` is `true` when you use `--okf-bundle`; otherwise it is
 `false`. `metadata.pending_acceptance` lists acceptance checks that the command
 does not verify. It is empty for ordinary ingestion. In bundle mode, it contains

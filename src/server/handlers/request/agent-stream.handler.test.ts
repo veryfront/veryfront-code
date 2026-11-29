@@ -2041,13 +2041,38 @@ describe("server/handlers/request/agent-stream.handler", () => {
         await source.executeTool("veryfront__get_file", { path: "knowledge/current.md" }, {
           runId: "run_1",
         });
+        // Without a terminal token, the dispatched run's own project calls still
+        // carry its writer authority; other, child and delegated runs never do.
+        const root = createTerminalRunControl({ runId: "run_1" }).context;
+        const child = createTerminalRunControl({ runId: "run_child" }).context;
+        const inherited = bindRuntimeRemoteToolSourcesToCredentialOwner([source], root)![0]!;
+        const unowned = bindRuntimeRemoteToolSourcesToCredentialOwner([source], {
+          runId: "run_1",
+        })![0]!;
+        for (
+          const [tools, context] of [
+            [source, root],
+            [source, createTerminalRunControl({ runId: "run_other" }).context],
+            [source, child],
+            [inherited, child],
+            [unowned, root],
+          ] as const
+        ) {
+          await tools.executeTool("veryfront__get_file", { path: "knowledge/current.md" }, context);
+        }
+        const unbound = { name: "veryfront__get_file", authorization, writer: null };
         assertEquals(finalizeCalls, [
           {
             name: "veryfront__update_file",
             authorization,
             writer: authToken ? "retained-event-authority" : null,
           },
-          { name: "veryfront__get_file", authorization, writer: null },
+          unbound,
+          { ...unbound, writer: authToken ? "retained-event-authority" : null },
+          unbound,
+          unbound,
+          unbound,
+          unbound,
         ]);
       } finally {
         restoreMockFetch();
