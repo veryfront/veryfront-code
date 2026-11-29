@@ -1,18 +1,18 @@
 import { sanitizeTerminalDiagnosticText } from "veryfront/errors";
 import type { VeryfrontConfig } from "veryfront/config";
-import type { Agent, AgentConfig } from "#veryfront/agent/types.ts";
-import { agentRegistry } from "#veryfront/agent/composition/index.ts";
-import { resolveDevAgentDirs } from "#veryfront/discovery/project-discovery-config.ts";
+import type { Agent, AgentConfig } from "veryfront/agent";
+import { agentRegistry } from "veryfront/agent/composition";
+import { resolveDevAgentDirs } from "#cli/project-discovery-config";
 import {
   forEachPrivateArray,
   joinPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
-} from "#veryfront/security/private-array.ts";
-import { createPrivateMap } from "#veryfront/security/private-map.ts";
-import { createPrivateSet } from "#veryfront/security/private-set.ts";
-import { privateTextTrim } from "#veryfront/security/private-text.ts";
-import { compareStrings } from "#veryfront/utils/compare.ts";
+} from "#cli/private-array";
+import { createPrivateMap } from "#cli/private-map";
+import { createPrivateSet } from "#cli/private-set";
+import { privateTextTrim } from "#cli/private-text";
+import { compareStrings } from "#cli/compare-strings";
 import { connectors } from "../../../src/integrations/_data.ts";
 import { findUnconnectedIntegrations } from "../../../src/integrations/unconnected.ts";
 import {
