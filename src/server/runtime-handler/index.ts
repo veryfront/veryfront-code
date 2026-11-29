@@ -1019,15 +1019,35 @@ export function createVeryfrontHandler(
       ) {
         // Exact signed execution terminates here, before adapter/configuration discovery.
         // A refused broker call must never fall back to project code on this host.
+        const trackingKey = startRequestTracking(
+          lifecycle.requestId,
+          preparedRequest.trackingFacts.projectSlug,
+          url.pathname,
+          req.method,
+          preparedRequest.trackingFacts.environment,
+          preparedRequest.trackingFacts.releaseId,
+          opts.defaultEnvironment === "production",
+        );
+        const complete = (response: Response) => {
+          endRequestTracing(spanInfo.span, response.status);
+          return completeRequestTrackingOnResponseEnd(
+            trackingKey,
+            response,
+            false,
+            undefined,
+            undefined,
+            true,
+          );
+        };
         try {
           if (
             !headers.projectId || !headers.projectSlug ||
             preparedRequest.proxyTrust.identityHeadersTrusted !== true
           ) {
-            return Response.json({ errorCode: "BROKER_INGRESS_SCOPE_DENIED" }, {
+            return complete(Response.json({ errorCode: "BROKER_INGRESS_SCOPE_DENIED" }, {
               status: 403,
               headers: { "cache-control": "no-store" },
-            });
+            }));
           }
           const response = await projectRunHandle(req, {
             adapter,
@@ -1037,15 +1057,13 @@ export function createVeryfrontHandler(
           if (!(response instanceof Response)) {
             throw new TypeError("Invalid project run broker response");
           }
-          endRequestTracing(spanInfo.span, response.status);
-          return response;
+          return complete(response);
         } catch {
           const response = Response.json({ errorCode: "BROKER_UNAVAILABLE" }, {
             status: 503,
             headers: { "cache-control": "no-store" },
           });
-          endRequestTracing(spanInfo.span, response.status);
-          return response;
+          return complete(response);
         } finally {
           endRequestLifecycle(lifecycle);
         }

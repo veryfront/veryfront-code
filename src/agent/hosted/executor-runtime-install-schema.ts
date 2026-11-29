@@ -131,12 +131,12 @@ export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
     ...artifactShape(v),
     mode: v.literal("project-runs"),
     binding: getExecutorBindingSchema(),
-    runId: getExecutorDiscoveryIdSchema(),
+    runId: v.string().min(1).max(256),
     canonicalRunId: v.string().uuid(),
     attemptId: v.string().uuid(),
     requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
     kind: v.enum(["task", "workflow"] as const),
-    target: getExecutorDiscoveryIdSchema(),
+    target: v.string().min(1).max(512),
     runtimeConfiguration: getRuntimeConfigurationReferenceSchema(),
   }).strict().refine(
     (input) =>

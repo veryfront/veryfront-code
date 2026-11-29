@@ -5,6 +5,7 @@ import type { ExecutorOperation, ExecutorOperationContext } from "../executor/ch
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { createExecutorRuntimeInstallation } from "./executor-runtime-install.ts";
 import {
+  getExecutorProjectRunInstallSchema,
   getExecutorRuntimeInstallSchema,
   parseExecutorInstallation,
 } from "./executor-runtime-install-schema.ts";
@@ -396,5 +397,37 @@ it("preserves an exact entrypoint only in the strict one-shot installation", () 
         agentEntrypoint: { path },
       })
     );
+  }
+});
+
+Deno.test("project run installation preserves ingress identifier bounds", () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const releaseId = "22222222-2222-4222-8222-222222222222";
+  const value = {
+    version: 1,
+    owner: { scopeKind: "project", projectId },
+    source: { type: "release", releaseId },
+    root: "project",
+    mode: "project-runs",
+    binding,
+    runId: "r".repeat(256),
+    canonicalRunId: "33333333-3333-4333-8333-333333333333",
+    attemptId: "44444444-4444-4444-8444-444444444444",
+    requestSha256: "a".repeat(64),
+    kind: "task",
+    target: "task:" + "t".repeat(507),
+    runtimeConfiguration: {
+      version: 1,
+      projectId,
+      environmentId: "55555555-5555-4555-8555-555555555555",
+      releaseId,
+      deploymentId: "66666666-6666-4666-8666-666666666666",
+      configurationId: "configuration-" + "a".repeat(64),
+    },
+  };
+  const schema = getExecutorProjectRunInstallSchema();
+  assertEquals(schema.parse(value).target.length, 512);
+  for (const field of ["runId", "target"] as const) {
+    assertThrows(() => schema.parse({ ...value, [field]: value[field] + "x" }));
   }
 });
