@@ -21123,6 +21123,123 @@ describe("knowledge ingest observation authority", () => {
   }
 });
 
+describe("knowledge ingest progress persistence", () => {
+  const progress = (phase: string) => ({
+    phase,
+    source_ordinal: 1,
+    source_count: 1,
+    source_type: "markdown",
+    progress_current: 1,
+    progress_total: 1,
+  });
+  const outcomes = [
+    { rejection: "400", keepsResult: true },
+    { rejection: "500", keepsResult: true },
+    { rejection: "network", keepsResult: true },
+    { rejection: "401", keepsResult: false },
+    { rejection: "403", keepsResult: false },
+    { rejection: "404", keepsResult: false },
+    { rejection: "409", keepsResult: false },
+  ];
+
+  for (const { rejection, keepsResult } of outcomes) {
+    it(
+      `${
+        keepsResult ? "keeps" : "fails"
+      } a completed ingest when a progress append is rejected (${rejection})`,
+      async () => {
+        const runId = "run_knowledge_progress";
+        const projectId = "77777777-7777-4777-8777-777777777777";
+        const canonicalRunId = "99999999-9999-4999-8999-999999999999";
+        let progressAttempts = 0;
+        let cursor = 0;
+        const warnings: Array<{ run_id?: string; context?: Record<string, unknown> }> = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+          if (
+            entry.message ===
+              "[project-run-execute] Advisory run event was not recorded; continuing without it"
+          ) warnings.push(entry);
+        });
+        const eventToken = createProjectRunEventToken({ runId, projectId, canonicalRunId });
+        const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+          runId,
+          projectId,
+          canonicalRunId,
+          kind: "task",
+          target: "task:knowledge-ingest",
+        }, {
+          "X-Veryfront-Inference-Token": "managed-knowledge-progress-fixture",
+          "x-veryfront-run-event-token": eventToken,
+        });
+        const ctx = createCtx(signed.publicKeyPem);
+        ctx.projectId = projectId;
+        const handler = new ProjectRunExecuteHandler(createDeps({
+          // Mirrors the executor: documents are written, then progress is flushed.
+          executeKnowledgeIngest: async () => {
+            const bridge = createKnowledgeRuntimeProgressBridge();
+            assertExists(bridge);
+            try {
+              bridge.record("info", "Progress", progress("file_processing"));
+              await bridge.flush();
+              bridge.record("info", "Progress", progress("file_completed"));
+            } finally {
+              await bridge.flush();
+            }
+            return {
+              success: true,
+              result: { kind: "knowledge_ingest" },
+              logs: null,
+              duration_ms: 0,
+            };
+          },
+        }));
+        const result = await withEnv(
+          { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+          () =>
+            withMockFetch(async (_input, init) => {
+              const events = requestJsonBody(init)?.events;
+              if (!Array.isArray(events)) throw new Error("Expected event batch");
+              if (events.some((event) => event.kind === "knowledge_ingest_progress")) {
+                progressAttempts++;
+                if (rejection === "network") throw new TypeError("connection reset");
+                return new Response(null, { status: Number(rejection) });
+              }
+              cursor += events.length;
+              return Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: events.length,
+              });
+            }, () => handler.handle(signed.request, ctx)),
+        ).finally(unsubscribe);
+        assertExists(result.response);
+        const payload = await result.response.json();
+        assertEquals(payload.success, keepsResult, JSON.stringify(payload));
+        // A rejected progress write is not retried for the rest of the run.
+        assertEquals(progressAttempts, 1);
+        if (keepsResult) {
+          // Success also proves the mandatory lane survived: a disabled lane fails the run.
+          assertEquals(payload.result, { kind: "knowledge_ingest" });
+          // The one warning names the response status, so a 400 reads apart from a 500.
+          assertEquals(warnings.length, 1);
+          assertEquals(warnings[0]?.run_id, runId);
+          assertEquals(
+            warnings[0]?.context?.status,
+            rejection === "network" ? undefined : Number(rejection),
+          );
+          return;
+        }
+        assertEquals(warnings.length, 0);
+        assertEquals(payload.result, undefined);
+        assertStringIncludes(
+          String(payload.error),
+          `Project run observation append failed (${rejection})`,
+        );
+      },
+    );
+  }
+});
+
 describe("runtime ownership actual client problem transport", () => {
   for (const surface of ["events", "heartbeats"] as const) {
     for (const authority of [true, false]) {
