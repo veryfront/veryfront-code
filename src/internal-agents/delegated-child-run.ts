@@ -145,7 +145,13 @@ export function createDelegatedChildRunScope(
     onAdmitted();
     const result = await runInheritedLocalAgent(
       child,
-      { projectId: binding.projectId, apiUrl: binding.apiUrl, fetch: transport },
+      {
+        projectId: binding.projectId,
+        apiUrl: binding.apiUrl,
+        // Runs below this child keep the same model call origin.
+        inferenceApiUrl: binding.inferenceApiUrl,
+        fetch: transport,
+      },
       async (childSignal, onEvent) => {
         if ("terminalReceipt" in child) {
           throw ORCHESTRATION_ERROR.create({ detail: "Delegated agent run already finished" });

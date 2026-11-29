@@ -156,6 +156,8 @@ export async function runInheritedLocalAgent(
   transport: {
     projectId: string;
     apiUrl: string;
+    /** Host-configured origin for model calls, when it differs from the run API origin. */
+    inferenceApiUrl?: string;
     fetch: typeof globalThis.fetch;
     restoreAgentResponse?: boolean;
   },
@@ -403,6 +405,7 @@ export async function runInheritedLocalAgent(
                             : hostedInheritedInferenceModelResolver(delegated, {
                               projectModels: resolveProjectModels,
                               signal: childSignal,
+                              inferenceApiBaseUrl: transport.inferenceApiUrl,
                             }),
                         });
                         return { success: output.status !== "error", output, executionTime: 0 };
