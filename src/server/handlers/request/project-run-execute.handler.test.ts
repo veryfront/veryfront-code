@@ -22313,8 +22313,8 @@ describe("installed captured framework task execution", () => {
               appended_count: events.length,
             });
           },
-          () =>
-            operation.handle({ attemptId, rawBody }, {
+          async () =>
+            await operation.handle({ attemptId, rawBody }, {
               binding,
               signal: new AbortController().signal,
               deadline: Date.now() + 10000,

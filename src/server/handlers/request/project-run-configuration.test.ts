@@ -39,8 +39,9 @@ describe("captured project run configuration envelope", () => {
       Object.create(reference),
     ]
   ) {
-    it("refuses malformed or non-own reference data", () =>
-      assertThrows(() => parseProjectRunConfiguration(invalid, source)));
+    it("refuses malformed or non-own reference data", () => {
+      assertThrows(() => parseProjectRunConfiguration(invalid, source));
+    });
   }
   for (
     const selection of [
@@ -51,7 +52,8 @@ describe("captured project run configuration envelope", () => {
       { ...source, canonicalRunId: undefined },
     ]
   ) {
-    it("refuses a source mismatch or absent canonical run", () =>
-      assertThrows(() => parseProjectRunConfiguration(reference, selection)));
+    it("refuses a source mismatch or absent canonical run", () => {
+      assertThrows(() => parseProjectRunConfiguration(reference, selection));
+    });
   }
 });
