@@ -368,12 +368,11 @@ export async function runInheritedLocalAgent(
                   async (onAdmitted) => {
                     const name = startedTools.get(toolCallId);
                     const input = toolInputs.get(toolCallId);
-                    const declaresTarget =
-                      (name === "invoke_agent" || name === "veryfront__invoke_agent") &&
-                        typeof input === "string"
-                        ? input === invocation.agentId
-                        : name !== undefined &&
-                          toolCallDeclaresAgent(name, undefined, invocation.agentId);
+                    // An agent id the call's input declared decides on its own.
+                    const declaresTarget = typeof input === "string"
+                      ? input === invocation.agentId
+                      : name !== undefined &&
+                        toolCallDeclaresAgent(name, undefined, invocation.agentId);
                     if (name !== invocation.toolName || !declaresTarget) {
                       throw ORCHESTRATION_ERROR.create({
                         detail: "Local child has no matching admitted tool invocation",
