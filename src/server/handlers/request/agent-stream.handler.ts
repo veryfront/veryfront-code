@@ -768,7 +768,16 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     },
     input.terminalAuthority ?? null,
     undefined,
-    input.fileWriterToken ? { apiBaseUrl: apiUrl, token: input.fileWriterToken } : null,
+    input.fileWriterToken
+      ? {
+        apiBaseUrl: apiUrl,
+        token: input.fileWriterToken,
+        // Only the dispatched run's own project calls carry its writer authority.
+        ...(input.terminalAuthority
+          ? { runId: input.terminalAuthority.runId, projectId: input.projectId }
+          : {}),
+      }
+      : null,
   );
   const platformRemoteToolSource = input.ownRemoteToolSource?.(createdPlatformSource) ??
     createdPlatformSource;

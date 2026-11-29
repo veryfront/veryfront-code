@@ -272,6 +272,50 @@ describe("programmatic platform source availability", () => {
       assertEquals((calls[2]!.headers as Headers).get("X-Veryfront-Run-Event-Token"), null);
     });
   });
+
+  it("binds writer authority to the dispatched run's own project calls", async () => {
+    await withPlatformTransport(async (calls) => {
+      const configure = (terminalAuthority: { token: string; runId: string } | null) =>
+        withVeryfrontPlatformRemoteTools({
+          agent: createAgentWithConfig("author", { tools: { veryfront__get_file: true } }),
+          token: "test-user",
+          projectId: "project-1",
+          terminalAuthority,
+          fileWriterToken: "test-writer",
+        });
+      const sourceOf = (agent: Awaited<ReturnType<typeof configure>>) => {
+        const sources = Reflect.get(agent.config, "__vfRemoteToolSources") as RemoteToolSource[];
+        assertExists(sources[0]);
+        return sources[0];
+      };
+      const eventToken = () =>
+        (calls.at(-1)!.headers as Headers).get("X-Veryfront-Run-Event-Token");
+      const source = sourceOf(await configure({ token: "test-terminal", runId: "run-1" }));
+      await source.executeTool(
+        "veryfront__get_file",
+        {},
+        createTerminalRunControl({ runId: "run-1" }).context,
+      );
+      assertEquals(calls.at(-1)!.name, "get_file");
+      assertEquals(eventToken(), "test-writer");
+      for (
+        const context of [
+          { runId: "run-1" },
+          createTerminalRunControl({ runId: "child-run" }).context,
+        ]
+      ) {
+        await source.executeTool("veryfront__get_file", {}, context);
+        assertEquals(eventToken(), null);
+      }
+      const unbound = sourceOf(await configure(null));
+      await unbound.executeTool(
+        "veryfront__get_file",
+        {},
+        createTerminalRunControl({ runId: "run-1" }).context,
+      );
+      assertEquals(eventToken(), null);
+    });
+  });
 });
 
 it("hosted current-run lookup dispatches its runtime ID without model transcription", async () => {
