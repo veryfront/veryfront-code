@@ -11,6 +11,7 @@ import {
 import {
   type LocalChildInvocation,
   type LocalChildResult,
+  toolCallDeclaresAgent,
   withLocalChildExecution,
   withoutAutomaticRuntimeStreamObservation,
 } from "#veryfront/agent/composition/local-child-execution.ts";
@@ -62,15 +63,6 @@ export interface DelegatedChildRunScope {
   close(): void;
 }
 
-function delegatedAgentId(toolName: string, input: unknown): string | undefined {
-  if (
-    input && typeof input === "object" && "agent_id" in input && typeof input.agent_id === "string"
-  ) {
-    return input.agent_id.trim();
-  }
-  return toolName.startsWith("agent_") ? toolName.slice(6) : undefined;
-}
-
 /**
  * Bind a run's delegate calls to child runs of their own.
  *
@@ -85,7 +77,7 @@ export function createDelegatedChildRunScope(
   const lifetime = new AbortController();
   // Delegated work ends with the run or with its scope, whichever ends first.
   const active = AbortSignal.any([signal, lifetime.signal]);
-  const admittedTools = new Map<string, { name: string; agentId: string | undefined }>();
+  const admittedTools = new Map<string, { name: string; input: unknown }>();
   const executions = new Map<string, Promise<LocalChildResult>>();
   // The run's credentials leave only for the bound API origin and never follow a redirect.
   const send = authority
@@ -194,7 +186,7 @@ export function createDelegatedChildRunScope(
     const admitted = toolCallId ? admittedTools.get(toolCallId) : undefined;
     if (
       !toolCallId || !admitted || admitted.name !== invocation.toolName ||
-      admitted.agentId !== invocation.agentId
+      !toolCallDeclaresAgent(admitted.name, admitted.input, invocation.agentId)
     ) {
       throw ORCHESTRATION_ERROR.create({
         detail: "Delegated agent has no matching tool call",
@@ -224,7 +216,7 @@ export function createDelegatedChildRunScope(
         () => withoutAutomaticRuntimeStreamObservation(operation),
         async () => {},
         (id, name, input) => {
-          admittedTools.set(id, { name, agentId: delegatedAgentId(name, input) });
+          admittedTools.set(id, { name, input });
           return Promise.resolve();
         },
         undefined,
