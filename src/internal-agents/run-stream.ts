@@ -1771,7 +1771,9 @@ export async function createRuntimeAgentStreamResponse(
     const inferenceAuthToken = getRuntimeInferenceCredential(input);
     const childRunAuthority = runtimeChildRunAuthorities.get(input);
     // A host-bound run never executes a delegated agent inside itself: each delegate
-    // call becomes a child run with its own model access, or is refused.
+    // call becomes a child run with its own model access, or is refused. The scope is
+    // entered around stream(), where the framework runtime dispatches its tools; an
+    // injected runtime that dispatches tools from pull() is outside it.
     const childRuns = inferenceAuthToken || childRunAuthority
       ? createDelegatedChildRunScope(childRunAuthority, abortSignal)
       : undefined;

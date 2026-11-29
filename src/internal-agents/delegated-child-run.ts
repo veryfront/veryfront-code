@@ -12,11 +12,12 @@ import {
   type LocalChildInvocation,
   type LocalChildResult,
   withLocalChildExecution,
+  withoutAutomaticRuntimeStreamObservation,
 } from "#veryfront/agent/composition/local-child-execution.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 
-const hostFetch = globalThis.fetch;
 const stringify = JSON.stringify;
 const ADMISSION_TIMEOUT_MS = 15_000;
 
@@ -61,7 +62,12 @@ export function createDelegatedChildRunScope(
   const lifetime = new AbortController();
   const admittedTools = new Map<string, { name: string; agentId: string | undefined }>();
   const executions = new Map<string, Promise<LocalChildResult>>();
-  const send = authority ? instrumentConversationRunFetch(authority.fetch ?? hostFetch) : undefined;
+  // The run's credentials leave only for the bound API origin and never follow a redirect.
+  const send = authority
+    ? instrumentConversationRunFetch(
+      authority.fetch ?? createVeryfrontApiOriginBoundOutboundFetch(authority.apiUrl),
+    )
+    : undefined;
 
   const runChild = async (
     binding: DelegatedChildRunAuthority,
@@ -166,8 +172,9 @@ export function createDelegatedChildRunScope(
     run: (operation) =>
       withLocalChildExecution(
         execute,
-        operation,
-        // The delegating run persists its own stream; this scope only admits delegate calls.
+        // The delegating run persists its own stream, so nothing mirrors it here:
+        // the observer exists only so that tool calls are admitted to this scope.
+        () => withoutAutomaticRuntimeStreamObservation(operation),
         async () => {},
         (id, name, input) => {
           admittedTools.set(id, { name, agentId: delegatedAgentId(name, input) });
