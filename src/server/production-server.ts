@@ -547,7 +547,9 @@ export function startProductionServerWithDependencies(
       } catch (error) {
         try {
           await awaitBeforeDeadline(
-            closeRuntimeHandler?.() ?? Promise.resolve(),
+            closeRuntimeHandler
+              ? closeRuntimeHandler()
+              : Promise.resolve().then(() => options.projectRuns?.close()),
             Date.now() +
               parseShutdownCleanupTimeoutMs(baseAdapter.env.get("SHUTDOWN_CLEANUP_TIMEOUT_MS")),
           );

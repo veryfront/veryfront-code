@@ -1,3 +1,4 @@
+import type { ConfirmProjectRunExecution } from "#veryfront/agent/service/canonical-capabilities.ts";
 import {
   type ExecutorProjectRunInstall,
   getExecutorProjectRunInstallSchema,
@@ -607,6 +608,7 @@ export function createHandlerRegistry(
 export interface RuntimeHandlerOptions {
   /** Host-owned signed task/workflow broker, absent by default; never project configuration. */
   projectRuns?: {
+    confirmProjectRunExecution?: ConfirmProjectRunExecution;
     capabilities?: { handle(request: Request): Promise<Response> };
     handle(
       request: Request,
@@ -699,8 +701,23 @@ export function createVeryfrontHandler(
   const projectRunCapabilities = opts.projectRuns?.capabilities?.handle.bind(
     opts.projectRuns.capabilities,
   );
-  const managedAgents = opts.managedAgents
-    ? createManagedAgentBrokerIngress(opts.managedAgents)
+  let managedOptions = opts.managedAgents;
+  if (managedOptions && opts.projectRuns) {
+    const capabilities = managedOptions.handlers.capabilities;
+    const confirm = opts.projectRuns.confirmProjectRunExecution;
+    if (!capabilities?.withProjectRunExecution || typeof confirm !== "function") {
+      throw new TypeError("Combined brokers require composable project run capabilities");
+    }
+    managedOptions = {
+      ...managedOptions,
+      handlers: {
+        ...managedOptions.handlers,
+        capabilities: capabilities.withProjectRunExecution(confirm.bind(opts.projectRuns)),
+      },
+    };
+  }
+  const managedAgents = managedOptions
+    ? createManagedAgentBrokerIngress(managedOptions)
     : undefined;
   const hostedHttp = opts.hostedHttp ? createHostedHttpIngress(opts.hostedHttp) : undefined;
   const handleApplicationAuthRequest = createApplicationAuthRequestHandler();

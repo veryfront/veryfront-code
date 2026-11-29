@@ -16,6 +16,15 @@ import {
 } from "#veryfront/security/input-validation/limits.ts";
 import type { BrokerRuntimeAgentIngressOptions } from "./broker-ingress.ts";
 
+export type ConfirmProjectRunExecution = (
+  kind: "task" | "workflow",
+  reference: RuntimeConfigurationReference,
+) => RuntimeConfigurationReference;
+export interface CanonicalCapabilitiesHandler {
+  handle(request: Request): Promise<Response>;
+  withProjectRunExecution(confirm: ConfirmProjectRunExecution): CanonicalCapabilitiesHandler;
+}
+
 /** Version two additionally requires single-use API dispatch admission before executor allocation.
  * Report the composed protocol only to the exact operator-signed source namespace. */
 export function createCanonicalCapabilitiesHandler(
@@ -39,7 +48,7 @@ export function createCanonicalCapabilitiesHandler(
         reference: RuntimeConfigurationReference,
       ) => RuntimeConfigurationReference;
     },
-) {
+): CanonicalCapabilitiesHandler {
   const { publicKeyPem, audience, projectId, expectedSurface, signal } = input;
   const confirmConfiguration = input.confirmProjectExecutionConfiguration;
   const confirmRun = input.confirmProjectRunExecution;
@@ -58,6 +67,9 @@ export function createCanonicalCapabilitiesHandler(
     )().optional(),
   });
   return {
+    withProjectRunExecution(confirm) {
+      return createCanonicalCapabilitiesHandler({ ...input, confirmProjectRunExecution: confirm });
+    },
     async handle(request: Request): Promise<Response> {
       const unavailable = () => Response.json({ errorCode: "BROKER_UNAVAILABLE" }, { status: 503 });
       if (signal.aborted) return unavailable();

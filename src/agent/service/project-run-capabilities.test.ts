@@ -1,3 +1,7 @@
+import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { requestTracker } from "#veryfront/server/runtime-handler/request-tracker.ts";
+import { afterAll } from "#veryfront/testing/bdd.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -43,6 +47,53 @@ async function fixture(kind: "task" | "workflow" = "task") {
   };
 }
 describe("read-only captured run capability", () => {
+  afterAll(() => requestTracker.shutdown());
+  it("composes run capability with managed agents without a manually composed callback", async () => {
+    const f = await fixture();
+    const adapter = createMockAdapter();
+    adapter.fs.readFile = () => {
+      throw new Error("No project source reads");
+    };
+    const delegate = { handle: () => new Response(null, { status: 503 }) };
+    const canonical = createCanonicalCapabilitiesHandler(f.options);
+    let confirmations = 0;
+    const handler = createVeryfrontHandler("/combined-capabilities", adapter, {
+      projectDir: "/combined-capabilities",
+      config: { fs: { veryfront: { proxyMode: true } } },
+      managedAgents: {
+        readiness: () => true,
+        handlers: {
+          signedStream: delegate,
+          durableStart: delegate,
+          agUi: delegate,
+          cancel: delegate,
+          resume: delegate,
+          capabilities: canonical,
+        },
+      },
+      projectRuns: {
+        confirmProjectRunExecution(kind, selected) {
+          confirmations++;
+          assertEquals(kind, "task");
+          assertEquals(selected, reference);
+          return selected;
+        },
+        handle: () => Promise.resolve(new Response()),
+        close: () => Promise.resolve(),
+      },
+    });
+    try {
+      const response = await handler(f.request());
+      assertEquals(response.status, 200);
+      const document = await response.json();
+      assertEquals(document.capabilities.account_agent_publications, { version: 2 });
+      assertEquals(document.capabilities.project_run_execution.reference, reference);
+      assertEquals(confirmations, 1);
+      assertEquals((await canonical.handle(f.request())).status, 503);
+    } finally {
+      await handler.close();
+    }
+  });
   it("reports run-only capability without claiming any agent service", async () => {
     const f = await fixture();
     const response = await createCanonicalCapabilitiesHandler({

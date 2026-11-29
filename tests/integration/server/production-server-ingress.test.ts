@@ -27,6 +27,32 @@ function createBootstrap(adapter: RuntimeAdapter): BootstrapResult {
 }
 
 describe("production server ingress", () => {
+  for (const scenario of ["bootstrap", "posture"] as const) {
+    it(`retires project broker when startup fails before handler ownership (${scenario})`, async () => {
+      const adapter = createMockAdapter();
+      let closes = 0;
+      const boot = createBootstrap(adapter);
+      boot.config = {};
+      await assertRejects(() =>
+        startProductionServerWithDependencies({
+          projectDir: "/refused-project-broker",
+          port: 0,
+          adapter,
+          ...(scenario === "posture" ? { bootstrapResult: boot } : {}),
+          unhandledRejectionGuard: false,
+          projectRuns: {
+            handle: () => Promise.resolve(new Response()),
+            close: () => {
+              closes++;
+              return Promise.resolve();
+            },
+          },
+        }, { bootstrap: () => Promise.reject(new Error("synthetic bootstrap refusal")) })
+      );
+      assertEquals(closes, 1);
+    });
+  }
+
   it("forwards the host-owned project broker before source loading and retires it on stop", async () => {
     const previous = Deno.env.get("VERYFRONT_TRUST_FORWARDED_HEADERS");
     Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
@@ -62,7 +88,7 @@ describe("production server ingress", () => {
     try {
       await server.ready;
       if (!served) throw new Error("Listener missing");
-      adapter.fs.readTextFile = () => {
+      adapter.fs.readFile = () => {
         throw new Error("Project source must not load");
       };
       const response = await served(
