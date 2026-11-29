@@ -733,6 +733,8 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   captureProgrammaticPlatformSource?: (source: RemoteToolSource) => void;
   terminalAuthority?: { token: string; runId: string } | null;
   fileWriterToken?: string | null;
+  /** The verified dispatched run the writer token was issued for, never model arguments. */
+  fileWriterRunId?: string | null;
   /** Retain the created platform source so the caller releases its sessions after the run. */
   ownRemoteToolSource?: (source: RemoteToolSource) => RemoteToolSource;
 }): Promise<Agent> {
@@ -760,6 +762,11 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   const apiUrl = input.fileWriterToken
     ? resolveHostOwnedSourceApiBaseUrl()
     : resolveVeryfrontApiBaseUrlFromHostEnv();
+  // The writer binds to the dispatched run whether or not a terminal authority
+  // exists. Two run identities that disagree leave it unbound.
+  const writerRunId = input.fileWriterRunId || input.terminalAuthority?.runId;
+  const writerRunIsBound = !!writerRunId &&
+    (!input.terminalAuthority || input.terminalAuthority.runId === writerRunId);
   const createdPlatformSource = createRunPlatformToolSource(
     {
       id: VERYFRONT_API_MCP_SOURCE_ID,
@@ -768,7 +775,14 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     },
     input.terminalAuthority ?? null,
     undefined,
-    input.fileWriterToken ? { apiBaseUrl: apiUrl, token: input.fileWriterToken } : null,
+    input.fileWriterToken
+      ? {
+        apiBaseUrl: apiUrl,
+        token: input.fileWriterToken,
+        // Only the dispatched run's own project calls carry its writer authority.
+        ...(writerRunIsBound ? { runId: writerRunId, projectId: input.projectId } : {}),
+      }
+      : null,
   );
   const platformRemoteToolSource = input.ownRemoteToolSource?.(createdPlatformSource) ??
     createdPlatformSource;
@@ -1974,6 +1988,8 @@ export class AgentStreamHandler extends BaseHandler {
           // The API binds the terminal token to the signed run-bound credential,
           // never to the host proxy token this source would otherwise fall back to.
           fileWriterToken: payload.credentials?.authToken ? runEventAppendToken : null,
+          // The signed request's subject is this run; the writer follows it.
+          fileWriterRunId: payload.runId,
           terminalAuthority: terminalToken && payload.credentials?.authToken
             ? { token: terminalToken, runId: payload.runId }
             : null,

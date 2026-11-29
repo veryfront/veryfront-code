@@ -51,3 +51,21 @@ export function isCanonicalFileMutationTool(name: string): boolean {
       return false;
   }
 }
+
+/**
+ * Run event log operations belong to the runtime. A tool call by these names is
+ * model-authored, so it never carries the run's event writer authority.
+ */
+export function isRunEventWriterTool(name: string): boolean {
+  switch (name) {
+    case "append_run_events":
+    case "create_run_event_token":
+    case "create_run_heartbeat":
+    case "veryfront__append_run_events":
+    case "veryfront__create_run_event_token":
+    case "veryfront__create_run_heartbeat":
+      return true;
+    default:
+      return false;
+  }
+}
