@@ -209,7 +209,12 @@ import {
   mapRuntimeStreamEventToAgUiEvents,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-run-events.ts";
-import type { AgentRunRuntimeEventRecordedEvent } from "#veryfront/runtime/model-call-context.ts";
+import {
+  type AgentRunEventSink,
+  type AgentRunRuntimeEventRecordedEvent,
+  createTimedAgentRunEventSink,
+} from "#veryfront/runtime/model-call-context.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
@@ -2968,6 +2973,16 @@ function projectRunObservationBatchRequiresCursor(
   return false;
 }
 
+/**
+ * Rejections that say the writer may no longer append to this run. They stay
+ * fatal even for advisory events; any other failed advisory append is dropped.
+ */
+function isProjectRunObservationAuthorityRejection(status: number): boolean {
+  return status === 401 || status === 403 || status === 404 || status === 409;
+}
+
+const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
+
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && NumberIsSafeInteger(value) && value > 0;
 }
@@ -3017,9 +3032,11 @@ function createProjectRunObservationMirror(input: {
 }): ConversationRunChunkMirror & {
   appendExecutionEntry(): Promise<void>;
   appendTaskStep(started: boolean, success?: boolean): Promise<void>;
+  appendAdvisoryEvent(event: Record<string, unknown>): Promise<void>;
 } {
   let latestEventId = 0;
   let disabled = false;
+  let advisoryLaneClosed = false;
   let appendOrdinal = 0;
   let pendingEvents: Record<string, unknown>[] = [];
   let appendQueue: Promise<void> = primordialPromiseResolve(undefined);
@@ -3035,8 +3052,12 @@ function createProjectRunObservationMirror(input: {
     events: Record<string, unknown>[],
     executionEntryOccurrenceId?: string,
     stepObservation?: { kind: "step_started" | "step_ended"; step_id: string; event_index: number },
+    advisory = false,
   ) => {
     if (disabled || events.length === 0) return;
+    // An advisory batch may be lost without losing the lane, unless the rejection
+    // says this writer no longer holds authority over the run.
+    let fatal = !advisory;
     const ordinal = ++appendOrdinal;
     const requiresCursor = projectRunObservationBatchRequiresCursor(events);
     if (requiresCursor && latestEventId <= 0) {
@@ -3114,15 +3135,15 @@ function createProjectRunObservationMirror(input: {
             },
           );
           if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
-            disabled = true;
+            const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
+            if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
+            if (fatal) disabled = true;
             throw new DurableRunEventPersistenceError(
-              `Project run observation append failed (${IntrinsicReflectApply(
-                ResponseStatusGetter,
-                response,
-                [],
-              ) as number})`,
+              `Project run observation append failed (${status})`,
             );
           }
+          // An accepted append must still describe this run, advisory or not.
+          fatal = true;
           const body = await IntrinsicReflectApply(ResponsePrototypeJson, response, []);
           if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
           return { response, body };
@@ -3148,8 +3169,23 @@ function createProjectRunObservationMirror(input: {
       }
       storeProjectRunModelCaptureReceipts(receipt.model_call_captures, modelCallCaptureReceipts);
     } catch (error) {
-      disabled = true;
+      if (fatal || isAbortSignalAborted(input.abortSignal)) disabled = true;
       throw error;
+    }
+  };
+  const appendAdvisory = async (event: Record<string, unknown>) => {
+    if (advisoryLaneClosed) return;
+    try {
+      await append([snapshotProjectRunObservationEvent(event)], undefined, undefined, true);
+    } catch (error) {
+      if (disabled) throw error;
+      // Stop offering advisory events; each further attempt would hold the
+      // mandatory queue behind a write that is already known to fail.
+      advisoryLaneClosed = true;
+      serverLogger.warn(
+        "[project-run-execute] Advisory run event was not recorded; continuing without it",
+        { runId: input.runId, error: telemetryErrorType(error) },
+      );
     }
   };
   const scheduleAppend = (events: Record<string, unknown>[]) => {
@@ -3243,6 +3279,34 @@ function createProjectRunObservationMirror(input: {
         }
       }
       if (appendFailure !== undefined) throw appendFailure;
+    },
+    appendAdvisoryEvent: async (event) => {
+      if (appendFailure !== undefined) throw appendFailure;
+      if (disabled) {
+        throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
+      }
+      // Ordered behind earlier appends so the mirror's cursor stays coherent.
+      scheduledAppendCount++;
+      const attempt = primordialPromiseThen(
+        appendQueue,
+        async () => {
+          try {
+            await appendAdvisory(event);
+          } finally {
+            scheduledAppendCount--;
+          }
+        },
+        (error) => {
+          scheduledAppendCount--;
+          throw error;
+        },
+      );
+      appendQueue = attempt;
+      void primordialPromiseCatch(attempt, (error) => {
+        disabled = true;
+        appendFailure ??= error;
+      });
+      await attempt;
     },
     appendTaskStep: async (started, success) => {
       if (disabled) {
@@ -3455,6 +3519,12 @@ async function withProjectRunRuntimeObservations<T>(
     abortSignal: input.abortSignal,
   });
   bindRuntimeObservationWriterCapability(sink, runtimeObservationWriterCapability);
+  // Progress-style events share the run's writer but must not take the mandatory
+  // lane down with them when one write is lost.
+  projectRunAdvisoryEventSinks.set(
+    sink,
+    createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
+  );
   const createObserver = () => {
     const encoder = createAgUiEncoderState();
     return async (event: AgUiRuntimeStreamEvent) => {
@@ -4743,8 +4813,11 @@ function readKnowledgeRuntimeProgressValue(
 }
 
 export function createKnowledgeRuntimeProgressBridge(): KnowledgeRuntimeProgressBridge | undefined {
-  const sink = getActiveRunEventSinks().mandatory;
-  if (!sink) return undefined;
+  const mandatory = getActiveRunEventSinks().mandatory;
+  if (!mandatory) return undefined;
+  // Progress is advisory: the host's advisory lane reports only failures that end
+  // the run's writer authority. A sink without that lane keeps every failure fatal.
+  const sink = projectRunAdvisoryEventSinks.get(mandatory) ?? mandatory;
   const pending: Promise<void>[] = [];
   const emittedParserProgress = new Set<string>();
   let firstFailure: unknown;
