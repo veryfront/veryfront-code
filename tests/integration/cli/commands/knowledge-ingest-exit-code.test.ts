@@ -30,10 +30,17 @@ const ENVIRONMENT_NAMES = [
 interface IngestRun {
   /** Codes passed to the process exit, in order. Empty when the command returned normally. */
   exitCodes: number[];
+  /** Exits requested through the replaced `exitAfterOutput`, with the output printed before each. */
+  deferredExits: Array<{ code: number; outputBefore: string }>;
   stdout: string;
   stderr: string;
   runResult: {
-    summary: { failed_count: number; ingested_count: number };
+    summary: {
+      requested_count: number;
+      ingested_count: number;
+      skipped_count: number;
+      failed_count: number;
+    };
     failed: Array<{ reason: string; published?: { path: string } }>;
   };
 }
@@ -47,7 +54,9 @@ class ExitCalled extends Error {}
  * `outcome` decides how far the source gets: `fails-after-write` publishes the
  * document and then fails the index step that follows it.
  */
-async function runIngest(options: { json: boolean; outcome: Outcome }): Promise<IngestRun> {
+async function runIngest(
+  options: { json: boolean; outcome: Outcome; deferExit?: boolean },
+): Promise<IngestRun> {
   const root = await makeTempDir({ prefix: "vf-knowledge-ingest-exit-" });
   const source = join(root, "notes.md");
   const resultPath = join(root, "run-result.json");
@@ -62,6 +71,15 @@ async function runIngest(options: { json: boolean; outcome: Outcome }): Promise<
   const exitCodes: number[] = [];
   const stdout: string[] = [];
   const stderr: string[] = [];
+  const deferredExits: IngestRun["deferredExits"] = [];
+  const deps = options.deferExit
+    ? {
+      exitAfterOutput: (code: number) => {
+        deferredExits.push({ code, outputBefore: [...stdout, ...stderr].join("\n") });
+        return Promise.resolve();
+      },
+    }
+    : undefined;
 
   try {
     for (const name of ENVIRONMENT_NAMES) Deno.env.delete(name);
@@ -106,7 +124,7 @@ async function runIngest(options: { json: boolean; outcome: Outcome }): Promise<
           "knowledge-path": options.outcome === "fails-after-write" ? "knowledge" : "docs",
           "output-dir": join(root, "out"),
           ...(options.json ? { json: true } : {}),
-        });
+        }, deps);
       } catch (error) {
         if (!(error instanceof ExitCalled)) throw error;
       }
@@ -114,6 +132,7 @@ async function runIngest(options: { json: boolean; outcome: Outcome }): Promise<
 
     return {
       exitCodes,
+      deferredExits,
       stdout: stdout.join("\n"),
       stderr: stderr.join("\n"),
       runResult: JSON.parse(await Deno.readTextFile(resultPath)),
@@ -159,6 +178,20 @@ describe("knowledge ingest exit code", () => {
     assertEquals(writtenPath.startsWith("knowledge/"), true);
     assertStringIncludes(run.stderr, `${writtenPath} was written before this step failed.`);
     assertEquals(run.exitCodes, [1]);
+  });
+
+  it("waits for the printed result before it exits", async () => {
+    for (const json of [false, true]) {
+      // The exit that waits for output is the only exit: an immediate exit can
+      // drop the part of the result that a pipe has not taken yet.
+      const run = await runIngest({ json, outcome: "write-fails", deferExit: true });
+
+      assertEquals(run.runResult.summary.failed_count, 1);
+      assertEquals(run.exitCodes, []);
+      assertEquals(run.deferredExits.map((exit) => exit.code), [1]);
+      const [deferred] = run.deferredExits;
+      assertStringIncludes(deferred?.outputBefore ?? "", json ? '"failed_count": 1' : "Failed ");
+    }
   });
 
   it("returns normally when every source is ingested", async () => {

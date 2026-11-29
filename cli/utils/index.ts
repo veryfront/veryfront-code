@@ -3,6 +3,7 @@ import { exit, onSignal } from "#cli/process-lifecycle";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import {
   getEnv,
+  isDeno,
   isStdoutTTY,
   promptSync,
   readStdinByteSync,
@@ -287,4 +288,54 @@ export function ensureConfirmPromptAvailable(options: {
 /** Exit the process with the given code. */
 export function exitProcess(code: number): void {
   exit(code);
+}
+
+/** A standard stream that reports when the writes queued before a marker have left the process. */
+export interface QueuedOutputStream {
+  write(chunk: string, callback: (error?: Error | null) => void): unknown;
+}
+
+/**
+ * The standard streams that can still hold queued output.
+ *
+ * Deno writes console output synchronously. Node queues writes to a pipe, so
+ * output can still be in memory after `console.log` returns.
+ */
+function queuedOutputStreams(): QueuedOutputStream[] {
+  if (isDeno) return [];
+  const { stdout, stderr } =
+    (globalThis as { process?: { stdout?: unknown; stderr?: unknown } }).process ?? {};
+  return [stdout, stderr].filter((stream): stream is QueuedOutputStream =>
+    typeof (stream as QueuedOutputStream | undefined)?.write === "function"
+  );
+}
+
+function waitForQueuedOutput(stream: QueuedOutputStream): Promise<void> {
+  return new Promise((resolve) => {
+    // A stream completes writes in order, so this empty write completes after
+    // everything queued before it. A stream that can no longer be written
+    // reports an error or throws: there is nothing left to wait for, and the
+    // exit code still reports the result.
+    try {
+      stream.write("", () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Exit the process with the given code after the output already written to
+ * stdout and stderr has left the process.
+ *
+ * Use this instead of {@link exitProcess} when the command has just printed a
+ * result that a consumer reads through a pipe. An immediate exit drops the part
+ * of the output that is still queued.
+ */
+export async function exitProcessAfterOutput(
+  code: number,
+  streams: QueuedOutputStream[] = queuedOutputStreams(),
+): Promise<void> {
+  await Promise.all(streams.map(waitForQueuedOutput));
+  exitProcess(code);
 }

@@ -8,7 +8,7 @@ type SafeParseResult<T> = { success: true; data: T } | {
 import { createFileSystem, getEnv } from "veryfront/platform";
 import { basename, dirname, extname, join, normalize } from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
-import { cliLogger, exitProcess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import {
   type ApiClient,
@@ -1170,7 +1170,16 @@ export async function ingestResolvedSources(
   };
 }
 
-export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
+/** Process effects of {@link knowledgeCommand} that a test replaces. */
+export interface KnowledgeCommandDeps {
+  /** Exits with the given code once the printed result has left the process. */
+  exitAfterOutput?: (code: number) => Promise<void>;
+}
+
+export async function knowledgeCommand(
+  args: ParsedArgs,
+  deps: KnowledgeCommandDeps = {},
+): Promise<void> {
   const subcommand = typeof args._[1] === "string" ? args._[1] : undefined;
 
   if (!subcommand || subcommand === "help") {
@@ -1361,5 +1370,7 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
 
   // Any failed source fails the command, including when other sources were ingested:
   // the printed result says which, and the exit code says the run needs attention.
-  if (ingestFailedCount > 0) exitProcess(1);
+  // The exit waits for that result: a consumer that reads it through a pipe
+  // must receive all of it.
+  if (ingestFailedCount > 0) await (deps.exitAfterOutput ?? exitProcessAfterOutput)(1);
 }

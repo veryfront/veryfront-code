@@ -17,6 +17,7 @@ import {
   cliLogger,
   confirmPrompt,
   ensureConfirmPromptAvailable,
+  exitProcessAfterOutput,
   formatBytes,
   isTTY,
   isVerbose,
@@ -25,6 +26,7 @@ import {
   logSuccess,
   logWarning,
   promptUser,
+  type QueuedOutputStream,
   setQuietMode,
   setVerboseMode,
   showHeader,
@@ -346,6 +348,70 @@ describe("confirmPrompt", () => {
     } finally {
       resetInteractiveMode();
     }
+  });
+});
+
+describe("exitProcessAfterOutput", () => {
+  /** A stream that holds each write until the test releases it, as a full pipe does. */
+  function createHeldStream(): QueuedOutputStream & { release: (error?: Error) => void } {
+    const callbacks: Array<(error?: Error | null) => void> = [];
+    return {
+      write: (_chunk, callback) => void callbacks.push(callback),
+      release: (error) => {
+        for (const callback of callbacks.splice(0)) callback(error);
+      },
+    };
+  }
+
+  class ExitCalled extends Error {}
+
+  async function withExitCodes(fn: (exitCodes: number[]) => Promise<void>): Promise<void> {
+    const originalExit = Deno.exit;
+    const exitCodes: number[] = [];
+    Deno.exit = ((code?: number) => {
+      exitCodes.push(code ?? 0);
+      throw new ExitCalled();
+    }) as typeof Deno.exit;
+    try {
+      await fn(exitCodes);
+    } finally {
+      Deno.exit = originalExit;
+    }
+  }
+
+  it("exits only after every stream has written its queued output", async () => {
+    await withExitCodes(async (exitCodes) => {
+      const stdout = createHeldStream();
+      const stderr = createHeldStream();
+      const exited = exitProcessAfterOutput(1, [stdout, stderr]);
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assertEquals(exitCodes, []);
+
+      stdout.release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assertEquals(exitCodes, []);
+
+      stderr.release();
+      await assertRejects(() => exited, ExitCalled);
+      assertEquals(exitCodes, [1]);
+    });
+  });
+
+  it("still exits with the code when a stream cannot be written", async () => {
+    await withExitCodes(async (exitCodes) => {
+      const failed = createHeldStream();
+      const closed: QueuedOutputStream = {
+        write: () => {
+          throw new Error("stream is closed");
+        },
+      };
+      const exited = exitProcessAfterOutput(1, [failed, closed]);
+      failed.release(new Error("write failed"));
+
+      await assertRejects(() => exited, ExitCalled);
+      assertEquals(exitCodes, [1]);
+    });
   });
 });
 
