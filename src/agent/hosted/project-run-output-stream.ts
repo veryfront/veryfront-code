@@ -1,24 +1,34 @@
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import {
   JSON_VALUE_MAX_SERIALIZED_BYTES,
-  snapshotBoundedJsonValue,
+  snapshotByteBoundedJsonValue,
 } from "#veryfront/schemas/json-value.ts";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
 
 // Even maximally escaped JSON strings fit comfortably inside the existing frame ceiling.
 const CHUNK_CHARACTERS = 32 * 1024;
-const slice = String.prototype.slice, apply = Reflect.apply;
+const slice = String.prototype.slice, apply = Reflect.apply, stringify = JSON.stringify;
+
+/** Serialize detached own data without inherited hooks or request-only ceilings. */
+export function serializeProjectRunOutput(value: unknown): string {
+  const snapshot = snapshotByteBoundedJsonValue(
+    value,
+    JSON_VALUE_MAX_SERIALIZED_BYTES,
+    true,
+  );
+  if (!snapshot.success) throw new TypeError("Invalid project run output");
+  const raw = stringify(snapshot.value);
+  if (typeof raw !== "string" || raw.length > JSON_VALUE_MAX_SERIALIZED_BYTES) {
+    throw new TypeError("Project run output exceeds its budget");
+  }
+  return raw;
+}
 
 /** Keep the supported output budget independent of per-frame protocol overhead. */
 export async function* encodeProjectRunOutput(
   result: Promise<JsonValue>,
 ): AsyncIterableIterator<JsonValue> {
-  const snapshot = snapshotBoundedJsonValue(await result);
-  if (!snapshot.success) throw new TypeError("Invalid project run output");
-  const raw = privateJsonStringify(snapshot.value);
-  if (typeof raw !== "string" || raw.length > JSON_VALUE_MAX_SERIALIZED_BYTES) {
-    throw new TypeError("Project run output exceeds its budget");
-  }
+  const raw = serializeProjectRunOutput(await result);
   for (let offset = 0; offset < raw.length; offset += CHUNK_CHARACTERS) {
     yield apply(slice, raw, [offset, offset + CHUNK_CHARACTERS]) as string;
   }
@@ -35,7 +45,10 @@ export async function decodeProjectRunOutput(stream: AsyncIterable<JsonValue>): 
     ) throw new TypeError("Invalid project run output stream");
     raw += chunk;
   }
-  const snapshot = snapshotBoundedJsonValue(privateJsonParse(raw));
+  const snapshot = snapshotByteBoundedJsonValue(
+    privateJsonParse(raw),
+    JSON_VALUE_MAX_SERIALIZED_BYTES,
+  );
   if (!snapshot.success) throw new TypeError("Invalid project run output");
   return snapshot.value;
 }

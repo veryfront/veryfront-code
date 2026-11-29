@@ -4,8 +4,11 @@ import {
   createHostedExecutorSessionPool,
   type HostedExecutorSessionPoolOptions,
 } from "#veryfront/agent/hosted/executor-session-pool.ts";
-import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
-import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import {
+  JSON_VALUE_MAX_SERIALIZED_BYTES,
+  snapshotByteBoundedJsonValue,
+} from "#veryfront/schemas/json-value.ts";
+import { serializeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 
 /** Own preparation and raw session retirement independently from HTTP response completion. */
 export function createInstalledProjectRunBroker(
@@ -57,7 +60,10 @@ export function createInstalledProjectRunBroker(
       const operation = Promise.resolve().then(() => dispatch(...args));
       pending.add(operation);
       try {
-        const snapshot = snapshotBoundedJsonValue(await operation);
+        const snapshot = snapshotByteBoundedJsonValue(
+          await operation,
+          JSON_VALUE_MAX_SERIALIZED_BYTES,
+        );
         if (
           !snapshot.success || !snapshot.value || typeof snapshot.value !== "object" ||
           Array.isArray(snapshot.value)
@@ -83,7 +89,7 @@ export function createInstalledProjectRunBroker(
           ) throw new TypeError("Invalid project run response header");
           if (pair[0] !== "content-type") headers.set(pair[0], pair[1]);
         }
-        return new Response(privateJsonStringify(result.body), {
+        return new Response(serializeProjectRunOutput(result.body), {
           status: Number(result.status),
           headers,
         });

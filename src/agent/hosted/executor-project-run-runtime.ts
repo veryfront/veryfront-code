@@ -172,9 +172,9 @@ export function createExecutorProjectRunRuntime(options: {
             execute(request, configuration, executionSignal, envelope.rawBody as string)
           );
           executionSignal.throwIfAborted();
-          const output = snapshotBoundedJsonValue(result);
-          if (!output.success) throw unavailable();
-          return output.value;
+          // The stream owns data-only validation against the supported output byte budget.
+          // Request-oriented node/depth limits would reject valid task results here.
+          return result;
         } finally {
           call.dispose();
         }

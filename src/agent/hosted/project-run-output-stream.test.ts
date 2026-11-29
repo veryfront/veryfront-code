@@ -1,3 +1,5 @@
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { checkRunOutputLimit } from "#veryfront/task/run-output-limit.ts";
 import { createExecutorChannel } from "../executor/channel.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
@@ -13,6 +15,49 @@ const frame = (value: JsonValue, index: number) => ({
   message: { type: "data" as const, id: 1, index, value },
 });
 describe("project run output transport", () => {
+  it("preserves large-array output while leaving request node limits unchanged", async () => {
+    const output = Array(100000).fill(0);
+    assertEquals(checkRunOutputLimit(output), null);
+    assertEquals(snapshotBoundedJsonValue({ result: output }).success, false);
+    const result = { body: { result: output } };
+    assertEquals(
+      await decodeProjectRunOutput(encodeProjectRunOutput(Promise.resolve(result))),
+      result,
+    );
+  });
+  it("preserves serializable nesting and keys beyond request-only ceilings", async () => {
+    let deep: JsonValue = null;
+    for (let index = 0; index < 300; index++) deep = { child: deep };
+    const result = { body: { result: { ["k".repeat(20000)]: deep } } };
+    assertEquals(checkRunOutputLimit(result.body.result), null);
+    assertEquals(
+      await decodeProjectRunOutput(encodeProjectRunOutput(Promise.resolve(result))),
+      result,
+    );
+  });
+  it("does not invoke inherited serialization hooks after authored code executes", async () => {
+    const prior = Object.getOwnPropertyDescriptor(Array.prototype, "toJSON");
+    let calls = 0;
+    Object.defineProperty(Array.prototype, "toJSON", {
+      configurable: true,
+      value() {
+        calls++;
+        return "forged";
+      },
+    });
+    try {
+      const result = { body: { result: [1, 2, 3] } };
+      assertEquals(
+        await decodeProjectRunOutput(encodeProjectRunOutput(Promise.resolve(result))),
+        result,
+      );
+      assertEquals(calls, 0);
+    } finally {
+      if (prior) Object.defineProperty(Array.prototype, "toJSON", prior);
+      else Reflect.deleteProperty(Array.prototype, "toJSON");
+    }
+  });
+
   it("delivers a near-limit result through real channels with bounded frames and stream credit", async () => {
     const result = { body: { result: "x".repeat(1024 * 1024 - 24) } };
     const toServer = new TransformStream<Uint8Array, Uint8Array>();
@@ -54,10 +99,10 @@ describe("project run output transport", () => {
       assert(count > 1);
     });
   }
-  it("refuses oversized results without reducing the existing accepted output budget", async () => {
+  it("keeps the existing aggregate transport byte budget", async () => {
     await assertRejects(() =>
       decodeProjectRunOutput(
-        encodeProjectRunOutput(Promise.resolve({ body: "x".repeat(1024 * 1024 + 1) })),
+        encodeProjectRunOutput(Promise.resolve({ body: "x".repeat(4 * 1024 * 1024 + 1) })),
       )
     );
   });

@@ -96,6 +96,17 @@ function fixture(execute?: (signal: AbortSignal) => Promise<JsonValue>, body = r
   };
 }
 describe("captured project run operation authority", () => {
+  it("returns supported high-node-count output through the installed runtime", async () => {
+    const result = { success: true, result: Array(100000).fill(0) };
+    const f = fixture(() => Promise.resolve(result));
+    try {
+      assertEquals(await f.call(), result);
+      assertEquals(f.calls(), 1);
+    } finally {
+      await f.runtime.close();
+    }
+  });
+
   it("uses a detached captured configuration once", async () => {
     const f = fixture();
     f.config.variables.SETTING = "changed";

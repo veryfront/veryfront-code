@@ -1,3 +1,4 @@
+import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { encodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -13,7 +14,10 @@ import type { HostedExecutorSessionPool } from "#veryfront/agent/hosted/executor
 const projectId = "10000000-1000-4000-8000-100000000001",
   environmentId = "20000000-2000-4000-8000-200000000002",
   releaseId = "30000000-3000-4000-8000-300000000003";
-async function fixture(mode: "ok" | "missing-source" | "denied" | "stopped" = "ok") {
+async function fixture(
+  mode: "ok" | "missing-source" | "denied" | "stopped" = "ok",
+  outputResult: JsonValue = { result: "done" },
+) {
   const reference = {
     version: 1 as const,
     projectId,
@@ -94,7 +98,7 @@ async function fixture(mode: "ok" | "missing-source" | "denied" | "stopped" = "o
             order.push(name);
             assertEquals(body, { attemptId, rawBody: raw });
             return encodeProjectRunOutput(
-              Promise.resolve({ status: 200, headers: [], body: { result: "done" } }),
+              Promise.resolve({ status: 200, headers: [], body: outputResult }),
             );
           },
         }),
@@ -168,6 +172,22 @@ async function fixture(mode: "ok" | "missing-source" | "denied" | "stopped" = "o
   };
 }
 describe("installed project-run dispatcher", () => {
+  it("preserves supported array output through broker HTTP response validation", async () => {
+    const output = { result: Array(100000).fill(0) };
+    const f = await fixture("ok", output);
+    const broker = createInstalledProjectRunBroker({
+      ...f.options,
+      pool: { maxActive: 1, createSession: f.options.sessions.start.bind(f.options.sessions) },
+    });
+    try {
+      const response = await broker.handle(f.request, f.context);
+      assertEquals(response.status, 200);
+      assertEquals(await response.json(), output);
+    } finally {
+      await broker.close();
+    }
+  });
+
   it("answers signed run-only metadata using the same registry with no execution effects", async () => {
     const f = await fixture();
     const reference = f.options.configurationReferences.references[0];
