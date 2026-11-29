@@ -3,9 +3,15 @@
 // belongs in the semantic integration suite rather than a unit module.
 import "#veryfront/schemas/_test-setup.ts";
 import { agent as createAgent } from "#veryfront/agent";
+import {
+  executeLocalChild,
+  observeAdmittedAgentToolCalls,
+} from "#veryfront/agent/composition/local-child-execution.ts";
 import { buildAgentDelegateTools } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import type { Message } from "#veryfront/agent/types.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import { createDelegatedChildRunScope } from "#veryfront/internal-agents/delegated-child-run.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
   createRuntimeAgentStreamResponse,
@@ -303,4 +309,63 @@ describe("runs below a delegated child run", () => {
       "every child run request must use the run API origin",
     );
   });
+
+  for (const ending of ["the run's delegation scope closes", "the run is aborted"] as const) {
+    it(`stops waiting to admit a child run when ${ending}`, async () => {
+      let attempts = 0;
+      let ranInProcess = false;
+      const firstAttempt = Promise.withResolvers<void>();
+      const run = new AbortController();
+      const scope = createDelegatedChildRunScope({
+        apiUrl: API_URL,
+        inferenceApiUrl: INFERENCE_URL,
+        projectId: PROJECT_ID,
+        parentRunId: PARENT_ID,
+        authToken: "parent-invocation",
+        terminalToken: PARENT_TERMINAL,
+        toolStartWaitMs: 1_500,
+        // The delegating tool call is never recorded, so every admission conflicts.
+        fetch: (() => {
+          attempts++;
+          firstAttempt.resolve();
+          return Promise.resolve(Response.json({ status: 409 }, { status: 409 }));
+        }) as typeof fetch,
+      }, run.signal);
+      const toolInput = { input: "What is the balance?" };
+      const outcome = scope.run(async () => {
+        await observeAdmittedAgentToolCalls(
+          {
+            id: "assistant-turn-1",
+            role: "assistant",
+            parts: [{
+              type: "tool-call",
+              toolCallId: "delegate-1",
+              toolName: "agent_billing",
+              args: toolInput,
+            }],
+          } as unknown as Message,
+        );
+        return await executeLocalChild({
+          agentId: "billing",
+          input: toolInput.input,
+          toolName: "agent_billing",
+          toolInput,
+          context: { toolCallId: "delegate-1" },
+          execute: () => {
+            ranInProcess = true;
+            return Promise.resolve({ text: "in-process answer", status: "completed" });
+          },
+        });
+      }).then(() => "admitted", () => "refused");
+
+      await firstAttempt.promise;
+      if (ending === "the run is aborted") run.abort();
+      else scope.close();
+      const attemptsAtEnd = attempts;
+
+      assertEquals(await outcome, "refused");
+      assertEquals(attempts, attemptsAtEnd, "no admission may be sent after the run ended");
+      assertEquals(ranInProcess, false);
+    });
+  }
 });

@@ -83,6 +83,8 @@ export function createDelegatedChildRunScope(
   signal: AbortSignal,
 ): DelegatedChildRunScope {
   const lifetime = new AbortController();
+  // Delegated work ends with the run or with its scope, whichever ends first.
+  const active = AbortSignal.any([signal, lifetime.signal]);
   const admittedTools = new Map<string, { name: string; agentId: string | undefined }>();
   const executions = new Map<string, Promise<LocalChildResult>>();
   // The run's credentials leave only for the bound API origin and never follow a redirect.
@@ -120,7 +122,7 @@ export function createDelegatedChildRunScope(
           tool_call_id: toolCallId,
           input: { text: invocation.input },
         }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(ADMISSION_TIMEOUT_MS)]),
+        signal: AbortSignal.any([active, AbortSignal.timeout(ADMISSION_TIMEOUT_MS)]),
       });
     // The API admits a child only after it recorded the delegating tool call, and
     // that record can still be on its way from this run's stream. A conflict is
@@ -132,7 +134,7 @@ export function createDelegatedChildRunScope(
       const remaining = waitEndsAt - Date.now();
       if (remaining <= 0) break;
       await response.body?.cancel();
-      await delay(Math.min(retryDelay, TOOL_START_RETRY_MAX_DELAY_MS, remaining), signal);
+      await delay(Math.min(retryDelay, TOOL_START_RETRY_MAX_DELAY_MS, remaining), active);
       response = await admit();
     }
     const child = await acceptWorkflowInheritedRunAdmission(response, {
@@ -173,7 +175,7 @@ export function createDelegatedChildRunScope(
         });
         return { success: output.status !== "error", output, executionTime: 0 };
       },
-      signal,
+      active,
     );
     if (!result.success) throw new Error(result.error ?? "Delegated agent failed");
     return "terminalReceipt" in child && child.terminalReceipt.outputFormat === "text-data-v1"
@@ -182,7 +184,7 @@ export function createDelegatedChildRunScope(
   };
 
   const execute = async (invocation: LocalChildInvocation): Promise<LocalChildResult> => {
-    signal.throwIfAborted();
+    active.throwIfAborted();
     if (!authority || !send) {
       throw ORCHESTRATION_ERROR.create({
         detail: "This run cannot start a delegated agent run",
