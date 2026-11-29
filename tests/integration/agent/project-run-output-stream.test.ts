@@ -1,12 +1,18 @@
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { checkRunOutputLimit } from "#veryfront/task/run-output-limit.ts";
-import { createExecutorChannel } from "../executor/channel.ts";
+import { createExecutorChannel } from "#veryfront/agent/executor/channel.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
-import { encodeExecutorFrame, EXECUTOR_MAX_FRAME_BYTES } from "../executor/protocol.ts";
-import { decodeProjectRunOutput, encodeProjectRunOutput } from "./project-run-output-stream.ts";
+import {
+  encodeExecutorFrame,
+  EXECUTOR_MAX_FRAME_BYTES,
+} from "#veryfront/agent/executor/protocol.ts";
+import {
+  decodeProjectRunOutput,
+  encodeProjectRunOutput,
+} from "#veryfront/agent/hosted/project-run-output-stream.ts";
 const binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
 const frame = (value: JsonValue, index: number) => ({
   version: 1 as const,
