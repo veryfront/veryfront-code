@@ -163,6 +163,50 @@ async function run(
   });
 }
 
+// Runs the pin dispatch job's payload step against a record holding `existing`.
+async function payload(
+  existing: unknown,
+  env: Record<string, string> = {},
+): Promise<{ code: number; payload: string; gh: string[] }> {
+  const job = asRecord((await jobs())["dispatch-framework-pins"], "dispatch-framework-pins");
+  assert(Array.isArray(job.steps));
+  const step = job.steps.map((entry) => asRecord(entry, "pin dispatch step"))
+    .find((entry) => entry.id === "payload");
+  const stepEnv = asRecord(step?.env, "payload env");
+  return await withTempDir(async (dir) => {
+    const bin = `${dir}/bin`, state = `${dir}/state`;
+    for (const path of [bin, state, `${dir}/runner`]) await Deno.mkdir(path);
+    await Deno.writeTextFile(`${bin}/gh`, FAKE_GH, { mode: 0o755 });
+    if (existing !== undefined) {
+      await Deno.writeTextFile(
+        `${state}/body`,
+        typeof existing === "string" ? existing : JSON.stringify(existing),
+      );
+    }
+    const output = await new Deno.Command("bash", {
+      args: ["-c", String(step?.run)],
+      env: {
+        PATH: `${bin}:${Deno.env.get("PATH")}`,
+        STATE: state,
+        RECORD_TAG: String(stepEnv.RECORD_TAG),
+        VERSION,
+        RUNNER_TEMP: `${dir}/runner`,
+        GITHUB_OUTPUT: `${dir}/output`,
+        ...env,
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const gh = (await Deno.readTextFile(`${state}/gh.log`).catch(() => "")).trim().split("\n")
+      .filter(Boolean);
+    return {
+      code: output.code,
+      payload: await Deno.readTextFile(`${dir}/output`).catch(() => ""),
+      gh,
+    };
+  });
+}
+
 function stderr(result: Run): string {
   return new TextDecoder().decode(result.output.stderr);
 }
@@ -225,7 +269,11 @@ describe("current release record", () => {
       stored_version: "${{ steps.record.outputs.stored_version }}",
     });
     assertEquals(step0(record).id, "record");
-    assertEquals(job.permissions, {});
+    // One group holds the record job and every dispatch, so the record cannot
+    // be replaced between the dispatch job's check and its dispatch.
+    assertEquals(job.concurrency, record.concurrency);
+    assertEquals(job.concurrency, { group: "veryfront-current-release", queue: "max" });
+    assertEquals(job.permissions, { contents: "read" });
     const strategy = asRecord(job.strategy, "pin dispatch strategy");
     assertEquals(strategy["fail-fast"], false);
     assertEquals(asRecord(strategy.matrix, "pin dispatch matrix").repository, [
@@ -238,6 +286,13 @@ describe("current release record", () => {
     assert(Array.isArray(job.steps));
     const steps = job.steps.map((step) => asRecord(step, "pin dispatch step"));
     const token = steps.find((step) => step.id === "release-app-token");
+    for (const name of ["Create release GitHub App token", "Trigger framework pin"]) {
+      assertEquals(
+        steps.find((step) => step.name === name)?.if,
+        "${{ steps.payload.outputs.payload != '' }}",
+        `${name} must wait for a payload`,
+      );
+    }
     assertEquals(
       asRecord(token?.with, "pin dispatch token inputs").repositories,
       "${{ matrix.repository }}",
@@ -278,6 +333,40 @@ describe("current release record", () => {
         `${repository} is dispatched outside the registry gate`,
       );
     }
+  });
+
+  it("builds a pin payload only while the record still names this run's release", async () => {
+    const current = await payload(await complete(VERSION));
+    assertEquals(current.code, 0);
+    assertEquals(current.payload, `payload={"version":"${VERSION}"}\n`);
+    assertEquals(current.gh, ["release view current-release --json body --jq .body"]);
+
+    // A later run replaced the record while this one waited: succeed, announce nothing.
+    for (const other of ["0.1.5-rc.11", "0.1.5-rc.9"]) {
+      const moved = await payload(await complete(other));
+      assertEquals(moved.code, 0);
+      assertEquals(moved.payload, "");
+    }
+
+    // Anything that leaves the stored version unknown stops the job.
+    for (
+      const broken of [
+        () => payload(undefined),
+        () => payload("not json"),
+        () => payload({ schema_version: 1 }),
+        () => payload({ version: 1 }),
+        () => payload(undefined, { GH_VIEW_ERROR: "HTTP 502: Bad Gateway" }),
+      ]
+    ) {
+      const result = await broken();
+      assert(result.code !== 0);
+      assertEquals(result.payload, "");
+    }
+
+    const empty = await payload(await complete(VERSION), { VERSION: "" });
+    assert(empty.code !== 0);
+    assertEquals(empty.payload, "");
+    assertEquals(empty.gh, [], "an empty version stops before the record is read");
   });
 
   it("creates the record from provenance that matches the published tarball", async () => {
