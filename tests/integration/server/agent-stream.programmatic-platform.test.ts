@@ -3,6 +3,7 @@ import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/as
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import type { RemoteToolSource } from "#veryfront/tool";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { withVeryfrontPlatformRemoteTools } from "#veryfront/server/handlers/request/agent-stream.handler.ts";
@@ -275,13 +276,17 @@ describe("programmatic platform source availability", () => {
 
   it("binds writer authority to the dispatched run's own project calls", async () => {
     await withPlatformTransport(async (calls) => {
-      const configure = (terminalAuthority: { token: string; runId: string } | null) =>
+      const configure = (
+        terminalAuthority: { token: string; runId: string } | null,
+        fileWriterRunId?: string,
+      ) =>
         withVeryfrontPlatformRemoteTools({
           agent: createAgentWithConfig("author", { tools: { veryfront__get_file: true } }),
           token: "test-user",
           projectId: "project-1",
           terminalAuthority,
           fileWriterToken: "test-writer",
+          ...(fileWriterRunId ? { fileWriterRunId } : {}),
         });
       const sourceOf = (agent: Awaited<ReturnType<typeof configure>>) => {
         const sources = Reflect.get(agent.config, "__vfRemoteToolSources") as RemoteToolSource[];
@@ -290,30 +295,44 @@ describe("programmatic platform source availability", () => {
       };
       const eventToken = () =>
         (calls.at(-1)!.headers as Headers).get("X-Veryfront-Run-Event-Token");
-      const source = sourceOf(await configure({ token: "test-terminal", runId: "run-1" }));
-      await source.executeTool(
-        "veryfront__get_file",
-        {},
-        createTerminalRunControl({ runId: "run-1" }).context,
-      );
-      assertEquals(calls.at(-1)!.name, "get_file");
-      assertEquals(eventToken(), "test-writer");
+      const terminal = { token: "test-terminal", runId: "run-1" };
+      // The binding follows the dispatched run, with or without a terminal authority.
       for (
-        const context of [
-          { runId: "run-1" },
-          createTerminalRunControl({ runId: "child-run" }).context,
+        const bound of [
+          await configure(terminal),
+          await configure(terminal, "run-1"),
+          await configure(null, "run-1"),
         ]
       ) {
-        await source.executeTool("veryfront__get_file", {}, context);
-        assertEquals(eventToken(), null);
+        const source = sourceOf(bound);
+        const root = createTerminalRunControl({ runId: "run-1" }).context;
+        await source.executeTool("veryfront__get_file", {}, root);
+        assertEquals(calls.at(-1)!.name, "get_file");
+        assertEquals(eventToken(), "test-writer");
+        const child = createTerminalRunControl({ runId: "child-run" }).context;
+        const delegated = bindRuntimeRemoteToolSourcesToCredentialOwner([source], root)![0]!;
+        for (
+          const [tools, context] of [
+            [source, { runId: "run-1" }],
+            [source, child],
+            [delegated, child],
+          ] as const
+        ) {
+          await tools.executeTool("veryfront__get_file", {}, context);
+          assertEquals(eventToken(), null);
+        }
       }
-      const unbound = sourceOf(await configure(null));
-      await unbound.executeTool(
-        "veryfront__get_file",
-        {},
-        createTerminalRunControl({ runId: "run-1" }).context,
-      );
-      assertEquals(eventToken(), null);
+      // No dispatched run, or two that disagree, leaves the writer unbound.
+      for (const unbound of [await configure(null), await configure(terminal, "run-2")]) {
+        for (const runId of ["run-1", "run-2"]) {
+          await sourceOf(unbound).executeTool(
+            "veryfront__get_file",
+            {},
+            createTerminalRunControl({ runId }).context,
+          );
+          assertEquals(eventToken(), null);
+        }
+      }
     });
   });
 });
