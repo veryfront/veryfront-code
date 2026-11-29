@@ -121,4 +121,24 @@ describe("hosted project MCP writer authority", () => {
     const { sent } = await callPlatform(platformSource("event-token"), rootContext(), "create_run");
     assertEquals(sent?.eventToken, null);
   });
+
+  for (
+    const name of [
+      "append_run_events",
+      "create_run_event_token",
+      "create_run_heartbeat",
+      "veryfront__append_run_events",
+      "veryfront__create_run_event_token",
+      "veryfront__create_run_heartbeat",
+    ]
+  ) {
+    it(`keeps ${name} off the event authority route`, async () => {
+      const { sent, denied } = await callPlatform(
+        platformSource("event-token"),
+        rootContext(),
+        name,
+      );
+      assertEquals([sent?.eventToken, denied], [null, true]);
+    });
+  }
 });

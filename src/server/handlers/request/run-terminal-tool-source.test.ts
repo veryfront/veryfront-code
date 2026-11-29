@@ -242,6 +242,24 @@ describe("canonical file mutation authority", () => {
       assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), "current-writer");
     });
 
+    it("keeps run event log tools off the event authority route", async () => {
+      const { calls, source } = writerSource();
+      for (
+        const name of [
+          "append_run_events",
+          "create_run_event_token",
+          "create_run_heartbeat",
+          "veryfront__append_run_events",
+          "veryfront__create_run_event_token",
+          "veryfront__create_run_heartbeat",
+        ]
+      ) {
+        await source.executeTool(name, {}, rootContext());
+        assertEquals(calls.at(-1)!.name, name);
+        assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+      }
+    });
+
     it("keeps create_run and terminal calls off the event authority route", async () => {
       const { calls, source } = writerSource();
       for (const name of ["create_run", "veryfront__create_run"]) {

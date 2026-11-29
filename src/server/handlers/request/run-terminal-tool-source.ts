@@ -1,4 +1,7 @@
-import { isCanonicalFileMutationTool } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  isCanonicalFileMutationTool,
+  isRunEventWriterTool,
+} from "#veryfront/tool/platform-tool-policy.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -28,8 +31,10 @@ import {
 /**
  * Builds the platform MCP source for one control-plane run. The API-minted
  * terminal credential is attached only to finalize calls from the dispatched
- * run's own terminal control. Delegates retain ordinary run-bound authorization
- * without inheriting terminal authority.
+ * run's own terminal control. When a file writer is bound to a run and project,
+ * that run's own project calls, reads included, carry its event authority;
+ * canonical file mutations always do. Delegates retain ordinary run-bound
+ * authorization without inheriting terminal or event authority.
  */
 export function createRunPlatformToolSource(
   config: RemoteMCPToolSourceConfig & { headers: Record<string, string> },
@@ -68,14 +73,15 @@ export function createRunPlatformToolSource(
     });
   }
   const retainedMutationSource = mutationSource;
-  // Project mutations by the verified current run need its exact-run event authority.
-  // Delegates, other runs and other projects stay on the ordinary source, and
-  // create_run keeps its own admission route.
+  // Project calls by the verified current run, reads included, carry its exact-run
+  // event authority so that project mutations are accepted. Delegates, other runs
+  // and other projects stay on the ordinary source, create_run keeps its own
+  // admission route, and run event log tools stay runtime-only.
   const isCurrentRunProjectCall = (name: string, context: ToolExecutionContext | undefined) =>
     !!fileWriter?.runId && !!fileWriter.projectId &&
     context?.projectId === fileWriter.projectId && context.runId === fileWriter.runId &&
     hasCurrentTerminalRunCredentialAuthority(context) &&
-    name !== "create_run" && name !== "veryfront__create_run";
+    name !== "create_run" && name !== "veryfront__create_run" && !isRunEventWriterTool(name);
   const fileSource: RemoteToolSource = retainedMutationSource
     ? {
       id: ordinary.id,
