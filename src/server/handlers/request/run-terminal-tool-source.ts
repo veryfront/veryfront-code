@@ -76,12 +76,14 @@ export function createRunPlatformToolSource(
   // Project calls by the verified current run, reads included, carry its exact-run
   // event authority so that project mutations are accepted. Delegates, other runs
   // and other projects stay on the ordinary source, create_run keeps its own
-  // admission route, and run event log tools stay runtime-only.
+  // admission route, and run event log tools stay runtime-only. Terminal tools
+  // never take this route, with or without a terminal authority to send instead.
   const isCurrentRunProjectCall = (name: string, context: ToolExecutionContext | undefined) =>
     !!fileWriter?.runId && !!fileWriter.projectId &&
     context?.projectId === fileWriter.projectId && context.runId === fileWriter.runId &&
     hasCurrentTerminalRunCredentialAuthority(context) &&
-    name !== "create_run" && name !== "veryfront__create_run" && !isRunEventWriterTool(name);
+    name !== "create_run" && name !== "veryfront__create_run" && !isRunEventWriterTool(name) &&
+    !isTerminalRunToolName(name);
   const fileSource: RemoteToolSource = retainedMutationSource
     ? {
       id: ordinary.id,
