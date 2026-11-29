@@ -22,7 +22,7 @@ export async function createProjectRunApiHttpsFixture(
     { mode: 0o600 },
   );
   try {
-    execFileSync("openssl", [
+    execFileSync("/usr/bin/openssl", [
       "req",
       "-x509",
       "-newkey",
