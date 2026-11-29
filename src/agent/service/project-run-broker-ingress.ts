@@ -29,6 +29,7 @@ const consumed = new WeakSet<Request>();
 export async function prepareProjectRunBrokerIngress(
   request: Request,
   context: Pick<HandlerContext, "adapter" | "projectSlug" | "projectId">,
+  options: { signal?: AbortSignal; readTimeoutMs?: number } = {},
 ) {
   if (consumed.has(request)) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
   // Reserve synchronously before signature IO: concurrent callers cannot read/consume twice.
@@ -41,7 +42,7 @@ export async function prepareProjectRunBrokerIngress(
   }
   let verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
   if (!verified) {
-    await prepareControlPlaneExecuteIngress(request, context);
+    await prepareControlPlaneExecuteIngress(request, context, options);
     verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
   }
   if (!verified) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
@@ -58,6 +59,7 @@ export async function prepareProjectRunBrokerIngress(
   }
   const requestSha256 = await computeHash(verified.rawBody);
   request.signal.throwIfAborted();
+  options.signal?.throwIfAborted();
   if (verified.claims.exp <= Date.now() / 1000) {
     throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
   }

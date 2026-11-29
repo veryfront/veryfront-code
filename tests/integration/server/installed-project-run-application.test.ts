@@ -1,5 +1,5 @@
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
-import "#veryfront/schemas/_test-setup.ts";
+import { ensureTestSchemaValidator } from "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, withEnv } from "#veryfront/testing";
@@ -9,7 +9,10 @@ import {
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import { createHash } from "node:crypto";
-import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
+import {
+  createControlPlaneSignature,
+  createCtx,
+} from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 const projectId = "10000000-1000-4000-8000-100000000001",
   environmentId = "20000000-2000-4000-8000-200000000002",
@@ -370,5 +373,122 @@ Deno.test("project header hooks cannot observe credentials during run request re
     );
     projectIsolation.shutdown();
     await Deno.remove(projectDir, { recursive: true });
+  }
+});
+
+Deno.test("broker shutdown cancels unfinished pre-authentication bodies without allocation", async () => {
+  ensureTestSchemaValidator();
+  const { createInstalledProjectRunBroker } = await import(
+    "#veryfront/server/isolated-http/installed-project-run-broker.ts"
+  );
+  const { sealIngressCredentials } = await import(
+    "#veryfront/security/http/ingress-credentials.ts"
+  );
+  const entered = Promise.withResolvers<void>(), caller = new AbortController();
+  let canceled = false, rescued = false, effects = 0;
+  const broker = createInstalledProjectRunBroker({
+    installations: [{ image: `registry.test/source@sha256:${"a".repeat(64)}`, configuration }],
+    configurationReferences: { version: 1, references: [reference] },
+    apiUrl: "https://api.example.test",
+    expectedBrokerInstanceId: "broker",
+    allocator: {} as never,
+    connectTransport: (() => {
+      effects++;
+      throw new Error("Must not connect");
+    }) as never,
+    fetch: (() => {
+      effects++;
+      throw new Error("Must not admit");
+    }) as typeof fetch,
+    pool: {
+      maxActive: 1,
+      createSession: () => {
+        effects++;
+        throw new Error("Must not allocate");
+      },
+    },
+  });
+  const request = sealIngressCredentials(
+    new Request(`https://project.example.test/api/control-plane/runs/${runId}/execute`, {
+      method: "POST",
+      signal: caller.signal,
+      headers: {
+        authorization: `Bearer ${credentials.invocationToken}`,
+        "x-veryfront-run-event-token": credentials.eventToken,
+        "x-veryfront-control-plane-jws": credentials.signature,
+      },
+      body: new ReadableStream({
+        pull() {
+          entered.resolve();
+        },
+        cancel() {
+          canceled = true;
+        },
+      }, { highWaterMark: 0 }),
+    }),
+  );
+  const refusal = assertRejects(() =>
+    broker.handle(request, { ...createCtx("unused-public-key"), projectId, projectSlug: "project" })
+  );
+  let rescue: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await entered.promise;
+    rescue = setTimeout(() => {
+      rescued = true;
+      caller.abort();
+    }, 300);
+    await broker.close();
+    await refusal;
+    assertEquals(
+      rescued,
+      false,
+      "Shutdown retained an unfinished unverified body until caller rescue",
+    );
+    assertEquals(canceled, true);
+    assertEquals(effects, 0);
+    assertEquals(broker.preparing, 0);
+  } finally {
+    if (rescue) clearTimeout(rescue);
+    caller.abort();
+    await refusal;
+    await broker.close();
+  }
+});
+
+Deno.test("pre-authentication project run bodies are canceled at the bounded host read timeout", async () => {
+  const { prepareControlPlaneExecuteIngress } = await import(
+    "#veryfront/internal-agents/control-plane-auth.ts"
+  );
+  const caller = new AbortController();
+  let canceled = false, rescued = false;
+  const request = new Request(
+    `https://project.example.test/api/control-plane/runs/${runId}/execute`,
+    {
+      method: "POST",
+      signal: caller.signal,
+      body: new ReadableStream({
+        cancel() {
+          canceled = true;
+        },
+      }, { highWaterMark: 0 }),
+    },
+  );
+  const rescue = setTimeout(() => {
+    rescued = true;
+    caller.abort();
+  }, 300);
+  try {
+    await assertRejects(() =>
+      prepareControlPlaneExecuteIngress(request, {
+        ...createCtx("unused-public-key"),
+        projectId,
+        projectSlug: "project",
+      }, { readTimeoutMs: 10 })
+    );
+    assertEquals(rescued, false, "The request body did not stop at its host read timeout");
+    assertEquals(canceled, true);
+  } finally {
+    clearTimeout(rescue);
+    caller.abort();
   }
 });

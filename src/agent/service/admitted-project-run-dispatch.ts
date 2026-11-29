@@ -19,6 +19,7 @@ const now = Date.now;
 /** Host-only dispatch ordering: verify, resolve fixed source, consume API admission, then allocate. */
 export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
   request: Request;
+  signal?: AbortSignal;
   context: Pick<HandlerContext, "adapter" | "projectSlug" | "projectId">;
   /** Fixed host configuration, never project request data. */
   apiUrl: string;
@@ -34,6 +35,7 @@ export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
   ): Promise<TResult>;
 }): Promise<TResult> {
   const request = input.request, context = input.context;
+  const signal = input.signal ? AbortSignal.any([request.signal, input.signal]) : request.signal;
   const resolveSource = input.resolveSource.bind(input), dispatch = input.dispatch.bind(input);
   const apiUrl = input.apiUrl, transport = input.fetch;
   const authorization = readIngressCredential(request, INGRESS_AUTHORIZATION_HEADER);
@@ -46,12 +48,12 @@ export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
   if (!authToken || (proxyToken !== null && proxyToken !== authToken)) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }
-  const selected = await prepareProjectRunBrokerIngress(request, context);
+  const selected = await prepareProjectRunBrokerIngress(request, context, { signal });
   const remaining = () => selected.signatureExpiresAtMs - now();
-  request.signal.throwIfAborted();
+  signal.throwIfAborted();
   if (remaining() <= 0) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
-  const source = await resolveSource(selected, request.signal);
-  request.signal.throwIfAborted();
+  const source = await resolveSource(selected, signal);
+  signal.throwIfAborted();
   const receipt = await claimProjectRunBrokerAdmission({
     apiUrl,
     authToken,
@@ -64,16 +66,16 @@ export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
     requestSha256: selected.requestSha256,
     runtimeConfiguration: selected.runtimeConfiguration,
     timeoutMs: Math.max(0, remaining()),
-    signal: request.signal,
+    signal,
     fetch: transport,
   });
-  request.signal.throwIfAborted();
+  signal.throwIfAborted();
   const expiresAtMs = Math.min(selected.signatureExpiresAtMs, receipt.expiresAtMs);
   if (expiresAtMs <= now()) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
   const monitor = createProjectRunOwnershipMonitor({
     initialExpiresAtMs: receipt.expiresAtMs,
     executionDeadlineAtMs: receipt.executionExpiresAtMs,
-    ownerSignal: request.signal,
+    ownerSignal: signal,
     observe: (signal) =>
       observeProjectRunBrokerAdmission({
         apiUrl,

@@ -429,6 +429,7 @@ const executeIngressReceipts = createPrivateWeakStore<Request, ExecuteIngressRec
 export async function prepareControlPlaneExecuteIngress(
   req: Request,
   ctx: Pick<HandlerContext, "adapter" | "projectSlug" | "projectId">,
+  options: { signal?: AbortSignal; readTimeoutMs?: number } = {},
 ): Promise<void> {
   const path = new URL(req.url).pathname;
   const match = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/.exec(path);
@@ -440,9 +441,20 @@ export async function prepareControlPlaneExecuteIngress(
     throw new ControlPlaneRequestError(401, "Control-plane project context is unavailable");
   }
   const runId = match[1];
+  const timeoutMs = options.readTimeoutMs ?? 5000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 30000) {
+    throw new TypeError("Invalid project run ingress body timeout");
+  }
+  const readSignal = AbortSignal.any([
+    req.signal,
+    AbortSignal.timeout(timeoutMs),
+    ...(options.signal ? [options.signal] : []),
+  ]);
   let rawBody: string;
   try {
-    rawBody = await readInternalAgentRequestBody(req, INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES);
+    rawBody = await readInternalAgentRequestBody(req, INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES, {
+      signal: readSignal,
+    });
   } catch (error) {
     if (
       error instanceof InternalAgentRequestBodyTooLargeError ||

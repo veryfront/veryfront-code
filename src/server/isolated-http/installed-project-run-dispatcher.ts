@@ -65,6 +65,7 @@ export function createInstalledProjectRunDispatcher(options: {
     });
     return dispatchAdmittedProjectRun({
       request,
+      signal: ownerSignal,
       context,
       apiUrl,
       fetch: transport,
