@@ -1,0 +1,181 @@
+import { instrumentConversationRunFetch } from "#veryfront/agent/conversation/durable.ts";
+import {
+  acceptWorkflowInheritedRunAdmission,
+  hostedInheritedInferenceModelResolver,
+  RUN_TERMINAL_TOKEN_HEADER,
+} from "#veryfront/agent/hosted/terminal-credential.ts";
+import {
+  readInheritedLocalChildResult,
+  runInheritedLocalAgent,
+} from "#veryfront/agent/composition/inherited-local-agent.ts";
+import {
+  type LocalChildInvocation,
+  type LocalChildResult,
+  withLocalChildExecution,
+} from "#veryfront/agent/composition/local-child-execution.ts";
+import { ORCHESTRATION_ERROR } from "#veryfront/errors";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
+
+const hostFetch = globalThis.fetch;
+const stringify = JSON.stringify;
+const ADMISSION_TIMEOUT_MS = 15_000;
+
+/** Host-verified binding a run needs before a delegated agent can run as its child. */
+export interface DelegatedChildRunAuthority {
+  apiUrl: string;
+  projectId: string;
+  /** Canonical id of the run that delegates. */
+  parentRunId: string;
+  authToken: string;
+  terminalToken: string;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface DelegatedChildRunScope {
+  /** Run the delegating agent so that its delegate calls execute as child runs. */
+  run<T>(operation: () => Promise<T>): Promise<T>;
+  /** End the scope; later delegate calls are refused. */
+  close(): void;
+}
+
+function delegatedAgentId(toolName: string, input: unknown): string | undefined {
+  if (
+    input && typeof input === "object" && "agent_id" in input && typeof input.agent_id === "string"
+  ) {
+    return input.agent_id.trim();
+  }
+  return toolName.startsWith("agent_") ? toolName.slice(6) : undefined;
+}
+
+/**
+ * Bind a run's delegate calls to child runs of their own.
+ *
+ * Each delegate call is admitted as a child of the delegating run and the
+ * delegated agent executes as that child, with the child's model access. A call
+ * that cannot be admitted fails; it never runs inside the delegating run.
+ */
+export function createDelegatedChildRunScope(
+  authority: DelegatedChildRunAuthority | undefined,
+  signal: AbortSignal,
+): DelegatedChildRunScope {
+  const lifetime = new AbortController();
+  const admittedTools = new Map<string, { name: string; agentId: string | undefined }>();
+  const executions = new Map<string, Promise<LocalChildResult>>();
+  const send = authority ? instrumentConversationRunFetch(authority.fetch ?? hostFetch) : undefined;
+
+  const runChild = async (
+    binding: DelegatedChildRunAuthority,
+    transport: typeof globalThis.fetch,
+    toolCallId: string,
+    invocation: LocalChildInvocation,
+    onAdmitted: () => void,
+  ): Promise<LocalChildResult> => {
+    const response = await transport(`${binding.apiUrl}/runs`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${binding.authToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/vnd.veryfront.inherited-run+json",
+        "Idempotency-Key": `inherited:${await computeHash(
+          `${binding.parentRunId}:${toolCallId}`,
+        )}`,
+        "X-Veryfront-Run-Execution-Mode": "inherited",
+        [RUN_TERMINAL_TOKEN_HEADER]: binding.terminalToken,
+      },
+      body: stringify({
+        project_id: binding.projectId,
+        target: { type: "agent", id: invocation.agentId },
+        parent_run_id: binding.parentRunId,
+        tool_call_id: toolCallId,
+        input: { text: invocation.input },
+      }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(ADMISSION_TIMEOUT_MS)]),
+    });
+    const child = await acceptWorkflowInheritedRunAdmission(response, {
+      projectId: binding.projectId,
+      parentRunId: binding.parentRunId,
+      agentId: invocation.agentId,
+      apiUrl: binding.apiUrl,
+      fetch: transport,
+    });
+    onAdmitted();
+    const result = await runInheritedLocalAgent(
+      child,
+      { projectId: binding.projectId, apiUrl: binding.apiUrl, fetch: transport },
+      async (childSignal, onEvent) => {
+        if ("terminalReceipt" in child) {
+          throw ORCHESTRATION_ERROR.create({ detail: "Delegated agent run already finished" });
+        }
+        const resolveModelRuntime = hostedInheritedInferenceModelResolver(child, {
+          signal: childSignal,
+        });
+        if (!resolveModelRuntime) {
+          throw ORCHESTRATION_ERROR.create({
+            detail: "Delegated agent run has no model access of its own",
+          });
+        }
+        const output = await invocation.execute({
+          signal: childSignal,
+          runId: child.runId,
+          onEvent,
+          resolveModelRuntime,
+        });
+        return { success: output.status !== "error", output, executionTime: 0 };
+      },
+      signal,
+    );
+    if (!result.success) throw new Error(result.error ?? "Delegated agent failed");
+    return "terminalReceipt" in child && child.terminalReceipt.outputFormat === "text-data-v1"
+      ? result.output as LocalChildResult
+      : readInheritedLocalChildResult(result.output);
+  };
+
+  const execute = async (invocation: LocalChildInvocation): Promise<LocalChildResult> => {
+    signal.throwIfAborted();
+    if (!authority || !send) {
+      throw ORCHESTRATION_ERROR.create({
+        detail: "This run cannot start a delegated agent run",
+      });
+    }
+    const toolCallId = invocation.context?.toolCallId;
+    const admitted = toolCallId ? admittedTools.get(toolCallId) : undefined;
+    if (
+      !toolCallId || !admitted || admitted.name !== invocation.toolName ||
+      admitted.agentId !== invocation.agentId
+    ) {
+      throw ORCHESTRATION_ERROR.create({
+        detail: "Delegated agent has no matching tool call",
+      });
+    }
+    const previous = executions.get(toolCallId);
+    if (previous !== undefined) return await previous;
+    let admissionAccepted = false;
+    const execution = runChild(authority, send, toolCallId, invocation, () => {
+      admissionAccepted = true;
+    }).finally(() => {
+      // A refused admission may be retried; an admitted child runs at most once.
+      if (!admissionAccepted && executions.get(toolCallId) === execution) {
+        executions.delete(toolCallId);
+      }
+    });
+    executions.set(toolCallId, execution);
+    return await execution;
+  };
+
+  return {
+    run: (operation) =>
+      withLocalChildExecution(
+        execute,
+        operation,
+        // The delegating run persists its own stream; this scope only admits delegate calls.
+        async () => {},
+        (id, name, input) => {
+          admittedTools.set(id, { name, agentId: delegatedAgentId(name, input) });
+          return Promise.resolve();
+        },
+        undefined,
+        lifetime.signal,
+      ),
+    close: () => lifetime.abort(),
+  };
+}
