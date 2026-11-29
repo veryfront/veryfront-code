@@ -1,3 +1,4 @@
+import { runtimeAdmissionEndpoint } from "./runtime-admission-transport.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -47,6 +48,24 @@ const receipt = () => ({
 });
 
 describe("project-run broker admission", () => {
+  it("normalizes only trailing slashes, including slash-heavy host paths", () => {
+    for (const suffix of ["", "/", "/".repeat(20000)]) {
+      assertEquals(
+        runtimeAdmissionEndpoint(
+          `https://api.example/v3${suffix}`,
+          canonicalRunId,
+          "project-admission",
+        ),
+        `https://api.example/v3/runs/${canonicalRunId}/runtime/project-admission`,
+      );
+    }
+    const base = `https://api.example/${"/".repeat(20000)}tail`;
+    assertEquals(
+      runtimeAdmissionEndpoint(base, canonicalRunId, "admission"),
+      `${base}/runs/${canonicalRunId}/runtime/admission`,
+    );
+  });
+
   it("observes through the read-only endpoint without consuming again", async () => {
     let calls = 0;
     await observeProjectRunBrokerAdmission({

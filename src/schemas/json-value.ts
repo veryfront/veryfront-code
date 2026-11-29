@@ -235,6 +235,12 @@ function snapshotBoundedJsonWithSize(
     const maxNodes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_NODES;
     const maxDepth = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_DEPTH;
     const maxKeyBytes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_KEY_BYTES;
+    const containerPolicy: SnapshotContainerPolicy = {
+      maxNodes,
+      maxKeyBytes,
+      decodedBytes: maxSourceBytes !== undefined,
+      detachPrototypes,
+    };
     let nodeCount = 0;
     let serializedBytes = 0;
     let canonicalRoot: BoundedJsonValue | undefined;
@@ -302,8 +308,7 @@ function snapshotBoundedJsonWithSize(
           activeAncestors,
           addSerializedBytes,
           assign,
-          maxNodes,
-          detachPrototypes,
+          containerPolicy,
         );
       }
       return snapshotObject(
@@ -313,10 +318,7 @@ function snapshotBoundedJsonWithSize(
         activeAncestors,
         addSerializedBytes,
         assign,
-        maxSourceBytes !== undefined,
-        maxNodes,
-        maxKeyBytes,
-        detachPrototypes,
+        containerPolicy,
       );
     };
     while (stack.length > 0) {
@@ -341,6 +343,13 @@ function snapshotBoundedJsonWithSize(
   }
 }
 
+interface SnapshotContainerPolicy {
+  readonly maxNodes: number;
+  readonly maxKeyBytes: number;
+  readonly decodedBytes: boolean;
+  readonly detachPrototypes: boolean;
+}
+
 function snapshotArray(
   value: unknown[],
   frame: SnapshotVisitFrame,
@@ -348,9 +357,9 @@ function snapshotArray(
   activeAncestors: Set<object>,
   addSerializedBytes: (amount: number) => boolean,
   assign: (frame: SnapshotVisitFrame, canonical: BoundedJsonValue) => void,
-  maxNodes: number,
-  detachPrototypes: boolean,
+  policy: SnapshotContainerPolicy,
 ): InvalidSnapshotPath | null {
+  const { maxNodes, detachPrototypes } = policy;
   const ownKeys = reflectOwnKeys(value);
   const lengthDescriptor = reflectGetOwnPropertyDescriptor(value, "length");
   const length = lengthDescriptor && "value" in lengthDescriptor
@@ -404,11 +413,9 @@ function snapshotObject(
   activeAncestors: Set<object>,
   addSerializedBytes: (amount: number) => boolean,
   assign: (frame: SnapshotVisitFrame, canonical: BoundedJsonValue) => void,
-  decodedBytes: boolean,
-  maxNodes: number,
-  maxKeyBytes: number,
-  detachPrototypes: boolean,
+  policy: SnapshotContainerPolicy,
 ): InvalidSnapshotPath | null {
+  const { decodedBytes, maxNodes, maxKeyBytes, detachPrototypes } = policy;
   const prototype = reflectGetPrototypeOf(value);
   if (prototype !== OBJECT_PROTOTYPE && prototype !== null) {
     return invalidSnapshotPath(frame.path);

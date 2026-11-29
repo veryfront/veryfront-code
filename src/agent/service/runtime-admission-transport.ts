@@ -4,6 +4,23 @@ import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { readResponseBytesPrefix } from "#veryfront/utils/response-body.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 
+const admissionSlice = String.prototype.slice,
+  admissionApply = Reflect.apply,
+  admissionEncode = encodeURIComponent;
+
+/** Construct only the fixed runtime endpoints, with linear trailing-slash normalization. */
+export function runtimeAdmissionEndpoint(
+  apiUrl: string,
+  runId: string,
+  operation: "admission" | "project-admission" | "project-admission/observe",
+): string {
+  let end = apiUrl.length;
+  while (end > 0 && apiUrl[end - 1] === "/") end--;
+  return `${admissionApply(admissionSlice, apiUrl, [0, end])}/runs/${
+    admissionEncode(runId)
+  }/runtime/${operation}`;
+}
+
 /** One bounded claim. An ambiguous response never authorizes a retry or allocation. */
 export async function postRuntimeAdmission<T>(input: {
   url: string;

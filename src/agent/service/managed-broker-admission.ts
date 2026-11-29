@@ -1,4 +1,4 @@
-import { postRuntimeAdmission } from "./runtime-admission-transport.ts";
+import { postRuntimeAdmission, runtimeAdmissionEndpoint } from "./runtime-admission-transport.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { terminalRoute } from "../conversation/terminal-route.ts";
@@ -51,9 +51,7 @@ export async function claimManagedBrokerAdmission(input: {
     latestExternalEventSequence: input.latestExternalEventSequence,
   };
   await postRuntimeAdmission({
-    url: `${input.apiUrl.replace(/\/+$/, "")}/runs/${
-      encodeURIComponent(expected.canonicalRunId)
-    }/runtime/admission`,
+    url: runtimeAdmissionEndpoint(input.apiUrl, expected.canonicalRunId, "admission"),
     headers: {
       authorization: `Bearer ${input.authToken}`,
       "content-type": "application/json",

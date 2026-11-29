@@ -6,7 +6,7 @@ import {
   snapshotRuntimeConfigurationReference,
 } from "../runtime/runtime-configuration-reference.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
-import { postRuntimeAdmission } from "./runtime-admission-transport.ts";
+import { postRuntimeAdmission, runtimeAdmissionEndpoint } from "./runtime-admission-transport.ts";
 
 const getReceipt = defineSchema((v) =>
   v.object({
@@ -78,9 +78,11 @@ async function readProjectRunAdmission(
     throw new TypeError("Invalid paired run credential");
   }
   return postRuntimeAdmission({
-    url: `${input.apiUrl.replace(/\/+$/, "")}/runs/${
-      encodeURIComponent(expected.canonicalRunId)
-    }/runtime/project-admission${operation === "observe" ? "/observe" : ""}`,
+    url: runtimeAdmissionEndpoint(
+      input.apiUrl,
+      expected.canonicalRunId,
+      operation === "observe" ? "project-admission/observe" : "project-admission",
+    ),
     headers: {
       authorization: `Bearer ${authToken}`,
       "content-type": "application/json",
