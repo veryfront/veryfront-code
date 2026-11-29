@@ -84,7 +84,14 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
         const response = await application.handle(request);
         const body = await response.json();
         const responseHeaders: string[][] = [];
-        for (const name of ["content-type", "x-veryfront-runtime-id", "x-veryfront-runtime-mode"]) {
+        for (
+          const name of [
+            "content-type",
+            "x-veryfront-runtime-id",
+            "x-veryfront-runtime-name",
+            "x-veryfront-runtime-mode",
+          ]
+        ) {
           const value = response.headers.get(name);
           if (value !== null) responseHeaders.push([name, value]);
         }

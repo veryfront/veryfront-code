@@ -1,3 +1,4 @@
+import { getServiceRuntimeIdentity } from "#veryfront/agent/service/runtime-identity.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
 import { ensureTestSchemaValidator } from "#veryfront/schemas/_test-setup.ts";
@@ -223,8 +224,16 @@ Deno.test("installed captured project executes its source-file task with exact c
           0,
           "Project header hooks must not observe execution credentials",
         );
-        const response = result as { status: number; body: { success: boolean; result: unknown } };
+        const response = result as {
+          status: number;
+          headers: [string, string][];
+          body: { success: boolean; result: unknown };
+        };
         assertEquals(response.status, 200);
+        assertEquals(
+          new Headers(response.headers).get("x-veryfront-runtime-name"),
+          encodeURIComponent(getServiceRuntimeIdentity().name),
+        );
         assertEquals(response.body.success, true);
         assertEquals(response.body.result, { setting: "A", hostPathVisible: false });
         const httpOnly = await createExecutorHttpApplicationRuntime({

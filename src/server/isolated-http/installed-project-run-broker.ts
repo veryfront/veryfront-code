@@ -83,7 +83,12 @@ export function createInstalledProjectRunBroker(
           if (
             !Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" ||
             typeof pair[1] !== "string" ||
-            !["content-type", "x-veryfront-runtime-id", "x-veryfront-runtime-mode"].includes(
+            ![
+              "content-type",
+              "x-veryfront-runtime-id",
+              "x-veryfront-runtime-name",
+              "x-veryfront-runtime-mode",
+            ].includes(
               pair[0],
             )
           ) throw new TypeError("Invalid project run response header");

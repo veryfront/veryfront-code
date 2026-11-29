@@ -98,7 +98,11 @@ async function fixture(
             order.push(name);
             assertEquals(body, { attemptId, rawBody: raw });
             return encodeProjectRunOutput(
-              Promise.resolve({ status: 200, headers: [], body: outputResult }),
+              Promise.resolve({
+                status: 200,
+                headers: [["x-veryfront-runtime-name", "captured-runtime"]],
+                body: outputResult,
+              }),
             );
           },
         }),
@@ -248,6 +252,7 @@ describe("installed project-run dispatcher", () => {
       const response = await broker.handle(f.request, f.context);
       assertEquals(response.status, 200);
       assertEquals(response.headers.get("cache-control"), "no-store");
+      assertEquals(response.headers.get("x-veryfront-runtime-name"), "captured-runtime");
       assertEquals(await response.json(), { result: "done" });
       await broker.close();
       assertEquals(broker.active, 0);
@@ -295,7 +300,11 @@ describe("installed project-run dispatcher", () => {
   });
   it("selects the installed source then admits, installs, executes and releases", async () => {
     const f = await fixture();
-    assertEquals(await f.call(), { status: 200, headers: [], body: { result: "done" } });
+    assertEquals(await f.call(), {
+      status: 200,
+      headers: [["x-veryfront-runtime-name", "captured-runtime"]],
+      body: { result: "done" },
+    });
     assertEquals(f.order, [
       "admission",
       "allocate",
