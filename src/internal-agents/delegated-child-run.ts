@@ -20,6 +20,24 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 
 const stringify = JSON.stringify;
 const ADMISSION_TIMEOUT_MS = 15_000;
+const TOOL_START_WAIT_MS = 10_000;
+const TOOL_START_RETRY_MAX_DELAY_MS = 1_000;
+
+/** Resolve after `ms`, or reject as soon as `signal` aborts. */
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+}
 
 /** Host-verified binding a run needs before a delegated agent can run as its child. */
 export interface DelegatedChildRunAuthority {
@@ -27,6 +45,8 @@ export interface DelegatedChildRunAuthority {
   apiUrl: string;
   /** Origin the child run's model calls go to. */
   inferenceApiUrl: string;
+  /** How long an admission waits for the API to record the delegating tool call. */
+  toolStartWaitMs?: number;
   projectId: string;
   /** Canonical id of the run that delegates. */
   parentRunId: string;
@@ -79,27 +99,42 @@ export function createDelegatedChildRunScope(
     invocation: LocalChildInvocation,
     onAdmitted: () => void,
   ): Promise<LocalChildResult> => {
-    const response = await transport(`${binding.apiUrl}/runs`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${binding.authToken}`,
-        "Content-Type": "application/json",
-        Accept: "application/vnd.veryfront.inherited-run+json",
-        "Idempotency-Key": `inherited:${await computeHash(
-          `${binding.parentRunId}:${toolCallId}`,
-        )}`,
-        "X-Veryfront-Run-Execution-Mode": "inherited",
-        [RUN_TERMINAL_TOKEN_HEADER]: binding.terminalToken,
-      },
-      body: stringify({
-        project_id: binding.projectId,
-        target: { type: "agent", id: invocation.agentId },
-        parent_run_id: binding.parentRunId,
-        tool_call_id: toolCallId,
-        input: { text: invocation.input },
-      }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(ADMISSION_TIMEOUT_MS)]),
-    });
+    const idempotencyKey = `inherited:${await computeHash(
+      `${binding.parentRunId}:${toolCallId}`,
+    )}`;
+    const admit = () =>
+      transport(`${binding.apiUrl}/runs`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${binding.authToken}`,
+          "Content-Type": "application/json",
+          Accept: "application/vnd.veryfront.inherited-run+json",
+          "Idempotency-Key": idempotencyKey,
+          "X-Veryfront-Run-Execution-Mode": "inherited",
+          [RUN_TERMINAL_TOKEN_HEADER]: binding.terminalToken,
+        },
+        body: stringify({
+          project_id: binding.projectId,
+          target: { type: "agent", id: invocation.agentId },
+          parent_run_id: binding.parentRunId,
+          tool_call_id: toolCallId,
+          input: { text: invocation.input },
+        }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(ADMISSION_TIMEOUT_MS)]),
+      });
+    // The API admits a child only after it recorded the delegating tool call, and
+    // that record can still be on its way from this run's stream. A conflict is
+    // therefore repeated, under the same idempotency key, until the wait ends;
+    // the last answer then decides, so an unrecorded call stays refused.
+    const waitEndsAt = Date.now() + (binding.toolStartWaitMs ?? TOOL_START_WAIT_MS);
+    let response = await admit();
+    for (let retryDelay = 50; response.status === 409; retryDelay *= 2) {
+      const remaining = waitEndsAt - Date.now();
+      if (remaining <= 0) break;
+      await response.body?.cancel();
+      await delay(Math.min(retryDelay, TOOL_START_RETRY_MAX_DELAY_MS, remaining), signal);
+      response = await admit();
+    }
     const child = await acceptWorkflowInheritedRunAdmission(response, {
       projectId: binding.projectId,
       parentRunId: binding.parentRunId,

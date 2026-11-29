@@ -60,15 +60,27 @@ function record(input: URL | Request | string, init?: Parameters<typeof fetch>[1
   };
 }
 
-/** The platform API as the delegating run's host sees it. */
-function platformApi() {
+/**
+ * The platform API as the delegating run's host sees it. It answers the first
+ * `toolStartPending` admissions as it does while the delegating run's tool call
+ * is not recorded yet.
+ */
+function platformApi(options: { toolStartPending?: number } = {}) {
   const requests: Recorded[] = [];
   let eventId = 0;
   let externalSequence = 0;
+  let toolStartPending = options.toolStartPending ?? 0;
   const send = ((input: URL | Request | string, init?: Parameters<typeof fetch>[1]) => {
     const request = record(input, init);
     requests.push(request);
     const path = request.url.slice(API_URL.length);
+    if (path === "/runs" && toolStartPending > 0) {
+      toolStartPending--;
+      return Promise.resolve(Response.json({
+        status: 409,
+        detail: `Parent run has not started tool call ${DELEGATE_CALL_ID}`,
+      }, { status: 409 }));
+    }
     if (path === "/runs") {
       return Promise.resolve(Response.json({
         id: CHILD_ID,
@@ -301,6 +313,79 @@ describe("delegated agent on the project server agent stream", () => {
       api.requests.some((request) => request.url === `${API_URL}/runs/${CHILD_ID}/finalize`),
       "the child run must be finalized on the run API",
     );
+  });
+
+  it("waits for the delegating tool call to be recorded before the child run is admitted", async () => {
+    setEnv("VERYFRONT_API_TOKEN", "ambient-project-token");
+    setEnv("VERYFRONT_PROJECT_SLUG", "delegation-test-project");
+    const api = platformApi({ toolStartPending: 2 });
+    installModelService();
+    const { support, input } = delegatingRun();
+    registerRuntimeChildRunAuthority(input, {
+      apiUrl: API_URL,
+      inferenceApiUrl: API_URL,
+      projectId: PROJECT_ID,
+      parentRunId: PARENT_ID,
+      authToken: "parent-invocation",
+      terminalToken: PARENT_TERMINAL,
+      fetch: api.send,
+    });
+
+    const response = await createRuntimeAgentStreamResponse(input, support, {
+      sessionManager: new AgentRunSessionManager(),
+    });
+    const body = await response.text();
+
+    const admissions = api.requests.filter((request) => request.url === `${API_URL}/runs`);
+    assertEquals(admissions.length, 3, "the admission is repeated until the tool call is recorded");
+    assertEquals(
+      new Set(admissions.map((request) => request.headers.get("Idempotency-Key"))).size,
+      1,
+      "every attempt must name the same child run",
+    );
+    assertEquals(
+      api.requests.filter((request) => request.url === `${API_URL}/runs/${CHILD_ID}/finalize`)
+        .length,
+      1,
+      "the delegate must run as one child run",
+    );
+    assertStringIncludes(body, CHILD_ANSWER);
+  });
+
+  it("refuses the delegate call when its tool call is never recorded", async () => {
+    setEnv("VERYFRONT_API_TOKEN", "ambient-project-token");
+    setEnv("VERYFRONT_PROJECT_SLUG", "delegation-test-project");
+    const api = platformApi({ toolStartPending: Number.POSITIVE_INFINITY });
+    const modelRequests = installModelService();
+    const { support, input, model } = delegatingRun();
+    registerRuntimeChildRunAuthority(input, {
+      apiUrl: API_URL,
+      inferenceApiUrl: API_URL,
+      projectId: PROJECT_ID,
+      parentRunId: PARENT_ID,
+      authToken: "parent-invocation",
+      terminalToken: PARENT_TERMINAL,
+      toolStartWaitMs: 200,
+      fetch: api.send,
+    });
+
+    const response = await createRuntimeAgentStreamResponse(input, support, {
+      sessionManager: new AgentRunSessionManager(),
+    });
+    const body = await response.text();
+
+    assert(
+      api.requests.filter((request) => request.url === `${API_URL}/runs`).length > 1,
+      "the admission must be repeated while the wait lasts",
+    );
+    assertEquals(api.requests.some((request) => request.url.includes(CHILD_ID)), false);
+    assertEquals(
+      modelRequests.map((request) => request.url),
+      [],
+      "the delegated agent must not call a model without a child run",
+    );
+    assertEquals(body.includes(CHILD_ANSWER), false);
+    assertEquals(model.callCount, 2, "the delegating run continues after the refused call");
   });
 
   it("refuses the delegate call when the run cannot start a child run", async () => {
