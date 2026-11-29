@@ -1,3 +1,4 @@
+import { InternalAgentRequestBodyTooLargeError } from "#veryfront/internal-agents/request-body.ts";
 import { requiresProjectRunSchemaCapture } from "../runtime/project-run-schema-capture.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
@@ -5,6 +6,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { snapshotRuntimeConfigurationReference } from "../runtime/runtime-configuration-reference.ts";
 import {
   consumeControlPlaneExecuteIngress,
+  ControlPlaneRequestError,
   prepareControlPlaneExecuteIngress,
 } from "#veryfront/internal-agents/control-plane-auth.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -43,13 +45,38 @@ export async function prepareProjectRunBrokerIngress(
   }
   let verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
   if (!verified) {
-    await prepareControlPlaneExecuteIngress(request, context, options);
-    verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
+    try {
+      await prepareControlPlaneExecuteIngress(request, context, options);
+      verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
+    } catch (error) {
+      if (error instanceof InternalAgentRequestBodyTooLargeError) {
+        throw new BrokerIngressError(413, "BROKER_INGRESS_BODY_TOO_LARGE");
+      }
+      if (error instanceof ControlPlaneRequestError) {
+        if (error.status === 400) throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+        if (error.status === 401 || error.status === 403) {
+          throw new BrokerIngressError(error.status, "BROKER_INGRESS_AUTH_INVALID");
+        }
+      }
+      throw error;
+    }
   }
   if (!verified) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
-  const decoded = privateJsonParse(verified.rawBody);
-  const selection = getSelection().parse(decoded);
-  const reference = snapshotRuntimeConfigurationReference(decoded.runtimeConfiguration);
+  let decoded: ReturnType<typeof privateJsonParse>;
+  try {
+    decoded = privateJsonParse(verified.rawBody);
+  } catch {
+    throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+  }
+  const parsed = getSelection().safeParse(decoded);
+  if (!parsed.success) throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+  const selection = parsed.data;
+  let reference: ReturnType<typeof snapshotRuntimeConfigurationReference>;
+  try {
+    reference = snapshotRuntimeConfigurationReference(decoded.runtimeConfiguration);
+  } catch {
+    throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+  }
   if (
     selection.runId !== verified.runId || selection.projectId !== verified.projectId ||
     selection.projectId !== reference.projectId ||

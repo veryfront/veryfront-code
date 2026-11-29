@@ -1,3 +1,4 @@
+import { BrokerIngressError } from "./broker-ingress.ts";
 import { dispatchAdmittedProjectRun } from "./admitted-project-run-dispatch.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import {
@@ -288,4 +289,41 @@ describe("captured internal task schema admission", () => {
       await assertRejects(() => prepareProjectRunBrokerIngress(f.request, f.context));
     }
   });
+});
+
+describe("sanitized project run ingress errors", () => {
+  for (const scenario of ["signature", "size", "schema", "reference"] as const) {
+    it(`preserves permanent ${scenario} refusal without private diagnostics`, async () => {
+      const value = body();
+      if (scenario === "schema") value.executionAttemptId = "invalid";
+      if (scenario === "reference") value.runtimeConfiguration.configurationId = "invalid";
+      const f = await fixture(value);
+      let request = f.request;
+      if (scenario === "signature") {
+        request.headers.set("x-veryfront-control-plane-jws", "private-invalid-signature");
+      }
+      if (scenario === "size") {
+        request = new Request(request.url, {
+          method: "POST",
+          headers: request.headers,
+          body: "x".repeat(128 * 1024 + 1),
+        });
+      }
+      const error = await assertRejects(
+        () => prepareProjectRunBrokerIngress(request, f.context),
+        BrokerIngressError,
+      );
+      const status = scenario === "signature" ? 401 : scenario === "size" ? 413 : 400;
+      const code = scenario === "signature"
+        ? "BROKER_INGRESS_AUTH_INVALID"
+        : scenario === "size"
+        ? "BROKER_INGRESS_BODY_TOO_LARGE"
+        : "BROKER_INGRESS_INVALID_BODY";
+      if (!(error instanceof BrokerIngressError)) {
+        throw new Error("Expected sanitized broker refusal");
+      }
+      assertEquals(error.status, status);
+      assertEquals(error.message, code);
+    });
+  }
 });
