@@ -5,7 +5,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 export async function createProjectRunApiHttpsFixture(
-  input: { canonicalRunId: string; eventToken: string; invocationToken: string },
+  input: {
+    canonicalRunId: string;
+    eventToken: string;
+    invocationToken: string;
+    executionMarker?: string;
+  },
 ) {
   const directory = mkdtempSync(join(tmpdir(), "vf-run-api-tls-"));
   const certificate = join(directory, "certificate.pem"),

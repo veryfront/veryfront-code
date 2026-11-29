@@ -1,3 +1,4 @@
+import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import {
   executorBootstrapInstallationName,
   executorBootstrapInstallations,
@@ -727,9 +728,11 @@ export function registerExecutorRuntimeEntrypointTests(): void {
               { installed: true },
             );
             assertEquals(JSON.parse(await readFile(marker, "utf8")), { setting: "A", host: null });
-            const result = await channel.request("project.run.execute", { attemptId, rawBody }, {
-              timeoutMs: 15000,
-            }) as { status: number; body: { success: boolean; result: unknown } };
+            const result = await decodeProjectRunOutput(
+              channel.stream("project.run.execute", { attemptId, rawBody }, {
+                timeoutMs: 15000,
+              }),
+            ) as { status: number; body: { success: boolean; result: unknown } };
             assertEquals(result.status, 200);
             assertEquals(result.body.success, true, JSON.stringify(result));
             assertEquals(result.body.result, { setting: "A", host: null });
@@ -744,7 +747,9 @@ export function registerExecutorRuntimeEntrypointTests(): void {
               true,
             );
             await assertRejects(() =>
-              channel!.request("project.run.execute", { attemptId, rawBody }, { timeoutMs: 5000 })
+              decodeProjectRunOutput(
+                channel!.stream("project.run.execute", { attemptId, rawBody }, { timeoutMs: 5000 }),
+              )
             );
 
             await assertRejects(() => channel!.request("runtime.prepare", {}));

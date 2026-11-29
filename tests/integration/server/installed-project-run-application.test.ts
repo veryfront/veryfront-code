@@ -1,3 +1,4 @@
+import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createExecutorHttpApplicationRuntime } from "#veryfront/server/isolated-http/application-runtime.ts";
 import { ensureTestSchemaValidator } from "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
@@ -84,7 +85,7 @@ describe("installed captured project application admission", () => {
             sourceToken: "must-not-be-forwarded",
           } as typeof credentials,
           signal: new AbortController().signal,
-          get projectDir() {
+          get projectDir(): string {
             reads++;
             throw new Error("Source must not load");
           },
@@ -103,7 +104,7 @@ describe("installed captured project application admission", () => {
           configuration: { ...configuration, variables: { SETTING: "changed" } },
           credentials,
           signal: new AbortController().signal,
-          get projectDir() {
+          get projectDir(): string {
             reads++;
             throw new Error("Source must not load");
           },
@@ -172,7 +173,7 @@ Deno.test("installed captured project executes its source-file task with exact c
           signal: new AbortController().signal,
         });
         const operation = runtime.operations.get("project.run.execute");
-        if (operation?.mode !== "unary") throw new Error("Run operation unavailable");
+        if (operation?.mode !== "stream") throw new Error("Run operation unavailable");
         let cursor = 0;
         const iterator = Object.getOwnPropertyDescriptor(Headers.prototype, Symbol.iterator)!;
         const getHeader = Headers.prototype.get;
@@ -209,11 +210,11 @@ Deno.test("installed captured project executes its source-file task with exact c
               appended_count: payload.events.length,
             });
           }, () =>
-            operation.handle({ attemptId, rawBody }, {
+            decodeProjectRunOutput(operation.handle({ attemptId, rawBody }, {
               binding,
               signal: new AbortController().signal,
               deadline: Date.now() + 15000,
-            }));
+            })));
         } finally {
           Object.defineProperty(Headers.prototype, Symbol.iterator, iterator);
         }
@@ -331,7 +332,7 @@ Deno.test("project header hooks cannot observe credentials during run request re
         signal: new AbortController().signal,
       });
       const operation = runtime.operations.get("project.run.execute");
-      if (operation?.mode !== "unary") throw new Error("Run operation unavailable");
+      if (operation?.mode !== "stream") throw new Error("Run operation unavailable");
       Object.defineProperty(Headers.prototype, "has", {
         ...original,
         value: function (this: Headers, name: string) {
@@ -343,11 +344,11 @@ Deno.test("project header hooks cannot observe credentials during run request re
       });
       let refused = false;
       try {
-        await operation.handle({ attemptId, rawBody }, {
+        await decodeProjectRunOutput(operation.handle({ attemptId, rawBody }, {
           binding,
           signal: new AbortController().signal,
           deadline: Date.now() + 15000,
-        });
+        }));
       } catch (error) {
         refused = error instanceof TypeError &&
           error.message.includes("Refused a credential-bearing request");
