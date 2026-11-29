@@ -6,13 +6,13 @@ import {
 } from "#veryfront/agent/hosted/executor-runtime-entrypoint.ts";
 
 await initializeExecutorRuntimeContracts();
-const mode = process.argv[3] === "project-runs"
-  ? "project-runs"
-  : process.argv[3] === "http"
-  ? "http"
-  : process.argv[3] === "project-tools"
-  ? "project-tools"
-  : "runtime";
+function installationMode(
+  value: string | undefined,
+): "project-runs" | "http" | "project-tools" | "runtime" {
+  if (value === "project-runs" || value === "http" || value === "project-tools") return value;
+  return "runtime";
+}
+const mode = installationMode(process.argv[3]);
 
 // Synthetic allocation key arrives on a private pipe; no broker environment or
 // HTTP data is inherited by this executor process.

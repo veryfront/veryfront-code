@@ -21,6 +21,14 @@ export function runtimeAdmissionEndpoint(
   }/runtime/${operation}`;
 }
 
+function runtimeAdmissionFailure(status: number): BrokerIngressError {
+  if (status === 409) return new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+  if (status === 401 || status === 403) {
+    return new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
+  return new BrokerIngressError(503, "BROKER_UNAVAILABLE");
+}
+
 /** One bounded claim. An ambiguous response never authorizes a retry or allocation. */
 export async function postRuntimeAdmission<T>(input: {
   url: string;
@@ -69,13 +77,7 @@ export async function postRuntimeAdmission<T>(input: {
       headers,
       body,
     });
-    if (response.status !== 200) {
-      throw response.status === 409
-        ? new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE")
-        : response.status === 401 || response.status === 403
-        ? new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED")
-        : new BrokerIngressError(503, "BROKER_UNAVAILABLE");
-    }
+    if (response.status !== 200) throw runtimeAdmissionFailure(response.status);
     const content = await readResponseBytesPrefix(response, 16 * 1024, signal);
     if (content.truncated) throw new BrokerIngressError(503, "BROKER_UNAVAILABLE");
     const result = validate(

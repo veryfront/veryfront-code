@@ -711,7 +711,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           await channel.ready;
           if (borrowed) {
             await assertRejects(() =>
-              channel!.request("runtime.install", JSON.parse(JSON.stringify(input)), {
+              channel!.request("runtime.install", structuredClone(input), {
                 timeoutMs: 10000,
               })
             );
@@ -722,7 +722,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
             );
           } else {
             assertEquals(
-              await channel.request("runtime.install", JSON.parse(JSON.stringify(input)), {
+              await channel.request("runtime.install", structuredClone(input), {
                 timeoutMs: 10000,
               }),
               { installed: true },

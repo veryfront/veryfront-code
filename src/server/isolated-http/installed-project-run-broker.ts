@@ -106,7 +106,7 @@ export function createInstalledProjectRunBroker(
       if (closing) return closing;
       stopped = true;
       owner.abort(new Error("Project run broker stopped"));
-      return closing = (async () => {
+      closing = (async () => {
         const results = await Promise.allSettled([pool.shutdown(), ...pending]);
         const failures = results.slice(0, 1).flatMap((result) =>
           result.status === "rejected" ? [result.reason] : []
@@ -121,6 +121,7 @@ export function createInstalledProjectRunBroker(
           throw new AggregateError(failures, "Project run broker retirement failed");
         }
       })();
+      return closing;
     },
   };
 }

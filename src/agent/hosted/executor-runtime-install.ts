@@ -93,19 +93,20 @@ type InstallationOptions =
     ): Promise<InstalledExecutorRuntime>;
   });
 
+function operationModesForProfile(mode: InstallationOptions["mode"]) {
+  if (mode === "http") return httpOperationModes;
+  if (mode === "project-runs") return projectRunOperationModes;
+  if (mode === "project-tools") return projectToolOperationModes;
+  return runtimeOperationModes;
+}
+
 /**
  * Executor-only installation gate. Register its fixed map before starting the
  * authenticated bootstrap; project discovery belongs exclusively in install().
  * The broker remains authoritative for grants and operation phases.
  */
 export function createExecutorRuntimeInstallation(options: InstallationOptions) {
-  const operationModes = options.mode === "http"
-    ? httpOperationModes
-    : options.mode === "project-runs"
-    ? projectRunOperationModes
-    : options.mode === "project-tools"
-    ? projectToolOperationModes
-    : runtimeOperationModes;
+  const operationModes = operationModesForProfile(options.mode);
   const operationEntries = Object.entries(operationModes);
   const optionalEntries = options.mode === "http" || options.mode === "project-runs" ? [] : [
     [executorSourcePolicyOperation, "unary"] as const,

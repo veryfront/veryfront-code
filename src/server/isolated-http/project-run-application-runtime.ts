@@ -101,8 +101,8 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   } catch (error) {
     try {
       await application.close();
-    } catch (cleanup) {
-      throw new CleanupFailure([error, cleanup], "Project run startup and cleanup failed");
+    } catch (error_) {
+      throw new CleanupFailure([error, error_], "Project run startup and cleanup failed");
     }
     throw error;
   }
