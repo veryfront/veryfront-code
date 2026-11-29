@@ -8,7 +8,7 @@ type SafeParseResult<T> = { success: true; data: T } | {
 import { createFileSystem, getEnv } from "veryfront/platform";
 import { basename, dirname, extname, join, normalize } from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
-import { cliLogger } from "#cli/utils";
+import { cliLogger, exitProcess } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import {
   type ApiClient,
@@ -1178,6 +1178,9 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
     return;
   }
 
+  // Set once the run result is reported, so the exit follows the span and the cleanup.
+  let ingestFailedCount = 0;
+
   await withSpan("cli.command.knowledge", async () => {
     switch (subcommand) {
       case "ingest": {
@@ -1303,6 +1306,7 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
           });
 
           await writeRunResultIfConfigured(runResult);
+          ingestFailedCount = runResult.summary.failed_count;
 
           if (options.json) {
             printJson(runResult);
@@ -1327,6 +1331,11 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
             if (!options.quiet) {
               cliLogger.error(`Failed ${failure.source}`);
               cliLogger.error(`  ${failure.message}`);
+              if (failure.published) {
+                cliLogger.error(
+                  `  ${failure.published.path} was written before this step failed.`,
+                );
+              }
             }
           }
         } catch (error) {
@@ -1349,4 +1358,8 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
         showKnowledgeUsage();
     }
   });
+
+  // Any failed source fails the command, including when other sources were ingested:
+  // the printed result says which, and the exit code says the run needs attention.
+  if (ingestFailedCount > 0) exitProcess(1);
 }
