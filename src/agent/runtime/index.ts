@@ -6298,6 +6298,10 @@ export class AgentRuntime {
         if (admittedTurn.start === currentMessages.length) {
           pushPrivateArray(currentMessages, assistantToolCallMessage);
           await persistMessage(assistantToolCallMessage);
+        } else {
+          // The restored turn is not persisted again, so a host delegation scope
+          // has not seen it. Admit only the resumed call, not the turn's other calls.
+          await observeAdmittedAgentToolCalls(assistantToolCallMessage);
         }
 
         if (this.#persistRecoveryBoundary) {

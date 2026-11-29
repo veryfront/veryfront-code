@@ -172,11 +172,17 @@ import { streamWithAgentRuntimeDispatch } from "#veryfront/agent/runtime/index.t
 import { restoreTrustedHostedRuntimeHistory } from "#veryfront/agent/runtime/trusted-hosted-history.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { AgentManualPause } from "#veryfront/agent/runtime/manual-pause.ts";
+import {
+  createDelegatedChildRunScope,
+  type DelegatedChildRunAuthority,
+  type DelegatedChildRunScope,
+} from "./delegated-child-run.ts";
 
 const getAnyObjectSchema = defineSchema((v) => v.record(v.string(), v.unknown()));
 const anyObjectSchema = lazySchema(getAnyObjectSchema) as Schema<Record<string, unknown>>;
 const runtimeInferenceCredentials = createPrivateWeakStore<object, string>();
 const runtimeManualPauseCapabilities = createPrivateWeakStore<object, AgentManualPause>();
+const runtimeChildRunAuthorities = createPrivateWeakStore<object, DelegatedChildRunAuthority>();
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicSetHas = Set.prototype.has;
 const _Set = Set;
@@ -319,6 +325,14 @@ export function registerRuntimeInferenceCredential(
   credential: string,
 ): void {
   runtimeInferenceCredentials.set(input, credential);
+}
+
+/** @internal Bind the verified run a delegated agent is admitted under, off the run input and deps. */
+export function registerRuntimeChildRunAuthority(
+  input: RuntimeRunAgentInput,
+  authority: DelegatedChildRunAuthority,
+): void {
+  runtimeChildRunAuthorities.set(input, authority);
 }
 
 /** @internal Install exact-dispatch pause authority after the server verifies the envelope. */
@@ -1468,6 +1482,7 @@ export async function createRuntimeAgentStreamResponse(
   let shouldEmitProviderReplayCheckpoints = false;
   let childRunToolNames = new Set<string>();
   let controlPlaneInvokeAgentToolNames = new Set<ProviderReplayInvokeAgentToolName>();
+  let delegatedChildRuns: DelegatedChildRunScope | undefined;
   try {
     projectWriter?.bindObservationSink(modelCallContextRelay.sink);
     const executionModel = getAgentExecutionConfig(agent.config).model ??
@@ -1754,6 +1769,17 @@ export async function createRuntimeAgentStreamResponse(
     };
     sourceObservationFrames = prepareSourceObservationFrames(input, runtimeAgent.config);
     const inferenceAuthToken = getRuntimeInferenceCredential(input);
+    const childRunAuthority = runtimeChildRunAuthorities.get(input);
+    // A host-bound run never executes a delegated agent inside itself: each delegate
+    // call becomes a child run with its own model access, or is refused. The scope is
+    // entered around stream(), where the framework runtime dispatches its tools; an
+    // injected runtime that dispatches tools from pull() is outside it.
+    const childRuns = inferenceAuthToken || childRunAuthority
+      ? createDelegatedChildRunScope(childRunAuthority, abortSignal)
+      : undefined;
+    delegatedChildRuns = childRuns;
+    const withDelegatedChildRuns = <T>(operation: () => Promise<T>): Promise<T> =>
+      childRuns ? childRuns.run(operation) : operation();
     const runtimeOverride = deps.createRuntime?.(runtimeAgent, mergedTools);
     const runtimeDispatch = runtimeOverride
       ? { kind: "override" as const, runtime: runtimeOverride }
@@ -1814,29 +1840,31 @@ export async function createRuntimeAgentStreamResponse(
                     modelCallContextRelay.sink,
                     () => {
                       runtimeInvocationStarted = true;
-                      return runtimeDispatch.kind === "override"
-                        ? runtimeDispatch.runtime.stream(
-                          runtimeMessages,
-                          runtimeContext,
-                          {
-                            ...runtimeStreamCallbacks,
-                            onStreamCompletion: (completion) => {
-                              producerCompletion = completion;
+                      return withDelegatedChildRuns(() =>
+                        runtimeDispatch.kind === "override"
+                          ? runtimeDispatch.runtime.stream(
+                            runtimeMessages,
+                            runtimeContext,
+                            {
+                              ...runtimeStreamCallbacks,
+                              onStreamCompletion: (completion) => {
+                                producerCompletion = completion;
+                              },
                             },
-                          },
-                          undefined,
-                          maxOutputTokens,
-                          abortSignal,
-                        )
-                        : streamWithAgentRuntimeDispatch(
-                          runtimeDispatch.runtime,
-                          runtimeMessages,
-                          runtimeContext,
-                          runtimeStreamCallbacks,
-                          undefined,
-                          maxOutputTokens,
-                          abortSignal,
-                        );
+                            undefined,
+                            maxOutputTokens,
+                            abortSignal,
+                          )
+                          : streamWithAgentRuntimeDispatch(
+                            runtimeDispatch.runtime,
+                            runtimeMessages,
+                            runtimeContext,
+                            runtimeStreamCallbacks,
+                            undefined,
+                            maxOutputTokens,
+                            abortSignal,
+                          )
+                      );
                     },
                   ),
               )
@@ -1854,6 +1882,7 @@ export async function createRuntimeAgentStreamResponse(
     });
   } catch (error) {
     if (!runtimeInvocationStarted) recoveryLifetime?.stop();
+    delegatedChildRuns?.close();
     revokePlatformDependencyOwner(input);
     deps.sessionManager.failRun(input.runId, abortSignal);
     await observePrivatePromise(closeSandbox()).then(() => {
@@ -2002,6 +2031,7 @@ export async function createRuntimeAgentStreamResponse(
           };
 
           const abortHandler = () => {
+            delegatedChildRuns?.close();
             revokePlatformDependencyOwner(input);
             if (aborted) {
               return;
@@ -2397,6 +2427,7 @@ export async function createRuntimeAgentStreamResponse(
             presentationStopped = true;
             await providerReplayCheckpointRelay.fail();
             await presentationTail;
+            delegatedChildRuns?.close();
             revokePlatformDependencyOwner(input);
             stopHeartbeat?.();
             stopHeartbeat = undefined;

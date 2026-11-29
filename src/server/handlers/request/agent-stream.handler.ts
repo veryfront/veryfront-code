@@ -31,7 +31,10 @@ import {
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
 import { isTerminalRunToolName } from "#veryfront/agent/runtime/terminal-run-control.ts";
-import { resolveHostOwnedSourceApiBaseUrl } from "#veryfront/config/host-api-base.ts";
+import {
+  requireHostPrivateApiHttps,
+  resolveHostOwnedSourceApiBaseUrl,
+} from "#veryfront/config/host-api-base.ts";
 import {
   createLivePlatformMcpSource,
   createPlatformMcpCatalogSource,
@@ -69,6 +72,7 @@ import {
 } from "#veryfront/cache/verified-api-credential-context.ts";
 import {
   createRuntimeAgentStreamResponse,
+  registerRuntimeChildRunAuthority,
   registerRuntimeInferenceCredential,
   registerRuntimeManualPause,
   type RuntimeAgentStreamExecutionDeps,
@@ -157,7 +161,10 @@ import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-
 import { isServerShuttingDown } from "../../shutdown-state.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { terminalRoute } from "#veryfront/agent/conversation/terminal-route.ts";
-import { resolveVeryfrontApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
+import {
+  resolveVeryfrontApiBaseUrlFromHostEnv,
+  resolveVeryfrontInferenceApiBaseUrlFromHostEnv,
+} from "#veryfront/platform/cloud/resolver.ts";
 import { serverLogger } from "#veryfront/utils";
 import {
   EnvironmentVariableCache,
@@ -1184,6 +1191,45 @@ function registerAgentStreamRuntimeCredentials(
   }
 }
 
+/**
+ * A delegated agent runs as a child of this run only when the control plane
+ * verified the request and the run's terminal capability for the project the
+ * agent executes in. Without that binding the run starts no child runs.
+ */
+function registerAgentStreamChildRunAuthority(
+  runtimeInput: RuntimeRunAgentInput,
+  binding: {
+    verifiedClaims: Awaited<ReturnType<typeof verifyControlPlaneRequest>>;
+    parentRunId: string | undefined;
+    projectId: string | null;
+    authToken: string | undefined;
+    terminalToken: string | null;
+  },
+): void {
+  if (
+    !binding.verifiedClaims || !binding.parentRunId || !binding.projectId || !binding.authToken ||
+    !binding.terminalToken
+  ) return;
+  // Both origins come from host configuration, never from request or project input.
+  // Child run requests go to the run API; the child's model calls go to the origin
+  // this run's own model calls use, which a host can configure separately.
+  let apiUrl: string;
+  try {
+    apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+  } catch {
+    // The run's credentials do not leave for this origin, so it starts no child runs.
+    return;
+  }
+  registerRuntimeChildRunAuthority(runtimeInput, {
+    apiUrl,
+    inferenceApiUrl: resolveVeryfrontInferenceApiBaseUrlFromHostEnv(),
+    projectId: binding.projectId,
+    parentRunId: binding.parentRunId,
+    authToken: binding.authToken,
+    terminalToken: binding.terminalToken,
+  });
+}
+
 function assertDiscoveredSourceFingerprint(expected: string, actual: string): void {
   if (actual !== expected) {
     throw createSourceSnapshotChangedError(
@@ -2032,6 +2078,13 @@ export class AgentStreamHandler extends BaseHandler {
           currentRunId,
           terminalProjectId,
           sandboxProjectId,
+        });
+        registerAgentStreamChildRunAuthority(runtimeInput, {
+          verifiedClaims,
+          parentRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
+          projectId: sandboxProjectId,
+          authToken: payload.credentials?.authToken,
+          terminalToken,
         });
         const runAgentStream = () =>
           createRuntimeAgentStreamResponse(runtimeInput, runtimeAgent, {
