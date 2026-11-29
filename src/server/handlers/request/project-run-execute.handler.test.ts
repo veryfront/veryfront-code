@@ -1,3 +1,4 @@
+import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createHash as hashCapturedTaskBody } from "node:crypto";
 import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
 import {
@@ -22289,7 +22290,7 @@ describe("installed captured framework task execution", () => {
       });
       try {
         const operation = runtime.operations.get("project.run.execute");
-        assert(operation?.mode === "unary");
+        assert(operation?.mode === "stream");
         const response = await withMockFetch(
           async (url, init) => {
             assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
@@ -22314,11 +22315,11 @@ describe("installed captured framework task execution", () => {
             });
           },
           async () =>
-            await operation.handle({ attemptId, rawBody }, {
+            await decodeProjectRunOutput(operation.handle({ attemptId, rawBody }, {
               binding,
               signal: new AbortController().signal,
               deadline: Date.now() + 10000,
-            }),
+            })),
         );
         assertEquals(executions, accepted ? 1 : 0);
         const output = response as { success: boolean; result?: unknown };

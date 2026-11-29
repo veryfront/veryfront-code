@@ -1,3 +1,4 @@
+import { decodeProjectRunOutput } from "./project-run-output-stream.ts";
 import { getEnv } from "#veryfront/platform/compat/process/env.ts";
 import { createHash, Hash } from "node:crypto";
 import "#veryfront/schemas/_test-setup.ts";
@@ -84,14 +85,14 @@ function fixture(execute?: (signal: AbortSignal) => Promise<JsonValue>, body = r
     },
   });
   const operation = runtime.operations.get("project.run.execute");
-  if (operation?.mode !== "unary") throw new Error("Missing run operation");
+  if (operation?.mode !== "stream") throw new Error("Missing run operation");
   return {
     runtime,
     owner,
     config,
     calls: () => calls,
     call: async (value: unknown = envelope(), ctx = context()) =>
-      await operation.handle(value as JsonValue, ctx),
+      await decodeProjectRunOutput(operation.handle(value as JsonValue, ctx)),
   };
 }
 describe("captured project run operation authority", () => {

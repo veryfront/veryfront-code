@@ -1,0 +1,93 @@
+import { createExecutorChannel } from "../executor/channel.ts";
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { encodeExecutorFrame, EXECUTOR_MAX_FRAME_BYTES } from "../executor/protocol.ts";
+import { decodeProjectRunOutput, encodeProjectRunOutput } from "./project-run-output-stream.ts";
+const binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
+const frame = (value: JsonValue, index: number) => ({
+  version: 1 as const,
+  binding,
+  sequence: index,
+  message: { type: "data" as const, id: 1, index, value },
+});
+describe("project run output transport", () => {
+  it("delivers a near-limit result through real channels with bounded frames and stream credit", async () => {
+    const result = { body: { result: "x".repeat(1024 * 1024 - 24) } };
+    const toServer = new TransformStream<Uint8Array, Uint8Array>();
+    const toClient = new TransformStream<Uint8Array, Uint8Array>();
+    const client = createExecutorChannel({
+      binding,
+      transport: { readable: toClient.readable, writable: toServer.writable },
+    });
+    const server = createExecutorChannel({
+      binding,
+      transport: { readable: toServer.readable, writable: toClient.writable },
+      operations: new Map([["project.run.execute", {
+        mode: "stream",
+        handle: () => encodeProjectRunOutput(Promise.resolve(result)),
+      }]]),
+    });
+    try {
+      await Promise.all([client.ready, server.ready]);
+      assertEquals(await decodeProjectRunOutput(client.stream("project.run.execute", {})), result);
+    } finally {
+      client.close();
+      server.close();
+      await Promise.all([client.settled, server.settled]);
+    }
+  });
+
+  for (const body of ["x".repeat(1024 * 1024 - 24), '😀"\u0000'.repeat(100000)]) {
+    it("preserves a supported result larger than a single framed response", async () => {
+      const result = { status: 200, body: { result: body } };
+      assertThrows(() => encodeExecutorFrame(frame(result, 0)));
+      let count = 0;
+      async function* framed() {
+        for await (const chunk of encodeProjectRunOutput(Promise.resolve(result))) {
+          assert(encodeExecutorFrame(frame(chunk, count++)).byteLength <= EXECUTOR_MAX_FRAME_BYTES);
+          yield chunk;
+        }
+      }
+      assertEquals(await decodeProjectRunOutput(framed()), result);
+      assert(count > 1);
+    });
+  }
+  it("refuses oversized results without reducing the existing accepted output budget", async () => {
+    await assertRejects(() =>
+      decodeProjectRunOutput(
+        encodeProjectRunOutput(Promise.resolve({ body: "x".repeat(1024 * 1024 + 1) })),
+      )
+    );
+  });
+  for (
+    const chunks of [
+      ["{"],
+      [true],
+      [""],
+      ["x".repeat(32769)],
+      Array.from({ length: 129 }, () => " "),
+    ]
+  ) {
+    it("refuses malformed, incomplete or over-budget streams", async () => {
+      async function* stream() {
+        for (const chunk of chunks) yield chunk;
+      }
+      await assertRejects(() => decodeProjectRunOutput(stream()));
+    });
+  }
+  it("cancels the producer when a frame is invalid", async () => {
+    let returned = false;
+    async function* stream() {
+      try {
+        yield false;
+        yield "null";
+      } finally {
+        returned = true;
+      }
+    }
+    await assertRejects(() => decodeProjectRunOutput(stream()));
+    assertEquals(returned, true);
+  });
+});

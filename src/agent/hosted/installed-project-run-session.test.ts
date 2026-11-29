@@ -1,3 +1,4 @@
+import { encodeProjectRunOutput } from "./project-run-output-stream.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -52,9 +53,13 @@ async function fixture(failure?: "install" | "execute" | "cancel") {
                 failure === "install" ? { installed: false } : { installed: true },
               );
             }
+            throw new Error("Execution must use the stream transport");
+          },
+          stream(name: string, value: unknown) {
+            order.push(name);
             if (failure === "execute") throw new Error("execution failed");
             assertEquals(value, { attemptId: "60000000-6000-4000-8000-600000000006", rawBody });
-            return Promise.resolve({ status: 200, body: "done" });
+            return encodeProjectRunOutput(Promise.resolve({ status: 200, body: "done" }));
           },
         }),
         runOwned<T>(callback: () => Promise<T>) {

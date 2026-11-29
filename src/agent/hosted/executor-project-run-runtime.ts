@@ -1,3 +1,4 @@
+import { encodeProjectRunOutput } from "./project-run-output-stream.ts";
 import { bindProjectRuntimeSignal } from "./project-runtime-signal.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { createHash, Hash } from "node:crypto";
@@ -114,7 +115,7 @@ export function createExecutorProjectRunRuntime(options: {
   if (ownerSignal.aborted) abort();
   const operations = createPrivateMap<string, ExecutorOperation>();
   operations.set("project.run.execute", {
-    mode: "unary",
+    mode: "stream",
     handle(value, context: ExecutorOperationContext) {
       if (
         closed || consumed || signal.aborted || context.signal.aborted ||
@@ -178,7 +179,7 @@ export function createExecutorProjectRunRuntime(options: {
           call.dispose();
         }
       });
-      return execution;
+      return encodeProjectRunOutput(execution);
     },
   });
   return { operations, close, settled: settled.promise };

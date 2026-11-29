@@ -1,3 +1,4 @@
+import { decodeProjectRunOutput } from "./project-run-output-stream.ts";
 import {
   getHostedExecutorAllocationRequestSchema,
   parseHostedExecutorData,
@@ -119,9 +120,11 @@ export async function executeInstalledProjectRun(options: {
         kind: "execution",
         ...(session.ownerSignal ? { signal: session.ownerSignal } : {}),
       });
-      return await channel.request("project.run.execute", { attemptId: bound.attemptId, rawBody }, {
-        signal: started.signal,
-      });
+      return await decodeProjectRunOutput(
+        channel.stream("project.run.execute", { attemptId: bound.attemptId, rawBody }, {
+          signal: started.signal,
+        }),
+      );
     });
   } finally {
     // The pool retains capacity until raw channel/allocator work has settled,

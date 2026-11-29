@@ -1,3 +1,4 @@
+import { encodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
@@ -87,8 +88,14 @@ async function fixture(mode: "ok" | "missing-source" | "denied" | "stopped" = "o
               );
               return Promise.resolve({ installed: true });
             }
+            throw new Error("Execution must use the stream transport");
+          },
+          stream(name: string, body: unknown) {
+            order.push(name);
             assertEquals(body, { attemptId, rawBody: raw });
-            return Promise.resolve({ status: 200, headers: [], body: { result: "done" } });
+            return encodeProjectRunOutput(
+              Promise.resolve({ status: 200, headers: [], body: { result: "done" } }),
+            );
           },
         }),
         runOwned<T>(callback: () => Promise<T>) {
@@ -209,6 +216,7 @@ describe("installed project-run dispatcher", () => {
     });
     try {
       const ref = f.options.configurationReferences.references[0];
+      if (!ref) throw new Error("Missing fixture configuration reference");
       assertEquals(broker.confirmProjectRunExecution("task", ref), ref);
       assertEquals(broker.active, 0);
       assertEquals(f.order, []);

@@ -1,3 +1,4 @@
+import { decodeProjectRunOutput, encodeProjectRunOutput } from "./project-run-output-stream.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -48,8 +49,10 @@ async function call(
   value: unknown,
 ) {
   const operation = operations.get(name);
-  if (operation?.mode !== "unary") throw new Error("Missing unary operation");
-  return await operation.handle(value as JsonValue, context());
+  if (!operation) throw new Error("Missing operation");
+  return operation.mode === "stream"
+    ? await decodeProjectRunOutput(operation.handle(value as JsonValue, context()))
+    : await operation.handle(value as JsonValue, context());
 }
 describe("explicit captured project run installation", () => {
   it("does not treat an HTTP grant as signed run authority", () => {
@@ -89,8 +92,8 @@ describe("explicit captured project run installation", () => {
         assertEquals(value.attemptId, id(6));
         return {
           operations: new Map<string, ExecutorOperation>([["project.run.execute", {
-            mode: "unary",
-            handle: () => ({ accepted: true }),
+            mode: "stream",
+            handle: () => encodeProjectRunOutput(Promise.resolve({ accepted: true })),
           }]]),
           close: () => {
             ended.resolve();

@@ -52,7 +52,7 @@ const projectToolOperationModes = {
   "tool.execute": "stream",
 } as const;
 
-const projectRunOperationModes = { "project.run.execute": "unary" } as const;
+const projectRunOperationModes = { "project.run.execute": "stream" } as const;
 
 const httpOperationModes = { "http.request": "stream" } as const;
 
