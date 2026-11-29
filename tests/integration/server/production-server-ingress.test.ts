@@ -27,29 +27,37 @@ function createBootstrap(adapter: RuntimeAdapter): BootstrapResult {
 }
 
 describe("production server ingress", () => {
-  for (const scenario of ["bootstrap", "posture"] as const) {
+  for (const scenario of ["bootstrap", "posture", "interceptor"] as const) {
     it(`retires project broker when startup fails before handler ownership (${scenario})`, async () => {
       const adapter = createMockAdapter();
       let closes = 0;
       const boot = createBootstrap(adapter);
       boot.config = {};
-      await assertRejects(() =>
-        startProductionServerWithDependencies({
-          projectDir: "/refused-project-broker",
-          port: 0,
-          adapter,
-          ...(scenario === "posture" ? { bootstrapResult: boot } : {}),
-          unhandledRejectionGuard: false,
-          projectRuns: {
-            handle: () => Promise.resolve(new Response()),
-            close: () => {
-              closes++;
-              return Promise.resolve();
+      const previousProxy = Deno.env.get("PROXY_MODE");
+      if (scenario === "interceptor") Deno.env.set("PROXY_MODE", "1");
+      try {
+        await assertRejects(() =>
+          startProductionServerWithDependencies({
+            projectDir: "/refused-project-broker",
+            port: 0,
+            adapter,
+            ...(scenario === "posture" ? { bootstrapResult: boot } : {}),
+            ...(scenario === "interceptor" ? { requestInterceptor: (req: Request) => req } : {}),
+            unhandledRejectionGuard: false,
+            projectRuns: {
+              handle: () => Promise.resolve(new Response()),
+              close: () => {
+                closes++;
+                return Promise.resolve();
+              },
             },
-          },
-        }, { bootstrap: () => Promise.reject(new Error("synthetic bootstrap refusal")) })
-      );
-      assertEquals(closes, 1);
+          }, { bootstrap: () => Promise.reject(new Error("synthetic bootstrap refusal")) })
+        );
+        assertEquals(closes, 1);
+      } finally {
+        if (previousProxy === undefined) Deno.env.delete("PROXY_MODE");
+        else Deno.env.set("PROXY_MODE", previousProxy);
+      }
     });
   }
 

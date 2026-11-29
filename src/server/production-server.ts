@@ -246,10 +246,10 @@ export function startProductionServerWithDependencies(
   dependencies: StartProductionServerDependencies,
 ): Promise<ServerHandle> {
   const suppliedBootstrap = options.bootstrapResult;
-  const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
-  const suppliedNodeWebSocketServerProvider = suppliedProviderSource == null
-    ? suppliedProviderSource
-    : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+  let runtimeOwnsProjectRuns = false;
+  let projectRunRetirement: Promise<void> | undefined;
+  const retireUnownedProjectRuns = () =>
+    projectRunRetirement ??= Promise.resolve().then(() => options.projectRuns?.close());
   let ownedBootstrap: BootstrapResult | undefined;
   let ownedBootstrapDisposal: Promise<void> | undefined;
   const disposeOwnedBootstrap = (): Promise<void> => {
@@ -261,6 +261,11 @@ export function startProductionServerWithDependencies(
   return withSpan(
     "server.startProductionServer",
     async () => {
+      const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
+      const suppliedNodeWebSocketServerProvider = suppliedProviderSource == null
+        ? suppliedProviderSource
+        : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+
       const {
         projectDir,
         port,
@@ -462,6 +467,7 @@ export function startProductionServerWithDependencies(
 
         const coreHandler = baseHandler;
         closeRuntimeHandler = coreHandler.close.bind(coreHandler);
+        runtimeOwnsProjectRuns = true;
 
         // Wrap handler with interceptor if provided (for combined mode)
         // WebSocket upgrade requests MUST NOT be intercepted because the interceptor
@@ -547,9 +553,7 @@ export function startProductionServerWithDependencies(
       } catch (error) {
         try {
           await awaitBeforeDeadline(
-            closeRuntimeHandler
-              ? closeRuntimeHandler()
-              : Promise.resolve().then(() => options.projectRuns?.close()),
+            closeRuntimeHandler ? closeRuntimeHandler() : retireUnownedProjectRuns(),
             Date.now() +
               parseShutdownCleanupTimeoutMs(baseAdapter.env.get("SHUTDOWN_CLEANUP_TIMEOUT_MS")),
           );
@@ -577,7 +581,21 @@ export function startProductionServerWithDependencies(
       }
     },
     { "server.port": options.port, "server.bindAddress": options.bindAddress ?? "0.0.0.0" },
-  );
+  ).catch(async (error) => {
+    if (!runtimeOwnsProjectRuns && projectRunRetirement === undefined) {
+      try {
+        await awaitBeforeDeadline(
+          retireUnownedProjectRuns(),
+          Date.now() + parseShutdownCleanupTimeoutMs(undefined),
+        );
+      } catch (closeError) {
+        logger.warn("Failed to retire project broker before startup ownership", {
+          error: closeError,
+        });
+      }
+    }
+    throw error;
+  });
 }
 
 /** Own the direct production entry from initialization through process exit. */
