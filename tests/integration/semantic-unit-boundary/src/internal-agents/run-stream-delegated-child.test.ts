@@ -172,7 +172,7 @@ function installModelService(): Recorded[] {
   return requests;
 }
 
-function delegatingRun() {
+function delegatingRun(options: { resumeDelegateCall?: boolean } = {}) {
   const billing = createAgent({
     id: "billing",
     model: "veryfront-cloud/openai/gpt-test",
@@ -180,16 +180,15 @@ function delegatingRun() {
     skills: false,
   });
   const modelId = `anthropic/delegating-run-${crypto.randomUUID()}`;
-  const model = scriptedModel([
-    {
-      toolCalls: [{
-        id: DELEGATE_CALL_ID,
-        name: "agent_billing",
-        input: { input: "What is the balance?" },
-      }],
-    },
-    { text: "done" },
-  ], { modelId, provider: "anthropic", only: "stream" });
+  const delegateInput = { input: "What is the balance?" };
+  // A resumed run already holds its delegate call; the model only continues after it.
+  const model = scriptedModel(
+    options.resumeDelegateCall ? [{ text: "done" }] : [
+      { toolCalls: [{ id: DELEGATE_CALL_ID, name: "agent_billing", input: delegateInput }] },
+      { text: "done" },
+    ],
+    { modelId, provider: "anthropic", only: "stream" },
+  );
   const support = createAgent({
     id: "support",
     model: modelId,
@@ -206,7 +205,29 @@ function delegatingRun() {
     agentId: support.id,
     threadId: crypto.randomUUID(),
     runId: "run_parent",
-    messages: [{ id: "user-1", role: "user", content: "What is my balance?" }],
+    messages: [
+      { id: "user-1", role: "user", content: "What is my balance?" },
+      ...(options.resumeDelegateCall
+        // The parked turn made two delegate calls; only the first one finished.
+        ? [{
+          id: "assistant-1",
+          role: "assistant",
+          toolCalls: ["delegate-0", DELEGATE_CALL_ID].map((id) => ({
+            id,
+            type: "function",
+            function: { name: "agent_billing", arguments: JSON.stringify(delegateInput) },
+          })),
+        }, {
+          id: "tool-1",
+          role: "tool",
+          toolCallId: "delegate-0",
+          content: "The balance was 41.",
+        }]
+        : []),
+    ],
+    ...(options.resumeDelegateCall
+      ? { resumeToolCall: { id: DELEGATE_CALL_ID, name: "agent_billing", input: delegateInput } }
+      : {}),
     tools: [],
     context: [],
     forwardedProps: {},
@@ -274,6 +295,36 @@ describe("delegated agent on the project server agent stream", () => {
     assertEquals(finalized[0]!.body.status, "completed");
     assertStringIncludes(body, CHILD_ANSWER);
     assertEquals(body.includes("RunError"), false, body);
+  });
+
+  it("runs a restored delegate call as a child run when the run resumes", async () => {
+    setEnv("VERYFRONT_API_TOKEN", "ambient-project-token");
+    setEnv("VERYFRONT_PROJECT_SLUG", "delegation-test-project");
+    const api = platformApi();
+    installModelService();
+    const { support, input, model } = delegatingRun({ resumeDelegateCall: true });
+    registerRuntimeChildRunAuthority(input, {
+      apiUrl: API_URL,
+      inferenceApiUrl: API_URL,
+      projectId: PROJECT_ID,
+      parentRunId: PARENT_ID,
+      authToken: "parent-invocation",
+      terminalToken: PARENT_TERMINAL,
+      fetch: api.send,
+    });
+
+    const response = await createRuntimeAgentStreamResponse(input, support, {
+      sessionManager: new AgentRunSessionManager(),
+    });
+    const body = await response.text();
+
+    assertEquals(body.includes("Delegated agent has no matching tool call"), false, body);
+    const admissions = api.requests.filter((request) => request.url === `${API_URL}/runs`);
+    assertEquals(admissions.length, 1, "the restored delegate call must be admitted once");
+    assertEquals(admissions[0]!.body.tool_call_id, DELEGATE_CALL_ID);
+    assertEquals(admissions[0]!.body.parent_run_id, PARENT_ID);
+    assertStringIncludes(body, CHILD_ANSWER);
+    assertEquals(model.callCount, 1, "the delegating run continues after the resumed call");
   });
 
   it("sends child run requests to the run API and the child's model calls to the inference origin", async () => {
