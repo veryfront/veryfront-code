@@ -1,5 +1,7 @@
+import { getRuntimeConfigurationReferenceSchema } from "../runtime/runtime-configuration-reference.ts";
 import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { getRuntimeAgentEntrypointSchema } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { getExecutorBindingSchema } from "../executor/protocol.ts";
 import {
@@ -52,6 +54,8 @@ export const getExecutorRuntimeInstallSchema = defineSchema((v) =>
     ...artifactShape(v),
     binding: getExecutorBindingSchema(),
     grant: getExecutorRuntimeGrantDataSchema(),
+    /** Trusted source selection, immutable for this installation. */
+    agentEntrypoint: getRuntimeAgentEntrypointSchema().optional(),
     /** Trusted ownership metadata for selected host tools, independent of source listings. */
     platformToolSourceIds: v.array(getExecutorToolIdSchema()).max(128).optional(),
     platformHostTools: v.array(
@@ -127,6 +131,11 @@ export const getExecutorProjectToolInstallSchema = defineSchema((v) =>
     ...artifactShape(v),
     mode: v.literal("project-tools"),
     binding: getExecutorBindingSchema(),
+    projectExecutionConfiguration: v.object({
+      version: v.literal(1),
+      reference: getRuntimeConfigurationReferenceSchema(),
+    }).strict().optional(),
+    agentEntrypoint: getRuntimeAgentEntrypointSchema().optional(),
     context: v.object({
       agentId: getExecutorDiscoveryIdSchema(),
       projectId: getExecutorDiscoveryIdSchema().nullable(),
@@ -143,6 +152,10 @@ export const getExecutorProjectToolInstallSchema = defineSchema((v) =>
     limits: getExecutorToolLimitsSchema().optional(),
   }).strict().refine(
     (input) =>
+      (!input.projectExecutionConfiguration ||
+        (input.owner.scopeKind === "project" && input.source.type === "release" &&
+          input.projectExecutionConfiguration.reference.projectId === input.owner.projectId &&
+          input.projectExecutionConfiguration.reference.releaseId === input.source.releaseId)) &&
       new Set(input.allowedToolNames).size === input.allowedToolNames.length &&
       (input.context.projectId !== null ||
         (input.owner.scopeKind === "global" && input.context.projectSlug === undefined &&

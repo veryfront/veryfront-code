@@ -118,7 +118,10 @@ import {
 } from "#veryfront/internal-agents/session-manager.ts";
 import {
   buildRuntimeAgentControlPlaneStreamRequestFromInvocation,
+  parseInvocationOwnData,
   parseRuntimeAgentRunInvocationValue,
+  RuntimeAgentIngressCredentialConflictError,
+  type RuntimeAgentIngressCredentials,
 } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import {
   getInternalAgentStreamRequestSchema,
@@ -186,11 +189,17 @@ import {
   INGRESS_RUN_STOP_TOKEN_HEADER,
   INGRESS_RUN_TERMINAL_TOKEN_HEADER,
   readIngressCredential,
+  readInvocationIngressCredentials,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { MultiProjectFSAdapter } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { runWithoutRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import {
+  type HostedKnowledgeSourceScope,
+  runWithHostedKnowledgeSource,
+} from "#veryfront/knowledge/hosted-source-scope.ts";
+import { createSourceReleaseKnowledgeLister } from "#veryfront/knowledge/source-release-files.ts";
 import type {
   SourceSnapshotFingerprintOptions,
   SourceSnapshotFreshnessOptions,
@@ -724,6 +733,8 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   captureProgrammaticPlatformSource?: (source: RemoteToolSource) => void;
   terminalAuthority?: { token: string; runId: string } | null;
   fileWriterToken?: string | null;
+  /** The verified dispatched run the writer token was issued for, never model arguments. */
+  fileWriterRunId?: string | null;
   /** Retain the created platform source so the caller releases its sessions after the run. */
   ownRemoteToolSource?: (source: RemoteToolSource) => RemoteToolSource;
 }): Promise<Agent> {
@@ -751,6 +762,11 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   const apiUrl = input.fileWriterToken
     ? resolveHostOwnedSourceApiBaseUrl()
     : resolveVeryfrontApiBaseUrlFromHostEnv();
+  // The writer binds to the dispatched run whether or not a terminal authority
+  // exists. Two run identities that disagree leave it unbound.
+  const writerRunId = input.fileWriterRunId || input.terminalAuthority?.runId;
+  const writerRunIsBound = !!writerRunId &&
+    (!input.terminalAuthority || input.terminalAuthority.runId === writerRunId);
   const createdPlatformSource = createRunPlatformToolSource(
     {
       id: VERYFRONT_API_MCP_SOURCE_ID,
@@ -759,7 +775,14 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     },
     input.terminalAuthority ?? null,
     undefined,
-    input.fileWriterToken ? { apiBaseUrl: apiUrl, token: input.fileWriterToken } : null,
+    input.fileWriterToken
+      ? {
+        apiBaseUrl: apiUrl,
+        token: input.fileWriterToken,
+        // Only the dispatched run's own project calls carry its writer authority.
+        ...(writerRunIsBound ? { runId: writerRunId, projectId: input.projectId } : {}),
+      }
+      : null,
   );
   const platformRemoteToolSource = input.ownRemoteToolSource?.(createdPlatformSource) ??
     createdPlatformSource;
@@ -1128,7 +1151,10 @@ function knownAgentStreamFailureResponse(
     return builder.json({ error: error.message }, 409);
   }
 
-  if (error instanceof Error && error.name === "ZodError") {
+  if (
+    (error instanceof Error && error.name === "ZodError") ||
+    error instanceof RuntimeAgentIngressCredentialConflictError
+  ) {
     return builder.json({ error: "Invalid internal agent stream request" }, 400);
   }
 
@@ -1481,12 +1507,22 @@ function setResponseHeaders(
   return result;
 }
 
-function parseAgentStreamPayload(rawPayload: unknown): InternalAgentStreamRequest {
-  const invocation = parseRuntimeAgentRunInvocationValue(rawPayload);
-  return IntrinsicReflectApply(
-    TrustedInternalAgentStreamRequestParse,
-    TrustedInternalAgentStreamRequestSchema,
-    [buildRuntimeAgentControlPlaneStreamRequestFromInvocation(invocation)],
+function parseAgentStreamPayload(
+  rawPayload: unknown,
+  ingressCredentials: RuntimeAgentIngressCredentials,
+): InternalAgentStreamRequest {
+  // A header credential takes the place of its body field, so every later
+  // reader of `payload.credentials` sees the resolved value.
+  const invocation = parseRuntimeAgentRunInvocationValue(rawPayload, ingressCredentials);
+  // The stream request carries the invocation fields, so it is read the same way.
+  return parseInvocationOwnData(
+    buildRuntimeAgentControlPlaneStreamRequestFromInvocation(invocation),
+    (input) =>
+      IntrinsicReflectApply(
+        TrustedInternalAgentStreamRequestParse,
+        TrustedInternalAgentStreamRequestSchema,
+        [input],
+      ) as InternalAgentStreamRequest,
   );
 }
 
@@ -1512,6 +1548,36 @@ function resolveIngressSourceCredentials(payload: InternalAgentStreamRequest, ct
     ? payload.credentials?.sourceAuthToken || ""
     : apiAuthToken;
   return { apiAuthToken, sourceAuthToken };
+}
+
+/**
+ * A shared account agent executes in the consuming project, but its knowledge
+ * is part of its pinned source release. Only the framework knowledge tool
+ * reads it, with the source credential that can read nothing but that release.
+ *
+ * @internal Exported for tests.
+ */
+export function sharedAgentKnowledgeSource(
+  payload: InternalAgentStreamRequest,
+  sourceAuthToken: string,
+): HostedKnowledgeSourceScope | undefined {
+  const source = payload.agentSource;
+  // The signed definition's own selection caps every source read; without it
+  // nothing is bound and the tool keeps reading the consuming project.
+  const knowledge = payload.agentConfig?.knowledge;
+  if (!payload.sourceProject || !payload.agentEntrypoint || !sourceAuthToken) return undefined;
+  if (source.type === "branch" || knowledge === undefined) return undefined;
+  return {
+    releaseId: source.releaseId,
+    knowledge,
+    listKnowledgeFiles: createSourceReleaseKnowledgeLister({
+      projectId: payload.sourceProject.projectId,
+      projectSlug: payload.sourceProject.projectSlug,
+      releaseId: source.releaseId,
+      authToken: sourceAuthToken,
+      apiUrl: resolveHostOwnedSourceApiBaseUrl(),
+    }),
+  };
 }
 
 function buildIngressSourceContext(
@@ -1653,11 +1719,15 @@ export class AgentStreamHandler extends BaseHandler {
 
     try {
       const pathRunId = getPathRunId(new URL(req.url).pathname);
+      const ingressCredentials = readInvocationIngressCredentials(req);
       const rawBody = await readInternalAgentRequestBody(
         req,
         INTERNAL_AGENT_STREAM_MAX_BODY_BYTES,
       );
-      const payload = parseAgentStreamPayload(IntrinsicReflectApply(JsonParse, JSON, [rawBody]));
+      const payload = parseAgentStreamPayload(
+        IntrinsicReflectApply(JsonParse, JSON, [rawBody]),
+        ingressCredentials,
+      );
       if (!pathRunId || pathRunId !== payload.runId) {
         return this.respond(builder.json({ error: "CONTROL_PLANE_RUN_ID_MISMATCH" }, 400));
       }
@@ -1722,7 +1792,8 @@ export class AgentStreamHandler extends BaseHandler {
       assertNamedSourceCredential(payload, apiAuthToken);
       // Shared execution receives the control plane's run-bound invocation
       // credential for the consuming project. The source credential only reads
-      // its pinned release and is never used for runtime tools or inference.
+      // its pinned release: agent source, and the framework knowledge tool's
+      // reads of that release. Project tools and inference never receive it.
       // Legacy requests keep their user credential within framework API calls.
       // The process host token is never combined with request-selected tenant
       // identity, so it is not a fallback here either. The platform MCP tool
@@ -1917,6 +1988,8 @@ export class AgentStreamHandler extends BaseHandler {
           // The API binds the terminal token to the signed run-bound credential,
           // never to the host proxy token this source would otherwise fall back to.
           fileWriterToken: payload.credentials?.authToken ? runEventAppendToken : null,
+          // The signed request's subject is this run; the writer follows it.
+          fileWriterRunId: payload.runId,
           terminalAuthority: terminalToken && payload.credentials?.authToken
             ? { token: terminalToken, runId: payload.runId }
             : null,
@@ -1955,14 +2028,16 @@ export class AgentStreamHandler extends BaseHandler {
         registerAgentStreamRuntimeCredentials(runtimeInput, payload, verifiedClaims, pauseToken);
         const sandboxProjectId = executionProject?.projectId ??
           projectScopedContext.projectId ?? null;
+        const runIdBindsToolAuthorization = bindsAuthoredToolRun({
+          currentRunId,
+          terminalProjectId,
+          sandboxProjectId,
+        });
         const runAgentStream = () =>
           createRuntimeAgentStreamResponse(runtimeInput, runtimeAgent, {
             ...this.deps,
-            runIdBindsToolAuthorization: bindsAuthoredToolRun({
-              currentRunId,
-              terminalProjectId,
-              sandboxProjectId,
-            }),
+            runIdBindsToolAuthorization,
+            verifiedRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
             localTools,
             providerReplayCheckpoints,
             persistProviderReplayCheckpoint,
@@ -2200,17 +2275,22 @@ export class AgentStreamHandler extends BaseHandler {
       }
       // Evaluated modules may capture credentials or environment values. Never
       // reuse ordinary source-project closures or another invocation's closures.
+      const runInExecutionProject = () =>
+        runWithRuntimeRequestContext({
+          projectId: executionProject.projectId,
+          projectSlug: executionProject.projectSlug,
+          token: projectRuntimeToken,
+          productionMode: executionProject.runtimeTargetKind === "environment",
+          branch: executionProject.runtimeTargetBranchName ?? null,
+          environmentName: executionProject.runtimeTargetEnvironmentName ?? null,
+        }, () => runWithProjectEnv({}, runWithInvocationCleanup));
+      const knowledgeSource = sharedAgentKnowledgeSource(payload, sourceAuthToken);
       return await runWithRegistryScopeNamespace(
         createInvocationNamespace(),
         () =>
-          runWithRuntimeRequestContext({
-            projectId: executionProject.projectId,
-            projectSlug: executionProject.projectSlug,
-            token: projectRuntimeToken,
-            productionMode: executionProject.runtimeTargetKind === "environment",
-            branch: executionProject.runtimeTargetBranchName ?? null,
-            environmentName: executionProject.runtimeTargetEnvironmentName ?? null,
-          }, () => runWithProjectEnv({}, runWithInvocationCleanup)),
+          knowledgeSource
+            ? runWithHostedKnowledgeSource(knowledgeSource, runInExecutionProject)
+            : runInExecutionProject(),
       );
     } catch (error_) {
       return this.respondToStreamFailure(error_, req, ctx, builder);

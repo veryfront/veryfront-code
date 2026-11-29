@@ -50,7 +50,22 @@ export type ModelString = string;
 // Import for use in AgentConfig
 import type { EdgeConfig, MemoryConfig } from "./schemas/index.ts";
 
-/** Public API contract for suggestion. */
+/**
+ * One chat starter: inline text (`{ type: "prompt", title, prompt }`), a
+ * reference to a project prompt (`{ type: "prompt", id }`), or a task
+ * (`{ type: "task", id }`).
+ *
+ * A prompt reference names a prompt in `prompts/`. The starter label is the
+ * prompt's `mcp.title`, else its `description`, else the id. Selecting it sends
+ * the prompt's `suggestion`; the prompt is never rendered. A missing prompt, a
+ * prompt with a required argument, or a prompt without a `suggestion` is left
+ * out and logged.
+ *
+ * @example
+ * ```ts
+ * suggestions: [{ type: "prompt", id: "triageTicket" }]
+ * ```
+ */
 export type Suggestion =
   | {
     type: "prompt";
@@ -354,7 +369,17 @@ export interface AgentConfig<TOutput = any> {
    * Prompt starters shown on an empty chat.
    *
    * Use a flat array for source and Studio compatibility. The wrapped
-   * `{ welcomeMessage, suggestions }` form remains supported.
+   * `{ welcomeMessage, suggestions }` form remains supported. Each entry is
+   * inline text, `{ title, prompt }`, or a reference to a project prompt by id.
+   *
+   * @example
+   * ```ts
+   * suggestions: [
+   *   "Summarize this ticket",
+   *   { title: "Plan work", prompt: "Turn this idea into a concrete plan." },
+   *   { type: "prompt", id: "triageTicket" },
+   * ]
+   * ```
    */
   suggestions?: SuggestionsConfig;
   /** Set to false to disable the default security middleware */
@@ -392,6 +417,22 @@ export interface ModelStreamTimeouts {
 /** Public API contract for resolved model transport. */
 export interface ResolvedModelTransport {
   model?: ModelRuntime;
+  /**
+   * Provider credential for this call, used instead of the provider key from
+   * the environment. Supported for the built-in `openai`, `anthropic`,
+   * `google` and `mistral` providers; the base URL still comes from the
+   * environment. Cannot be combined with `model`. The credential is
+   * authoritative: an `authorization` or API-key header in `headers` does not
+   * replace it.
+   *
+   * Returning the property at all asks for the credential: an `undefined` or
+   * otherwise invalid value fails the call instead of falling back to the
+   * environment key. The call goes to the provider directly, even when the
+   * model would otherwise route through Veryfront Cloud. The hook is not
+   * called for a model that a private model resolver serves through Veryfront
+   * Cloud, so a credential has no effect there.
+   */
+  credential?: string;
   headers?: HeadersInit;
   providerOptions?: Record<string, unknown>;
   reasoning?: RuntimeReasoningOption;

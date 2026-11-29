@@ -14,6 +14,174 @@ import {
 } from "./broker-ingress.test-helpers.ts";
 
 describe("managed broker ingress", () => {
+  it("retains terminal authority only for the broker and trusted scope verifier", async () => {
+    const signed = await signedRequest();
+    signed.request.headers.set("x-veryfront-run-terminal-token", "terminal-only-token");
+    const result = await parseBrokerRuntimeAgentIngress(signed.request, {
+      ...options(signed.publicKeyPem),
+      authorizeScope(input) {
+        assertEquals(Reflect.get(input, "terminalAuthToken"), "terminal-only-token");
+        return { principal: { userId }, runEventWriter: { id: "writer-1" } };
+      },
+    });
+    assertEquals(Reflect.get(result.privateAuthority, "terminalAuthToken"), "terminal-only-token");
+    assertEquals(JSON.stringify(result.executor).includes("terminal-only-token"), false);
+  });
+
+  it("rejects oversized terminal authority before scope authorization", async () => {
+    const signed = await signedRequest();
+    signed.request.headers.set("x-veryfront-run-terminal-token", "t".repeat(16 * 1024 + 1));
+    let authorized = false;
+    await assertIngressError(
+      () =>
+        parseBrokerRuntimeAgentIngress(signed.request, {
+          ...options(signed.publicKeyPem),
+          authorizeScope() {
+            authorized = true;
+            return { principal: { userId }, runEventWriter: { id: "writer-1" } };
+          },
+        }),
+      401,
+      "BROKER_INGRESS_AUTH_REQUIRED",
+    );
+    assertEquals(authorized, false);
+  });
+
+  for (const token of ["terminal-only-token", "terminal%2Donly%2Dtoken"]) {
+    it(`rejects reflected terminal authority in executor data: ${token}`, async () => {
+      const signed = await signedRequest(invocation({
+        forwardedProps: { attachments: [{ url: `https://files.test/document?token=${token}` }] },
+      }));
+      signed.request.headers.set("x-veryfront-run-terminal-token", "terminal-only-token");
+      await assertIngressError(
+        () => parseBrokerRuntimeAgentIngress(signed.request, options(signed.publicKeyPem)),
+        403,
+        "BROKER_INGRESS_SCOPE_DENIED",
+      );
+    });
+  }
+
+  it("preserves selected shared source independently of execution and keeps its credential private", async () => {
+    const base = invocation();
+    const eventCursor = {
+      canonicalRunId: "30000000-3000-4000-8000-300000000001",
+      latestEventId: 42,
+      latestExternalEventSequence: 17,
+    };
+    const sourceProject = {
+      projectId: "00000000-0000-4000-8000-000000000099",
+      projectSlug: "private-source",
+      runtimeTargetKind: "environment" as const,
+      runtimeTargetEnvironmentId: "00000000-0000-4000-8000-000000000098",
+      runtimeTargetEnvironmentName: "Production",
+    };
+    const agentEntrypoint = { path: "agents/selected.ts" };
+    const signed = await signedRequest(
+      invocation({
+        run: {
+          ...base.run,
+          eventCursor,
+          project: { ...base.run.project, runtimeTargetBranchName: "main" },
+        },
+        sourceProject,
+        agentEntrypoint,
+      }),
+      { projectId: sourceProject.projectId, audience: sourceProject.projectSlug },
+    );
+    const result = await parseBrokerRuntimeAgentIngress(signed.request, {
+      ...options(signed.publicKeyPem),
+      projectId: sourceProject.projectId,
+      audience: sourceProject.projectSlug,
+      expectedOwner: { scopeKind: "project", projectId: sourceProject.projectId },
+      authorizeScope(input) {
+        assertEquals(input.run.project.projectId, projectId);
+        assertEquals(input.run.eventCursor, eventCursor);
+        assertEquals(input.sourceProject, sourceProject);
+        if (!input.sourceProject) throw new Error("Shared source context is missing");
+        assertEquals(Reflect.set(input.sourceProject, "projectId", "mutated-source"), false);
+        assertEquals(input.apiAuthToken, "api-auth-token");
+        assertEquals(input.sourceAuthToken, "source-read-token");
+        return { principal: { userId }, runEventWriter: { id: "writer-1" } };
+      },
+    });
+    assertEquals(result.executor.owner, {
+      scopeKind: "project",
+      projectId: sourceProject.projectId,
+    });
+    assertEquals(result.executor.run.project.projectId, projectId);
+    assertEquals(result.executor.run.eventCursor, eventCursor);
+    assertEquals(Reflect.get(result.executor, "sourceProject"), sourceProject);
+    assertEquals(Reflect.get(result.executor, "agentEntrypoint"), agentEntrypoint);
+    assertEquals(Reflect.get(result.privateAuthority, "sourceAuthToken"), "source-read-token");
+    assertEquals(JSON.stringify(result.executor).includes("source-read-token"), false);
+  });
+
+  it("rejects a signed shared source outside the broker project before scope authorization", async () => {
+    const base = invocation();
+    const signed = await signedRequest(invocation({
+      run: { ...base.run, project: { ...base.run.project, runtimeTargetBranchName: "main" } },
+      sourceProject: {
+        projectId: "00000000-0000-4000-8000-000000000099",
+        projectSlug: "another-source",
+        runtimeTargetKind: "environment" as const,
+        runtimeTargetEnvironmentId: "00000000-0000-4000-8000-000000000098",
+        runtimeTargetEnvironmentName: "Production",
+      },
+      agentEntrypoint: { path: "agents/selected.ts" },
+    }));
+    let authorized = false;
+    await assertIngressError(
+      () =>
+        parseBrokerRuntimeAgentIngress(signed.request, {
+          ...options(signed.publicKeyPem),
+          authorizeScope() {
+            authorized = true;
+            return { principal: { userId }, runEventWriter: { id: "writer-1" } };
+          },
+        }),
+      403,
+      "BROKER_INGRESS_SCOPE_DENIED",
+    );
+    assertEquals(authorized, false);
+  });
+
+  it("does not treat a valid source signature as execution authorization", async () => {
+    const base = invocation();
+    const sourceProject = {
+      projectId: "00000000-0000-4000-8000-000000000099",
+      projectSlug: "private-source",
+      runtimeTargetKind: "environment" as const,
+      runtimeTargetEnvironmentId: "00000000-0000-4000-8000-000000000098",
+      runtimeTargetEnvironmentName: "Production",
+    };
+    const signed = await signedRequest(
+      invocation({
+        run: { ...base.run, project: { ...base.run.project, runtimeTargetBranchName: "main" } },
+        sourceProject,
+        agentEntrypoint: { path: "agents/selected.ts" },
+      }),
+      { projectId: sourceProject.projectId, audience: sourceProject.projectSlug },
+    );
+    let checked = false;
+    await assertIngressError(
+      () =>
+        parseBrokerRuntimeAgentIngress(signed.request, {
+          ...options(signed.publicKeyPem),
+          projectId: sourceProject.projectId,
+          audience: sourceProject.projectSlug,
+          expectedOwner: { scopeKind: "project", projectId: sourceProject.projectId },
+          authorizeScope(input) {
+            checked = true;
+            assertEquals(input.run.project.projectId, projectId);
+            return undefined;
+          },
+        }),
+      403,
+      "BROKER_INGRESS_SCOPE_DENIED",
+    );
+    assertEquals(checked, true);
+  });
+
   it("accepts root writer grants through the shared 32 KiB boundary", async () => {
     for (const length of [16 * 1024 + 1, 32 * 1024]) {
       const signed = await signedRequest();
@@ -64,6 +232,56 @@ describe("managed broker ingress", () => {
     const result = await parseBrokerRuntimeAgentIngress(encoded, options(signed.publicKeyPem));
     assertEquals(result.executor.run.runId, "run-1");
   });
+  for (const bodyCarriesCredentials of [false, true]) {
+    it(
+      `takes inference and source credentials from ingress headers (body ${
+        bodyCarriesCredentials ? "matching" : "without them"
+      })`,
+      async () => {
+        const signed = await signedRequest(
+          bodyCarriesCredentials ? invocation() : invocation({
+            credentials: { authToken: "api-auth-token" },
+          }),
+        );
+        signed.request.headers.set("x-veryfront-inference-token", "inference-token");
+        signed.request.headers.set("x-veryfront-source-token", "source-read-token");
+        const result = await parseBrokerRuntimeAgentIngress(signed.request, {
+          ...options(signed.publicKeyPem),
+          authorizeScope(input) {
+            assertEquals(input.sourceAuthToken, "source-read-token");
+            return { principal: { userId }, runEventWriter: { id: "writer-1" } };
+          },
+        });
+        assertEquals(result.privateAuthority.inferenceAuthToken, "inference-token");
+        assertEquals(result.privateAuthority.sourceAuthToken, "source-read-token");
+        const visible = JSON.stringify(result.executor);
+        assertEquals(visible.includes("inference-token"), false);
+        assertEquals(visible.includes("source-read-token"), false);
+      },
+    );
+  }
+
+  for (const header of ["x-veryfront-inference-token", "x-veryfront-source-token"]) {
+    it(`rejects a ${header} that differs from the body before scope authorization`, async () => {
+      const signed = await signedRequest();
+      signed.request.headers.set(header, "different-token");
+      let authorized = false;
+      await assertIngressError(
+        () =>
+          parseBrokerRuntimeAgentIngress(signed.request, {
+            ...options(signed.publicKeyPem),
+            authorizeScope() {
+              authorized = true;
+              return { principal: { userId }, runEventWriter: { id: "writer-1" } };
+            },
+          }),
+        400,
+        "BROKER_INGRESS_INVALID_BODY",
+      );
+      assertEquals(authorized, false);
+    });
+  }
+
   it("verifies the exact body and produces disjoint private authority and executor data", async () => {
     const signed = await signedRequest();
     const result = await parseBrokerRuntimeAgentIngress(
@@ -381,3 +599,62 @@ async function assertIngressError(
   const error = await assertRejects(operation, BrokerIngressError) as BrokerIngressError;
   assertEquals({ status: error.status, errorCode: error.errorCode }, { status, errorCode });
 }
+
+Deno.test("broker registry binding runs only after signature verification and never widens a fixed source", async () => {
+  let lookups = 0;
+  const lookup = (
+    input: { sourceProject: { projectId: string }; requestedSource: { type: string } },
+  ) => {
+    lookups++;
+    assertEquals(input.sourceProject.projectId, projectId);
+    assertEquals(input.requestedSource.type, "release");
+    assertEquals(Object.isFrozen(input.sourceProject), true);
+    return { type: "release" as const, releaseId: "release-1" };
+  };
+  const valid = await signedRequest();
+  await parseBrokerRuntimeAgentIngress(valid.request, {
+    ...options(valid.publicKeyPem),
+    boundSource: undefined,
+    resolveBoundSource: lookup,
+  });
+  assertEquals(lookups, 1);
+  const invalid = await signedRequest();
+  invalid.request.headers.set("x-veryfront-control-plane-jws", "invalid");
+  await assertRejects(
+    () =>
+      parseBrokerRuntimeAgentIngress(invalid.request, {
+        ...options(invalid.publicKeyPem),
+        boundSource: undefined,
+        resolveBoundSource: lookup,
+      }),
+    BrokerIngressError,
+  );
+  assertEquals(lookups, 1);
+  const fixed = await signedRequest();
+  await parseBrokerRuntimeAgentIngress(fixed.request, {
+    ...options(fixed.publicKeyPem),
+    resolveBoundSource: () => {
+      throw new Error("fixed binding must take precedence");
+    },
+  });
+});
+Deno.test("broker registry misses and lookup errors fail closed before scope authorization", async () => {
+  for (const mode of ["missing", "error"] as const) {
+    const signed = await signedRequest();
+    let authorizations = 0;
+    await assertRejects(() =>
+      parseBrokerRuntimeAgentIngress(signed.request, {
+        ...options(signed.publicKeyPem),
+        boundSource: undefined,
+        resolveBoundSource: () => {
+          if (mode === "error") throw new Error("lookup failed");
+          return undefined;
+        },
+        authorizeScope: () => {
+          authorizations++;
+          return {};
+        },
+      }), BrokerIngressError);
+    assertEquals(authorizations, 0);
+  }
+});
