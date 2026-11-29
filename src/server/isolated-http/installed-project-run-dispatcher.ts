@@ -1,3 +1,4 @@
+import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import {
   createInstalledConfigurationRegistry,
   type InstalledConfigurationReferences,
@@ -34,12 +35,12 @@ export function createInstalledProjectRunDispatcher(options: {
   observeAttachment?: HostedExecutorSessionOptions["observeAttachment"];
   fetch?: typeof globalThis.fetch;
 }) {
+  const apiUrl = requireHostPrivateApiHttps(options.apiUrl);
   const registry = createInstalledConfigurationRegistry(
     options.installations,
     options.configurationReferences,
   );
-  const { apiUrl, expectedBrokerInstanceId, sessions, allocator, ownerSignal, observeAttachment } =
-    options;
+  const { expectedBrokerInstanceId, sessions, allocator, ownerSignal, observeAttachment } = options;
   const connectTransport = options.connectTransport.bind(options), transport = options.fetch;
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(expectedBrokerInstanceId)) {
     throw new TypeError("Invalid broker identity");

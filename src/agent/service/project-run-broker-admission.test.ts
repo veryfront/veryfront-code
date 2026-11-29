@@ -187,6 +187,7 @@ describe("project-run broker admission", () => {
         { authToken: "" },
         { eventToken: "bad\nwriter" },
         { apiUrl: "https://user:private@api.example.test" },
+        { apiUrl: "http://untrusted.example.test" },
         { apiUrl: "https://api.example.test/?redirect=foreign" },
         { timeoutMs: 0 },
       ]

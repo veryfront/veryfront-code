@@ -508,7 +508,7 @@ describe("server/runtime-handler/index", () => {
     const baseline = requestTracker.getInFlightCount();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    let fail = false;
+    let failure: Error | undefined;
     const handler = createVeryfrontHandler("/owned-project-broker", createMockAdapter(), {
       projectDir: "/owned-project-broker",
       config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
@@ -516,7 +516,7 @@ describe("server/runtime-handler/index", () => {
         async handle() {
           entered.resolve();
           await release.promise;
-          if (fail) throw new Error("private broker failure");
+          if (failure) throw failure;
           return new Response(new ReadableStream<Uint8Array>());
         },
         close: () => Promise.resolve(),
@@ -542,10 +542,15 @@ describe("server/runtime-handler/index", () => {
       assertEquals(requestTracker.getInFlightCount(), baseline + 1);
       await response.body!.cancel();
       assertEquals(requestTracker.getInFlightCount(), baseline);
-      fail = true;
+      failure = new Error("private broker failure");
       const refused = await handler(request());
       assertEquals(refused.status, 503);
       await refused.arrayBuffer();
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+      failure = new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+      const terminal = await handler(request());
+      assertEquals(terminal.status, 409);
+      assertEquals(await terminal.json(), { errorCode: "BROKER_RUN_NOT_ACTIVE" });
       assertEquals(requestTracker.getInFlightCount(), baseline);
     } finally {
       release.resolve();

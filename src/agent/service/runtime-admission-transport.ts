@@ -1,3 +1,4 @@
+import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import { createInstrumentedFetch } from "#veryfront/observability/auto-instrument/http-instrumentation.ts";
 import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
@@ -39,6 +40,7 @@ export async function postRuntimeAdmission<T>(input: {
   fetch?: typeof globalThis.fetch;
   validate(value: unknown): T;
 }): Promise<T> {
+  requireHostPrivateApiHttps(input.url);
   let url: URL;
   try {
     url = new URL(input.url);

@@ -2,7 +2,7 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { encodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createInstalledProjectRunDispatcher } from "./installed-project-run-dispatcher.ts";
 import {
@@ -176,6 +176,19 @@ async function fixture(
   };
 }
 describe("installed project-run dispatcher", () => {
+  it("refuses unapproved plaintext API configuration before admission or allocation", async () => {
+    const f = await fixture();
+    assertThrows(
+      () =>
+        createInstalledProjectRunDispatcher({
+          ...f.options,
+          apiUrl: "http://untrusted.example.test",
+        }),
+      TypeError,
+      "HTTPS API endpoint",
+    );
+    assertEquals(f.order, []);
+  });
   it("preserves supported array output through broker HTTP response validation", async () => {
     const output = { result: Array(100000).fill(0) };
     const f = await fixture("ok", output);

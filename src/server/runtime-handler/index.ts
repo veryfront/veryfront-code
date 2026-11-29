@@ -1,3 +1,4 @@
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import type { ConfirmProjectRunExecution } from "#veryfront/agent/service/canonical-capabilities.ts";
 import {
   type ExecutorProjectRunInstall,
@@ -1075,9 +1076,11 @@ export function createVeryfrontHandler(
             throw new TypeError("Invalid project run broker response");
           }
           return complete(response);
-        } catch {
-          const response = Response.json({ errorCode: "BROKER_UNAVAILABLE" }, {
-            status: 503,
+        } catch (error) {
+          const response = Response.json({
+            errorCode: error instanceof BrokerIngressError ? error.errorCode : "BROKER_UNAVAILABLE",
+          }, {
+            status: error instanceof BrokerIngressError ? error.status : 503,
             headers: { "cache-control": "no-store" },
           });
           return complete(response);
