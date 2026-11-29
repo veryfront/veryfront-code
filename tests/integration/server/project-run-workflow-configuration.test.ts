@@ -13,7 +13,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   projectWorkflowRedisPrefix,
   projectWorkflowRedisUrl,
-} from "./project-run-execute.handler.ts";
+} from "#veryfront/server/handlers/request/project-run-execute.handler.ts";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const reference = {
   version: 1 as const,

@@ -10,8 +10,8 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { installCredentialProbes } from "#veryfront/security/http/credential-probes.test-helpers.ts";
-import type { BootstrapResult } from "./bootstrap.ts";
-import { startProductionServerWithDependencies } from "./production-server.ts";
+import type { BootstrapResult } from "#veryfront/server/bootstrap.ts";
+import { startProductionServerWithDependencies } from "#veryfront/server/production-server.ts";
 
 const API_TOKEN = "vf-combined-proxy-token-5d02";
 const INFERENCE_TOKEN = "vf-combined-inference-token-e81c";

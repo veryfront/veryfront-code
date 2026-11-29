@@ -3,8 +3,8 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { createVeryfrontHandler } from "./index.ts";
-import { requestTracker } from "./request-tracker.ts";
+import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
+import { requestTracker } from "#veryfront/server/runtime-handler/request-tracker.ts";
 const config = { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig;
 describe("pre-project-load run broker routing", () => {
   afterAll(() => requestTracker.shutdown());
