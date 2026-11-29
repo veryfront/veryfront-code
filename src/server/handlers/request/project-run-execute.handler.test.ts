@@ -1,3 +1,4 @@
+import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createHash as hashCapturedTaskBody } from "node:crypto";
 import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
@@ -22152,6 +22153,7 @@ describe("installed captured framework task execution", () => {
   for (
     const scenario of [
       "accepted",
+      "internal-task",
       "schema-refused",
       "missing-writer",
       "wrong-writer",
@@ -22161,7 +22163,8 @@ describe("installed captured framework task execution", () => {
     ]
   ) {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
-      const accepted = scenario === "accepted";
+      const internal = scenario === "internal-task";
+      const accepted = scenario === "accepted" || internal;
       const projectId = "10000000-1000-4000-8000-100000000001",
         environmentId = "20000000-2000-4000-8000-200000000002",
         releaseId = "30000000-3000-4000-8000-300000000003";
@@ -22191,12 +22194,12 @@ describe("installed captured framework task execution", () => {
         canonicalRunId,
         executionAttemptId: attemptId,
         kind: "task",
-        target: "task:captured-example",
+        target: internal ? "task:knowledge-ingest" : "task:captured-example",
         projectId,
         runtimeTargetKind: "environment",
         runtimeTargetEnvironmentId: environmentId,
         runtimeConfiguration: reference,
-        schema_snapshot_protocol: scenario === "missing-schema" ? undefined : 1,
+        schema_snapshot_protocol: scenario === "missing-schema" || internal ? undefined : 1,
       };
       const rawBody = JSON.stringify(body),
         binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
@@ -22218,6 +22221,11 @@ describe("installed captured framework task execution", () => {
       let executions = 0, schemaAcks = 0, cursor = 0;
       const handler = new ProjectRunExecuteHandler(
         createDeps({
+          executeKnowledgeIngest: async () => {
+            executions++;
+            assertEquals(schemaAcks, 0);
+            return { success: true, result: { internal: true } };
+          },
           ensureProjectDiscovery: async () => {
             const discovery = createEmptyDiscoveryResult();
             discovery.tasks.set("captured-example", {
@@ -22266,6 +22274,15 @@ describe("installed captured framework task execution", () => {
           body: rawBody,
         }),
       };
+      if (internal) {
+        const selected = await prepareProjectRunBrokerIngress(signed.request.clone(), {
+          ...createCtx(signed.publicKeyPem),
+          projectId,
+          projectSlug: "project",
+        });
+        assertEquals(selected.target, "task:knowledge-ingest");
+        assertEquals(selected.schema_snapshot_protocol, undefined);
+      }
       const runtime = createExecutorProjectRunRuntime({
         input: installation,
         configuration,
@@ -22324,7 +22341,12 @@ describe("installed captured framework task execution", () => {
         assertEquals(executions, accepted ? 1 : 0);
         const output = response as { success: boolean; result?: unknown };
         assertEquals(output.success === true, accepted);
-        if (accepted) assertEquals(output.result, { setting: "A", hostPathVisible: false });
+        if (accepted) {
+          assertEquals(
+            output.result,
+            internal ? { internal: true } : { setting: "A", hostPathVisible: false },
+          );
+        }
       } finally {
         await runtime.close();
         await runtime.settled;

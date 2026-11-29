@@ -1,3 +1,4 @@
+import { requiresProjectRunSchemaCapture } from "../runtime/project-run-schema-capture.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
@@ -20,7 +21,7 @@ const getSelection = defineSchema((v) =>
     runtimeTargetKind: v.literal("environment"),
     runtimeTargetEnvironmentId: v.string().uuid(),
     runtimeTargetBranchId: v.null().optional(),
-    schema_snapshot_protocol: v.literal(1),
+    schema_snapshot_protocol: v.literal(1).optional(),
   })
 );
 const consumed = new WeakSet<Request>();
@@ -53,7 +54,11 @@ export async function prepareProjectRunBrokerIngress(
     selection.runId !== verified.runId || selection.projectId !== verified.projectId ||
     selection.projectId !== reference.projectId ||
     selection.runtimeTargetEnvironmentId !== reference.environmentId ||
-    !selection.target.startsWith(`${selection.kind}:`)
+    !selection.target.startsWith(`${selection.kind}:`) ||
+    (requiresProjectRunSchemaCapture(selection.kind, selection.target) &&
+      selection.schema_snapshot_protocol !== 1) ||
+    (!requiresProjectRunSchemaCapture(selection.kind, selection.target) &&
+      selection.schema_snapshot_protocol !== undefined)
   ) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }

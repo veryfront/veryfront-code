@@ -1,3 +1,4 @@
+import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import {
   getProjectEnv,
   getTrustedProjectEnvIdentity,
@@ -6407,13 +6408,7 @@ async function executeProjectRun(
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
 ): Promise<ProjectRunExecuteResponse> {
-  if (
-    captureSchemas && request.kind === "task" &&
-    (request.target === "task:eval" || request.target === "task:knowledge-ingest" ||
-      request.target === "task:release-asset-build" ||
-      request.target === "task:dependency-artifact-build" ||
-      request.target === "task:style-artifact-build")
-  ) {
+  if (captureSchemas && !requiresProjectRunSchemaCapture(request.kind, request.target)) {
     throw new Error("Schema snapshot protocol is unavailable for this internal task");
   }
   if (request.kind === "task") {
@@ -6638,13 +6633,10 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           phase = "captured_runtime_admission";
           const installed = this.installedRun, identity = getTrustedProjectEnvIdentity();
           const reference = request.runtimeConfiguration;
-          const schemaCaptureRequired = request.kind === "workflow" || ![
-            "task:eval",
-            "task:knowledge-ingest",
-            "task:release-asset-build",
-            "task:dependency-artifact-build",
-            "task:style-artifact-build",
-          ].includes(request.target);
+          const schemaCaptureRequired = requiresProjectRunSchemaCapture(
+            request.kind,
+            request.target,
+          );
           if (
             !eventToken || schemaCaptureRequired && request.schema_snapshot_protocol !== 1 ||
             !installed || installed.owner.scopeKind !== "project" ||

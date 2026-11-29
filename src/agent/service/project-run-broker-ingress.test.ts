@@ -263,3 +263,29 @@ describe("signed project-run broker ingress", () => {
     });
   }
 });
+
+describe("captured internal task schema admission", () => {
+  it("admits fixed internal tasks without schema capture and refuses inappropriate protocols", async () => {
+    for (
+      const target of [
+        "task:eval",
+        "task:knowledge-ingest",
+        "task:release-asset-build",
+        "task:dependency-artifact-build",
+        "task:style-artifact-build",
+      ]
+    ) {
+      const value = { ...body(), target };
+      Reflect.deleteProperty(value, "schema_snapshot_protocol");
+      const f = await fixture(value);
+      assertEquals((await prepareProjectRunBrokerIngress(f.request, f.context)).target, target);
+      const invalid = await fixture({ ...value, schema_snapshot_protocol: 1 });
+      await assertRejects(() => prepareProjectRunBrokerIngress(invalid.request, invalid.context));
+    }
+    for (const value of [body(), { ...body(), kind: "workflow", target: "workflow:echo" }]) {
+      Reflect.deleteProperty(value, "schema_snapshot_protocol");
+      const f = await fixture(value);
+      await assertRejects(() => prepareProjectRunBrokerIngress(f.request, f.context));
+    }
+  });
+});
