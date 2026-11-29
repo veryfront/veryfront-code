@@ -3043,8 +3043,13 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      # Set only when this run wrote its own version and read it back. A run
+      # that leaves a newer record in place succeeds with this empty.
+      stored_version: ${{ steps.record.outputs.stored_version }}
     steps:
       - name: Publish current release record
+        id: record
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -3155,6 +3160,8 @@ jobs:
             echo "::error::The current release record did not read back as written"
             exit 1
           fi
+          # Only a run that stored its own version may announce it downstream.
+          echo "stored_version=${VERSION}" >> "$GITHUB_OUTPUT"
           {
             echo "### Current release record"
             echo '```json'
@@ -3166,10 +3173,12 @@ jobs:
     # Repositories that pin the framework in their manifests open a pin pull
     # request for the newest release. They read the record published above, so
     # this runs after it, and a failed dispatch here never holds the record back.
+    # Runs can finish out of order: a run whose version was not the one stored
+    # (a newer record was already in place) announces nothing.
     name: Dispatch framework pin (${{ matrix.repository }})
     needs: [quality-gate-registry, publish-current-release]
-    if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' && needs.publish-current-release.result == 'success' }}
-    runs-on: ubuntu-latest
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' && needs.publish-current-release.result == 'success' && needs.publish-current-release.outputs.stored_version != '' && needs.publish-current-release.outputs.stored_version == needs.quality-gate-registry.outputs.current_release }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     environment: production
     timeout-minutes: 10
     permissions: {}
@@ -3186,9 +3195,13 @@ jobs:
       - name: Build dispatch payload
         id: payload
         env:
-          VERSION: ${{ needs.quality-gate-registry.outputs.current_release }}
+          VERSION: ${{ needs.publish-current-release.outputs.stored_version }}
         run: |
           set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            echo "::error::Refusing to dispatch without a stored release version"
+            exit 1
+          fi
           echo "payload=$(jq -cn --arg version "$VERSION" '{version: $version}')" >> "$GITHUB_OUTPUT"
 
       - name: Create release GitHub App token

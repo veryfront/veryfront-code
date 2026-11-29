@@ -93,6 +93,8 @@ interface Run {
   output: Deno.CommandOutput;
   gh: string[];
   body: string | undefined;
+  // What the step handed to later jobs through its outputs.
+  stored: string;
 }
 
 async function run(
@@ -147,6 +149,7 @@ async function run(
         GITHUB_SHA: "1111111111111111111111111111111111111111",
         RUNNER_TEMP: `${dir}/runner`,
         GITHUB_STEP_SUMMARY: `${dir}/summary`,
+        GITHUB_OUTPUT: `${dir}/output`,
         ...options.env,
       },
       stdout: "piped",
@@ -155,7 +158,8 @@ async function run(
     const gh = (await Deno.readTextFile(`${state}/gh.log`).catch(() => "")).trim().split("\n")
       .filter(Boolean);
     const body = await Deno.readTextFile(`${state}/body`).catch(() => undefined);
-    return { output, gh, body };
+    const stored = await Deno.readTextFile(`${dir}/output`).catch(() => "");
+    return { output, gh, body, stored };
   });
 }
 
@@ -208,8 +212,19 @@ describe("current release record", () => {
         "needs.quality-gate-registry.result == 'success'",
         "needs.quality-gate-registry.outputs.current_release != ''",
         "needs.publish-current-release.result == 'success'",
+        // A record job that left a newer record in place also succeeds, so its
+        // result alone does not prove this run's version is the stored one.
+        "needs.publish-current-release.outputs.stored_version != ''",
+        "needs.publish-current-release.outputs.stored_version == needs.quality-gate-registry.outputs.current_release",
       ]
     ) assertStringIncludes(String(job.if), clause);
+    // The fork guard holds the only alternative; nothing may bypass the stored version.
+    assertEquals(String(job.if).split("||").length, 2);
+    const record = asRecord(all["publish-current-release"], "publish-current-release");
+    assertEquals(asRecord(record.outputs, "record outputs"), {
+      stored_version: "${{ steps.record.outputs.stored_version }}",
+    });
+    assertEquals(step0(record).id, "record");
     assertEquals(job.permissions, {});
     const strategy = asRecord(job.strategy, "pin dispatch strategy");
     assertEquals(strategy["fail-fast"], false);
@@ -236,7 +251,12 @@ describe("current release record", () => {
     assertEquals(dispatch["event-type"], "veryfront-code-released");
     assertEquals(
       asRecord(steps.find((step) => step.id === "payload")?.env, "payload env").VERSION,
-      "${{ needs.quality-gate-registry.outputs.current_release }}",
+      "${{ needs.publish-current-release.outputs.stored_version }}",
+    );
+    assertStringIncludes(
+      String(steps.find((step) => step.id === "payload")?.run),
+      'if [ -z "$VERSION" ]; then',
+      "an empty stored version must stop the dispatch",
     );
 
     // The record's own dispatch gate must not wait on these repositories.
@@ -274,6 +294,7 @@ describe("current release record", () => {
     assert(create, result.gh.join("\n"));
     assertStringIncludes(create, "--prerelease --latest=false");
     assertStringIncludes(create, "--target 1111111111111111111111111111111111111111");
+    assertEquals(result.stored, `stored_version=${VERSION}\n`);
   });
 
   it("records the npm tarball when the core is published on npm", async () => {
@@ -354,12 +375,14 @@ describe("current release record", () => {
     assertEquals(older.output.code, 0, stderr(older));
     assert(older.gh.some((call) => call.startsWith("release edit current-release")));
     assertEquals(JSON.parse(older.body ?? "").version, VERSION);
+    assertEquals(older.stored, `stored_version=${VERSION}\n`);
 
     for (const newer of ["0.1.5-rc.11", "0.1.5", "0.1.10-rc.1"]) {
       const result = await run({ existing: await complete(newer) });
       assertEquals(result.output.code, 0, stderr(result));
       assertEquals(result.gh.filter((call) => /^release (create|edit)/.test(call)), []);
       assertEquals(JSON.parse(result.body ?? "").version, newer);
+      assertEquals(result.stored, "", "a run that stored nothing announces nothing");
     }
   });
 
@@ -391,6 +414,7 @@ describe("current release record", () => {
   it("fails closed when the current record cannot be read", async () => {
     const result = await run({ env: { GH_VIEW_ERROR: "HTTP 502: Bad Gateway" } });
     assert(result.output.code !== 0);
+    assertEquals(result.stored, "");
     assertStringIncludes(
       new TextDecoder().decode(result.output.stdout),
       "Could not read the current release record",
