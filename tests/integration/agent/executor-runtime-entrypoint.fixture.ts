@@ -552,6 +552,57 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           configurationId:
             "configuration-daa7bd4d7762ba975b8a9bd921699b0538bcfad2fa4b23f99ab78801cee32bab",
         };
+
+        const canonicalRunId = randomUUID(), attemptId = randomUUID();
+        const rawBody = JSON.stringify({
+          runId: "run-context",
+          canonicalRunId,
+          executionAttemptId: attemptId,
+          projectId: reference.projectId,
+          kind: "task",
+          target: "task:example",
+          runtimeTargetKind: "environment",
+          runtimeTargetEnvironmentId: reference.environmentId,
+          runtimeConfiguration: reference,
+          schema_snapshot_protocol: 1,
+        });
+        const { createControlPlaneSignature } = await import(
+          "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts"
+        );
+        const signature = await createControlPlaneSignature(rawBody, {
+          projectId: reference.projectId,
+          audience: "example-project",
+          requestId: "run-context",
+          requestPath: "/api/control-plane/runs/run-context/execute",
+        });
+        const { computeHash } = await import("#veryfront/utils/hash-utils.ts");
+        const eventToken = `test.${
+          btoa(
+            JSON.stringify({
+              tokenUse: "run_event_writer",
+              runId: "run-context",
+              projectId: reference.projectId,
+              projectExecutionAttempt: { canonicalRunId, attemptId, workerId: "worker" },
+            }),
+          )
+        }.signature`;
+        await mkdir(join(dir, "tasks"));
+        const executionMarker = join(dir, "task-executed.txt");
+        await writeFile(
+          join(dir, "tasks/example.ts"),
+          `import {writeFileSync} from "node:fs"; export default {name:"Example",async run(ctx){writeFileSync(${
+            JSON.stringify(executionMarker)
+          },"executed");return {setting:ctx.env.CAPTURED_SETTING,host:ctx.env.VF_TEST_HOST_ONLY_SECRET??null};}};`,
+        );
+        const { createProjectRunApiHttpsFixture } = await import(
+          "../../fixtures/project-run-api-https.ts"
+        );
+        const api = await createProjectRunApiHttpsFixture({
+          canonicalRunId,
+          eventToken,
+          invocationToken: "synthetic",
+          executionMarker,
+        });
         const input = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
           version: 1,
           mode: "project-runs",
@@ -560,9 +611,9 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           owner: { scopeKind: "project", projectId: reference.projectId },
           source: { type: "release", releaseId: reference.releaseId },
           runId: "run-context",
-          canonicalRunId: randomUUID(),
-          attemptId: randomUUID(),
-          requestSha256: "a".repeat(64),
+          canonicalRunId,
+          attemptId,
+          requestSha256: await computeHash(rawBody),
           kind: "task",
           target: "task:example",
           runtimeConfiguration: reference,
@@ -576,7 +627,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           releaseId: reference.releaseId,
           configurationId: reference.configurationId,
           variables: { CAPTURED_SETTING: "A" },
-        }, { signature: "synthetic", invocationToken: "synthetic", eventToken: "synthetic" });
+        }, { signature: signature.jws, invocationToken: "synthetic", eventToken });
         const child = spawn(process.execPath, [
           "--enable-source-maps",
           "--import",
@@ -589,6 +640,12 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           cwd: fileURLToPath(root),
           env: {
             PATH: "/usr/local/bin:/usr/bin:/bin",
+            CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: signature.publicKeyPem,
+            VERYFRONT_API_URL: api.origin,
+            VERYFRONT_API_BASE_URL: api.origin,
+            NODE_EXTRA_CA_CERTS: api.certificate,
+            VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS: api.origin,
+
             VF_TEST_HOST_ONLY_SECRET: "must-not-fall-through",
             VERYFRONT_EXECUTOR_ALLOCATION_ID: binding.allocationId,
             VERYFRONT_EXECUTOR_INVOCATION_ID: binding.invocationId,
@@ -670,6 +727,26 @@ export function registerExecutorRuntimeEntrypointTests(): void {
               { installed: true },
             );
             assertEquals(JSON.parse(await readFile(marker, "utf8")), { setting: "A", host: null });
+            const result = await channel.request("project.run.execute", { attemptId, rawBody }, {
+              timeoutMs: 15000,
+            }) as { status: number; body: { success: boolean; result: unknown } };
+            assertEquals(result.status, 200);
+            assertEquals(result.body.success, true, JSON.stringify(result));
+            assertEquals(result.body.result, { setting: "A", host: null });
+            assertEquals(existsSync(executionMarker), true);
+            assertEquals(
+              api.acknowledgements.some((row) => row.schema && !row.taskExecuted),
+              true,
+              JSON.stringify(api.acknowledgements),
+            );
+            assertEquals(
+              api.acknowledgements.some((row) => row.events > 0 && !row.taskExecuted),
+              true,
+            );
+            await assertRejects(() =>
+              channel!.request("project.run.execute", { attemptId, rawBody }, { timeoutMs: 5000 })
+            );
+
             await assertRejects(() => channel!.request("runtime.prepare", {}));
             await assertRejects(() => Array.fromAsync(channel!.stream("agent.stream", {})));
           }
@@ -682,6 +759,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           await exited.catch(() => {});
           clearTimeout(timer);
           key.fill(0);
+          await api.close();
           await rm(dir, { recursive: true, force: true });
         }
       },
