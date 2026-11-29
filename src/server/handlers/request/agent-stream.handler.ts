@@ -1209,15 +1209,30 @@ function registerAgentStreamChildRunAuthority(
   if (
     !binding.verifiedClaims || !binding.parentRunId || !binding.projectId || !binding.authToken ||
     !binding.terminalToken
-  ) return;
+  ) {
+    // Presence only: none of these values may reach a log.
+    logger.debug("Run has no child run binding; delegate calls will be refused", {
+      verifiedRequest: Boolean(binding.verifiedClaims),
+      hasParentRunId: Boolean(binding.parentRunId),
+      hasProjectId: Boolean(binding.projectId),
+      hasAuthToken: Boolean(binding.authToken),
+      hasTerminalToken: Boolean(binding.terminalToken),
+    });
+    return;
+  }
   // Both origins come from host configuration, never from request or project input.
   // Child run requests go to the run API; the child's model calls go to the origin
   // this run's own model calls use, which a host can configure separately.
   let apiUrl: string;
   try {
     apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
-  } catch {
+  } catch (error) {
     // The run's credentials do not leave for this origin, so it starts no child runs.
+    logger.warn("Run API origin is not usable for child runs; delegate calls will be refused", {
+      parentRunId: binding.parentRunId,
+      projectId: binding.projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return;
   }
   registerRuntimeChildRunAuthority(runtimeInput, {

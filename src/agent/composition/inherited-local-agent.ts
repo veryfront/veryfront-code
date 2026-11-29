@@ -373,7 +373,8 @@ export async function runInheritedLocalAgent(
                         ? input
                         : name?.startsWith("agent_")
                         ? name.slice(6)
-                        : undefined;
+                        // A delegate tool registered under the agent's own id declares that agent.
+                        : name;
                     if (name !== invocation.toolName || declaredTarget !== invocation.agentId) {
                       throw ORCHESTRATION_ERROR.create({
                         detail: "Local child has no matching admitted tool invocation",

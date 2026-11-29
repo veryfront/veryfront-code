@@ -331,6 +331,23 @@ describe("delegated child run scope", () => {
     ]);
   });
 
+  it("admits the agent a tool call names by the tool's own name", async () => {
+    const api = runApi();
+    const agent = delegatedAgent();
+    const scope = createDelegatedChildRunScope(authority(api.send), new AbortController().signal);
+
+    const result = await scope.run(async () => {
+      await modelCalls({ ...DELEGATE_CALL, toolName: "billing" });
+      return await delegate(agent.execute, { toolName: "billing" });
+    });
+
+    assertEquals(result.text, CHILD_ANSWER);
+    assertEquals(api.admissions().map((request) => request.body.target), [
+      { type: "agent", id: "billing" },
+    ]);
+    assertEquals(agent.runs.length, 1);
+  });
+
   it("repeats a conflicting admission under the same idempotency key until it is admitted", async () => {
     const api = runApi({ conflicts: 2 });
     const agent = delegatedAgent();

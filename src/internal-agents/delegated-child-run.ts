@@ -68,7 +68,8 @@ function delegatedAgentId(toolName: string, input: unknown): string | undefined 
   ) {
     return input.agent_id.trim();
   }
-  return toolName.startsWith("agent_") ? toolName.slice(6) : undefined;
+  // A delegate tool registered under the agent's own id declares that agent.
+  return toolName.startsWith("agent_") ? toolName.slice(6) : toolName;
 }
 
 /**

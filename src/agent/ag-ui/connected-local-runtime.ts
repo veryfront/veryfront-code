@@ -128,7 +128,8 @@ function admittedChildAgentId(name: string, input: unknown): string | undefined 
   ) {
     return input.agent_id.trim();
   }
-  return name.startsWith("agent_") ? name.slice(6) : undefined;
+  // A delegate tool registered under the agent's own id declares that agent.
+  return name.startsWith("agent_") ? name.slice(6) : name;
 }
 
 function mirroredStreamEventType(type: string): string {
