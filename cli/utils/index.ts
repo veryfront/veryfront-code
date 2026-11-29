@@ -295,16 +295,23 @@ export interface QueuedOutputStream {
   write(chunk: string, callback: (error?: Error | null) => void): unknown;
 }
 
+interface StandardStreams {
+  stdout?: unknown;
+  stderr?: unknown;
+}
+
 /**
- * The standard streams that can still hold queued output.
+ * The standard streams of a process that can still hold queued output.
  *
  * Deno writes console output synchronously. Node queues writes to a pipe, so
  * output can still be in memory after `console.log` returns.
  */
-function queuedOutputStreams(): QueuedOutputStream[] {
-  if (isDeno) return [];
-  const { stdout, stderr } =
-    (globalThis as { process?: { stdout?: unknown; stderr?: unknown } }).process ?? {};
+export function queuedOutputStreams(
+  runtime: { isDeno: boolean; process?: StandardStreams } = { isDeno },
+): QueuedOutputStream[] {
+  if (runtime.isDeno) return [];
+  const { stdout, stderr } = runtime.process ??
+    (globalThis as { process?: StandardStreams }).process ?? {};
   return [stdout, stderr].filter((stream): stream is QueuedOutputStream =>
     typeof (stream as QueuedOutputStream | undefined)?.write === "function"
   );

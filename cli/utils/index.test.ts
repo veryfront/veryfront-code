@@ -27,6 +27,7 @@ import {
   logWarning,
   promptUser,
   type QueuedOutputStream,
+  queuedOutputStreams,
   setQuietMode,
   setVerboseMode,
   showHeader,
@@ -394,6 +395,42 @@ describe("exitProcessAfterOutput", () => {
 
       stderr.release();
       await assertRejects(() => exited, ExitCalled);
+      assertEquals(exitCodes, [1]);
+    });
+  });
+
+  it("exits at once on Deno, where console output is not queued", async () => {
+    await withExitCodes(async (exitCodes) => {
+      assertEquals(queuedOutputStreams(), []);
+      await assertRejects(() => exitProcessAfterOutput(3), ExitCalled);
+      assertEquals(exitCodes, [3]);
+    });
+  });
+
+  it("waits on the stdout and stderr of a Node process", () => {
+    const stdout = createHeldStream();
+    const stderr = createHeldStream();
+
+    assertEquals(queuedOutputStreams({ isDeno: false, process: { stdout, stderr } }), [
+      stdout,
+      stderr,
+    ]);
+    // A stream that is missing or cannot be written has no queue to wait for.
+    assertEquals(
+      queuedOutputStreams({ isDeno: false, process: { stdout: { write: "closed" }, stderr } }),
+      [stderr],
+    );
+    assertEquals(queuedOutputStreams({ isDeno: false, process: {} }), []);
+    assertEquals(queuedOutputStreams({ isDeno: true, process: { stdout, stderr } }), []);
+  });
+
+  it("exits after the streams of the running process report their queued output", async () => {
+    await withExitCodes(async (exitCodes) => {
+      // Without a given process, the streams are the ones of the running process.
+      const streams = queuedOutputStreams({ isDeno: false });
+      assertEquals(streams.length, 2);
+
+      await assertRejects(() => exitProcessAfterOutput(1, streams), ExitCalled);
       assertEquals(exitCodes, [1]);
     });
   });

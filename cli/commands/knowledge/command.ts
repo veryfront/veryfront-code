@@ -8,7 +8,7 @@ type SafeParseResult<T> = { success: true; data: T } | {
 import { createFileSystem, getEnv } from "veryfront/platform";
 import { basename, dirname, extname, join, normalize } from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
-import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
+import { exitProcessAfterOutput } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import {
   type ApiClient,
@@ -16,7 +16,6 @@ import {
   resolveLinkedProjectConfigWithAuth,
 } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
-import { printJson } from "../../shared/json-output.ts";
 import { getBooleanArg, getStringArg } from "../../shared/parsed-args.ts";
 import { downloadUploadToFile, listAllUploads, type UploadItem } from "../uploads/command.ts";
 import { putBinaryKnowledgeAsset } from "./binary-assets.ts";
@@ -30,6 +29,7 @@ import * as commandHelpers from "./command-helpers.ts";
 import { computeHash, createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
+import { reportKnowledgeIngestRunResult } from "./run-report.ts";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import {
   type CanonicalKnowledgeIndexReceipt,
@@ -1188,7 +1188,7 @@ export async function knowledgeCommand(
   }
 
   // Set once the run result is reported, so the exit follows the span and the cleanup.
-  let ingestFailedCount = 0;
+  let ingestExitCode = 0;
 
   await withSpan("cli.command.knowledge", async () => {
     switch (subcommand) {
@@ -1315,38 +1315,7 @@ export async function knowledgeCommand(
           });
 
           await writeRunResultIfConfigured(runResult);
-          ingestFailedCount = runResult.summary.failed_count;
-
-          if (options.json) {
-            printJson(runResult);
-            return;
-          }
-
-          for (const result of runResult.ingested) {
-            if (!options.quiet) {
-              cliLogger.info(`Ingested ${result.source} -> ${result.remotePath}`);
-              cliLogger.info(`  ${result.summary}`);
-            }
-          }
-
-          for (const skipped of runResult.skipped) {
-            if (!options.quiet) {
-              cliLogger.warn(`Skipped ${skipped.source}`);
-              cliLogger.warn(`  ${skipped.message}`);
-            }
-          }
-
-          for (const failure of runResult.failed) {
-            if (!options.quiet) {
-              cliLogger.error(`Failed ${failure.source}`);
-              cliLogger.error(`  ${failure.message}`);
-              if (failure.published) {
-                cliLogger.error(
-                  `  ${failure.published.path} was written before this step failed.`,
-                );
-              }
-            }
-          }
+          ingestExitCode = reportKnowledgeIngestRunResult(runResult, options);
         } catch (error) {
           eventLogger?.error("Knowledge ingest failed", {
             phase: "failed",
@@ -1368,9 +1337,9 @@ export async function knowledgeCommand(
     }
   });
 
-  // Any failed source fails the command, including when other sources were ingested:
-  // the printed result says which, and the exit code says the run needs attention.
-  // The exit waits for that result: a consumer that reads it through a pipe
-  // must receive all of it.
-  if (ingestFailedCount > 0) await (deps.exitAfterOutput ?? exitProcessAfterOutput)(1);
+  // The exit waits for the printed result: a consumer that reads it through a
+  // pipe must receive all of it.
+  if (ingestExitCode !== 0) {
+    await (deps.exitAfterOutput ?? exitProcessAfterOutput)(ingestExitCode);
+  }
 }
