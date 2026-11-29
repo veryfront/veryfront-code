@@ -1229,8 +1229,6 @@ function registerAgentStreamChildRunAuthority(
   } catch (error) {
     // The run's credentials do not leave for this origin, so it starts no child runs.
     logger.warn("Run API origin is not usable for child runs; delegate calls will be refused", {
-      parentRunId: binding.parentRunId,
-      projectId: binding.projectId,
       error: error instanceof Error ? error.message : String(error),
     });
     return;

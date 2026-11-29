@@ -9,6 +9,7 @@ import type { AgentRunToolCallAdmissionReceipt } from "#veryfront/runtime/tool-c
 import {
   type LocalChildInvocation,
   type LocalChildResult,
+  toolCallDeclaresAgent,
   withLocalChildExecution,
 } from "../composition/local-child-execution.ts";
 import {
@@ -120,16 +121,6 @@ function admissionFailureMessage(status: number, detail: string): string {
     return "Project billing is not ready. Complete the project account setup in Studio.";
   }
   return `Veryfront local run admission failed (HTTP ${status}). Check your project, environment, and API version.`;
-}
-
-function admittedChildAgentId(name: string, input: unknown): string | undefined {
-  if (
-    input && typeof input === "object" && "agent_id" in input && typeof input.agent_id === "string"
-  ) {
-    return input.agent_id.trim();
-  }
-  // A delegate tool registered under the agent's own id declares that agent.
-  return name.startsWith("agent_") ? name.slice(6) : name;
 }
 
 function mirroredStreamEventType(type: string): string {
@@ -558,7 +549,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             ? result.modelCallCaptures?.find((receipt) => receipt.modelCallId === event.modelCallId)
             : undefined;
         };
-        const admittedTools = new Map<string, { name: string; agentId?: string }>();
+        const admittedTools = new Map<string, { name: string; input: unknown }>();
         const persistedToolStarts = new Set<string>();
         const toolStream = platformTools ? createLocalToolStream() : undefined;
         const childExecutions = new Map<
@@ -687,7 +678,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           const admitted = toolCallId ? admittedTools.get(toolCallId) : undefined;
           if (
             !toolCallId || !admitted || admitted.name !== invocation.toolName ||
-            admitted.agentId !== invocation.agentId
+            !toolCallDeclaresAgent(admitted.name, admitted.input, invocation.agentId)
           ) {
             throw new Error("Local child has no matching admitted tool invocation.");
           }
@@ -763,8 +754,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             // wrapStream persists the parent stream; this scope only admits child tool calls.
             async () => {},
             async (id, name, input) => {
-              const agentId = admittedChildAgentId(name, input);
-              admittedTools.set(id, { name, agentId });
+              admittedTools.set(id, { name, input });
               if (!platformTools && !persistedToolStarts.has(id)) {
                 persistedToolStarts.add(id);
                 streamMirror.enqueue(

@@ -4,6 +4,7 @@ import {
   type LocalChildInvocation,
   type LocalChildResult,
   observeAdmittedAgentToolCalls,
+  toolCallDeclaresAgent,
 } from "#veryfront/agent/composition/local-child-execution.ts";
 import type { Message } from "#veryfront/agent/types.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
@@ -63,6 +64,11 @@ function admittedChild(options: { withoutModelAccess?: boolean } = {}): Response
     },
   });
 }
+
+const FINISHED = {
+  status: "completed",
+  output: { text: CHILD_ANSWER, toolCalls: [], status: "completed" },
+};
 
 /** A child run the API reports as already finished, with the result it stored. */
 function finishedChild(row: Record<string, unknown>): Response {
@@ -276,7 +282,7 @@ describe("delegated child run scope", () => {
         toolName: "invoke_agent",
         args: { agent_id: "ledger", input: "What is the balance?" },
       }, { toolName: "invoke_agent" }],
-      ["the model's call declares no agent", {
+      ["the tool name is neither the agent's id nor its scoped name", {
         ...DELEGATE_CALL,
         toolName: "lookup_balance",
       }, { toolName: "lookup_balance" }],
@@ -347,6 +353,50 @@ describe("delegated child run scope", () => {
     ]);
     assertEquals(agent.runs.length, 1);
   });
+
+  it("admits an agent whose own id starts with agent_ under that exact tool name", async () => {
+    const api = runApi({
+      admit: () => finishedChild({ target: { type: "agent", id: "agent_billing" }, ...FINISHED }),
+    });
+    const scope = createDelegatedChildRunScope(authority(api.send), new AbortController().signal);
+
+    const result = await scope.run(async () => {
+      await modelCalls({ ...DELEGATE_CALL, toolName: "agent_billing" });
+      return await delegate(delegatedAgent().execute, {
+        agentId: "agent_billing",
+        toolName: "agent_billing",
+      });
+    });
+
+    assertEquals(result.text, CHILD_ANSWER);
+    assertEquals(api.admissions().map((request) => request.body.target), [
+      { type: "agent", id: "agent_billing" },
+    ]);
+  });
+
+  for (
+    const [name, input, agentId, declares] of [
+      ["billing", { input: "x" }, "billing", true],
+      ["agent_billing", { input: "x" }, "billing", true],
+      ["agent_billing", { input: "x" }, "agent_billing", true],
+      ["agent_agent_billing", { input: "x" }, "agent_billing", true],
+      ["billing", { input: "x" }, "agent_billing", false],
+      ["lookup_balance", { input: "x" }, "billing", false],
+      ["invoke_agent", { agent_id: " billing " }, "billing", true],
+      ["billing", { agent_id: "ledger" }, "billing", false],
+      ["billing", "billing", "billing", true],
+      ["", undefined, "billing", false],
+    ] as const
+  ) {
+    it(
+      `tool ${JSON.stringify(name)} with input ${JSON.stringify(input)} ${
+        declares ? "declares" : "does not declare"
+      } agent ${agentId}`,
+      () => {
+        assertEquals(toolCallDeclaresAgent(name, input, agentId), declares);
+      },
+    );
+  }
 
   it("repeats a conflicting admission under the same idempotency key until it is admitted", async () => {
     const api = runApi({ conflicts: 2 });

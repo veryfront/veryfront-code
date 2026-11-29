@@ -79,6 +79,7 @@ import {
 } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
 import {
   type LocalChildResult,
+  toolCallDeclaresAgent,
   withLocalChildExecution,
 } from "#veryfront/agent/composition/local-child-execution.ts";
 import {
@@ -367,15 +368,13 @@ export async function runInheritedLocalAgent(
                   async (onAdmitted) => {
                     const name = startedTools.get(toolCallId);
                     const input = toolInputs.get(toolCallId);
-                    const declaredTarget =
+                    const declaresTarget =
                       (name === "invoke_agent" || name === "veryfront__invoke_agent") &&
                         typeof input === "string"
-                        ? input
-                        : name?.startsWith("agent_")
-                        ? name.slice(6)
-                        // A delegate tool registered under the agent's own id declares that agent.
-                        : name;
-                    if (name !== invocation.toolName || declaredTarget !== invocation.agentId) {
+                        ? input === invocation.agentId
+                        : name !== undefined &&
+                          toolCallDeclaresAgent(name, undefined, invocation.agentId);
+                    if (name !== invocation.toolName || !declaresTarget) {
                       throw ORCHESTRATION_ERROR.create({
                         detail: "Local child has no matching admitted tool invocation",
                       });
