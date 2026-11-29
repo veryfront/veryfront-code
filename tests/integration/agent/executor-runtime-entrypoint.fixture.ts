@@ -521,4 +521,170 @@ export function registerExecutorRuntimeEntrypointTests(): void {
       }
     });
   }
+  for (const borrowed of [true, false]) {
+    it(
+      borrowed
+        ? "rejects borrowed captured run context before loading project code"
+        : "installs exact captured run context before project code",
+      { timeout: 45000 },
+      async () => {
+        const { createExecutorProjectRunContextOperation, executorProjectRunContextId } =
+          await import("#veryfront/agent/hosted/executor-project-run-context.ts");
+        const { getExecutorProjectRunInstallSchema, parseExecutorInstallation } = await import(
+          "#veryfront/agent/hosted/executor-runtime-install-schema.ts"
+        );
+        const dir = await mkdtemp(join(tmpdir(), "vf-run-context-")),
+          marker = join(dir, "loaded.txt");
+        await writeFile(
+          join(dir, "veryfront.config.ts"),
+          `import { writeFileSync } from "node:fs"; import { getEnv } from "veryfront"; writeFileSync(${
+            JSON.stringify(marker)
+          }, JSON.stringify({setting:getEnv("CAPTURED_SETTING"), host:getEnv("VF_TEST_HOST_ONLY_SECRET") ?? null})); export default {fs:{type:"local"}};`,
+        );
+        const binding = { allocationId: randomUUID(), invocationId: randomUUID(), generation: 1 },
+          key = randomBytes(32);
+        const reference = {
+          version: 1,
+          projectId: "11111111-1111-4111-8111-111111111111",
+          environmentId: "22222222-2222-4222-8222-222222222222",
+          releaseId: "33333333-3333-4333-8333-333333333333",
+          deploymentId: "44444444-4444-4444-8444-444444444444",
+          configurationId:
+            "configuration-daa7bd4d7762ba975b8a9bd921699b0538bcfad2fa4b23f99ab78801cee32bab",
+        };
+        const input = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
+          version: 1,
+          mode: "project-runs",
+          root: "project",
+          binding,
+          owner: { scopeKind: "project", projectId: reference.projectId },
+          source: { type: "release", releaseId: reference.releaseId },
+          runId: "run-context",
+          canonicalRunId: randomUUID(),
+          attemptId: randomUUID(),
+          requestSha256: "a".repeat(64),
+          kind: "task",
+          target: "task:example",
+          runtimeConfiguration: reference,
+        });
+        const selectedContext = borrowed ? { ...input, attemptId: randomUUID() } : input;
+        const contextOperation = createExecutorProjectRunContextOperation(selectedContext, {
+          projectId: reference.projectId,
+          projectSlug: "example-project",
+          environmentId: reference.environmentId,
+          environmentName: "production",
+          releaseId: reference.releaseId,
+          configurationId: reference.configurationId,
+          variables: { CAPTURED_SETTING: "A" },
+        }, { signature: "synthetic", invocationToken: "synthetic", eventToken: "synthetic" });
+        const child = spawn(process.execPath, [
+          "--enable-source-maps",
+          "--import",
+          resolver,
+          fileURLToPath(new URL("tests/fixtures/executor-runtime-process.ts", root)),
+          dir,
+          "project-runs",
+          "captured-project",
+        ], {
+          cwd: fileURLToPath(root),
+          env: {
+            PATH: "/usr/local/bin:/usr/bin:/bin",
+            VF_TEST_HOST_ONLY_SECRET: "must-not-fall-through",
+            VERYFRONT_EXECUTOR_ALLOCATION_ID: binding.allocationId,
+            VERYFRONT_EXECUTOR_INVOCATION_ID: binding.invocationId,
+            VERYFRONT_EXECUTOR_GENERATION: "1",
+            VERYFRONT_EXECUTOR_ACTIVE_DEADLINE_SECONDS: "30",
+            VERYFRONT_EXECUTOR_HARD_DEADLINE_AT: String(Date.now() + 30000),
+            PORT: "8081",
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let stderr = "";
+        child.stderr.on("data", (chunk) => stderr += chunk);
+        const exited = new Promise<number | null>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", resolve);
+        });
+        void exited.catch(() => {});
+        const ready = new Promise<{ port: number }>((resolve, reject) => {
+          let output = "";
+          child.stdout.on("data", (chunk) => {
+            output += chunk;
+            if (output.includes("\n")) {
+              try {
+                resolve(JSON.parse(output.split("\n")[0]!));
+              } catch {
+                reject(new Error("Invalid executor readiness"));
+              }
+            }
+          });
+          void exited.then(
+            () => reject(new Error(`Executor exited before readiness: ${stderr}`)),
+            reject,
+          );
+        });
+        child.stdin.end(key);
+        const timer = setTimeout(() => child.kill("SIGKILL"), 40000);
+        let channel: ReturnType<typeof createExecutorChannel> | undefined;
+        let contextReads = 0, observedRequest: JsonValue | undefined;
+        try {
+          const endpoint = await ready;
+          const transport = await connectExecutorTransport({
+            podIp: "127.0.0.1",
+            port: endpoint.port,
+            key,
+            binding,
+            timeoutMs: 10000,
+          });
+          channel = createExecutorChannel({
+            binding,
+            transport,
+            operations: new Map([["project.run.context", {
+              mode: "stream",
+              handle(value, context) {
+                contextReads++;
+                observedRequest = value;
+                return contextOperation.handle({
+                  configurationId: executorProjectRunContextId(selectedContext),
+                }, context);
+              },
+            }]]),
+          });
+          await channel.ready;
+          if (borrowed) {
+            await assertRejects(() =>
+              channel!.request("runtime.install", JSON.parse(JSON.stringify(input)), {
+                timeoutMs: 10000,
+              })
+            );
+            assertEquals(
+              existsSync(marker),
+              false,
+              "A borrowed context must never evaluate project modules",
+            );
+          } else {
+            assertEquals(
+              await channel.request("runtime.install", JSON.parse(JSON.stringify(input)), {
+                timeoutMs: 10000,
+              }),
+              { installed: true },
+            );
+            assertEquals(JSON.parse(await readFile(marker, "utf8")), { setting: "A", host: null });
+            await assertRejects(() => channel!.request("runtime.prepare", {}));
+            await assertRejects(() => Array.fromAsync(channel!.stream("agent.stream", {})));
+          }
+          assertEquals(contextReads, 1);
+          assertEquals(observedRequest, { configurationId: executorProjectRunContextId(input) });
+        } finally {
+          channel?.close();
+          await channel?.settled;
+          child.kill("SIGKILL");
+          await exited.catch(() => {});
+          clearTimeout(timer);
+          key.fill(0);
+          await rm(dir, { recursive: true, force: true });
+        }
+      },
+    );
+  }
 }

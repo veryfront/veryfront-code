@@ -1,0 +1,70 @@
+import { prepareProjectRunBrokerIngress } from "./project-run-broker-ingress.ts";
+import { claimProjectRunBrokerAdmission } from "./project-run-broker-admission.ts";
+import { BrokerIngressError } from "./broker-ingress.ts";
+import {
+  INGRESS_API_TOKEN_HEADER,
+  INGRESS_AUTHORIZATION_HEADER,
+  INGRESS_RUN_EVENT_TOKEN_HEADER,
+  readIngressCredential,
+} from "#veryfront/security/http/ingress-credentials.ts";
+import type { HandlerContext } from "#veryfront/types";
+
+type Selection = Awaited<ReturnType<typeof prepareProjectRunBrokerIngress>>;
+const now = Date.now;
+
+/** Host-only dispatch ordering: verify, resolve fixed source, consume API admission, then allocate. */
+export async function dispatchAdmittedProjectRun<TSource, TResult>(input: {
+  request: Request;
+  context: Pick<HandlerContext, "adapter" | "projectSlug" | "projectId">;
+  /** Fixed host configuration, never project request data. */
+  apiUrl: string;
+  fetch?: typeof globalThis.fetch;
+  /** Read-only registry validation; must not allocate or evaluate project code. */
+  resolveSource(selection: Selection, signal: AbortSignal): Promise<TSource>;
+  /** Called only after exact API admission. Lifetime must not exceed expiresAtMs. */
+  dispatch(
+    source: TSource,
+    selection: Selection,
+    expiresAtMs: number,
+    signal: AbortSignal,
+  ): Promise<TResult>;
+}): Promise<TResult> {
+  const request = input.request, context = input.context;
+  const resolveSource = input.resolveSource.bind(input), dispatch = input.dispatch.bind(input);
+  const apiUrl = input.apiUrl, transport = input.fetch;
+  const authorization = readIngressCredential(request, INGRESS_AUTHORIZATION_HEADER);
+  const proxyToken = readIngressCredential(request, INGRESS_API_TOKEN_HEADER);
+  const eventToken = readIngressCredential(request, INGRESS_RUN_EVENT_TOKEN_HEADER);
+  if (!authorization?.startsWith("Bearer ") || !eventToken) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
+  const authToken = authorization.slice(7);
+  if (!authToken || (proxyToken !== null && proxyToken !== authToken)) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
+  const selected = await prepareProjectRunBrokerIngress(request, context);
+  const remaining = () => selected.signatureExpiresAtMs - now();
+  request.signal.throwIfAborted();
+  if (remaining() <= 0) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+  const source = await resolveSource(selected, request.signal);
+  request.signal.throwIfAborted();
+  const receipt = await claimProjectRunBrokerAdmission({
+    apiUrl,
+    authToken,
+    eventToken,
+    projectId: selected.projectId,
+    canonicalRunId: selected.canonicalRunId,
+    runId: selected.runId,
+    kind: selected.kind,
+    attemptId: selected.executionAttemptId,
+    requestSha256: selected.requestSha256,
+    runtimeConfiguration: selected.runtimeConfiguration,
+    timeoutMs: Math.max(0, remaining()),
+    signal: request.signal,
+    fetch: transport,
+  });
+  request.signal.throwIfAborted();
+  const expiresAtMs = Math.min(selected.signatureExpiresAtMs, receipt.expiresAtMs);
+  if (expiresAtMs <= now()) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+  return dispatch(source, selected, expiresAtMs, request.signal);
+}

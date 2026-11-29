@@ -62,7 +62,7 @@ export function executorBootstrapTestGroups(): readonly {
       name: "bootstrap and TLS channel",
       pattern:
         `^fixed Node executor bootstrap (?!${installation} (?:runtime(?: selected-source)?|project-tools(?: selected-source(?: captured-[a-z]+)?)?|http) installation$).+`,
-      expectedTests: 22,
+      expectedTests: 24,
     },
   ];
 }

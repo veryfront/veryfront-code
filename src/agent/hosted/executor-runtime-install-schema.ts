@@ -125,6 +125,32 @@ export const getExecutorRuntimeInstallSchema = defineSchema((v) =>
   )
 );
 
+/** Explicit signed-run authority; neither HTTP nor agent/tool grants imply this profile. */
+export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
+  v.object({
+    ...artifactShape(v),
+    mode: v.literal("project-runs"),
+    binding: getExecutorBindingSchema(),
+    runId: getExecutorDiscoveryIdSchema(),
+    canonicalRunId: v.string().uuid(),
+    attemptId: v.string().uuid(),
+    requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
+    kind: v.enum(["task", "workflow"] as const),
+    target: getExecutorDiscoveryIdSchema(),
+    runtimeConfiguration: getRuntimeConfigurationReferenceSchema(),
+  }).strict().refine(
+    (input) =>
+      input.owner.scopeKind === "project" && input.source.type === "release" &&
+      input.runtimeConfiguration.projectId === input.owner.projectId &&
+      input.runtimeConfiguration.releaseId === input.source.releaseId &&
+      input.target.startsWith(`${input.kind}:`) && input.target.length > input.kind.length + 1,
+    "Invalid captured project run authority",
+  )
+);
+export type ExecutorProjectRunInstall = InferSchema<
+  ReturnType<typeof getExecutorProjectRunInstallSchema>
+>;
+
 /** Project-only installation. Host capabilities and private runtime state stay on the broker. */
 export const getExecutorProjectToolInstallSchema = defineSchema((v) =>
   v.object({

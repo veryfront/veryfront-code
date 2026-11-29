@@ -6,7 +6,9 @@ import {
 } from "#veryfront/agent/hosted/executor-runtime-entrypoint.ts";
 
 await initializeExecutorRuntimeContracts();
-const mode = process.argv[3] === "http"
+const mode = process.argv[3] === "project-runs"
+  ? "project-runs"
+  : process.argv[3] === "http"
   ? "http"
   : process.argv[3] === "project-tools"
   ? "project-tools"

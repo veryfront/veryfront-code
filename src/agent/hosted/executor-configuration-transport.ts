@@ -46,7 +46,7 @@ export function createExecutorConfigurationOperation(
 /** Read bounded ordered data; the profile-specific caller must validate scope/content before evaluation. */
 export async function readExecutorConfiguration(
   channel: Pick<ExecutorChannel, "stream">,
-  operation: "http.configuration" | "project.configuration",
+  operation: "http.configuration" | "project.configuration" | "project.run.context",
   configurationId: string,
   signal: AbortSignal,
   timeoutMs: number,

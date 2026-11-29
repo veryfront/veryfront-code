@@ -27,6 +27,68 @@ function createBootstrap(adapter: RuntimeAdapter): BootstrapResult {
 }
 
 describe("production server ingress", () => {
+  it("forwards the host-owned project broker before source loading and retires it on stop", async () => {
+    const previous = Deno.env.get("VERYFRONT_TRUST_FORWARDED_HEADERS");
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const adapter = createMockAdapter();
+    let served: Parameters<RuntimeAdapter["serve"]>[0] | undefined;
+    let calls = 0, closes = 0;
+    adapter.serve = (handler, options) => {
+      served = handler;
+      options.onListen?.({ hostname: "127.0.0.1", port: 0 });
+      return Promise.resolve({
+        stop: () => Promise.resolve(),
+        addr: { hostname: "127.0.0.1", port: 0 },
+      });
+    };
+    const server = await startProductionServerWithDependencies({
+      projectDir: "/production-project-run-broker",
+      port: 0,
+      adapter,
+      bootstrapResult: createBootstrap(adapter),
+      unhandledRejectionGuard: false,
+      projectRuns: {
+        handle(_req, context) {
+          calls++;
+          assertEquals(context.projectId, "project-id");
+          return Promise.resolve(Response.json({ success: true }));
+        },
+        close() {
+          closes++;
+          return Promise.resolve();
+        },
+      },
+    }, { bootstrap: () => Promise.reject(new Error("Unexpected bootstrap")) });
+    try {
+      await server.ready;
+      if (!served) throw new Error("Listener missing");
+      adapter.fs.readTextFile = () => {
+        throw new Error("Project source must not load");
+      };
+      const response = await served(
+        new Request("https://project.example.test/api/control-plane/runs/run-test/execute", {
+          method: "POST",
+          headers: {
+            "x-project-id": "project-id",
+            "x-project-slug": "project",
+            "x-token": "synthetic-token",
+          },
+          body: "{}",
+        }),
+      );
+      if (!(response instanceof Response)) throw new Error("Expected response");
+      assertEquals(response.status, 200);
+      assertEquals(calls, 1);
+      await response.body?.cancel();
+      await server.stop();
+      assertEquals(closes, 1);
+    } finally {
+      await server.stop();
+      if (previous === undefined) Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+      else Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", previous);
+    }
+  });
+
   it("passes deployment-owned managed routes through the production listener", async () => {
     const signed = await signedRequest();
     const adapter = createMockAdapter();

@@ -1,0 +1,72 @@
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { snapshotRuntimeConfigurationReference } from "../runtime/runtime-configuration-reference.ts";
+import {
+  consumeControlPlaneExecuteIngress,
+  prepareControlPlaneExecuteIngress,
+} from "#veryfront/internal-agents/control-plane-auth.ts";
+import type { HandlerContext } from "#veryfront/types";
+import { BrokerIngressError } from "./broker-ingress.ts";
+
+const getSelection = defineSchema((v) =>
+  v.object({
+    runId: v.string().min(1).max(256),
+    canonicalRunId: v.string().uuid(),
+    executionAttemptId: v.string().uuid(),
+    projectId: v.string().uuid(),
+    kind: v.enum(["task", "workflow"]),
+    target: v.string().min(1).max(512),
+    runtimeTargetKind: v.literal("environment"),
+    runtimeTargetEnvironmentId: v.string().uuid(),
+    runtimeTargetBranchId: v.null().optional(),
+    schema_snapshot_protocol: v.literal(1),
+  })
+);
+const consumed = new WeakSet<Request>();
+
+/** Host-only selection before any project load. Does not consume API admission or allocate. */
+export async function prepareProjectRunBrokerIngress(
+  request: Request,
+  context: Pick<HandlerContext, "adapter" | "projectSlug" | "projectId">,
+) {
+  if (consumed.has(request)) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+  // Reserve synchronously before signature IO: concurrent callers cannot read/consume twice.
+  consumed.add(request);
+  const match = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/.exec(
+    new URL(request.url).pathname,
+  );
+  if (request.method !== "POST" || !match?.[1]) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
+  let verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
+  if (!verified) {
+    await prepareControlPlaneExecuteIngress(request, context);
+    verified = consumeControlPlaneExecuteIngress(request, context, match[1]);
+  }
+  if (!verified) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  const decoded = privateJsonParse(verified.rawBody);
+  const selection = getSelection().parse(decoded);
+  const reference = snapshotRuntimeConfigurationReference(decoded.runtimeConfiguration);
+  if (
+    selection.runId !== verified.runId || selection.projectId !== verified.projectId ||
+    selection.projectId !== reference.projectId ||
+    selection.runtimeTargetEnvironmentId !== reference.environmentId ||
+    !selection.target.startsWith(`${selection.kind}:`)
+  ) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
+  const requestSha256 = await computeHash(verified.rawBody);
+  request.signal.throwIfAborted();
+  if (verified.claims.exp <= Date.now() / 1000) {
+    throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+  }
+  return Object.freeze({
+    ...selection,
+    runtimeConfiguration: reference,
+    requestSha256,
+    rawBody: verified.rawBody,
+    projectSlug: verified.projectSlug,
+    signatureExpiresAtMs: verified.claims.exp * 1000,
+  });
+}

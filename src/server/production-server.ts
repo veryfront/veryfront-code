@@ -9,7 +9,7 @@ import { installUnhandledRejectionGuard } from "#veryfront/server/unhandled-reje
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
-import { createVeryfrontHandler } from "./runtime-handler/index.ts";
+import { createVeryfrontHandler, type RuntimeHandlerOptions } from "./runtime-handler/index.ts";
 import { bootstrapProd, type BootstrapResult, isLocalCliProxyMode } from "./bootstrap.ts";
 import { cwd, exit, getEnv, onGlobalError, onSignal } from "#veryfront/platform/compat/process.ts";
 import { isDebugEnabled } from "#veryfront/utils/constants/env.ts";
@@ -182,6 +182,8 @@ export interface ServerHandle {
 
 /** Options accepted by start production server. */
 export interface StartProductionServerOptions extends ServerOptions {
+  /** Host-owned signed project-run broker; runtime shutdown owns its close hook. */
+  projectRuns?: RuntimeHandlerOptions["projectRuns"];
   /** Host-owned managed agent routes. Requires proxy isolation; caller owns broker shutdown. */
   managedAgents?: ManagedAgentBrokerIngressOptions;
   /** Host-owned immutable-release ingress. Requires proxy mode without a shared host-execution grant; the caller owns broker shutdown. */
@@ -360,7 +362,7 @@ export function startProductionServerWithDependencies(
         }
 
         if (
-          (options.hostedHttp || options.managedAgents) && (
+          (options.hostedHttp || options.managedAgents || options.projectRuns) && (
             bootstrap.config.fs?.veryfront?.proxyMode !== true ||
             isHostProjectExecutionOverrideEnabled() || options.localProjects !== undefined ||
             options.discoveryConfig !== undefined
@@ -371,7 +373,7 @@ export function startProductionServerWithDependencies(
           );
         }
 
-        if (!options.hostedHttp && !options.managedAgents) {
+        if (!options.hostedHttp && !options.managedAgents && !options.projectRuns) {
           await prewarmLocalProductionCSSArtifacts(bootstrap.adapter, {
             projectDir,
             defaultProjectSlug,
@@ -455,6 +457,7 @@ export function startProductionServerWithDependencies(
           allowHostProjectCodeExecution,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
+          projectRuns: options.projectRuns,
         });
 
         const coreHandler = baseHandler;

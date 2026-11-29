@@ -332,3 +332,56 @@ Deno.test("agent configuration capability acknowledges only exact composed insta
     }
   }
 });
+
+Deno.test("composed agent/run metadata uses the installed run registry without allocator or API effects", async () => {
+  const reference = {
+    version: 1 as const,
+    projectId,
+    environmentId: "22222222-2222-4222-8222-222222222222",
+    releaseId: "33333333-3333-4333-8333-333333333333",
+    deploymentId: "44444444-4444-4444-8444-444444444444",
+    configurationId: `configuration-${"a".repeat(64)}`,
+  };
+  const path = CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH;
+  const body = JSON.stringify({
+    requestId: "combined-capability",
+    projectId,
+    surface: "studio",
+    projectRunConfiguration: { kind: "task", reference },
+  });
+  const signed = await createControlPlaneSignature(body, {
+    projectId,
+    audience: "demo-project",
+    requestId: "combined-capability",
+    requestMethod: "POST",
+    requestPath: path,
+  });
+  const f = fixture(signed.publicKeyPem);
+  let confirmations = 0;
+  const service = createInstalledCanonicalAgentService({
+    ...f.input,
+    confirmProjectRunExecution(kind, selected) {
+      confirmations++;
+      assertEquals(kind, "task");
+      assertEquals(selected, reference);
+      return selected;
+    },
+  });
+  try {
+    const response = await service.capabilities.handle(
+      new Request("https://broker.test" + path, {
+        method: "POST",
+        body,
+        headers: { "x-veryfront-control-plane-jws": signed.jws },
+      }),
+    );
+    assertEquals(response.status, 200);
+    const document = await response.json();
+    assertEquals(document.capabilities.project_run_execution.reference, reference);
+    assertEquals(document.capabilities.account_agent_publications.version, 2);
+    assertEquals(confirmations, 1);
+    assertEquals(f.counts(), { allocations: 0, requests: 0 });
+  } finally {
+    await service.close();
+  }
+});

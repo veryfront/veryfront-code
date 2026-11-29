@@ -1,0 +1,206 @@
+import { dispatchAdmittedProjectRun } from "./admitted-project-run-dispatch.ts";
+import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
+import {
+  consumeControlPlaneExecuteIngress,
+  prepareControlPlaneExecuteIngress,
+} from "#veryfront/internal-agents/control-plane-auth.ts";
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  createControlPlaneSignature,
+  createCtx,
+} from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { prepareProjectRunBrokerIngress } from "./project-run-broker-ingress.ts";
+const projectId = "11111111-1111-4111-8111-111111111111";
+const path = "/api/control-plane/runs/run-captured/execute";
+function body() {
+  return {
+    runId: "run-captured",
+    canonicalRunId: "22222222-2222-4222-8222-222222222222",
+    executionAttemptId: "33333333-3333-4333-8333-333333333333",
+    projectId,
+    kind: "task",
+    target: "task:echo",
+    runtimeTargetKind: "environment",
+    runtimeTargetEnvironmentId: "44444444-4444-4444-8444-444444444444",
+    schema_snapshot_protocol: 1,
+    runtimeConfiguration: {
+      version: 1,
+      projectId,
+      environmentId: "44444444-4444-4444-8444-444444444444",
+      releaseId: "55555555-5555-4555-8555-555555555555",
+      deploymentId: "66666666-6666-4666-8666-666666666666",
+      configurationId: `configuration-${"a".repeat(64)}`,
+    },
+    config: { business: true },
+  };
+}
+async function fixture(value = body(), altered = false) {
+  const rawBody = JSON.stringify(value);
+  const signed = await createControlPlaneSignature(rawBody, {
+    projectId,
+    requestId: value.runId,
+    requestPath: path,
+  });
+  const context = { ...createCtx(signed.publicKeyPem), projectId };
+  context.adapter.fs = new Proxy(context.adapter.fs, {
+    get() {
+      throw new Error("Project source must not load");
+    },
+  });
+  return {
+    request: new Request(`https://project.example.test${path}`, {
+      method: "POST",
+      body: altered ? `${rawBody} ` : rawBody,
+      headers: {
+        "x-veryfront-control-plane-jws": signed.jws,
+        authorization: "Bearer private-invocation",
+        "x-token": "private-invocation",
+        "x-veryfront-run-event-token": "private-writer",
+      },
+    }),
+    context,
+    rawBody,
+  };
+}
+describe("admitted project dispatch ordering", () => {
+  it("resolves fixed source before admission and dispatches only after a matching receipt", async () => {
+    const value = await fixture(), order: string[] = [];
+    const request = sealIngressCredentials(value.request);
+    assertEquals(request.headers.get("authorization"), null);
+    const result = await dispatchAdmittedProjectRun({
+      request,
+      context: value.context,
+      apiUrl: "https://api.example.test",
+      resolveSource(selected) {
+        order.push("source");
+        assertEquals(selected.runtimeConfiguration, body().runtimeConfiguration);
+        return Promise.resolve("fixed-source");
+      },
+      fetch(_url, init) {
+        order.push("admission");
+        const headers = new Headers(init?.headers);
+        assertEquals(headers.get("authorization"), "Bearer private-invocation");
+        assertEquals(headers.get("x-veryfront-run-event-token"), "private-writer");
+        assertEquals(headers.get("x-veryfront-source-token"), null);
+        return Promise.resolve(Response.json({
+          version: 1,
+          accepted: true,
+          identity: {
+            project_id: projectId,
+            canonical_run_id: body().canonicalRunId,
+            public_run_id: body().runId,
+            kind: "task",
+          },
+          attempt_id: body().executionAttemptId,
+          request_sha256: JSON.parse(String(init?.body)).request_sha256,
+          runtime_configuration: body().runtimeConfiguration,
+          expires_at: "2099-01-01T00:00:00.000Z",
+        }));
+      },
+      dispatch(source, selected, expiresAtMs) {
+        order.push("dispatch");
+        assertEquals(source, "fixed-source");
+        assertEquals(expiresAtMs, selected.signatureExpiresAtMs);
+        return Promise.resolve("done");
+      },
+    });
+    assertEquals(result, "done");
+    assertEquals(order, ["source", "admission", "dispatch"]);
+  });
+  for (const failure of ["source", "admission", "receipt", "cancellation"] as const) {
+    it(`does not dispatch after ${failure} refusal`, async () => {
+      const value = await fixture(), owner = new AbortController();
+      let dispatched = 0, calls = 0;
+      const request = sealIngressCredentials(new Request(value.request, { signal: owner.signal }));
+      await assertRejects(() =>
+        dispatchAdmittedProjectRun({
+          request,
+          context: value.context,
+          apiUrl: "https://api.example.test",
+          resolveSource() {
+            if (failure === "source") throw new Error("source unavailable");
+            if (failure === "cancellation") owner.abort();
+            return Promise.resolve("fixed-source");
+          },
+          fetch(_url, init) {
+            calls++;
+            return Promise.resolve(
+              failure === "admission" ? new Response(null, { status: 409 }) : Response.json({
+                version: 1,
+                accepted: true,
+                identity: {
+                  project_id: projectId,
+                  canonical_run_id: body().canonicalRunId,
+                  public_run_id: "run-other",
+                  kind: "task",
+                },
+                attempt_id: body().executionAttemptId,
+                request_sha256: JSON.parse(String(init?.body)).request_sha256,
+                runtime_configuration: body().runtimeConfiguration,
+                expires_at: "2099-01-01T00:00:00.000Z",
+              }),
+            );
+          },
+          dispatch() {
+            dispatched++;
+            return Promise.resolve();
+          },
+        })
+      );
+      assertEquals(dispatched, 0);
+      if (failure === "source" || failure === "cancellation") assertEquals(calls, 0);
+    });
+  }
+});
+
+describe("signed project-run broker ingress", () => {
+  it("consumes an upstream verified receipt without reading the body again", async () => {
+    const value = await fixture();
+    await prepareControlPlaneExecuteIngress(value.request, value.context);
+    assertEquals(value.request.bodyUsed, true);
+    const selected = await prepareProjectRunBrokerIngress(value.request, value.context);
+    assertEquals(selected.rawBody, value.rawBody);
+  });
+  it("cannot replace an already consumed upstream receipt", async () => {
+    const value = await fixture();
+    await prepareControlPlaneExecuteIngress(value.request, value.context);
+    consumeControlPlaneExecuteIngress(value.request, value.context, "run-captured");
+    await assertRejects(() => prepareProjectRunBrokerIngress(value.request, value.context));
+  });
+
+  it("retains the exact authenticated bytes and immutable selection before project loading", async () => {
+    const value = await fixture();
+    const selected = await prepareProjectRunBrokerIngress(value.request, value.context);
+    assertEquals(selected.requestSha256, await computeHash(value.rawBody));
+    assertEquals(selected.rawBody, value.rawBody);
+    assertEquals(selected.runtimeConfiguration, body().runtimeConfiguration);
+    await assertRejects(() => prepareProjectRunBrokerIngress(value.request, value.context));
+  });
+  it("allows only one concurrent consumer of the request", async () => {
+    const value = await fixture();
+    const results = await Promise.allSettled([
+      prepareProjectRunBrokerIngress(value.request, value.context),
+      prepareProjectRunBrokerIngress(value.request, value.context),
+    ]);
+    assertEquals(results.filter((result) => result.status === "fulfilled").length, 1);
+  });
+  it("rejects changed signed bytes", async () => {
+    const value = await fixture(body(), true);
+    await assertRejects(() => prepareProjectRunBrokerIngress(value.request, value.context));
+  });
+  for (const field of ["environment", "configuration", "attempt", "schema", "kind"] as const) {
+    it(`rejects a signed but invalid ${field} selection`, async () => {
+      const raw = body();
+      if (field === "environment") raw.runtimeTargetEnvironmentId = projectId;
+      if (field === "configuration") raw.runtimeConfiguration.projectId = raw.canonicalRunId;
+      if (field === "attempt") raw.executionAttemptId = "invalid";
+      if (field === "schema") raw.schema_snapshot_protocol = 2;
+      if (field === "kind") raw.kind = "workflow";
+      const value = await fixture(raw);
+      await assertRejects(() => prepareProjectRunBrokerIngress(value.request, value.context));
+    });
+  }
+});

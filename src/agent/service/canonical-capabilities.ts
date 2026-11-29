@@ -1,3 +1,4 @@
+import { defineSchema } from "#veryfront/schemas/index.ts";
 import {
   getRuntimeConfigurationReferenceSchema,
   type RuntimeConfigurationReference,
@@ -25,6 +26,14 @@ export function createCanonicalCapabilitiesHandler(
     >
     & {
       signal: AbortSignal;
+      /** Run-only compositions must not advertise an agent service. */
+      accountAgentExecution?: false;
+      /** Registered captured task/workflow path only; absent profiles advertise no run capability. */
+      confirmProjectRunExecution?: (
+        kind: "task" | "workflow",
+        reference: RuntimeConfigurationReference,
+      ) => RuntimeConfigurationReference;
+
       projectExecutionConfigurationVersion?: 1;
       confirmProjectExecutionConfiguration?: (
         reference: RuntimeConfigurationReference,
@@ -33,12 +42,20 @@ export function createCanonicalCapabilitiesHandler(
 ) {
   const { publicKeyPem, audience, projectId, expectedSurface, signal } = input;
   const confirmConfiguration = input.confirmProjectExecutionConfiguration;
+  const confirmRun = input.confirmProjectRunExecution;
+  const advertiseAgents = input.accountAgentExecution !== false;
   const configured = input.projectExecutionConfigurationVersion;
   if (
     (configured !== undefined && configured !== 1) || (configured === 1 && !confirmConfiguration)
   ) throw new TypeError("Invalid agent execution configuration capability");
   const schema = getControlPlaneProjectMetadataRequestSchema().extend({
     runtimeConfiguration: getRuntimeConfigurationReferenceSchema().optional(),
+    projectRunConfiguration: defineSchema((v) =>
+      v.object({
+        kind: v.enum(["task", "workflow"]),
+        reference: getRuntimeConfigurationReferenceSchema(),
+      }).strict()
+    )().optional(),
   });
   return {
     async handle(request: Request): Promise<Response> {
@@ -110,10 +127,39 @@ export function createCanonicalCapabilitiesHandler(
             return unavailable();
           }
         }
+        let runReference: RuntimeConfigurationReference | undefined;
+        if (payload.projectRunConfiguration) {
+          try {
+            const requested = payload.projectRunConfiguration;
+            if (!confirmRun || requested.reference.projectId !== projectId) return unavailable();
+            runReference = snapshotRuntimeConfigurationReference(
+              confirmRun(requested.kind, requested.reference),
+            );
+            if (
+              Object.keys(runReference).some((key) =>
+                runReference![key as keyof RuntimeConfigurationReference] !==
+                  requested.reference[key as keyof RuntimeConfigurationReference]
+              )
+            ) return unavailable();
+          } catch {
+            return unavailable();
+          }
+        }
         return Response.json({
           project_id: projectId,
           capabilities: {
-            account_agent_publications: { version: 2 },
+            ...(advertiseAgents ? { account_agent_publications: { version: 2 } } : {}),
+            ...(runReference && payload.projectRunConfiguration
+              ? {
+                project_run_execution: {
+                  version: 1,
+                  kind: payload.projectRunConfiguration.kind,
+                  admission_protocol: 2,
+                  single_use: true,
+                  reference: runReference,
+                },
+              }
+              : {}),
             ...(configured === 1
               ? {
                 agent_execution_configuration: {
