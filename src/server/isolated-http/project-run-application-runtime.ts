@@ -3,6 +3,7 @@ import {
   snapshotExecutorProjectRunCredentials,
 } from "#veryfront/agent/hosted/executor-project-run-context.ts";
 import {
+  assertNativeRequestProcessing,
   createNativeRequest,
   createNativeRequestInit,
 } from "#veryfront/platform/compat/http/native-request-init.ts";
@@ -68,6 +69,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
       configuration,
       signal,
       async execute(_request, _configuration, executionSignal, rawBody) {
+        assertNativeRequestProcessing();
         const request = sealIngressCredentials(createNativeRequest(
           `https://project-runtime.invalid/api/control-plane/runs/${
             encodeURIComponent(input.runId)

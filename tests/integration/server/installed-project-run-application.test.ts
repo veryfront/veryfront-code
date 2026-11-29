@@ -307,3 +307,68 @@ Deno.test("captured application cleanup cannot report success for an undefined r
     await Deno.remove(projectDir, { recursive: true });
   }
 });
+
+Deno.test("project header hooks cannot observe credentials during run request reconstruction", async () => {
+  const projectDir = await makeTempDir({ prefix: "captured-header-hook-" });
+  let runtime: Awaited<ReturnType<typeof createExecutorProjectRunApplicationRuntime>> | undefined;
+  const original = Object.getOwnPropertyDescriptor(Headers.prototype, "has")!;
+  const get = Headers.prototype.get;
+  let credentialObservations = 0;
+  try {
+    await Deno.writeTextFile(
+      `${projectDir}/veryfront.config.ts`,
+      'export default { fs: { type: "local" } };',
+    );
+    await withEnv({ PROXY_MODE: "0" }, async () => {
+      runtime = await createExecutorProjectRunApplicationRuntime({
+        installation,
+        configuration,
+        credentials,
+        projectDir,
+        signal: new AbortController().signal,
+      });
+      const operation = runtime.operations.get("project.run.execute");
+      if (operation?.mode !== "unary") throw new Error("Run operation unavailable");
+      Object.defineProperty(Headers.prototype, "has", {
+        ...original,
+        value: function (this: Headers, name: string) {
+          if (get.call(this, "authorization") === `Bearer ${credentials.invocationToken}`) {
+            credentialObservations++;
+          }
+          return original.value.call(this, name);
+        },
+      });
+      let refused = false;
+      try {
+        await operation.handle({ attemptId, rawBody }, {
+          binding,
+          signal: new AbortController().signal,
+          deadline: Date.now() + 15000,
+        });
+      } catch (error) {
+        refused = error instanceof TypeError &&
+          error.message.includes("Refused a credential-bearing request");
+      } finally {
+        Object.defineProperty(Headers.prototype, "has", original);
+      }
+      assertEquals(
+        credentialObservations,
+        0,
+        "A project-installed native header hook observed the run token",
+      );
+      assertEquals(
+        refused,
+        true,
+        "Changed native hooks must fail before credential-bearing construction",
+      );
+    });
+  } finally {
+    Object.defineProperty(Headers.prototype, "has", original);
+    await runtime?.close();
+    const { projectIsolation } = await import(
+      "#veryfront/server/runtime-handler/project-isolation.ts"
+    );
+    projectIsolation.shutdown();
+    await Deno.remove(projectDir, { recursive: true });
+  }
+});
