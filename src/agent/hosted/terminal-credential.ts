@@ -771,7 +771,12 @@ export function runWithWorkflowChildInference<T>(
 /** Create inference transport only from this inherited child's private admission authority. */
 export function hostedInheritedInferenceModelResolver(
   descriptor: HostedTerminalDescriptor,
-  options: { projectModels?: boolean; signal?: AbortSignal } = {},
+  options: {
+    projectModels?: boolean;
+    signal?: AbortSignal;
+    /** Host-configured inference origin, when it differs from the run API origin. */
+    inferenceApiBaseUrl?: string;
+  } = {},
 ) {
   const authority = credentials.get(descriptor);
   if (!authority) return undefined;
@@ -781,7 +786,7 @@ export function hostedInheritedInferenceModelResolver(
   const resolver = createVeryfrontCloudInferenceModelResolver(
     () => readInheritedInferenceCredential(descriptor),
     {
-      apiBaseUrl: authority.apiUrl,
+      apiBaseUrl: options.inferenceApiBaseUrl ?? authority.apiUrl,
       assertParentActive: () => options.signal?.throwIfAborted(),
     },
   );

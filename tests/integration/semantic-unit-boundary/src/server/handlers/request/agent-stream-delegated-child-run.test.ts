@@ -32,6 +32,7 @@ import {
 
 // A literal public address keeps guarded egress independent of DNS answers.
 const API_ORIGIN = "https://93.184.216.34";
+const INFERENCE_ORIGIN = "https://93.184.216.36";
 const API_ENV_KEYS = [
   "VERYFRONT_PUBLIC_API_BASE_URL",
   "VERYFRONT_API_BASE_URL",
@@ -57,6 +58,8 @@ type Admission = { headers: Headers; body: unknown };
 interface DelegateOutcome {
   /** Child run admissions the host sent to the API. */
   admissions: Admission[];
+  /** Every origin that received a child run admission. */
+  admissionOrigins: string[];
   /** Whether the delegate executed inside the delegating run. */
   ranInProcess: boolean;
   /** Why the delegate call failed, when it did. */
@@ -75,12 +78,19 @@ async function delegateThroughHandler(
     proxyToken?: string;
   } = {},
 ): Promise<DelegateOutcome> {
-  const outcome: DelegateOutcome = { admissions: [], ranInProcess: false, failure: undefined };
+  const outcome: DelegateOutcome = {
+    admissions: [],
+    admissionOrigins: [],
+    ranInProcess: false,
+    failure: undefined,
+  };
   installMockFetch(
     ((input: URL | Request | string, init?: Parameters<typeof fetch>[1]) => {
       const observed = observeFetchRequestInit(init);
       const request = input instanceof Request ? input : undefined;
-      if ((request?.url ?? String(input)) !== `${API_ORIGIN}/runs`) {
+      const url = new URL(request?.url ?? String(input));
+      if (url.pathname === "/runs") outcome.admissionOrigins.push(url.origin);
+      if (url.href !== `${API_ORIGIN}/runs`) {
         return Promise.resolve(Response.json({ data: [] }));
       }
       outcome.admissions.push({
@@ -200,6 +210,16 @@ describe("agent stream delegated child run binding", () => {
       tool_call_id: DELEGATE_CALL_ID,
       input: { text: "What is the balance?" },
     });
+    assertEquals(outcome.ranInProcess, false);
+  });
+
+  it("admits the child run on the run API when model calls use a separate origin", async () => {
+    Deno.env.set("VERYFRONT_PUBLIC_API_BASE_URL", INFERENCE_ORIGIN);
+
+    const outcome = await delegateThroughHandler();
+
+    assertEquals(outcome.admissionOrigins, [API_ORIGIN], outcome.failure);
+    assertEquals(outcome.admissions.length, 1);
     assertEquals(outcome.ranInProcess, false);
   });
 

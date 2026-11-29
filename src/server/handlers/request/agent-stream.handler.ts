@@ -31,7 +31,10 @@ import {
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
 import { isTerminalRunToolName } from "#veryfront/agent/runtime/terminal-run-control.ts";
-import { resolveHostOwnedSourceApiBaseUrl } from "#veryfront/config/host-api-base.ts";
+import {
+  requireHostPrivateApiHttps,
+  resolveHostOwnedSourceApiBaseUrl,
+} from "#veryfront/config/host-api-base.ts";
 import {
   createLivePlatformMcpSource,
   createPlatformMcpCatalogSource,
@@ -1207,9 +1210,19 @@ function registerAgentStreamChildRunAuthority(
     !binding.verifiedClaims || !binding.parentRunId || !binding.projectId || !binding.authToken ||
     !binding.terminalToken
   ) return;
+  // Both origins come from host configuration, never from request or project input.
+  // Child run requests go to the run API; the child's model calls go to the origin
+  // this run's own model calls use, which a host can configure separately.
+  let apiUrl: string;
+  try {
+    apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+  } catch {
+    // The run's credentials do not leave for this origin, so it starts no child runs.
+    return;
+  }
   registerRuntimeChildRunAuthority(runtimeInput, {
-    // Same trusted host origin the run's own model calls use; never request or project input.
-    apiUrl: resolveVeryfrontInferenceApiBaseUrlFromHostEnv(),
+    apiUrl,
+    inferenceApiUrl: resolveVeryfrontInferenceApiBaseUrlFromHostEnv(),
     projectId: binding.projectId,
     parentRunId: binding.parentRunId,
     authToken: binding.authToken,

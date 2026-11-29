@@ -23,7 +23,10 @@ const ADMISSION_TIMEOUT_MS = 15_000;
 
 /** Host-verified binding a run needs before a delegated agent can run as its child. */
 export interface DelegatedChildRunAuthority {
+  /** Run API origin: child run admission, events, heartbeats and finalization. */
   apiUrl: string;
+  /** Origin the child run's model calls go to. */
+  inferenceApiUrl: string;
   projectId: string;
   /** Canonical id of the run that delegates. */
   parentRunId: string;
@@ -114,6 +117,7 @@ export function createDelegatedChildRunScope(
         }
         const resolveModelRuntime = hostedInheritedInferenceModelResolver(child, {
           signal: childSignal,
+          inferenceApiBaseUrl: binding.inferenceApiUrl,
         });
         if (!resolveModelRuntime) {
           throw ORCHESTRATION_ERROR.create({

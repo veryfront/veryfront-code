@@ -24,6 +24,7 @@ import {
 } from "#veryfront/testing/mock-fetch.ts";
 
 const API_URL = "https://api.example.test";
+const INFERENCE_URL = "https://inference.example.test";
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const PARENT_ID = "22222222-2222-4222-8222-222222222222";
 const CHILD_ID = "33333333-3333-4333-8333-333333333333";
@@ -219,6 +220,7 @@ describe("delegated agent on the project server agent stream", () => {
     const { support, input } = delegatingRun();
     registerRuntimeChildRunAuthority(input, {
       apiUrl: API_URL,
+      inferenceApiUrl: API_URL,
       projectId: PROJECT_ID,
       parentRunId: PARENT_ID,
       authToken: "parent-invocation",
@@ -260,6 +262,45 @@ describe("delegated agent on the project server agent stream", () => {
     assertEquals(finalized[0]!.body.status, "completed");
     assertStringIncludes(body, CHILD_ANSWER);
     assertEquals(body.includes("RunError"), false, body);
+  });
+
+  it("sends child run requests to the run API and the child's model calls to the inference origin", async () => {
+    setEnv("VERYFRONT_API_TOKEN", "ambient-project-token");
+    setEnv("VERYFRONT_PROJECT_SLUG", "delegation-test-project");
+    const api = platformApi();
+    const modelRequests = installModelService();
+    const { support, input } = delegatingRun();
+    registerRuntimeChildRunAuthority(input, {
+      apiUrl: API_URL,
+      inferenceApiUrl: INFERENCE_URL,
+      projectId: PROJECT_ID,
+      parentRunId: PARENT_ID,
+      authToken: "parent-invocation",
+      terminalToken: PARENT_TERMINAL,
+      fetch: api.send,
+    });
+
+    const response = await createRuntimeAgentStreamResponse(input, support, {
+      sessionManager: new AgentRunSessionManager(),
+    });
+    const body = await response.text();
+
+    assertStringIncludes(body, CHILD_ANSWER);
+    assert(modelRequests.length > 0, "the delegated agent must call its model");
+    assertEquals(
+      modelRequests.map((request) => new URL(request.url).origin),
+      modelRequests.map(() => INFERENCE_URL),
+      "the delegated agent's model calls must use the inference origin",
+    );
+    assertEquals(
+      api.requests.map((request) => new URL(request.url).origin),
+      api.requests.map(() => API_URL),
+      "child run requests must use the run API origin",
+    );
+    assert(
+      api.requests.some((request) => request.url === `${API_URL}/runs/${CHILD_ID}/finalize`),
+      "the child run must be finalized on the run API",
+    );
   });
 
   it("refuses the delegate call when the run cannot start a child run", async () => {
