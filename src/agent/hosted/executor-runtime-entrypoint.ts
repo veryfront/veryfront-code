@@ -73,7 +73,7 @@ async function readFixedArtifact() {
 export async function startExecutorRuntimeEntrypoint(
   options: Pick<ExecutorNodeBootstrapOptions, "environment" | "readKey" | "signal"> & {
     /** Trusted image profile, fixed before project discovery. */
-    mode?: "runtime" | "project-tools" | "http";
+    mode?: "runtime" | "project-tools" | "http" | "project-runs";
     /**
      * Optional image-owned replacement for the built-in application runtime.
      * The default loads matched configuration through the authenticated broker.
@@ -91,7 +91,10 @@ export async function startExecutorRuntimeEntrypoint(
   } = {},
 ) {
   const mode = options.mode;
-  if (mode !== undefined && mode !== "runtime" && mode !== "project-tools" && mode !== "http") {
+  if (
+    mode !== undefined && mode !== "runtime" && mode !== "project-tools" && mode !== "http" &&
+    mode !== "project-runs"
+  ) {
     throw new TypeError("Invalid executor installation profile");
   }
   const createHttpRuntime = options.createHttpRuntime;
@@ -171,6 +174,37 @@ export async function startExecutorRuntimeEntrypoint(
         };
       },
     })
+    : mode === "project-runs"
+    ? createExecutorRuntimeInstallation({
+      mode: "project-runs",
+      binding,
+      artifact: artifact.manifest,
+      signal,
+      async install(input, runtimeSignal, context) {
+        const connected = await channel.promise;
+        runtimeSignal.throwIfAborted();
+        const remaining = context.deadline - Date.now();
+        if (remaining <= 0) throw new Error("Executor installation unavailable");
+        const { readExecutorProjectRunContext } = await import("./executor-project-run-context.ts");
+        const admitted = await readExecutorProjectRunContext(
+          connected,
+          input,
+          runtimeSignal,
+          remaining,
+        );
+        runtimeSignal.throwIfAborted();
+        const { createExecutorProjectRunApplicationRuntime } = await import(
+          "#veryfront/server/isolated-http/project-run-application-runtime.ts"
+        );
+        return createExecutorProjectRunApplicationRuntime({
+          installation: input,
+          configuration: admitted.configuration,
+          credentials: admitted.credentials,
+          projectDir: artifact.projectDir,
+          signal: runtimeSignal,
+        });
+      },
+    })
     : mode === "project-tools"
     ? createExecutorRuntimeInstallation({
       mode: "project-tools",
@@ -182,19 +216,58 @@ export async function startExecutorRuntimeEntrypoint(
         const { createExecutorDiscovery } = await import("./executor-discovery.ts");
         const { createExecutorProjectToolRuntime } = await import("./executor-project-runtime.ts");
         runtimeSignal.throwIfAborted();
-        const discovery = createExecutorDiscovery({
-          binding,
-          source: input.source,
-          projectDir: artifact.projectDir,
-          defaultAgentId: input.context.agentId,
-          signal: runtimeSignal,
-        });
-        return await createExecutorProjectToolRuntime({
-          input,
-          discovery,
-          signal: runtimeSignal,
-          deadline: context.deadline,
-        });
+        let runProject = <T>(fn: () => T): T => fn();
+        if (input.projectExecutionConfiguration) {
+          const { snapshotCapturedProjectConfiguration } = await import(
+            "#veryfront/server/project-env/captured-configuration.ts"
+          );
+          const { readExecutorConfiguration } = await import(
+            "./executor-configuration-transport.ts"
+          );
+          const { runWithTrustedProjectEnv } = await import(
+            "#veryfront/server/project-env/storage.ts"
+          );
+          const reference = input.projectExecutionConfiguration.reference;
+          const remaining = context.deadline - Date.now();
+          if (remaining <= 0) throw new Error("Project configuration installation expired");
+          const configuration = snapshotCapturedProjectConfiguration(
+            await readExecutorConfiguration(
+              await channel.promise,
+              "project.configuration",
+              reference.configurationId,
+              runtimeSignal,
+              remaining,
+            ),
+            reference,
+          );
+          runtimeSignal.throwIfAborted();
+          runProject = (fn) =>
+            runWithTrustedProjectEnv(configuration.variables, {
+              projectId: reference.projectId,
+              environmentId: reference.environmentId,
+              projectSlug: configuration.projectSlug,
+            }, fn);
+        }
+        const discovery = runProject(() =>
+          createExecutorDiscovery({
+            binding,
+            source: input.source,
+            projectDir: artifact.projectDir,
+            defaultAgentId: input.context.agentId,
+            agentEntrypoint: input.agentEntrypoint,
+            runWithProjectEnvironment: runProject,
+            signal: runtimeSignal,
+          })
+        );
+        return await runProject(() =>
+          createExecutorProjectToolRuntime({
+            input,
+            discovery,
+            signal: runtimeSignal,
+            deadline: context.deadline,
+            runWithProjectRuntime: runProject,
+          })
+        );
       },
     })
     : createExecutorRuntimeInstallation({
@@ -219,6 +292,7 @@ export async function startExecutorRuntimeEntrypoint(
             source: input.source,
             projectDir: artifact.projectDir,
             defaultAgentId: input.grant.agentId,
+            agentEntrypoint: input.agentEntrypoint,
             signal: runtimeSignal,
           });
           const { createExecutorRuntimePreparation } = await import(

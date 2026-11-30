@@ -22,10 +22,16 @@ const logger = serverLogger.component("api-wrapper");
  * allows retry on failure (the key is deleted if discovery rejects).
  */
 interface DiscoveryRecord {
+  /** One source registry owns one active selection; switching selection must rebuild it. */
+  entrypointPath?: string;
   promise: Promise<DiscoveryResult>;
   sourceSnapshotVersion?: number;
   sourceFingerprint?: string;
-  /** Set only when this record owns and performs mutable partial-result cleanup. */
+  /**
+   * Set only when this record's owner removed its own record from the cache:
+   * after a mutable partial result, or after its own hard failure. An eviction
+   * or a replacement never sets it.
+   */
   discardedAfterCompletion?: boolean;
   /** Set when the result has errors: rediscover once the clock reaches it. */
   retryAt?: number;
@@ -132,6 +138,23 @@ function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): neve
   });
 }
 
+/**
+ * Wait until another invocation's discovery settles. Its failure belongs to
+ * that invocation, which reports it; the waiter re-reads the cache slot and
+ * decides for its own source generation.
+ */
+async function waitForDiscoveryOwner(
+  record: DiscoveryRecord,
+): Promise<{ failed: false } | { failed: true; error: unknown }> {
+  try {
+    await record.promise;
+    return { failed: false };
+  } catch (error) {
+    // Reported by the owner.
+    return { failed: true, error };
+  }
+}
+
 /** Build a discovery cache key that incorporates the release/version. */
 function discoveryKey(ctx: HandlerContext): string {
   const registryScope = tryGetRegistryScopeContext();
@@ -174,6 +197,7 @@ function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
 export async function ensureProjectDiscovery(
   ctx: HandlerContext,
   assertCurrent?: () => Promise<void>,
+  options: { agentEntrypoint?: { path: string } } = {},
 ): Promise<DiscoveryResult> {
   await assertCurrent?.();
   if (requiresIsolatedProjectRuntime(ctx)) {
@@ -199,6 +223,11 @@ export async function ensureProjectDiscovery(
     sourceSnapshotVersion !== undefined;
 
   const existing = discoveredProjects.get<DiscoveryRecord>(key);
+  if (existing && existing.entrypointPath !== options.agentEntrypoint?.path) {
+    await waitForDiscoveryOwner(existing);
+    if (discoveredProjects.get(key) === existing) discoveredProjects.delete(key);
+    return await ensureProjectDiscovery(ctx, assertCurrent, options);
+  }
   const existingWithinRetryWindow = existing &&
     (existing.retryAt === undefined || now() < existing.retryAt);
   if (
@@ -220,15 +249,21 @@ export async function ensureProjectDiscovery(
     // The adapter invalidates a fingerprint when its snapshot changes during
     // hashing. Restart from the current generation so the fallback namespace
     // and completed record cannot be labeled with the stale generation.
-    return await ensureProjectDiscovery(ctx, assertCurrent);
+    return await ensureProjectDiscovery(ctx, assertCurrent, options);
   }
 
   // Fingerprinting is asynchronous. A scope eviction or newer invocation can
   // replace this key while the hash is pending. Join a replacement only when
   // its concrete fingerprint proves it owns the same source bytes.
   const currentExisting = discoveredProjects.get<DiscoveryRecord>(key);
+  // Fingerprinting awaited tenant data. A different selection may now own this source's registry.
+  if (currentExisting && currentExisting.entrypointPath !== options.agentEntrypoint?.path) {
+    await waitForDiscoveryOwner(currentExisting);
+    if (discoveredProjects.get(key) === currentExisting) discoveredProjects.delete(key);
+    return await ensureProjectDiscovery(ctx, assertCurrent, options);
+  }
   if (currentExisting === undefined && existing?.discardedAfterCompletion === true) {
-    return await ensureProjectDiscovery(ctx, assertCurrent);
+    return await ensureProjectDiscovery(ctx, assertCurrent, options);
   }
   if (currentExisting !== existing) {
     if (
@@ -259,21 +294,26 @@ export async function ensureProjectDiscovery(
       // Without a concrete fingerprint, preserve generation isolation. Wait
       // for the invocation that won this cache slot, then re-evaluate this
       // adapter's own generation instead of overwriting an in-flight record.
-      await currentExisting.promise;
+      const owner = await waitForDiscoveryOwner(currentExisting);
+      if (owner.failed && currentExisting.sourceSnapshotVersion === sourceSnapshotVersion) {
+        // The same generation reads the same source: share the owner's failure
+        // instead of repeating a discovery that already failed.
+        throw owner.error;
+      }
       const settledExisting = discoveredProjects.get<DiscoveryRecord>(key);
       if (settledExisting !== currentExisting) {
         if (
           settledExisting === undefined &&
           currentExisting.discardedAfterCompletion === true
         ) {
-          return await ensureProjectDiscovery(ctx, assertCurrent);
+          return await ensureProjectDiscovery(ctx, assertCurrent, options);
         }
         throwProjectDiscoveryFailure(
           ctx,
           new Error("Primitive discovery cache changed while awaiting the current generation"),
         );
       }
-      return await ensureProjectDiscovery(ctx, assertCurrent);
+      return await ensureProjectDiscovery(ctx, assertCurrent, options);
     }
     throwProjectDiscoveryFailure(
       ctx,
@@ -290,6 +330,7 @@ export async function ensureProjectDiscovery(
   }
 
   const discovery: DiscoveryRecord = {
+    entrypointPath: options.agentEntrypoint?.path,
     sourceSnapshotVersion,
     sourceFingerprint,
     promise: (async () => {
@@ -322,6 +363,7 @@ export async function ensureProjectDiscovery(
           : `${key}:snapshot:${sourceSnapshotVersion}`;
         const discoveryOptions = createProjectDiscoveryConfig({
           projectDir: ctx.projectDir,
+          agentEntrypoint: options.agentEntrypoint,
           cacheNamespace,
           config: ctx.config,
           fsAdapter: ctx.adapter.fs,
@@ -390,6 +432,9 @@ export async function ensureProjectDiscovery(
     // record so the newer discovery remains reusable after it completes.
     const current = discoveredProjects.get<DiscoveryRecord>(key);
     if (current === discovery) {
+      // Tell a waiting generation that the slot is free through this owner's
+      // own cleanup, so it discovers its own source instead of failing.
+      discovery.discardedAfterCompletion = true;
       discoveredProjects.delete(key);
     }
     return throwProjectDiscoveryFailure(ctx, error);
@@ -418,5 +463,9 @@ export function clearProjectDiscoveryCacheForProject(projectId: string): void {
 
 /** Retire the completed discovery promise owned by one invocation scope. */
 export function clearProjectDiscoveryCacheForScope(scopeId: string): void {
-  discoveredProjects.delete(scopeId);
+  for (const key of discoveredProjects.keys()) {
+    if (key === scopeId || key.startsWith(`${scopeId}:agent-entrypoint:`)) {
+      discoveredProjects.delete(key);
+    }
+  }
 }

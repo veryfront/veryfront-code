@@ -628,13 +628,21 @@ jobs:
       # Advisory only: `fail_ci_if_error` stays false so a Codecov outage can
       # never fail this job, and this job is not a required status check. The
       # blocking threshold remains `deno task coverage:gate`.
+      - name: Select optional canonical protocol coverage
+        id: canonical-coverage
+        run: |
+          prefix=""
+          if [[ -f coverage-profiles/coverage-shard-1/canonical/lcov.info ]]; then
+            prefix="coverage-profiles/coverage-shard-1/canonical/lcov.info,"
+          fi
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
         with:
           use_oidc: true
           # Comma separated, the form the action documents. All files go up in
           # one call, so Codecov records one upload per commit.
-          files: coverage-profiles/coverage-shard-1/lcov.info,coverage-profiles/coverage-shard-1/history/lcov.info,coverage-profiles/coverage-shard-1/cli/lcov.info,coverage-profiles/coverage-shard-2/lcov.info,coverage-profiles/coverage-shard-3/lcov.info,coverage-profiles/coverage-shard-4/lcov.info,coverage-profiles/coverage-shard-5/lcov.info,coverage-profiles/coverage-shard-6/lcov.info,coverage-profiles/coverage-shard-7/lcov.info,coverage-profiles/coverage-shard-8/lcov.info,coverage-profiles/coverage-shard-9/lcov.info,coverage-profiles/coverage-shard-10/lcov.info,coverage-profiles/coverage-shard-11/lcov.info,coverage-profiles/coverage-shard-12/lcov.info,coverage-profiles/coverage-shard-13/lcov.info,coverage-profiles/coverage-shard-14/lcov.info,coverage-profiles/coverage-shard-15/lcov.info,coverage-profiles/coverage-shard-16/lcov.info
+          files: ${{ steps.canonical-coverage.outputs.prefix }}coverage-profiles/coverage-shard-1/lcov.info,coverage-profiles/coverage-shard-1/history/lcov.info,coverage-profiles/coverage-shard-1/cli/lcov.info,coverage-profiles/coverage-shard-2/lcov.info,coverage-profiles/coverage-shard-3/lcov.info,coverage-profiles/coverage-shard-4/lcov.info,coverage-profiles/coverage-shard-5/lcov.info,coverage-profiles/coverage-shard-6/lcov.info,coverage-profiles/coverage-shard-7/lcov.info,coverage-profiles/coverage-shard-8/lcov.info,coverage-profiles/coverage-shard-9/lcov.info,coverage-profiles/coverage-shard-10/lcov.info,coverage-profiles/coverage-shard-11/lcov.info,coverage-profiles/coverage-shard-12/lcov.info,coverage-profiles/coverage-shard-13/lcov.info,coverage-profiles/coverage-shard-14/lcov.info,coverage-profiles/coverage-shard-15/lcov.info,coverage-profiles/coverage-shard-16/lcov.info
           disable_search: true
           name: unit
           fail_ci_if_error: false
@@ -642,6 +650,157 @@ jobs:
   # Merges every coverage report into the one LCOV file Sonar reads. Merging
   # runs repository code (`deno task coverage:ci:merge`), so it happens here,
   # in a job with no secrets, and hands the scan job only the finished report.
+  # These producers run checked-out source, not the public pool's main definition.
+  source-coverage-context-ownership:
+    name: Source coverage (context-ownership)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    needs: [tested-run]
+    if: ${{ !cancelled() && needs.tested-run.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-deno
+        timeout-minutes: 5
+      - name: Verify the shared host observer
+        run: python3 -m unittest discover -s scripts/ci -p test_observe_ci_host.py
+      - name: Observe source coverage host resources
+        id: host-resources-start
+        run: python3 scripts/ci/observe_ci_host.py start
+      - name: Collect context ownership coverage from checked-out source
+        env:
+          DENO_COVERAGE_DIR: coverage-profiles/coverage-context-ownership
+        run: |
+          deno task test:file --coverage=coverage-profiles/coverage-context-ownership \
+            tests/integration/semantic-unit-boundary/cli/commands/pull/binary-preflight.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-probe.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/agent-worker-runtime-ownership-probe.test.ts \
+            tests/integration/semantic-unit-boundary/src/channels/control-plane-signatures.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-attribution-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/src/utils/header-identity-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-startup.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-process-target-startup.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-index-probe.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-okf-inspector.test.ts \
+            tests/integration/semantic-unit-boundary/cli/commands/knowledge/indexing.test.ts \
+            tests/integration/semantic-unit-boundary/cli/commands/knowledge/binary-assets.test.ts \
+            tests/integration/semantic-unit-boundary/agent/service/auth.test.ts \
+            tests/integration/internal-agents/control-plane-platform-dependencies.test.ts \
+            tests/integration/internal-agents/run-stream-platform-dependencies.test.ts \
+            tests/integration/server/agent-stream.programmatic-platform.test.ts \
+            tests/integration/server/agent-stream.project-event-persistence.test.ts \
+            tests/integration/agent/managed-recovery
+          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write --allow-run --allow-env \
+            scripts/test/coverage-ci.ts report coverage-profiles/coverage-context-ownership
+      - name: Finish source coverage host observations
+        if: always() && steps.host-resources-start.outcome == 'success'
+        run: python3 scripts/ci/observe_ci_host.py finish
+      - name: Preserve source coverage host observations
+        if: always() && steps.host-resources-start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: true
+          name: ci-source-coverage-host-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/posture-host-observation/report.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Bind source coverage to this run and attempt
+        run: >-
+          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write
+          --allow-env=GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT
+          scripts/ci/source-coverage-artifacts.ts record context-ownership
+          coverage-profiles/coverage-context-ownership
+      - name: Upload current-source coverage receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-source-context-ownership-attempt-${{ github.run_attempt }}
+          path: |
+            coverage-profiles/coverage-context-ownership/lcov.info
+            coverage-profiles/coverage-context-ownership/source-coverage.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # These producers run checked-out source, not the public pool's main definition.
+  source-coverage-connected-local:
+    name: Source coverage (connected-local)
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    needs: [tested-run]
+    if: ${{ !cancelled() && needs.tested-run.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-deno
+        timeout-minutes: 5
+      - name: Verify the shared host observer
+        run: python3 -m unittest discover -s scripts/ci -p test_observe_ci_host.py
+      - name: Observe source coverage host resources
+        id: host-resources-start
+        run: python3 scripts/ci/observe_ci_host.py start
+      - name: Collect connected local CLI coverage from checked-out source
+        env:
+          DENO_COVERAGE_DIR: coverage-profiles/coverage-connected-local
+        run: |
+          deno task test:file --coverage=coverage-profiles/coverage-connected-local --coverage-raw-data-only \
+            tests/integration/docs/docs-command.test.ts \
+            tests/integration/docs/copy-public-docs.test.ts \
+            tests/integration/docs/package-public-docs.test.ts \
+            tests/integration/docs/release-inputs.test.ts \
+            tests/integration/cli/mcp-startup-output.test.ts \
+            tests/integration/cli/mcp/notification-transport.test.ts \
+            tests/integration/cli/dev/proxy-mode.test.ts \
+            tests/integration/cli/dev/display-options.test.ts \
+            tests/integration/cli/pull/project-bootstrap.test.ts \
+            tests/integration/cli/shared/cloud-project.test.ts \
+            tests/integration/semantic-unit-boundary/cli/commands/dev/connected-dev.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/ag-ui/connected-local-runtime-security.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/external-worker-client.test.ts \
+            tests/integration/agent/connected-local-inference.test.ts \
+            tests/integration/agent/connected-local-tools.test.ts \
+            tests/integration/agent/connected-local-platform-boundary.test.ts \
+            tests/integration/agent/inherited-local-platform-scope.test.ts \
+            tests/integration/agent/run-stream-project-observation.test.ts \
+            tests/integration/agent/connected-writer-verifier.test.ts \
+            tests/integration/agent/connected-local-setup-cleanup.test.ts \
+            tests/integration/agent/connected-platform-cleanup.test.ts
+          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write --allow-run --allow-env \
+            scripts/test/coverage-ci.ts report coverage-profiles/coverage-connected-local
+      - name: Finish source coverage host observations
+        if: always() && steps.host-resources-start.outcome == 'success'
+        run: python3 scripts/ci/observe_ci_host.py finish
+      - name: Preserve source coverage host observations
+        if: always() && steps.host-resources-start.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: true
+          name: ci-source-coverage-host-${{ github.job }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/posture-host-observation/report.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Bind source coverage to this run and attempt
+        run: >-
+          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write
+          --allow-env=GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT
+          scripts/ci/source-coverage-artifacts.ts record connected-local
+          coverage-profiles/coverage-connected-local
+      - name: Upload current-source coverage receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-source-connected-local-attempt-${{ github.run_attempt }}
+          path: |
+            coverage-profiles/coverage-connected-local/lcov.info
+            coverage-profiles/coverage-connected-local/source-coverage.json
+          if-no-files-found: error
+          retention-days: 1
+
   sonar-coverage:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -652,8 +811,10 @@ jobs:
       coverage-shards,
       coverage-node-executor,
       coverage-integration-client,
+      source-coverage-context-ownership,
+      source-coverage-connected-local,
     ]
-    if: ${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && (needs.tested-run.outputs.reuse == 'true' || (needs.coverage-shards.result == 'success' && needs.coverage-node-executor.result == 'success' && needs.coverage-integration-client.result == 'success')) && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    if: ${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && (needs.tested-run.outputs.reuse == 'true' || (needs.coverage-shards.result == 'success' && needs.coverage-node-executor.result == 'success' && needs.coverage-integration-client.result == 'success')) && needs.source-coverage-context-ownership.result == 'success' && needs.source-coverage-connected-local.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       actions: read
       contents: read
@@ -685,63 +846,16 @@ jobs:
           github-token: ${{ github.token }}
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
-      # The public pool runs its trusted main definition, so PR-only collector
-      # additions must execute here against the checked-out source.
-      - name: Collect context ownership coverage from checked-out source
-        env:
-          DENO_COVERAGE_DIR: coverage-profiles/coverage-context-ownership
-        run: |
-          deno task test:file --coverage=coverage-profiles/coverage-context-ownership \
-            tests/integration/semantic-unit-boundary/cli/commands/pull/binary-preflight.test.ts \
-            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-probe.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/service/agent-worker-runtime-ownership-probe.test.ts \
-            tests/integration/semantic-unit-boundary/src/channels/control-plane-signatures.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/service/runtime-attribution-intrinsics.test.ts \
-            tests/integration/semantic-unit-boundary/src/utils/header-identity-intrinsics.test.ts \
-            tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-startup.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-process-target-startup.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts \
-            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-index-probe.test.ts \
-            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-okf-inspector.test.ts \
-            tests/integration/semantic-unit-boundary/cli/commands/knowledge/indexing.test.ts \
-            tests/integration/semantic-unit-boundary/cli/commands/knowledge/binary-assets.test.ts \
-            tests/integration/semantic-unit-boundary/agent/service/auth.test.ts \
-            tests/integration/internal-agents/control-plane-platform-dependencies.test.ts \
-            tests/integration/internal-agents/run-stream-platform-dependencies.test.ts \
-            tests/integration/server/agent-stream.programmatic-platform.test.ts \
-            tests/integration/server/agent-stream.project-event-persistence.test.ts \
-            tests/integration/agent/managed-recovery
-          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write --allow-run --allow-env \
-            scripts/test/coverage-ci.ts report coverage-profiles/coverage-context-ownership
-      - name: Collect connected local CLI coverage from checked-out source
-        env:
-          DENO_COVERAGE_DIR: coverage-profiles/coverage-connected-local
-        run: |
-          deno task test:file --coverage=coverage-profiles/coverage-connected-local --coverage-raw-data-only \
-            tests/integration/docs/docs-command.test.ts \
-            tests/integration/docs/copy-public-docs.test.ts \
-            tests/integration/docs/package-public-docs.test.ts \
-            tests/integration/docs/release-inputs.test.ts \
-            tests/integration/cli/mcp-startup-output.test.ts \
-            tests/integration/cli/mcp/notification-transport.test.ts \
-            tests/integration/cli/dev/proxy-mode.test.ts \
-            tests/integration/cli/dev/display-options.test.ts \
-            tests/integration/cli/pull/project-bootstrap.test.ts \
-            tests/integration/cli/shared/cloud-project.test.ts \
-            tests/integration/semantic-unit-boundary/cli/commands/dev/connected-dev.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/ag-ui/connected-local-runtime-security.test.ts \
-            tests/integration/semantic-unit-boundary/src/agent/service/external-worker-client.test.ts \
-            tests/integration/agent/connected-local-inference.test.ts \
-            tests/integration/agent/connected-local-tools.test.ts \
-            tests/integration/agent/connected-local-platform-boundary.test.ts \
-            tests/integration/agent/inherited-local-platform-scope.test.ts \
-            tests/integration/agent/run-stream-project-observation.test.ts \
-            tests/integration/agent/connected-writer-verifier.test.ts \
-            tests/integration/agent/connected-local-setup-cleanup.test.ts \
-            tests/integration/agent/connected-platform-cleanup.test.ts
-          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write --allow-run --allow-env \
-            scripts/test/coverage-ci.ts report coverage-profiles/coverage-connected-local
+      - name: Download current-source coverage receipts from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-source-*-attempt-*
+          path: source-coverage-receipts
+      - name: Verify and select current-source coverage receipts
+        run: >-
+          deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write
+          --allow-env=GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT
+          scripts/ci/source-coverage-artifacts.ts select source-coverage-receipts coverage-profiles
       - name: Merge coverage reports for SonarQube
         run: |
           deno task coverage:ci:merge -- --threshold=0 \
@@ -761,8 +875,8 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
     name: Reused main Sonar coverage report
-    needs: [tested-run, version-check]
-    if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    needs: [tested-run, version-check, source-coverage-context-ownership, source-coverage-connected-local]
+    if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.source-coverage-context-ownership.result == 'success' && needs.source-coverage-connected-local.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       actions: read
       contents: read
@@ -778,18 +892,34 @@ jobs:
   # exposed to Dependabot-triggered runs), and an empty token fails the scan.
   # The scan waits up to 20 minutes for SonarCloud's server-side Quality Gate
   # before this required job succeeds; the remaining 8 minutes cover checkout,
-  # the report download and analysis upload (the whole job takes about 6
-  # minutes today). 28 minutes keeps the coverage and Sonar path inside the
-  # merge queue response budget now that `sonar-coverage` sits before it.
+  # the report download and analysis upload. Main scans now exceed 28 minutes.
+  # Main gets two bounded 38-minute attempts plus cleanup/setup. PR/queue
+  # attempts retain 27 minutes inside the existing 28-minute job budget.
+  # Only the existing explicit server-error cases may retry.
   sonar:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: 28
+    timeout-minutes: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 85 || 28 }}
     name: SonarQube Cloud scan
     needs: [sonar-coverage, tested-run, version-check]
     if: ${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && needs.sonar-coverage.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       contents: read
     steps: &sonar-scan-steps
+      - name: Record the monotonic Sonar job deadline
+        id: sonar-clock
+        shell: bash
+        env:
+          SONAR_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          read -r uptime _ < /proc/uptime
+          job_started=${uptime%%.*}
+          case "$SONAR_EVENT_NAME" in
+            push|workflow_dispatch) job_seconds=$((85 * 60)) ;;
+            *) job_seconds=$((28 * 60)) ;;
+          esac
+          # Leave one minute for the gate fold, action post steps and job cleanup.
+          echo "deadline=$((job_started + job_seconds - 60))" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -821,6 +951,7 @@ jobs:
         shell: bash
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_JOB_DEADLINE: ${{ steps.sonar-clock.outputs.deadline }}
           SONAR_EVENT_NAME: ${{ github.event_name }}
           SONAR_REF_NAME: ${{ github.ref_name }}
           INPUT_ARGS: ""
@@ -841,25 +972,69 @@ jobs:
             export INPUT_ARGS="-Dsonar.pullrequest.key=${BASH_REMATCH[1]} -Dsonar.pullrequest.branch=$SONAR_REF_NAME -Dsonar.pullrequest.base=main"
           fi
           # Preserve the official action and its signature verification. Only a
-          # failed Compute Engine task may retry; a red quality gate never does.
+          # failed Compute Engine task or a scanner exit 3 from a report upload
+          # that timed out (or got a 502/503/504 from api/ce/submit) before any
+          # quality gate result may retry; a red quality gate, crash, OOM or
+          # other exit never does.
+          write_sonar_summary() {
+            [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+            {
+              echo '### Sonar scanner output (last 200 non-DEBUG lines)'
+              echo '```text'
+              cat "$RUNNER_TEMP"/sonar-attempt-*.log 2>/dev/null | grep -Ev '(^|[[:space:]])DEBUG[[:space:]]' | tail -n 200 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY" || true
+          }
+          trap write_sonar_summary EXIT
+          attempt_seconds=$((27 * 60))
+          case "$SONAR_EVENT_NAME" in
+            push|workflow_dispatch) attempt_seconds=$((38 * 60)) ;;
+          esac
+          [[ "$SONAR_JOB_DEADLINE" =~ ^[0-9]{1,12}$ ]] || exit 1
+          status=124
           for attempt in 1 2; do
+            read -r uptime _ < /proc/uptime
+            remaining_seconds=$((SONAR_JOB_DEADLINE - ${uptime%%.*}))
+            if [ "$attempt" -gt 1 ] && [ "$remaining_seconds" -lt "$((attempt_seconds + 30))" ]; then
+              echo "::error::Insufficient budget for a complete Sonar attempt; refusing an automatic retry"
+              exit "$status"
+            fi
+            timeout_seconds=$((remaining_seconds - 30))
+            if [ "$timeout_seconds" -gt "$attempt_seconds" ]; then timeout_seconds=$attempt_seconds; fi
+            if [ "$timeout_seconds" -le 0 ]; then
+              echo "::error::Sonar job budget exhausted during setup; refusing to start a scanner"
+              exit "$status"
+            fi
             log="$RUNNER_TEMP/sonar-attempt-$attempt.log"
             echo "Sonar scan attempt $attempt of 2"
             set +e
-            node "$RUNNER_TEMP/sonarqube-scan-action/dist/index.js" 2>&1 | tee "$log"
+            timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" node "$RUNNER_TEMP/sonarqube-scan-action/dist/index.js" 2>&1 | tee "$log"
             statuses=("${PIPESTATUS[@]}")
             set -e
             if [ "${statuses[1]}" -ne 0 ]; then
               exit "${statuses[1]}"
             fi
             status="${statuses[0]}"
+            if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+              echo "::error::Sonar attempt exceeded its ${timeout_seconds}-second bound; refusing an automatic retry"
+              exit "$status"
+            fi
             if [ "$status" -eq 0 ] || [ "$attempt" -eq 2 ]; then
               exit "$status"
             fi
-            if ! grep -Fq 'CE Task finished abnormally' "$log" || grep -Fq 'QUALITY GATE STATUS: FAILED' "$log"; then
-              exit "$status"
+            if grep -Fq 'CE Task finished abnormally' "$log" && ! grep -Fq 'QUALITY GATE STATUS: FAILED' "$log"; then
+              echo "::warning::Retrying Sonar once after CE Task finished abnormally"
+              continue
             fi
-            echo "::warning::Retrying Sonar once after CE Task finished abnormally"
+            # The action exits 1 and reports the scanner's own exit 3 in its log.
+            if { [ "$status" -eq 3 ] || grep -Eq "sonar-scanner' failed with exit code 3([^0-9]|$)" "$log"; } \
+              && grep -Fq 'ReportPublisher.upload' "$log" \
+              && { grep -Fq 'HttpTimeoutException' "$log" || grep -Eq '(api/ce/submit[]:[:space:]]+(HTTP[[:space:]]+)?50[234]([^0-9]|$))|((Error|HTTP|status)[[:space:]:]+50[234][^0-9].*api/ce/submit)' "$log"; } \
+              && ! grep -Fq 'QUALITY GATE STATUS' "$log"; then
+              echo "::warning::Retrying Sonar once after report upload timeout"
+              continue
+            fi
+            exit "$status"
           done
 
       - name: Require server-side quality gate
@@ -874,7 +1049,7 @@ jobs:
 
   sonar-main:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: 28
+    timeout-minutes: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 85 || 28 }}
     name: Reused main SonarQube Cloud scan
     needs: [sonar-coverage-main, tested-run, version-check]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.sonar-coverage-main.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
@@ -939,6 +1114,12 @@ jobs:
       - name: Install Chromium
         timeout-minutes: 20
         uses: ./.github/actions/install-chromium
+      # The binary e2e suite compiles the CLI for this runner; pre-fetch the
+      # denort base binary so deno compile does not download it unretried.
+      - uses: ./.github/actions/fetch-denort
+        timeout-minutes: 5
+        with:
+          target: x86_64-unknown-linux-gnu
       # The JS retry action can hold a cancelled run until the runner's forced
       # termination. Own the process group in a native step for the queue only.
       - name: Run cancellable binary e2e
@@ -1099,6 +1280,20 @@ jobs:
 
   cancel-after-sonar:
     needs: [sonar]
+    if: ${{ failure() && github.event_name == 'merge_group' }}
+    permissions:
+      actions: write
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+
+  cancel-after-source-coverage-context-ownership:
+    needs: [source-coverage-context-ownership]
+    if: ${{ failure() && github.event_name == 'merge_group' }}
+    permissions:
+      actions: write
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+
+  cancel-after-source-coverage-connected-local:
+    needs: [source-coverage-connected-local]
     if: ${{ failure() && github.event_name == 'merge_group' }}
     permissions:
       actions: write
@@ -1336,6 +1531,11 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
 
+      - uses: ./.github/actions/fetch-denort
+        timeout-minutes: 5
+        with:
+          target: x86_64-unknown-linux-gnu
+
       - name: Compile binary
         run: deno task build
 
@@ -1445,10 +1645,16 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
       - uses: ./.github/actions/prepare-build-deps
+        timeout-minutes: 5
       - name: Verify proxy dependency lock is current
         run: |
           deno task build:proxy-lock
           git diff --exit-code -- scripts/build/proxy-deno.lock
+      # deno compile fetches its base binary with no retry; pre-fetch it.
+      - uses: ./.github/actions/fetch-denort
+        timeout-minutes: 5
+        with:
+          target: x86_64-unknown-linux-gnu
       - name: Compile proxy binary
         run: |
           deno run -A scripts/build/compile-binary.ts \
@@ -1468,6 +1674,9 @@ jobs:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '') || (github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' && startsWith(github.ref, 'refs/heads/maintenance/rc.'))) }}
     needs: [version-check, tested-run]
     runs-on: ${{ matrix.os }}
+    # Recent main legs finish in under four minutes. Without a bound, a hung
+    # step holds the run and the release it gates for the six-hour default.
+    timeout-minutes: 15
     continue-on-error: ${{ contains(matrix.os, 'windows') }}
     strategy:
       fail-fast: false
@@ -1522,6 +1731,7 @@ jobs:
         run: deno run -A scripts/ci/prepare-rc-build.ts
 
       - uses: ./.github/actions/prepare-build-deps
+        timeout-minutes: 5
 
       - name: Verify proxy dependency lock is current
         if: matrix.profile == 'proxy'
@@ -1529,6 +1739,14 @@ jobs:
         run: |
           deno task build:proxy-lock
           git diff --exit-code -- scripts/build/proxy-deno.lock
+
+      # deno compile downloads its denort base binary with no retry, so one
+      # dropped connection fails the leg. Fetch and verify it here instead;
+      # the action exports DENORT_BIN, which deno compile reads in its place.
+      - uses: ./.github/actions/fetch-denort
+        timeout-minutes: 5
+        with:
+          target: ${{ matrix.target }}
 
       - name: Compile binary
         shell: bash
@@ -1598,6 +1816,9 @@ jobs:
     environment: production
     outputs:
       version: ${{ steps.version.outputs.version }}
+      # Later jobs use this mode, never the mutable repository variable, so one
+      # release cannot mix suspended and normal steps.
+      npm_core_suspended: ${{ steps.core-mode.outputs.suspended }}
     permissions:
       actions: read
       contents: read
@@ -1666,6 +1887,22 @@ jobs:
           NPM_CLI_VERSION: "11.12.1"
         run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}"
 
+      - name: Resolve npm core publication mode
+        id: core-mode
+        env:
+          # Owner-controlled repository variable: unset, "true" or "false".
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ vars.NPM_CORE_PUBLISH_SUSPENDED }}
+        run: |
+          case "${NPM_CORE_PUBLISH_SUSPENDED}" in
+            "" | false) suspended=false ;;
+            true) suspended=true ;;
+            *)
+              echo "::error::NPM_CORE_PUBLISH_SUSPENDED must be unset, true or false." >&2
+              exit 1
+              ;;
+          esac
+          echo "suspended=${suspended}" >> "$GITHUB_OUTPUT"
+
       - name: Compute RC version
         id: version
         env:
@@ -1691,6 +1928,9 @@ jobs:
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_GIT_HEAD_WAIT_TOTAL_SECONDS: "180"
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
+          # While npm refuses the core package, publish extensions only and
+          # ship the core as release assets.
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
         run: |
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=tar \
             scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
@@ -1706,7 +1946,7 @@ jobs:
   github-prerelease:
     name: GitHub prerelease
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.prerelease.result == 'success' && needs.build-binaries.result == 'success' }}
-    needs: [prerelease, build-binaries]
+    needs: [prerelease, build-binaries, tested-run]
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     environment: production
     permissions:
@@ -1746,6 +1986,22 @@ jobs:
             cp -- "$file" dist/public-release/
           done
           cp scripts/install.sh dist/public-release/
+
+      - name: Download tested npm compatibility artifact for core release assets
+        if: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-compatibility-${{ github.sha }}
+          path: dist/npm-compatibility
+          run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Prepare core release assets while npm publication is suspended
+        if: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        env:
+          VERSION: ${{ needs.prerelease.outputs.version }}
+          NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
+        run: scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release
 
       - name: Upload public release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1901,6 +2157,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
+          # Stable publication fails closed while the core is suspended or the
+          # raw switch is invalid; the publisher validates it strictly.
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ vars.NPM_CORE_PUBLISH_SUSPENDED }}
         run: |
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=tar \
             scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
@@ -1984,7 +2243,7 @@ jobs:
 
       - name: Create release GitHub App token
         id: release-app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
@@ -1998,6 +2257,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
           MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
+          # npm has no new core while suspended, so the notes point at the
+          # tarball attached to this release instead of the npm rc tag.
+          NPM_CORE_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
           GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
         run: |
           # Fixed workflow implementation, kept in parity with the tested helper.
@@ -2280,7 +2542,9 @@ jobs:
             mode=--latest
           else
             install_target="veryfront@rc"
-            if [[ "${MAINTENANCE_RELEASE}" == "true" ]]; then
+            if [[ "${NPM_CORE_SUSPENDED}" == "true" ]]; then
+              install_target="https://github.com/veryfront/veryfront/releases/download/v${VERSION}/veryfront-${VERSION}.tgz"
+            elif [[ "${MAINTENANCE_RELEASE}" == "true" ]]; then
               install_target="veryfront@${VERSION}"
             fi
             notes='```bash
@@ -2328,9 +2592,11 @@ jobs:
   registry-validation-rc:
     name: registry validation (RC)
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' }}
-    needs: [prerelease, version-check]
+    needs: [prerelease, version-check, tested-run]
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     permissions:
+      # actions: read downloads the tested npm artifact while the core is suspended.
+      actions: read
       contents: read
     timeout-minutes: 65
     steps:
@@ -2390,6 +2656,14 @@ jobs:
             process.exit(1);
           }
           '
+      - name: Download tested npm compatibility artifact for the suspended core
+        if: ${{ needs.prerelease.result == 'success' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-compatibility-${{ github.sha }}
+          path: dist/npm-compatibility
+          run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Build registry validation image
         if: ${{ needs.prerelease.result == 'success' }}
         timeout-minutes: 5
@@ -2430,6 +2704,8 @@ jobs:
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
+          NPM_PACK_DIR: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' && '/registry/workspace/dist/npm-compatibility' || '' }}
         run: |
           set -euo pipefail
           container_name="veryfront-registry-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -2452,6 +2728,8 @@ jobs:
             --env STABLE_VERSION \
             --env GITHUB_SHA \
             --env IS_STABLE \
+            --env NPM_CORE_PUBLISH_SUSPENDED \
+            --env NPM_PACK_DIR \
             --env HOME=/registry/home \
             --env DENO_DIR=/registry/deno-cache \
             --env TMPDIR=/registry/tmp \
@@ -2484,6 +2762,9 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     environment: production
     timeout-minutes: 65
+    outputs:
+      # Set only when this run dispatched its release to the components.
+      current_release: ${{ steps.sandbox-dispatch.outcome == 'success' && steps.version.outputs.version || '' }}
     steps:
       - name: Require fresh Sonar quality gate
         env:
@@ -2570,6 +2851,10 @@ jobs:
           STABLE_VERSION: ${{ needs.release.outputs.version }}
           GITHUB_SHA: ${{ github.sha }}
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
+          # Stable validation fails closed while npm refuses the core or the
+          # raw switch is invalid; the smoke validates it strictly.
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ vars.NPM_CORE_PUBLISH_SUSPENDED }}
+          NPM_PACK_DIR: ""
         run: |
           set -euo pipefail
           container_name="veryfront-registry-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -2592,6 +2877,8 @@ jobs:
             --env STABLE_VERSION \
             --env GITHUB_SHA \
             --env IS_STABLE \
+            --env NPM_CORE_PUBLISH_SUSPENDED \
+            --env NPM_PACK_DIR \
             --env HOME=/registry/home \
             --env DENO_DIR=/registry/deno-cache \
             --env TMPDIR=/registry/tmp \
@@ -2635,6 +2922,9 @@ jobs:
         env:
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
           VERSION: ${{ steps.version.outputs.version }}
+          # While npm refuses the core, the auth extension's rc tag moves under
+          # the same serialized publication and identifies superseded releases.
+          RC_TAG_PACKAGE: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' && '@veryfront%2Fext-auth-jwt' || 'veryfront' }}
         run: |
           set -euo pipefail
           if [ "$IS_STABLE" = true ]; then
@@ -2644,7 +2934,7 @@ jobs:
             # comparator in parity with the publisher through the workflow test.
             tags="$(curl --fail --silent --show-error --max-time 60 --retry 0 \
               --header 'Cache-Control: no-cache' \
-              https://registry.npmjs.org/-/package/veryfront/dist-tags)"
+              "https://registry.npmjs.org/-/package/${RC_TAG_PACKAGE}/dist-tags")"
             current_rc="$(printf '%s\n' "$tags" | jq -er '
               if type == "object" and (.rc | type == "string" and length > 0)
               then .rc else error("Published RC tag is missing or invalid") end
@@ -2684,15 +2974,21 @@ jobs:
         id: payload
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: |
-          payload=$(jq -cn --arg version "$VERSION" '{version: $version}')
+          # Receivers take the core from the GitHub release when npm lacks it.
+          if [ "$NPM_CORE_PUBLISH_SUSPENDED" = true ]; then
+            payload=$(jq -cn --arg version "$VERSION" '{version: $version, npm_core_available: false}')
+          else
+            payload=$(jq -cn --arg version "$VERSION" '{version: $version}')
+          fi
           echo "payload=$payload" >> "$GITHUB_OUTPUT"
 
       - name: Create release GitHub App token
         if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
         timeout-minutes: 5
         id: release-app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
@@ -2724,6 +3020,7 @@ jobs:
           client-payload: ${{ steps.payload.outputs.payload }}
 
       - name: Trigger sandbox deploy
+        id: sandbox-dispatch
         if: ${{ success() && needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && steps.current.outputs.dispatch == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '') }}
         timeout-minutes: 5
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
@@ -2732,6 +3029,138 @@ jobs:
           repository: veryfront/veryfront-sandbox
           event-type: veryfront-code-released
           client-payload: ${{ steps.payload.outputs.payload }}
+
+  publish-current-release:
+    # Component builds on a push to main take the framework version from this
+    # record instead of a committed pin. Fixed workflow code only: no checkout.
+    concurrency:
+      group: veryfront-current-release
+      queue: max
+    name: Publish current release record
+    needs: [quality-gate-registry, prerelease]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Publish current release record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.quality-gate-registry.outputs.current_release }}
+          RELEASE_BASE: https://github.com/veryfront/veryfront/releases/download
+          NPM_REGISTRY: https://registry.npmjs.org/veryfront
+          RECORD_TAG: current-release
+          # While npm refuses the core, the release carries its tarball and provenance.
+          NPM_CORE_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        run: |
+          set -euo pipefail
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "$VERSION" =~ $semver ]]; then
+            echo "::error::Refusing to record malformed release version '${VERSION}'"
+            exit 1
+          fi
+          work="${RUNNER_TEMP}/current-release-record"
+          mkdir "$work"
+          fetch() {
+            curl --fail --silent --show-error --location --max-time 600 --retry 3 --retry-all-errors \
+              --proto '=https' --proto-redir '=https' --output "$2" "$1"
+          }
+          # The record carries only what the published tarball's bytes prove.
+          sha512() {
+            echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"
+          }
+          if [ "$NPM_CORE_SUSPENDED" = true ]; then
+            tarball_url="${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.tgz"
+            fetch "${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.npm-provenance.json" "$work/provenance.json"
+            fetch "$tarball_url" "$work/package.tgz"
+            jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
+              if type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
+                and .schema_version == 1
+                and (.package | type == "object" and keys == ["integrity", "name", "version"])
+                and .package.name == "veryfront" and .package.version == $version
+                and .package.integrity == $integrity
+                and .repository == "https://github.com/veryfront/veryfront-code"
+                and (.git_head | type == "string" and test("^[0-9a-f]{40}$"))
+              then {schema_version: 1, version: $version, tarball_url: $url,
+                    integrity: $integrity, source_sha: .git_head}
+              else error("Release provenance does not match its published tarball") end
+            ' "$work/provenance.json" > "$work/record.json"
+          else
+            tarball_url="${NPM_REGISTRY}/-/veryfront-${VERSION}.tgz"
+            fetch "${NPM_REGISTRY}/${VERSION}" "$work/metadata.json"
+            fetch "$tarball_url" "$work/package.tgz"
+            jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
+              if type == "object" and .name == "veryfront" and .version == $version
+                and .repository.url == "git+https://github.com/veryfront/veryfront-code.git"
+                and .dist.integrity == $integrity and .dist.tarball == $url
+                and (.gitHead | type == "string" and test("^[0-9a-f]{40}$"))
+              then {schema_version: 1, version: $version, tarball_url: $url,
+                    integrity: $integrity, source_sha: .gitHead}
+              else error("npm metadata does not match its published tarball") end
+            ' "$work/metadata.json" > "$work/record.json"
+          fi
+
+          if gh release view "$RECORD_TAG" --json body --jq .body > "$work/current.json" 2> "$work/view.err"; then
+            exists=true
+          elif grep -qx 'release not found' "$work/view.err"; then
+            exists=false
+          else
+            cat "$work/view.err" >&2
+            echo "::error::Could not read the current release record"
+            exit 1
+          fi
+
+          if [ "$exists" = true ]; then
+            # Queued runs can finish out of order; never move the record back.
+            old=""
+            # Only a complete record may hold its place; anything else is repaired.
+            if jq -e '
+              type == "object"
+              and (keys == ["integrity", "schema_version", "source_sha", "tarball_url", "version"])
+              and .schema_version == 1
+              and (.version | type == "string")
+              and (.tarball_url | type == "string" and startswith("https://"))
+              and (.integrity | type == "string" and test("^sha512-[A-Za-z0-9+/]{86}==$"))
+              and (.source_sha | type == "string" and test("^[0-9a-f]{40}$"))
+            ' "$work/current.json" > /dev/null 2>&1; then
+              old="$(jq -r .version "$work/current.json")"
+            fi
+            if [[ "$old" =~ $semver ]]; then
+              order="$(jq -nr --arg next "$VERSION" --arg old "$old" '
+                def key:
+                  capture("^(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)(?:-(?<pre>.+))?$") as $v
+                  | ([$v.a, $v.b, $v.c] | map([0, length, .]))
+                    + (if $v.pre == null then [[1]]
+                       else [[0]] + ($v.pre | split(".") | map(if test("^[0-9]+$") then [0, length, .] else [1, .] end))
+                       end);
+                if ($old | key) > ($next | key) then "newer" else "replace" end
+              ')"
+              if [ "$order" = newer ]; then
+                echo "::notice::The current release record already names ${old}, newer than ${VERSION}; leaving it."
+                exit 0
+              fi
+            else
+              echo "::warning::The current release record is unreadable; replacing it with ${VERSION}."
+            fi
+            gh release edit "$RECORD_TAG" --notes-file "$work/record.json"
+          else
+            gh release create "$RECORD_TAG" --target "$GITHUB_SHA" --title "Current Veryfront release" \
+              --notes-file "$work/record.json" --prerelease --latest=false
+          fi
+
+          gh release view "$RECORD_TAG" --json body --jq .body > "$work/written.json"
+          if ! jq -e --slurpfile want "$work/record.json" '. == $want[0]' "$work/written.json" > /dev/null; then
+            echo "::error::The current release record did not read back as written"
+            exit 1
+          fi
+          {
+            echo "### Current release record"
+            echo '```json'
+            cat "$work/record.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # ============================================
   # CD: Update Homebrew (stable releases only)
@@ -2789,6 +3218,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          # While npm refuses the core package, it is witnessed from the release.
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: python3 -I scripts/ci/publish-component.py "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -2809,7 +3240,7 @@ jobs:
 
       - name: Create Homebrew tap GitHub App token
         id: homebrew-app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.HOMEBREW_TAP_APP_CLIENT_ID }}
           private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}

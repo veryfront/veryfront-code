@@ -1,3 +1,7 @@
+import {
+  type HttpHandlerResponse,
+  isWebSocketUpgradeResponse,
+} from "#veryfront/platform/adapters/base.ts";
 /**
  * Veryfront Proxy Server (Split Mode)
  *
@@ -131,6 +135,8 @@ import {
 import { initializeSentryFromEnv } from "#veryfront/observability/sentry.ts";
 import { getTraceContext } from "./tracing.ts";
 import { createSplitForwardRequestInit } from "./split-forward-request.ts";
+import { startProxyHttpIsolation } from "./isolated-http.ts";
+import { createHostedHttpUnavailableResponse } from "#veryfront/server/isolated-http/hosted-http-ingress.ts";
 
 await initializeSentryFromEnv("veryfront-proxy");
 
@@ -199,6 +205,10 @@ const serverResolver = new ServerResolver(
   undefined,
   { requireAssignment: requireDedicatedRouting },
 );
+const proxyHttpIsolation = await startProxyHttpIsolation({
+  requireDedicatedRouting,
+  localProjects: config.localProjects ?? {},
+});
 
 const { hostname: HOST, port: PORT } = resolveProxyBinding();
 const WS_CONNECT_TIMEOUT_MS = 30_000;
@@ -330,7 +340,7 @@ if (Object.keys(proxyHandler.localProjects).length > 0) {
  * Handle WebSocket upgrade requests.
  * Bridges browser WebSocket to server HMR WebSocket endpoint.
  */
-async function handleWebSocketUpgrade(req: Request, url: URL): Promise<Response> {
+async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandlerResponse> {
   const authorization = await authorizeWebSocketRequest(
     req,
     url,
@@ -562,12 +572,28 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           ) {
             throw new DedicatedServerLookupUnavailable();
           }
+          let pinnedDedicatedUrl: string | null = null;
+          if (proxyHttpIsolation) {
+            const route = await proxyHttpIsolation.route(
+              req,
+              ctx,
+              (environmentId) =>
+                profileProxyServerTimingPhase(
+                  proxyTiming,
+                  "proxy.resolve_server",
+                  () => serverResolver.resolve(environmentId),
+                ),
+            );
+            if (route.kind === "response") {
+              return withProxyTiming(removeStickyCookieFromPublicCacheableResponse(route.response));
+            }
+            if (route.kind === "assigned") pinnedDedicatedUrl = route.origin;
+          }
           const upstreamBodies = getReplayableRequestBodies(req, maxRetries);
           let lastError: Error | null = null;
           // Strict mode pins the first assigned endpoint for this request. A
           // connection failure may retry that same endpoint, never shared code.
           let skipDedicated = false;
-          let pinnedDedicatedUrl: string | null = null;
 
           for (let attempt = 0; attempt <= maxRetries; attempt++) {
             req.signal.throwIfAborted();
@@ -848,7 +874,7 @@ function describeRejectedHostHeader(host: string | null): string {
 /**
  * Main router.
  */
-async function router(req: Request): Promise<Response> {
+async function router(req: Request): Promise<HttpHandlerResponse> {
   let url: URL;
   try {
     url = new URL(req.url);
@@ -884,9 +910,14 @@ async function router(req: Request): Promise<Response> {
   proxyRequestDrainTracker.start(requestId, req.method, url.pathname);
 
   try {
-    let response: Response;
+    let response: HttpHandlerResponse;
     if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      response = await handleWebSocketUpgrade(req, url);
+      response = proxyHttpIsolation
+        ? createHostedHttpUnavailableResponse(
+          req,
+          "WebSocket execution is not qualified under isolation",
+        )
+        : await handleWebSocketUpgrade(req, url);
     } else if (url.pathname === PROXY_ROUTING_INVALIDATION_PATH) {
       response = await handleProxyRoutingInvalidationRequest(req, {
         logger: proxyLogger,
@@ -906,6 +937,10 @@ async function router(req: Request): Promise<Response> {
       response = await forwardToServer(req, url);
     }
 
+    if (isWebSocketUpgradeResponse(response)) {
+      proxyRequestDrainTracker.complete(requestId);
+      return response;
+    }
     // Read after the await: shutdown may have started while this request ran.
     response = drainAdmission.closeIfDraining(req, response, admittedDuringDrain);
     return proxyRequestDrainTracker.completeOnResponseEnd(requestId, req, response);
@@ -976,6 +1011,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
     }
   };
 
+  let shutdownFailed = false;
   try {
     // New requests are admitted (closing their connections) until the grace
     // window ends, then receive the draining response. Keep this replica
@@ -1025,6 +1061,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
           }
         },
       },
+      { name: "isolated_http", run: () => proxyHttpIsolation?.shutdown() },
       { name: "renderer_router", run: () => rendererRouter?.close() },
       { name: "server_resolver", run: () => serverResolver.close() },
       { name: "proxy_handler", run: () => proxyHandler.close() },
@@ -1047,16 +1084,18 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
     if (cleanupFailures.length === 0) {
       proxyLogger.info("Closed connections");
     } else {
+      shutdownFailed = true;
       proxyLogger.warn("Proxy shutdown completed with cleanup failures", {
         failureCount: cleanupFailures.length,
       });
     }
   } catch (error) {
+    shutdownFailed = true;
     captureApplicationError(error, { boundary: "process.shutdown" });
     proxyLogger.error("Error while shutting down proxy", error);
     await flushApplicationErrors();
   } finally {
-    exit(0);
+    exit(shutdownFailed ? 1 : 0);
   }
 }
 
@@ -1084,4 +1123,12 @@ proxyLogger.debug("Starting proxy server (split mode)", {
 });
 
 // Start the HTTP server
-await server.serve(router, { port: PORT, hostname: HOST });
+const { WsNodeWebSocketServerProvider } = await importFirstPartyExtensionModule<{
+  WsNodeWebSocketServerProvider:
+    import("#veryfront/extensions/websocket").NodeWebSocketServerProvider;
+}>("ext-node-websocket-ws", "@veryfront/ext-node-websocket-ws");
+await server.serve(router, {
+  port: PORT,
+  hostname: HOST,
+  nodeWebSocketServerProvider: WsNodeWebSocketServerProvider,
+});

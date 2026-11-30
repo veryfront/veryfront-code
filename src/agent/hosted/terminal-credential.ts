@@ -36,11 +36,15 @@ import {
   rotateHostedPlatformDependencyCredential,
   transferHostedPlatformDependencies,
 } from "./platform-dependency-credential.ts";
-import { isCanonicalFileMutationTool } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  isCanonicalFileMutationTool,
+  isRunEventWriterTool,
+} from "#veryfront/tool/platform-tool-policy.ts";
 import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "./inference-credential.ts";
+import { runWithProjectRunInferenceCredential } from "../runtime/project-run-inference-credential.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type {
   BoundConversationAgentRunFinalizer,
@@ -171,13 +175,15 @@ export function bindHostedToolRunAuthorization(
   request: ParsedHostedChatRequest,
 ): void {
   const authority = credentials.get(request);
+  const approvalRunId = hostedTerminalCanonicalRunId(request);
   if (
     !authority?.projectId || authority.projectId !== target.projectId ||
-    authority.runId !== target.runId || !hostedTerminalCanonicalRunId(request)
+    authority.runId !== target.runId || !approvalRunId
   ) return;
   registerHostedToolRunAuthorization(target, {
     projectId: authority.projectId,
     runId: authority.runId,
+    approvalRunId,
   });
 }
 
@@ -254,11 +260,13 @@ export function hostedTerminalToolSourceFactory(
     // sources reuse the protocol and header annotations it records.
     const shared = shareRemoteMCPProtocolState(config);
     const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
-    // Project mutations by the verified current run need its exact-run event authority.
+    // Project calls by the verified current run, reads included, carry its exact-run
+    // event authority so that project mutations are accepted. Run event log tools
+    // stay runtime-only.
     const isCurrentRunProjectCall = (name: string, context: ToolExecutionContext | undefined) =>
       !!authority.eventToken && context?.projectId === authority.projectId &&
       context.runId === authority.runId && hasCurrentTerminalRunCredentialAuthority(context) &&
-      name !== "create_run" && name !== "veryfront__create_run";
+      name !== "create_run" && name !== "veryfront__create_run" && !isRunEventWriterTool(name);
     const mutation = authority.eventToken
       ? fallback({
         ...shared,
@@ -740,26 +748,48 @@ export function hostedInheritedInvocationCredentialReader(
   };
 }
 
+function readInheritedInferenceCredential(
+  descriptor: HostedTerminalDescriptor | InheritedRunResult,
+): string {
+  const token = credentials.get(descriptor)?.inferenceToken;
+  if (!token) throw new Error("Inherited child inference authority is required");
+  return token;
+}
+
+/** Keep workflow agent calls bound to the admitted child's current lease. */
+export function runWithWorkflowChildInference<T>(
+  child: ConversationRunProjection | InheritedRunResult,
+  signal: AbortSignal | undefined,
+  execute: (signal?: AbortSignal) => Promise<T>,
+): Promise<T> {
+  return runWithProjectRunInferenceCredential(() => {
+    signal?.throwIfAborted();
+    return readInheritedInferenceCredential(child);
+  }, () => execute(signal));
+}
+
 /** Create inference transport only from this inherited child's private admission authority. */
 export function hostedInheritedInferenceModelResolver(
   descriptor: HostedTerminalDescriptor,
-  options: { projectModels?: boolean; signal?: AbortSignal } = {},
+  options: {
+    projectModels?: boolean;
+    signal?: AbortSignal;
+    /** Host-configured inference origin, when it differs from the run API origin. */
+    inferenceApiBaseUrl?: string;
+  } = {},
 ) {
   const authority = credentials.get(descriptor);
   if (!authority) return undefined;
   if (!authority.inferenceToken || !authority.apiUrl) {
     throw new Error("Inherited child inference authority is required");
   }
-  const resolver = createVeryfrontCloudInferenceModelResolver(() => {
-    const current = credentials.get(descriptor);
-    if (!current?.inferenceToken) {
-      throw new Error("Inherited child inference authority is required");
-    }
-    return current.inferenceToken;
-  }, {
-    apiBaseUrl: authority.apiUrl,
-    assertParentActive: () => options.signal?.throwIfAborted(),
-  });
+  const resolver = createVeryfrontCloudInferenceModelResolver(
+    () => readInheritedInferenceCredential(descriptor),
+    {
+      apiBaseUrl: options.inferenceApiBaseUrl ?? authority.apiUrl,
+      assertParentActive: () => options.signal?.throwIfAborted(),
+    },
+  );
   return options.projectModels
     ? (model: string) =>
       resolver(model.startsWith("veryfront-cloud/") ? model : `veryfront-cloud/${model}`)

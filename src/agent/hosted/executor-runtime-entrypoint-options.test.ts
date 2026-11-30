@@ -32,7 +32,7 @@ it("executor profile rejects invalid JavaScript values before bootstrap access",
 });
 
 it("custom HTTP factories are refused outside the HTTP profile before bootstrap authority", async () => {
-  for (const mode of [undefined, "runtime", "project-tools"] as const) {
+  for (const mode of [undefined, "runtime", "project-tools", "project-runs"] as const) {
     let accesses = 0;
     const options = {
       mode,

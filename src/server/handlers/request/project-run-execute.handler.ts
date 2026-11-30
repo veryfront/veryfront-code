@@ -1,3 +1,19 @@
+import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
+import {
+  getProjectEnv,
+  getTrustedProjectEnvIdentity,
+} from "#veryfront/server/project-env/storage.ts";
+import {
+  type ExecutorProjectRunInstall,
+  getExecutorProjectRunInstallSchema,
+  parseExecutorInstallation,
+} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
+import { parseProjectRunConfiguration } from "./project-run-configuration.ts";
+import {
+  type RuntimeConfigurationReference,
+  snapshotRuntimeConfigurationReference,
+} from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
+import { getBaseLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
   readProviderRequestRejectionMessage,
@@ -60,7 +76,6 @@ import {
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
-import { getEnvironmentConfig } from "#veryfront/config";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -209,7 +224,12 @@ import {
   mapRuntimeStreamEventToAgUiEvents,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { buildRuntimeEventRecordedEvent } from "#veryfront/agent/ag-ui/native-run-events.ts";
-import type { AgentRunRuntimeEventRecordedEvent } from "#veryfront/runtime/model-call-context.ts";
+import {
+  type AgentRunEventSink,
+  type AgentRunRuntimeEventRecordedEvent,
+  createTimedAgentRunEventSink,
+} from "#veryfront/runtime/model-call-context.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
@@ -385,10 +405,14 @@ type HostSchemaCapture = (
 ) => Promise<CapturedRunSchemas>;
 
 export interface ProjectRunExecuteRequest {
+  /** Private immutable selection covered by the control-plane signature. */
+  runtimeConfiguration?: RuntimeConfigurationReference;
   schema_snapshot_protocol?: 1;
   runId: string;
   /** Persisted Run UUID authenticated by the control-plane request signature. */
   canonicalRunId?: string;
+  /** Current dispatch lease identity, included in the signed body for captured execution. */
+  executionAttemptId?: string;
   kind: "task" | "workflow";
   target: string;
   projectId: string;
@@ -896,6 +920,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
 
   const runId = value.runId;
   const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
+  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
   const kind = value.kind;
   const target = value.target;
   const projectId = value.projectId;
@@ -947,12 +972,22 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     runtimeTargetBranchId,
   );
 
+  const runtimeConfiguration = parseProjectRunConfiguration(value.runtimeConfiguration, {
+    projectId,
+    canonicalRunId,
+    executionAttemptId,
+    runtimeTargetKind,
+    runtimeTargetEnvironmentId,
+    runtimeTargetBranchId,
+  });
   return {
+    ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
     runId,
     ...(value.schema_snapshot_protocol === undefined
       ? {}
       : { schema_snapshot_protocol: parseSchemaSnapshotProtocol(value.schema_snapshot_protocol) }),
     ...(canonicalRunId === undefined ? {} : { canonicalRunId }),
+    ...(executionAttemptId === undefined ? {} : { executionAttemptId }),
     kind,
     target,
     projectId,
@@ -1220,6 +1255,8 @@ function encodeWorkflowRedisScope(value: string): string {
 }
 
 export interface ProjectWorkflowRedisTargetScope {
+  canonicalRunId?: string;
+  runtimeConfiguration?: RuntimeConfigurationReference;
   runtimeTargetKind?: ProjectRunExecuteRequest["runtimeTargetKind"];
   runtimeTargetEnvironmentId?: string | null;
   runtimeTargetBranchId?: string | null;
@@ -1255,7 +1292,25 @@ export function projectWorkflowRedisPrefix(
   const targetKind = encodeWorkflowRedisScope(canonical.kind);
   const environmentScope = encodeWorkflowRedisScope(canonical.environmentId);
   const branchScope = encodeWorkflowRedisScope(canonical.branchId);
-  return `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
+  const prefix =
+    `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
+  if (target.runtimeConfiguration === undefined) return prefix;
+  const reference = snapshotRuntimeConfigurationReference(target.runtimeConfiguration);
+  const run = parseCanonicalProjectRunId(target.canonicalRunId);
+  if (
+    !run || reference.projectId !== projectId || canonical.kind !== "environment" ||
+    reference.environmentId !== canonical.environmentId || target.runtimeTargetBranchId != null
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({
+      detail: "Captured workflow persistence scope mismatch",
+    });
+  }
+  // Retries and resumes reuse this namespace. Neither current deployment selection nor attempt IDs belong here.
+  return `${prefix}release:${encodeWorkflowRedisScope(reference.releaseId)}:deployment:${
+    encodeWorkflowRedisScope(reference.deploymentId)
+  }:configuration:${encodeWorkflowRedisScope(reference.configurationId)}:run:${
+    encodeWorkflowRedisScope(run)
+  }:`;
 }
 
 export function projectWorkflowRedisConfig(
@@ -1280,12 +1335,34 @@ export function projectWorkflowRedisConfig(
   };
 }
 
+/** Captured workflows may use only their installed project's persisted-state credential. */
+export function projectWorkflowRedisUrl(
+  projectId: string,
+  target: ProjectWorkflowRedisTargetScope = {},
+): string | undefined {
+  if (target.runtimeConfiguration === undefined) {
+    return getHostEnv("REDIS_URL")?.trim() || undefined;
+  }
+  // Validate the complete retained namespace before reading any project credential.
+  projectWorkflowRedisPrefix(projectId, target);
+  const identity = getTrustedProjectEnvIdentity();
+  if (
+    identity?.projectId !== projectId ||
+    identity.environmentId !== target.runtimeConfiguration.environmentId
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({
+      detail: "Captured workflow environment scope is unavailable",
+    });
+  }
+  return getProjectEnv("REDIS_URL")?.trim() || undefined;
+}
+
 async function createRuntimeWorkflowClient(
   config: WorkflowClientConfig | undefined,
   options: { projectId: string } & ProjectWorkflowRedisTargetScope,
 ): Promise<WorkflowClientView> {
   const clientConfig = withRuntimeStepRegistries(config);
-  const redisUrl = getHostEnv("REDIS_URL")?.trim();
+  const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
   if (!redisUrl) {
     return Object.assign(createWorkflowClient(clientConfig), {
       statePersistence: "ephemeral" as const,
@@ -2334,6 +2411,12 @@ async function runDiscoveredWorkflow(
       }),
       {
         projectId: request.projectId,
+        ...(request.runtimeConfiguration
+          ? {
+            runtimeConfiguration: request.runtimeConfiguration,
+            canonicalRunId: request.canonicalRunId,
+          }
+          : {}),
         runtimeTargetKind: request.runtimeTargetKind,
         runtimeTargetEnvironmentId: request.runtimeTargetEnvironmentId,
         runtimeTargetBranchId: request.runtimeTargetBranchId,
@@ -2968,6 +3051,16 @@ function projectRunObservationBatchRequiresCursor(
   return false;
 }
 
+/**
+ * Rejections that say the writer may no longer append to this run. They stay
+ * fatal even for advisory events; any other failed advisory append is dropped.
+ */
+function isProjectRunObservationAuthorityRejection(status: number): boolean {
+  return status === 401 || status === 403 || status === 404 || status === 409;
+}
+
+const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
+
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && NumberIsSafeInteger(value) && value > 0;
 }
@@ -3017,9 +3110,11 @@ function createProjectRunObservationMirror(input: {
 }): ConversationRunChunkMirror & {
   appendExecutionEntry(): Promise<void>;
   appendTaskStep(started: boolean, success?: boolean): Promise<void>;
+  appendAdvisoryEvent(event: Record<string, unknown>): Promise<void>;
 } {
   let latestEventId = 0;
   let disabled = false;
+  let advisoryLaneClosed = false;
   let appendOrdinal = 0;
   let pendingEvents: Record<string, unknown>[] = [];
   let appendQueue: Promise<void> = primordialPromiseResolve(undefined);
@@ -3035,8 +3130,12 @@ function createProjectRunObservationMirror(input: {
     events: Record<string, unknown>[],
     executionEntryOccurrenceId?: string,
     stepObservation?: { kind: "step_started" | "step_ended"; step_id: string; event_index: number },
+    advisory?: { rejectedStatus?: number },
   ) => {
     if (disabled || events.length === 0) return;
+    // An advisory batch may be lost without losing the lane, unless the rejection
+    // says this writer no longer holds authority over the run.
+    let fatal = advisory === undefined;
     const ordinal = ++appendOrdinal;
     const requiresCursor = projectRunObservationBatchRequiresCursor(events);
     if (requiresCursor && latestEventId <= 0) {
@@ -3114,15 +3213,16 @@ function createProjectRunObservationMirror(input: {
             },
           );
           if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
-            disabled = true;
+            const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
+            if (advisory) advisory.rejectedStatus = status;
+            if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
+            if (fatal) disabled = true;
             throw new DurableRunEventPersistenceError(
-              `Project run observation append failed (${IntrinsicReflectApply(
-                ResponseStatusGetter,
-                response,
-                [],
-              ) as number})`,
+              `Project run observation append failed (${status})`,
             );
           }
+          // An accepted append must still describe this run, advisory or not.
+          fatal = true;
           const body = await IntrinsicReflectApply(ResponsePrototypeJson, response, []);
           if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
           return { response, body };
@@ -3148,8 +3248,29 @@ function createProjectRunObservationMirror(input: {
       }
       storeProjectRunModelCaptureReceipts(receipt.model_call_captures, modelCallCaptureReceipts);
     } catch (error) {
-      disabled = true;
+      if (fatal || isAbortSignalAborted(input.abortSignal)) disabled = true;
       throw error;
+    }
+  };
+  const appendAdvisory = async (event: Record<string, unknown>) => {
+    if (advisoryLaneClosed) return;
+    const attempt: { rejectedStatus?: number } = {};
+    try {
+      await append([snapshotProjectRunObservationEvent(event)], undefined, undefined, attempt);
+    } catch (error) {
+      if (disabled) throw error;
+      // Stop offering advisory events; each further attempt would hold the
+      // mandatory queue behind a write that is already known to fail.
+      advisoryLaneClosed = true;
+      serverLogger.warn(
+        "[project-run-execute] Advisory run event was not recorded; continuing without it",
+        {
+          runId: input.runId,
+          error: telemetryErrorType(error),
+          // The response status tells a rejected write from one that never arrived.
+          ...(attempt.rejectedStatus === undefined ? {} : { status: attempt.rejectedStatus }),
+        },
+      );
     }
   };
   const scheduleAppend = (events: Record<string, unknown>[]) => {
@@ -3243,6 +3364,34 @@ function createProjectRunObservationMirror(input: {
         }
       }
       if (appendFailure !== undefined) throw appendFailure;
+    },
+    appendAdvisoryEvent: async (event) => {
+      if (appendFailure !== undefined) throw appendFailure;
+      if (disabled) {
+        throw new DurableRunEventPersistenceError("Project run observation sink is disabled");
+      }
+      // Ordered behind earlier appends so the mirror's cursor stays coherent.
+      scheduledAppendCount++;
+      const attempt = primordialPromiseThen(
+        appendQueue,
+        async () => {
+          try {
+            await appendAdvisory(event);
+          } finally {
+            scheduledAppendCount--;
+          }
+        },
+        (error) => {
+          scheduledAppendCount--;
+          throw error;
+        },
+      );
+      appendQueue = attempt;
+      void primordialPromiseCatch(attempt, (error) => {
+        disabled = true;
+        appendFailure ??= error;
+      });
+      await attempt;
     },
     appendTaskStep: async (started, success) => {
       if (disabled) {
@@ -3455,6 +3604,14 @@ async function withProjectRunRuntimeObservations<T>(
     abortSignal: input.abortSignal,
   });
   bindRuntimeObservationWriterCapability(sink, runtimeObservationWriterCapability);
+  // Progress-style events share the run's writer but must not take the mandatory
+  // lane down with them when one write is lost. The advisory lane is ordered on the
+  // mirror's queue only, not on the mandatory sink's persistence tail, so it suits
+  // work that emits no mandatory-sink events of its own while it reports progress.
+  projectRunAdvisoryEventSinks.set(
+    sink,
+    createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
+  );
   const createObserver = () => {
     const encoder = createAgUiEncoderState();
     return async (event: AgUiRuntimeStreamEvent) => {
@@ -3999,6 +4156,36 @@ function withoutLocalEvalCredentials(init: RequestInit | undefined): RequestInit
   return local;
 }
 
+/**
+ * The restrictions a local eval run applies, resolved per field.
+ *
+ * A field the eval config sets wins: it comes from the control-plane request
+ * and project code cannot rewrite it on its way here. A field the config
+ * leaves unset falls back to the value the eval adapter forwarded in the
+ * request body (for example an eval case's own `allowedTools` or `maxSteps`),
+ * the same `config ?? case` resolution the hosted path's forwarded runtime
+ * overrides get. Taking the configured set whole would drop a forwarded field
+ * the config never set and run the source agent with its full tool set or
+ * step budget. The forwarded body only fills fields the config left open, so
+ * it can add a restriction but never loosen a configured one.
+ */
+async function resolveLocalEvalRuntimeRestrictions(
+  configured: AgUiRuntimeRestrictions | undefined,
+  request: Request,
+): Promise<AgUiRuntimeRestrictions | undefined> {
+  if (configured?.allowedTools !== undefined && configured.maxSteps !== undefined) {
+    return configured;
+  }
+  const forwarded = await readLocalEvalRuntimeRestrictions(request);
+  const allowedTools = configured?.allowedTools ?? forwarded?.allowedTools;
+  const maxSteps = configured?.maxSteps ?? forwarded?.maxSteps;
+  if (allowedTools === undefined && maxSteps === undefined) return undefined;
+  return {
+    ...(allowedTools === undefined ? {} : { allowedTools }),
+    ...(maxSteps === undefined ? {} : { maxSteps }),
+  };
+}
+
 function createLocalEvalAgentFetch(input: {
   endpoint: string;
   agentId?: string;
@@ -4017,8 +4204,10 @@ function createLocalEvalAgentFetch(input: {
     if (!isLocalAgUiEndpoint(request.url)) {
       return trustedHostFetch(requestInput, withoutLocalEvalCredentials(init));
     }
-    const runtimeRestrictions = input.runtimeRestrictions ??
-      await readLocalEvalRuntimeRestrictions(request);
+    const runtimeRestrictions = await resolveLocalEvalRuntimeRestrictions(
+      input.runtimeRestrictions,
+      request,
+    );
     const handler = createAgUiHandler({
       agent,
       context: { runIdBindsToolAuthorization: false },
@@ -4272,6 +4461,41 @@ function requireCanonicalWriterHttps(apiUrl: string): string {
   return apiUrl;
 }
 
+/** API origin for requests made on behalf of a run: the one the host configured. */
+function resolveRunApiBaseUrl(): string {
+  return requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+}
+
+const KNOWLEDGE_ASSET_ROUTE = "/knowledge/assets/";
+
+/**
+ * A binary write targets one knowledge asset, and its path reaches the API as
+ * written. A path that URL parsing would rewrite is not sent.
+ */
+function isKnowledgeAssetWritePath(apiUrl: string, path: string): boolean {
+  if (!isRuntimeFileMutationRequest("PUT", path)) return false;
+  const projectEnd = ReflectApply(StringPrototypeIndexOf, path, [
+    "/",
+    "/projects/".length,
+  ]) as number;
+  const route = ReflectApply(StringPrototypeSlice, path, [
+    projectEnd,
+    projectEnd + KNOWLEDGE_ASSET_ROUTE.length,
+  ]) as string;
+  if (projectEnd < 0 || route !== KNOWLEDGE_ASSET_ROUTE) return false;
+  const queryStart = ReflectApply(StringPrototypeIndexOf, path, ["?"]) as number;
+  const pathname = queryStart < 0
+    ? path
+    : ReflectApply(StringPrototypeSlice, path, [0, queryStart]) as string;
+  let sentPathname: string;
+  try {
+    sentPathname = new URL(`${apiUrl}${path}`).pathname;
+  } catch {
+    return false;
+  }
+  return ReflectApply(StringPrototypeSlice, sentPathname, [-pathname.length]) === pathname;
+}
+
 function createRuntimeApiClient(
   req: Request,
   ctx: HandlerContext,
@@ -4282,14 +4506,13 @@ function createRuntimeApiClient(
   retainedChildWriterAuthority = false,
   authoritySurface: RuntimeOwnershipProbeAuthoritySurface = "current-generation",
 ): RuntimeApiClient {
-  // A client that may carry the current-attempt writer credential uses the
-  // host-owned HTTPS origin; project env files cannot select it, and a
-  // boot-configured HTTP API origin does not extend to this credential.
+  // Every client uses the host-owned API origin; project env files cannot
+  // select it. A client that may carry the current-attempt writer credential
+  // also requires HTTPS: a boot-configured HTTP API origin does not extend to
+  // that credential.
   const apiUrl = canonicalWriterAuthority
-    ? requireCanonicalWriterHttps(
-      requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl()),
-    )
-    : getEnvironmentConfig().apiBaseUrl;
+    ? requireCanonicalWriterHttps(resolveRunApiBaseUrl())
+    : resolveRunApiBaseUrl();
   const token = retainedBearerToken ?? getRuntimeApiToken(req, ctx);
   // The execution request no longer carries the event token; it is retained
   // by the handler and passed in explicitly.
@@ -4363,7 +4586,7 @@ function createRuntimeApiClient(
       headers: Record<string, string>,
       options?: { signal?: AbortSignal },
     ): Promise<T> {
-      if (!/^\/projects\/[^/]+\/knowledge\/assets\/[^/?#]+(?:\?[^#]*)?$/.test(path)) {
+      if (!isKnowledgeAssetWritePath(apiUrl, path)) {
         throw INVALID_ARGUMENT.create({
           detail: "Binary writes require a scoped knowledge asset endpoint",
         });
@@ -4495,6 +4718,43 @@ function getStringArrayConfig(
   }
 
   return [];
+}
+
+/**
+ * Read the eval tool allowlist from the run config, failing closed.
+ *
+ * Only an absent key (or one holding `undefined`, which JSON cannot carry)
+ * leaves the allowlist unset. Any other value must be an array of non-empty
+ * strings. A malformed value, including `null`, is rejected rather than read
+ * as unset: unset hands the run the eval case's allowlist or the agent's full
+ * tool set, so a typo such as `allowed_tools: "lookup"` would widen the run.
+ * Every present key is checked, so a valid alias cannot hide a malformed one.
+ */
+function getEvalAllowedToolsConfig(config: Record<string, unknown>): string[] | undefined {
+  const keys = ["allowed_tools", "allowedTools"] as const;
+  let allowedTools: string[] | undefined;
+  for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
+    const key = keys[keyIndex]!;
+    const value = getOwnDataProperty(config, key);
+    if (value === undefined) continue;
+    if (!ArrayIsArray(value)) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Eval allowed_tools must be an array of tool names",
+      });
+    }
+    const names: string[] = [];
+    for (let valueIndex = 0; valueIndex < value.length; valueIndex++) {
+      const item = value[valueIndex];
+      if (typeof item !== "string" || item.length === 0) {
+        throw INVALID_ARGUMENT.create({
+          detail: "Eval allowed_tools must contain only non-empty tool names",
+        });
+      }
+      names[names.length] = item;
+    }
+    allowedTools ??= names;
+  }
+  return allowedTools;
 }
 
 function getStringConfig(
@@ -4640,8 +4900,11 @@ function readKnowledgeRuntimeProgressValue(
 }
 
 export function createKnowledgeRuntimeProgressBridge(): KnowledgeRuntimeProgressBridge | undefined {
-  const sink = getActiveRunEventSinks().mandatory;
-  if (!sink) return undefined;
+  const mandatory = getActiveRunEventSinks().mandatory;
+  if (!mandatory) return undefined;
+  // Progress is advisory: the host's advisory lane reports only failures that end
+  // the run's writer authority. A sink without that lane keeps every failure fatal.
+  const sink = projectRunAdvisoryEventSinks.get(mandatory) ?? mandatory;
   const pending: Promise<void>[] = [];
   const emittedParserProgress = new Set<string>();
   let firstFailure: unknown;
@@ -4879,9 +5142,14 @@ async function executeKnowledgeIngestRun(input: {
       runKnowledgeParser,
     } = await import("#cli/commands/knowledge/command");
     const { downloadUploadToFile } = await import("#cli/commands/uploads/command");
-    const { putRemoteFileFromLocal } = await import("#cli/commands/files/command");
+    const { putRemoteFileFromLocal, readRemoteFileIfExists } = await import(
+      "#cli/commands/files/command"
+    );
     const { putBinaryKnowledgeAsset } = await import(
       "../../../../cli/commands/knowledge/binary-assets.ts"
+    );
+    const { findRemoteKnowledgeIngestSource, listRemoteKnowledgeSuffixPaths } = await import(
+      "../../../../cli/commands/knowledge/command-helpers.ts"
     );
     const { indexKnowledgeDocument } = await import(
       "../../../../cli/commands/knowledge/indexing.ts"
@@ -5041,8 +5309,32 @@ async function executeKnowledgeIngestRun(input: {
             progressBridge,
           ),
           destinationBranch: outputDestination?.branchId ?? "main",
+          findRemoteKnowledgeSource: (source) =>
+            findRemoteKnowledgeIngestSource({
+              ...source,
+              client,
+              projectSlug: projectReference,
+              branchId: outputDestination?.branchId,
+              signal: input.signal,
+            }),
+          listRemoteKnowledgeSuffixPaths: (stem) =>
+            listRemoteKnowledgeSuffixPaths({
+              client,
+              projectSlug: projectReference,
+              branchId: outputDestination?.branchId,
+              stem,
+              signal: input.signal,
+            }),
+          readRemoteKnowledgeFile: (remotePath) =>
+            readRemoteFileIfExists(
+              client,
+              projectReference,
+              remotePath,
+              outputDestination,
+              input.signal,
+            ),
           indexKnowledgeDocument: indexCanonical,
-          uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind) =>
+          uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
             storageKind === "binary"
               ? putBinaryKnowledgeAsset({
                 client,
@@ -5061,6 +5353,7 @@ async function executeKnowledgeIngestRun(input: {
                 input.signal,
                 outputDestination,
                 metadata,
+                expected,
               ),
           signal: input.signal,
         });
@@ -5191,20 +5484,30 @@ function createEvalAdapterConfig(input: {
     input.ctx.projectSlug,
   );
   const agentId = getEvalTargetAgentId(input.definition);
-  const allowedTools = getStringArrayConfig(config, ["allowed_tools", "allowedTools"]);
+  // An eval that names no allowed tools sends no allowlist, so its agent run
+  // keeps the tools a direct run gets. An explicit empty list still allows
+  // none, and a malformed one is rejected rather than read as unset.
+  const allowedTools = getEvalAllowedToolsConfig(config);
   const maxSteps = getPositiveIntConfig(config, ["max_steps", "maxSteps"]);
   const hasMaxSteps = maxSteps != null;
-  const runtimeRestrictions = {
-    allowedTools,
+  const configuredRestrictions: AgUiRuntimeRestrictions = {
+    ...(allowedTools !== undefined ? { allowedTools } : {}),
     ...(hasMaxSteps ? { maxSteps } : {}),
   };
-  const localFetch = createLocalEvalAgentFetch({ endpoint, agentId, runtimeRestrictions });
+  // The local fetch fills each field this leaves unset from the restrictions
+  // the adapter forwards (for example an eval case's own allowedTools), so a
+  // partial config never widens the run past the case's own ceiling.
+  const localFetch = createLocalEvalAgentFetch({
+    endpoint,
+    agentId,
+    runtimeRestrictions: configuredRestrictions,
+  });
 
   function resolveAdapterFetch() {
     if (managedEndpointContext && agentId) {
       return bindTrustedLocalEvalFetch(
         createDurableEvalAgentFetch({
-          apiBaseUrl: getEnvironmentConfig().apiBaseUrl,
+          apiBaseUrl: resolveRunApiBaseUrl(),
           authToken,
           projectId: input.request.projectId,
           parentRunId: resolveCanonicalEvalParentRunId(input.request),
@@ -5242,7 +5545,7 @@ function createEvalAdapterConfig(input: {
       getHeaderFirstValue(input.req.headers.get("x-forwarded-proto")) ??
       getEndpointProtocol(input.request.runtimeAgUiEndpoint),
     model: getStringConfig(config, ["model"]),
-    allowedTools,
+    ...(allowedTools !== undefined ? { allowedTools } : {}),
     maxSteps,
     fetch: resolveAdapterFetch(),
   };
@@ -5518,7 +5821,7 @@ async function executeReleaseAssetBuildRun(input: {
       "#veryfront/release-assets/css-compile.ts"
     );
 
-    const apiBaseUrl = getEnvironmentConfig().apiBaseUrl;
+    const apiBaseUrl = resolveRunApiBaseUrl();
     const token = getRuntimeApiToken(input.req, input.ctx);
     if (!token) throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
 
@@ -5671,7 +5974,7 @@ async function executeDependencyArtifactBuildRun(input: {
       "#veryfront/platform/adapters/veryfront-api-client/client.ts"
     );
     const apiClient = new VeryfrontApiClient({
-      apiBaseUrl: getEnvironmentConfig().apiBaseUrl,
+      apiBaseUrl: resolveRunApiBaseUrl(),
       apiToken: token,
       projectSlug: input.ctx.projectSlug,
       projectId: input.ctx.projectId,
@@ -5918,7 +6221,7 @@ async function executeStyleArtifactBuildRun(input: {
     if (!token) throw INVALID_ARGUMENT.create({ detail: "Missing project runtime API token" });
 
     apiClient = new VeryfrontApiClient({
-      apiBaseUrl: getEnvironmentConfig().apiBaseUrl,
+      apiBaseUrl: resolveRunApiBaseUrl(),
       apiToken: token,
       projectSlug: projectReference,
       projectId: input.ctx.projectId,
@@ -6105,13 +6408,7 @@ async function executeProjectRun(
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
 ): Promise<ProjectRunExecuteResponse> {
-  if (
-    captureSchemas && request.kind === "task" &&
-    (request.target === "task:eval" || request.target === "task:knowledge-ingest" ||
-      request.target === "task:release-asset-build" ||
-      request.target === "task:dependency-artifact-build" ||
-      request.target === "task:style-artifact-build")
-  ) {
+  if (captureSchemas && !requiresProjectRunSchemaCapture(request.kind, request.target)) {
     throw new Error("Schema snapshot protocol is unavailable for this internal task");
   }
   if (request.kind === "task") {
@@ -6250,6 +6547,8 @@ async function executeProjectRun(
   }
 }
 
+const executeLogger = getBaseLogger("SERVER").component("project-run-execute");
+
 export class ProjectRunExecuteHandler extends BaseHandler {
   metadata: HandlerMetadata = {
     name: "ProjectRunExecuteHandler",
@@ -6260,13 +6559,18 @@ export class ProjectRunExecuteHandler extends BaseHandler {
   };
 
   private readonly taskDeadlineClock: TaskDeadlineClock;
+  private readonly installedRun?: ExecutorProjectRunInstall;
 
   constructor(
     private readonly deps: ProjectRunExecuteHandlerDeps = defaultDeps,
     taskDeadlineClock?: TaskDeadlineClock,
     private readonly stopRegistry: RunStopRegistry = agentRunSessionManager.stopRegistry,
+    installedRun?: ExecutorProjectRunInstall,
   ) {
     super();
+    this.installedRun = installedRun === undefined
+      ? undefined
+      : parseExecutorInstallation(getExecutorProjectRunInstallSchema(), installedRun);
     const descriptor = ObjectGetOwnPropertyDescriptor(deps, "taskDeadlineClock");
     const hostClock = descriptor && ObjectHasOwn(descriptor, "value")
       ? descriptor.value as ProjectRunExecuteHandlerDeps["taskDeadlineClock"]
@@ -6301,13 +6605,16 @@ export class ProjectRunExecuteHandler extends BaseHandler {
         .withCORS(req, ctx.securityConfig?.cors)
         .withSecurity(ctx.securityConfig ?? undefined, req);
 
+      let phase = "read_body";
       try {
         const ingress = consumeControlPlaneExecuteIngress(req, ctx, runId);
         const rawBody = ingress?.rawBody ?? await readInternalAgentRequestBody(
           req,
           INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
         );
+        phase = "parse_request";
         const request = parseExecuteRequest(JSON.parse(rawBody), runId);
+        phase = "verify_signature";
         const claims = ingress?.claims ?? await verifyControlPlaneRequest(req, ctx, rawBody, {
           expectedSubject: runId,
           expectedSurface: "studio",
@@ -6319,8 +6626,62 @@ export class ProjectRunExecuteHandler extends BaseHandler {
         ) {
           return this.respond(builder.json({ error: "Invalid control-plane signature" }, 401));
         }
-        const inferenceToken = readProjectRunInferenceToken(req);
         const eventToken = readIngressCredential(req, INGRESS_RUN_EVENT_TOKEN_HEADER) ?? undefined;
+        // Captured runs may not downgrade to this host's ambient/current source.
+        // The separately installed isolated run receiver must consume this protocol.
+        if (request.runtimeConfiguration) {
+          phase = "captured_runtime_admission";
+          const installed = this.installedRun, identity = getTrustedProjectEnvIdentity();
+          const reference = request.runtimeConfiguration;
+          const schemaCaptureRequired = requiresProjectRunSchemaCapture(
+            request.kind,
+            request.target,
+          );
+          if (
+            !eventToken || schemaCaptureRequired && request.schema_snapshot_protocol !== 1 ||
+            !installed || installed.owner.scopeKind !== "project" ||
+            installed.source.type !== "release" ||
+            installed.runId !== request.runId ||
+            installed.canonicalRunId !== request.canonicalRunId ||
+            installed.attemptId !== request.executionAttemptId || installed.kind !== request.kind ||
+            installed.target !== request.target ||
+            installed.owner.projectId !== reference.projectId ||
+            installed.source.releaseId !== reference.releaseId ||
+            await computeHash(rawBody) !==
+              installed.requestSha256 ||
+            ctx.allowHostProjectCodeExecution !== true || ctx.projectId !== reference.projectId ||
+            ctx.releaseId !== reference.releaseId ||
+            ctx.environmentId !== reference.environmentId ||
+            identity?.projectId !== reference.projectId ||
+            identity?.environmentId !== reference.environmentId ||
+            ([
+              "version",
+              "projectId",
+              "environmentId",
+              "releaseId",
+              "deploymentId",
+              "configurationId",
+            ] as const)
+              .some((key) => installed.runtimeConfiguration[key] !== reference[key])
+          ) {
+            throw new ControlPlaneRequestError(
+              503,
+              "Captured project run execution is unavailable",
+            );
+          }
+          const writer = readProjectExecutionParent(eventToken, request.runId, request.projectId);
+          if (
+            writer.canonicalRunId !== installed.canonicalRunId ||
+            writer.attemptId !== installed.attemptId
+          ) {
+            throw new ControlPlaneRequestError(503, "Captured project run writer is unavailable");
+          }
+        }
+        phase = "setup_execution";
+        const inferenceToken = readProjectRunInferenceToken(req);
+        const observeRuntime =
+          (inferenceToken !== undefined || request.runtimeConfiguration !== undefined) &&
+          shouldObserveProjectRunRuntime(request);
         const stopController = new TaskAbortController();
         const executionSignal = ReflectApply(TaskAbortSignalAny, AbortSignal, [[
           IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal,
@@ -6522,7 +6883,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
               const retainCancellationClient = stopCallbacks?.startObserver() ?? false;
               const execute = async () => {
                 await runtimeOwnershipProbeSession?.beforeExecute();
-                if (inferenceToken !== undefined && shouldObserveProjectRunRuntime(request)) {
+                if (observeRuntime) {
                   requireProjectRunObservationParent(request, eventToken);
                 }
                 return executeProjectRun(
@@ -6535,7 +6896,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   acknowledgePause,
                   releaseStop,
                   eventToken,
-                  inferenceToken !== undefined && shouldObserveProjectRunRuntime(request)
+                  observeRuntime
                     ? (operation, signal) => {
                       const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
                       return withProjectRunRuntimeObservations({
@@ -6600,6 +6961,19 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           { root: true, links: [activeSpanLink()].filter((link) => link !== undefined) },
         );
       } catch (error) {
+        // Keep refusal diagnostics finite and free of body, credential and exception text.
+        const reasonCode = error instanceof InternalAgentRequestBodyTooLargeError
+          ? "body_too_large"
+          : error instanceof ControlPlaneRequestError
+          ? "control_plane_rejected"
+          : error instanceof VeryfrontError && error.slug === "input-validation-failed"
+          ? "invalid_input"
+          : "unexpected_refusal";
+        const status = error instanceof InternalAgentRequestBodyTooLargeError ||
+            error instanceof ControlPlaneRequestError
+          ? error.status
+          : 400;
+        executeLogger.warn("Project run execute refused", { reasonCode, phase, status });
         if (error instanceof InternalAgentRequestBodyTooLargeError) {
           return this.respond(builder.json({ error: error.message }, error.status));
         }

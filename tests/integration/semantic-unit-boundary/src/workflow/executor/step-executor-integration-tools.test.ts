@@ -227,7 +227,7 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, false);
     assertEquals(
       result.error,
-      "Salesforce list_cases did not run for this workflow run: no Veryfront API token. Set VERYFRONT_API_TOKEN or run `veryfront login`.",
+      "Salesforce list_cases did not run for this workflow run: no Veryfront API token. Set VERYFRONT_API_KEY or run `veryfront login`.",
     );
   });
 
@@ -271,7 +271,7 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, false);
     assertEquals(
       result.error,
-      "Salesforce list_cases did not run for this workflow run: no Veryfront API token. Set VERYFRONT_API_TOKEN or run `veryfront login`.",
+      "Salesforce list_cases did not run for this workflow run: no Veryfront API token. Set VERYFRONT_API_KEY or run `veryfront login`.",
     );
   });
 

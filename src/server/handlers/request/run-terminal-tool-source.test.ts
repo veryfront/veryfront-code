@@ -6,6 +6,7 @@ import {
   createTerminalRunControl,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { INGRESS_RUN_TERMINAL_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createRunPlatformToolSource } from "./run-terminal-tool-source.ts";
 
@@ -156,6 +157,158 @@ describe("canonical file mutation authority", () => {
       await source.executeTool(name, {}, {});
       assertEquals(calls.at(-1)!.headers.get("X-Veryfront-Run-Event-Token"), null);
     }
+  });
+
+  describe("current-run project calls", () => {
+    const EVENT_TOKEN = "X-Veryfront-Run-Event-Token";
+    const rootContext = () => ({
+      ...createTerminalRunControl({ runId: "run-1" }).context,
+      projectId: "project-1",
+    });
+    function writerSource(
+      writer: { runId?: string; projectId?: string } = {
+        runId: "run-1",
+        projectId: "project-1",
+      },
+      terminal: { token: string; runId: string } | null = {
+        token: "test-authority",
+        runId: "run-1",
+      },
+    ) {
+      const { calls, create } = recorder();
+      const source = createRunPlatformToolSource(
+        {
+          endpoint: "https://api.example/mcp",
+          headers: { Authorization: "Bearer current-attempt" },
+        },
+        terminal,
+        create,
+        { apiBaseUrl: "https://api.example", token: "current-writer", ...writer },
+      );
+      return { calls, source };
+    }
+
+    for (const name of ["create_agent", "veryfront__create_agent"]) {
+      it(`carries the current run's event authority on ${name}`, async () => {
+        const { calls, source } = writerSource();
+        await source.executeTool(name, {}, rootContext());
+        assertEquals(calls.at(-1)!.name, name);
+        assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), "current-writer");
+        assertEquals(calls.at(-1)!.headers.get(INGRESS_RUN_TERMINAL_TOKEN_HEADER), null);
+      });
+    }
+
+    it("sends no run authority without the verified current run and project", async () => {
+      const { calls, source } = writerSource();
+      for (
+        const context of [
+          undefined,
+          {},
+          { runId: "run-1", projectId: "project-1" },
+          { ...rootContext(), projectId: "project-2" },
+          { ...rootContext(), projectId: undefined },
+          { ...createTerminalRunControl({ runId: "run-2" }).context, projectId: "project-1" },
+        ]
+      ) {
+        await source.executeTool("create_agent", {}, context);
+        assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+      }
+      for (
+        const writer of [{}, { runId: "run-1" }, { projectId: "project-1" }, {
+          runId: "",
+          projectId: "",
+        }]
+      ) {
+        const unbound = writerSource(writer);
+        for (const context of [rootContext(), { ...rootContext(), runId: "", projectId: "" }]) {
+          await unbound.source.executeTool("create_agent", {}, context);
+          assertEquals(unbound.calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+        }
+      }
+    });
+
+    it("never forwards run authority to a child or delegated run", async () => {
+      const { calls, source } = writerSource();
+      const root = rootContext();
+      const child = {
+        ...createTerminalRunControl({ runId: "run-child" }).context,
+        projectId: "project-1",
+      };
+      const inherited = bindRuntimeRemoteToolSourcesToCredentialOwner([source], root)![0]!;
+      const unowned = bindRuntimeRemoteToolSourcesToCredentialOwner([source], {
+        runId: "run-1",
+      })![0]!;
+      for (
+        const [tools, context] of [[source, child], [inherited, child], [unowned, root]] as const
+      ) {
+        await tools.executeTool("create_agent", {}, context);
+        assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+      }
+      await source.executeTool("create_agent", {}, root);
+      assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), "current-writer");
+    });
+
+    it("keeps run event log tools off the event authority route", async () => {
+      const { calls, source } = writerSource();
+      for (
+        const name of [
+          "append_run_events",
+          "create_run_event_token",
+          "create_run_heartbeat",
+          "veryfront__append_run_events",
+          "veryfront__create_run_event_token",
+          "veryfront__create_run_heartbeat",
+        ]
+      ) {
+        await source.executeTool(name, {}, rootContext());
+        assertEquals(calls.at(-1)!.name, name);
+        assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+      }
+    });
+
+    it("keeps create_run and terminal calls off the event authority route", async () => {
+      const { calls, source } = writerSource();
+      for (const name of ["create_run", "veryfront__create_run"]) {
+        await source.executeTool(name, {}, rootContext());
+        assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+      }
+      await source.executeTool("veryfront__finalize", {}, rootContext());
+      assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+      assertEquals(calls.at(-1)!.headers.get(INGRESS_RUN_TERMINAL_TOKEN_HEADER), "test-authority");
+    });
+
+    describe("with a run-bound writer and no terminal authority", () => {
+      const boundWriter = { runId: "run-1", projectId: "project-1" };
+
+      for (
+        const name of [
+          "finalize",
+          "succeed_run",
+          "fail_run",
+          "veryfront__finalize",
+          "veryfront__succeed_run",
+          "veryfront__fail_run",
+        ]
+      ) {
+        it(`keeps ${name} off the event authority route`, async () => {
+          const { calls, source } = writerSource(boundWriter, null);
+          await source.executeTool(name, {}, rootContext());
+          assertEquals(calls.at(-1)!.name, name);
+          assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), null);
+          assertEquals(calls.at(-1)!.headers.get(INGRESS_RUN_TERMINAL_TOKEN_HEADER), null);
+        });
+      }
+
+      for (const name of ["create_agent", "veryfront__create_agent"]) {
+        it(`still carries the current run's event authority on ${name}`, async () => {
+          const { calls, source } = writerSource(boundWriter, null);
+          await source.executeTool(name, {}, rootContext());
+          assertEquals(calls.at(-1)!.name, name);
+          assertEquals(calls.at(-1)!.headers.get(EVENT_TOKEN), "current-writer");
+          assertEquals(calls.at(-1)!.headers.get(INGRESS_RUN_TERMINAL_TOKEN_HEADER), null);
+        });
+      }
+    });
   });
 
   it("never sends signed authority to a foreign or dynamic MCP endpoint", async () => {

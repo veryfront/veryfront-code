@@ -2060,7 +2060,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     assertEquals(
       error.message,
       "GitHub list_repos did not run for this workflow run: no Veryfront API token. " +
-        "Set VERYFRONT_API_TOKEN or run `veryfront login`.",
+        "Set VERYFRONT_API_KEY or run `veryfront login`.",
     );
   });
 

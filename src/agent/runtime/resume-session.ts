@@ -60,7 +60,8 @@ type SubmittedValue<T> = {
 };
 
 type WaitingState<T> = {
-  waitKey: string;
+  subscribers: number;
+  promise: Promise<T>;
   resolve: (value: SubmittedValue<T>) => void;
   reject: (reason?: unknown) => void;
 };
@@ -71,10 +72,10 @@ type RunSession<T> = {
   startedFromEventId?: number;
   status: RunSessionStatus;
   abortController: AbortController;
-  waitingState: WaitingState<T> | null;
+  waitingStates: Map<string, WaitingState<T>>;
   preparedWaitKeys: Set<string>;
   submittedValues: Map<string, SubmittedValue<T>>;
-  waitingTimeoutId: ReturnType<typeof setTimeout> | null;
+  waitingTimeoutIds: Map<string, ReturnType<typeof setTimeout>>;
   sessionTimeoutId: ReturnType<typeof setTimeout> | null;
 };
 
@@ -99,6 +100,8 @@ export interface RunResumeSessionManagerOptions<T> {
   /** Maximum delayed-start cancellations retained by one manager instance. */
   maxCancellationTombstones?: number;
   maxConcurrentSessions?: number;
+  /** Bound independent keyed waits per run; default one, maximum 32. */
+  maxPendingWaitsPerRun?: number;
   setTimeoutFn?: typeof setTimeout;
   clearTimeoutFn?: typeof clearTimeout;
   getConflictKey?: (value: T) => string;
@@ -117,12 +120,21 @@ export class RunResumeSessionManager<T> {
    * settling yet. A start that reuses the run id supersedes it.
    */
   private readonly settlingCancelledSignals = new Map<string, AbortSignal>();
+  /** Dispatch event id of the latest start per run id, kept after the session ends. */
+  private readonly latestStartEventIds = new Map<string, number>();
   /** Signals of executions whose run id a later start has taken over. */
   private readonly supersededSignals = new WeakSet<AbortSignal>();
 
+  private readonly maxPendingWaitsPerRun: number;
   constructor(
     private readonly options: RunResumeSessionManagerOptions<T> = {},
-  ) {}
+  ) {
+    const maximum = options.maxPendingWaitsPerRun ?? 1;
+    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 32) {
+      throw new TypeError("Invalid pending wait limit");
+    }
+    this.maxPendingWaitsPerRun = maximum;
+  }
 
   private get waitingTtlMs(): number {
     return this.options.waitingTtlMs ?? DEFAULT_WAITING_TTL_MS;
@@ -211,10 +223,15 @@ export class RunResumeSessionManager<T> {
       startedFromEventId < tombstone.refusesStartsBeforeEventId;
   }
 
-  private clearWaitingTimeout(session: RunSession<T>): void {
-    if (session.waitingTimeoutId === null) return;
-    this.clearTimeoutFn(session.waitingTimeoutId);
-    session.waitingTimeoutId = null;
+  private clearWaitingTimeout(session: RunSession<T>, waitKey?: string): void {
+    if (waitKey !== undefined) {
+      const handle = session.waitingTimeoutIds.get(waitKey);
+      if (handle !== undefined) this.clearTimeoutFn(handle);
+      session.waitingTimeoutIds.delete(waitKey);
+      return;
+    }
+    for (const handle of session.waitingTimeoutIds.values()) this.clearTimeoutFn(handle);
+    session.waitingTimeoutIds.clear();
   }
 
   private clearSessionTimeout(session: RunSession<T>): void {
@@ -227,15 +244,19 @@ export class RunResumeSessionManager<T> {
     if (this.sessionTtlMs === null) return;
     this.clearSessionTimeout(session);
     session.sessionTimeoutId = this.setTimeoutFn(() => {
-      this.cancelRun(session.runId);
+      this.cancelRun(session.runId, session.abortController.signal);
     }, this.sessionTtlMs);
   }
 
-  private scheduleWaitingTimeout(session: RunSession<T>): void {
-    this.clearWaitingTimeout(session);
-    session.waitingTimeoutId = this.setTimeoutFn(() => {
-      this.cancelRun(session.runId);
+  private scheduleWaitingTimeout(session: RunSession<T>, waitKey: string): void {
+    this.clearWaitingTimeout(session, waitKey);
+    const waiting = session.waitingStates.get(waitKey);
+    const handle = this.setTimeoutFn(() => {
+      if (waiting !== undefined && session.waitingStates.get(waitKey) === waiting) {
+        this.cancelRun(session.runId, session.abortController.signal);
+      }
     }, this.waitingTtlMs);
+    session.waitingTimeoutIds.set(waitKey, handle);
   }
 
   private touchSession(session: RunSession<T>): void {
@@ -251,7 +272,12 @@ export class RunResumeSessionManager<T> {
     session.status = status;
     this.clearWaitingTimeout(session);
     this.clearSessionTimeout(session);
-    session.waitingState = null;
+    for (const state of [...session.waitingStates.values()]) {
+      state.reject(
+        status === "cancelled" ? new RunCancelledError() : new RunNotActiveError(session.runId),
+      );
+    }
+    session.waitingStates.clear();
     if (
       status === "cancelled" &&
       !this.rememberSettlingCancellation(session.runId, session.abortController.signal)
@@ -311,10 +337,10 @@ export class RunResumeSessionManager<T> {
         : {}),
       status: "running",
       abortController: new AbortController(),
-      waitingState: null,
+      waitingStates: new Map(),
       preparedWaitKeys: new Set(),
       submittedValues: new Map(),
-      waitingTimeoutId: null,
+      waitingTimeoutIds: new Map(),
       sessionTimeoutId: null,
     };
 
@@ -325,8 +351,25 @@ export class RunResumeSessionManager<T> {
     }
 
     this.sessions.set(input.runId, session);
+    this.rememberLatestStart(input.runId, input.startedFromEventId);
     this.touchSession(session);
     return session.abortController.signal;
+  }
+
+  /**
+   * Keep the dispatch event of the latest start per run id after its session
+   * ends. Execution receipts outlive the session and are keyed by run id alone,
+   * so a fenced cancel needs this to tell whose execution they describe.
+   */
+  private rememberLatestStart(runId: string, startedFromEventId: number | undefined): void {
+    this.latestStartEventIds.delete(runId);
+    if (startedFromEventId === undefined) return;
+    while (this.latestStartEventIds.size >= this.maxCancellationTombstones) {
+      const oldestRunId = this.latestStartEventIds.keys().next().value;
+      if (oldestRunId === undefined) break;
+      this.latestStartEventIds.delete(oldestRunId);
+    }
+    this.latestStartEventIds.set(runId, startedFromEventId);
   }
 
   prepareForSignal(runId: string, waitKey: string): void {
@@ -346,59 +389,97 @@ export class RunResumeSessionManager<T> {
     this.touchSession(session);
   }
 
-  async waitForSignal(runId: string, waitKey: string): Promise<T> {
+  async waitForSignal(runId: string, waitKey: string, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
     const session = this.sessions.get(runId);
     if (!session || session.status === "completed" || session.status === "failed") {
       throw new RunNotActiveError(runId);
     }
-
     if (session.abortController.signal.aborted || session.status === "cancelled") {
       throw new RunCancelledError();
     }
-
     session.preparedWaitKeys.add(waitKey);
     const existingValue = session.submittedValues.get(waitKey);
     if (existingValue) {
-      session.status = "running";
+      session.status = session.waitingStates.size ? "waiting" : "running";
       this.touchSession(session);
       return existingValue.value;
     }
-
-    if (session.waitingState && session.waitingState.waitKey !== waitKey) {
+    const existingWait = session.waitingStates.get(waitKey);
+    if (existingWait) return await this.subscribeToWait(session, waitKey, existingWait, signal);
+    if (session.waitingStates.size >= this.maxPendingWaitsPerRun) {
       throw new WaitNotPendingError(runId, waitKey);
     }
-
-    session.status = "waiting";
-    this.scheduleWaitingTimeout(session);
-    this.touchSession(session);
-
-    return await new Promise<T>((resolve, reject) => {
-      const abortHandler = () => {
-        this.clearWaitingTimeout(session);
-        session.waitingState = null;
-        session.status = "cancelled";
-        reject(new RunCancelledError());
-      };
-
-      session.abortController.signal.addEventListener("abort", abortHandler, { once: true });
-      session.waitingState = {
-        waitKey,
-        resolve: (value) => {
-          session.abortController.signal.removeEventListener("abort", abortHandler);
-          this.clearWaitingTimeout(session);
-          session.waitingState = null;
-          session.status = "running";
+    const result = Promise.withResolvers<T>();
+    const remove = () => {
+      this.clearWaitingTimeout(session, waitKey);
+      session.waitingStates.delete(waitKey);
+      if (session.status === "running" || session.status === "waiting") {
+        session.status = session.waitingStates.size ? "waiting" : "running";
+      }
+    };
+    const waiting: WaitingState<T> = {
+      subscribers: 0,
+      promise: result.promise,
+      resolve: (value) => {
+        remove();
+        try {
           this.touchSession(session);
-          resolve(value.value);
-        },
-        reject: (reason) => {
-          session.abortController.signal.removeEventListener("abort", abortHandler);
-          this.clearWaitingTimeout(session);
-          session.waitingState = null;
-          reject(reason);
-        },
-      };
-    });
+        } catch (error) {
+          result.reject(error);
+          this.cancelRun(session.runId, session.abortController.signal);
+          throw error;
+        }
+        result.resolve(value.value);
+      },
+      reject: (reason) => {
+        remove();
+        result.reject(reason);
+      },
+    };
+    session.waitingStates.set(waitKey, waiting);
+    session.status = "waiting";
+    try {
+      this.scheduleWaitingTimeout(session, waitKey);
+      this.touchSession(session);
+    } catch (error) {
+      session.waitingStates.get(waitKey)?.reject(error);
+      this.cancelRun(session.runId, session.abortController.signal);
+    }
+    return await this.subscribeToWait(session, waitKey, waiting, signal);
+  }
+
+  private subscribeToWait(
+    session: RunSession<T>,
+    waitKey: string,
+    waiting: WaitingState<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    waiting.subscribers++;
+    const result = Promise.withResolvers<T>();
+    let active = true;
+    const finish = (settle: () => void) => {
+      if (!active) return;
+      active = false;
+      signal?.removeEventListener("abort", abort);
+      waiting.subscribers--;
+      settle();
+    };
+    const abort = () => {
+      const reason = signal?.reason ?? new RunCancelledError();
+      finish(() => result.reject(reason));
+      if (waiting.subscribers === 0 && session.waitingStates.get(waitKey) === waiting) {
+        session.preparedWaitKeys.delete(waitKey);
+        waiting.reject(reason);
+      }
+    };
+    void waiting.promise.then(
+      (value) => finish(() => result.resolve(value)),
+      (error) => finish(() => result.reject(error)),
+    );
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    return result.promise;
   }
 
   submitSignal(
@@ -431,23 +512,20 @@ export class RunResumeSessionManager<T> {
       throw new RunNotActiveError(runId);
     }
 
-    if (!session.waitingState) {
-      if (!session.preparedWaitKeys.has(input.waitKey)) {
+    const waiting = session.waitingStates.get(input.waitKey);
+    if (!waiting) {
+      if (
+        !session.preparedWaitKeys.has(input.waitKey) ||
+        (this.maxPendingWaitsPerRun === 1 && session.waitingStates.size !== 0)
+      ) {
         throw new WaitNotPendingError(runId, input.waitKey);
       }
-
       session.submittedValues.set(input.waitKey, normalized);
       this.touchSession(session);
       return { accepted: true };
     }
-
-    if (session.waitingState.waitKey !== input.waitKey) {
-      throw new WaitNotPendingError(runId, input.waitKey);
-    }
-
     session.submittedValues.set(input.waitKey, normalized);
-    this.touchSession(session);
-    session.waitingState.resolve(normalized);
+    waiting.resolve(normalized);
     return { accepted: true };
   }
 
@@ -460,8 +538,11 @@ export class RunResumeSessionManager<T> {
    * start that has not happened yet, so an unknown run id must never reach it
    * without verified authority. Remote control goes through
    * `cancelRunWithAuthority`.
+   * Pass the signal returned by `startRun` when canceling one owned execution;
+   * a later session that reuses the run id must remain unaffected.
    */
-  cancelRun(runId: string): boolean {
+  cancelRun(runId: string, signal?: AbortSignal): boolean {
+    if (signal && !this.getOwnedSession(runId, signal)) return false;
     return this.cancelRunById(runId, {});
   }
 
@@ -485,22 +566,43 @@ export class RunResumeSessionManager<T> {
        */
       rememberCancellation?: boolean;
       /**
-       * Cancel only a session dispatched from before this durable event id. An
-       * integration-auth park names the event it settled at, so a late or retried
-       * park cancel cannot stop the resumed start that reused the run id.
+       * Cancel only a session dispatched from before this durable event id, and
+       * refuse only delayed starts dispatched from before it. A caller names the
+       * event its generation ended at, so a late or retried cancel cannot stop or
+       * refuse a newer start that reused the run id.
        */
       onlyIfStartedBeforeEventId?: number;
+      /**
+       * Whether a fenced cancel stops a session that carries no dispatch event
+       * id (default, as a park does). `false` leaves it running: its generation
+       * is unknown, so it may be a newer start the caller does not address.
+       */
+      cancelUnknownGeneration?: boolean;
     } = {},
   ): boolean {
     const runId = assertRunControlAuthority(authority, "cancel");
     return this.cancelRunById(runId, {
-      remember: options.rememberCancellation !== false
-        ? {}
-        : options.onlyIfStartedBeforeEventId !== undefined
+      remember: options.onlyIfStartedBeforeEventId !== undefined
         ? { refusesStartsBeforeEventId: options.onlyIfStartedBeforeEventId }
+        : options.rememberCancellation !== false
+        ? {}
         : undefined,
       onlyIfStartedBeforeEventId: options.onlyIfStartedBeforeEventId,
+      cancelUnknownGeneration: options.cancelUnknownGeneration !== false,
     });
+  }
+
+  /**
+   * Whether the latest start of this run id is known to have been dispatched
+   * from before this durable event id, including a start whose session has
+   * already ended. A fenced cancel uses it to decide whether the execution
+   * receipts kept for the run id describe the generation it addressed. `false`
+   * when the latest start is newer, carried no event id, or is no longer
+   * remembered: the receipts then cannot be attributed to the caller.
+   */
+  wasLatestStartBefore(runId: string, eventId: number): boolean {
+    const startedFromEventId = this.latestStartEventIds.get(runId);
+    return startedFromEventId !== undefined && startedFromEventId < eventId;
   }
 
   /**
@@ -520,6 +622,7 @@ export class RunResumeSessionManager<T> {
     options: {
       remember?: { refusesStartsBeforeEventId?: number };
       onlyIfStartedBeforeEventId?: number;
+      cancelUnknownGeneration?: boolean;
     },
   ): boolean {
     // Remembered whether or not a session is found: the start this refuses may
@@ -536,6 +639,12 @@ export class RunResumeSessionManager<T> {
     ) {
       return false;
     }
+    if (
+      session && options.onlyIfStartedBeforeEventId !== undefined &&
+      session.startedFromEventId === undefined && options.cancelUnknownGeneration === false
+    ) {
+      return false;
+    }
     if (!session) {
       return false;
     }
@@ -547,13 +656,14 @@ export class RunResumeSessionManager<T> {
       return false;
     }
 
-    const waitingState = session.waitingState;
+    const waitingStates = [...session.waitingStates.values()];
+    session.status = "cancelled";
     // Abort with an AbortError-shaped DOMException so provider SDK fetch
     // consumers treat it as cancellation and don't surface unhandled
     // rejections. The waiting-state reject path keeps RunCancelledError
     // so callers can still `instanceof` it.
     session.abortController.abort(new DOMException("Run cancelled", "AbortError"));
-    waitingState?.reject(new RunCancelledError());
+    for (const state of waitingStates) state.reject(new RunCancelledError());
     this.finalizeSession(session, "cancelled");
     return true;
   }
@@ -617,6 +727,7 @@ export class RunResumeSessionManager<T> {
     }
     this.sessions.clear();
     this.cancellationTombstones.clear();
+    this.latestStartEventIds.clear();
     this.settlingCancelledSignals.clear();
   }
 }

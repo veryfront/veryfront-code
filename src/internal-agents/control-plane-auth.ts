@@ -3,11 +3,16 @@ import type { HostedServiceRunEventAppendTokenResult } from "#veryfront/agent/se
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import {
   type ControlPlaneClaims,
+  ControlPlaneProjectMetadataRequestSchema,
   type ControlPlaneSurface,
   verifyControlPlaneJws,
 } from "#veryfront/channels/control-plane.ts";
 import { getHostBootEnv, getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import {
+  INGRESS_SOURCE_TOKEN_HEADER,
+  readIngressCredential,
+} from "#veryfront/security/http/ingress-credentials.ts";
 import {
   readPlatformToolDependencies,
   type VerifiedPlatformToolDependencies,
@@ -27,6 +32,26 @@ const CONTROL_PLANE_JWS_HEADER = "x-veryfront-control-plane-jws";
 const MAX_CONTROL_PLANE_SIGNATURE_AGE_SECONDS = 60;
 const CONTROL_PLANE_SIGNING_KEY_ENV = "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY";
 const logger = serverLogger.component("internal-agents-auth");
+
+/** Authenticate host metadata against the exact body, operation, subject and source project. */
+export async function authenticateControlPlaneProjectMetadataRequest(
+  req: Request,
+  ctx: HandlerContext,
+  rawBody: string,
+) {
+  const payload = ControlPlaneProjectMetadataRequestSchema.parse(JsonParse(rawBody));
+  const claims = await verifyControlPlaneRequest(req, ctx, rawBody, {
+    expectedSubject: payload.requestId,
+    expectedSurface: payload.surface as ControlPlaneSurface,
+  });
+  if (
+    payload.projectId !== claims.project_id ||
+    (ctx.projectId !== undefined && payload.projectId !== ctx.projectId)
+  ) {
+    throw new ControlPlaneRequestError(401, "Invalid control-plane signature");
+  }
+  return payload;
+}
 const IntrinsicReflectApply = Reflect.apply;
 const JsonParse = JSON.parse;
 const DateNow = Date.now;
@@ -93,9 +118,25 @@ const verifiedCacheCredentials = new WeakMap<
   VerifiedControlPlaneCacheCredentialGrant
 >();
 
+/**
+ * The shared-source read credential from the signed body, or from its ingress
+ * header when the body leaves it out. A body value that differs from the
+ * header grants nothing; the invocation parse rejects that request.
+ */
+function sourceCacheToken(
+  credentials: Record<string, unknown>,
+  headerSourceToken: string | null,
+): unknown {
+  const bodyToken = credentials.sourceAuthToken;
+  if (headerSourceToken === null) return bodyToken;
+  if (bodyToken !== undefined && bodyToken !== headerSourceToken) return undefined;
+  return headerSourceToken;
+}
+
 function extractVerifiedCacheCredential(
   rawBody: string,
   claims: ControlPlaneClaims,
+  headerSourceToken: string | null,
 ): VerifiedControlPlaneCacheCredential | null {
   try {
     const body = IntrinsicReflectApply(JsonParse, JSON, [rawBody]) as Record<string, unknown>;
@@ -105,7 +146,7 @@ function extractVerifiedCacheCredential(
     }
 
     const token = body.sourceProject
-      ? (credentials as Record<string, unknown>).sourceAuthToken
+      ? sourceCacheToken(credentials as Record<string, unknown>, headerSourceToken)
       : (credentials as Record<string, unknown>).authToken;
     if (typeof token !== "string" || token.length === 0) return null;
 
@@ -272,6 +313,7 @@ export async function verifyControlPlaneRequest(
   }
 
   const { projectSlug, controlPlaneJws } = readControlPlaneRequestContext(req, ctx);
+  const headerSourceToken = readIngressCredential(req, INGRESS_SOURCE_TOKEN_HEADER);
 
   try {
     const requestMethod = req.method;
@@ -351,7 +393,9 @@ export async function verifyControlPlaneRequest(
     verifiedCacheCredentials.set(
       verifiedClaims,
       Object.freeze({
-        credential: hostVerified ? extractVerifiedCacheCredential(rawBody, claims) : null,
+        credential: hostVerified
+          ? extractVerifiedCacheCredential(rawBody, claims, headerSourceToken)
+          : null,
         expiresAt: claims.exp,
       }),
     );
@@ -385,6 +429,7 @@ const executeIngressReceipts = createPrivateWeakStore<Request, ExecuteIngressRec
 export async function prepareControlPlaneExecuteIngress(
   req: Request,
   ctx: Pick<HandlerContext, "adapter" | "projectSlug" | "projectId">,
+  options: { signal?: AbortSignal; readTimeoutMs?: number } = {},
 ): Promise<void> {
   const path = new URL(req.url).pathname;
   const match = /^\/api\/control-plane\/runs\/([^/]+)\/execute$/.exec(path);
@@ -396,9 +441,20 @@ export async function prepareControlPlaneExecuteIngress(
     throw new ControlPlaneRequestError(401, "Control-plane project context is unavailable");
   }
   const runId = match[1];
+  const timeoutMs = options.readTimeoutMs ?? 5000;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 30000) {
+    throw new TypeError("Invalid project run ingress body timeout");
+  }
+  const readSignal = AbortSignal.any([
+    req.signal,
+    AbortSignal.timeout(timeoutMs),
+    ...(options.signal ? [options.signal] : []),
+  ]);
   let rawBody: string;
   try {
-    rawBody = await readInternalAgentRequestBody(req, INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES);
+    rawBody = await readInternalAgentRequestBody(req, INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES, {
+      signal: readSignal,
+    });
   } catch (error) {
     if (
       error instanceof InternalAgentRequestBodyTooLargeError ||

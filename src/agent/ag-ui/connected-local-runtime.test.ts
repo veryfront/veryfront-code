@@ -394,6 +394,87 @@ describe("connected local execution", () => {
     });
   }
 
+  for (
+    const { toolName, args, agentId, admitted } of [
+      { toolName: "researcher", args: { input: "task" }, agentId: "researcher", admitted: true },
+      {
+        toolName: "agent_researcher",
+        args: { input: "task" },
+        agentId: "researcher",
+        admitted: true,
+      },
+      {
+        toolName: "agent_researcher",
+        args: { input: "task" },
+        agentId: "agent_researcher",
+        admitted: true,
+      },
+      { toolName: "research", args: { input: "task" }, agentId: "researcher", admitted: false },
+      {
+        toolName: "researcher",
+        args: { agent_id: "writer", input: "task" },
+        agentId: "researcher",
+        admitted: false,
+      },
+    ]
+  ) {
+    it(`${admitted ? "admits" : "refuses"} agent ${agentId} delegated through tool ${toolName} with ${JSON.stringify(args)}`, async () => {
+      const stored = { text: "stored", toolCalls: 0, status: "completed" };
+      const f = fixture({
+        trustedClaim: true,
+        childAdmission: () =>
+          Promise.resolve(Response.json({
+            id: "22222222-2222-4222-8222-222222222222",
+            status: "completed",
+            output: stored,
+            project_id: "11111111-1111-4111-8111-111111111111",
+            parent_run_id: "run-1",
+            target: { type: "agent", id: agentId },
+            conversation_id: "33333333-3333-4333-8333-333333333333",
+            output_message_id: "44444444-4444-4444-8444-444444444444",
+          }, { status: 202, headers: { "Cache-Control": "no-store" } })),
+      });
+      const run = await f.runtime.admit({
+        agentId: "assistant",
+        threadId: "thread",
+        messages: [],
+        signal: new AbortController().signal,
+      });
+      try {
+        await run.execute(async () => {
+          await observeAdmittedAgentToolCalls({
+            id: "message",
+            role: "assistant",
+            parts: [{ type: "tool-call", toolCallId: "child-call", toolName, args }],
+          });
+          const invoke = () =>
+            executeLocalChild({
+              agentId,
+              input: "task",
+              toolName,
+              toolInput: args,
+              context: { toolCallId: "child-call" },
+              execute: () => Promise.resolve({ text: "local", toolCalls: 0, status: "completed" }),
+            });
+          if (admitted) assertEquals(await invoke(), stored);
+          else {
+            await assertRejects(
+              invoke,
+              Error,
+              "Local child has no matching admitted tool invocation.",
+            );
+          }
+        });
+        assertEquals(
+          f.requests.filter((r) => r.body.parent_run_id === "run-1").map((r) => r.body.target),
+          admitted ? [{ type: "agent", id: agentId }] : [],
+        );
+      } finally {
+        await run.finish("completed");
+      }
+    });
+  }
+
   it("preserves marked canonical business data without inventing tool calls", async () => {
     const parentRunId = "77777777-7777-4777-8777-777777777777";
     const childRunId = "22222222-2222-4222-8222-222222222222";

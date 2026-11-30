@@ -1,3 +1,4 @@
+import type { ManagedAgentBrokerIngressOptions } from "#veryfront/agent/service/managed-broker-ingress.ts";
 import type { HostedHttpIngressOptions } from "./isolated-http/hosted-http-ingress.ts";
 import {
   HOSTED_HTTP_ISOLATION_ENV,
@@ -8,7 +9,7 @@ import { installUnhandledRejectionGuard } from "#veryfront/server/unhandled-reje
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
-import { createVeryfrontHandler } from "./runtime-handler/index.ts";
+import { createVeryfrontHandler, type RuntimeHandlerOptions } from "./runtime-handler/index.ts";
 import { bootstrapProd, type BootstrapResult, isLocalCliProxyMode } from "./bootstrap.ts";
 import { cwd, exit, getEnv, onGlobalError, onSignal } from "#veryfront/platform/compat/process.ts";
 import { isDebugEnabled } from "#veryfront/utils/constants/env.ts";
@@ -181,6 +182,10 @@ export interface ServerHandle {
 
 /** Options accepted by start production server. */
 export interface StartProductionServerOptions extends ServerOptions {
+  /** Host-owned signed project-run broker; runtime shutdown owns its close hook. */
+  projectRuns?: RuntimeHandlerOptions["projectRuns"];
+  /** Host-owned managed agent routes. Requires proxy isolation; caller owns broker shutdown. */
+  managedAgents?: ManagedAgentBrokerIngressOptions;
   /** Host-owned immutable-release ingress. Requires proxy mode without a shared host-execution grant; the caller owns broker shutdown. */
   hostedHttp?: HostedHttpIngressOptions;
   debug?: boolean;
@@ -241,10 +246,10 @@ export function startProductionServerWithDependencies(
   dependencies: StartProductionServerDependencies,
 ): Promise<ServerHandle> {
   const suppliedBootstrap = options.bootstrapResult;
-  const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
-  const suppliedNodeWebSocketServerProvider = suppliedProviderSource === undefined
-    ? undefined
-    : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+  let runtimeOwnsProjectRuns = false;
+  let projectRunRetirement: Promise<void> | undefined;
+  const retireUnownedProjectRuns = () =>
+    projectRunRetirement ??= Promise.resolve().then(() => options.projectRuns?.close());
   let ownedBootstrap: BootstrapResult | undefined;
   let ownedBootstrapDisposal: Promise<void> | undefined;
   const disposeOwnedBootstrap = (): Promise<void> => {
@@ -256,6 +261,11 @@ export function startProductionServerWithDependencies(
   return withSpan(
     "server.startProductionServer",
     async () => {
+      const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
+      const suppliedNodeWebSocketServerProvider = suppliedProviderSource == null
+        ? suppliedProviderSource
+        : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+
       const {
         projectDir,
         port,
@@ -330,6 +340,7 @@ export function startProductionServerWithDependencies(
         ? undefined
         : installUnhandledRejectionGuard();
 
+      let closeRuntimeHandler: (() => Promise<void>) | undefined;
       try {
         // Use pre-computed bootstrap result if provided, otherwise bootstrap here
         const bootstrap = suppliedBootstrap ??
@@ -356,7 +367,7 @@ export function startProductionServerWithDependencies(
         }
 
         if (
-          options.hostedHttp && (
+          (options.hostedHttp || options.managedAgents || options.projectRuns) && (
             bootstrap.config.fs?.veryfront?.proxyMode !== true ||
             isHostProjectExecutionOverrideEnabled() || options.localProjects !== undefined ||
             options.discoveryConfig !== undefined
@@ -367,7 +378,7 @@ export function startProductionServerWithDependencies(
           );
         }
 
-        if (!options.hostedHttp) {
+        if (!options.hostedHttp && !options.managedAgents && !options.projectRuns) {
           await prewarmLocalProductionCSSArtifacts(bootstrap.adapter, {
             projectDir,
             defaultProjectSlug,
@@ -450,9 +461,13 @@ export function startProductionServerWithDependencies(
           localProjects,
           allowHostProjectCodeExecution,
           hostedHttp: options.hostedHttp,
+          managedAgents: options.managedAgents,
+          projectRuns: options.projectRuns,
         });
 
         const coreHandler = baseHandler;
+        closeRuntimeHandler = coreHandler.close.bind(coreHandler);
+        runtimeOwnsProjectRuns = true;
 
         // Wrap handler with interceptor if provided (for combined mode)
         // WebSocket upgrade requests MUST NOT be intercepted because the interceptor
@@ -508,22 +523,45 @@ export function startProductionServerWithDependencies(
           },
         });
 
-        const stop = async (): Promise<void> => {
-          setServerInitialized(false);
-          if (ownsMemoryMonitoring) stopMemoryMonitoring();
-          eventLoopStallDetector.stop();
-          rejectionGuard?.dispose();
-
-          try {
-            await server.stop();
-          } catch (error) {
-            logger.debug("Server stop failed", { error });
-          }
-          await disposeOwnedBootstrap();
-        };
+        let stopping: Promise<void> | undefined;
+        const stop = (): Promise<void> =>
+          stopping ??= (async () => {
+            setServerInitialized(false);
+            if (ownsMemoryMonitoring) stopMemoryMonitoring();
+            eventLoopStallDetector.stop();
+            rejectionGuard?.dispose();
+            // Stop managed admission and join detached work as well as HTTP requests.
+            const results = await Promise.allSettled([
+              Promise.resolve().then(() => server.stop()),
+              coreHandler.close(),
+            ]);
+            const errors = results.flatMap((result) =>
+              result.status === "rejected" ? [result.reason] : []
+            );
+            try {
+              await disposeOwnedBootstrap();
+            } catch (error) {
+              errors.push(error);
+            }
+            if (errors.length === 1) throw errors[0];
+            if (errors.length > 1) {
+              throw new AggregateError(errors, "Production server retirement failed");
+            }
+          })();
 
         return { ready, stop };
       } catch (error) {
+        try {
+          await awaitBeforeDeadline(
+            closeRuntimeHandler ? closeRuntimeHandler() : retireUnownedProjectRuns(),
+            Date.now() +
+              parseShutdownCleanupTimeoutMs(baseAdapter.env.get("SHUTDOWN_CLEANUP_TIMEOUT_MS")),
+          );
+        } catch (closeError) {
+          logger.warn("Failed to retire managed handlers after startup error", {
+            error: closeError,
+          });
+        }
         if (ownsMemoryMonitoring) stopMemoryMonitoring();
         eventLoopStallDetector.stop();
         rejectionGuard?.dispose();
@@ -543,7 +581,21 @@ export function startProductionServerWithDependencies(
       }
     },
     { "server.port": options.port, "server.bindAddress": options.bindAddress ?? "0.0.0.0" },
-  );
+  ).catch(async (error) => {
+    if (!runtimeOwnsProjectRuns && projectRunRetirement === undefined) {
+      try {
+        await awaitBeforeDeadline(
+          retireUnownedProjectRuns(),
+          Date.now() + parseShutdownCleanupTimeoutMs(undefined),
+        );
+      } catch (closeError) {
+        logger.warn("Failed to retire project broker before startup ownership", {
+          error: closeError,
+        });
+      }
+    }
+    throw error;
+  });
 }
 
 /** Own the direct production entry from initialization through process exit. */
