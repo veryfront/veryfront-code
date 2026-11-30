@@ -956,6 +956,132 @@ describe("prompt-reference suggestions", () => {
     });
   });
 
+  it("rejects a configured prompt starter that carries both an id and inline text", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      registerPrompts();
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        {
+          ...createAgent(),
+          config: {
+            ...createAgent().config,
+            suggestions: [
+              {
+                type: "prompt",
+                id: "triage-ticket",
+                title: "Configured title",
+                prompt: "Configured text.",
+              },
+              {
+                type: "prompt",
+                id: "not-registered",
+                title: "Configured title",
+                prompt: "Configured text.",
+              },
+              { type: "prompt", id: "weekly-summary" },
+            ],
+          } as unknown as Agent["config"],
+        },
+      );
+
+      assertEquals(metadata.suggestions, {
+        suggestions: [{
+          type: "prompt",
+          id: "weekly-summary",
+          title: "Summarize the week",
+          prompt: "Summarize what shipped this week.",
+        }],
+      });
+      assertEquals(logs.records, [], "a rejected entry is never resolved against the registry");
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("warns once per agent for a skipped starter across metadata requests", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      registerPrompts();
+      const agent = createAgent({
+        suggestions: [
+          { type: "prompt", id: "missing-prompt" },
+          { type: "prompt", id: "customer-reply" },
+          { type: "prompt", id: "triage-ticket" },
+        ],
+      });
+
+      await getRuntimeAgentPublicMetadata("support", agent);
+      await getRuntimeAgentPublicMetadata("support", agent);
+      const metadata = await getRuntimeAgentPublicMetadata("support", agent);
+
+      assertEquals(metadata.suggestions?.suggestions.length, 1);
+      assertEquals(
+        logs.records.map((record) => ({
+          promptId: record.context?.promptId,
+          reason: record.context?.reason,
+        })),
+        [
+          { promptId: "missing-prompt", reason: "prompt-not-found" },
+          { promptId: "customer-reply", reason: "prompt-requires-arguments" },
+        ],
+      );
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("warns again when a skipped starter's reason changes or it breaks after resolving", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      const agent = createAgent({ suggestions: [{ type: "prompt", id: "release-note" }] });
+      const reasons = () => logs.records.map((record) => record.context?.reason);
+
+      await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(reasons(), ["prompt-not-found"]);
+
+      promptRegistry.register(
+        "release-note",
+        prompt({ id: "release-note", description: "Release note", content: "Draft it." }),
+      );
+      await getRuntimeAgentPublicMetadata("support", agent);
+      await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(reasons(), ["prompt-not-found", "prompt-no-suggestion"]);
+
+      promptRegistryInternal.clearAll();
+      promptRegistry.register(
+        "release-note",
+        prompt({
+          id: "release-note",
+          description: "Release note",
+          content: "Draft it.",
+          suggestion: "Draft a release note.",
+        }),
+      );
+      const resolved = await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(resolved.suggestions?.suggestions.length, 1);
+      assertEquals(reasons().length, 2);
+
+      promptRegistryInternal.clearAll();
+      await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(reasons(), ["prompt-not-found", "prompt-no-suggestion", "prompt-not-found"]);
+
+      await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({ suggestions: [{ type: "prompt", id: "release-note" }] }),
+      );
+      assertEquals(reasons().length, 4, "another agent instance warns for itself");
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
   it("drops whitespace-only entries the browser would reject", async () => {
     const metadata = await getRuntimeAgentPublicMetadata(
       "support",
