@@ -14,7 +14,7 @@ import {
   setPrivateBytes,
 } from "#veryfront/security/private-bytes.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
-import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import {
   CONTROL_PLANE_RUN_OPERATION_PATH,
   CONTROL_PLANE_RUN_PATH,
@@ -312,6 +312,28 @@ export const getRuntimeAgentSkillSchema = defineSchema((v) =>
 /** Zod schema for runtime agent skill. */
 export const RuntimeAgentSkillSchema = lazySchema(getRuntimeAgentSkillSchema);
 
+/** Suggestion shape shared by the wire and configured schemas: inline prompt. */
+const suggestionInlinePromptShape = (v: SchemaValidator) =>
+  v.object({
+    type: v.literal("prompt"),
+    title: v.string().min(1),
+    prompt: v.string().min(1),
+  }).strict();
+
+/** Suggestion shape shared by the wire and configured schemas: prompt reference. */
+const suggestionPromptReferenceShape = (v: SchemaValidator) =>
+  v.object({
+    id: v.string().min(1),
+    type: v.literal("prompt"),
+  }).strict();
+
+/** Suggestion shape shared by the wire and configured schemas: task reference. */
+const suggestionTaskShape = (v: SchemaValidator) =>
+  v.object({
+    type: v.literal("task"),
+    id: v.string().min(1),
+  }).strict();
+
 /**
  * Zod schema for get runtime suggestion. A prompt reference (`{ type: "prompt", id }`)
  * is served resolved, carrying the prompt's `title` and `prompt` text. The bare
@@ -319,25 +341,15 @@ export const RuntimeAgentSkillSchema = lazySchema(getRuntimeAgentSkillSchema);
  */
 export const getRuntimeSuggestionSchema = defineSchema((v) =>
   v.union([
-    v.object({
-      type: v.literal("prompt"),
-      title: v.string().min(1),
-      prompt: v.string().min(1),
-    }).strict(),
+    suggestionInlinePromptShape(v),
     v.object({
       id: v.string().min(1),
       type: v.literal("prompt"),
       title: v.string().min(1),
       prompt: v.string().min(1),
     }).strict(),
-    v.object({
-      id: v.string().min(1),
-      type: v.literal("prompt"),
-    }).strict(),
-    v.object({
-      type: v.literal("task"),
-      id: v.string().min(1),
-    }).strict(),
+    suggestionPromptReferenceShape(v),
+    suggestionTaskShape(v),
   ])
 );
 /** Zod schema for runtime suggestion. */
@@ -934,19 +946,9 @@ function normalizeConfiguredSuggestions(value: unknown): unknown {
  */
 const getConfiguredSuggestionSchema = defineSchema((v) =>
   v.union([
-    v.object({
-      type: v.literal("prompt"),
-      title: v.string().min(1),
-      prompt: v.string().min(1),
-    }).strict(),
-    v.object({
-      id: v.string().min(1),
-      type: v.literal("prompt"),
-    }).strict(),
-    v.object({
-      type: v.literal("task"),
-      id: v.string().min(1),
-    }).strict(),
+    suggestionInlinePromptShape(v),
+    suggestionPromptReferenceShape(v),
+    suggestionTaskShape(v),
   ])
 );
 const ConfiguredSuggestionSchema = lazySchema(getConfiguredSuggestionSchema);
