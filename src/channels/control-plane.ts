@@ -926,7 +926,40 @@ function normalizeConfiguredSuggestions(value: unknown): unknown {
   };
 }
 
+/**
+ * What an agent may configure for one starter, after normalization. Unlike the
+ * wire schema it has no `{ type: "prompt", id, title, prompt }` shape: that is
+ * what the runtime serves for a resolved reference. Accepting it from config
+ * would replace the configured title and text with the registered prompt's.
+ */
+const getConfiguredSuggestionSchema = defineSchema((v) =>
+  v.union([
+    v.object({
+      type: v.literal("prompt"),
+      title: v.string().min(1),
+      prompt: v.string().min(1),
+    }).strict(),
+    v.object({
+      id: v.string().min(1),
+      type: v.literal("prompt"),
+    }).strict(),
+    v.object({
+      type: v.literal("task"),
+      id: v.string().min(1),
+    }).strict(),
+  ])
+);
+const ConfiguredSuggestionSchema = lazySchema(getConfiguredSuggestionSchema);
+
 const suggestionLogger = agentLogger.component("agent-suggestions");
+
+/**
+ * Skips already logged, per agent instance, as prompt id to reason. The public
+ * metadata routes resolve starters on every request, so without this a skipped
+ * starter would log on each one. Keyed by the agent object so entries go away
+ * with it and a rediscovered project warns again.
+ */
+const loggedPromptSuggestionSkips = new WeakMap<Agent, Map<string, PromptSuggestionSkipReason>>();
 
 type PromptSuggestionSkipReason =
   | "prompt-not-found"
@@ -934,10 +967,19 @@ type PromptSuggestionSkipReason =
   | "prompt-no-suggestion";
 
 function skipPromptSuggestion(
+  agent: Agent,
   agentId: string,
   promptId: string,
   reason: PromptSuggestionSkipReason,
 ): undefined {
+  let logged = loggedPromptSuggestionSkips.get(agent);
+  if (logged?.get(promptId) === reason) return undefined;
+  if (!logged) {
+    logged = new Map();
+    loggedPromptSuggestionSkips.set(agent, logged);
+  }
+  logged.set(promptId, reason);
+
   const detail = reason === "prompt-not-found"
     ? "no prompt with this id is registered"
     : reason === "prompt-requires-arguments"
@@ -962,16 +1004,21 @@ function nonBlank(value: unknown): string | undefined {
  * run project code and depend on the request.
  */
 function resolvePromptSuggestion(
+  agent: Agent,
   agentId: string,
   promptId: string,
 ): RuntimeSuggestion | undefined {
   const registered = promptRegistry.get(promptId);
-  if (!registered) return skipPromptSuggestion(agentId, promptId, "prompt-not-found");
+  if (!registered) return skipPromptSuggestion(agent, agentId, promptId, "prompt-not-found");
   if (registered.mcp?.arguments?.some((argument) => argument.required === true)) {
-    return skipPromptSuggestion(agentId, promptId, "prompt-requires-arguments");
+    return skipPromptSuggestion(agent, agentId, promptId, "prompt-requires-arguments");
   }
   const text = nonBlank(registered.suggestion);
-  if (text === undefined) return skipPromptSuggestion(agentId, promptId, "prompt-no-suggestion");
+  if (text === undefined) {
+    return skipPromptSuggestion(agent, agentId, promptId, "prompt-no-suggestion");
+  }
+  // Resolved, so a later skip of this starter is new and logs again.
+  loggedPromptSuggestionSkips.get(agent)?.delete(promptId);
 
   return {
     id: promptId,
@@ -996,6 +1043,7 @@ function hasBlankField(suggestion: RuntimeSuggestion): boolean {
  * entry is left out instead of dropping every suggestion the agent has.
  */
 function resolveRuntimeSuggestions(
+  agent: Agent,
   agentId: string,
   configured: unknown,
 ): RuntimeSuggestions | undefined {
@@ -1006,11 +1054,11 @@ function resolveRuntimeSuggestions(
 
   const entries = normalized.suggestions;
   const resolved = entries.map((entry) => {
-    const parsed = RuntimeSuggestionSchema.safeParse(entry);
+    const parsed = ConfiguredSuggestionSchema.safeParse(entry);
     if (!parsed.success || hasBlankField(parsed.data)) return undefined;
     const suggestion = parsed.data;
     if (suggestion.type === "prompt" && "id" in suggestion && suggestion.id !== undefined) {
-      return resolvePromptSuggestion(agentId, suggestion.id);
+      return resolvePromptSuggestion(agent, agentId, suggestion.id);
     }
     return suggestion;
   });
@@ -1036,7 +1084,7 @@ export async function getRuntimeAgentPublicMetadata(
   const rawConfig = agent.config;
   const suggestions = rawConfig.suggestions === undefined
     ? undefined
-    : resolveRuntimeSuggestions(id, rawConfig.suggestions);
+    : resolveRuntimeSuggestions(agent, id, rawConfig.suggestions);
   const avatarUrl = typeof rawConfig.avatarUrl === "string" && rawConfig.avatarUrl.trim().length > 0
     ? rawConfig.avatarUrl
     : typeof rawConfig.avatar_url === "string" && rawConfig.avatar_url.trim().length > 0

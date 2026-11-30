@@ -21,6 +21,12 @@ show it.
 One malformed suggestion entry no longer drops every suggestion the agent has.
 The runtime leaves out only that entry.
 
+A configured starter that sets both an `id` and inline `title` and `prompt`,
+`{ type: "prompt", id, title, prompt }`, is malformed and left out. That shape
+is only what the runtime serves for a resolved reference. Configure either the
+reference or the inline text. The warning for a left-out reference is logged
+once per agent, and again only if the reason changes.
+
 `getRuntimeAgentPublicMetadata` from `veryfront/channels/control-plane` now
 returns a `Promise`. Await it, and call it inside the request's project context
 after project discovery, so the reference resolves against that project's
