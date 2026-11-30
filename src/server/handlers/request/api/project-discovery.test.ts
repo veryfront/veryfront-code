@@ -35,6 +35,8 @@ import {
   PRODUCTION_DISCOVERY_ERROR_RETRY_MS,
 } from "./project-discovery.ts";
 import { agentRegistry } from "#veryfront/agent/composition/composition.ts";
+import { getRuntimeAgentPublicMetadata } from "#veryfront/channels/control-plane.ts";
+import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import {
@@ -309,6 +311,63 @@ describe(
       const updatedAgent = getAgent(agentId);
       assertExists(updatedAgent);
       assertEquals(updatedAgent.config.system, "SECOND");
+    });
+
+    it("drops a prompt deleted from a running preview on rediscovery", async () => {
+      agentRegistry.clearAll();
+      toolRegistryInternal.clearAll();
+      promptRegistryInternal.clearAll();
+
+      const ctx = createHandlerContext("/deleted-prompt", "deleted-prompt", "preview");
+      const agentPath = `${ctx.projectDir}/agents/starter-agent.ts`;
+      const promptPath = (id: string) => `${ctx.projectDir}/prompts/${id}.ts`;
+      const promptSource = (suggestion: string) =>
+        [
+          'import { prompt } from "veryfront/prompt";',
+          "",
+          "export default prompt({",
+          '  description: "Starter",',
+          '  content: "Body",',
+          `  suggestion: "${suggestion}",`,
+          "});",
+          "",
+        ].join("\n");
+      await ctx.adapter.fs.writeFile(
+        agentPath,
+        [
+          'import { agent } from "veryfront/agent";',
+          "",
+          "export default agent({",
+          '  id: "starter-agent",',
+          '  system: "Starters",',
+          '  suggestions: [{ type: "prompt", id: "kept" }, { type: "prompt", id: "removed" }],',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      await ctx.adapter.fs.writeFile(promptPath("kept"), promptSource("Keep me"));
+      await ctx.adapter.fs.writeFile(promptPath("removed"), promptSource("Remove me"));
+
+      const starterIds = async () => {
+        const agent = getAgent("starter-agent");
+        assertExists(agent);
+        const metadata = await getRuntimeAgentPublicMetadata("starter-agent", agent);
+        return metadata.suggestions?.suggestions.map((suggestion) =>
+          "id" in suggestion ? suggestion.id : undefined
+        );
+      };
+
+      const discovered = await ensureProjectDiscovery(ctx);
+      assertEquals(discovered.errors, []);
+      assertEquals(promptRegistry.getAllIds().sort(), ["kept", "removed"]);
+      assertEquals(await starterIds(), ["kept", "removed"]);
+
+      await ctx.adapter.fs.remove(promptPath("removed"));
+      const rediscovered = await ensureProjectDiscovery(ctx);
+
+      assertEquals([...rediscovered.prompts.keys()], ["kept"]);
+      assertEquals(promptRegistry.getAllIds(), ["kept"]);
+      assertEquals(await starterIds(), ["kept"]);
     });
 
     it("reuses unchanged preview primitive modules across requests", async () => {

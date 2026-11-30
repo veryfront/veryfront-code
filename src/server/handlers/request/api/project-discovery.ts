@@ -340,6 +340,7 @@ export async function ensureProjectDiscovery(
           "#veryfront/agent/composition/composition.ts"
         );
         const { toolRegistry } = await import("#veryfront/tool/registry.ts");
+        const { promptRegistry } = await import("#veryfront/prompt/registry.ts");
 
         // Clear stale entries in a transaction-local copy. Concurrent runs keep
         // using the prior live registry until discovery succeeds and the staged
@@ -350,6 +351,9 @@ export async function ensureProjectDiscovery(
         clearTrackedAgents();
         agentRegistry.clear();
         toolRegistry.clear();
+        // A prompt deleted from a running preview must stop resolving: agent
+        // starters that reference it would otherwise keep showing it.
+        promptRegistry.clear();
 
         // Adapter generations are process-local: a freshly authorized adapter
         // can read identical bytes under a new version. Reuse compiled modules
