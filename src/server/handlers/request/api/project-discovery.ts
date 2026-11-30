@@ -339,8 +339,8 @@ export async function ensureProjectDiscovery(
         const { agentRegistry } = await import(
           "#veryfront/agent/composition/composition.ts"
         );
-        const { toolRegistry } = await import("#veryfront/tool/registry.ts");
-        const { promptRegistry } = await import("#veryfront/prompt/registry.ts");
+        const { clearMCPRegistry } = await import("#veryfront/mcp/registry.ts");
+        const { workflowRegistry } = await import("#veryfront/workflow/registry.ts");
 
         // Clear stale entries in a transaction-local copy. Concurrent runs keep
         // using the prior live registry until discovery succeeds and the staged
@@ -350,10 +350,11 @@ export async function ensureProjectDiscovery(
         // temporary URLs that the runtime's ESM module map cannot unload.
         clearTrackedAgents();
         agentRegistry.clear();
-        toolRegistry.clear();
-        // A prompt deleted from a running preview must stop resolving: agent
-        // starters that reference it would otherwise keep showing it.
-        promptRegistry.clear();
+        // Tools, resources and prompts deleted from a running preview must stop
+        // resolving (agent starters would otherwise keep showing a deleted prompt),
+        // and so must deleted workflows. Mirrors the one-shot runtime path.
+        clearMCPRegistry();
+        workflowRegistry.clear();
 
         // Adapter generations are process-local: a freshly authorized adapter
         // can read identical bytes under a new version. Reuse compiled modules
