@@ -20,7 +20,7 @@ describe("native executor source coverage", () => {
     const groups = buildNativeCoverageGroups();
     assertEquals(
       groups.slice(1).reduce((sum, group) => sum + group.expectedTests, 0),
-      executorBootstrapInstallations.length + 22,
+      executorBootstrapInstallations.length + 24,
     );
     assert(
       !groups[0]!.testFiles.some((file: string) =>
@@ -32,6 +32,8 @@ describe("native executor source coverage", () => {
     );
     names.push(
       "fixed Node executor bootstrap accepts native Node when a Deno compatibility namespace is present",
+      "fixed Node executor bootstrap rejects borrowed captured run context before loading project code",
+      "fixed Node executor bootstrap installs exact captured run context before project code",
     );
     for (const name of names) {
       assertEquals(

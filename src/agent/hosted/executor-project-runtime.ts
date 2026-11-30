@@ -1,3 +1,4 @@
+import { bindProjectRuntimeSignal } from "./project-runtime-signal.ts";
 import {
   getTrustedProjectEnvIdentity,
   isProjectEnvActive,
@@ -33,14 +34,6 @@ import type { InstalledExecutorRuntime } from "#veryfront/agent/hosted/executor-
 import { verifyHostedRuntimeSourceBinding } from "#veryfront/agent/hosted/runtime-source-binding.ts";
 
 const apply = Reflect.apply;
-const Controller = AbortController;
-const abortController = AbortController.prototype.abort;
-const controllerSignal = Object.getOwnPropertyDescriptor(AbortController.prototype, "signal")!.get!;
-const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
-const signalReason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")!.get!;
-const addListener = EventTarget.prototype.addEventListener;
-const removeListener = EventTarget.prototype.removeEventListener;
-const createObject = Object.create;
 
 /** Called only after the authenticated project-only installation has matched the fixed image. */
 export async function createExecutorProjectToolRuntime(options: {
@@ -55,22 +48,8 @@ export async function createExecutorProjectToolRuntime(options: {
   const runProject = options.runWithProjectRuntime ?? (<T>(fn: () => T): T => fn());
   const close = discovery.close;
   // Source-owned signals dispatch authored abort listeners inside the same environment as execution.
-  function bindProjectSignal(original: AbortSignal) {
-    const controller = new Controller();
-    const signal = apply(controllerSignal, controller, []) as AbortSignal;
-    const forward = () =>
-      runProject(() => apply(abortController, controller, [apply(signalReason, original, [])]));
-    const listenerOptions = createObject(null) as AddEventListenerOptions;
-    listenerOptions.once = true;
-    apply(addListener, original, ["abort", forward, listenerOptions]);
-    if (apply(signalAborted, original, [])) forward();
-    return {
-      signal,
-      dispose: () => {
-        apply(removeListener, original, ["abort", forward]);
-      },
-    };
-  }
+  const bindProjectSignal = (original: AbortSignal) =>
+    bindProjectRuntimeSignal(original, runProject);
   const lifetime = bindProjectSignal(AbortSignal.any([options.signal, discovery.signal]));
   const signal = lifetime.signal;
   try {

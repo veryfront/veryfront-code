@@ -1,3 +1,11 @@
+import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
+import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
+import { createHash as hashCapturedTaskBody } from "node:crypto";
+import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
+import {
+  getExecutorProjectRunInstallSchema,
+  parseExecutorInstallation,
+} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import { createInMemoryHostRuntime } from "#veryfront/platform/compat/process.ts";
 import { getServiceRuntimeIdentity } from "#veryfront/agent/service/runtime-identity.ts";
@@ -22089,6 +22097,260 @@ describe("runtime API client binary writes", () => {
         "knowledge asset",
       );
       assertEquals(sent, []);
+    });
+  }
+});
+
+describe("captured project runs never downgrade to ambient host execution", () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const environmentId = "22222222-2222-4222-8222-222222222222";
+  for (const kind of ["task", "workflow"] as const) {
+    it(`refuses a signed captured ${kind} before discovery or authored execution`, async () => {
+      let executions = 0;
+      const fail = () => {
+        executions++;
+        throw new Error("Host execution must not be reached");
+      };
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          ensureProjectDiscovery: fail,
+          runTask: fail,
+          findWorkflowById: fail,
+          createWorkflowClient: fail,
+        }),
+      );
+      const runId = `run_captured_${kind}`;
+      const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+        runId,
+        canonicalRunId: "33333333-3333-4333-8333-333333333333",
+        executionAttemptId: "66666666-6666-4666-8666-666666666666",
+        kind,
+        target: `${kind}:test`,
+        projectId,
+        runtimeTargetKind: "environment",
+        runtimeTargetEnvironmentId: environmentId,
+        runtimeConfiguration: {
+          version: 1,
+          projectId,
+          environmentId,
+          releaseId: "44444444-4444-4444-8444-444444444444",
+          deploymentId: "55555555-5555-4555-8555-555555555555",
+          configurationId: `configuration-${"a".repeat(64)}`,
+        },
+      });
+      const result = await handler.handle(signed.request, {
+        ...createCtx(signed.publicKeyPem),
+        projectId,
+      });
+      assertExists(result.response);
+      assertEquals(result.response.status, 503);
+      assertEquals(executions, 0);
+    });
+  }
+});
+
+describe("installed captured framework task execution", () => {
+  for (
+    const scenario of [
+      "accepted",
+      "internal-task",
+      "schema-refused",
+      "missing-writer",
+      "wrong-writer",
+      "wrong-release",
+      "missing-schema",
+      "untrusted-environment",
+    ]
+  ) {
+    it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
+      const internal = scenario === "internal-task";
+      const accepted = scenario === "accepted" || internal;
+      const projectId = "10000000-1000-4000-8000-100000000001",
+        environmentId = "20000000-2000-4000-8000-200000000002",
+        releaseId = "30000000-3000-4000-8000-300000000003";
+      const canonicalRunId = "50000000-5000-4000-8000-500000000005",
+        attemptId = "60000000-6000-4000-8000-600000000006";
+      const reference = {
+        version: 1 as const,
+        projectId,
+        environmentId,
+        releaseId,
+        deploymentId: "40000000-4000-4000-8000-400000000004",
+        configurationId:
+          "configuration-8be713ba46cce2fad31ba40f40aec89aa5c975fa011edc4133e41a2edf0a111f",
+      };
+      const configuration = {
+        projectId,
+        projectSlug: "project",
+        environmentId,
+        environmentName: "production",
+        releaseId,
+        configurationId: reference.configurationId,
+        variables: { SETTING: "A" },
+      };
+      const runId = `run_captured_real_task_${scenario}`;
+      const body = {
+        runId,
+        canonicalRunId,
+        executionAttemptId: attemptId,
+        kind: "task",
+        target: internal ? "task:knowledge-ingest" : "task:captured-example",
+        projectId,
+        runtimeTargetKind: "environment",
+        runtimeTargetEnvironmentId: environmentId,
+        runtimeConfiguration: reference,
+        schema_snapshot_protocol: scenario === "missing-schema" || internal ? undefined : 1,
+      };
+      const rawBody = JSON.stringify(body),
+        binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
+      const installation = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
+        version: 1,
+        owner: { scopeKind: "project", projectId },
+        source: { type: "release", releaseId },
+        root: "project",
+        mode: "project-runs",
+        binding,
+        runId,
+        canonicalRunId,
+        attemptId,
+        kind: "task",
+        target: body.target,
+        runtimeConfiguration: reference,
+        requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
+      });
+      let executions = 0, schemaAcks = 0, cursor = 0;
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          executeKnowledgeIngest: async () => {
+            executions++;
+            assertEquals(schemaAcks, 0);
+            return { success: true, result: { internal: true } };
+          },
+          ensureProjectDiscovery: async () => {
+            const discovery = createEmptyDiscoveryResult();
+            discovery.tasks.set("captured-example", {
+              name: "Captured example",
+              run: (context) => {
+                executions++;
+                assertEquals(schemaAcks, 1);
+                assert(
+                  cursor > 0,
+                  "execution entry must be acknowledged before authored task code",
+                );
+                return { setting: context.env.SETTING, hostPathVisible: "PATH" in context.env };
+              },
+            });
+            return discovery;
+          },
+          runTask: (options, pair) => runTask(options, undefined, undefined, pair),
+        }),
+        undefined,
+        undefined,
+        installation,
+      );
+      const eventToken = createProjectRunEventToken({
+        runId,
+        canonicalRunId,
+        projectId,
+        attemptId: scenario === "wrong-writer" ? canonicalRunId : attemptId,
+      });
+      const path = `/api/control-plane/runs/${runId}/execute`;
+      const signature = await createControlPlaneSignature(rawBody, {
+        audience: "project",
+        requestId: runId,
+        projectId,
+        requestMethod: "POST",
+        requestPath: path,
+      });
+      const signed = {
+        publicKeyPem: signature.publicKeyPem,
+        request: new Request(`https://example.com${path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-veryfront-control-plane-jws": signature.jws,
+            ...(scenario === "missing-writer" ? {} : { "x-veryfront-run-event-token": eventToken }),
+          },
+          body: rawBody,
+        }),
+      };
+      if (internal) {
+        const selected = await prepareProjectRunBrokerIngress(signed.request.clone(), {
+          ...createCtx(signed.publicKeyPem),
+          projectId,
+          projectSlug: "project",
+        });
+        assertEquals(selected.target, "task:knowledge-ingest");
+        assertEquals(selected.schema_snapshot_protocol, undefined);
+      }
+      const runtime = createExecutorProjectRunRuntime({
+        input: installation,
+        configuration,
+        signal: new AbortController().signal,
+        execute: async (_request, _configuration, signal, admittedBody) => {
+          assertEquals(admittedBody, rawBody);
+          const ctx = {
+            ...createCtx(signed.publicKeyPem),
+            projectId,
+            projectSlug: "project",
+            releaseId: scenario === "wrong-release" ? canonicalRunId : releaseId,
+            environmentId,
+            allowHostProjectCodeExecution: true,
+          };
+          const invoke = () => handler.handle(new Request(signed.request, { signal }), ctx);
+          const result = await (scenario === "untrusted-environment"
+            ? runWithProjectEnv(configuration.variables, invoke)
+            : invoke());
+          assertExists(result.response);
+          return await result.response.json();
+        },
+      });
+      try {
+        const operation = runtime.operations.get("project.run.execute");
+        assert(operation?.mode === "stream");
+        const response = await withMockFetch(
+          async (url, init) => {
+            assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
+            const payload = requestJsonBody(init);
+            if (payload?.schema_snapshot) {
+              schemaAcks++;
+              if (!accepted) return Response.json({}, { status: 403 });
+              return Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: 0,
+                schema_snapshot_ack: { version: 1, outcome: "stored" },
+              });
+            }
+            const events = payload?.events;
+            assert(Array.isArray(events));
+            cursor += events.length;
+            return Response.json({
+              run_id: canonicalRunId,
+              latest_event_id: cursor,
+              appended_count: events.length,
+            });
+          },
+          async () =>
+            await decodeProjectRunOutput(operation.handle({ attemptId, rawBody }, {
+              binding,
+              signal: new AbortController().signal,
+              deadline: Date.now() + 10000,
+            })),
+        );
+        assertEquals(executions, accepted ? 1 : 0);
+        const output = response as { success: boolean; result?: unknown };
+        assertEquals(output.success === true, accepted);
+        if (accepted) {
+          assertEquals(
+            output.result,
+            internal ? { internal: true } : { setting: "A", hostPathVisible: false },
+          );
+        }
+      } finally {
+        await runtime.close();
+        await runtime.settled;
+      }
     });
   }
 });

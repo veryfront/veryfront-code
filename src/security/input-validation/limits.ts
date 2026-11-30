@@ -351,8 +351,9 @@ export function validateContentType(request: Request, expected: string | string[
 export async function readBodyWithLimit(
   request: Request,
   maxSize: number = DEFAULT_LIMITS.maxBodySize,
+  options: ReadBodyLimitOptions = {},
 ): Promise<string> {
-  const record = await readBodyBytesRecord(request, maxSize, {});
+  const record = await readBodyBytesRecord(request, maxSize, options);
   return IntrinsicReflectApply(TextDecoderDecode, fatalUtf8Decoder, [record.bytes]);
 }
 

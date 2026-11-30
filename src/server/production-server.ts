@@ -9,7 +9,7 @@ import { installUnhandledRejectionGuard } from "#veryfront/server/unhandled-reje
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
-import { createVeryfrontHandler } from "./runtime-handler/index.ts";
+import { createVeryfrontHandler, type RuntimeHandlerOptions } from "./runtime-handler/index.ts";
 import { bootstrapProd, type BootstrapResult, isLocalCliProxyMode } from "./bootstrap.ts";
 import { cwd, exit, getEnv, onGlobalError, onSignal } from "#veryfront/platform/compat/process.ts";
 import { isDebugEnabled } from "#veryfront/utils/constants/env.ts";
@@ -182,6 +182,8 @@ export interface ServerHandle {
 
 /** Options accepted by start production server. */
 export interface StartProductionServerOptions extends ServerOptions {
+  /** Host-owned signed project-run broker; runtime shutdown owns its close hook. */
+  projectRuns?: RuntimeHandlerOptions["projectRuns"];
   /** Host-owned managed agent routes. Requires proxy isolation; caller owns broker shutdown. */
   managedAgents?: ManagedAgentBrokerIngressOptions;
   /** Host-owned immutable-release ingress. Requires proxy mode without a shared host-execution grant; the caller owns broker shutdown. */
@@ -244,10 +246,10 @@ export function startProductionServerWithDependencies(
   dependencies: StartProductionServerDependencies,
 ): Promise<ServerHandle> {
   const suppliedBootstrap = options.bootstrapResult;
-  const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
-  const suppliedNodeWebSocketServerProvider = suppliedProviderSource == null
-    ? suppliedProviderSource
-    : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+  let runtimeOwnsProjectRuns = false;
+  let projectRunRetirement: Promise<void> | undefined;
+  const retireUnownedProjectRuns = () =>
+    projectRunRetirement ??= Promise.resolve().then(() => options.projectRuns?.close());
   let ownedBootstrap: BootstrapResult | undefined;
   let ownedBootstrapDisposal: Promise<void> | undefined;
   const disposeOwnedBootstrap = (): Promise<void> => {
@@ -259,6 +261,11 @@ export function startProductionServerWithDependencies(
   return withSpan(
     "server.startProductionServer",
     async () => {
+      const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
+      const suppliedNodeWebSocketServerProvider = suppliedProviderSource == null
+        ? suppliedProviderSource
+        : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+
       const {
         projectDir,
         port,
@@ -360,7 +367,7 @@ export function startProductionServerWithDependencies(
         }
 
         if (
-          (options.hostedHttp || options.managedAgents) && (
+          (options.hostedHttp || options.managedAgents || options.projectRuns) && (
             bootstrap.config.fs?.veryfront?.proxyMode !== true ||
             isHostProjectExecutionOverrideEnabled() || options.localProjects !== undefined ||
             options.discoveryConfig !== undefined
@@ -371,7 +378,7 @@ export function startProductionServerWithDependencies(
           );
         }
 
-        if (!options.hostedHttp && !options.managedAgents) {
+        if (!options.hostedHttp && !options.managedAgents && !options.projectRuns) {
           await prewarmLocalProductionCSSArtifacts(bootstrap.adapter, {
             projectDir,
             defaultProjectSlug,
@@ -455,10 +462,12 @@ export function startProductionServerWithDependencies(
           allowHostProjectCodeExecution,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
+          projectRuns: options.projectRuns,
         });
 
         const coreHandler = baseHandler;
         closeRuntimeHandler = coreHandler.close.bind(coreHandler);
+        runtimeOwnsProjectRuns = true;
 
         // Wrap handler with interceptor if provided (for combined mode)
         // WebSocket upgrade requests MUST NOT be intercepted because the interceptor
@@ -544,7 +553,7 @@ export function startProductionServerWithDependencies(
       } catch (error) {
         try {
           await awaitBeforeDeadline(
-            closeRuntimeHandler?.() ?? Promise.resolve(),
+            closeRuntimeHandler ? closeRuntimeHandler() : retireUnownedProjectRuns(),
             Date.now() +
               parseShutdownCleanupTimeoutMs(baseAdapter.env.get("SHUTDOWN_CLEANUP_TIMEOUT_MS")),
           );
@@ -572,7 +581,21 @@ export function startProductionServerWithDependencies(
       }
     },
     { "server.port": options.port, "server.bindAddress": options.bindAddress ?? "0.0.0.0" },
-  );
+  ).catch(async (error) => {
+    if (!runtimeOwnsProjectRuns && projectRunRetirement === undefined) {
+      try {
+        await awaitBeforeDeadline(
+          retireUnownedProjectRuns(),
+          Date.now() + parseShutdownCleanupTimeoutMs(undefined),
+        );
+      } catch (closeError) {
+        logger.warn("Failed to retire project broker before startup ownership", {
+          error: closeError,
+        });
+      }
+    }
+    throw error;
+  });
 }
 
 /** Own the direct production entry from initialization through process exit. */

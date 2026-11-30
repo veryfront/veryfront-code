@@ -1,3 +1,18 @@
+import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
+import {
+  getProjectEnv,
+  getTrustedProjectEnvIdentity,
+} from "#veryfront/server/project-env/storage.ts";
+import {
+  type ExecutorProjectRunInstall,
+  getExecutorProjectRunInstallSchema,
+  parseExecutorInstallation,
+} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
+import { parseProjectRunConfiguration } from "./project-run-configuration.ts";
+import {
+  type RuntimeConfigurationReference,
+  snapshotRuntimeConfigurationReference,
+} from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
@@ -390,10 +405,14 @@ type HostSchemaCapture = (
 ) => Promise<CapturedRunSchemas>;
 
 export interface ProjectRunExecuteRequest {
+  /** Private immutable selection covered by the control-plane signature. */
+  runtimeConfiguration?: RuntimeConfigurationReference;
   schema_snapshot_protocol?: 1;
   runId: string;
   /** Persisted Run UUID authenticated by the control-plane request signature. */
   canonicalRunId?: string;
+  /** Current dispatch lease identity, included in the signed body for captured execution. */
+  executionAttemptId?: string;
   kind: "task" | "workflow";
   target: string;
   projectId: string;
@@ -901,6 +920,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
 
   const runId = value.runId;
   const canonicalRunId = parseCanonicalProjectRunId(value.canonicalRunId);
+  const executionAttemptId = parseCanonicalProjectRunId(value.executionAttemptId);
   const kind = value.kind;
   const target = value.target;
   const projectId = value.projectId;
@@ -952,12 +972,22 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
     runtimeTargetBranchId,
   );
 
+  const runtimeConfiguration = parseProjectRunConfiguration(value.runtimeConfiguration, {
+    projectId,
+    canonicalRunId,
+    executionAttemptId,
+    runtimeTargetKind,
+    runtimeTargetEnvironmentId,
+    runtimeTargetBranchId,
+  });
   return {
+    ...(runtimeConfiguration ? { runtimeConfiguration } : {}),
     runId,
     ...(value.schema_snapshot_protocol === undefined
       ? {}
       : { schema_snapshot_protocol: parseSchemaSnapshotProtocol(value.schema_snapshot_protocol) }),
     ...(canonicalRunId === undefined ? {} : { canonicalRunId }),
+    ...(executionAttemptId === undefined ? {} : { executionAttemptId }),
     kind,
     target,
     projectId,
@@ -1225,6 +1255,8 @@ function encodeWorkflowRedisScope(value: string): string {
 }
 
 export interface ProjectWorkflowRedisTargetScope {
+  canonicalRunId?: string;
+  runtimeConfiguration?: RuntimeConfigurationReference;
   runtimeTargetKind?: ProjectRunExecuteRequest["runtimeTargetKind"];
   runtimeTargetEnvironmentId?: string | null;
   runtimeTargetBranchId?: string | null;
@@ -1260,7 +1292,25 @@ export function projectWorkflowRedisPrefix(
   const targetKind = encodeWorkflowRedisScope(canonical.kind);
   const environmentScope = encodeWorkflowRedisScope(canonical.environmentId);
   const branchScope = encodeWorkflowRedisScope(canonical.branchId);
-  return `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
+  const prefix =
+    `vf:workflow:project:${projectScope}:target:${targetKind}:environment:${environmentScope}:branch:${branchScope}:`;
+  if (target.runtimeConfiguration === undefined) return prefix;
+  const reference = snapshotRuntimeConfigurationReference(target.runtimeConfiguration);
+  const run = parseCanonicalProjectRunId(target.canonicalRunId);
+  if (
+    !run || reference.projectId !== projectId || canonical.kind !== "environment" ||
+    reference.environmentId !== canonical.environmentId || target.runtimeTargetBranchId != null
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({
+      detail: "Captured workflow persistence scope mismatch",
+    });
+  }
+  // Retries and resumes reuse this namespace. Neither current deployment selection nor attempt IDs belong here.
+  return `${prefix}release:${encodeWorkflowRedisScope(reference.releaseId)}:deployment:${
+    encodeWorkflowRedisScope(reference.deploymentId)
+  }:configuration:${encodeWorkflowRedisScope(reference.configurationId)}:run:${
+    encodeWorkflowRedisScope(run)
+  }:`;
 }
 
 export function projectWorkflowRedisConfig(
@@ -1285,12 +1335,34 @@ export function projectWorkflowRedisConfig(
   };
 }
 
+/** Captured workflows may use only their installed project's persisted-state credential. */
+export function projectWorkflowRedisUrl(
+  projectId: string,
+  target: ProjectWorkflowRedisTargetScope = {},
+): string | undefined {
+  if (target.runtimeConfiguration === undefined) {
+    return getHostEnv("REDIS_URL")?.trim() || undefined;
+  }
+  // Validate the complete retained namespace before reading any project credential.
+  projectWorkflowRedisPrefix(projectId, target);
+  const identity = getTrustedProjectEnvIdentity();
+  if (
+    identity?.projectId !== projectId ||
+    identity.environmentId !== target.runtimeConfiguration.environmentId
+  ) {
+    throw INPUT_VALIDATION_FAILED.create({
+      detail: "Captured workflow environment scope is unavailable",
+    });
+  }
+  return getProjectEnv("REDIS_URL")?.trim() || undefined;
+}
+
 async function createRuntimeWorkflowClient(
   config: WorkflowClientConfig | undefined,
   options: { projectId: string } & ProjectWorkflowRedisTargetScope,
 ): Promise<WorkflowClientView> {
   const clientConfig = withRuntimeStepRegistries(config);
-  const redisUrl = getHostEnv("REDIS_URL")?.trim();
+  const redisUrl = projectWorkflowRedisUrl(options.projectId, options);
   if (!redisUrl) {
     return Object.assign(createWorkflowClient(clientConfig), {
       statePersistence: "ephemeral" as const,
@@ -2339,6 +2411,12 @@ async function runDiscoveredWorkflow(
       }),
       {
         projectId: request.projectId,
+        ...(request.runtimeConfiguration
+          ? {
+            runtimeConfiguration: request.runtimeConfiguration,
+            canonicalRunId: request.canonicalRunId,
+          }
+          : {}),
         runtimeTargetKind: request.runtimeTargetKind,
         runtimeTargetEnvironmentId: request.runtimeTargetEnvironmentId,
         runtimeTargetBranchId: request.runtimeTargetBranchId,
@@ -6330,13 +6408,7 @@ async function executeProjectRun(
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
 ): Promise<ProjectRunExecuteResponse> {
-  if (
-    captureSchemas && request.kind === "task" &&
-    (request.target === "task:eval" || request.target === "task:knowledge-ingest" ||
-      request.target === "task:release-asset-build" ||
-      request.target === "task:dependency-artifact-build" ||
-      request.target === "task:style-artifact-build")
-  ) {
+  if (captureSchemas && !requiresProjectRunSchemaCapture(request.kind, request.target)) {
     throw new Error("Schema snapshot protocol is unavailable for this internal task");
   }
   if (request.kind === "task") {
@@ -6487,13 +6559,18 @@ export class ProjectRunExecuteHandler extends BaseHandler {
   };
 
   private readonly taskDeadlineClock: TaskDeadlineClock;
+  private readonly installedRun?: ExecutorProjectRunInstall;
 
   constructor(
     private readonly deps: ProjectRunExecuteHandlerDeps = defaultDeps,
     taskDeadlineClock?: TaskDeadlineClock,
     private readonly stopRegistry: RunStopRegistry = agentRunSessionManager.stopRegistry,
+    installedRun?: ExecutorProjectRunInstall,
   ) {
     super();
+    this.installedRun = installedRun === undefined
+      ? undefined
+      : parseExecutorInstallation(getExecutorProjectRunInstallSchema(), installedRun);
     const descriptor = ObjectGetOwnPropertyDescriptor(deps, "taskDeadlineClock");
     const hostClock = descriptor && ObjectHasOwn(descriptor, "value")
       ? descriptor.value as ProjectRunExecuteHandlerDeps["taskDeadlineClock"]
@@ -6549,9 +6626,62 @@ export class ProjectRunExecuteHandler extends BaseHandler {
         ) {
           return this.respond(builder.json({ error: "Invalid control-plane signature" }, 401));
         }
+        const eventToken = readIngressCredential(req, INGRESS_RUN_EVENT_TOKEN_HEADER) ?? undefined;
+        // Captured runs may not downgrade to this host's ambient/current source.
+        // The separately installed isolated run receiver must consume this protocol.
+        if (request.runtimeConfiguration) {
+          phase = "captured_runtime_admission";
+          const installed = this.installedRun, identity = getTrustedProjectEnvIdentity();
+          const reference = request.runtimeConfiguration;
+          const schemaCaptureRequired = requiresProjectRunSchemaCapture(
+            request.kind,
+            request.target,
+          );
+          if (
+            !eventToken || schemaCaptureRequired && request.schema_snapshot_protocol !== 1 ||
+            !installed || installed.owner.scopeKind !== "project" ||
+            installed.source.type !== "release" ||
+            installed.runId !== request.runId ||
+            installed.canonicalRunId !== request.canonicalRunId ||
+            installed.attemptId !== request.executionAttemptId || installed.kind !== request.kind ||
+            installed.target !== request.target ||
+            installed.owner.projectId !== reference.projectId ||
+            installed.source.releaseId !== reference.releaseId ||
+            await computeHash(rawBody) !==
+              installed.requestSha256 ||
+            ctx.allowHostProjectCodeExecution !== true || ctx.projectId !== reference.projectId ||
+            ctx.releaseId !== reference.releaseId ||
+            ctx.environmentId !== reference.environmentId ||
+            identity?.projectId !== reference.projectId ||
+            identity?.environmentId !== reference.environmentId ||
+            ([
+              "version",
+              "projectId",
+              "environmentId",
+              "releaseId",
+              "deploymentId",
+              "configurationId",
+            ] as const)
+              .some((key) => installed.runtimeConfiguration[key] !== reference[key])
+          ) {
+            throw new ControlPlaneRequestError(
+              503,
+              "Captured project run execution is unavailable",
+            );
+          }
+          const writer = readProjectExecutionParent(eventToken, request.runId, request.projectId);
+          if (
+            writer.canonicalRunId !== installed.canonicalRunId ||
+            writer.attemptId !== installed.attemptId
+          ) {
+            throw new ControlPlaneRequestError(503, "Captured project run writer is unavailable");
+          }
+        }
         phase = "setup_execution";
         const inferenceToken = readProjectRunInferenceToken(req);
-        const eventToken = readIngressCredential(req, INGRESS_RUN_EVENT_TOKEN_HEADER) ?? undefined;
+        const observeRuntime =
+          (inferenceToken !== undefined || request.runtimeConfiguration !== undefined) &&
+          shouldObserveProjectRunRuntime(request);
         const stopController = new TaskAbortController();
         const executionSignal = ReflectApply(TaskAbortSignalAny, AbortSignal, [[
           IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal,
@@ -6753,7 +6883,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
               const retainCancellationClient = stopCallbacks?.startObserver() ?? false;
               const execute = async () => {
                 await runtimeOwnershipProbeSession?.beforeExecute();
-                if (inferenceToken !== undefined && shouldObserveProjectRunRuntime(request)) {
+                if (observeRuntime) {
                   requireProjectRunObservationParent(request, eventToken);
                 }
                 return executeProjectRun(
@@ -6766,7 +6896,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   acknowledgePause,
                   releaseStop,
                   eventToken,
-                  inferenceToken !== undefined && shouldObserveProjectRunRuntime(request)
+                  observeRuntime
                     ? (operation, signal) => {
                       const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
                       return withProjectRunRuntimeObservations({
