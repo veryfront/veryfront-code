@@ -33,8 +33,11 @@ throws when the call does not return a result: the API refuses it, the
 integration answers with a tool error, or no Veryfront API token is available.
 The message names the integration, the tool, and the reason, for example
 `Salesforce refused list_cases for this workflow run: <reason>`, so the step and
-the run fail. When the integration is not connected, the message and the
-error's `context.connectUrl` name where to connect it. Before, the call returned
+the run fail. When the integration is not connected, the message says to
+connect it in Veryfront Studio; the single-use connect URL is never put in the
+error. The error's `status` is the API's or the typed condition's status, else
+401 for a connect refusal and 422 for any other refusal, so the step retry
+policy retries only transient refusals. Before, the call returned
 an error object and the run completed with nothing done. Agent tool calls still
 return the error object. A local
 `veryfront workflow run` now authenticates these calls with

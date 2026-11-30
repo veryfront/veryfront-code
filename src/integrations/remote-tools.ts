@@ -40,7 +40,6 @@ import {
 } from "#veryfront/schemas/json-value.ts";
 import { logger } from "#veryfront/utils";
 import { resolveStudioOrigin } from "./studio-origin.ts";
-import { integrationDisplayName } from "./unconnected.ts";
 import {
   hasProjectIdentityControlCharacters,
   isCanonicalProjectSlug,
@@ -106,7 +105,7 @@ const INTEGRATION_TOOL_LIST_REQUEST_FAILED = defineError({
 const INTEGRATION_TOOL_CALL_REFUSED = defineError({
   slug: "integration-tool-call-refused",
   category: "RUNTIME",
-  status: 502,
+  status: 422,
   title: "Integration tool call refused",
   suggestion:
     "Check that the integration is connected and the project may use the tool, then retry the run",
@@ -778,31 +777,47 @@ function readRefusalReason(result: unknown): string {
     : "the integration returned an error";
 }
 
+/** The connect state an authentication refusal reports, read only from its error code. */
+function readAuthenticationRefusal(result: unknown): "connect" | "reconnect" | undefined {
+  if (!isRecord(result) || !isIntegrationAuthenticationActionResult(result)) return undefined;
+  return result.error === "reconnect_required" ? "reconnect" : "connect";
+}
+
 /**
  * Agents read a refused call's error result as the tool output. A workflow tool
  * step has no model to read it, so the call throws with the reason instead.
  */
-function refuseIntegrationToolCall(
+async function refuseIntegrationToolCall(
   integration: string,
   toolId: string,
   result: unknown,
   context: RemoteIntegrationExecutionContext,
-): unknown {
+): Promise<unknown> {
   if (!context.throwOnRefusal) return result;
+  // The connector catalog loads only when a refusal is formatted, never on agent startup.
+  const { integrationDisplayName } = await import("./unconnected.ts");
   const displayName = integrationDisplayName(integration);
-  // A workflow run has no chat to show a connect card, so an authentication
-  // refusal names the connect URL in the message and in the error context.
-  const connectUrl = isRecord(result) && isIntegrationAuthenticationActionResult(result)
-    ? readNonBlankText(result, "connectUrl")
-    : undefined;
-  const reason = connectUrl === undefined || !isRecord(result)
-    ? readRefusalReason(result)
-    : `${readNonBlankText(result, "message") ?? `${displayName} is not connected.`} ` +
-      `Connect it at ${connectUrl}, then retry the run.`;
+  // A workflow run has no chat to show a connect card. Its connect URL is a single-use
+  // handoff, and the message is persisted in run state, so neither the URL nor the
+  // provider's text (which can carry it) reaches the error.
+  const authentication = readAuthenticationRefusal(result);
+  const reason = authentication === "reconnect"
+    ? `${displayName} needs to be reconnected for this project. ` +
+      "Reconnect it in Veryfront Studio, then retry the run."
+    : authentication === "connect"
+    ? `${displayName} is not connected for this project. ` +
+      "Connect it in Veryfront Studio, then retry the run."
+    : readRefusalReason(result);
+  // Only an HTTP or typed-condition status may mark a refusal transient. Anything
+  // else is permanent, so the step retry policy never replays the call.
+  const status = isRecord(result) && typeof result.status === "number"
+    ? result.status
+    : authentication === undefined
+    ? 422
+    : 401;
   throw INTEGRATION_TOOL_CALL_REFUSED.create({
     message: `${displayName} refused ${toolId} for this workflow run: ${reason}`,
-    ...(isRecord(result) && typeof result.status === "number" ? { status: result.status } : {}),
-    ...(connectUrl === undefined ? {} : { context: { connectUrl } }),
+    status,
   });
 }
 
@@ -838,7 +853,7 @@ async function callRemoteTool(
         requestScope.signal,
         { fatalUtf8: true },
       );
-      return refuseIntegrationToolCall(
+      return await refuseIntegrationToolCall(
         integration,
         toolId,
         { error: "api_error", status: response.status, message: text },
@@ -866,7 +881,7 @@ async function callRemoteTool(
 
     const decoded = decodeRemoteToolResult(result);
     return isRecord(result) && result.isError === true
-      ? refuseIntegrationToolCall(integration, toolId, decoded, context)
+      ? await refuseIntegrationToolCall(integration, toolId, decoded, context)
       : decoded;
   } finally {
     requestScope.dispose();
@@ -1016,6 +1031,7 @@ export async function runRemoteIntegrationTool(
   const { baseUrl, token } = resolveRequestAuth(requestContext);
   if (!baseUrl || !token) {
     if (requestContext.throwOnRefusal) {
+      const { integrationDisplayName } = await import("./unconnected.ts");
       throw INTEGRATION_TOOL_CALL_REFUSED.create({
         message:
           `${

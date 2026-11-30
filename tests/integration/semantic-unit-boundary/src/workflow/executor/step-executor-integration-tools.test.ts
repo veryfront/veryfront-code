@@ -192,6 +192,28 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(calls, 3);
   });
 
+  it("does not retry a tool error that carries no status", async () => {
+    setIntegrationEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+
+    let calls = 0;
+    const result = await withMockFetch(
+      () => {
+        calls++;
+        return Promise.resolve(Response.json({
+          isError: true,
+          content: [{ type: "text", text: "MALFORMED_QUERY: unexpected token" }],
+        }));
+      },
+      () => runListCasesStep({ maxAttempts: 3, backoff: "fixed", initialDelay: 1 }),
+    );
+
+    assertEquals(result.success, false);
+    assertEquals(calls, 1, "a statusless tool error is permanent, so the write is never replayed");
+  });
+
   it("fails the step with the reason when the integration returns a tool error", async () => {
     setIntegrationEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",

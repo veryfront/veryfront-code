@@ -1985,7 +1985,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     );
   });
 
-  it("names where to connect the integration when the call needs authentication", async () => {
+  it("says where to connect the integration without exposing the one-time connect URL", async () => {
     useApiToken();
 
     const error = await refusalFor(() =>
@@ -1995,17 +1995,23 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
         structuredContent: {
           error: "authentication_required",
           integration: "github",
-          connectUrl: "https://app.test/oauth/connect/github",
+          connectUrl: "https://app.test/oauth/connect/github?session_token=ocs_secret",
+          message: "Connect at https://app.test/oauth/connect/github?session_token=ocs_secret",
         },
       })
     );
 
     assertEquals(
       error.message,
-      "GitHub refused list_repos for this workflow run: GitHub is not connected. " +
-        "Connect it at https://app.test/oauth/connect/github, then retry the run.",
+      "GitHub refused list_repos for this workflow run: GitHub is not connected for this project. " +
+        "Connect it in Veryfront Studio, then retry the run.",
     );
-    assertEquals(error.context, { connectUrl: "https://app.test/oauth/connect/github" });
+    assertEquals(error.status, 401, "an authentication refusal is permanent");
+    assertEquals(
+      error.context,
+      undefined,
+      "the connect URL is single use and must not be persisted",
+    );
 
     const reconnect = await refusalFor(() =>
       Response.json({
@@ -2014,16 +2020,27 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
         structuredContent: {
           error: "reconnect_required",
           integration: "github",
-          connectUrl: "https://app.test/oauth/connect/github",
+          connectUrl: "https://app.test/oauth/connect/github?session_token=ocs_secret",
           message: "Reconnect GitHub to continue.",
         },
       })
     );
     assertEquals(
       reconnect.message,
-      "GitHub refused list_repos for this workflow run: Reconnect GitHub to continue. " +
-        "Connect it at https://app.test/oauth/connect/github, then retry the run.",
+      "GitHub refused list_repos for this workflow run: GitHub needs to be reconnected for this project. " +
+        "Reconnect it in Veryfront Studio, then retry the run.",
     );
+    assertEquals(reconnect.status, 401);
+  });
+
+  it("gives a statusless tool error a status the step retry policy does not retry", async () => {
+    useApiToken();
+
+    const error = await refusalFor(() =>
+      Response.json({ isError: true, content: [{ type: "text", text: "MALFORMED_QUERY" }] })
+    );
+
+    assertEquals(error.status, 422);
   });
 
   it("uses the integration id when the catalog does not list the integration", async () => {
