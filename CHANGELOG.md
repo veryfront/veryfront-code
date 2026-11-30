@@ -37,8 +37,8 @@ the run fail. When the integration is not connected, the message says to
 connect it in Veryfront Studio; the single-use connect URL is never put in the
 error. When the API refuses the request, the error's `status` is its HTTP
 status, so the step retry policy can retry a transient refusal. A tool error is
-never retried: its `status` is the typed condition's status when that is not
-transient, else 401 for a connect refusal and 422 for any other. Before, the
+never retried: its `status` is the validated `_meta.condition` status when that
+is not transient, else 401 for a connect refusal and 422 for any other. Before, the
 call returned
 an error object and the run completed with nothing done. Agent tool calls still
 return the error object. A local

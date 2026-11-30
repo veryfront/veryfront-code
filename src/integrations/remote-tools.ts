@@ -779,8 +779,11 @@ function readRefusalReason(result: unknown): string {
 
 /** The connect state an authentication refusal reports, read only from its error code. */
 function readAuthenticationRefusal(result: unknown): "connect" | "reconnect" | undefined {
-  if (!isRecord(result) || !isIntegrationAuthenticationActionResult(result)) return undefined;
-  return result.error === "reconnect_required" ? "reconnect" : "connect";
+  // The code alone decides, even when the action metadata is incomplete: its
+  // message can still carry the single-use connect URL.
+  if (!isRecord(result)) return undefined;
+  if (result.error === "reconnect_required") return "reconnect";
+  return result.error === "authentication_required" ? "connect" : undefined;
 }
 
 /** A status the workflow step retry policy treats as transient. */
@@ -789,15 +792,11 @@ function isTransientStatus(status: number): boolean {
     status === 502 || status === 503 || status === 504;
 }
 
-/** A tool error's typed-condition status when it is permanent, else 401 or 422. */
+/** A tool error's validated condition status when it is permanent, else 401 or 422. */
 function nonRetryableToolErrorStatus(
-  result: unknown,
+  conditionStatus: number | undefined,
   authentication: "connect" | "reconnect" | undefined,
 ): number {
-  const condition = isRecord(result) ? result.condition : undefined;
-  const conditionStatus = isRecord(condition) && typeof condition.status === "number"
-    ? condition.status
-    : undefined;
   if (conditionStatus !== undefined && !isTransientStatus(conditionStatus)) {
     return conditionStatus;
   }
@@ -813,8 +812,9 @@ async function refuseIntegrationToolCall(
   toolId: string,
   result: unknown,
   context: RemoteIntegrationExecutionContext,
-  /** The API's HTTP status when it refused the request itself. */
-  httpStatus?: number,
+  /** Where the status may come from: the API's own HTTP refusal, or the call's
+   * `_meta.condition` after validation. A payload's own fields never set it. */
+  provenance: { httpStatus?: number; conditionStatus?: number } = {},
 ): Promise<unknown> {
   if (!context.throwOnRefusal) return result;
   // The connector catalog loads only when a refusal is formatted, never on agent startup.
@@ -834,7 +834,8 @@ async function refuseIntegrationToolCall(
   // Only the API's own HTTP refusal may be transient. A tool error came back after
   // the tool ran, so its status (even a typed condition's, which is never permission
   // to replay a write) is reported but never retried by the step retry policy.
-  const status = httpStatus ?? nonRetryableToolErrorStatus(result, authentication);
+  const status = provenance.httpStatus ??
+    nonRetryableToolErrorStatus(provenance.conditionStatus, authentication);
   throw INTEGRATION_TOOL_CALL_REFUSED.create({
     message: `${displayName} refused ${toolId} for this workflow run: ${reason}`,
     status,
@@ -878,7 +879,7 @@ async function callRemoteTool(
         toolId,
         { error: "api_error", status: response.status, message: text },
         context,
-        response.status,
+        { httpStatus: response.status },
       );
     }
 
@@ -902,7 +903,11 @@ async function callRemoteTool(
 
     const decoded = decodeRemoteToolResult(result);
     return isRecord(result) && result.isError === true
-      ? await refuseIntegrationToolCall(integration, toolId, decoded, context)
+      ? await refuseIntegrationToolCall(integration, toolId, decoded, context, {
+        conditionStatus: readRemoteFailureCondition(
+          isRecord(result._meta) ? result._meta.condition : undefined,
+        )?.status,
+      })
       : decoded;
   } finally {
     requestScope.dispose();

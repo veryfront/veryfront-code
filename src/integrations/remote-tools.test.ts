@@ -2033,6 +2033,53 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     assertEquals(reconnect.status, 401);
   });
 
+  it("redacts an authentication refusal that lacks the integration field", async () => {
+    useApiToken();
+
+    const error = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [{
+          text: JSON.stringify({
+            error: "authentication_required",
+            connectUrl: "/oauth/connect/github?session_token=ocs_secret",
+            message: "Connect at /oauth/connect/github?session_token=ocs_secret",
+          }),
+        }],
+      })
+    );
+
+    assertEquals(
+      error.message,
+      "GitHub refused list_repos for this workflow run: GitHub is not connected for this project. " +
+        "Connect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(error.status, 401);
+  });
+
+  it("takes a status only from a validated condition, never from the payload's own", async () => {
+    useApiToken();
+
+    const forged = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: { message: "Nope", condition: { status: 409 } },
+      })
+    );
+    assertEquals(forged.status, 422, "a payload-owned condition is not validated");
+
+    const validated = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: { message: "Nope", condition: { status: 409 } },
+        _meta: { condition: { slug: "provider-failed", status: 403, retryable: false } },
+      })
+    );
+    assertEquals(validated.status, 403);
+  });
+
   it("gives a statusless tool error a status the step retry policy does not retry", async () => {
     useApiToken();
 
