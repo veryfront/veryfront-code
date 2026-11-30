@@ -35,9 +35,11 @@ The message names the integration, the tool, and the reason, for example
 `Salesforce refused list_cases for this workflow run: <reason>`, so the step and
 the run fail. When the integration is not connected, the message says to
 connect it in Veryfront Studio; the single-use connect URL is never put in the
-error. The error's `status` is the API's or the typed condition's status, else
-401 for a connect refusal and 422 for any other refusal, so the step retry
-policy retries only transient refusals. Before, the call returned
+error. When the API refuses the request, the error's `status` is its HTTP
+status, so the step retry policy can retry a transient refusal. A tool error is
+never retried: its `status` is the typed condition's status when that is not
+transient, else 401 for a connect refusal and 422 for any other. Before, the
+call returned
 an error object and the run completed with nothing done. Agent tool calls still
 return the error object. A local
 `veryfront workflow run` now authenticates these calls with

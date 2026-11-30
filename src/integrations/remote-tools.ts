@@ -783,6 +783,27 @@ function readAuthenticationRefusal(result: unknown): "connect" | "reconnect" | u
   return result.error === "reconnect_required" ? "reconnect" : "connect";
 }
 
+/** A status the workflow step retry policy treats as transient. */
+function isTransientStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status === 500 ||
+    status === 502 || status === 503 || status === 504;
+}
+
+/** A tool error's typed-condition status when it is permanent, else 401 or 422. */
+function nonRetryableToolErrorStatus(
+  result: unknown,
+  authentication: "connect" | "reconnect" | undefined,
+): number {
+  const condition = isRecord(result) ? result.condition : undefined;
+  const conditionStatus = isRecord(condition) && typeof condition.status === "number"
+    ? condition.status
+    : undefined;
+  if (conditionStatus !== undefined && !isTransientStatus(conditionStatus)) {
+    return conditionStatus;
+  }
+  return authentication === undefined ? 422 : 401;
+}
+
 /**
  * Agents read a refused call's error result as the tool output. A workflow tool
  * step has no model to read it, so the call throws with the reason instead.
@@ -792,6 +813,8 @@ async function refuseIntegrationToolCall(
   toolId: string,
   result: unknown,
   context: RemoteIntegrationExecutionContext,
+  /** The API's HTTP status when it refused the request itself. */
+  httpStatus?: number,
 ): Promise<unknown> {
   if (!context.throwOnRefusal) return result;
   // The connector catalog loads only when a refusal is formatted, never on agent startup.
@@ -808,13 +831,10 @@ async function refuseIntegrationToolCall(
     ? `${displayName} is not connected for this project. ` +
       "Connect it in Veryfront Studio, then retry the run."
     : readRefusalReason(result);
-  // Only an HTTP or typed-condition status may mark a refusal transient. Anything
-  // else is permanent, so the step retry policy never replays the call.
-  const status = isRecord(result) && typeof result.status === "number"
-    ? result.status
-    : authentication === undefined
-    ? 422
-    : 401;
+  // Only the API's own HTTP refusal may be transient. A tool error came back after
+  // the tool ran, so its status (even a typed condition's, which is never permission
+  // to replay a write) is reported but never retried by the step retry policy.
+  const status = httpStatus ?? nonRetryableToolErrorStatus(result, authentication);
   throw INTEGRATION_TOOL_CALL_REFUSED.create({
     message: `${displayName} refused ${toolId} for this workflow run: ${reason}`,
     status,
@@ -858,6 +878,7 @@ async function callRemoteTool(
         toolId,
         { error: "api_error", status: response.status, message: text },
         context,
+        response.status,
       );
     }
 

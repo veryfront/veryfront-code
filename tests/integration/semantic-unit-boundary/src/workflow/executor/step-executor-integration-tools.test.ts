@@ -214,6 +214,48 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(calls, 1, "a statusless tool error is permanent, so the write is never replayed");
   });
 
+  it("never retries a tool error, whatever status it reports", async () => {
+    setIntegrationEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+
+    const toolErrors = [
+      // A conditionless structured payload with an arbitrary transient-looking status.
+      {
+        isError: true,
+        content: [],
+        structuredContent: { status: 503, message: "Outcome unknown" },
+      },
+      // A typed condition with a transient status that the server marks non-retryable.
+      {
+        isError: true,
+        content: [{ type: "text", text: "Outcome unknown" }],
+        _meta: { condition: { slug: "external-service-error", status: 502, retryable: false } },
+      },
+      // A typed condition the server marks retryable: still not permission to replay a write.
+      {
+        isError: true,
+        content: [{ type: "text", text: "Busy" }],
+        _meta: { condition: { slug: "external-service-error", status: 503, retryable: true } },
+      },
+    ];
+
+    for (const toolError of toolErrors) {
+      let calls = 0;
+      const result = await withMockFetch(
+        () => {
+          calls++;
+          return Promise.resolve(Response.json(toolError));
+        },
+        () => runListCasesStep({ maxAttempts: 3, backoff: "fixed", initialDelay: 1 }),
+      );
+
+      assertEquals(result.success, false);
+      assertEquals(calls, 1, JSON.stringify(toolError));
+    }
+  });
+
   it("fails the step with the reason when the integration returns a tool error", async () => {
     setIntegrationEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
