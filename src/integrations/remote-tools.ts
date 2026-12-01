@@ -61,6 +61,7 @@ import { readIntegrationFailureCondition as readRemoteFailureCondition } from ".
 import type { ToolDefinition, ToolDiscoveryMetadata, ToolExecutionContext } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { isIntegrationAuthenticationActionResult } from "#veryfront/tool/result.ts";
+import { isWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import {
   INTEGRATION_REQUEST_TIMEOUT_MS,
   INTEGRATION_TOOL_LIST_RETRY_DELAY_MS,
@@ -221,7 +222,6 @@ function snapshotToolExecutionContext(
     const runIdBinds = includeCallMetadata
       ? readOwnDataProperty("runIdBindsToolAuthorization")
       : { present: false, value: undefined };
-    const workflowStep = readOwnDataProperty("workflowStep");
     const abortSignal = readOwnDataProperty("abortSignal");
     if (
       abortSignal.value !== undefined &&
@@ -232,7 +232,8 @@ function snapshotToolExecutionContext(
 
     return Object.freeze({
       hasExplicitCredential: authToken.present,
-      throwOnRefusal: workflowStep.value === true,
+      // Executor-owned: a `workflowStep` field in application context never sets it.
+      throwOnRefusal: isWorkflowToolStepContext(context),
       authToken: authToken.value,
       projectSlug: projectSlug.value,
       runId: runIdBinds.value === false ? undefined : runId.value,

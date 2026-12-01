@@ -14,6 +14,7 @@ import {
   privateTextTrimStart,
 } from "#veryfront/security/private-text.ts";
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
+import { clearWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import type { AgentConfig, AgentSystem, Message } from "../types.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
@@ -290,6 +291,10 @@ export async function prepareAgentRuntimeStep(
       resolveModelProviderOptionKey(input.effectiveModel ?? input.config.model, input.modelRuntime),
   );
   const toolContext: ToolExecutionContext = { ...input.toolContextBase, ...runtimeState.context };
+  // An agent run started from a workflow tool step can be handed that step's
+  // context. Its own tool calls are agent calls: a refused integration call returns
+  // the error result (with its connect action) to the model instead of throwing.
+  clearWorkflowToolStepContext(toolContext);
   if (hasTrustedBranch) {
     toolContext.branch = trustedBranch;
   }

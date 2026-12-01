@@ -6,6 +6,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
+import { isWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import { FakeTime } from "#std/testing/time";
 import { step } from "../dsl/step.ts";
 import type { NodeState, RetryConfig, WorkflowContext, WorkflowNode } from "../types.ts";
@@ -1012,7 +1013,17 @@ describe("StepExecutor tool context", () => {
     const context = await captureToolContext(makeContext());
 
     assertEquals(context.agentId, "workflow");
-    assertEquals(context.workflowStep, true);
+    assertEquals(isWorkflowToolStepContext(context), true);
+    assertEquals(
+      isWorkflowToolStepContext({ ...context }),
+      true,
+      "a tool that copies its context keeps the marker",
+    );
+    assertEquals(
+      Object.keys(context).includes("workflowStep"),
+      false,
+      "the marker is not a field application context can set",
+    );
     for (
       const key of [
         "authToken",
@@ -1045,7 +1056,7 @@ describe("StepExecutor tool context", () => {
 
     const context = await captureToolContext({ ...makeContext(), _tenant: tenant });
 
-    assertEquals(context.workflowStep, true);
+    assertEquals(isWorkflowToolStepContext(context), true);
     assertEquals(context.authToken, "tenant-token");
     assertEquals(context.projectSlug, "tenant-project");
     assertEquals(context.projectId, "tenant-project-id");

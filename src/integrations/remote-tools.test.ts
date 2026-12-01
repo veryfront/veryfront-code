@@ -10,6 +10,7 @@ import {
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import type { ToolExecutionContext } from "#veryfront/tool";
+import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -1885,7 +1886,9 @@ describe("integrations/remote-tools", () => {
 });
 
 describe("runRemoteIntegrationTool from a workflow step", () => {
-  const WORKFLOW_STEP: ToolExecutionContext = { agentId: "workflow", workflowStep: true };
+  const WORKFLOW_STEP: ToolExecutionContext = markWorkflowToolStepContext({
+    agentId: "workflow",
+  });
 
   function useApiToken(): void {
     setRemoteToolEnv({
@@ -2270,12 +2273,13 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
 
   it("keeps returning error results to callers that are not workflow steps", async () => {
     useApiToken();
-    const inherited = Object.create({ workflowStep: true }) as ToolExecutionContext;
+    const inherited = Object.create(markWorkflowToolStepContext({})) as ToolExecutionContext;
     const callers: Array<[string, ToolExecutionContext | undefined]> = [
       ["no context", undefined],
       ["an agent tool call", { agentId: "agent" }],
-      ["workflowStep false", { workflowStep: false }],
-      ["a non-boolean marker", { workflowStep: "true" as unknown as boolean }],
+      // Application context is copied into an agent's tool context, so a field
+      // any caller can set must never switch the refusal contract.
+      ["an application workflowStep field", { agentId: "agent", workflowStep: true }],
       ["an inherited marker", inherited],
     ];
 
@@ -2294,6 +2298,19 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
         () => runRemoteIntegrationTool("github__list_repos", {}, context),
       );
       assertEquals(toolError, { error: "tool_error", message: "Not found" }, label);
+
+      const action = {
+        error: "authentication_required",
+        integration: "github",
+        connectUrl: "/oauth/connect/github",
+        message: "Connect GitHub to continue.",
+      };
+      const authentication = await withMockFetch(
+        () =>
+          Promise.resolve(Response.json({ isError: true, content: [], structuredContent: action })),
+        () => runRemoteIntegrationTool("github__list_repos", {}, context),
+      );
+      assertEquals(authentication, action, `${label}: the connect action reaches the caller`);
     }
 
     setRemoteToolEnv({ VERYFRONT_API_BASE_URL: "https://api.test" });
