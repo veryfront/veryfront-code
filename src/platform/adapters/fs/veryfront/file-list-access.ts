@@ -27,12 +27,32 @@ export interface ContentContextProvider {
    * answers `undefined` and earns no absence authority.
    */
   getFileListVerifiedAt?: (files: readonly unknown[]) => number | undefined;
+  /**
+   * Start a forced listing read under the current request credential. The
+   * returned ticket names the credential's listing key and the snapshot the
+   * read started from; `undefined` means the listing cannot be published.
+   */
+  beginVerifiedFileList?: (
+    contentContext: ResolvedContentContext | null | undefined,
+  ) => VerifiedFileListTicket | undefined;
+  /**
+   * Publish a listing fetched under `ticket` as that credential's listing.
+   * Resolves `false`, publishing nothing, unless the credential, listing key
+   * and snapshot are still the ones the read started from.
+   */
+  publishVerifiedFileList?: (
+    ticket: VerifiedFileListTicket,
+    files: ProjectFile[],
+  ) => Promise<boolean>;
   hasCachedFileList?: () => Promise<boolean>;
   getSourceSnapshotVersion?: () => number | undefined;
   getSourceSnapshotIdentity?: () => string | undefined;
   isPersistentCacheInvalidated?: (prefix: string) => boolean;
   isReleaseBeingInvalidated?: (releaseId: string) => boolean;
 }
+
+/** Opaque handle from `beginVerifiedFileList`; only its issuer can read it. */
+export type VerifiedFileListTicket = object;
 
 interface FileListLogger {
   debug(message: string, context?: Record<string, unknown>): void;
@@ -153,6 +173,9 @@ export async function loadVerifiedProjectFiles({
     cacheKey,
   });
 
+  // A forced read may become its own credential's listing once it is known
+  // to be current; the ticket pins the credential and snapshot it started at.
+  const publication = forceRefresh ? contextProvider?.beginVerifiedFileList?.(ctx) : undefined;
   // Date the listing by when the request started, never by when it returned.
   const fetchStartedAt = Date.now();
   const files = await withRetryOnTransient(
@@ -208,5 +231,10 @@ export async function loadVerifiedProjectFiles({
   }
 
   if (!skipPersistentCache) cache.set(cacheKey, files);
+  if (publication !== undefined) {
+    // Without this, the refreshing credential's reads and directory listings
+    // keep answering from the listing this refresh just superseded.
+    await contextProvider?.publishVerifiedFileList?.(publication, files);
+  }
   return { files, verifiedAt: fetchStartedAt };
 }
