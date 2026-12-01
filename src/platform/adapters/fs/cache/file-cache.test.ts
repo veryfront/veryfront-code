@@ -827,6 +827,112 @@ describe("Distributed cache functions", () => {
       });
     });
 
+    it("deleteByPrefixAsync() drops values the current request already read", async () => {
+      const distributedModule = await import(
+        "./file-cache.ts?distributed-prefix-delete-request-view"
+      );
+      const harness = await useCountingDistributedBackend(distributedModule);
+      await harness.cache.setAsync("scope:resolve:a", "not-found");
+      await harness.cache.setAsync("other:resolve:a", "kept");
+
+      await runWithCacheBatching(async () => {
+        assertEquals(await harness.cache.getAsync("scope:resolve:a"), "not-found");
+        assertEquals(await harness.cache.getAsync("other:resolve:a"), "kept");
+
+        await harness.cache.deleteByPrefixAsync("scope:resolve:");
+
+        assertEquals(
+          await harness.cache.getAsync("scope:resolve:a"),
+          undefined,
+          "the current request must not keep answering from a prefix-deleted value",
+        );
+        assertEquals(
+          await harness.cache.getAsync("other:resolve:a"),
+          "kept",
+          "keys outside the deleted prefix stay readable",
+        );
+      });
+    });
+
+    it("deleteByPrefixAsync() prevents a pending read from restoring stale data", async () => {
+      const distributedModule = await import(
+        "./file-cache.ts?distributed-prefix-delete-pending-read"
+      );
+      const harness = await useCountingDistributedBackend(distributedModule);
+      await harness.cache.setAsync("scope:resolve:a", "not-found");
+
+      await runWithCacheBatching(async () => {
+        harness.holdReads();
+        const pendingRead = harness.cache.getAsync("scope:resolve:a");
+        await harness.readStarted();
+
+        await harness.cache.deleteByPrefixAsync("scope:resolve:");
+        harness.releaseReads();
+
+        assertEquals(
+          await pendingRead,
+          undefined,
+          "a read invalidated by a prefix deletion must not return its captured value",
+        );
+        assertEquals(
+          await harness.cache.getAsync("scope:resolve:a"),
+          undefined,
+          "the pending read must not restore its stale value for later reads",
+        );
+      });
+    });
+
+    it("deleteByPrefixAsync() drops a value read while the backend deletion is in flight", async () => {
+      const distributedModule = await import(
+        "./file-cache.ts?distributed-prefix-delete-racing-read"
+      );
+      const harness = await useCountingDistributedBackend(distributedModule);
+      await harness.cache.setAsync("scope:resolve:a", "not-found");
+
+      await runWithCacheBatching(async () => {
+        harness.holdMutations();
+        const deletion = harness.cache.deleteByPrefixAsync("scope:resolve:");
+        await harness.mutationStarted();
+
+        assertEquals(
+          await harness.cache.getAsync("scope:resolve:a"),
+          "not-found",
+          "the backend still holds the value until its deletion applies",
+        );
+        harness.releaseMutations();
+        await deletion;
+
+        assertEquals(
+          await harness.cache.getAsync("scope:resolve:a"),
+          undefined,
+          "a value read during the deletion must not outlive it in this request",
+        );
+      });
+    });
+
+    it("deleteByPrefixAndSuffixAsync() drops only matching values the request read", async () => {
+      const distributedModule = await import(
+        "./file-cache.ts?distributed-prefix-suffix-delete-request-view"
+      );
+      const harness = await useCountingDistributedBackend(distributedModule);
+      await harness.cache.setAsync("scope:resolve:a", "stale");
+      await harness.cache.setAsync("scope:resolve:b", "kept");
+
+      await runWithCacheBatching(async () => {
+        assertEquals(await harness.cache.getAsync("scope:resolve:a"), "stale");
+        assertEquals(await harness.cache.getAsync("scope:resolve:b"), "kept");
+
+        await harness.cache.deleteByPrefixAndSuffixAsync("scope:resolve", "a");
+
+        assertEquals(await harness.cache.getAsync("scope:resolve:a"), undefined);
+        assertEquals(
+          await harness.cache.getAsync("scope:resolve:b"),
+          "kept",
+          "a key with another suffix stays readable",
+        );
+      });
+    });
+
     it("forwards prefix invalidation to the distributed backend", async () => {
       const distributedModule = await import(
         "./file-cache.ts?distributed-prefix-invalidation-regression"
