@@ -16,7 +16,7 @@ import {
 } from "./stat-operations-helpers.ts";
 import { ApiSearchCircuitBreaker } from "./api-search-circuit-breaker.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { loadAllProjectFiles } from "./file-list-access.ts";
+import { loadVerifiedProjectFiles, type VerifiedProjectFiles } from "./file-list-access.ts";
 import type { ResolvedContentContext } from "./types.ts";
 import { toClientContext } from "./adapter-content-context.ts";
 import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
@@ -38,6 +38,12 @@ const API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
  */
 const INDEX_AUTHORITY_LIMIT_MS = 5 * 60 * 1000;
 
+/**
+ * How many credential scopes keep the index their last verified refresh built
+ * after another scope replaced the shared index.
+ */
+const MAX_VERIFIED_SNAPSHOTS = 4;
+
 interface StatIndexSnapshot {
   scopeKey: string;
   generation: number;
@@ -45,6 +51,17 @@ interface StatIndexSnapshot {
   directoryIndex: Set<string>;
   pathMapping: Map<string, string>;
   builtAt: number;
+}
+
+function haveSamePaths(
+  previous: Map<string, ProjectFile>,
+  next: Map<string, ProjectFile>,
+): boolean {
+  if (previous.size !== next.size) return false;
+  for (const path of next.keys()) {
+    if (!previous.has(path)) return false;
+  }
+  return true;
 }
 
 function isFileNotFoundError(error: unknown): boolean {
@@ -75,6 +92,21 @@ export class StatOperations extends VeryfrontOperationsBase {
 
   private pathMapping: Map<string, string> = new Map();
 
+  /**
+   * The index each scope's latest verified refresh built, keyed by scope. A
+   * scope that loses the shared index to another credential rebuilds from
+   * this instead of from its older cached listing, which would otherwise
+   * restore the pre-refresh file set or force another listing request. It is
+   * keyed per credential scope and never answers for another scope.
+   */
+  private readonly verifiedSnapshots = new Map<string, StatIndexSnapshot>();
+
+  /**
+   * Advances whenever a refresh drops a scope's cached resolutions, so a
+   * resolution computed against the older listing cannot be written back.
+   */
+  private resolveEpoch = 0;
+
   private readonly apiSearchCircuitBreaker = new ApiSearchCircuitBreaker({
     threshold: API_SEARCH_CIRCUIT_BREAKER_THRESHOLD,
     cooldownMs: API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS,
@@ -85,6 +117,7 @@ export class StatOperations extends VeryfrontOperationsBase {
     value: string,
     generation: number,
     scopeKey: string,
+    resolveEpoch: number,
   ): void {
     const currentScopeKey = scopeFileOperationToRequestAuthority(
       buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
@@ -92,7 +125,8 @@ export class StatOperations extends VeryfrontOperationsBase {
     const scopeInvalidated = this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ??
       false;
     if (
-      generation === this.indexGeneration && currentScopeKey === scopeKey && !scopeInvalidated
+      generation === this.indexGeneration && resolveEpoch === this.resolveEpoch &&
+      currentScopeKey === scopeKey && !scopeInvalidated
     ) {
       this.cache.set(cacheKey, value);
     }
@@ -291,6 +325,12 @@ export class StatOperations extends VeryfrontOperationsBase {
       return await this.ensureIndexBuilt(contentContext, rebuildsLeft, forceRefresh);
     }
 
+    const verified = this.takeVerifiedSnapshot(scopeKey);
+    if (verified) {
+      logger.debug("ensureIndexBuilt - reusing this scope's verified refresh", { scopeKey });
+      return verified;
+    }
+
     const generation = this.indexGeneration;
     const building = this.buildIndex(generation, contentContext, scopeKey, forceRefresh);
     this.buildingIndex = building;
@@ -347,7 +387,10 @@ export class StatOperations extends VeryfrontOperationsBase {
     logger.debug("buildIndex START");
 
     const fetchStart = performance.now();
-    const allFiles = await this.getAllFilesRaw(contentContext, forceRefresh);
+    const { files: allFiles, verifiedAt } = await this.getAllFilesRaw(
+      contentContext,
+      forceRefresh,
+    );
     const fetchMs = Math.round(performance.now() - fetchStart);
     logger.debug("buildIndex - getAllFilesRaw done", {
       fetchMs,
@@ -376,12 +419,39 @@ export class StatOperations extends VeryfrontOperationsBase {
       }
     }
 
-    const builtAt = Date.now();
+    // Absence authority runs from when the API last confirmed this listing,
+    // not from when this index was assembled. A listing served from a cache
+    // keeps its original time, and one whose time is unknown starts expired,
+    // so a rebuild can never open a new window without a verified fetch.
+    const builtAt = verifiedAt;
+    const snapshot: StatIndexSnapshot = {
+      scopeKey,
+      generation,
+      fileIndex: fileIdx,
+      directoryIndex: dirIdx,
+      pathMapping: pathMap,
+      builtAt,
+    };
+
+    if (forceRefresh) {
+      const previous = this.findPreviousIndex(scopeKey, generation);
+      if (!previous || !haveSamePaths(previous, fileIdx)) {
+        // Cached `resolve` answers were derived from the older listing; a
+        // not-found among them would keep hiding a file this refresh found.
+        // Unknown previous contents count as changed.
+        this.resolveEpoch += 1;
+        await this.cache.deleteByPrefixAsync(`${scopeKey}:resolve:`);
+      }
+    }
+
     const currentScopeKey = scopeFileOperationToRequestAuthority(
       buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
     );
     const scopeInvalidated = this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ??
       false;
+    if (forceRefresh && generation === this.indexGeneration && !scopeInvalidated) {
+      this.rememberVerifiedSnapshot(snapshot);
+    }
     if (
       generation === this.indexGeneration && currentScopeKey === scopeKey && !scopeInvalidated
     ) {
@@ -402,18 +472,63 @@ export class StatOperations extends VeryfrontOperationsBase {
       indexMs,
       totalMs,
     });
-    return {
-      scopeKey,
-      generation,
-      fileIndex: fileIdx,
-      directoryIndex: dirIdx,
-      pathMapping: pathMap,
-      builtAt,
-    };
+    return snapshot;
+  }
+
+  /** The index this scope answered from before a refresh, if still known. */
+  private findPreviousIndex(
+    scopeKey: string,
+    generation: number,
+  ): Map<string, ProjectFile> | undefined {
+    if (generation !== this.indexGeneration) return undefined;
+    if (this.indexScopeKey === scopeKey && this.fileIndex) return this.fileIndex;
+    const verified = this.verifiedSnapshots.get(scopeKey);
+    return verified?.generation === generation ? verified.fileIndex : undefined;
+  }
+
+  private rememberVerifiedSnapshot(snapshot: StatIndexSnapshot): void {
+    this.verifiedSnapshots.delete(snapshot.scopeKey);
+    this.verifiedSnapshots.set(snapshot.scopeKey, snapshot);
+    while (this.verifiedSnapshots.size > MAX_VERIFIED_SNAPSHOTS) {
+      const oldest = this.verifiedSnapshots.keys().next().value;
+      if (oldest === undefined) break;
+      this.verifiedSnapshots.delete(oldest);
+    }
+  }
+
+  /**
+   * This scope's verified refresh, while it still holds absence authority for
+   * the current generation. It is installed as the shared index when the
+   * request is still in that scope, exactly as a fresh build would be.
+   */
+  private takeVerifiedSnapshot(scopeKey: string): StatIndexSnapshot | undefined {
+    const snapshot = this.verifiedSnapshots.get(scopeKey);
+    if (!snapshot) return undefined;
+    const scopeInvalidated = this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ??
+      false;
+    if (
+      snapshot.generation !== this.indexGeneration || scopeInvalidated ||
+      Date.now() - snapshot.builtAt >= INDEX_AUTHORITY_LIMIT_MS
+    ) {
+      this.verifiedSnapshots.delete(scopeKey);
+      return undefined;
+    }
+    const currentScopeKey = scopeFileOperationToRequestAuthority(
+      buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
+    );
+    if (currentScopeKey === scopeKey) {
+      this.fileIndex = snapshot.fileIndex;
+      this.directoryIndex = snapshot.directoryIndex;
+      this.pathMapping = snapshot.pathMapping;
+      this.indexBuiltAt = snapshot.builtAt;
+      this.indexScopeKey = scopeKey;
+    }
+    return snapshot;
   }
 
   clearIndex(): void {
     this.refreshFailure = null;
+    this.verifiedSnapshots.clear();
     this.indexGeneration += 1;
     this.fileIndex = null;
     this.directoryIndex = null;
@@ -506,8 +621,8 @@ export class StatOperations extends VeryfrontOperationsBase {
   private async getAllFilesRaw(
     contentContext: ResolvedContentContext | null | undefined,
     forceRefresh = false,
-  ): Promise<ProjectFile[]> {
-    return await loadAllProjectFiles({
+  ): Promise<VerifiedProjectFiles> {
+    return await loadVerifiedProjectFiles({
       client: this.client,
       cache: this.cache,
       contextProvider: this.contextProvider,
@@ -753,6 +868,7 @@ export class StatOperations extends VeryfrontOperationsBase {
     const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(ctx));
     const cacheKey = `${scopeKey}:resolve:${normalizedPath}`;
     const generation = this.indexGeneration;
+    const resolveEpoch = this.resolveEpoch;
 
     logger.debug("resolveFile called", {
       basePath,
@@ -784,12 +900,18 @@ export class StatOperations extends VeryfrontOperationsBase {
 
     const cacheApiResolution = (apiResolved: string | null | undefined) => {
       if (typeof apiResolved === "string") {
-        this.cacheResolutionIfCurrent(cacheKey, apiResolved, generation, scopeKey);
+        this.cacheResolutionIfCurrent(cacheKey, apiResolved, generation, scopeKey, resolveEpoch);
         return apiResolved;
       }
 
       if (apiResolved === null) {
-        this.cacheResolutionIfCurrent(cacheKey, NOT_FOUND_SENTINEL, generation, scopeKey);
+        this.cacheResolutionIfCurrent(
+          cacheKey,
+          NOT_FOUND_SENTINEL,
+          generation,
+          scopeKey,
+          resolveEpoch,
+        );
         return null;
       }
       return undefined;
@@ -829,7 +951,13 @@ export class StatOperations extends VeryfrontOperationsBase {
         normalizedPath,
         indexMs,
       });
-      this.cacheResolutionIfCurrent(cacheKey, NOT_FOUND_SENTINEL, generation, scopeKey);
+      this.cacheResolutionIfCurrent(
+        cacheKey,
+        NOT_FOUND_SENTINEL,
+        generation,
+        scopeKey,
+        resolveEpoch,
+      );
       return null;
     }
 
@@ -838,7 +966,13 @@ export class StatOperations extends VeryfrontOperationsBase {
         normalizedPath,
         indexMs,
       });
-      this.cacheResolutionIfCurrent(cacheKey, NOT_FOUND_SENTINEL, generation, scopeKey);
+      this.cacheResolutionIfCurrent(
+        cacheKey,
+        NOT_FOUND_SENTINEL,
+        generation,
+        scopeKey,
+        resolveEpoch,
+      );
       return null;
     }
 
@@ -857,11 +991,17 @@ export class StatOperations extends VeryfrontOperationsBase {
       "wildcard",
     );
     if (typeof apiResolved === "string") {
-      this.cacheResolutionIfCurrent(cacheKey, apiResolved, generation, scopeKey);
+      this.cacheResolutionIfCurrent(cacheKey, apiResolved, generation, scopeKey, resolveEpoch);
       return apiResolved;
     }
     if (apiResolved === null) {
-      this.cacheResolutionIfCurrent(cacheKey, NOT_FOUND_SENTINEL, generation, scopeKey);
+      this.cacheResolutionIfCurrent(
+        cacheKey,
+        NOT_FOUND_SENTINEL,
+        generation,
+        scopeKey,
+        resolveEpoch,
+      );
     }
     return null;
   }

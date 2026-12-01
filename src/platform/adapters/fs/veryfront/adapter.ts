@@ -1344,6 +1344,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
         });
         return cached?.files;
       },
+      // Only the retained listing records when it was fetched or applied. A
+      // listing read back from the cache carries no time, so it is unverified.
+      getFileListVerifiedAt: (files: readonly unknown[]) => {
+        const retained = this.retainedFileList;
+        return retained && retained.files === files &&
+            retained.snapshotVersion === this.#sourceSnapshotVersion
+          ? retained.retainedAt
+          : undefined;
+      },
       hasCachedFileList: async () => {
         const cached = await this.getCachedFileListAsync<{ path: string }>(
           "hasCachedFileList: no contentContext",

@@ -41,6 +41,7 @@ function createBranchContextWithFiles(files: ProjectFile[]): ContentContextProvi
       branch: "main",
     }),
     getFileList: () => Promise.resolve(files),
+    getFileListVerifiedAt: () => Date.now(),
     hasCachedFileList: () => Promise.resolve(files.length > 0),
     isPersistentCacheInvalidated: () => false,
   };
@@ -50,10 +51,11 @@ function createStatOps(
   client: VeryfrontApiClient = createMockClient(),
   pathNormalizer: PathNormalizer = new PathNormalizer(),
   contextProvider?: ContentContextProvider,
+  cacheTtlMs = 1000,
 ): StatOperations {
   return new StatOperations(
     client,
-    new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
+    new FileCache({ enabled: true, ttl: cacheTtlMs, maxSize: 100 }),
     pathNormalizer,
     contextProvider,
   );
@@ -89,6 +91,7 @@ describe("StatOperations", () => {
             }
             return Promise.resolve(files);
           },
+          getFileListVerifiedAt: () => Date.now(),
           isPersistentCacheInvalidated: () => false,
         },
       );
@@ -135,6 +138,7 @@ describe("StatOperations", () => {
               releaseId: "release-1",
             }),
             getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            getFileListVerifiedAt: () => Date.now(),
             isPersistentCacheInvalidated: () => false,
           },
         );
@@ -367,6 +371,7 @@ describe("StatOperations", () => {
             }),
             getFileList: () =>
               Promise.resolve([makeFile(`${getCurrentRequestContext()?.token}.tsx`)]),
+            getFileListVerifiedAt: () => Date.now(),
             isPersistentCacheInvalidated: () => false,
           },
         );
@@ -389,6 +394,185 @@ describe("StatOperations", () => {
       } finally {
         firstListing.resolve([]);
         await Promise.all(pending);
+        Date.now = originalNow;
+      }
+    });
+
+    it("drops cached not-found resolutions when a refresh finds new files", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        let listings = 0;
+        let searches = 0;
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              listings++;
+              return Promise.resolve([...files, makeFile("components/Late.tsx")]);
+            },
+            searchFiles: () => {
+              searches++;
+              return Promise.resolve([]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            getFileList: () => Promise.resolve(files),
+            getFileListVerifiedAt: () => Date.now(),
+            hasCachedFileList: () => Promise.resolve(true),
+            isPersistentCacheInvalidated: () => false,
+          },
+          60 * 60_000,
+        );
+        assertEquals(await statOps.resolveFile("components/Late"), null);
+        assertEquals(await statOps.resolveFile("components/Gone"), null);
+        const searchesBeforeRefresh = searches;
+
+        now += 5 * 60_000 + 1;
+        assertEquals(await statOps.exists("components/Late.tsx"), true);
+        assertEquals(listings, 1);
+        assertEquals(
+          await statOps.resolveFile("components/Late"),
+          "components/Late.tsx",
+          "a refreshed listing must not be hidden by a pre-refresh not-found",
+        );
+        assertEquals(searches, searchesBeforeRefresh, "the refreshed index answers on its own");
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("keeps cached resolutions when a refresh confirms the same listing", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        let searches = 0;
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => Promise.resolve([...files]),
+            searchFiles: () => {
+              searches++;
+              return Promise.resolve([]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            getFileList: () => Promise.resolve(files),
+            getFileListVerifiedAt: () => Date.now(),
+            hasCachedFileList: () => Promise.resolve(true),
+            isPersistentCacheInvalidated: () => false,
+          },
+          60 * 60_000,
+        );
+        assertEquals(await statOps.resolveFile("components/Gone"), null);
+        const searchesBeforeRefresh = searches;
+        now += 5 * 60_000 + 1;
+        assertEquals(await statOps.exists("components/Gone.tsx"), false);
+        assertEquals(await statOps.resolveFile("components/Gone"), null);
+        assertEquals(searches, searchesBeforeRefresh);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not open absence authority from a cached listing it cannot date", async () => {
+      let listings = 0;
+      const statOps = createStatOps(
+        createMockClient({
+          listPublishedFiles: () => {
+            listings++;
+            return Promise.resolve([makeFile("pages/index.tsx"), makeFile("components/Late.tsx")]);
+          },
+        }),
+        new PathNormalizer(),
+        {
+          isProductionMode: () => true,
+          getReleaseId: () => "release-1",
+          getContentContext: () => ({
+            sourceType: "release",
+            projectSlug: "test",
+            releaseId: "release-1",
+          }),
+          getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+          isPersistentCacheInvalidated: () => false,
+        },
+      );
+      assertEquals(await statOps.exists("pages/index.tsx"), true);
+      assertEquals(statOps.isIndexAuthoritative(), false);
+      assertEquals(await statOps.exists("components/Late.tsx"), true);
+      assertEquals(listings, 1);
+      assertEquals(statOps.isIndexAuthoritative(), true);
+    });
+
+    it("does not renew authority from a stale cached listing after a credential switch", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const listedAt = now;
+        const requestedTokens: Array<string | undefined> = [];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              requestedTokens.push(getCurrentRequestContext()?.token);
+              return Promise.resolve([
+                makeFile("pages/index.tsx"),
+                makeFile("components/Late.tsx"),
+              ]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            // Each credential's cached listing predates the late file.
+            getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            getFileListVerifiedAt: () => listedAt,
+            isPersistentCacheInvalidated: () => false,
+          },
+        );
+        const request = (token: string, path: string) =>
+          runWithRequestContext(
+            { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+            () => statOps.exists(path),
+          );
+        assertEquals(await request("token-a", "pages/index.tsx"), true);
+        now += 5 * 60_000 + 1;
+        assertEquals(await request("token-a", "components/Late.tsx"), true);
+        assertEquals(await request("token-b", "pages/index.tsx"), true);
+        assertEquals(
+          await request("token-a", "components/Late.tsx"),
+          true,
+          "a rebuild from the older cached listing must not answer absent",
+        );
+        assertEquals(await request("token-a", "components/Missing.tsx"), false);
+        assertEquals(requestedTokens, ["token-a"], "one listing per credential per expiry");
+        assertEquals(await request("token-b", "components/Late.tsx"), true);
+        assertEquals(requestedTokens, ["token-a", "token-b"]);
+      } finally {
         Date.now = originalNow;
       }
     });
