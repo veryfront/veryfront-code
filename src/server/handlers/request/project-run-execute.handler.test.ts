@@ -21670,7 +21670,22 @@ describe("project run required schema snapshot protocol", () => {
     assertEquals(order, ["ack", "client"]);
   });
 
-  for (const outcome of ["stored", "exact_replay", "mismatch_warning", "invalid", "refused"]) {
+  for (
+    const outcome of [
+      "stored",
+      "exact_replay",
+      "mismatch_warning",
+      "invalid",
+      400,
+      401,
+      403,
+      404,
+      409,
+      429,
+      500,
+      503,
+    ]
+  ) {
     it(`awaits schema capture before task callback, acknowledgment ${outcome}`, async () => {
       const runId = "run_schema_capture";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
@@ -21708,7 +21723,12 @@ describe("project run required schema snapshot protocol", () => {
           output: null,
         });
         order.push("ack");
-        if (outcome === "refused") return Response.json({}, { status: 403 });
+        if (typeof outcome === "number") {
+          return Response.json({ detail: "private-response-sentinel" }, {
+            status: outcome,
+            headers: { "x-private-diagnostic": "private-header-sentinel" },
+          });
+        }
         return Response.json({
           run_id: canonicalRunId,
           latest_event_id: 0,
@@ -21718,9 +21738,19 @@ describe("project run required schema snapshot protocol", () => {
       }, () => handler.handle(signed.request, createCtx(signed.publicKeyPem)));
       assertEquals(
         order,
-        outcome === "invalid" || outcome === "refused" ? ["ack"] : ["ack", "run"],
+        outcome === "invalid" || typeof outcome === "number" ? ["ack"] : ["ack", "run"],
       );
       assertExists(result.response);
+      const payload = await result.response.json();
+      if (typeof outcome === "number") {
+        assertEquals(payload.success, false);
+        assertEquals(payload.error, `Run schema snapshot acknowledgment failed (HTTP ${outcome})`);
+        assertEquals(order.filter((entry) => entry === "ack").length, 1);
+        assertEquals(JSON.stringify(payload).includes("private-response-sentinel"), false);
+        assertEquals(JSON.stringify(payload).includes("private-header-sentinel"), false);
+      } else if (outcome === "invalid") {
+        assertEquals(payload.error, "Run schema snapshot acknowledgment is invalid");
+      }
     });
   }
 });

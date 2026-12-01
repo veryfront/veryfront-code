@@ -3018,8 +3018,9 @@ function createHostSchemaCapture(
           body: `{"events":[],"schema_snapshot":${serializeCapturedRunSchemaPair(pair)}}`,
           signal,
         });
-        if (IntrinsicReflectApply(ResponseStatusGetter, response, []) !== 200) {
-          throw new Error("Run schema snapshot acknowledgment failed");
+        const status = IntrinsicReflectApply(ResponseStatusGetter, response, []);
+        if (status !== 200) {
+          throw new Error(`Run schema snapshot acknowledgment failed (HTTP ${status})`);
         }
         const body: unknown = await IntrinsicReflectApply(ResponsePrototypeJson, response, []);
         if (
