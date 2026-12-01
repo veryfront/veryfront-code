@@ -801,6 +801,8 @@ interface SourceListingStart {
   readSequence: number;
   /** Source and request authority; unscoped external listings cannot certify absence. */
   recoveryScope?: string;
+  /** When this read started; a listing it produces is confirmed as of then. */
+  startedAt?: number;
 }
 
 function toSnapshotProjectPath(file: SourceSnapshotFile): string | undefined {
@@ -992,6 +994,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
       files: Array<{ path: string; content?: string }>;
       snapshotVersion: number;
       retainedAt: number;
+      /** When the listing read that produced `files` started. */
+      verifiedAt: number;
     }
     | null = null;
   private readonly fileListRetentionMs: number;
@@ -1215,12 +1219,18 @@ export class VeryfrontFSAdapter implements FSAdapter {
   private retainFileList(
     cacheKey: string,
     files: Array<{ path: string; content?: string }>,
+    listing: SourceListingStart,
   ): void {
+    const retainedAt = currentTime();
+    const startedAt = listing.startedAt;
     this.retainedFileList = {
       cacheKey,
       files,
       snapshotVersion: this.#sourceSnapshotVersion,
-      retainedAt: currentTime(),
+      retainedAt,
+      // Dated by when the read started, not by when it was applied: the
+      // fetch and the mutation lock wait must not lengthen absence authority.
+      verifiedAt: startedAt !== undefined && startedAt < retainedAt ? startedAt : retainedAt,
     };
   }
 
@@ -1343,6 +1353,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
           contentContext: requestedContext,
         });
         return cached?.files;
+      },
+      // Only the retained listing records when it was fetched or applied. A
+      // listing read back from the cache carries no time, so it is unverified.
+      getFileListVerifiedAt: (files: readonly unknown[]) => {
+        const retained = this.retainedFileList;
+        return retained && retained.files === files &&
+            retained.snapshotVersion === this.#sourceSnapshotVersion
+          ? retained.verifiedAt
+          : undefined;
       },
       hasCachedFileList: async () => {
         const cached = await this.getCachedFileListAsync<{ path: string }>(
@@ -1613,7 +1632,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.#noteListingApplied(initializationListing);
         // Retain after the generation bump so the first read can reuse the
         // initialized snapshot even when the configured cache keeps nothing.
-        this.retainFileList(cacheKey, files);
+        this.retainFileList(cacheKey, files, initializationListing);
         return true;
       });
 
@@ -2010,12 +2029,14 @@ export class VeryfrontFSAdapter implements FSAdapter {
             // set until those entries expired. Drop them before the new
             // snapshot is published rather than after, so no read can observe
             // the new generation while the old derived entries still stand.
-            await IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
-              this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(warmupContext)),
-              this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(warmupContext)),
-              this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(warmupContext)),
-              this.cache.deleteByPrefixAsync(buildFileListCacheKey(warmupContext)),
-            ]]);
+            await this.statOps.dropCachedResolutions(() =>
+              IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
+                this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(warmupContext)),
+                this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(warmupContext)),
+                this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(warmupContext)),
+                this.cache.deleteByPrefixAsync(buildFileListCacheKey(warmupContext)),
+              ]])
+            );
             if (isSnapshotSuperseded()) {
               return false;
             }
@@ -2042,7 +2063,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
             this.statOps.clearIndex();
             this.dirOps.clearTree();
           }
-          this.retainFileList(effectiveCacheKey, files);
+          this.retainFileList(effectiveCacheKey, files, warmupListing);
           return true;
         });
 
@@ -2203,7 +2224,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       this.#noteListingApplied(listingStart);
       // Retain after the version bump so the poked listing -- not the one it
       // replaced -- is what later reads see when the cache keeps nothing.
-      this.retainFileList(cacheKey, files);
+      this.retainFileList(cacheKey, files, listingStart);
       // Poked listings carry contents, so fresh credentials can reuse them.
       if (sourceContentKey) {
         ignorePromiseRejection(admitVerifiedSourceContents(sourceContentKey, files));
@@ -2221,6 +2242,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       dataGeneration: this.#reservedDataGeneration,
       readSequence: ++this.#sourceReadSequence,
       recoveryScope: this.#getBranchMissRecoveryScope(),
+      startedAt: currentTime(),
     };
   }
 
@@ -2540,6 +2562,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const refreshIdentity = this.#getCurrentSourceSnapshotIdentity();
     const previousVersion = this.#sourceSnapshotVersion;
     const refreshListing = this.#beginSourceListing();
+    // The stat index this listing can vouch for: the refreshing request's
+    // credential scope and the index generation as the fetch starts.
+    const indexAuthority = this.statOps.captureIndexAuthority();
     const fetchedListing = await this.#fetchSourceListing(effectiveRefreshContext, signal);
     throwIfAborted(signal);
     let files = fetchedListing.files;
@@ -2566,12 +2591,16 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.statOps.clearIndex();
         this.dirOps.clearTree();
 
-        await IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
-          this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(effectiveRefreshContext)),
-          this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(effectiveRefreshContext)),
-          this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(effectiveRefreshContext)),
-          this.cache.deleteByPrefixAsync(buildFileListCacheKey(effectiveRefreshContext)),
-        ]]);
+        // The stat prefix holds cached resolutions; none may be trusted while
+        // its deletion is still reaching the shared tier.
+        await this.statOps.dropCachedResolutions(() =>
+          IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
+            this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(effectiveRefreshContext)),
+            this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(effectiveRefreshContext)),
+            this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(effectiveRefreshContext)),
+            this.cache.deleteByPrefixAsync(buildFileListCacheKey(effectiveRefreshContext)),
+          ]])
+        );
         if (isSnapshotSuperseded()) {
           return { applied: false, sourceChanged: false };
         }
@@ -2607,14 +2636,17 @@ export class VeryfrontFSAdapter implements FSAdapter {
         // the index expired after the first probe past
         // INDEX_AUTHORITY_LIMIT_MS, and every later probe repeats this refresh
         // to be told the same thing -- the per-probe fan-out, five minutes in.
-        this.statOps.renewIndexAuthority();
+        this.statOps.renewIndexAuthority(
+          indexAuthority,
+          refreshListing.startedAt ?? Number.NaN,
+        );
       }
 
       const recoveryKeyPrefix = this.#getBranchMissRecoveryKeyPrefix();
       for (const key of this.branchMissRecoveryFailures.keys()) {
         if (key.startsWith(recoveryKeyPrefix)) this.branchMissRecoveryFailures.delete(key);
       }
-      this.retainFileList(cacheKey, files);
+      this.retainFileList(cacheKey, files, refreshListing);
 
       return { applied: true, sourceChanged };
     });
