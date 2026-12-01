@@ -864,11 +864,11 @@ describe("runtime model-call private intrinsics", () => {
               await generateText({
                 model,
                 messages: [{ role: "user", content: "Hello" }],
-                providerOptions: { "veryfront-cloud": { extra: true } },
+                headers: { "x-test-control": "value" },
               }),
           ),
         DurableRunEventPersistenceError,
-        "providerOptions",
+        "Exact model call capture does not support these provider controls: headers",
       );
       await assertRejects(
         async () =>
