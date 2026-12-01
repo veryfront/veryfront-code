@@ -10,6 +10,10 @@ import { StatOperations } from "./stat-operations.ts";
 import { buildStatCacheKeyPrefix } from "./cache-keys.ts";
 import { getCurrentRequestContext, runWithRequestContext } from "./request-context.ts";
 import { scopeFileOperationCacheKeyPrefix } from "#veryfront/cache/keys/builders/file.ts";
+import {
+  getRequestCacheContext,
+  runWithCacheBatching,
+} from "#veryfront/cache/request-cache-batcher.ts";
 
 function createMockClient(overrides: Record<string, unknown> = {}): VeryfrontApiClient {
   return {
@@ -29,6 +33,87 @@ function makeFile(path: string, opts: Partial<ProjectFile> = {}): ProjectFile {
     updated_at: opts.updated_at ?? "2025-01-01T00:00:00Z",
     ...opts,
   } as ProjectFile;
+}
+
+/**
+ * Models a distributed cache's request-scoped tier: each request keeps what it
+ * read or wrote for its whole lifetime, and a prefix deletion clears only the
+ * deleting request's copy before it reaches the shared tier. A held deletion
+ * leaves the shared tier holding its old values, as an in-flight backend
+ * deletion would.
+ */
+class RequestHeldFileCache extends FileCache {
+  private readonly held = new WeakMap<object, Map<string, unknown>>();
+  private deletionGate: Promise<void> | null = null;
+  private markDeletionStarted: (() => void) | null = null;
+  deletionStarted: Promise<void> = Promise.resolve();
+
+  holdDeletions(): () => void {
+    let release: () => void = () => {};
+    this.deletionGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.deletionStarted = new Promise<void>((resolve) => {
+      this.markDeletionStarted = resolve;
+    });
+    return () => {
+      this.deletionGate = null;
+      release();
+    };
+  }
+
+  private view(): Map<string, unknown> | undefined {
+    const requestCache = getRequestCacheContext();
+    if (!requestCache) return undefined;
+    let view = this.held.get(requestCache);
+    if (!view) {
+      view = new Map();
+      this.held.set(requestCache, view);
+    }
+    return view;
+  }
+
+  override async getAsync<T>(key: string): Promise<T | undefined> {
+    const view = this.view();
+    if (view?.has(key)) return view.get(key) as T;
+    const value = await super.getAsync<T>(key);
+    if (value !== undefined) view?.set(key, value);
+    return value;
+  }
+
+  override set<T>(key: string, value: T): void {
+    super.set(key, value);
+    this.view()?.set(key, value);
+  }
+
+  override async deleteByPrefixAsync(prefix: string): Promise<number> {
+    const view = this.view();
+    for (const key of [...(view?.keys() ?? [])]) {
+      if (key.startsWith(prefix)) view?.delete(key);
+    }
+    const gate = this.deletionGate;
+    if (gate) {
+      this.markDeletionStarted?.();
+      await gate;
+    }
+    return await super.deleteByPrefixAsync(prefix);
+  }
+}
+
+function createReleaseProviderWithLateFile(files: ProjectFile[]): ContentContextProvider {
+  return {
+    isProductionMode: () => true,
+    getReleaseId: () => "release-1",
+    getContentContext: () => ({
+      sourceType: "release",
+      projectSlug: "test",
+      releaseId: "release-1",
+    }),
+    getFileList: () => Promise.resolve(files),
+    getFileListVerifiedAt: () => Date.now(),
+    hasCachedFileList: () => Promise.resolve(true),
+    isPersistentCacheInvalidated: () => false,
+  };
 }
 
 function createBranchContextWithFiles(files: ProjectFile[]): ContentContextProvider {
@@ -445,6 +530,89 @@ describe("StatOperations", () => {
           "a refreshed listing must not be hidden by a pre-refresh not-found",
         );
         assertEquals(searches, searchesBeforeRefresh, "the refreshed index answers on its own");
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not answer from a resolution a request held before another request's refresh", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = new StatOperations(
+          createMockClient({
+            listPublishedFiles: () => Promise.resolve([...files, makeFile("components/Late.tsx")]),
+          }),
+          new RequestHeldFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 }),
+          new PathNormalizer(),
+          createReleaseProviderWithLateFile(files),
+        );
+
+        await runWithCacheBatching(async () => {
+          assertEquals(await statOps.resolveFile("components/Late"), null);
+
+          now += 5 * 60_000 + 1;
+          await runWithCacheBatching(async () => {
+            assertEquals(await statOps.exists("components/Late.tsx"), true);
+          });
+
+          assertEquals(
+            await statOps.resolveFile("components/Late"),
+            "components/Late.tsx",
+            "a not-found this request held from before the refresh must not hide the file",
+          );
+        });
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not answer from a resolution read while a refresh drops it", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const files = [makeFile("pages/index.tsx")];
+        const cache = new RequestHeldFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 });
+        // The late file is published when the refresh lists it.
+        let published = [...files];
+        const statOps = new StatOperations(
+          createMockClient({
+            listPublishedFiles: () => {
+              published = [...files, makeFile("components/Late.tsx")];
+              return Promise.resolve([...published]);
+            },
+            // A read that overlaps the refresh may still answer from the older
+            // index; the API search it then falls back to sees the new file.
+            searchFiles: (pattern: string) => {
+              const prefix = pattern.replace(/\*.*$/, "");
+              return Promise.resolve(published.filter((file) => file.path.startsWith(prefix)));
+            },
+          }),
+          cache,
+          new PathNormalizer(),
+          createReleaseProviderWithLateFile(files),
+        );
+        assertEquals(
+          await runWithCacheBatching(() => statOps.resolveFile("components/Late")),
+          null,
+        );
+
+        now += 5 * 60_000 + 1;
+        const releaseDeletions = cache.holdDeletions();
+        const refresh = runWithCacheBatching(() => statOps.exists("components/Late.tsx"));
+        await cache.deletionStarted;
+        const reader = runWithCacheBatching(() => statOps.resolveFile("components/Late"));
+        releaseDeletions();
+
+        assertEquals(await refresh, true);
+        assertEquals(
+          await reader,
+          "components/Late.tsx",
+          "a not-found read while the refresh was dropping it must not hide the file",
+        );
       } finally {
         Date.now = originalNow;
       }

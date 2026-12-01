@@ -21,6 +21,7 @@ import type { ResolvedContentContext } from "./types.ts";
 import { toClientContext } from "./adapter-content-context.ts";
 import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 
 const logger = baseLogger.component("stat-operations");
 
@@ -115,10 +116,53 @@ export class StatOperations extends VeryfrontOperationsBase {
   private readonly verifiedSnapshots = new Map<string, StatIndexSnapshot>();
 
   /**
-   * Advances whenever a refresh drops a scope's cached resolutions, so a
-   * resolution computed against the older listing cannot be written back.
+   * Advances when a refresh starts dropping a scope's cached resolutions and
+   * again when that drop settles, so a resolution computed against the older
+   * listing cannot be written back, and a cached resolution read across a
+   * drop is not trusted.
    */
   private resolveEpoch = 0;
+
+  /** Resolution drops whose backend deletion has not settled yet. */
+  private resolveDropsInFlight = 0;
+
+  /**
+   * Per request: the resolve epoch at which this request last trusted or
+   * wrote each resolve key. The request-scoped cache keeps what a request
+   * read for its whole lifetime, and a refresh run by another request cannot
+   * reach it, so a later hit is trusted only while that epoch is unchanged.
+   */
+  private readonly requestResolveEpochs = new WeakMap<object, Map<string, number>>();
+
+  private resolveEpochsForRequest(): Map<string, number> | undefined {
+    const requestCache = getRequestCacheContext();
+    if (!requestCache) return undefined;
+    let epochs = this.requestResolveEpochs.get(requestCache);
+    if (!epochs) {
+      epochs = new Map();
+      this.requestResolveEpochs.set(requestCache, epochs);
+    }
+    return epochs;
+  }
+
+  /**
+   * Whether a cached resolution read between `epochBefore` and now can be
+   * answered from. A read that overlapped a drop may have returned the value
+   * the drop was removing, and a value this request already held from an
+   * earlier epoch predates the latest drop. Either is refused, and stays
+   * refused for this request until a current resolution replaces it.
+   */
+  private trustCachedResolution(cacheKey: string, epochBefore: number): boolean {
+    const epochs = this.resolveEpochsForRequest();
+    const current = epochBefore === this.resolveEpoch && this.resolveDropsInFlight === 0;
+    const heldEpoch = epochs?.get(cacheKey);
+    if (!current || (heldEpoch !== undefined && heldEpoch !== this.resolveEpoch)) {
+      epochs?.set(cacheKey, -1);
+      return false;
+    }
+    epochs?.set(cacheKey, this.resolveEpoch);
+    return true;
+  }
 
   private readonly apiSearchCircuitBreaker = new ApiSearchCircuitBreaker({
     threshold: API_SEARCH_CIRCUIT_BREAKER_THRESHOLD,
@@ -139,9 +183,10 @@ export class StatOperations extends VeryfrontOperationsBase {
       false;
     if (
       generation === this.indexGeneration && resolveEpoch === this.resolveEpoch &&
-      currentScopeKey === scopeKey && !scopeInvalidated
+      this.resolveDropsInFlight === 0 && currentScopeKey === scopeKey && !scopeInvalidated
     ) {
       this.cache.set(cacheKey, value);
+      this.resolveEpochsForRequest()?.set(cacheKey, resolveEpoch);
     }
   }
 
@@ -456,7 +501,13 @@ export class StatOperations extends VeryfrontOperationsBase {
         // not-found among them would keep hiding a file this refresh found.
         // Unknown previous contents count as changed.
         this.resolveEpoch += 1;
-        await this.cache.deleteByPrefixAsync(`${scopeKey}:resolve:`);
+        this.resolveDropsInFlight += 1;
+        try {
+          await this.cache.deleteByPrefixAsync(`${scopeKey}:resolve:`);
+        } finally {
+          this.resolveDropsInFlight -= 1;
+          this.resolveEpoch += 1;
+        }
       }
     }
 
@@ -900,7 +951,10 @@ export class StatOperations extends VeryfrontOperationsBase {
     const cachedCandidate = isScopeInvalidated()
       ? undefined
       : await this.cache.getAsync<string>(cacheKey);
-    const cached = isScopeInvalidated() ? undefined : cachedCandidate;
+    const cached = isScopeInvalidated() ||
+        (cachedCandidate !== undefined && !this.trustCachedResolution(cacheKey, resolveEpoch))
+      ? undefined
+      : cachedCandidate;
     if (cached === NOT_FOUND_SENTINEL) {
       logger.debug("resolveFile cached negative result", { normalizedPath });
       return null;
