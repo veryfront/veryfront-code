@@ -1,5 +1,7 @@
+import { getRuntimeConfigurationReferenceSchema } from "../runtime/runtime-configuration-reference.ts";
 import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { getRuntimeAgentEntrypointSchema } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { getExecutorBindingSchema } from "../executor/protocol.ts";
 import {
@@ -52,6 +54,8 @@ export const getExecutorRuntimeInstallSchema = defineSchema((v) =>
     ...artifactShape(v),
     binding: getExecutorBindingSchema(),
     grant: getExecutorRuntimeGrantDataSchema(),
+    /** Trusted source selection, immutable for this installation. */
+    agentEntrypoint: getRuntimeAgentEntrypointSchema().optional(),
     /** Trusted ownership metadata for selected host tools, independent of source listings. */
     platformToolSourceIds: v.array(getExecutorToolIdSchema()).max(128).optional(),
     platformHostTools: v.array(
@@ -121,12 +125,43 @@ export const getExecutorRuntimeInstallSchema = defineSchema((v) =>
   )
 );
 
+/** Explicit signed-run authority; neither HTTP nor agent/tool grants imply this profile. */
+export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
+  v.object({
+    ...artifactShape(v),
+    mode: v.literal("project-runs"),
+    binding: getExecutorBindingSchema(),
+    runId: v.string().min(1).max(256),
+    canonicalRunId: v.string().uuid(),
+    attemptId: v.string().uuid(),
+    requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
+    kind: v.enum(["task", "workflow"] as const),
+    target: v.string().min(1).max(512),
+    runtimeConfiguration: getRuntimeConfigurationReferenceSchema(),
+  }).strict().refine(
+    (input) =>
+      input.owner.scopeKind === "project" && input.source.type === "release" &&
+      input.runtimeConfiguration.projectId === input.owner.projectId &&
+      input.runtimeConfiguration.releaseId === input.source.releaseId &&
+      input.target.startsWith(`${input.kind}:`) && input.target.length > input.kind.length + 1,
+    "Invalid captured project run authority",
+  )
+);
+export type ExecutorProjectRunInstall = InferSchema<
+  ReturnType<typeof getExecutorProjectRunInstallSchema>
+>;
+
 /** Project-only installation. Host capabilities and private runtime state stay on the broker. */
 export const getExecutorProjectToolInstallSchema = defineSchema((v) =>
   v.object({
     ...artifactShape(v),
     mode: v.literal("project-tools"),
     binding: getExecutorBindingSchema(),
+    projectExecutionConfiguration: v.object({
+      version: v.literal(1),
+      reference: getRuntimeConfigurationReferenceSchema(),
+    }).strict().optional(),
+    agentEntrypoint: getRuntimeAgentEntrypointSchema().optional(),
     context: v.object({
       agentId: getExecutorDiscoveryIdSchema(),
       projectId: getExecutorDiscoveryIdSchema().nullable(),
@@ -143,6 +178,10 @@ export const getExecutorProjectToolInstallSchema = defineSchema((v) =>
     limits: getExecutorToolLimitsSchema().optional(),
   }).strict().refine(
     (input) =>
+      (!input.projectExecutionConfiguration ||
+        (input.owner.scopeKind === "project" && input.source.type === "release" &&
+          input.projectExecutionConfiguration.reference.projectId === input.owner.projectId &&
+          input.projectExecutionConfiguration.reference.releaseId === input.source.releaseId)) &&
       new Set(input.allowedToolNames).size === input.allowedToolNames.length &&
       (input.context.projectId !== null ||
         (input.owner.scopeKind === "global" && input.context.projectSlug === undefined &&

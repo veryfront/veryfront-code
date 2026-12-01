@@ -20,6 +20,13 @@ export interface ContentContextProvider {
       updated_at?: string;
     }> | undefined
   >;
+  /**
+   * When the API last confirmed the listing `getFileList` just returned, as an
+   * epoch millisecond timestamp. Matched by array identity, so a listing the
+   * provider cannot vouch for -- or one replaced since it was returned --
+   * answers `undefined` and earns no absence authority.
+   */
+  getFileListVerifiedAt?: (files: readonly unknown[]) => number | undefined;
   hasCachedFileList?: () => Promise<boolean>;
   getSourceSnapshotVersion?: () => number | undefined;
   getSourceSnapshotIdentity?: () => string | undefined;
@@ -56,7 +63,23 @@ function getSnapshotIdentity(ctx: ResolvedContentContext | null | undefined): st
   return `release:${ctx.projectSlug}:${ctx.releaseId ?? ""}`;
 }
 
-export async function loadAllProjectFiles({
+export interface VerifiedProjectFiles {
+  files: ProjectFile[];
+  /**
+   * When the API last confirmed `files`, or 0 when that is unknown (a listing
+   * served from a cache that does not record it). Only a known time may open
+   * an absence-authority window.
+   */
+  verifiedAt: number;
+}
+
+export async function loadAllProjectFiles(
+  options: LoadAllProjectFilesOptions,
+): Promise<ProjectFile[]> {
+  return (await loadVerifiedProjectFiles(options)).files;
+}
+
+export async function loadVerifiedProjectFiles({
   client,
   cache,
   contextProvider,
@@ -65,7 +88,7 @@ export async function loadAllProjectFiles({
   contentContext,
   snapshotRetryCount = 0,
   forceRefresh = false,
-}: LoadAllProjectFilesOptions): Promise<ProjectFile[]> {
+}: LoadAllProjectFilesOptions): Promise<VerifiedProjectFiles> {
   const snapshotVersion = contextProvider?.getSourceSnapshotVersion?.();
   const cacheStart = performance.now();
   const ctx = contentContext === undefined ? contextProvider?.getContentContext() : contentContext;
@@ -88,7 +111,13 @@ export async function loadAllProjectFiles({
       cacheMs,
       fileCount: adapterFiles.length,
     });
-    return adapterFiles as ProjectFile[];
+    const verifiedAt = contextProvider?.getFileListVerifiedAt?.(adapterFiles);
+    return {
+      files: adapterFiles as ProjectFile[],
+      verifiedAt: typeof verifiedAt === "number" && Number.isFinite(verifiedAt)
+        ? Math.min(verifiedAt, Date.now())
+        : 0,
+    };
   }
 
   const cacheKey = buildFileListCacheKey(ctx);
@@ -109,7 +138,8 @@ export async function loadAllProjectFiles({
       cacheMs,
       fileCount: cached.length,
     });
-    return cached;
+    // The fallback cache does not record when its listing was fetched.
+    return { files: cached, verifiedAt: 0 };
   }
 
   logger.warn("getAllFilesRaw - cache MISS, fetching from API", {
@@ -123,6 +153,8 @@ export async function loadAllProjectFiles({
     cacheKey,
   });
 
+  // Date the listing by when the request started, never by when it returned.
+  const fetchStartedAt = Date.now();
   const files = await withRetryOnTransient(
     () =>
       isPublished
@@ -154,7 +186,7 @@ export async function loadAllProjectFiles({
       invalidated,
     });
     if (snapshotRetryCount < MAX_SNAPSHOT_RETRIES) {
-      return await loadAllProjectFiles({
+      return await loadVerifiedProjectFiles({
         client,
         cache,
         contextProvider,
@@ -172,9 +204,9 @@ export async function loadAllProjectFiles({
       cacheKey,
       snapshotRetryCount,
     });
-    return files;
+    return { files, verifiedAt: 0 };
   }
 
   if (!skipPersistentCache) cache.set(cacheKey, files);
-  return files;
+  return { files, verifiedAt: fetchStartedAt };
 }

@@ -1113,4 +1113,73 @@ describe("file list fan-out (issue inbox#32)", () => {
       "only poke ingestion lists; the read reuses that listing",
     );
   });
+
+  it("keeps branch absence authority when the listing comes from the cache", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter, counts } = await createDraftAdapter(files);
+    const internals = adapter as unknown as {
+      cache: { set: (key: string, value: unknown) => void };
+      getCurrentFileListCacheKey: () => string | undefined;
+      statOps: { isIndexAuthoritative(): boolean };
+    };
+    // Written by another credential or another pod: cached, never retained here.
+    internals.cache.set(
+      internals.getCurrentFileListCacheKey()!,
+      files.map((file) => ({ ...file })),
+    );
+
+    assertEquals(await adapter.exists("components/Missing.tsx"), false);
+    assertEquals(await adapter.exists("components/Other.tsx"), false);
+    assertEquals(internals.statOps.isIndexAuthoritative(), true);
+    assertEquals(counts.listingRequests, 0, "absent branch probes must not search or relist");
+  });
+
+  it("dates only its own retained listing, from when the fetch started", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter } = await createDraftAdapter(files);
+    const client = adapter.getClient() as unknown as {
+      listAllFiles: () => Promise<Array<{ path: string; content?: string }>>;
+    };
+    const listAllFiles = client.listAllFiles;
+    let fetchCalledAt = 0;
+    client.listAllFiles = async () => {
+      fetchCalledAt = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return await listAllFiles();
+    };
+    const internals = adapter as unknown as {
+      clearRetainedFileList: () => void;
+      statOps: {
+        contextProvider: {
+          getFileList: () => Promise<Array<{ path: string }> | undefined>;
+          getFileListVerifiedAt: (files: readonly unknown[]) => number | undefined;
+        };
+      };
+    };
+    const provider = internals.statOps.contextProvider;
+
+    const warmed = await provider.getFileList();
+    assertEquals(Array.isArray(warmed), true, "the warmup must return a listing");
+    const verifiedAt = provider.getFileListVerifiedAt(warmed!);
+    assertEquals(typeof verifiedAt, "number", "the retained warmup listing is dated");
+    assertEquals(
+      verifiedAt! <= fetchCalledAt,
+      true,
+      "the listing is confirmed as of the fetch start, not when it was applied",
+    );
+    assertEquals(
+      provider.getFileListVerifiedAt(warmed!.map((file) => ({ ...file }))),
+      undefined,
+      "an equal listing the adapter did not retain is not vouched for",
+    );
+
+    internals.clearRetainedFileList();
+    const cached = await provider.getFileList();
+    assertEquals(Array.isArray(cached), true, "the listing is still cached");
+    assertEquals(
+      provider.getFileListVerifiedAt(cached!),
+      undefined,
+      "a listing read back from the cache has no verified time",
+    );
+  });
 });

@@ -4,15 +4,13 @@ import {
   normalizeVeryfrontApiBaseUrl,
   resolveVeryfrontInferenceApiBaseUrlFromHostEnv,
 } from "#veryfront/platform/cloud/resolver.ts";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import {
   createVeryfrontApiOriginBoundOutboundFetch,
   HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV,
-  HOST_INTERNAL_EGRESS_OVERRIDE_ENV,
   isHostAllowedInternalProviderOrigin,
+  isHostInternalEgressOverrideEnabled,
 } from "#veryfront/security/http/outbound-fetch.ts";
-import { isInternalEgressOverrideEnabled } from "#veryfront/security/sandbox/worker-egress-guard.ts";
 import {
   assertNativeRequestProcessing,
   createNativeRequest,
@@ -199,7 +197,7 @@ export function requireSecureInferenceApiBaseUrl(value: string): void {
   if (
     readNativeURLString(url, URLProtocolGet) !== "https:" && !loopback &&
     !isHostAllowedInternalProviderOrigin(url) &&
-    !isInternalEgressOverrideEnabled(getHostEnv(HOST_INTERNAL_EGRESS_OVERRIDE_ENV))
+    !isHostInternalEgressOverrideEnabled()
   ) {
     throw CONFIG_INVALID.create({
       detail:
@@ -311,11 +309,19 @@ export function assertVeryfrontCloudModelListed(provider: string, upstreamModelI
 export function requireVeryfrontCloudBootstrap(
   apiTokenOverride?: string,
   inferenceApiBaseUrlOverride?: string,
+  projectSlugOverride?: string,
 ): {
   apiBaseUrl: string;
   apiToken: string;
   projectSlug?: string;
 } {
+  if (
+    projectSlugOverride !== undefined &&
+    (typeof projectSlugOverride !== "string" || projectSlugOverride.length > 256 ||
+      !/^[\x21-\x7e]*$/.test(projectSlugOverride))
+  ) {
+    throw new TypeError("Invalid inference project scope");
+  }
   const bootstrap = getVeryfrontCloudBootstrap();
   const normalizedInferenceApiBaseUrlOverride = inferenceApiBaseUrlOverride === undefined
     ? undefined
@@ -345,7 +351,7 @@ export function requireVeryfrontCloudBootstrap(
   return {
     apiBaseUrl,
     apiToken,
-    projectSlug: bootstrap.projectSlug,
+    projectSlug: projectSlugOverride ?? bootstrap.projectSlug,
   };
 }
 

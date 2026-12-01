@@ -36,7 +36,10 @@ import {
   rotateHostedPlatformDependencyCredential,
   transferHostedPlatformDependencies,
 } from "./platform-dependency-credential.ts";
-import { isCanonicalFileMutationTool } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  isCanonicalFileMutationTool,
+  isRunEventWriterTool,
+} from "#veryfront/tool/platform-tool-policy.ts";
 import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
@@ -172,13 +175,15 @@ export function bindHostedToolRunAuthorization(
   request: ParsedHostedChatRequest,
 ): void {
   const authority = credentials.get(request);
+  const approvalRunId = hostedTerminalCanonicalRunId(request);
   if (
     !authority?.projectId || authority.projectId !== target.projectId ||
-    authority.runId !== target.runId || !hostedTerminalCanonicalRunId(request)
+    authority.runId !== target.runId || !approvalRunId
   ) return;
   registerHostedToolRunAuthorization(target, {
     projectId: authority.projectId,
     runId: authority.runId,
+    approvalRunId,
   });
 }
 
@@ -255,11 +260,13 @@ export function hostedTerminalToolSourceFactory(
     // sources reuse the protocol and header annotations it records.
     const shared = shareRemoteMCPProtocolState(config);
     const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
-    // Project mutations by the verified current run need its exact-run event authority.
+    // Project calls by the verified current run, reads included, carry its exact-run
+    // event authority so that project mutations are accepted. Run event log tools
+    // stay runtime-only.
     const isCurrentRunProjectCall = (name: string, context: ToolExecutionContext | undefined) =>
       !!authority.eventToken && context?.projectId === authority.projectId &&
       context.runId === authority.runId && hasCurrentTerminalRunCredentialAuthority(context) &&
-      name !== "create_run" && name !== "veryfront__create_run";
+      name !== "create_run" && name !== "veryfront__create_run" && !isRunEventWriterTool(name);
     const mutation = authority.eventToken
       ? fallback({
         ...shared,
@@ -764,7 +771,12 @@ export function runWithWorkflowChildInference<T>(
 /** Create inference transport only from this inherited child's private admission authority. */
 export function hostedInheritedInferenceModelResolver(
   descriptor: HostedTerminalDescriptor,
-  options: { projectModels?: boolean; signal?: AbortSignal } = {},
+  options: {
+    projectModels?: boolean;
+    signal?: AbortSignal;
+    /** Host-configured inference origin, when it differs from the run API origin. */
+    inferenceApiBaseUrl?: string;
+  } = {},
 ) {
   const authority = credentials.get(descriptor);
   if (!authority) return undefined;
@@ -774,7 +786,7 @@ export function hostedInheritedInferenceModelResolver(
   const resolver = createVeryfrontCloudInferenceModelResolver(
     () => readInheritedInferenceCredential(descriptor),
     {
-      apiBaseUrl: authority.apiUrl,
+      apiBaseUrl: options.inferenceApiBaseUrl ?? authority.apiUrl,
       assertParentActive: () => options.signal?.throwIfAborted(),
     },
   );

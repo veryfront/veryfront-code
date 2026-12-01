@@ -1,3 +1,8 @@
+import {
+  PROJECT_TOOL_APPROVAL_DECISION,
+  PROJECT_TOOL_APPROVAL_REQUEST,
+} from "./project-tool-approval.ts";
+import { executorSourcePolicyOperation } from "./executor-discovery-schema.ts";
 import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -13,10 +18,12 @@ import { verifyHostedRuntimeSourceBinding } from "./runtime-source-binding.ts";
 import {
   type ExecutorArtifactManifest,
   type ExecutorHttpInstall,
+  type ExecutorProjectRunInstall,
   type ExecutorProjectToolInstall,
   type ExecutorRuntimeInstall,
   getExecutorArtifactManifestSchema,
   getExecutorHttpInstallSchema,
+  getExecutorProjectRunInstallSchema,
   getExecutorProjectToolInstallSchema,
   getExecutorRuntimeInstallSchema,
   parseExecutorInstallation,
@@ -45,6 +52,8 @@ const projectToolOperationModes = {
   "tool.execute": "stream",
 } as const;
 
+const projectRunOperationModes = { "project.run.execute": "stream" } as const;
+
 const httpOperationModes = { "http.request": "stream" } as const;
 
 type InstallationIdentity = {
@@ -69,6 +78,13 @@ type InstallationOptions =
       context: ExecutorOperationContext,
     ): Promise<InstalledExecutorRuntime>;
   } | {
+    mode: "project-runs";
+    install(
+      input: ExecutorProjectRunInstall,
+      signal: AbortSignal,
+      context: ExecutorOperationContext,
+    ): Promise<InstalledExecutorRuntime>;
+  } | {
     mode: "project-tools";
     install(
       input: ExecutorProjectToolInstall,
@@ -77,23 +93,47 @@ type InstallationOptions =
     ): Promise<InstalledExecutorRuntime>;
   });
 
+function operationModesForProfile(mode: InstallationOptions["mode"]) {
+  if (mode === "http") return httpOperationModes;
+  if (mode === "project-runs") return projectRunOperationModes;
+  if (mode === "project-tools") return projectToolOperationModes;
+  return runtimeOperationModes;
+}
+
 /**
  * Executor-only installation gate. Register its fixed map before starting the
  * authenticated bootstrap; project discovery belongs exclusively in install().
  * The broker remains authoritative for grants and operation phases.
  */
 export function createExecutorRuntimeInstallation(options: InstallationOptions) {
-  const operationModes = options.mode === "http"
-    ? httpOperationModes
-    : options.mode === "project-tools"
-    ? projectToolOperationModes
-    : runtimeOperationModes;
+  const operationModes = operationModesForProfile(options.mode);
   const operationEntries = Object.entries(operationModes);
+  const optionalEntries = options.mode === "http" || options.mode === "project-runs" ? [] : [
+    [executorSourcePolicyOperation, "unary"] as const,
+    ...(options.mode === "project-tools"
+      ? [
+        [PROJECT_TOOL_APPROVAL_DECISION, "unary"] as const,
+        [PROJECT_TOOL_APPROVAL_REQUEST, "unary"] as const,
+      ]
+      : []),
+  ];
+  const exposedEntries = [...operationEntries, ...optionalEntries];
   const prepareInstallation = (() => {
     if (options.mode === "http") {
       const install = options.install;
       return (value: unknown, context: ExecutorOperationContext) => {
         const input = parseExecutorInstallation(getExecutorHttpInstallSchema(), value);
+        return {
+          input,
+          start: (signal: AbortSignal): Promise<InstalledExecutorRuntime> =>
+            apply(install, options, [input, signal, context]),
+        };
+      };
+    }
+    if (options.mode === "project-runs") {
+      const install = options.install;
+      return (value: unknown, context: ExecutorOperationContext) => {
+        const input = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), value);
         return {
           input,
           start: (signal: AbortSignal): Promise<InstalledExecutorRuntime> =>
@@ -235,8 +275,8 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
       }
     },
   });
-  for (let index = 0; index < operationEntries.length; index++) {
-    const name = operationEntries[index]![0], mode = operationEntries[index]![1];
+  for (let index = 0; index < exposedEntries.length; index++) {
+    const name = exposedEntries[index]![0], mode = exposedEntries[index]![1];
     if (mode === "unary") {
       operations.set(name, {
         mode,

@@ -6,9 +6,9 @@
  */
 
 import { VeryfrontError } from "veryfront/errors";
-import { agentRegistry } from "#veryfront/agent/composition/index.ts";
-import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
-import { resolveRuntimeModel } from "#veryfront/agent/runtime/model-resolution.ts";
+import { agentRegistry } from "veryfront/agent/composition";
+import { getAgentExecutionConfig } from "#cli/agent-execution-config";
+import { resolveRuntimeModel } from "#cli/agent-model-resolution";
 import { defaultModelKeyMismatchLine } from "../../shared/inference-setup.ts";
 import { defaultModelMismatchKeys, type InferenceEnvironment } from "./inference-status.ts";
 

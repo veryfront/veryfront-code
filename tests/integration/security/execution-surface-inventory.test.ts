@@ -178,7 +178,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
-    guards: 4,
+    guards: 5,
   },
   "src/server/handlers/request/runtime-capabilities.handler.ts": {
     surface: "Selected-agent capability advertisement requires project execution isolation",
@@ -226,7 +226,8 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/runtime-handler/index.ts": {
     surface: "Root middleware and hosted ingress",
-    guards: 5,
+    // Includes the managed-agent ingress startup posture guard.
+    guards: 8,
   },
   "src/server/runtime-handler/project-middleware.ts": {
     surface: "Project middleware",

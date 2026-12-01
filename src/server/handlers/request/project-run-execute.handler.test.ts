@@ -1,3 +1,11 @@
+import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
+import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
+import { createHash as hashCapturedTaskBody } from "node:crypto";
+import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
+import {
+  getExecutorProjectRunInstallSchema,
+  parseExecutorInstallation,
+} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import { createInMemoryHostRuntime } from "#veryfront/platform/compat/process.ts";
 import { getServiceRuntimeIdentity } from "#veryfront/agent/service/runtime-identity.ts";
@@ -137,6 +145,20 @@ function canonicalKnowledgeIndexResponse(
   return undefined;
 }
 
+/** Answers knowledge ingest's exact-path read of a target file: the published content, else 404. */
+function knowledgeTargetReadResponse(
+  url: string,
+  published: ReadonlyMap<string, string> = new Map(),
+): Response | undefined {
+  const parsed = new URL(url);
+  if (parsed.searchParams.get("exact_path") !== "true") return undefined;
+  const path = decodeURIComponent(parsed.pathname.split("/files/")[1] ?? "");
+  const content = published.get(path);
+  return content === undefined
+    ? Response.json({ error: "File not found" }, { status: 404 })
+    : Response.json({ path, content, version_id: canonicalKnowledgeFixtureReceipt.version_id });
+}
+
 async function canonicalKnowledgePublicationResponse(
   path: string,
   init: RequestInit | undefined,
@@ -245,32 +267,31 @@ Deno.test("uploadEvalReportToProjectFiles uses ordinary runtime API client witho
     config: { eval_id: "eval:deep-research" },
   };
   let uploads = 0;
-  _setEnvironmentConfigForTesting({ apiBaseUrl: "http://self-hosted-api.example.test:8787" });
-  const path = await withMockFetch((url, init) => {
-    const options = observeFetchRequestInit(init);
-    assertStringIncludes(String(url), "http://self-hosted-api.example.test:8787/");
-    assertEquals(options.method, "PUT");
-    assertEquals(new Headers(options.headers).get("x-veryfront-run-event-token"), null);
-    uploads++;
-    return Promise.resolve(
-      Response.json({
-        path: "evals/reports/deep-research/run_eval_report_http_without_writer.json",
-      }),
-    );
-  }, async () => {
-    try {
-      return await uploadEvalReportToProjectFiles({
+  // The host configures its own HTTP API; the ordinary client accepts it.
+  const path = await withEnv({
+    VERYFRONT_API_BASE_URL: "http://self-hosted-api.example.test:8787",
+    VERYFRONT_API_URL: "",
+  }, () =>
+    withMockFetch((url, init) => {
+      const options = observeFetchRequestInit(init);
+      assertStringIncludes(String(url), "http://self-hosted-api.example.test:8787/");
+      assertEquals(options.method, "PUT");
+      assertEquals(new Headers(options.headers).get("x-veryfront-run-event-token"), null);
+      uploads++;
+      return Promise.resolve(
+        Response.json({
+          path: "evals/reports/deep-research/run_eval_report_http_without_writer.json",
+        }),
+      );
+    }, () =>
+      uploadEvalReportToProjectFiles({
         request,
         ctx: createCtx("unused-public-key"),
         req,
         report,
         projectReference: "proj-1",
         reportPath: "evals/reports/deep-research/run_eval_report_http_without_writer.json",
-      });
-    } finally {
-      _resetEnvironmentConfig();
-    }
-  });
+      })));
   assertEquals(uploads, 1);
   assertEquals(
     path,
@@ -1385,6 +1406,57 @@ describe("workflow capability transport boundary", () => {
 });
 
 describe("server/handlers/request/project-run-execute.handler", () => {
+  for (
+    const [scenario, reasonCode, phase, status] of [
+      ["invalid_input", "invalid_input", "parse_request", 400],
+      ["unsupported_protocol", "control_plane_rejected", "parse_request", 400],
+      ["invalid_json", "unexpected_refusal", "parse_request", 400],
+      ["missing_signature", "control_plane_rejected", "verify_signature", 401],
+      ["setup_failure", "unexpected_refusal", "setup_execution", 400],
+    ] as const
+  ) {
+    it(`logs a safe reason when execute refuses ${scenario}`, async () => {
+      const entries: Array<{ level: string; context?: Record<string, unknown> }> = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.message === "Project run execute refused") entries.push(entry);
+      });
+      try {
+        const signed = await signedRequest("/api/control-plane/runs/run_refused/execute", {
+          runId: "run_refused",
+          projectId: "proj-1",
+          kind: "task",
+          target: scenario === "invalid_input" ? "invalid-private-target" : "task:eval",
+          ...(scenario === "unsupported_protocol" ? { schema_snapshot_protocol: 2 } : {}),
+          input: { secret: "private-input-must-not-be-logged" },
+        });
+        const request = scenario === "invalid_json"
+          ? new Request(signed.request.url, { method: "POST", body: "private-invalid-json" })
+          : signed.request;
+        if (scenario === "missing_signature") {
+          request.headers.delete("x-veryfront-control-plane-jws");
+        }
+        const handler = new ProjectRunExecuteHandler(createDeps({
+          ...(scenario === "setup_failure"
+            ? {
+              now: () => {
+                throw new Error("private-setup-error");
+              },
+            }
+            : {}),
+        }));
+        const result = await handler.handle(request, createCtx(signed.publicKeyPem));
+        assertExists(result.response);
+        assertEquals(result.response.status, status);
+        assertEquals(entries.map(({ level, context }) => ({ level, context })), [{
+          level: "warn",
+          context: { reasonCode, phase, status },
+        }]);
+      } finally {
+        unsubscribe();
+      }
+    });
+  }
+
   for (
     const target of [
       "knowledge-ingest",
@@ -3778,6 +3850,15 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       const result = await withMockFetch(
         async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
+          if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+            return Response.json({
+              status: "matched",
+              path: "knowledge/topic.md",
+              version_id: canonicalKnowledgeFixtureReceipt.version_id,
+            });
+          }
+          const targetRead = knowledgeTargetReadResponse(url);
+          if (targetRead) return targetRead;
           if (new URL(url).pathname === `/runs/${body.canonicalRunId}/events`) {
             assertEquals(
               new Headers(observeFetchRequestInit(init).headers).get("authorization"),
@@ -3899,6 +3980,15 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       });
       await withMockFetch(async (input, init) => {
         const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+          return Response.json({
+            status: "matched",
+            path: "knowledge/topic.md",
+            version_id: canonicalKnowledgeFixtureReceipt.version_id,
+          });
+        }
+        const targetRead = knowledgeTargetReadResponse(url);
+        if (targetRead) return targetRead;
         const observation = respondObservation(url, init);
         if (observation) return observation;
         if (url.endsWith("/cancellation-ack")) {
@@ -4078,6 +4168,18 @@ describe("server/handlers/request/project-run-execute.handler", () => {
   for (const cancel of [false, true]) {
     it(`executes retained-source ingestion through publication and full retry (cancel: ${cancel})`, async () => {
       const sources = ["first", "second", "third"];
+      const paths = new Map(
+        await Promise.all(
+          sources.map(async (name) =>
+            [
+              name,
+              `knowledge/source-${await computeHash(
+                JSON.stringify(["upload", `uploads/${name}.md`]),
+              )}.md`,
+            ] as const
+          ),
+        ),
+      );
       const outputs = new Map<string, string>();
       const publishedChecksums = new Map<string, string>();
       const attempts: string[] = [];
@@ -4113,6 +4215,23 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       };
       await withMockFetch(async (input, init) => {
         const url = input instanceof Request ? input.url : String(input);
+        if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+          assertEquals(new URL(url).searchParams.get("branch_id"), "branch-retained");
+          const request = requestJsonBody(init);
+          const resource = request?.resource;
+          const name = sources.find((source) => resource === `uploads/${source}.md`);
+          assertExists(name);
+          assertEquals(request?.source_key, JSON.stringify(["upload", `uploads/${name}.md`]));
+          const path = paths.get(name);
+          assertExists(path);
+          return Response.json(
+            outputs.has(path)
+              ? { status: "matched", path, version_id: canonicalKnowledgeFixtureReceipt.version_id }
+              : { status: "absent" },
+          );
+        }
+        const targetRead = knowledgeTargetReadResponse(url, outputs);
+        if (targetRead) return targetRead;
         const observation = respondObservation?.(url, init);
         if (observation) return observation;
         const indexed = canonicalKnowledgeIndexResponse(url, init, publishedChecksums);
@@ -4135,8 +4254,18 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         assertEquals(destination.searchParams.get("branch_id"), "branch-retained", url);
         const path = decodeURIComponent(destination.pathname.split("/files/")[1] ?? "");
         assertStringIncludes(path, "knowledge/");
+        const publication = requestJsonBody(init);
+        if (outputs.has(path)) {
+          assertEquals(
+            publication?.required_version_id,
+            canonicalKnowledgeFixtureReceipt.version_id,
+          );
+          assertEquals(publication?.expected_version_id, undefined);
+        } else {
+          assertEquals(publication?.expected_absent, true);
+        }
         attempts.push(path);
-        if (firstAttempt && path.endsWith("second.md")) {
+        if (firstAttempt && path === paths.get("second")) {
           if (cancel) {
             const signal = observeFetchRequestInit(init).signal;
             assertExists(signal);
@@ -4165,7 +4294,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         assertEquals(failed.success, false);
         if (cancel) {
           assertStringIncludes(failed.error, "Run cancelled");
-          assertEquals(attempts, ["knowledge/first.md", "knowledge/second.md"]);
+          const firstPath = paths.get("first");
+          const secondPath = paths.get("second");
+          assert(firstPath);
+          assert(secondPath);
+          assertEquals(attempts, [firstPath, secondPath]);
           assertEquals(outputs.size, 1);
           assertEquals(stoppedAcknowledgements, 1);
         } else {
@@ -4180,10 +4313,15 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         assertEquals(retried.success, true, JSON.stringify(retried));
         assertEquals(retried.result.summary.ingested_count, 3);
         assertEquals(outputs.size, 3);
-        for (const [path, content] of previous) assertEquals(outputs.get(path), content);
+        // A retry rewrites the same document; only its ingest time moves.
+        const withoutIngestTime = (content?: string) =>
+          content?.replace(/^(timestamp|added): .*$/gm, "$1: <ingest time>");
+        for (const [path, content] of previous) {
+          assertEquals(withoutIngestTime(outputs.get(path)), withoutIngestTime(content));
+        }
         for (const name of sources) {
           assertStringIncludes(
-            outputs.get(`knowledge/${name}.md`) ?? "",
+            outputs.get(paths.get(name) ?? "") ?? "",
             `Retained source ${name}.`,
           );
         }
@@ -6624,6 +6762,67 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(executed, true);
   });
 
+  for (
+    const allowedToolsCase of [
+      { name: "omits the tool allowlist when the eval sets none", config: {}, expected: undefined },
+      {
+        name: "keeps an explicit empty tool allowlist",
+        config: { allowed_tools: [] },
+        expected: [],
+      },
+      {
+        name: "forwards a named tool allowlist",
+        config: { allowedTools: ["lookup"] },
+        expected: ["lookup"],
+      },
+    ]
+  ) {
+    it(`${allowedToolsCase.name} on an eval run`, async () => {
+      const definition = evalAgent({
+        id: "eval:deep-research",
+        target: "agent:researcher",
+        dataset: datasets.inline([{ id: "q1", input: "France capital?" }]),
+      });
+      let receivedConfig: { allowedTools?: string[] } | undefined;
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: runTaskDefinition,
+        findEvalById: async () => ({
+          id: "eval:deep-research",
+          name: "Deep research quality",
+          filePath: "evals/deep-research.eval.ts",
+          exportName: "default",
+          definition,
+        }),
+        createEvalAgentAdapter: (config) => {
+          receivedConfig = config;
+          return async () => ({ text: "Paris" });
+        },
+      }));
+      const { request, publicKeyPem } = await signedRequest(
+        "/api/control-plane/runs/run_eval_allowed_tools/execute",
+        {
+          runId: "run_eval_allowed_tools",
+          kind: "task",
+          target: "task:eval",
+          projectId: "proj-1",
+          config: { eval_id: "eval:deep-research", ...allowedToolsCase.config },
+        },
+        { "x-token": "runtime-token" },
+      );
+
+      const result = await handler.handle(request, createCtx(publicKeyPem));
+
+      assertExists(result.response);
+      assertEquals((await result.response.json()).success, true);
+      assertExists(receivedConfig);
+      assertEquals(
+        Object.hasOwn(receivedConfig, "allowedTools"),
+        allowedToolsCase.expected !== undefined,
+      );
+      assertEquals(receivedConfig.allowedTools, allowedToolsCase.expected);
+    });
+  }
+
   it("parses the eval step ceiling with intrinsics captured before project discovery", async () => {
     const definition = evalAgent({
       id: "eval:deep-research",
@@ -6824,9 +7023,9 @@ describe("server/handlers/request/project-run-execute.handler", () => {
 
   it("runs local eval AG-UI requests through discovered source agents", async () => {
     let capturedContext: Record<string, unknown> | undefined;
-    // Control-plane eval runs carry a runtime ceiling, so the run streams
-    // through a framework-rebuilt restricted agent rather than through the
-    // source agent's own stream implementation.
+    // This eval sets an explicit empty tool allowlist, a runtime ceiling, so
+    // the run streams through a framework-rebuilt restricted agent rather than
+    // through the source agent's own stream implementation.
     const sourceAgent = createStreamingAgent("researcher", "Paris", {
       promptTokens: 12,
       completionTokens: 8,
@@ -6876,7 +7075,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       target: "task:eval",
       projectId: "proj-1",
       runtimeAgUiEndpoint: "http://localhost:4311/api/ag-ui",
-      config: { eval_id: "eval:deep-research" },
+      config: { eval_id: "eval:deep-research", allowed_tools: [] },
     };
     const { request, publicKeyPem } = await signedRequest(
       "/api/control-plane/runs/run_eval_source_agent/execute",
@@ -7345,6 +7544,325 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     }
   });
 
+  it("restricts a local source agent run to an eval case's own allowed tools", async () => {
+    let sourceAgentStreamCalls = 0;
+    let observedToolNames: string[] | undefined;
+    const sourceAgent = createStreamingAgent("researcher", "Paris", undefined, () => {
+      sourceAgentStreamCalls += 1;
+    });
+    agentRegistry.register("researcher", {
+      ...sourceAgent,
+      config: {
+        ...sourceAgent.config,
+        tools: {
+          eval_case_lookup: tool({
+            id: "eval_case_lookup",
+            description: "Allowed by the eval case.",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: () => Promise.resolve("ok"),
+          }),
+          eval_case_delete: tool({
+            id: "eval_case_delete",
+            description: "Not allowed by the eval case.",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: () => Promise.resolve("ok"),
+          }),
+        },
+        resolveModelTransport: () =>
+          Promise.resolve({
+            model: createEvalTransportModel({
+              text: "Paris",
+              onCall: (options) => {
+                observedToolNames = (options.tools ?? [])
+                  .map((definition) => definition.name)
+                  .toSorted();
+              },
+            }),
+          }),
+      } as Agent["config"],
+    });
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      runTask: runTaskDefinition,
+      findEvalById: async (target) =>
+        target === "eval:deep-research"
+          ? {
+            id: "eval:deep-research",
+            name: "Deep research quality",
+            filePath: "evals/deep-research.eval.ts",
+            exportName: "default",
+            definition: evalAgent({
+              id: "eval:deep-research",
+              target: "agent:researcher",
+              dataset: datasets.inline([
+                {
+                  id: "q1",
+                  input: { prompt: "France capital?", allowedTools: ["eval_case_lookup"] },
+                  reference: "Paris",
+                },
+              ]),
+              metrics: [metrics.answer.contains({ text: "Paris" }).gate()],
+            }),
+          }
+          : null,
+      runEval: runEvalDefinition,
+      createEvalAgentAdapter: (config) =>
+        createAgentServiceEvalAdapter({ ...config, requestTimeoutMs: 250 }),
+    }));
+    // The eval config sets no allowlist and no step ceiling.
+    const body = {
+      runId: "run_eval_case_allowed_tools",
+      kind: "task",
+      target: "task:eval",
+      projectId: "proj-1",
+      runtimeAgUiEndpoint: "http://localhost:4311/api/ag-ui",
+      config: { eval_id: "eval:deep-research" },
+    };
+    const { request, publicKeyPem } = await signedRequest(
+      "/api/control-plane/runs/run_eval_case_allowed_tools/execute",
+      body,
+      { "x-token": "runtime-token" },
+      "http://localhost:4311",
+    );
+    try {
+      const result = await withEnvValue(
+        "PORT",
+        "4311",
+        () => handler.handle(request, createCtx(publicKeyPem)),
+      );
+
+      assertExists(result.response);
+      assertEquals(result.response.status, 200);
+      assertEquals((await result.response.json()).success, true);
+      // The case's forwarded allowlist is the ceiling: only its tool reaches
+      // the model, and the source agent's unrestricted stream never runs.
+      assertEquals(observedToolNames, ["eval_case_lookup"]);
+      assertEquals(sourceAgentStreamCalls, 0);
+    } finally {
+      agentRegistry.delete("researcher");
+    }
+  });
+
+  /**
+   * Run a local eval against a source agent with three tools whose model calls
+   * the first offered tool on every step, so the run only stops at its step
+   * ceiling. Reports which tools the model was offered and how many steps ran.
+   */
+  async function runLocalEvalRestrictionCase(input: {
+    runId: string;
+    config: Record<string, unknown>;
+    caseInput: Record<string, unknown>;
+  }) {
+    let sourceAgentStreamCalls = 0;
+    let modelCalls = 0;
+    let firstCallToolNames: string[] | undefined;
+    const sourceAgent = createStreamingAgent("researcher", "Paris", undefined, () => {
+      sourceAgentStreamCalls += 1;
+    });
+    const evalTool = (id: string) =>
+      tool({
+        id,
+        description: `${id} for the eval restriction matrix.`,
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => Promise.resolve("ok"),
+      });
+    agentRegistry.register("researcher", {
+      ...sourceAgent,
+      config: {
+        ...sourceAgent.config,
+        tools: {
+          config_tool: evalTool("config_tool"),
+          case_tool: evalTool("case_tool"),
+          other_tool: evalTool("other_tool"),
+        },
+        maxSteps: 5,
+        resolveModelTransport: () =>
+          Promise.resolve({
+            model: {
+              provider: "anthropic",
+              modelId: "claude-sonnet-4-6",
+              doGenerate: () => {
+                throw new Error("Expected the streaming path");
+              },
+              doStream: (options: ModelRuntimeCallOptions) => {
+                modelCalls += 1;
+                const toolNames = (options.tools ?? [])
+                  .map((definition) => definition.name)
+                  .toSorted();
+                firstCallToolNames ??= toolNames;
+                const toolName = toolNames[0];
+                return Promise.resolve({
+                  stream: new ReadableStream<RuntimeStreamPart>({
+                    start(controller) {
+                      if (toolName === undefined) {
+                        controller.enqueue({ type: "text-delta", text: "Paris" });
+                        controller.enqueue({
+                          type: "finish",
+                          finishReason: "stop",
+                          totalUsage: null,
+                        } as RuntimeStreamPart);
+                      } else {
+                        controller.enqueue({
+                          type: "tool-call",
+                          toolCallId: `call-${modelCalls}`,
+                          toolName,
+                          input: {},
+                        } as RuntimeStreamPart);
+                        controller.enqueue({
+                          type: "finish",
+                          finishReason: "tool-calls",
+                          totalUsage: null,
+                        } as RuntimeStreamPart);
+                      }
+                      controller.close();
+                    },
+                  }),
+                });
+              },
+            } as ModelRuntime<ModelRuntimeCallOptions>,
+          }),
+      } as Agent["config"],
+    });
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      runTask: runTaskDefinition,
+      findEvalById: async (target) =>
+        target === "eval:deep-research"
+          ? {
+            id: "eval:deep-research",
+            name: "Deep research quality",
+            filePath: "evals/deep-research.eval.ts",
+            exportName: "default",
+            definition: evalAgent({
+              id: "eval:deep-research",
+              target: "agent:researcher",
+              dataset: datasets.inline([{ id: "q1", input: input.caseInput }]),
+            }),
+          }
+          : null,
+      runEval: runEvalDefinition,
+      createEvalAgentAdapter: (config) =>
+        createAgentServiceEvalAdapter({ ...config, requestTimeoutMs: 250 }),
+    }));
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${input.runId}/execute`,
+      {
+        runId: input.runId,
+        kind: "task",
+        target: "task:eval",
+        projectId: "proj-1",
+        runtimeAgUiEndpoint: "http://localhost:4311/api/ag-ui",
+        config: { eval_id: "eval:deep-research", ...input.config },
+      },
+      { "x-token": "runtime-token" },
+      "http://localhost:4311",
+    );
+    try {
+      const result = await withEnvValue(
+        "PORT",
+        "4311",
+        () => handler.handle(request, createCtx(publicKeyPem)),
+      );
+      assertExists(result.response);
+      return {
+        status: result.response.status,
+        body: await result.response.text(),
+        sourceAgentStreamCalls,
+        modelCalls,
+        firstCallToolNames,
+      };
+    } finally {
+      agentRegistry.delete("researcher");
+    }
+  }
+
+  // Every combination of an eval config allowlist (unset, named or explicitly
+  // empty), an eval config step ceiling and an eval case allowlist and step
+  // ceiling. Each field the config leaves unset falls back to the eval case's
+  // own value, the way the hosted path's forwarded runtime overrides resolve
+  // it, so the local run is never less restricted than the most specific
+  // restriction declared for that field. A config field always wins, so an
+  // explicit empty allowlist keeps zero tools even when the case names one.
+  for (const configAllowedTools of [undefined, ["config_tool"], []]) {
+    for (const configMaxSteps of [undefined, 2]) {
+      for (const caseRestricted of [false, true]) {
+        const label = [
+          configAllowedTools === undefined
+            ? "no config allowlist"
+            : configAllowedTools.length === 0
+            ? "empty config allowlist"
+            : "config allowlist",
+          configMaxSteps ? "config step ceiling" : "no config step ceiling",
+          caseRestricted ? "case allowlist and step ceiling" : "no case restrictions",
+        ].join(", ");
+        it(`applies the most specific local eval restriction per field (${label})`, async () => {
+          const run = await runLocalEvalRestrictionCase({
+            runId: "run_eval_restriction_matrix",
+            config: {
+              ...(configAllowedTools ? { allowed_tools: configAllowedTools } : {}),
+              ...(configMaxSteps ? { max_steps: configMaxSteps } : {}),
+            },
+            caseInput: caseRestricted
+              ? { prompt: "France capital?", allowedTools: ["case_tool"], maxSteps: 3 }
+              : { prompt: "France capital?" },
+          });
+          assertEquals(run.status, 200);
+
+          const restricted = configAllowedTools !== undefined || configMaxSteps !== undefined ||
+            caseRestricted;
+          if (!restricted) {
+            // Nothing restricts the run, so the source agent streams itself.
+            assertEquals(run.sourceAgentStreamCalls, 1);
+            assertEquals(run.modelCalls, 0);
+            return;
+          }
+          assertEquals(run.sourceAgentStreamCalls, 0);
+          const expectedAllowedTools = configAllowedTools ??
+            (caseRestricted ? ["case_tool"] : undefined);
+          assertExists(run.firstCallToolNames);
+          if (expectedAllowedTools) {
+            assertEquals(run.firstCallToolNames, expectedAllowedTools);
+          } else {
+            for (const name of ["case_tool", "config_tool", "other_tool"]) {
+              assertEquals(run.firstCallToolNames.includes(name), true);
+            }
+          }
+          // With no tools offered the model answers in one step.
+          const expectedSteps = expectedAllowedTools?.length === 0
+            ? 1
+            : configMaxSteps ?? (caseRestricted ? 3 : 5);
+          assertEquals(run.modelCalls, expectedSteps);
+        });
+      }
+    }
+  }
+
+  // A malformed allowlist in the eval config must never count as unset, which
+  // would hand the run the case allowlist or the agent's full tool set.
+  for (
+    const malformed of [
+      { name: "a string", value: "lookup" },
+      { name: "an object", value: {} },
+      { name: "null", value: null },
+      { name: "a non-string entry", value: [1] },
+      { name: "an empty-string entry", value: [""] },
+      { name: "a mixed entry list", value: ["config_tool", 1] },
+    ]
+  ) {
+    for (const key of ["allowed_tools", "allowedTools"]) {
+      it(`rejects ${malformed.name} as the eval ${key} config`, async () => {
+        const run = await runLocalEvalRestrictionCase({
+          runId: "run_eval_malformed_allowlist",
+          config: { [key]: malformed.value },
+          caseInput: { prompt: "France capital?" },
+        });
+
+        // The run never reaches the agent with any tool.
+        assertEquals(run.sourceAgentStreamCalls, 0);
+        assertEquals(run.modelCalls, 0);
+        assertStringIncludes(run.body, "allowed_tools");
+      });
+    }
+  }
+
   for (
     const publicParentId of [
       "run_66666666-6666-4666-8666-666666666666",
@@ -7488,17 +8006,12 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       const agentInput = createRequest?.body?.config as Record<string, unknown>;
       // Without an eval environment context, no studio_context item is added.
       assertEquals(agentInput.context, []);
+      // The eval names no allowed tools, so the child run gets no allowlist.
       assertEquals(agentInput.forwarded_props, {
         prompt: "France capital?",
-        runtimeOverrides: {
-          allowedTools: [],
-        },
         veryfront: {
           agentId: "researcher",
           projectId: "55555555-5555-4555-8555-555555555555",
-          runtimeOverrides: {
-            allowedTools: [],
-          },
         },
       });
       assertEquals(requests[0]?.pathname, "/runs");
@@ -7682,7 +8195,6 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       prompt: "France capital?",
       model: "model-override-1",
       runtimeOverrides: {
-        allowedTools: [],
         maxSteps: 3,
       },
       veryfront: {
@@ -7690,7 +8202,6 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         projectId: "55555555-5555-4555-8555-555555555555",
         model: "model-override-1",
         runtimeOverrides: {
-          allowedTools: [],
           maxSteps: 3,
         },
       },
@@ -20620,6 +21131,123 @@ describe("knowledge ingest observation authority", () => {
   }
 });
 
+describe("knowledge ingest progress persistence", () => {
+  const progress = (phase: string) => ({
+    phase,
+    source_ordinal: 1,
+    source_count: 1,
+    source_type: "markdown",
+    progress_current: 1,
+    progress_total: 1,
+  });
+  const outcomes = [
+    { rejection: "400", keepsResult: true },
+    { rejection: "500", keepsResult: true },
+    { rejection: "network", keepsResult: true },
+    { rejection: "401", keepsResult: false },
+    { rejection: "403", keepsResult: false },
+    { rejection: "404", keepsResult: false },
+    { rejection: "409", keepsResult: false },
+  ];
+
+  for (const { rejection, keepsResult } of outcomes) {
+    it(
+      `${
+        keepsResult ? "keeps" : "fails"
+      } a completed ingest when a progress append is rejected (${rejection})`,
+      async () => {
+        const runId = "run_knowledge_progress";
+        const projectId = "77777777-7777-4777-8777-777777777777";
+        const canonicalRunId = "99999999-9999-4999-8999-999999999999";
+        let progressAttempts = 0;
+        let cursor = 0;
+        const warnings: Array<{ run_id?: string; context?: Record<string, unknown> }> = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+          if (
+            entry.message ===
+              "[project-run-execute] Advisory run event was not recorded; continuing without it"
+          ) warnings.push(entry);
+        });
+        const eventToken = createProjectRunEventToken({ runId, projectId, canonicalRunId });
+        const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+          runId,
+          projectId,
+          canonicalRunId,
+          kind: "task",
+          target: "task:knowledge-ingest",
+        }, {
+          "X-Veryfront-Inference-Token": "managed-knowledge-progress-fixture",
+          "x-veryfront-run-event-token": eventToken,
+        });
+        const ctx = createCtx(signed.publicKeyPem);
+        ctx.projectId = projectId;
+        const handler = new ProjectRunExecuteHandler(createDeps({
+          // Mirrors the executor: documents are written, then progress is flushed.
+          executeKnowledgeIngest: async () => {
+            const bridge = createKnowledgeRuntimeProgressBridge();
+            assertExists(bridge);
+            try {
+              bridge.record("info", "Progress", progress("file_processing"));
+              await bridge.flush();
+              bridge.record("info", "Progress", progress("file_completed"));
+            } finally {
+              await bridge.flush();
+            }
+            return {
+              success: true,
+              result: { kind: "knowledge_ingest" },
+              logs: null,
+              duration_ms: 0,
+            };
+          },
+        }));
+        const result = await withEnv(
+          { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+          () =>
+            withMockFetch(async (_input, init) => {
+              const events = requestJsonBody(init)?.events;
+              if (!Array.isArray(events)) throw new Error("Expected event batch");
+              if (events.some((event) => event.kind === "knowledge_ingest_progress")) {
+                progressAttempts++;
+                if (rejection === "network") throw new TypeError("connection reset");
+                return new Response(null, { status: Number(rejection) });
+              }
+              cursor += events.length;
+              return Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: events.length,
+              });
+            }, () => handler.handle(signed.request, ctx)),
+        ).finally(unsubscribe);
+        assertExists(result.response);
+        const payload = await result.response.json();
+        assertEquals(payload.success, keepsResult, JSON.stringify(payload));
+        // A rejected progress write is not retried for the rest of the run.
+        assertEquals(progressAttempts, 1);
+        if (keepsResult) {
+          // Success also proves the mandatory lane survived: a disabled lane fails the run.
+          assertEquals(payload.result, { kind: "knowledge_ingest" });
+          // The one warning names the response status, so a 400 reads apart from a 500.
+          assertEquals(warnings.length, 1);
+          assertEquals(warnings[0]?.run_id, runId);
+          assertEquals(
+            warnings[0]?.context?.status,
+            rejection === "network" ? undefined : Number(rejection),
+          );
+          return;
+        }
+        assertEquals(warnings.length, 0);
+        assertEquals(payload.result, undefined);
+        assertStringIncludes(
+          String(payload.error),
+          `Project run observation append failed (${rejection})`,
+        );
+      },
+    );
+  }
+});
+
 describe("runtime ownership actual client problem transport", () => {
   for (const surface of ["events", "heartbeats"] as const) {
     for (const authority of [true, false]) {
@@ -21042,7 +21670,22 @@ describe("project run required schema snapshot protocol", () => {
     assertEquals(order, ["ack", "client"]);
   });
 
-  for (const outcome of ["stored", "exact_replay", "mismatch_warning", "invalid", "refused"]) {
+  for (
+    const outcome of [
+      "stored",
+      "exact_replay",
+      "mismatch_warning",
+      "invalid",
+      400,
+      401,
+      403,
+      404,
+      409,
+      429,
+      500,
+      503,
+    ]
+  ) {
     it(`awaits schema capture before task callback, acknowledgment ${outcome}`, async () => {
       const runId = "run_schema_capture";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
@@ -21080,7 +21723,12 @@ describe("project run required schema snapshot protocol", () => {
           output: null,
         });
         order.push("ack");
-        if (outcome === "refused") return Response.json({}, { status: 403 });
+        if (typeof outcome === "number") {
+          return Response.json({ detail: "private-response-sentinel" }, {
+            status: outcome,
+            headers: { "x-private-diagnostic": "private-header-sentinel" },
+          });
+        }
         return Response.json({
           run_id: canonicalRunId,
           latest_event_id: 0,
@@ -21090,9 +21738,649 @@ describe("project run required schema snapshot protocol", () => {
       }, () => handler.handle(signed.request, createCtx(signed.publicKeyPem)));
       assertEquals(
         order,
-        outcome === "invalid" || outcome === "refused" ? ["ack"] : ["ack", "run"],
+        outcome === "invalid" || typeof outcome === "number" ? ["ack"] : ["ack", "run"],
       );
       assertExists(result.response);
+      const payload = await result.response.json();
+      if (typeof outcome === "number") {
+        assertEquals(payload.success, false);
+        assertEquals(payload.error, `Run schema snapshot acknowledgment failed (HTTP ${outcome})`);
+        assertEquals(order.filter((entry) => entry === "ack").length, 1);
+        assertEquals(JSON.stringify(payload).includes("private-response-sentinel"), false);
+        assertEquals(JSON.stringify(payload).includes("private-header-sentinel"), false);
+      } else if (outcome === "invalid") {
+        assertEquals(payload.error, "Run schema snapshot acknowledgment is invalid");
+      }
+    });
+  }
+});
+
+describe("project run API origin", () => {
+  const HOST_API_ORIGIN = "https://api.veryfront.com";
+  const ENV_FILE_API_ORIGIN = "https://93.184.216.34";
+
+  /** Run with an API origin that a project env file wrote into the process environment. */
+  async function withEnvFileApiOrigin<T>(run: () => Promise<T>): Promise<T> {
+    return await withEnv(
+      { VERYFRONT_API_BASE_URL: ENV_FILE_API_ORIGIN, VERYFRONT_API_URL: "" },
+      async () => {
+        markEnvFileValue("VERYFRONT_API_BASE_URL");
+        _resetEnvironmentConfig();
+        try {
+          return await run();
+        } finally {
+          clearEnvFileValueSource("VERYFRONT_API_BASE_URL");
+          _resetEnvironmentConfig();
+        }
+      },
+    );
+  }
+
+  function requestUrl(input: string | URL | Request): string {
+    return input instanceof Request ? input.url : String(input);
+  }
+
+  function assertHostApiOrigin(urls: string[]): void {
+    assertEquals(urls.length > 0, true, "the run must reach the API");
+    assertEquals(
+      urls.filter((url) => new URL(url).origin !== HOST_API_ORIGIN),
+      [],
+      "every API request uses the host-configured origin",
+    );
+  }
+
+  it("uploads an eval report to the host-configured API origin", async () => {
+    const urls: string[] = [];
+    await withEnvFileApiOrigin(() =>
+      withMockFetch((input) => {
+        urls.push(requestUrl(input));
+        return Promise.resolve(Response.json({ path: "evals/reports/report.json" }));
+      }, () =>
+        uploadEvalReportToProjectFiles({
+          request: {
+            runId: "run_eval_report_origin",
+            kind: "task",
+            target: "task:eval",
+            projectId: "proj-1",
+            config: { eval_id: "eval:deep-research" },
+          },
+          ctx: createCtx("unused-public-key"),
+          req: new Request(
+            "https://runtime.example.test/api/control-plane/runs/run_eval_report_origin/execute",
+            { headers: { "x-token": "runtime-token" } },
+          ),
+          report: {
+            kind: "eval-report",
+            runId: "run_eval_report_origin",
+            definitionId: "eval:deep-research",
+            targetKind: "agent",
+            target: "agent:researcher",
+            startedAt: "2026-09-30T10:00:00.000Z",
+            endedAt: "2026-09-30T10:00:01.000Z",
+            summary: { records: 1, passed: 1, failed: 0, passRate: 1, metrics: [] },
+            records: [],
+          },
+          projectReference: "proj-1",
+          reportPath: "evals/reports/report.json",
+        }))
+    );
+    assertHostApiOrigin(urls);
+  });
+
+  it("sends nothing when the host-configured API origin is not an approved transport", async () => {
+    let requests = 0;
+    let refusal: unknown;
+    await withEnv(
+      { VERYFRONT_API_BASE_URL: "ftp://api.example.test", VERYFRONT_API_URL: "" },
+      () =>
+        withMockFetch(() => {
+          requests++;
+          return Promise.resolve(Response.json({}));
+        }, async () => {
+          try {
+            await uploadEvalReportToProjectFiles({
+              request: {
+                runId: "run_eval_report_transport",
+                kind: "task",
+                target: "task:eval",
+                projectId: "proj-1",
+                config: { eval_id: "eval:deep-research" },
+              },
+              ctx: createCtx("unused-public-key"),
+              req: new Request(
+                "https://runtime.example.test/api/control-plane/runs/run_eval_report_transport/execute",
+                { headers: { "x-token": "runtime-token" } },
+              ),
+              report: {
+                kind: "eval-report",
+                runId: "run_eval_report_transport",
+                definitionId: "eval:deep-research",
+                targetKind: "agent",
+                target: "agent:researcher",
+                startedAt: "2026-09-30T10:00:00.000Z",
+                endedAt: "2026-09-30T10:00:01.000Z",
+                summary: { records: 1, passed: 1, failed: 0, passRate: 1, metrics: [] },
+                records: [],
+              },
+              projectReference: "proj-1",
+              reportPath: "evals/reports/report.json",
+            });
+          } catch (error) {
+            refusal = error;
+          }
+        }),
+    );
+    assertStringIncludes(refusal instanceof Error ? refusal.message : "not refused", "HTTPS");
+    assertEquals(requests, 0);
+  });
+
+  it("runs a dependency artifact build against the host-configured API origin", async () => {
+    const signed = await signedRequest(
+      "/api/control-plane/runs/run_dependency_artifact_origin/execute",
+      {
+        runId: "run_dependency_artifact_origin",
+        kind: "task",
+        target: "task:dependency-artifact-build",
+        projectId: "proj-1",
+        config: {
+          artifact_id: "11111111-1111-4111-8111-111111111111",
+          attempt_count: 1,
+          identity: {
+            origin_key: "npm:public",
+            package_name: "fixture-package",
+            exact_version: "1.2.3",
+            subpath: "",
+            target: "es2022",
+            profile: "standard-v1",
+          },
+          policy: { decision: "allow" },
+        },
+      },
+      { "x-token": "test-token" },
+    );
+    const urls: string[] = [];
+    await withEnvFileApiOrigin(() =>
+      withMockFetch(
+        (input) => {
+          const url = requestUrl(input);
+          if (url.startsWith("https://esm.sh/")) {
+            return Promise.resolve(
+              new Response("export const ready = true;", {
+                headers: { "Content-Type": "text/javascript" },
+              }),
+            );
+          }
+          urls.push(url);
+          return Promise.resolve(
+            Response.json(
+              url.endsWith("/result")
+                ? { accepted: true, state: "ready" }
+                : { stored: true, existed: false },
+            ),
+          );
+        },
+        () => new ProjectRunExecuteHandler().handle(signed.request, createCtx(signed.publicKeyPem)),
+      )
+    );
+    assertHostApiOrigin(urls);
+  });
+
+  it("runs a release asset build against the host-configured API origin", async () => {
+    const signed = await signedRequest(
+      "/api/control-plane/runs/run_release_asset_origin/execute",
+      {
+        runId: "run_release_asset_origin",
+        kind: "task",
+        target: "task:release-asset-build",
+        projectId: "proj-1",
+        config: { release_id: "release-1", release_version: 1 },
+      },
+      { "x-token": "test-token" },
+    );
+    const ctx = createCtx(signed.publicKeyPem);
+    ctx.config = {};
+    const urls: string[] = [];
+    await withEnvFileApiOrigin(() =>
+      withMockFetch((input) => {
+        urls.push(requestUrl(input));
+        return Promise.resolve(new Response("Not found", { status: 404 }));
+      }, () => new ProjectRunExecuteHandler().handle(signed.request, ctx))
+    );
+    assertHostApiOrigin(urls);
+  });
+
+  it("runs a style artifact build against the host-configured API origin", async () => {
+    const signed = await signedRequest(
+      "/api/control-plane/runs/run_style_origin/execute",
+      {
+        runId: "run_style_origin",
+        kind: "task",
+        target: "task:style-artifact-build",
+        projectId: "proj-1",
+        config: { environment_name: "Preview" },
+      },
+      { "x-token": "test-token" },
+    );
+    const { ctx } = createStyleArtifactCtx(signed.publicKeyPem, {
+      files: [{ path: "pages/index.tsx", content: "export default () => null;" }],
+      stylesheet: "@tailwind utilities;",
+      stylesheetPath: "src/styles.css",
+    });
+    const recorder = createStyleArtifactFetchRecorder();
+    const urls: string[] = [];
+    await withEnvFileApiOrigin(() =>
+      withMockFetch(
+        ((input: string | URL | Request, init?: RequestInit) => {
+          urls.push(requestUrl(input));
+          return recorder.fetch(input, init);
+        }) as typeof fetch,
+        () => new ProjectRunExecuteHandler().handle(signed.request, ctx),
+      )
+    );
+    assertHostApiOrigin(urls);
+  });
+
+  it("runs a durable eval against the host-configured API origin", async () => {
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      runTask: runTaskDefinition,
+      findEvalById: async () => ({
+        id: "eval:deep-research",
+        name: "Deep research quality",
+        filePath: "evals/deep-research.eval.ts",
+        exportName: "default",
+        definition: evalAgent({
+          id: "eval:deep-research",
+          target: "agent:researcher",
+          dataset: datasets.inline([{ id: "q1", input: "France capital?" }]),
+          metrics: [metrics.answer.contains({ text: "Paris" }).gate()],
+        }),
+      }),
+      runEval: runEvalDefinition,
+      createEvalAgentAdapter: (config) =>
+        createAgentServiceEvalAdapter({ ...config, requestTimeoutMs: 250 }),
+    }));
+    const signed = await signedRequest(
+      "/api/control-plane/runs/run_eval_origin/execute",
+      {
+        runId: "run_eval_origin",
+        canonicalRunId: "88888888-8888-4888-8888-888888888888",
+        kind: "task",
+        target: "task:eval",
+        projectId: "55555555-5555-4555-8555-555555555555",
+        runtimeAgUiEndpoint: "https://demo-project.preview.veryfront.org/api/ag-ui",
+        config: { eval_id: "eval:deep-research" },
+      },
+      { "x-token": "test-token" },
+      "https://veryfront.org",
+    );
+    const urls: string[] = [];
+    await withEnvFileApiOrigin(() =>
+      withMockFetch((input) => {
+        urls.push(requestUrl(input));
+        return Promise.resolve(new Response("Unavailable", { status: 503 }));
+      }, () =>
+        handler.handle(signed.request, {
+          ...createCtx(signed.publicKeyPem),
+          projectId: "55555555-5555-4555-8555-555555555555",
+        }))
+    );
+    assertHostApiOrigin(urls);
+  });
+});
+
+describe("runtime API client binary writes", () => {
+  type BinaryWriter = {
+    putBytes(path: string, bytes: Uint8Array, headers: Record<string, string>): Promise<unknown>;
+  };
+
+  /** Run `use` with the API client of a run and return the requests `use` sent. */
+  async function withBinaryWriter(use: (writer: BinaryWriter) => Promise<void>): Promise<string[]> {
+    const runId = "run_binary_write_paths";
+    const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+    let writer: BinaryWriter | undefined;
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      createRuntimeOwnershipProbe: () => ({
+        createSession(input) {
+          writer = input.createCanonicalClient(
+            new AbortController().signal,
+          ) as unknown as BinaryWriter;
+          return undefined;
+        },
+      }),
+      executeKnowledgeIngest: async () => ({ success: true, result: {}, duration_ms: 1 }),
+    }));
+    const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+      runId,
+      canonicalRunId,
+      kind: "task",
+      target: "task:knowledge-ingest",
+      projectId: "proj-1",
+      runtimeTargetKind: "preview_branch",
+      runtimeTargetBranchId: "branch-preview",
+    }, {
+      "x-token": "test-runtime-bearer",
+      "x-veryfront-run-event-token": createProjectRunEventToken({
+        runId,
+        projectId: "proj-1",
+        canonicalRunId,
+      }),
+    });
+    let sent: string[] | undefined;
+    await withEnv(
+      { VERYFRONT_API_BASE_URL: "https://api.veryfront.com", VERYFRONT_API_URL: "" },
+      () =>
+        withMockFetch((input) => {
+          sent?.push(String(input));
+          return Promise.resolve(Response.json({}));
+        }, async () => {
+          await handler.handle(signed.request, createCtx(signed.publicKeyPem));
+          assertExists(writer, "the run must create its API client");
+          sent = [];
+          await use(writer);
+        }),
+    );
+    return sent ?? [];
+  }
+
+  it("sends a knowledge asset write as written", async () => {
+    const sent = await withBinaryWriter(async (writer) => {
+      await writer.putBytes(
+        "/projects/p/knowledge/assets/knowledge%2Fa..b.bin?branch_id=main",
+        new Uint8Array([1]),
+        {},
+      );
+    });
+    assertEquals(sent, [
+      "https://api.veryfront.com/projects/p/knowledge/assets/knowledge%2Fa..b.bin?branch_id=main",
+    ]);
+  });
+
+  for (
+    const path of [
+      "/projects/p/knowledge/assets/..",
+      "/projects/p/knowledge/assets/.",
+      "/projects/p/knowledge/assets/%2e%2e",
+      "/projects/p/knowledge/assets/%2E%2e?branch_id=main",
+      "/projects/../knowledge/assets/a.bin",
+      "/projects/p/knowledge/assets/a\\b.bin",
+      "/projects/p/knowledge/assets/a.bin\0",
+      "/projects/p/knowledge/assets/a.bin ",
+      "/projects/p/knowledge/assets/a b.bin",
+      "/projects/p/knowledge/assets/a\nb.bin",
+      "/projects/p/files/a.bin",
+      "/projects/p/branches/b/files/a.bin/draft",
+      "/projects/p/knowledge/assets/a/b.bin",
+      "/projects/p/knowledge/assets/a.bin#fragment",
+    ]
+  ) {
+    it(`refuses the binary write path ${JSON.stringify(path)} before sending`, async () => {
+      let refusal: unknown;
+      const sent = await withBinaryWriter(async (writer) => {
+        try {
+          await writer.putBytes(path, new Uint8Array([1]), {});
+        } catch (error) {
+          refusal = error;
+        }
+      });
+      assertStringIncludes(
+        refusal instanceof Error ? refusal.message : "not refused",
+        "knowledge asset",
+      );
+      assertEquals(sent, []);
+    });
+  }
+});
+
+describe("captured project runs never downgrade to ambient host execution", () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const environmentId = "22222222-2222-4222-8222-222222222222";
+  for (const kind of ["task", "workflow"] as const) {
+    it(`refuses a signed captured ${kind} before discovery or authored execution`, async () => {
+      let executions = 0;
+      const fail = () => {
+        executions++;
+        throw new Error("Host execution must not be reached");
+      };
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          ensureProjectDiscovery: fail,
+          runTask: fail,
+          findWorkflowById: fail,
+          createWorkflowClient: fail,
+        }),
+      );
+      const runId = `run_captured_${kind}`;
+      const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+        runId,
+        canonicalRunId: "33333333-3333-4333-8333-333333333333",
+        executionAttemptId: "66666666-6666-4666-8666-666666666666",
+        kind,
+        target: `${kind}:test`,
+        projectId,
+        runtimeTargetKind: "environment",
+        runtimeTargetEnvironmentId: environmentId,
+        runtimeConfiguration: {
+          version: 1,
+          projectId,
+          environmentId,
+          releaseId: "44444444-4444-4444-8444-444444444444",
+          deploymentId: "55555555-5555-4555-8555-555555555555",
+          configurationId: `configuration-${"a".repeat(64)}`,
+        },
+      });
+      const result = await handler.handle(signed.request, {
+        ...createCtx(signed.publicKeyPem),
+        projectId,
+      });
+      assertExists(result.response);
+      assertEquals(result.response.status, 503);
+      assertEquals(executions, 0);
+    });
+  }
+});
+
+describe("installed captured framework task execution", () => {
+  for (
+    const scenario of [
+      "accepted",
+      "internal-task",
+      "schema-refused",
+      "missing-writer",
+      "wrong-writer",
+      "wrong-release",
+      "missing-schema",
+      "untrusted-environment",
+    ]
+  ) {
+    it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
+      const internal = scenario === "internal-task";
+      const accepted = scenario === "accepted" || internal;
+      const projectId = "10000000-1000-4000-8000-100000000001",
+        environmentId = "20000000-2000-4000-8000-200000000002",
+        releaseId = "30000000-3000-4000-8000-300000000003";
+      const canonicalRunId = "50000000-5000-4000-8000-500000000005",
+        attemptId = "60000000-6000-4000-8000-600000000006";
+      const reference = {
+        version: 1 as const,
+        projectId,
+        environmentId,
+        releaseId,
+        deploymentId: "40000000-4000-4000-8000-400000000004",
+        configurationId:
+          "configuration-8be713ba46cce2fad31ba40f40aec89aa5c975fa011edc4133e41a2edf0a111f",
+      };
+      const configuration = {
+        projectId,
+        projectSlug: "project",
+        environmentId,
+        environmentName: "production",
+        releaseId,
+        configurationId: reference.configurationId,
+        variables: { SETTING: "A" },
+      };
+      const runId = `run_captured_real_task_${scenario}`;
+      const body = {
+        runId,
+        canonicalRunId,
+        executionAttemptId: attemptId,
+        kind: "task",
+        target: internal ? "task:knowledge-ingest" : "task:captured-example",
+        projectId,
+        runtimeTargetKind: "environment",
+        runtimeTargetEnvironmentId: environmentId,
+        runtimeConfiguration: reference,
+        schema_snapshot_protocol: scenario === "missing-schema" || internal ? undefined : 1,
+      };
+      const rawBody = JSON.stringify(body),
+        binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
+      const installation = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
+        version: 1,
+        owner: { scopeKind: "project", projectId },
+        source: { type: "release", releaseId },
+        root: "project",
+        mode: "project-runs",
+        binding,
+        runId,
+        canonicalRunId,
+        attemptId,
+        kind: "task",
+        target: body.target,
+        runtimeConfiguration: reference,
+        requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
+      });
+      let executions = 0, schemaAcks = 0, cursor = 0;
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          executeKnowledgeIngest: async () => {
+            executions++;
+            assertEquals(schemaAcks, 0);
+            return { success: true, result: { internal: true } };
+          },
+          ensureProjectDiscovery: async () => {
+            const discovery = createEmptyDiscoveryResult();
+            discovery.tasks.set("captured-example", {
+              name: "Captured example",
+              run: (context) => {
+                executions++;
+                assertEquals(schemaAcks, 1);
+                assert(
+                  cursor > 0,
+                  "execution entry must be acknowledged before authored task code",
+                );
+                return { setting: context.env.SETTING, hostPathVisible: "PATH" in context.env };
+              },
+            });
+            return discovery;
+          },
+          runTask: (options, pair) => runTask(options, undefined, undefined, pair),
+        }),
+        undefined,
+        undefined,
+        installation,
+      );
+      const eventToken = createProjectRunEventToken({
+        runId,
+        canonicalRunId,
+        projectId,
+        attemptId: scenario === "wrong-writer" ? canonicalRunId : attemptId,
+      });
+      const path = `/api/control-plane/runs/${runId}/execute`;
+      const signature = await createControlPlaneSignature(rawBody, {
+        audience: "project",
+        requestId: runId,
+        projectId,
+        requestMethod: "POST",
+        requestPath: path,
+      });
+      const signed = {
+        publicKeyPem: signature.publicKeyPem,
+        request: new Request(`https://example.com${path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-veryfront-control-plane-jws": signature.jws,
+            ...(scenario === "missing-writer" ? {} : { "x-veryfront-run-event-token": eventToken }),
+          },
+          body: rawBody,
+        }),
+      };
+      if (internal) {
+        const selected = await prepareProjectRunBrokerIngress(signed.request.clone(), {
+          ...createCtx(signed.publicKeyPem),
+          projectId,
+          projectSlug: "project",
+        });
+        assertEquals(selected.target, "task:knowledge-ingest");
+        assertEquals(selected.schema_snapshot_protocol, undefined);
+      }
+      const runtime = createExecutorProjectRunRuntime({
+        input: installation,
+        configuration,
+        signal: new AbortController().signal,
+        execute: async (_request, _configuration, signal, admittedBody) => {
+          assertEquals(admittedBody, rawBody);
+          const ctx = {
+            ...createCtx(signed.publicKeyPem),
+            projectId,
+            projectSlug: "project",
+            releaseId: scenario === "wrong-release" ? canonicalRunId : releaseId,
+            environmentId,
+            allowHostProjectCodeExecution: true,
+          };
+          const invoke = () => handler.handle(new Request(signed.request, { signal }), ctx);
+          const result = await (scenario === "untrusted-environment"
+            ? runWithProjectEnv(configuration.variables, invoke)
+            : invoke());
+          assertExists(result.response);
+          return await result.response.json();
+        },
+      });
+      try {
+        const operation = runtime.operations.get("project.run.execute");
+        assert(operation?.mode === "stream");
+        const response = await withMockFetch(
+          async (url, init) => {
+            assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
+            const payload = requestJsonBody(init);
+            if (payload?.schema_snapshot) {
+              schemaAcks++;
+              if (!accepted) return Response.json({}, { status: 403 });
+              return Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: 0,
+                schema_snapshot_ack: { version: 1, outcome: "stored" },
+              });
+            }
+            const events = payload?.events;
+            assert(Array.isArray(events));
+            cursor += events.length;
+            return Response.json({
+              run_id: canonicalRunId,
+              latest_event_id: cursor,
+              appended_count: events.length,
+            });
+          },
+          async () =>
+            await decodeProjectRunOutput(operation.handle({ attemptId, rawBody }, {
+              binding,
+              signal: new AbortController().signal,
+              deadline: Date.now() + 10000,
+            })),
+        );
+        assertEquals(executions, accepted ? 1 : 0);
+        const output = response as { success: boolean; result?: unknown };
+        assertEquals(output.success === true, accepted);
+        if (accepted) {
+          assertEquals(
+            output.result,
+            internal ? { internal: true } : { setting: "A", hostPathVisible: false },
+          );
+        }
+      } finally {
+        await runtime.close();
+        await runtime.settled;
+      }
     });
   }
 });

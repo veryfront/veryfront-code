@@ -29,7 +29,7 @@ import { withLocalChildExecution } from "./local-child-execution.ts";
 import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
 import { AgentRuntime } from "../runtime/index.ts";
 import { scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
-import { agentAsTool, agentRegistry, registerAgent } from "./composition.ts";
+import { agentAsTool, agentRegistry, getAgentsAsTools, registerAgent } from "./composition.ts";
 import { createInvokeAgentTool } from "../runtime/agent-delegation.ts";
 import { parseInvokeAgentStreamValue } from "#veryfront/chat/invoke-agent-stream.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
@@ -1193,6 +1193,27 @@ describe("agentAsTool", () => {
     );
     assertEquals([owned, streams], [1, 1]);
     assertEquals(result, { text: "ok", toolCalls: 0, status: "completed" });
+  });
+
+  it("delegates from getAgentsAsTools under the name each tool is registered with", async () => {
+    const id = `registered-delegate-${crypto.randomUUID()}`;
+    registerAgent(id, createMinimalAgent(id));
+    try {
+      const tools = getAgentsAsTools();
+      const names: string[] = [];
+      const result = await withLocalChildExecution(
+        async (invocation) => {
+          names.push(invocation.toolName);
+          assertEquals(invocation.agentId, id);
+          return await invocation.execute();
+        },
+        async () => await tools[id]!.execute({ input: "Find facts" }, { toolCallId: "call-1" }),
+      );
+      assertEquals(names, [id], "the delegate call must carry the model-facing tool name");
+      assertEquals(result, { text: "ok", toolCalls: 0, status: "completed" });
+    } finally {
+      agentRegistry.delete(id);
+    }
   });
 
   it("publishes child stream events from generic invoke_agent calls", async () => {
