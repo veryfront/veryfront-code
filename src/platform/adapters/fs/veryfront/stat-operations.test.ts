@@ -787,6 +787,57 @@ describe("StatOperations", () => {
         "scopes taking turns must not evict each other's verified refresh",
       );
     });
+
+    it("renews the scope's retained snapshot along with the index", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const requestedTokens: Array<string | undefined> = [];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              requestedTokens.push(getCurrentRequestContext()?.token);
+              return Promise.resolve([makeFile("pages/index.tsx")]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            // A listing of unknown age: each scope verifies it once.
+            getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            isPersistentCacheInvalidated: () => false,
+          },
+        );
+        const inScope = <T>(token: string, fn: () => T) =>
+          runWithRequestContext(
+            { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+            fn,
+          );
+        const probe = (token: string) =>
+          inScope(token, () => statOps.exists("components/Missing.tsx"));
+
+        assertEquals(await probe("token-a"), false);
+        now += 5 * 60_000 + 1;
+        // An unchanged source refresh confirms token-a's listing again.
+        inScope("token-a", () => statOps.renewIndexAuthority());
+        assertEquals(await probe("token-b"), false);
+        assertEquals(await probe("token-a"), false);
+        assertEquals(
+          requestedTokens,
+          ["token-a", "token-b"],
+          "a renewed scope must reuse its snapshot after another credential's turn",
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
   });
 
   it("keeps branch absence authority for a listing the provider cannot date", async () => {

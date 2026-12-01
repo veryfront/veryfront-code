@@ -627,6 +627,19 @@ export class StatOperations extends VeryfrontOperationsBase {
   renewIndexAuthority(): void {
     if (!this.fileIndex || !this.directoryIndex) return;
     this.indexBuiltAt = Date.now();
+    // The scope's retained verified snapshot is the same listing when it holds
+    // the same index object, so it is renewed with it. Otherwise a credential
+    // switch would discard the renewed snapshot as expired and cost this scope
+    // another listing.
+    const scopeKey = this.indexScopeKey;
+    if (scopeKey === null) return;
+    const retained = this.verifiedSnapshots.get(scopeKey);
+    if (
+      retained && retained.fileIndex === this.fileIndex &&
+      retained.generation === this.indexGeneration
+    ) {
+      this.verifiedSnapshots.set(scopeKey, { ...retained, builtAt: this.indexBuiltAt });
+    }
   }
 
   /**
