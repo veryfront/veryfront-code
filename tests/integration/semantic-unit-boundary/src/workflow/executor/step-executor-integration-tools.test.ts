@@ -166,30 +166,37 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(calls, 1);
   });
 
-  it("retries a transient refusal under the step's retry policy", async () => {
+  it("never replays a call the API failed after it was sent", async () => {
     setIntegrationEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
       VERYFRONT_API_TOKEN: "env-token",
     });
 
-    let calls = 0;
-    const result = await withMockFetch(
-      () => {
-        calls++;
-        if (calls < 3) {
+    // Every status the step retry policy treats as transient.
+    for (const status of [408, 425, 429, 500, 502, 503, 504]) {
+      let calls = 0;
+      const result = await withMockFetch(
+        () => {
+          calls++;
+          if (calls > 1) return Promise.resolve(Response.json({ structuredContent: { data: [] } }));
           return Promise.resolve(Response.json({
             error: "service-unavailable",
-            status: 503,
+            status,
             message: "Integration temporarily unavailable",
-          }, { status: 503 }));
-        }
-        return Promise.resolve(Response.json({ structuredContent: { data: [] } }));
-      },
-      () => runListCasesStep({ maxAttempts: 3, backoff: "fixed", initialDelay: 1 }),
-    );
+          }, { status }));
+        },
+        () => runListCasesStep({ maxAttempts: 3, backoff: "fixed", initialDelay: 1 }),
+      );
 
-    assertEquals(result.success, true);
-    assertEquals(calls, 3);
+      assertEquals(result.success, false, `HTTP ${status}`);
+      assertEquals(calls, 1, `HTTP ${status}: the provider may already have run the call`);
+      assertEquals(
+        result.error,
+        "Salesforce refused list_cases for this workflow run: Integration temporarily " +
+          `unavailable (HTTP ${status}; the call was sent and may have run, so it is not ` +
+          "retried automatically)",
+      );
+    }
   });
 
   it("does not retry a tool error that carries no status", async () => {

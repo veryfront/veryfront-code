@@ -1924,24 +1924,24 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
         status: 403,
       },
       {
-        response: () => Response.json({ error: "rate_limited" }, { status: 429 }),
-        reason: "rate_limited",
-        status: 429,
+        response: () => Response.json({ error: "not-found" }, { status: 404 }),
+        reason: "not-found",
+        status: 404,
       },
       {
-        response: () => new Response("upstream unavailable", { status: 502 }),
-        reason: "upstream unavailable",
-        status: 502,
+        response: () => new Response("Method not implemented", { status: 501 }),
+        reason: "Method not implemented",
+        status: 501,
       },
       {
-        response: () => Response.json({ message: "   " }, { status: 500 }),
-        reason: "the API answered 500",
-        status: 500,
+        response: () => Response.json({ message: "   " }, { status: 400 }),
+        reason: "the API answered 400",
+        status: 400,
       },
       {
-        response: () => new Response("", { status: 503 }),
-        reason: "the API answered 503",
-        status: 503,
+        response: () => new Response("", { status: 409 }),
+        reason: "the API answered 409",
+        status: 409,
       },
     ];
 
@@ -1949,6 +1949,47 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       const error = await refusalFor(response);
       assertEquals(error.message, `GitHub refused list_repos for this workflow run: ${reason}`);
       assertEquals(error.status, status);
+    }
+  });
+
+  it("gives an HTTP failure after dispatch a status the step retry policy does not retry", async () => {
+    useApiToken();
+    const sent = "the call was sent and may have run, so it is not retried automatically";
+    const cases: Array<{ response: () => Response; reason: string }> = [
+      {
+        response: () => new Response("Request timeout", { status: 408 }),
+        reason: `Request timeout (HTTP 408; ${sent})`,
+      },
+      {
+        response: () => new Response("", { status: 425 }),
+        reason: `the API answered 425 (${sent})`,
+      },
+      {
+        response: () => Response.json({ error: "rate_limited" }, { status: 429 }),
+        reason: `rate_limited (HTTP 429; ${sent})`,
+      },
+      {
+        response: () => Response.json({ message: "   " }, { status: 500 }),
+        reason: `the API answered 500 (${sent})`,
+      },
+      {
+        response: () => new Response("upstream unavailable", { status: 502 }),
+        reason: `upstream unavailable (HTTP 502; ${sent})`,
+      },
+      {
+        response: () => new Response("", { status: 503 }),
+        reason: `the API answered 503 (${sent})`,
+      },
+      {
+        response: () => Response.json({ message: "Gateway timeout" }, { status: 504 }),
+        reason: `Gateway timeout (HTTP 504; ${sent})`,
+      },
+    ];
+
+    for (const { response, reason } of cases) {
+      const error = await refusalFor(response);
+      assertEquals(error.message, `GitHub refused list_repos for this workflow run: ${reason}`);
+      assertEquals(error.status, 422, reason);
     }
   });
 
@@ -2055,6 +2096,89 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
         "Connect it in Veryfront Studio, then retry the run.",
     );
     assertEquals(error.status, 401);
+  });
+
+  it("redacts an authentication refusal whose error code a validated condition replaces", async () => {
+    useApiToken();
+    const connectUrl = "/oauth/connect/github?session_token=ocs_secret";
+    const expected =
+      "GitHub refused list_repos for this workflow run: GitHub is not connected for this project. " +
+      "Connect it in Veryfront Studio, then retry the run.";
+    const condition = { slug: "integration-not-connected", status: 401, retryable: false };
+    const action = {
+      error: "authentication_required",
+      connectUrl,
+      message: `Connect at ${connectUrl}`,
+    };
+    const refusals: Array<[string, () => Response]> = [
+      ["text payload with a condition", () =>
+        Response.json({
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify(action) }],
+          _meta: { condition },
+        })],
+      ["structured payload with a condition", () =>
+        Response.json({
+          isError: true,
+          content: [],
+          structuredContent: action,
+          _meta: { condition },
+        })],
+      ["one text item among several", () =>
+        Response.json({
+          isError: true,
+          content: [
+            { type: "text", text: JSON.stringify(action) },
+            { type: "text", text: "See the connect card." },
+          ],
+          _meta: { condition },
+        })],
+      ["a connect URL under another error code", () =>
+        Response.json({
+          isError: true,
+          content: [],
+          structuredContent: {
+            error: "not_connected",
+            connect_url: connectUrl,
+            message: `Connect at ${connectUrl}`,
+          },
+        })],
+      ["an HTTP refusal that carries the action", () => Response.json(action, { status: 401 })],
+      [
+        "a transient HTTP refusal that carries the action",
+        () => Response.json(action, { status: 503 }),
+      ],
+      [
+        "an HTTP refusal whose JSON body does not parse",
+        () => new Response(JSON.stringify(action).slice(0, -1), { status: 401 }),
+      ],
+    ];
+
+    for (const [label, response] of refusals) {
+      const error = await refusalFor(response);
+      assertEquals(error.message.includes("session_token"), false, label);
+      assertEquals(error.status, 401, label);
+      if (label !== "an HTTP refusal whose JSON body does not parse") {
+        assertEquals(error.message, expected, label);
+      }
+    }
+
+    const reconnect = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [{
+          type: "text",
+          text: JSON.stringify({ ...action, error: "reconnect_required" }),
+        }],
+        _meta: { condition: { slug: "integration-reconnect", status: 503, retryable: true } },
+      })
+    );
+    assertEquals(
+      reconnect.message,
+      "GitHub refused list_repos for this workflow run: GitHub needs to be reconnected for this project. " +
+        "Reconnect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(reconnect.status, 401, "a transient condition status is never carried over");
   });
 
   it("takes a status only from a validated condition, never from the payload's own", async () => {
