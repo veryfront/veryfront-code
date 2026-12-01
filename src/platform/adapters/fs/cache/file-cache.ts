@@ -667,8 +667,10 @@ export class FileCache {
       logger.warn("Backend invalidation failed", { prefix, error });
     }).finally(() => {
       // Dropped again after the backend deletion settles, so a read that
-      // raced it cannot leave a just-invalidated value behind in the tier.
+      // raced it cannot leave a just-invalidated value behind in the tier
+      // or in this request's view.
       immutableL1?.dropPrefix(prefix);
+      invalidateRequestCacheByPrefix(prefix);
     });
 
     return count;
@@ -713,8 +715,10 @@ export class FileCache {
       logger.warn("Backend invalidation failed", { prefix, suffix, error });
     }).finally(() => {
       // Dropped again after the backend deletion settles; dropping the whole
-      // prefix over-invalidates, which fails toward extra backend reads.
+      // prefix over-invalidates, which fails toward extra backend reads. The
+      // request's view is invalidated again for the same reason.
       immutableL1?.dropPrefix(prefix);
+      invalidateRequestCacheByPrefix(prefix, suffix);
     });
 
     return count;

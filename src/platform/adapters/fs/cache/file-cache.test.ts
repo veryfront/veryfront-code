@@ -910,6 +910,50 @@ describe("Distributed cache functions", () => {
       });
     });
 
+    for (
+      const variant of [
+        {
+          name: "deleteByPrefix()",
+          slug: "prefix",
+          run: (cache: FileCacheLike) => cache.deleteByPrefix("scope:resolve:"),
+        },
+        {
+          name: "deleteByPrefixAndSuffix()",
+          slug: "prefix-suffix",
+          run: (cache: FileCacheLike) => cache.deleteByPrefixAndSuffix("scope:resolve", "a"),
+        },
+      ]
+    ) {
+      it(`${variant.name} drops a value read while its backend deletion is in flight`, async () => {
+        const distributedModule = await import(
+          `./file-cache.ts?distributed-sync-prefix-delete-racing-read-${variant.slug}`
+        );
+        const harness = await useCountingDistributedBackend(distributedModule);
+        await harness.cache.setAsync("scope:resolve:a", "not-found");
+
+        await runWithCacheBatching(async () => {
+          harness.holdMutations();
+          variant.run(harness.cache);
+          await harness.mutationStarted();
+
+          assertEquals(
+            await harness.cache.getAsync("scope:resolve:a"),
+            "not-found",
+            "the backend still holds the value until its deletion applies",
+          );
+          harness.releaseMutations();
+          // The deletion is fire-and-forget; let its completion callback run.
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+          assertEquals(
+            await harness.cache.getAsync("scope:resolve:a"),
+            undefined,
+            "a value read during the deletion must not outlive it in this request",
+          );
+        });
+      });
+    }
+
     it("deleteByPrefixAndSuffixAsync() drops only matching values the request read", async () => {
       const distributedModule = await import(
         "./file-cache.ts?distributed-prefix-suffix-delete-request-view"
