@@ -67,6 +67,12 @@ interface StatIndexSnapshot {
   builtAt: number;
 }
 
+/** The request scope and index generation a listing fetch was started for. */
+export interface IndexAuthority {
+  scopeKey: string;
+  generation: number;
+}
+
 function haveSamePaths(
   previous: Map<string, ProjectFile>,
   next: Map<string, ProjectFile>,
@@ -342,7 +348,8 @@ export class StatOperations extends VeryfrontOperationsBase {
       this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false;
     if (
       this.fileIndex && this.directoryIndex && this.indexScopeKey === scopeKey &&
-      !isScopeInvalidated() && (!forceRefresh || this.isIndexAuthoritative())
+      !isScopeInvalidated() &&
+      (!forceRefresh || Date.now() - this.indexBuiltAt < INDEX_AUTHORITY_LIMIT_MS)
     ) {
       logger.debug("ensureIndexBuilt - index already built");
       return {
@@ -500,14 +507,9 @@ export class StatOperations extends VeryfrontOperationsBase {
         // Cached `resolve` answers were derived from the older listing; a
         // not-found among them would keep hiding a file this refresh found.
         // Unknown previous contents count as changed.
-        this.resolveEpoch += 1;
-        this.resolveDropsInFlight += 1;
-        try {
-          await this.cache.deleteByPrefixAsync(`${scopeKey}:resolve:`);
-        } finally {
-          this.resolveDropsInFlight -= 1;
-          this.resolveEpoch += 1;
-        }
+        await this.dropCachedResolutions(() =>
+          this.cache.deleteByPrefixAsync(`${scopeKey}:resolve:`)
+        );
       }
     }
 
@@ -596,9 +598,45 @@ export class StatOperations extends VeryfrontOperationsBase {
     return snapshot;
   }
 
+  /**
+   * Run a deletion of cached `resolve` answers. The resolve epoch advances
+   * before it starts and again once it settles, and no resolution is trusted
+   * or written back while it is in flight, so neither a value read across the
+   * deletion nor one a request already held from before it can answer later.
+   */
+  async dropCachedResolutions<T>(drop: () => Promise<T>): Promise<T> {
+    this.resolveEpoch += 1;
+    this.resolveDropsInFlight += 1;
+    try {
+      return await drop();
+    } finally {
+      this.resolveDropsInFlight -= 1;
+      this.resolveEpoch += 1;
+    }
+  }
+
+  /**
+   * The index authority a caller is about to verify: the current request's
+   * scope and the index generation. Captured before a listing is fetched and
+   * passed to `renewIndexAuthority`, so the renewal applies only to the index
+   * that listing was fetched for.
+   */
+  captureIndexAuthority(): IndexAuthority {
+    return {
+      scopeKey: scopeFileOperationToRequestAuthority(
+        buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
+      ),
+      generation: this.indexGeneration,
+    };
+  }
+
   clearIndex(): void {
     this.refreshFailure = null;
     this.verifiedSnapshots.clear();
+    // Every cached resolution was derived from the index being dropped. A
+    // request that already holds one in its request-scoped cache cannot be
+    // reached by the caller's cache deletions, so stop trusting it here.
+    this.resolveEpoch += 1;
     this.indexGeneration += 1;
     this.fileIndex = null;
     this.directoryIndex = null;
@@ -623,22 +661,33 @@ export class StatOperations extends VeryfrontOperationsBase {
    * it, so each renewal costs one verified listing fetch and the next window
    * expires on the same timer. An edit is still seen the moment its poke
    * lands, because `clearIndex` drops the index outright.
+   *
+   * The listing was fetched under one request's authority, captured with
+   * `captureIndexAuthority` before the fetch. Only an index still built for
+   * that scope and generation is renewed; if another credential replaced or
+   * an invalidation dropped it meanwhile, nothing is. The window is dated by
+   * when that fetch started, and a renewal never shortens it.
    */
-  renewIndexAuthority(): void {
+  renewIndexAuthority(authority: IndexAuthority, verifiedAt: number): void {
     if (!this.fileIndex || !this.directoryIndex) return;
-    this.indexBuiltAt = Date.now();
+    if (
+      authority.generation !== this.indexGeneration || authority.scopeKey !== this.indexScopeKey
+    ) {
+      return;
+    }
+    if (!Number.isFinite(verifiedAt)) return;
+    const renewedAt = Math.min(verifiedAt, Date.now());
+    if (renewedAt > this.indexBuiltAt) this.indexBuiltAt = renewedAt;
     // The scope's retained verified snapshot is the same listing when it holds
     // the same index object, so it is renewed with it. Otherwise a credential
     // switch would discard the renewed snapshot as expired and cost this scope
     // another listing.
-    const scopeKey = this.indexScopeKey;
-    if (scopeKey === null) return;
-    const retained = this.verifiedSnapshots.get(scopeKey);
+    const retained = this.verifiedSnapshots.get(authority.scopeKey);
     if (
       retained && retained.fileIndex === this.fileIndex &&
-      retained.generation === this.indexGeneration
+      retained.generation === this.indexGeneration && renewedAt > retained.builtAt
     ) {
-      this.verifiedSnapshots.set(scopeKey, { ...retained, builtAt: this.indexBuiltAt });
+      this.verifiedSnapshots.set(authority.scopeKey, { ...retained, builtAt: renewedAt });
     }
   }
 
@@ -665,6 +714,8 @@ export class StatOperations extends VeryfrontOperationsBase {
    */
   isIndexAuthoritative(): boolean {
     if (!this.fileIndex || !this.directoryIndex) return false;
+    // The shared index answers only for the credential it was built for.
+    if (this.indexScopeKey !== this.captureIndexAuthority().scopeKey) return false;
     return Date.now() - this.indexBuiltAt < INDEX_AUTHORITY_LIMIT_MS;
   }
 

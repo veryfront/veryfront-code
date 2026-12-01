@@ -2029,12 +2029,14 @@ export class VeryfrontFSAdapter implements FSAdapter {
             // set until those entries expired. Drop them before the new
             // snapshot is published rather than after, so no read can observe
             // the new generation while the old derived entries still stand.
-            await IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
-              this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(warmupContext)),
-              this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(warmupContext)),
-              this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(warmupContext)),
-              this.cache.deleteByPrefixAsync(buildFileListCacheKey(warmupContext)),
-            ]]);
+            await this.statOps.dropCachedResolutions(() =>
+              IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
+                this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(warmupContext)),
+                this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(warmupContext)),
+                this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(warmupContext)),
+                this.cache.deleteByPrefixAsync(buildFileListCacheKey(warmupContext)),
+              ]])
+            );
             if (isSnapshotSuperseded()) {
               return false;
             }
@@ -2560,6 +2562,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const refreshIdentity = this.#getCurrentSourceSnapshotIdentity();
     const previousVersion = this.#sourceSnapshotVersion;
     const refreshListing = this.#beginSourceListing();
+    // The stat index this listing can vouch for: the refreshing request's
+    // credential scope and the index generation as the fetch starts.
+    const indexAuthority = this.statOps.captureIndexAuthority();
     const fetchedListing = await this.#fetchSourceListing(effectiveRefreshContext, signal);
     throwIfAborted(signal);
     let files = fetchedListing.files;
@@ -2586,12 +2591,16 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.statOps.clearIndex();
         this.dirOps.clearTree();
 
-        await IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
-          this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(effectiveRefreshContext)),
-          this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(effectiveRefreshContext)),
-          this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(effectiveRefreshContext)),
-          this.cache.deleteByPrefixAsync(buildFileListCacheKey(effectiveRefreshContext)),
-        ]]);
+        // The stat prefix holds cached resolutions; none may be trusted while
+        // its deletion is still reaching the shared tier.
+        await this.statOps.dropCachedResolutions(() =>
+          IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
+            this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(effectiveRefreshContext)),
+            this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(effectiveRefreshContext)),
+            this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(effectiveRefreshContext)),
+            this.cache.deleteByPrefixAsync(buildFileListCacheKey(effectiveRefreshContext)),
+          ]])
+        );
         if (isSnapshotSuperseded()) {
           return { applied: false, sourceChanged: false };
         }
@@ -2627,7 +2636,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
         // the index expired after the first probe past
         // INDEX_AUTHORITY_LIMIT_MS, and every later probe repeats this refresh
         // to be told the same thing -- the per-probe fan-out, five minutes in.
-        this.statOps.renewIndexAuthority();
+        this.statOps.renewIndexAuthority(
+          indexAuthority,
+          refreshListing.startedAt ?? Number.NaN,
+        );
       }
 
       const recoveryKeyPrefix = this.#getBranchMissRecoveryKeyPrefix();
