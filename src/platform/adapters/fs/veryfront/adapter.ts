@@ -801,6 +801,8 @@ interface SourceListingStart {
   readSequence: number;
   /** Source and request authority; unscoped external listings cannot certify absence. */
   recoveryScope?: string;
+  /** When this read started; a listing it produces is confirmed as of then. */
+  startedAt?: number;
 }
 
 function toSnapshotProjectPath(file: SourceSnapshotFile): string | undefined {
@@ -992,6 +994,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
       files: Array<{ path: string; content?: string }>;
       snapshotVersion: number;
       retainedAt: number;
+      /** When the listing read that produced `files` started. */
+      verifiedAt: number;
     }
     | null = null;
   private readonly fileListRetentionMs: number;
@@ -1215,12 +1219,18 @@ export class VeryfrontFSAdapter implements FSAdapter {
   private retainFileList(
     cacheKey: string,
     files: Array<{ path: string; content?: string }>,
+    listing: SourceListingStart,
   ): void {
+    const retainedAt = currentTime();
+    const startedAt = listing.startedAt;
     this.retainedFileList = {
       cacheKey,
       files,
       snapshotVersion: this.#sourceSnapshotVersion,
-      retainedAt: currentTime(),
+      retainedAt,
+      // Dated by when the read started, not by when it was applied: the
+      // fetch and the mutation lock wait must not lengthen absence authority.
+      verifiedAt: startedAt !== undefined && startedAt < retainedAt ? startedAt : retainedAt,
     };
   }
 
@@ -1350,7 +1360,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
         const retained = this.retainedFileList;
         return retained && retained.files === files &&
             retained.snapshotVersion === this.#sourceSnapshotVersion
-          ? retained.retainedAt
+          ? retained.verifiedAt
           : undefined;
       },
       hasCachedFileList: async () => {
@@ -1622,7 +1632,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.#noteListingApplied(initializationListing);
         // Retain after the generation bump so the first read can reuse the
         // initialized snapshot even when the configured cache keeps nothing.
-        this.retainFileList(cacheKey, files);
+        this.retainFileList(cacheKey, files, initializationListing);
         return true;
       });
 
@@ -2051,7 +2061,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
             this.statOps.clearIndex();
             this.dirOps.clearTree();
           }
-          this.retainFileList(effectiveCacheKey, files);
+          this.retainFileList(effectiveCacheKey, files, warmupListing);
           return true;
         });
 
@@ -2212,7 +2222,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       this.#noteListingApplied(listingStart);
       // Retain after the version bump so the poked listing -- not the one it
       // replaced -- is what later reads see when the cache keeps nothing.
-      this.retainFileList(cacheKey, files);
+      this.retainFileList(cacheKey, files, listingStart);
       // Poked listings carry contents, so fresh credentials can reuse them.
       if (sourceContentKey) {
         ignorePromiseRejection(admitVerifiedSourceContents(sourceContentKey, files));
@@ -2230,6 +2240,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       dataGeneration: this.#reservedDataGeneration,
       readSequence: ++this.#sourceReadSequence,
       recoveryScope: this.#getBranchMissRecoveryScope(),
+      startedAt: currentTime(),
     };
   }
 
@@ -2623,7 +2634,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       for (const key of this.branchMissRecoveryFailures.keys()) {
         if (key.startsWith(recoveryKeyPrefix)) this.branchMissRecoveryFailures.delete(key);
       }
-      this.retainFileList(cacheKey, files);
+      this.retainFileList(cacheKey, files, refreshListing);
 
       return { applied: true, sourceChanged };
     });

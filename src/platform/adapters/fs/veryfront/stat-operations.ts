@@ -40,9 +40,22 @@ const INDEX_AUTHORITY_LIMIT_MS = 5 * 60 * 1000;
 
 /**
  * How many credential scopes keep the index their last verified refresh built
- * after another scope replaced the shared index.
+ * after another scope replaced the shared index. Scopes are evicted least
+ * recently used first, so up to this many scopes taking turns on one adapter
+ * each keep a single verified listing per authority window.
  */
-const MAX_VERIFIED_SNAPSHOTS = 4;
+const MAX_VERIFIED_SNAPSHOTS = 16;
+
+/**
+ * Whether absence authority for this context can be renewed by a forced,
+ * verified listing refresh. Branch contexts have no such refresh here: their
+ * index is kept current by pokes and by the adapter's branch-miss recovery.
+ */
+function hasVerifiedListingRefresh(
+  contentContext: ResolvedContentContext | null | undefined,
+): boolean {
+  return !!contentContext && contentContext.sourceType !== "branch";
+}
 
 interface StatIndexSnapshot {
   scopeKey: string;
@@ -145,7 +158,7 @@ export class StatOperations extends VeryfrontOperationsBase {
 
     let snapshot = await this.ensureIndexBuilt(ctx);
     if (
-      ctx && ctx.sourceType !== "branch" &&
+      hasVerifiedListingRefresh(ctx) &&
       !snapshot.fileIndex.has(normalizedPath) && !snapshot.directoryIndex.has(normalizedPath) &&
       !this.isSnapshotAuthoritative(snapshot, ctx) &&
       !isFrameworkSourcePath(normalizedPath) &&
@@ -423,7 +436,10 @@ export class StatOperations extends VeryfrontOperationsBase {
     // not from when this index was assembled. A listing served from a cache
     // keeps its original time, and one whose time is unknown starts expired,
     // so a rebuild can never open a new window without a verified fetch.
-    const builtAt = verifiedAt;
+    // That needs a verified refresh to renew the window; a branch context has
+    // none, so its index keeps answering from when it was built, bounded by
+    // pokes and branch-miss recovery as before.
+    const builtAt = hasVerifiedListingRefresh(contentContext) ? verifiedAt : Date.now();
     const snapshot: StatIndexSnapshot = {
       scopeKey,
       generation,
@@ -513,6 +529,9 @@ export class StatOperations extends VeryfrontOperationsBase {
       this.verifiedSnapshots.delete(scopeKey);
       return undefined;
     }
+    // Mark it most recently used, so scopes that take turns keep their own.
+    this.verifiedSnapshots.delete(scopeKey);
+    this.verifiedSnapshots.set(scopeKey, snapshot);
     const currentScopeKey = scopeFileOperationToRequestAuthority(
       buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
     );

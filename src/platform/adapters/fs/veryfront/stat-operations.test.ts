@@ -41,7 +41,6 @@ function createBranchContextWithFiles(files: ProjectFile[]): ContentContextProvi
       branch: "main",
     }),
     getFileList: () => Promise.resolve(files),
-    getFileListVerifiedAt: () => Date.now(),
     hasCachedFileList: () => Promise.resolve(files.length > 0),
     isPersistentCacheInvalidated: () => false,
   };
@@ -576,6 +575,71 @@ describe("StatOperations", () => {
         Date.now = originalNow;
       }
     });
+
+    it("keeps each scope's verified refresh while many credentials take turns", async () => {
+      const requestedTokens: Array<string | undefined> = [];
+      const statOps = createStatOps(
+        createMockClient({
+          listPublishedFiles: () => {
+            requestedTokens.push(getCurrentRequestContext()?.token);
+            return Promise.resolve([makeFile("pages/index.tsx")]);
+          },
+        }),
+        new PathNormalizer(),
+        {
+          isProductionMode: () => true,
+          getReleaseId: () => "release-1",
+          getContentContext: () => ({
+            sourceType: "release",
+            projectSlug: "test",
+            releaseId: "release-1",
+          }),
+          // A listing of unknown age: each scope verifies it once.
+          getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+          isPersistentCacheInvalidated: () => false,
+        },
+      );
+      const probe = (token: string) =>
+        runWithRequestContext(
+          { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+          () => statOps.exists("components/Missing.tsx"),
+        );
+      const tokens = Array.from({ length: 16 }, (_, index) => `token-${index}`);
+      for (const token of tokens) assertEquals(await probe(token), false);
+      assertEquals(requestedTokens, tokens, "one verified listing per scope");
+
+      // Using the oldest scope again keeps it ahead of the next eviction.
+      assertEquals(await probe("token-0"), false);
+      assertEquals(await probe("token-16"), false);
+      assertEquals(await probe("token-0"), false);
+      for (const token of tokens.slice(2)) assertEquals(await probe(token), false);
+      assertEquals(
+        requestedTokens,
+        [...tokens, "token-16"],
+        "scopes taking turns must not evict each other's verified refresh",
+      );
+    });
+  });
+
+  it("keeps branch absence authority for a listing the provider cannot date", async () => {
+    // A branch has no verified refresh to renew authority, so a listing read
+    // back from the cache keeps answering "absent" from its build time.
+    let searches = 0;
+    const statOps = createStatOps(
+      createMockClient({
+        searchFiles: () => {
+          searches++;
+          return Promise.resolve([]);
+        },
+      }),
+      new PathNormalizer(),
+      createBranchContextWithFiles([makeFile("pages/index.tsx")]),
+    );
+    assertEquals(await statOps.exists("pages/index.tsx"), true);
+    assertEquals(statOps.isIndexAuthoritative(), true);
+    assertEquals(await statOps.exists("components/Missing.tsx"), false);
+    assertEquals(await statOps.exists("components/Other.tsx"), false);
+    assertEquals(searches, 0, "an authoritative branch index must not search per probe");
   });
   it("does not certify an invalidated branch snapshot with another credential's index", async () => {
     const searchedTokens: Array<string | undefined> = [];
