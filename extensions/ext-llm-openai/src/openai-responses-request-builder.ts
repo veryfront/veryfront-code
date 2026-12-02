@@ -4,6 +4,7 @@ import {
   jsonValuesEqual,
   readInlineFileData,
   readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
   stringifyToolArguments,
   stringifyToolResultValue,
   unsupportedFileInputError,
@@ -317,6 +318,7 @@ function validateOpenAIProviderReplay(
 
 function toOpenAIResponsesInput(
   prompt: readonly ModelRuntimePromptMessage[],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): { instructions?: string; input: OpenAIResponsesInputItem[] } {
   const instructionsParts: string[] = [];
   const input: OpenAIResponsesInputItem[] = [];
@@ -331,7 +333,7 @@ function toOpenAIResponsesInput(
       case "user":
         input.push({
           role: "user",
-          content: toOpenAIResponsesUserContent(message.content),
+          content: toOpenAIResponsesUserContent(message.content, fileUrlPolicy),
         });
         break;
       case "assistant": {
@@ -516,6 +518,7 @@ function toOpenAIResponsesInlineFile(
 
 function toOpenAIResponsesUserContent(
   parts: Extract<ModelRuntimePromptMessage, { readonly role: "user" }>["content"],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
 
@@ -530,7 +533,7 @@ function toOpenAIResponsesUserContent(
     if (isImageFileInput(part)) {
       // Inline data is validated; any other image URL must be remote.
       const imageUrl = readInlineFileData(part) === undefined
-        ? readRemoteFileUrl("OpenAI Responses", part)
+        ? readRemoteFileUrl("OpenAI Responses", part, fileUrlPolicy)
         : part.url;
       content.push({ type: "input_image", image_url: imageUrl, detail: "auto" });
       continue;
@@ -549,7 +552,7 @@ function toOpenAIResponsesUserContent(
       data === undefined
         ? {
           type: "input_file",
-          file_url: readRemoteFileUrl("OpenAI Responses", part),
+          file_url: readRemoteFileUrl("OpenAI Responses", part, fileUrlPolicy),
         }
         : toOpenAIResponsesInlineFile(part, data),
     );
@@ -595,6 +598,7 @@ export function buildOpenAIResponsesRequest(
   options: OpenAICompatibleLanguageOptions,
   stream: boolean,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): OpenAIResponsesRequest {
   const reasoning = resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
   const reasoningEnabled = reasoning !== undefined;
@@ -631,7 +635,7 @@ export function buildOpenAIResponsesRequest(
   }
 
   const webSearch = resolveOpenAIWebSearchDescriptor(options.tools);
-  const { instructions, input } = toOpenAIResponsesInput(options.prompt);
+  const { instructions, input } = toOpenAIResponsesInput(options.prompt, fileUrlPolicy);
   const responsesTools = toOpenAIResponsesTools(options.tools, webSearch);
 
   const body: OpenAIResponsesRequest = {

@@ -1,13 +1,16 @@
 import {
+  assertProviderFetchablePayloadFileUrls,
   canIdentifyProxyWithoutHooks,
   closeSchemaForOutputConfig,
   isImageFileInput,
   isProxyWithoutHooks,
   jsonValuesEqual,
+  type PayloadFileUrlReader,
   readInlineFileData,
   readProviderOptions,
   readRecord,
   readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
   snapshotProviderJsonValue,
   stringifyToolResultValue,
   unsupportedFileInputError,
@@ -1063,6 +1066,7 @@ function planAnthropicRawAssistantReplay(
 
 function toAnthropicUserContent(
   parts: Extract<ModelRuntimePromptMessage, { readonly role: "user" }>["content"],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
   for (const part of parts) {
@@ -1077,7 +1081,7 @@ function toAnthropicUserContent(
     }
     const data = readInlineFileData(part);
     const source = data === undefined
-      ? { type: "url", url: readRemoteFileUrl("Anthropic", part) }
+      ? { type: "url", url: readRemoteFileUrl("Anthropic", part, fileUrlPolicy) }
       // Anthropic accepts only the standard `image/jpeg` spelling.
       : { type: "base64", media_type: mediaType === "image/jpg" ? "image/jpeg" : mediaType, data };
     content.push({ type: image ? "image" : "document", source });
@@ -1519,6 +1523,7 @@ function toAnthropicMessages(
   prompt: readonly ModelRuntimePromptMessage[],
   systemCacheControl?: { type: "ephemeral"; ttl?: "1h" },
   providerName = "anthropic",
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): {
   system?: string | Array<Record<string, unknown>>;
   messages: AnthropicCompatibleMessage[];
@@ -1576,7 +1581,7 @@ function toAnthropicMessages(
         state.pendingToolUseIds = new Set();
         state.rawProviderToolNamesById = new Map();
         state.canonicalProviderToolNamesById = new Map();
-        pushAnthropicUserContent(messages, toAnthropicUserContent(message.content));
+        pushAnthropicUserContent(messages, toAnthropicUserContent(message.content, fileUrlPolicy));
         break;
       case "assistant": {
         appendAnthropicAssistantMessage(
@@ -2888,6 +2893,20 @@ function anthropicToolAndIdentityRequestFields(
   };
 }
 
+/**
+ * Anthropic fetches the `{ type: "url" }` source of an image or document
+ * block. Tool-use inputs are arguments sent to the model, never fetched.
+ */
+const ANTHROPIC_PAYLOAD_FILE_URLS: PayloadFileUrlReader = {
+  readFileUrl: (record, key, parent) =>
+    key === "source" && (parent?.type === "image" || parent?.type === "document") &&
+      record.type === "url"
+      ? record.url
+      : undefined,
+  isOpaque: (record, key) =>
+    key === "input" && typeof record.type === "string" && record.type.endsWith("tool_use"),
+};
+
 function boundAnthropicRequestCache(body: AnthropicCompatibleRequest): void {
   assertAnthropicCacheableRequestFields(body);
   const boundedCacheBreakpoints = limitAnthropicCacheBreakpoints(
@@ -2914,6 +2933,7 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
   options: OpenAICompatibleLanguageOptions,
   stream: boolean,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): {
   body: AnthropicCompatibleRequest;
   providerToolNamesById: AnthropicProviderToolNameRegistry;
@@ -2929,6 +2949,7 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
     options.prompt,
     systemCacheControl,
     providerName,
+    fileUrlPolicy,
   );
   const mcpConfiguration = normalizeAnthropicMcpServers(options.mcpServers);
   const callerTools = toAnthropicTools(options.tools);
@@ -2997,6 +3018,14 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
   }
   boundAnthropicRequestCache(body);
   assertAnthropicMcpRequestContract(body);
+  // Provider options can replace `messages` and `system`, so check the URLs
+  // the provider would fetch in the final payload, not only in the prompt.
+  assertProviderFetchablePayloadFileUrls(
+    "Anthropic",
+    [body.system, body.messages],
+    ANTHROPIC_PAYLOAD_FILE_URLS,
+    fileUrlPolicy,
+  );
   return {
     body,
     providerToolNamesById: new Map(providerToolNamesById),
@@ -3009,6 +3038,7 @@ export function buildAnthropicMessagesRequest(
   options: OpenAICompatibleLanguageOptions,
   stream: boolean,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): AnthropicCompatibleRequest {
   return buildAnthropicMessagesRequestWithCorrelationState(
     modelId,
@@ -3016,5 +3046,6 @@ export function buildAnthropicMessagesRequest(
     options,
     stream,
     warnings,
+    fileUrlPolicy,
   ).body;
 }
