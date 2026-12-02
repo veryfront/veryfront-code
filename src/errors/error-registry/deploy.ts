@@ -157,10 +157,9 @@ export const BRANCH_NOT_FOUND = defineError({
  * the CLI's detail names both. Reserved for the local link: any other project
  * reference is misdirected by a suggestion to delete this file.
  *
- * This classifies the dead-end; it does not recover from it. Teaching
- * `veryfront up` to re-link or create a project for the signed-in account, and
- * adding `veryfront link <slug>` so the remedy is not "delete a dotfile", is
- * not implemented yet.
+ * In an interactive terminal `veryfront up` recovers by asking whether to link
+ * an existing project or create a new one. Everywhere else, including CI, the
+ * command fails with this error, and `veryfront link <slug>` is the remedy.
  */
 export const PROJECT_LINK_STALE = defineError({
   slug: "project-link-stale",
@@ -175,8 +174,9 @@ export const PROJECT_LINK_STALE = defineError({
   // so one static string serves every raise site; unlinking is what is true at
   // all of them, and `push` completes the remedy on its own
   // (createMissingReference: true, then shouldPersistProjectLink re-links).
+  // `veryfront link` only rewrites the link, so it is safe to name here too.
   suggestion:
-    "Run veryfront whoami to check which account is signed in, or remove .veryfront/project.json to unlink this directory and let veryfront push create and link a project for the signed-in account",
+    "Run veryfront whoami to check which account is signed in, then run veryfront link <slug> to link this directory to one of your projects, or remove .veryfront/project.json to let veryfront push create and link a new project",
   exitCode: 1,
 });
 

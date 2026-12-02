@@ -22,6 +22,7 @@ import {
   inferProjectSlugFromDirectory,
   resolveOrCreateProject,
 } from "#cli/shared/project-resolution";
+import { linkProjectDirectory, unlinkProjectDirectory } from "../../shared/project-relink.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
   createDeployProject,
@@ -38,6 +39,7 @@ import { createStreamErrorResult, isJsonMode, streamJsonLine } from "../../share
 import {
   AUTHENTICATION_REQUIRED,
   DEPLOYMENT_ERROR,
+  PROJECT_LINK_STALE,
   PROJECT_SLUG_TAKEN,
   PROJECT_SOURCE_EMPTY,
   VeryfrontError,
@@ -114,6 +116,64 @@ async function analyzeDirectory(
 export interface UpDependencies {
   /** Deploy Execution override for tests; production uses createDeployProject(). */
   deployProject?: DeployProject;
+  /**
+   * Whether a person can answer a question right now. Production asks only in
+   * an interactive terminal; tests stand in for that terminal.
+   */
+  canPrompt?: () => boolean;
+  /** Reads one answer from that person; production uses promptUser(). */
+  prompt?: (question: string) => Promise<string>;
+}
+
+/**
+ * Whether `error` says the local project link names a project this account
+ * cannot see. Deploy Execution raises it before it pushes or builds anything,
+ * so the link can still be changed and the run started again.
+ */
+function isStaleProjectLinkError(error: unknown): error is VeryfrontError {
+  return error instanceof VeryfrontError && error.slug === PROJECT_LINK_STALE.slug;
+}
+
+/**
+ * Ask how to replace a stale project link, and apply the answer.
+ *
+ * Returns true once the directory is linked to an existing project or
+ * unlinked so `up` creates one; false when the person cancels. Nothing is
+ * created here: a new project is created by the `up` run that follows, through
+ * the same path, and the same name prompt, as any unlinked folder.
+ */
+async function recoverStaleProjectLink(
+  projectDir: string,
+  config: ResolvedConfig,
+  error: VeryfrontError,
+  prompt: (question: string) => Promise<string>,
+): Promise<boolean> {
+  logWarning(error.detail ?? error.message);
+  console.log();
+  const choice = (await prompt(
+    "  Link an existing project (e), create a new project (n), or cancel (c)? [c]: ",
+  )).trim().toLowerCase();
+
+  if (choice === "e" || choice === "existing") {
+    const reference = (await prompt("  Project slug: ")).trim();
+    if (!reference) return false;
+    const project = await linkProjectDirectory({
+      projectDir,
+      apiUrl: config.apiUrl,
+      client: createApiClient(config),
+      reference,
+    });
+    logSuccess(`Linked this directory to project ${project.slug}`);
+    return true;
+  }
+
+  if (choice === "n" || choice === "new") {
+    await unlinkProjectDirectory(projectDir);
+    logSuccess("Removed the link to the missing project");
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -231,10 +291,20 @@ function describeUpFailure(
   });
 }
 
-export async function upCommand(
+export function upCommand(
   options: Partial<UpOptions> = {},
   env: EnvironmentConfig = getEnvironmentConfig(),
   dependencies: UpDependencies = {},
+): Promise<void> {
+  return runUp(options, env, dependencies, true);
+}
+
+async function runUp(
+  options: Partial<UpOptions>,
+  env: EnvironmentConfig,
+  dependencies: UpDependencies,
+  /** A stale link is offered for recovery once per invocation, never again after a relink. */
+  allowStaleLinkRecovery: boolean,
 ): Promise<void> {
   const { projectDir = cwd(), force = false, dryRun = false } = options;
   const jsonOutput = isJsonMode();
@@ -418,6 +488,25 @@ export async function upCommand(
     });
   } catch (error) {
     deploySpinner.stop();
+    // Without a person to ask (CI, agents, --json, --force, --dry-run) the
+    // classified error and its remedy are the answer: up never picks or
+    // creates a replacement project on its own.
+    if (
+      allowStaleLinkRecovery && context.type === "has-project" && !sourceUploaded &&
+      isStaleProjectLinkError(error) && !jsonOutput && !dryRun && !force &&
+      (dependencies.canPrompt ?? (() => isInteractive() && isTTY()))()
+    ) {
+      const recovered = await recoverStaleProjectLink(
+        projectDir,
+        context.config,
+        error,
+        dependencies.prompt ?? promptUser,
+      );
+      if (recovered) {
+        console.log();
+        return await runUp(options, env, dependencies, false);
+      }
+    }
     throw describeUpFailure(error, { projectSlug, projectCreated, sourceUploaded });
   }
   deploySpinner.stop();
