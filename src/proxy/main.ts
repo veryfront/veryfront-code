@@ -44,6 +44,7 @@ import { acquireExtensionTokenCacheStoreFromEnv } from "./cache/extension-store.
 import {
   getReplayableRequestBodies,
   getUpstreamRetryCount,
+  isRefusedRunExecuteDispatch,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
 } from "./retry.ts";
@@ -102,8 +103,10 @@ import { type ProxyRequestLifecycle, runProxyRequestLifecycle } from "./request-
 import {
   createClientClosedRequestResponse,
   createUpstreamFailureResponse,
+  createUpstreamNotStartedResponse,
   createUpstreamTimeoutResponse,
   UPSTREAM_FAILURE_STATUS,
+  UPSTREAM_NOT_STARTED_STATUS,
   UPSTREAM_TIMEOUT_STATUS,
 } from "./upstream-error-response.ts";
 import {
@@ -743,6 +746,17 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
 
           // All retries exhausted or non-retryable error
           const ms = Math.round(performance.now() - startTime);
+          if (isRefusedRunExecuteDispatch(req, url.pathname, lastError)) {
+            // The runtime refused the connection (for example while its pod is
+            // being replaced), so the run never started: answer the not-started
+            // rejection the dispatcher redispatches instead of a terminal 502.
+            proxyLogger.warn(
+              `${UPSTREAM_NOT_STARTED_STATUS} ${req.method} ${url.pathname} (runtime refused connection)`,
+              { ms, error: lastError instanceof Error ? lastError.message : String(lastError) },
+            );
+            lifecycle.end(UPSTREAM_NOT_STARTED_STATUS, lastError as Error);
+            return withProxyTiming(createUpstreamNotStartedResponse());
+          }
           const logLevel = getProxyFailureLogLevel(
             UPSTREAM_FAILURE_STATUS,
             req.method,

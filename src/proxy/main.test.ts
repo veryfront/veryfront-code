@@ -325,3 +325,33 @@ describe("proxy cancellation responses", () => {
     );
   });
 });
+
+describe("proxy main refused run dispatch", () => {
+  it("answers a refused run execute dispatch as not started before the generic 502", async () => {
+    const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+    const exhausted = source.indexOf("// All retries exhausted or non-retryable error");
+    const refused = source.indexOf(
+      "if (isRefusedRunExecuteDispatch(req, url.pathname, lastError))",
+      exhausted,
+    );
+    const notStarted = source.indexOf(
+      "return withProxyTiming(createUpstreamNotStartedResponse());",
+      refused,
+    );
+    const generic = source.indexOf(
+      "return withProxyTiming(createUpstreamFailureResponse(lastError));",
+      exhausted,
+    );
+
+    assertEquals(
+      exhausted >= 0 && refused > exhausted,
+      true,
+      "the refused check must follow the retry loop",
+    );
+    assertEquals(
+      notStarted > refused && notStarted < generic,
+      true,
+      "it must answer before the generic 502",
+    );
+  });
+});
