@@ -517,7 +517,7 @@ describe("published listing refresh", () => {
   });
 });
 
-describe("file list fan-out (issue inbox#32)", () => {
+describe("file list fan-out", () => {
   it("reuses the listing fetched during initialization when cache storage retains nothing", async () => {
     const files: StubFile[] = [
       { path: "pages/index.tsx", content: "export default 'initialized';" },

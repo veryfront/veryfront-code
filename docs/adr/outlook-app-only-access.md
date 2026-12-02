@@ -1,6 +1,6 @@
 # Outlook runs app-only outside Veryfront Cloud
 
-Status: accepted 2026-10-18 (veryfront/veryfront-issue-inbox#3522)
+Status: accepted 2026-10-18
 
 ## Context
 

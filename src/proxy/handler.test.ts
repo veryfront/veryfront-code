@@ -4146,7 +4146,7 @@ describe("Proxy Handler", () => {
   // `veryfront up` opens a protected Preview with an environment access token
   // the API mints for the gate. The API refuses that token as a session, so the
   // proxy must read the project with its service token while the gate still
-  // verifies the cookie (veryfront/veryfront-issue-inbox#4301).
+  // verifies the cookie.
   describe("preview environment access tokens", () => {
     const SERVICE_TOKEN = "preview-service-token";
 

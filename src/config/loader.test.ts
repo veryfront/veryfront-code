@@ -5399,7 +5399,7 @@ export default config as const;
         }
       });
 
-      // veryfront-issue-inbox#787. A config whose imports do not resolve was
+      // A config whose imports do not resolve was
       // reported as `config-parse-error` with "Ensure your configuration file
       // contains valid JavaScript or TypeScript", for a file whose syntax was
       // fine -- the fix was `npm install`. The classification, suggestion, and
@@ -5606,7 +5606,7 @@ export default config as const;
         // unguarded pass reported `http[path]` -- neither the URL nor an honest
         // redaction marker. AGENTS.md counts private hostnames among the values
         // user-facing output must not carry, so the URL is redacted whole rather
-        // than preserved (veryfront-issue-inbox#836).
+        // than preserved.
         assertStringIncludes(error.message, "[url]");
         assertEquals(error.message.includes("http[path]"), false);
         assertEquals(error.message.includes("cdn.example.test"), false);
@@ -5815,7 +5815,7 @@ export default config as const;
           `throw new Error("Failed atC://Users/alice/veryfront.config.ts");\n`,
         );
 
-        // Documented limit, decided on inbox#852. Glued prose turns the drive
+        // Documented limit. Glued prose turns the drive
         // letter into the legal three-character scheme `atC`, and that token is
         // structurally identical to `...s://host`: a drive-letter rescue rule
         // that relabels this [path] re-opens the http[path] regression #4236
@@ -6316,7 +6316,7 @@ export default config as const;
         // The shared interior matched either a non-paren character or a BALANCED
         // `(...)` pair, so a lone paren ended the match: the hostname redacted
         // and the tail printed verbatim, which is where a query-string token
-        // sits (veryfront-issue-inbox#845). Reproduces on `origin/main`, so this
+        // sits. Reproduces on `origin/main`, so this
         // is a pre-existing gap, not one introduced with the URL passes.
         const unclosed = await loadFailure(
           "vf-config-paren-unclosed-",

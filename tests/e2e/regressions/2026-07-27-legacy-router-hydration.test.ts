@@ -7,9 +7,7 @@
  *      Existing releases without that export failed during browser module
  *      linking before hydration could run.
  * Fixed: 2026-07-27
- * Related: https://github.com/veryfront/veryfront-issue-inbox/issues/264
  * Hotfix: https://github.com/veryfront/veryfront-code/pull/3124
- * Artifact selection: https://github.com/veryfront/veryfront-issue-inbox/issues/277
  *
  * Root Cause:
  *   The shared hydration runtime and project release assets are versioned

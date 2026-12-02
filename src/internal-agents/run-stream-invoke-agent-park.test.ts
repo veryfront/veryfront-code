@@ -1,6 +1,5 @@
 /**
- * Regression coverage for the discarded post-delegation model call
- * (veryfront-issue-inbox#1815).
+ * Regression coverage for the discarded post-delegation model call.
  *
  * When the control plane declares `invoke_agent`, it parks the run after the
  * runtime emits the tool call and runs the child itself. The runtime must wait

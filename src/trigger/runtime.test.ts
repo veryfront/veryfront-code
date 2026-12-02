@@ -560,7 +560,7 @@ describe("trigger runtime", () => {
     assertEquals(result.output, { nested: { value: "captured" } });
   });
 
-  // veryfront/veryfront-issue-inbox#2105: ctx.input is the raw trigger input, while
+  // ctx.input is the raw trigger input, while
   // ctx.config keeps the legacy record mapping.
   for (const input of [["INV-7731", "Harbor Office"], "a string", 42, { ticket: "T-1" }]) {
     it(`passes trigger input ${JSON.stringify(input)} to the task as ctx.input`, async () => {

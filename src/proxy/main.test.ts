@@ -15,7 +15,7 @@ describe("proxy main request URL parsing", () => {
     // A malformed Host header makes Deno synthesize a req.url that new URL()
     // rejects (e.g. `http:///`). The parse must be guarded and answer 400;
     // an escaping TypeError becomes Deno's own generic 500 with no structured
-    // log line and no drain tracking (veryfront-issue-inbox#828).
+    // log line and no drain tracking.
     const parseIndex = source.indexOf("url = new URL(req.url);");
     const guardIndex = source.lastIndexOf("try {", parseIndex);
     assertEquals(
@@ -53,7 +53,7 @@ describe("proxy main request URL parsing", () => {
 
     // An absolute-form target with an empty Host header parses as a URL but
     // fails Host validation downstream, so the guard on the parse alone would
-    // only move the crash (veryfront-issue-inbox#828).
+    // only move the crash.
     // The router's catch, not the WebSocket upgrade's early completion.
     const catchIndex = source.indexOf(
       "} catch (error) {\n    proxyRequestDrainTracker.complete(requestId);",
@@ -110,7 +110,7 @@ describe("proxy main request URL parsing", () => {
   it("stamps the resolved project id on the proxy root span", async () => {
     const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
 
-    // Project trace search matches only `project.id` (veryfront-issue-inbox#1884).
+    // Project trace search matches only `project.id`.
     // The value must come from the proxy's own resolution, never from the
     // client request, or a caller could plant spans in another project's search.
     const resolveIndex = source.indexOf(

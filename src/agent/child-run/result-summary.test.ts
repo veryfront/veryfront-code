@@ -18,7 +18,7 @@ import {
 } from "./result-summary.ts";
 
 describe("child-run-result-summary", () => {
-  // veryfront/veryfront-issue-inbox#2113: the run output cap does not change what the parent
+  // The run output cap does not change what the parent
   // model sees; an oversized child output still reaches it only as a compact summary.
   it("summarizes a child result larger than the run output limit", () => {
     const summary = buildChildRunResultSummary("word ".repeat(300_000));

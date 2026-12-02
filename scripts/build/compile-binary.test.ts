@@ -613,7 +613,7 @@ it("full binary bakes the production heap limit as compile-time V8 flags", () =>
   // Compiled binaries ignore DENO_V8_FLAGS at runtime, so the production
   // chart's `--max-old-space-size=4096` never reached the release binary:
   // every heap OOM in 30 days died at V8's ~2 GiB default while the manifest
-  // verifiably set 4096 (veryfront-issue-inbox#269). `deno compile --v8-flags`
+  // verifiably set 4096. `deno compile --v8-flags`
   // is the only channel through which a compiled artifact gets the flag.
   // 4096 pins the deployment contract: production pods are sized (5 Gi limit)
   // around a 4 GiB heap ceiling.
@@ -735,7 +735,7 @@ it("compile-time V8 flags govern the compiled binary's real heap limit", async (
     assertEquals(
       findMissingBakedV8Flags(content, ["--max-old-space-size=4096"]),
       [],
-      "the release compile invocation must serialize --max-old-space-size=4096 into the binary trailer; without it production runs at V8's ~2 GiB default (veryfront-issue-inbox#269)",
+      "the release compile invocation must serialize --max-old-space-size=4096 into the binary trailer; without it production runs at V8's ~2 GiB default",
     );
   } finally {
     await Deno.remove(dir, { recursive: true });

@@ -120,7 +120,6 @@ export type HostedDurableChildInvokeResult = {
  * Deliberately permissive about extra run telemetry it does not name: this pins
  * the fields consumers depend on, and closing the shape would make any additive
  * change here a cross-repo deploy-order problem.
- * See veryfront/veryfront-issue-inbox#423.
  */
 export const getHostedDurableChildInvokeResultSchema = defineSchema((v) => {
   const base = v.object({

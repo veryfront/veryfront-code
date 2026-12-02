@@ -79,7 +79,7 @@ describe("getModelMaxOutputTokens", () => {
     assertEquals(getModelMaxOutputTokens("veryfront-cloud/openai/gpt-5-nano"), 128_000);
   });
 
-  // veryfront-issue-inbox#3791: the GPT-5.6 tier was missing, so it fell back
+  // The GPT-5.6 tier was missing, so it fell back
   // to 4_096 and truncated structured output.
   it("returns the documented limit for the OpenAI GPT-5.6 family", () => {
     assertEquals(getModelMaxOutputTokens("openai/gpt-5.6-luna"), 128_000);
@@ -95,7 +95,7 @@ describe("getModelMaxOutputTokens", () => {
     assertEquals(getModelMaxOutputTokens("unknown/model"), FALLBACK_MODEL_MAX_OUTPUT_TOKENS);
   });
 
-  // veryfront-issue-inbox#1480: the table is keyed by exact model id, so the
+  // The table is keyed by exact model id, so the
   // undated spelling of a dated model missed it and silently collapsed to the
   // 4_096 fallback while its dated sibling got 64_000.
   it("resolves an undated model id to the same limit as its dated sibling", () => {
@@ -155,7 +155,7 @@ describe("MODEL_MAX_OUTPUT_TOKENS covers the catalog", () => {
     assertEquals(missing, []);
   });
 
-  // veryfront-issue-inbox#1480: agent definitions are written with the undated
+  // Agent definitions are written with the undated
   // spelling as often as the dated one. Both must carry the same budget.
   it("every dated catalog model gives its undated id the same budget", () => {
     const mismatched = CATALOG_MODELS

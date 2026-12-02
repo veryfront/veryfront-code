@@ -42,8 +42,8 @@ const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
 /**
  * How long a production release keeps a discovery result that has per-file
  * errors. A release cannot change, so the errors are either a defect in the
- * release, which must not cost a full rediscovery on every run and resume
- * (veryfront-issue-inbox#1620), or a transient read failure, which the next
+ * release, which must not cost a full rediscovery on every run and resume,
+ * or a transient read failure, which the next
  * discovery after this window retries.
  */
 export const PRODUCTION_DISCOVERY_ERROR_RETRY_MS = 60_000;
@@ -380,8 +380,8 @@ export async function ensureProjectDiscovery(
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
         // side effects, such as reading fixtures by a CWD-relative path, on
-        // every agent turn (veryfront-issue-inbox#1620). The configured
-        // evalDirs still mark those directories as server-only elsewhere.
+        // every agent turn. The configured evalDirs still mark those
+        // directories as server-only elsewhere.
         await assertCurrent?.();
         const result = await discoverAll({ ...discoveryOptions, assertCurrent, evalDirs: [] });
         await assertCurrent?.();

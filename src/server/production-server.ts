@@ -403,7 +403,7 @@ export function startProductionServerWithDependencies(
         // operator, deliberately and visibly.
         //
         // Computed before discovery so startup and request handling share one
-        // value. They disagreed before issue-inbox#363: discovery hardcoded a
+        // value. They once disagreed: discovery hardcoded a
         // grant while the handler computed the real posture.
         const isolatedRuntimeGrant = bootstrap.config.fs?.veryfront?.proxyMode !== true &&
           !isSharedProjectRuntime({ adapter });

@@ -1,5 +1,5 @@
 /**
- * The largest final output a run may store (veryfront/veryfront-issue-inbox#2113): the UTF-8
+ * The largest final output a run may store: the UTF-8
  * byte length of the run output serialized as JSON. Exactly this many bytes is allowed. The
  * API (veryfront-api) enforces the same constant at the terminal write, which is authoritative;
  * the runtime checks first so an oversized result never crosses the wire.

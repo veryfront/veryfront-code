@@ -460,8 +460,8 @@ describe("Up Command", () => {
         );
         assertEquals(lines.includes("  Deploy:  veryfront deploy"), true);
         assertEquals(lines.includes("  ✓ Pushed verified-slug to Preview"), true);
-        // A response from the Preview URL does not prove the new source is live
-        // (veryfront/veryfront-issue-inbox#1457), so the output must not claim it.
+        // A response from the Preview URL does not prove the new source is live,
+        // so the output must not claim it.
         assertEquals(
           lines.includes("  Preview URL responds; new source may take a moment to appear."),
           true,

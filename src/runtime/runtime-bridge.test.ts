@@ -2840,7 +2840,7 @@ describe("runtime-bridge", () => {
     // End-to-end over the real `requestStream` body deadline rather than a
     // hand-built error: a stalled HTTP body must abort the request and surface
     // through the buffering drain loop that `generate` runs, which has no
-    // watchdog of its own (veryfront-issue-inbox#1465). Nothing configures the
+    // watchdog of its own. Nothing configures the
     // deadline, so the shipped 120s default is the one under test.
     using time = new FakeTime();
     let requestSignal: AbortSignal | undefined;

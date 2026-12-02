@@ -277,7 +277,7 @@ describe("worker-egress-guard", () => {
     // The broker boundary forwards only WorkerEgressBlockedError messages and
     // collapses everything else into a generic failure, so the permission
     // diagnosis must be translated at the guard or it never reaches the
-    // consumer (veryfront-issue-inbox#744).
+    // consumer.
     const permissionError = new DnsPermissionError(
       'net access to the DNS resolver is not permitted while resolving "api.example.com"',
     );
@@ -584,7 +584,7 @@ describe("worker-egress-guard admission and shutdown", () => {
     // The target must be a loopback name: `fetch` checks --allow-net against
     // the URL host even when the connection only ever reaches the loopback
     // SOCKS proxy, so a non-loopback name cannot run on the loopback-only
-    // unit lane (veryfront-issue-inbox#714). `localhost` still resolves
+    // unit lane. `localhost` still resolves
     // through the injected (stalled) resolver; allowInternalEgress lets it
     // past the internal-host gate so the stall is reached at all.
     const broker = startWorkerEgressBroker({
@@ -743,7 +743,7 @@ describe("worker-egress-guard guardedEgressFetch redirect handling", () => {
       // The URL host must be a loopback name: `fetch` checks --allow-net
       // against it even though the connection goes through the pinned SOCKS
       // tunnel on 127.0.0.1, so a non-loopback name cannot run on the
-      // loopback-only unit lane (veryfront-issue-inbox#714). A loopback name
+      // loopback-only unit lane. A loopback name
       // is also directly fetchable, so the old .invalid-TLD tripwire is
       // replaced by instrumenting the tunnel's data plane: the upstream dial
       // to the pinned address goes through runtime.connect, and a guard that

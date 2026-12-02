@@ -1,5 +1,5 @@
 /**
- * The vendored Runs target contract types (veryfront-issue-inbox#2233) retain their
+ * The vendored Runs target contract types retain their
  * pinned base and maintained event revision, with every artifact hash verified.
  */
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";

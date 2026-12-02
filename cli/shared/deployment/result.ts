@@ -51,9 +51,8 @@ export interface LiveSourceResult {
    * previous source for a moment. `gated` and `unprobed` mean the same as in
    * {@link DeployResult.urlVerification}.
    *
-   * TODO(veryfront/veryfront-issue-inbox#1457): once Preview exposes the
-   * revision it serves, confirm it matches `sourceDigest` and report that
-   * instead of a bare response.
+   * Once Preview exposes the revision it serves, confirm it matches
+   * `sourceDigest` and report that instead of a bare response.
    */
   urlVerification: "responded" | "gated" | "unprobed";
   protected: boolean;

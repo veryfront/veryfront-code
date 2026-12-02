@@ -286,7 +286,7 @@ describe("platform/compat/dns loopback names", () => {
     // all, so an address here would prove the hosts file was consulted under
     // ANY permission set. The two honest outcomes are an empty answer from a
     // real nameserver query, or DnsPermissionError when the lane cannot reach
-    // a nameserver (the loopback-only unit lane of veryfront-issue-inbox#714,
+    // a nameserver (the loopback-only unit lane,
     // where Deno checks --allow-net against the nameserver itself).
     __resetHostAddressCacheForTests();
     try {

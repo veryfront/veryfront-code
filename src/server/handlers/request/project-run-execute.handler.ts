@@ -268,7 +268,7 @@ const DEFAULT_WORKFLOW_STATUS_TIMEOUT_MS = 15 * 60 * 1_000;
 const WORKFLOW_UNPERSISTED_WAIT_GRACE_MS = 5_000;
 /**
  * How long the response waits for the workflow client to release its backend.
- * Cleanup must never hold back a run's result (veryfront-issue-inbox#2109).
+ * Cleanup must never hold back a run's result.
  */
 const DEFAULT_WORKFLOW_CLIENT_DESTROY_TIMEOUT_MS = 5_000;
 /** When the control plane re-dispatches a resume whose request timed out, to report where the run got to. */
@@ -1125,7 +1125,7 @@ function errorMessage(error: unknown): string {
 
 /**
  * A workflow input that failed its inputSchema, as a failed run carrying
- * `INPUT_VALIDATION_FAILED` and the validation errors (veryfront-issue-inbox#2091).
+ * `INPUT_VALIDATION_FAILED` and the validation errors.
  * Any other error yields `null`.
  */
 function createInputValidationFailure(
@@ -1169,7 +1169,7 @@ function serializeRunResponseEnvelope(response: ProjectRunExecuteResponse): stri
 }
 
 /**
- * Applies the run output limit before a response is sent (veryfront/veryfront-issue-inbox#2113).
+ * Applies the run output limit before a response is sent.
  * A successful result over the limit becomes an OUTPUT_TOO_LARGE failure without the result; a
  * failed response drops an oversized result and keeps its own error. Nothing is truncated.
  */
@@ -2802,7 +2802,7 @@ async function runDiscoveredWorkflow(
 /**
  * Release the workflow client without letting cleanup decide the response: a
  * cleanup that fails or does not finish in time is logged, and the run's
- * result is still returned (veryfront-issue-inbox#2109). Uses the host timers
+ * result is still returned. Uses the host timers
  * captured at load, because project code may have replaced the globals.
  */
 async function destroyWorkflowClient(

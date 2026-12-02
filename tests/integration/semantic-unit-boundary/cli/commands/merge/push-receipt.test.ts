@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 /**
  * `veryfront merge` moves this directory's push receipt to the merge target so
- * `veryfront deploy` can promote it (veryfront/veryfront-issue-inbox#4363).
+ * `veryfront deploy` can promote it.
  * These tests read and write the receipt and sync state on disk, so they live
  * outside the hermetic unit suite.
  */

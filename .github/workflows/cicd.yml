@@ -393,8 +393,7 @@ jobs:
   # Sandbox worker generation and prepared-module encoding on the minimum
   # supported Node. Only Node 22/24 lack the Uint8Array proposal methods
   # (toHex/toBase64) whose use shipped the #732 defect class; the full node
-  # suite above covers Node 24, this leg pins the floor
-  # (veryfront-issue-inbox#751).
+  # suite above covers Node 24, this leg pins the floor.
   tests-node-sandbox:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     needs: [npm-compatibility-artifact]
