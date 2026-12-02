@@ -375,6 +375,13 @@ function intersectRemoteToolCeilings(
   return filterPrivateArray(next, (name) => allowed.has(platformMcpLegacyName(name)));
 }
 
+function intersectOptionalRemoteToolCeilings(
+  first: readonly string[] | undefined,
+  second: readonly string[] | undefined,
+): readonly string[] | undefined {
+  return second === undefined ? first : intersectRemoteToolCeilings(first, second);
+}
+
 /** Return the narrowest ceiling the list or any of its sources carries, if one does. */
 function getRemoteToolSourcesCeiling(
   sources: readonly RemoteToolSource[],
@@ -397,8 +404,9 @@ function getRemoteToolSourcesCeiling(
 
 function applyRemoteToolCeiling(
   source: RemoteToolSource,
-  ceiling: readonly string[],
+  ceiling: readonly string[] | undefined,
 ): RemoteToolSource {
+  if (ceiling === undefined) return source;
   const policy = { allow: filterPrivateArray(ceiling, () => true) };
   // Deliberately no bootstrap-provenance propagation: the result reads as
   // owned, so a deeper child cannot rebuild the source past the ceiling.
@@ -763,8 +771,9 @@ export function getRuntimeRemoteToolSources(
   const implicitToolNames = hasExplicitMcpServers
     ? []
     : getRequestedUnresolvedBooleanToolNames({ tools: config.tools, agentId });
+  const activeSources = getActiveRuntimeRemoteToolSources() ?? [];
   const inheritedSources = hasExplicitMcpServers || implicitToolNames.length > 0
-    ? getActiveRuntimeRemoteToolSources() ?? []
+    ? activeSources
     : [];
   const injectedSources = configuredInjectedSources ?? inheritedSources;
   const configuredServers: AgentMcpServerConfig[] = config.mcpServers ??
@@ -797,9 +806,14 @@ export function getRuntimeRemoteToolSources(
   // request-scoped credentials) is never replaced — it keeps exclusive
   // ownership of its id, and the child stays inside the host's boundary.
   const selfServedFirstPartyIds = createPrivateSet<string>();
-  // A trusted ceiling on any injected source bounds the whole run, whatever
-  // id the child gives its own first-party server.
-  const injectedCeiling = getRemoteToolSourcesCeiling(injectedSources);
+  // A trusted ceiling on any injected source, or on the active list, bounds
+  // the whole run, whatever id the child gives its own first-party server. The
+  // active list counts even when this agent inherits none of its sources: a
+  // list returned below replaces it for deeper agents.
+  const injectedCeiling = intersectOptionalRemoteToolCeilings(
+    getRemoteToolSourcesCeiling(injectedSources),
+    getRemoteToolSourcesCeiling(activeSources),
+  );
   const defaultExposedSources: RemoteToolSource[] = [];
   const configuredSources = flatMapPrivateArray(configuredServers, (server) => {
     if (isHttpMcpServerConfig(server)) {
@@ -833,9 +847,7 @@ export function getRuntimeRemoteToolSources(
         return [];
       }
       selfServedFirstPartyIds.add(sourceId);
-      return [
-        injectedCeiling === undefined ? source : applyRemoteToolCeiling(source, injectedCeiling),
-      ];
+      return [applyRemoteToolCeiling(source, injectedCeiling)];
     }
     if (server.kind === "veryfront-studio") {
       if (

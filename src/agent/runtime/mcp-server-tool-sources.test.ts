@@ -1821,6 +1821,67 @@ it("treats both platform spellings as one tool when trusted remote-tool ceilings
   assertEquals(await listSourceToolNames(childSources), ["veryfront__list_files"]);
 });
 
+it("keeps nested remote-tool ceilings exact when project code replaces string methods", async () => {
+  const outerSources = constrainRuntimeRemoteToolSources(undefined, ["list_files"])!;
+  const startsWith = String.prototype.startsWith;
+  const slice = String.prototype.slice;
+  let innerSources: RemoteToolSource[];
+  try {
+    // Make every platform tool name normalize to one value while the nested
+    // ceiling is recorded.
+    String.prototype.startsWith = () => true;
+    String.prototype.slice = () => "same-name";
+    innerSources = runWithExactRuntimeRemoteToolSources(
+      outerSources,
+      () => constrainRuntimeRemoteToolSources(undefined, ["create_file"])!,
+    );
+  } finally {
+    String.prototype.startsWith = startsWith;
+    String.prototype.slice = slice;
+  }
+
+  const childSources = runWithExactRuntimeRemoteToolSources(
+    innerSources,
+    () =>
+      getCeilingTestChildSources("child-agent", [{
+        kind: "veryfront-api",
+        id: "another-id",
+        toolPolicy: { allow: ["create_file", "list_files"] },
+      }]),
+  );
+
+  assertEquals(await listSourceToolNames(childSources), []);
+});
+
+it("keeps a trusted remote-tool ceiling when a child only adds its own knowledge source", async () => {
+  const ceilingSources = constrainRuntimeRemoteToolSources(undefined, ["list_files"])!;
+
+  // `tools: true` with knowledge inherits no remote source, but the list it
+  // returns replaces the active one for deeper agents.
+  const childSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () =>
+      getRuntimeRemoteToolSources({
+        id: "child-agent",
+        system: "Use project knowledge.",
+        tools: true,
+        knowledge: true,
+      }),
+  );
+  assertEquals(childSources?.map((source) => source.id), ["framework-knowledge"]);
+
+  const grandchildSources = runWithExactRuntimeRemoteToolSources(
+    childSources!,
+    () =>
+      getCeilingTestChildSources("grandchild-agent", [{
+        kind: "veryfront-api",
+        id: "third-id",
+        toolPolicy: { allow: ["create_file"] },
+      }]),
+  );
+  assertEquals(await listSourceToolNames(grandchildSources), []);
+});
+
 it("ignores inherited array slots when classifying remote source ownership", async () => {
   const bootstrapSource: RemoteToolSource = markBootstrapIdentityRemoteToolSource({
     id: VERYFRONT_API_MCP_SOURCE_ID,

@@ -2,6 +2,11 @@ import { PERMISSION_DENIED } from "#veryfront/errors/index.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
+import {
+  privateTextIncludes,
+  privateTextSlice,
+  privateTextStartsWith,
+} from "#veryfront/security/private-text.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import {
   hasAdaptedPlatformSource,
@@ -124,7 +129,7 @@ export function withPlatformMcpToolNameAliases(names: readonly string[]): string
   forEachPrivateArray(names, (name) => {
     expanded.add(name);
     const legacyName = platformMcpLegacyName(name);
-    if (!legacyName || legacyName.includes("__")) return;
+    if (!legacyName || privateTextIncludes(legacyName, "__")) return;
     expanded.add(legacyName);
     expanded.add(`veryfront__${legacyName}`);
   });
@@ -133,9 +138,11 @@ export function withPlatformMcpToolNameAliases(names: readonly string[]): string
 
 /** Translate a platform selector at the authenticated API boundary. */
 export function platformMcpLegacyName(name: string): string {
-  if (!name.startsWith("veryfront__")) return name;
-  const legacyName = name.slice("veryfront__".length);
-  return legacyName && !legacyName.includes("__") ? legacyName : name;
+  // Policy and run-ceiling checks rely on this translation, so it uses
+  // captured string methods that project code cannot replace.
+  if (!privateTextStartsWith(name, "veryfront__")) return name;
+  const legacyName = privateTextSlice(name, "veryfront__".length);
+  return legacyName && !privateTextIncludes(legacyName, "__") ? legacyName : name;
 }
 
 /** Adapt a live platform catalog without retaining project or credential state. */
