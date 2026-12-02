@@ -275,3 +275,60 @@ it("accepts large model input snapshots without changing other pilot event budge
   assertEquals(safeParseEvent(ordinary).success, false);
   assertEquals(parser.safeParseEvent(ordinary).success, false);
 });
+
+function modelInputEvent(providerOptions: unknown): Record<string, unknown> {
+  const example = targetExamples().find((value) =>
+    value.eventType === "com.veryfront.model-call.input.captured"
+  );
+  assert(example);
+  return {
+    ...eventFor(example),
+    data: {
+      model: { provider: "example", name: "model-a" },
+      input: { messages: [], parameters: { providerOptions } },
+    },
+  };
+}
+
+function nested(depth: number): Record<string, unknown> {
+  let value: Record<string, unknown> = {};
+  for (let level = 0; level < depth; level++) value = { a: value };
+  return value;
+}
+
+it("holds captured provider options to the producer's bounds inside the larger model input budget", () => {
+  const parser = createEventParser(createZodAdapter());
+  // Root depth 0: a bucket chain reaching depth 64 is the deepest the producer records.
+  const deepest = modelInputEvent({ bucket: nested(63) });
+  assertEquals<unknown>(parseEvent(deepest), deepest);
+  assertEquals<unknown>(parser.parseEvent(deepest), deepest);
+  const oversized = [
+    modelInputEvent({ bucket: nested(64) }),
+    modelInputEvent({ bucket: { value: "x".repeat(8 * 1024 * 1024) } }),
+    modelInputEvent({ bucket: { values: Array.from({ length: 65_536 }, () => 0) } }),
+  ];
+  for (const event of oversized) {
+    for (const result of [safeParseEvent(event), parser.safeParseEvent(event)]) {
+      assertEquals(result.success, false);
+      if (!result.success) {
+        assertEquals(result.issues[0]?.instancePath, "/data/input/parameters/providerOptions");
+      }
+    }
+  }
+});
+
+it("reads an event's type from caller input once, through the validated snapshot", () => {
+  const parser = createEventParser(createZodAdapter());
+  const event = modelInputEvent({ bucket: {} });
+  for (const parse of [safeParseEvent, parser.safeParseEvent]) {
+    let typeReads = 0;
+    const proxy = new Proxy(event, {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === "type") typeReads++;
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    assertEquals(parse(proxy).success, true);
+    assertEquals(typeReads, 1);
+  }
+});

@@ -2,6 +2,7 @@ import {
   CANONICAL_V1_MAX_MEMBER_BYTES,
   CANONICAL_V1_MAX_STRING_BYTES,
 } from "./canonical-v1/limits.ts";
+import { withinCapturedProviderOptionsBounds } from "./provider-options-bounds.ts";
 import { isCloudEventsString, isTraceState } from "./string-validation.ts";
 import type {
   JsonSchema,
@@ -17,21 +18,24 @@ const TARGET_PAYLOAD_SCHEMA_ID = "urn:veryfront:run-events:target:payloads:1";
 const LOCAL_REF_PREFIX = `${TARGET_PAYLOAD_SCHEMA_ID}#/$defs/`;
 const LOCAL_REF_REPLACEMENT_PREFIX = "#/$defs/";
 
-let compiledEventValidator: JsonSchemaValidationFunction<EventRecord> | undefined;
-let compiledEventValidatorVersion = -1;
-let compiledModelInputValidator: JsonSchemaValidationFunction<EventRecord> | undefined;
-const MODEL_INPUT_CAPTURED = "com.veryfront.model-call.input.captured";
-const ownPropertyDescriptor = Object.getOwnPropertyDescriptor;
+interface EventValidators {
+  /** Takes the one snapshot of caller input, under the largest budget any event type has. */
+  readonly snapshot: JsonSchemaValidationFunction<unknown>;
+  readonly ordinary: JsonSchemaValidationFunction<EventRecord>;
+  readonly modelInput: JsonSchemaValidationFunction<EventRecord>;
+}
 
-function isModelInputEvent(input: unknown): boolean {
-  if (input === null || typeof input !== "object") return false;
-  try {
-    const descriptor = ownPropertyDescriptor(input, "type");
-    return descriptor !== undefined && "value" in descriptor &&
-      descriptor.value === MODEL_INPUT_CAPTURED;
-  } catch {
-    return false;
-  }
+let compiledEventValidators: EventValidators | undefined;
+let compiledEventValidatorVersion = -1;
+const MODEL_INPUT_CAPTURED = "com.veryfront.model-call.input.captured";
+const MODEL_INPUT_INSTANCE_LIMITS = {
+  maxSerializedBytes: CANONICAL_V1_MAX_MEMBER_BYTES,
+  maxStringBytes: CANONICAL_V1_MAX_STRING_BYTES,
+} as const;
+
+/** Reads only an adapter-owned snapshot, never caller input. */
+function isModelInputSnapshot(snapshot: unknown): boolean {
+  return isPlainRecord(snapshot) && snapshot.type === MODEL_INPUT_CAPTURED;
 }
 
 export interface EventParser {
@@ -156,29 +160,28 @@ function compileEventValidator(
   }
   return schemaValidator.compileJsonSchema<EventRecord>(
     schema,
-    modelInputOnly
-      ? {
-        instanceLimits: {
-          maxSerializedBytes: CANONICAL_V1_MAX_MEMBER_BYTES,
-          maxStringBytes: CANONICAL_V1_MAX_STRING_BYTES,
-        },
-      }
-      : undefined,
+    modelInputOnly ? { instanceLimits: MODEL_INPUT_INSTANCE_LIMITS } : undefined,
   );
 }
 
-function getEventValidator(input: unknown): JsonSchemaValidationFunction<EventRecord> {
+function compileEventValidators(schemaValidator: SchemaValidator): EventValidators {
+  const ordinary = compileEventValidator(schemaValidator);
+  const modelInput = compileEventValidator(schemaValidator, true);
+  // compileEventValidator has already rejected an adapter without compileJsonSchema.
+  const snapshot = schemaValidator.compileJsonSchema!<unknown>({}, {
+    instanceLimits: MODEL_INPUT_INSTANCE_LIMITS,
+  });
+  return { snapshot, ordinary, modelInput };
+}
+
+function getEventValidators(): EventValidators {
   const version = getEventSchemaValidatorVersion();
-  if (compiledEventValidatorVersion !== version) {
-    compiledEventValidator = undefined;
-    compiledModelInputValidator = undefined;
-    compiledEventValidatorVersion = version;
+  if (compiledEventValidators && compiledEventValidatorVersion === version) {
+    return compiledEventValidators;
   }
-  const adapter = assertEventSchemaValidator();
-  if (isModelInputEvent(input)) {
-    return compiledModelInputValidator ??= compileEventValidator(adapter, true);
-  }
-  return compiledEventValidator ??= compileEventValidator(adapter);
+  compiledEventValidators = compileEventValidators(assertEventSchemaValidator());
+  compiledEventValidatorVersion = version;
+  return compiledEventValidators;
 }
 
 function semanticIssue(message: string, instancePath: string): EventParseIssue {
@@ -251,26 +254,55 @@ function validateEventSemantics(event: EventRecord): readonly EventParseIssue[] 
   if (event.type === "com.veryfront.model-call.usage.recorded") {
     validateTokenSemantics(event, issues);
   }
+  if (event.type === MODEL_INPUT_CAPTURED) {
+    validateCapturedProviderOptions(event.data, issues);
+  }
   return issues;
 }
 
-function isPromiseLikeValidationResult(
-  value:
-    | JsonSchemaValidationResult<EventRecord>
-    | PromiseLike<JsonSchemaValidationResult<EventRecord>>,
-): value is PromiseLike<JsonSchemaValidationResult<EventRecord>> {
+function validateCapturedProviderOptions(data: unknown, issues: EventParseIssue[]): void {
+  if (!isPlainRecord(data) || !isPlainRecord(data.input)) return;
+  const parameters = data.input.parameters;
+  if (!isPlainRecord(parameters) || !Object.hasOwn(parameters, "providerOptions")) return;
+  if (!withinCapturedProviderOptionsBounds(parameters.providerOptions)) {
+    issues.push(
+      semanticIssue(
+        "providerOptions must not exceed depth 64, 65536 nodes or 8388608 UTF-8 JSON bytes",
+        "/data/input/parameters/providerOptions",
+      ),
+    );
+  }
+}
+
+function isPromiseLikeValidationResult<T>(
+  value: JsonSchemaValidationResult<T> | PromiseLike<JsonSchemaValidationResult<T>>,
+): value is PromiseLike<JsonSchemaValidationResult<T>> {
   return "then" in value && typeof value.then === "function";
 }
 
-function validationResultSync(
-  result:
-    | JsonSchemaValidationResult<EventRecord>
-    | PromiseLike<JsonSchemaValidationResult<EventRecord>>,
-): JsonSchemaValidationResult<EventRecord> {
+function validationResultSync<T>(
+  result: JsonSchemaValidationResult<T> | PromiseLike<JsonSchemaValidationResult<T>>,
+): JsonSchemaValidationResult<T> {
   if (isPromiseLikeValidationResult(result)) {
     throw new TypeError("veryfront/events requires a synchronous JSON Schema validator");
   }
   return result;
+}
+
+function safeParseEventWithValidators(
+  validators: EventValidators,
+  input: unknown,
+): EventParseResult {
+  // Caller input is read once, into the adapter's snapshot; the event type that
+  // selects the budget comes from that snapshot, which is then validated as is.
+  const snapshot = validationResultSync(validators.snapshot(input));
+  if (!snapshot.success) {
+    return { success: false, issues: snapshot.errors };
+  }
+  const validator = isModelInputSnapshot(snapshot.value)
+    ? validators.modelInput
+    : validators.ordinary;
+  return safeParseEventWithValidator(validator, snapshot.value);
 }
 
 function safeParseEventWithValidator(
@@ -296,22 +328,19 @@ function parseEventResult(result: EventParseResult): EventRecord {
 }
 
 export function createEventParser(schemaValidator: SchemaValidator): EventParser {
-  const validator = compileEventValidator(schemaValidator);
-  const modelInputValidator = compileEventValidator(schemaValidator, true);
-  const validatorFor = (input: unknown) =>
-    isModelInputEvent(input) ? modelInputValidator : validator;
+  const validators = compileEventValidators(schemaValidator);
   return {
     safeParseEvent(input: unknown): EventParseResult {
-      return safeParseEventWithValidator(validatorFor(input), input);
+      return safeParseEventWithValidators(validators, input);
     },
     parseEvent(input: unknown): EventRecord {
-      return parseEventResult(safeParseEventWithValidator(validatorFor(input), input));
+      return parseEventResult(safeParseEventWithValidators(validators, input));
     },
   };
 }
 
 export function safeParseEvent(input: unknown): EventParseResult {
-  return safeParseEventWithValidator(getEventValidator(input), input);
+  return safeParseEventWithValidators(getEventValidators(), input);
 }
 
 export function parseEvent(input: unknown): EventRecord {

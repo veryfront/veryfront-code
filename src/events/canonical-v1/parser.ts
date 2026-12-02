@@ -1,5 +1,6 @@
 import { CANONICAL_V1_MAX_MEMBER_BYTES, CANONICAL_V1_MAX_STRING_BYTES } from "./limits.ts";
 import { isCloudEventsString, isTraceState } from "../string-validation.ts";
+import { withinCapturedProviderOptionsBounds } from "../provider-options-bounds.ts";
 import type {
   JsonSchema,
   JsonSchemaValidationFunction,
@@ -246,6 +247,24 @@ async function envelope(event: CanonicalEventV1, view: string, live = false): Pr
   );
   if (validatePayloadSemantics(event).length) {
     throw new TypeError("Invalid canonical-v1 payload semantics");
+  }
+  assertCapturedProviderOptionsBounds(event);
+}
+/** The member budget admits large model input; its provider options keep the producer's bounds. */
+function assertCapturedProviderOptionsBounds(event: CanonicalEventV1): void {
+  if (event.type !== "com.veryfront.model-call.input.captured") return;
+  const data: unknown = event.data;
+  if (data === null || typeof data !== "object" || !("request" in data)) return;
+  const request = data.request;
+  if (
+    request === null || typeof request !== "object" || !Object.hasOwn(request, "providerOptions")
+  ) {
+    return;
+  }
+  if (
+    !withinCapturedProviderOptionsBounds((request as { providerOptions: unknown }).providerOptions)
+  ) {
+    throw new TypeError("canonical-v1 provider options exceed their capture bounds");
   }
 }
 async function member(value: RunReadMemberV1 | StreamMemberV1): Promise<void> {
