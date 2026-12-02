@@ -11,6 +11,7 @@ import {
   getReplayableRequestBodies,
   getUpstreamRetryCount,
   isConnectionRefusedError,
+  isRefusedRunExecuteDispatch,
   isRetryableConnectionError,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
@@ -449,5 +450,55 @@ describe("upstream retry delay cancellation", () => {
     const waiting = waitForUpstreamRetryDelay(60_000, client.signal);
     client.abort(new Error("client disconnected"));
     await assertRejects(() => waiting, Error, "client disconnected");
+  });
+});
+
+describe("isRefusedRunExecuteDispatch", () => {
+  const EXECUTE_PATH = "/api/control-plane/runs/run_1/execute";
+  const refused = () =>
+    new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+    });
+
+  it("accepts only a refused POST run execute dispatch", () => {
+    const post = new Request(`http://proxy.test${EXECUTE_PATH}`, { method: "POST", body: "{}" });
+    assertEquals(isRefusedRunExecuteDispatch(post, EXECUTE_PATH, refused()), true);
+    assertEquals(
+      isRefusedRunExecuteDispatch(
+        post,
+        EXECUTE_PATH,
+        new TypeError("fetch failed", { cause: new Error("Connection refused (os error 111)") }),
+      ),
+      true,
+    );
+  });
+
+  it("keeps every failure that may have reached the runtime terminal", () => {
+    const post = new Request(`http://proxy.test${EXECUTE_PATH}`, { method: "POST", body: "{}" });
+    for (
+      const code of ["ECONNRESET", "ETIMEDOUT", "EPIPE", undefined]
+    ) {
+      const error = new TypeError("fetch failed", {
+        cause: Object.assign(new Error("failed"), code ? { code } : {}),
+      });
+      assertEquals(isRefusedRunExecuteDispatch(post, EXECUTE_PATH, error), false);
+    }
+    assertEquals(isRefusedRunExecuteDispatch(post, EXECUTE_PATH, null), false);
+  });
+
+  it("applies to no other method or path", () => {
+    const get = new Request(`http://proxy.test${EXECUTE_PATH}`);
+    assertEquals(isRefusedRunExecuteDispatch(get, EXECUTE_PATH, refused()), false);
+    for (
+      const path of [
+        RUN_STREAM_PATH,
+        "/api/control-plane/runs/run_1/execute/extra",
+        "/api/control-plane/runs//execute",
+        "/x/api/control-plane/runs/run_1/execute",
+      ]
+    ) {
+      const post = new Request(`http://proxy.test${path}`, { method: "POST", body: "{}" });
+      assertEquals(isRefusedRunExecuteDispatch(post, path, refused()), false);
+    }
   });
 });
