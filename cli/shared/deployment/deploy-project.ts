@@ -1641,12 +1641,19 @@ function findProbeFailureCode(error: unknown, depth = 0): string | undefined {
   return findProbeFailureCode(probeFailureField(error, "cause"), depth + 1);
 }
 
+function isProbeDeadlineAbort(error: unknown): boolean {
+  const name = probeFailureField(error, "name");
+  return name === "TimeoutError" || name === "AbortError";
+}
+
 function probeFailureMessages(error: unknown): string {
   const messages: string[] = [];
   let current = error;
   for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
     const message = probeFailureField(current, "message");
-    if (typeof message === "string") messages.push(message);
+    // Deno repeats the request URL in the message; a slug such as `tls-demo`
+    // must not decide the reason.
+    if (typeof message === "string") messages.push(message.replace(/\bhttps?:\/\/\S*/gi, ""));
     current = probeFailureField(current, "cause");
   }
   return messages.join(" ");
@@ -1742,7 +1749,12 @@ export async function waitForEnvironmentReady(
           signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         });
       } catch (error) {
-        lastResponse = describeProbeFailure(error);
+        // The last poll sleeps up to the deadline, so its fetch gets almost no
+        // time and aborts. That abort says nothing new and must not replace the
+        // cause an earlier attempt of this probe already recorded.
+        if (!isProbeDeadlineAbort(error) || lastResponse === "no response") {
+          lastResponse = describeProbeFailure(error);
+        }
       }
 
       if (response) {

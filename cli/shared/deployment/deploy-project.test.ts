@@ -2843,6 +2843,50 @@ describe("environment URL readiness", () => {
     assertStringIncludes(unknown ?? "", "(last response: network error)");
   });
 
+  it("keeps an earlier probe cause when the final attempt is cut off by the deadline", async () => {
+    const dnsFailure = () =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+      });
+    const error = await withMockFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const timer = setTimeout(() => reject(dnsFailure()), 5);
+          signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+          }, { once: true });
+        }),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 15, timeoutMs: 40 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: DNS lookup failed (TypeError ENOTFOUND))",
+    );
+  });
+
+  it("does not classify a probe failure by the slug in a Deno message URL", async () => {
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError(
+            "error sending request for url (https://tls-handshake-demo.preview.veryfront.org/): client error (SendRequest): connection closed before message completed",
+          ),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "(last response: network error (TypeError))");
+  });
+
   it("reports a probe that hangs until the deadline as a timeout", async () => {
     const error = await withMockFetch(
       (_input, init) =>
