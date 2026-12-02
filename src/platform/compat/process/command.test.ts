@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { exists, makeTempDir, remove } from "../fs.ts";
+import { exists, makeTempDir, remove, writeTextFile } from "../fs.ts";
 import { deleteEnv, execPath, getEnv, getOsType, runCommand, setEnv } from "../process.ts";
 import { isDeno } from "../runtime.ts";
 import { buildWindowsTaskkillArgs, type CommandOptions } from "./command.ts";
@@ -47,8 +47,15 @@ function normalizeNewlines(output: string | undefined): string | undefined {
  * Exits 0 at once while a process outside its process group keeps the capture
  * pipes open: the shape of a pipe write end leaked into an unrelated process.
  */
-function exitedParentWithForeignPipeHolderScript(holderLifetimeMs: number): string {
-  const holderSource = `setTimeout(() => {}, ${holderLifetimeMs});`;
+function exitedParentWithForeignPipeHolderScript(
+  holderLifetimeMs: number,
+  holderWritesForMs = 0,
+): string {
+  const holderSource = `
+    const writing = setInterval(() => console.log("holder-output"), 50);
+    setTimeout(() => clearInterval(writing), ${holderWritesForMs});
+    setTimeout(() => {}, ${holderLifetimeMs});
+  `;
   if (isDeno) {
     return `
       const deno = globalThis["Deno"];
@@ -435,6 +442,43 @@ describe("runCommand", () => {
     assertEquals(performance.now() - startedAt < 3_000, true);
   });
 
+  it("times out a command that is still running when a late deadline callback observes it", async () => {
+    if (getOsType() === "windows") return;
+
+    // The command runs until the release file appears. A timer due after the
+    // deadline creates it, so when the blocked loop resumes the deadline
+    // callback runs first, against a live command, and the command would then
+    // finish well inside any grace period that callback granted.
+    const dir = await makeTempDir({ prefix: "vf-command-late-deadline-" });
+    const started = `${dir}/started`;
+    const release = `${dir}/release`;
+    try {
+      const pending = runCommand("sh", {
+        args: [
+          "-c",
+          'touch "$1"; while [ ! -e "$2" ]; do sleep 0.02; done',
+          "sh",
+          started,
+          release,
+        ],
+        capture: true,
+        timeoutMs: 300,
+      });
+      while (!(await exists(started))) await new Promise((resolve) => setTimeout(resolve, 5));
+      let released: Promise<void> | undefined;
+      setTimeout(() => {
+        released = writeTextFile(release, "");
+      }, 600);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+      const result = await pending;
+      await released;
+
+      assertEquals(result.code, 124);
+    } finally {
+      await remove(dir, { recursive: true });
+    }
+  });
+
   it("still times out a running command while its event loop keeps stalling", async () => {
     if (getOsType() === "windows") return;
 
@@ -479,6 +523,27 @@ describe("runCommand", () => {
     assertEquals(result.success, true);
     assertEquals(result.stdout, "parent-output\n");
     assertEquals(elapsedMs < 2_000, true, `returned after ${elapsedMs}ms`);
+  });
+
+  it("reports a timely exit when draining held capture pipes crosses the deadline", async () => {
+    if (getOsType() === "windows" || !isDeno) return;
+
+    // The command exits at once, well before its deadline. The holder keeps
+    // writing past the deadline, so the capture cannot be released as idle
+    // until after the deadline has fired.
+    const startedAt = performance.now();
+    const result = await runCommand(execPath(), {
+      args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(6_000, 2_500)),
+      capture: true,
+      timeoutMs: 1_500,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.success, true);
+    assertEquals(result.stdout?.startsWith("parent-output\n"), true, result.stdout);
+    assertEquals(elapsedMs >= 1_500, true, `returned after ${elapsedMs}ms`);
+    assertEquals(elapsedMs < 4_000, true, `returned after ${elapsedMs}ms`);
   });
 
   it("returns once a command exits when an unrelated process holds its capture pipes and no deadline is set", async () => {

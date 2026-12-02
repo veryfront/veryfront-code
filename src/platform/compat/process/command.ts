@@ -100,7 +100,16 @@ interface BunCommandRuntime {
     stdout?: "pipe" | "inherit" | "ignore";
     stderr?: "pipe" | "inherit" | "ignore";
   }) => BunCommandProcess;
+  spawnSync?: (options: {
+    cmd: string[];
+    stdin?: "ignore";
+    stdout?: "pipe";
+    stderr?: "ignore";
+  }) => { exitCode: number | null; stdout?: Uint8Array };
 }
+
+/** Runs a short read-only command to completion and returns its stdout. */
+type SyncProbeRunner = (cmd: string, args: string[]) => string | undefined;
 
 function createTerminationResult(
   reason: TerminationReason,
@@ -268,12 +277,49 @@ function signalProcessTree(
   signalDirect(signal);
 }
 
+/**
+ * Whether the process `pid` has verifiably exited, judged without the event
+ * loop: its exit may be queued behind the caller.
+ *
+ * Only positive evidence counts. A process that is gone, or that the kernel
+ * reports as a zombie awaiting its parent's wait, has exited. Anything else,
+ * including a probe that could not run, is taken to be still running.
+ */
+function processHasVerifiablyExited(
+  pid: number | undefined,
+  runProbe: SyncProbeRunner,
+): boolean {
+  if (isWindowsPlatform()) return false;
+  if (!Number.isSafeInteger(pid) || (pid ?? 0) <= 0) return false;
+  const process = getNodeCompatibilityProcess();
+  if (!process) return false;
+  try {
+    process.kill(pid as number, 0);
+  } catch (error) {
+    return (error as { code?: unknown } | null)?.code === "ESRCH";
+  }
+
+  // Signal 0 also reaches a zombie, so ask the kernel for the process state.
+  try {
+    if (process.platform === "linux") {
+      // "<pid> (<comm>) <state> ...": comm may itself contain parentheses.
+      const stat = runProbe("cat", [`/proc/${pid}/stat`]) ?? "";
+      const stateAt = stat.lastIndexOf(")");
+      return stateAt !== -1 && stat.slice(stateAt + 1).trimStart().startsWith("Z");
+    }
+    return (runProbe("ps", ["-o", "stat=", "-p", String(pid)]) ?? "").trimStart().startsWith("Z");
+  } catch {
+    return false;
+  }
+}
+
 function createProcessGuard(
   timeoutMs: number | undefined,
   signal: AbortSignal | undefined,
   terminate: () => void,
   forceTerminate: () => void,
   releaseAfterForce: () => void,
+  hasExited: () => boolean,
 ): {
   stop: (reason: TerminationReason) => void;
   reason: () => TerminationReason | null;
@@ -314,10 +360,12 @@ function createProcessGuard(
    * A deadline is judged by the event loop, and so is the command's exit. When
    * the loop was blocked past the deadline, an exit that happened during the
    * block is still queued behind this callback, and declaring a timeout here
-   * would blame a finished command for time the loop could not observe. A late
-   * callback therefore defers the verdict to one that runs on schedule, which
-   * the queued exit reaches first by settling the command and clearing the
-   * timer. A command that is still running is stopped by that callback.
+   * would blame a finished command for time the loop could not observe.
+   *
+   * A late callback therefore asks whether the command has already exited.
+   * Only then does it defer the verdict, so the queued exit can settle the
+   * command and clear the timer. A command that is still running is stopped at
+   * once: the deferral is not a grace period in which it may finish.
    *
    * The verdict is deferred once. The deferred callback is scheduled after the
    * block ended, so an exit queued during it has been delivered by then. A
@@ -326,12 +374,23 @@ function createProcessGuard(
   function armDeadline(delayMs: number, mayDefer = true): void {
     const dueAt = performance.now() + delayMs;
     timeoutId = setTimeout(() => {
-      if (mayDefer && performance.now() - dueAt > DEADLINE_STALL_TOLERANCE_MS) {
+      if (
+        mayDefer && performance.now() - dueAt > DEADLINE_STALL_TOLERANCE_MS &&
+        commandHasExited()
+      ) {
         armDeadline(DEADLINE_STALL_TOLERANCE_MS, false);
         return;
       }
       stop("timeout");
     }, delayMs);
+  }
+
+  function commandHasExited(): boolean {
+    try {
+      return hasExited();
+    } catch {
+      return false;
+    }
   }
 
   function stop(reason: TerminationReason): void {
@@ -438,10 +497,15 @@ function processGroupHasMembers(pid: number): boolean {
  * that follow; the capture is released only after two consecutive checks saw
  * the group empty and no chunk arrive. A descendant still in the group keeps
  * the capture open, as before.
+ *
+ * `onGroupEmpty` is called on every check that finds the command exited with
+ * its group empty: from then on the command itself has finished, whatever its
+ * pipes still do.
  */
 function createExitedCaptureRelease(
   pid: number,
   budget: CaptureBudget,
+  onGroupEmpty: () => void,
   release: () => void,
 ): { start: () => void; clear: () => void } {
   let intervalId: ReturnType<typeof setInterval> | undefined;
@@ -460,8 +524,15 @@ function createExitedCaptureRelease(
     start: () => {
       if (cleared || intervalId !== undefined) return;
       seenChunks = budget.chunksReceived;
+      if (!processGroupHasMembers(pid)) onGroupEmpty();
       intervalId = setInterval(() => {
-        if (budget.chunksReceived !== seenChunks || processGroupHasMembers(pid)) {
+        if (processGroupHasMembers(pid)) {
+          seenChunks = budget.chunksReceived;
+          idleChecks = 0;
+          return;
+        }
+        onGroupEmpty();
+        if (budget.chunksReceived !== seenChunks) {
           seenChunks = budget.chunksReceived;
           idleChecks = 0;
           return;
@@ -629,6 +700,12 @@ export async function runCommand(
           directSignal,
         );
     const captures: { stdout?: StreamCapture; stderr?: StreamCapture } = {};
+    let exitObserved = false;
+    // The command exited and emptied its process group before its deadline.
+    // What follows is only the drain of pipes that something else holds open,
+    // and the deadline bounds that drain without turning the exit into a
+    // timeout.
+    let finishedBeforeDeadline = false;
     const guard = createProcessGuard(
       effectiveTimeoutMs,
       signal,
@@ -639,6 +716,17 @@ export async function runCommand(
         captures.stdout?.cancel(reason);
         captures.stderr?.cancel(reason);
       },
+      () =>
+        exitObserved ||
+        processHasVerifiablyExited(child.pid, (probeCmd, probeArgs) => {
+          const output = new deno.Command(probeCmd, {
+            args: probeArgs,
+            stdin: "null",
+            stdout: "piped",
+            stderr: "null",
+          }).outputSync();
+          return output.success ? new TextDecoder().decode(output.stdout) : undefined;
+        }),
     );
     const captureBudget = createCaptureBudget(
       maxOutputBytes,
@@ -652,17 +740,18 @@ export async function runCommand(
       : undefined;
     const exitedCaptureRelease = shouldCapture && detachedProcessGroup
       ? createExitedCaptureRelease(child.pid, captureBudget, () => {
+        if (guard.reason() === null) finishedBeforeDeadline = true;
+      }, () => {
         const reason = new Error("Command capture closed after the command exited");
         captures.stdout?.cancel(reason);
         captures.stderr?.cancel(reason);
       })
       : undefined;
-    const exitStatus = exitedCaptureRelease
-      ? child.status.then((status) => {
-        exitedCaptureRelease.start();
-        return status;
-      })
-      : child.status;
+    const exitStatus = child.status.then((status) => {
+      exitObserved = true;
+      exitedCaptureRelease?.start();
+      return status;
+    });
 
     try {
       const [status, stdout, stderr] = await Promise.all([
@@ -672,7 +761,7 @@ export async function runCommand(
       ]);
 
       const reason = guard.reason();
-      if (reason) {
+      if (reason && !(reason === "timeout" && finishedBeforeDeadline)) {
         return createTerminationResult(
           reason,
           reason === "timeout" ? effectiveTimeoutMs ?? 0 : maxOutputBytes,
@@ -737,6 +826,10 @@ export async function runCommand(
           directSignal,
         );
     const captures: { stdout?: StreamCapture; stderr?: StreamCapture } = {};
+    let exitObserved = false;
+    void proc.exited.then(() => {
+      exitObserved = true;
+    }, () => {});
     const guard = createProcessGuard(
       effectiveTimeoutMs,
       signal,
@@ -747,6 +840,19 @@ export async function runCommand(
         captures.stdout?.cancel(reason);
         captures.stderr?.cancel(reason);
       },
+      () =>
+        exitObserved ||
+        processHasVerifiablyExited(proc.pid, (probeCmd, probeArgs) => {
+          const output = bunGlobal.Bun.spawnSync?.({
+            cmd: [probeCmd, ...probeArgs],
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "ignore",
+          });
+          return output?.exitCode === 0 && output.stdout
+            ? new TextDecoder().decode(output.stdout)
+            : undefined;
+        }),
     );
     const captureBudget = createCaptureBudget(
       maxOutputBytes,
@@ -789,7 +895,9 @@ export async function runCommand(
   if (!runtimeProcess) return { success: false, code: 1 };
   const process = runtimeProcess;
 
-  const { spawn } = await dynamicImport<typeof import("node:child_process")>("node:child_process");
+  const { spawn, spawnSync } = await dynamicImport<typeof import("node:child_process")>(
+    "node:child_process",
+  );
   if (signal && isAbortSignalAborted(signal)) {
     return createTerminationResult("abort", 0);
   }
@@ -841,6 +949,16 @@ export async function runCommand(
         child.stdout?.destroy();
         child.stderr?.destroy();
       },
+      () =>
+        child.exitCode !== null || child.signalCode !== null ||
+        processHasVerifiablyExited(child.pid, (probeCmd, probeArgs) => {
+          const output = spawnSync(probeCmd, probeArgs, {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+            windowsHide: true,
+          });
+          return output.status === 0 ? output.stdout : undefined;
+        }),
     );
     const captureBudget = createCaptureBudget(
       maxOutputBytes,
