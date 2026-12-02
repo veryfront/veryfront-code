@@ -1,6 +1,17 @@
 import { createError, toError } from "#veryfront/errors";
 import { describeUnreachableAttachmentUrl } from "../../agent/runtime/attachment-reachability.ts";
 
+const apply = Reflect.apply;
+const arrayIsArray = Array.isArray;
+const NativeWeakSet = WeakSet;
+const objectCreate = Object.create;
+const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const objectGetPrototypeOf = Object.getPrototypeOf;
+const objectHasOwn = Object.hasOwn;
+const objectKeys = Object.keys;
+const weakSetAdd = WeakSet.prototype.add;
+const weakSetHas = WeakSet.prototype.has;
+
 interface FileInputPart {
   readonly url: string;
   readonly mediaType: string;
@@ -130,11 +141,21 @@ export function readRemoteFileUrlPolicy(
   return { allowPrivateNetworkUrls: config.allowPrivateNetworkFileUrls === true };
 }
 
+function privateNetworkFileUrlError(transport: string, subject: string, reason: string) {
+  return fileInputError(
+    `${transport} cannot send ${subject} from a private-network or loopback host: ` +
+      `${reason}. The provider fetches file URLs from its own network. Send the file as inline ` +
+      `data, for example with fileFromBytes, or set allowPrivateNetworkFileUrls in the provider ` +
+      `config when the provider endpoint runs on that network.`,
+  );
+}
+
 /**
  * Throw when the provider could never fetch `url` from its own network.
  *
- * A URL that does not parse is no host at all, so it fails with its own error
- * whatever `policy` says, rather than being reported as a private host.
+ * Only http(s) URLs and inline `data:` URLs pass. A URL that does not parse,
+ * or one with any other scheme, fails with its own error whatever `policy`
+ * says: the policy turns off only the private-network host check.
  */
 export function assertProviderFetchableFileUrl(
   transport: string,
@@ -149,17 +170,108 @@ export function assertProviderFetchableFileUrl(
         "for example with fileFromBytes.",
     );
   }
+  const protocol = new URL(part.url).protocol;
+  if (protocol !== "https:" && protocol !== "http:" && protocol !== "data:") {
+    throw unsupportedFileInputError(
+      transport,
+      part,
+      "Send an https URL or inline data, for example with fileFromBytes.",
+    );
+  }
   if (policy.allowPrivateNetworkUrls === true) return;
   const reason = describeUnreachableAttachmentUrl(part.url);
   if (reason === undefined) return;
-  throw fileInputError(
-    `${transport} cannot send ${
-      describeFileInput(part)
-    } from a private-network or loopback host: ` +
-      `${reason}. The provider fetches file URLs from its own network. Send the file as inline ` +
-      `data, for example with fileFromBytes, or set allowPrivateNetworkFileUrls in the provider ` +
-      `config when the provider endpoint runs on that network.`,
+  throw privateNetworkFileUrlError(transport, describeFileInput(part), reason);
+}
+
+/**
+ * Whether `JSON.stringify` would call a `toJSON` hook on `value`, read through
+ * property descriptors so no accessor runs. A `toJSON` data property that is
+ * not a function, such as the `undefined` a JSON snapshot array uses to shadow
+ * an inherited hook, is not a hook.
+ */
+function hasJsonHook(value: object): boolean {
+  let candidate: object | null = value;
+  // A prototype chain this long is not plain data; treat it as a hook.
+  for (let depth = 0; depth < 64; depth++) {
+    if (candidate === null) return false;
+    const descriptor = objectGetOwnPropertyDescriptor(candidate, "toJSON");
+    if (descriptor !== undefined) {
+      return !objectHasOwn(descriptor, "value") || typeof descriptor.value === "function";
+    }
+    candidate = objectGetPrototypeOf(candidate);
+  }
+  return true;
+}
+
+interface PendingPayloadValue {
+  readonly value: unknown;
+  readonly next: PendingPayloadValue | undefined;
+}
+
+function payloadInspectionError(transport: string): TypeError {
+  return fileInputError(
+    `${transport} request payload could not be inspected for file URLs. ` +
+      "Use plain data properties without accessors or toJSON hooks.",
   );
+}
+
+/**
+ * Throw when a provider-native request payload carries a file URL on a
+ * private-network or loopback host, unless `policy` allows it.
+ *
+ * Raw provider options can replace the conversation the runtime built from
+ * the prompt, so the final payload is checked, not only the prompt.
+ * `readFileUrl` returns the URL a payload record asks the provider to fetch.
+ * Only http(s) URLs name a host; any other value is a provider-native
+ * reference and is left to the provider. An accessor or `toJSON` hook could
+ * serialize something other than what was checked, so either fails closed,
+ * without being called.
+ */
+export function assertProviderFetchablePayloadFileUrls(
+  transport: string,
+  payload: unknown,
+  readFileUrl: (record: Readonly<Record<string, unknown>>) => unknown,
+  policy: RemoteFileUrlPolicy = {},
+): void {
+  if (policy.allowPrivateNetworkUrls === true) return;
+  // Built from captured intrinsics, index loops and a linked stack, so code
+  // that patches globals or array prototypes cannot change what is checked.
+  const seen = new NativeWeakSet<object>();
+  let pending: PendingPayloadValue | undefined = { value: payload, next: undefined };
+  while (pending !== undefined) {
+    const value: unknown = pending.value;
+    pending = pending.next;
+    if (value === null || typeof value !== "object" || apply(weakSetHas, seen, [value])) {
+      continue;
+    }
+    apply(weakSetAdd, seen, [value]);
+
+    const record: Record<string, unknown> = objectCreate(null);
+    try {
+      if (hasJsonHook(value)) throw payloadInspectionError(transport);
+      const keys = objectKeys(value);
+      for (let index = 0; index < keys.length; index++) {
+        const key = keys[index]!;
+        const descriptor = objectGetOwnPropertyDescriptor(value, key);
+        if (descriptor === undefined) continue;
+        if (!objectHasOwn(descriptor, "value")) throw payloadInspectionError(transport);
+        record[key] = descriptor.value;
+        pending = { value: descriptor.value, next: pending };
+      }
+    } catch (error) {
+      throw error instanceof TypeError ? error : payloadInspectionError(transport);
+    }
+
+    const url = arrayIsArray(value) ? undefined : readFileUrl(record);
+    if (typeof url !== "string" || !URL.canParse(url)) continue;
+    const protocol = new URL(url).protocol;
+    if (protocol !== "https:" && protocol !== "http:") continue;
+    const reason = describeUnreachableAttachmentUrl(url);
+    if (reason !== undefined) {
+      throw privateNetworkFileUrlError(transport, "a file URL from provider options", reason);
+    }
+  }
 }
 
 /**

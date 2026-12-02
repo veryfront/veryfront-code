@@ -1,8 +1,14 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { LLMProviderConfig } from "#veryfront/extensions/llm/llm-provider.ts";
 import type { DecisionQuestion } from "../decision-types.ts";
+import { assertProviderFetchableFileUrl } from "./inline-file.ts";
 import {
   createOpenAIModelRuntime,
   createOpenAIResponsesRuntime,
@@ -258,6 +264,160 @@ describe(`provider runtimes forward private-network file URLs with ${OPT_OUT}`, 
       OPT_OUT,
     );
     assertEquals(bodies.length, 0);
+  });
+});
+
+function textPrompt(providerOptions: Record<string, unknown>) {
+  return {
+    prompt: [{ role: "user" as const, content: [{ type: "text" as const, text: "Hi" }] }],
+    maxOutputTokens: 16,
+    providerOptions,
+  };
+}
+
+function anthropicImageMessages(url: string) {
+  return [{
+    role: "user",
+    content: [{ type: "image", source: { type: "url", url } }],
+  }];
+}
+
+function anthropicToolResultMessages(url: string) {
+  return [
+    {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "toolu_1", name: "chart", input: {} }],
+    },
+    {
+      role: "user",
+      content: [{
+        type: "tool_result",
+        tool_use_id: "toolu_1",
+        content: [{ type: "image", source: { type: "url", url } }],
+      }],
+    },
+  ];
+}
+
+function googleFileContents(url: string) {
+  return [{ role: "user", parts: [{ fileData: { mimeType: "image/png", fileUri: url } }] }];
+}
+
+describe("provider options that replace the conversation", () => {
+  const cases: Array<{
+    name: string;
+    run: (config: LLMProviderConfig, url: string) => Promise<unknown>;
+  }> = [
+    {
+      name: "Anthropic providerOptions messages",
+      run: async (config, url) =>
+        await new AnthropicProvider().createModel("claude-sonnet-4-6", config)
+          .doGenerate(textPrompt({ anthropic: { messages: anthropicImageMessages(url) } })),
+    },
+    {
+      name: "Anthropic providerOptions tool result image, streamed",
+      run: async (config, url) =>
+        await new AnthropicProvider().createModel("claude-sonnet-4-6", config)
+          .doStream(textPrompt({ anthropic: { messages: anthropicToolResultMessages(url) } })),
+    },
+    {
+      name: "Google providerOptions contents",
+      run: async (config, url) =>
+        await new GoogleProvider().createModel("gemini-2.5-flash", config)
+          .doGenerate(textPrompt({ google: { contents: googleFileContents(url) } })),
+    },
+    {
+      name: "Google providerOptions contents, streamed",
+      run: async (config, url) =>
+        await new GoogleProvider().createModel("gemini-2.5-flash", config)
+          .doStream(textPrompt({ google: { contents: googleFileContents(url) } })),
+    },
+  ];
+
+  for (const testCase of cases) {
+    it(`${testCase.name}: rejects a private-network file URL before the request`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      const error = await assertRejects(
+        () => testCase.run({ credential: "k", fetch }, "http://10.0.0.9/chart.png"),
+        TypeError,
+      ) as TypeError;
+      assertStringIncludes(error.message, "private-network or loopback host");
+      assertStringIncludes(error.message, OPT_OUT);
+      assertEquals(bodies.length, 0);
+    });
+
+    it(`${testCase.name}: sends a private-network file URL with ${OPT_OUT}`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      const url = "http://10.0.0.9/chart.png";
+      await assertRejects(() => testCase.run({ credential: "k", fetch, [OPT_OUT]: true }, url));
+      assertEquals(bodies.length >= 1, true);
+      assertStringIncludes(bodies[0]!, JSON.stringify(url));
+    });
+
+    it(`${testCase.name}: sends a public file URL`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      const url = "https://example.com/chart.png";
+      await assertRejects(() => testCase.run({ credential: "k", fetch }, url));
+      assertEquals(bodies.length >= 1, true);
+      assertStringIncludes(bodies[0]!, JSON.stringify(url));
+    });
+  }
+
+  it("fails closed on an accessor in a raw message without calling it", async () => {
+    const { bodies, fetch } = recordingFetch();
+    let getterCalls = 0;
+    const source = { type: "url" } as Record<string, unknown>;
+    Object.defineProperty(source, "url", {
+      enumerable: true,
+      get() {
+        getterCalls += 1;
+        return "http://10.0.0.9/chart.png";
+      },
+    });
+    const messages = [{ role: "user", content: [{ type: "image", source }] }];
+    await assertRejects(
+      async () =>
+        await new AnthropicProvider()
+          .createModel("claude-sonnet-4-6", { credential: "k", fetch })
+          .doGenerate(textPrompt({ anthropic: { messages } })),
+      TypeError,
+    );
+    assertEquals(getterCalls, 0);
+    assertEquals(bodies.length, 0);
+  });
+});
+
+describe(`assertProviderFetchableFileUrl with ${OPT_OUT}`, () => {
+  for (const url of ["file:///tmp/report.pdf", "blob:https://example.com/0f3c"]) {
+    it(`still rejects the non-network URL ${url}`, () => {
+      for (const allowPrivateNetworkUrls of [false, true]) {
+        const error = assertThrows(
+          () =>
+            assertProviderFetchableFileUrl(
+              "Custom",
+              { url, mediaType: "application/pdf" },
+              { allowPrivateNetworkUrls },
+            ),
+          TypeError,
+        ) as TypeError;
+        assertStringIncludes(error.message, "Send an https URL or inline data");
+        assertEquals(error.message.includes(OPT_OUT), false);
+      }
+    });
+  }
+
+  it("still accepts an inline data URL and a private host", () => {
+    const policy = { allowPrivateNetworkUrls: true };
+    assertProviderFetchableFileUrl(
+      "Custom",
+      { url: "data:image/png;base64,AAAA", mediaType: "image/png" },
+      policy,
+    );
+    assertProviderFetchableFileUrl(
+      "Custom",
+      { url: "http://10.0.0.5/report.pdf", mediaType: "application/pdf" },
+      policy,
+    );
   });
 });
 

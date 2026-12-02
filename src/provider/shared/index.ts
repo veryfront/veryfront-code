@@ -55,6 +55,7 @@ export {
 // Inline file parts: data URL payloads and actionable unsupported-input errors.
 export {
   assertProviderFetchableFileUrl,
+  assertProviderFetchablePayloadFileUrls,
   fileInputBaseName,
   isImageFileInput,
   promptHasDocumentInput,

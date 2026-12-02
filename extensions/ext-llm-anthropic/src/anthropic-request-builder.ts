@@ -1,4 +1,5 @@
 import {
+  assertProviderFetchablePayloadFileUrls,
   canIdentifyProxyWithoutHooks,
   closeSchemaForOutputConfig,
   isImageFileInput,
@@ -2891,6 +2892,11 @@ function anthropicToolAndIdentityRequestFields(
   };
 }
 
+/** The URL of an Anthropic `{ type: "url" }` image or document source. */
+function readAnthropicSourceUrl(record: Readonly<Record<string, unknown>>): unknown {
+  return record.type === "url" ? record.url : undefined;
+}
+
 function boundAnthropicRequestCache(body: AnthropicCompatibleRequest): void {
   assertAnthropicCacheableRequestFields(body);
   const boundedCacheBreakpoints = limitAnthropicCacheBreakpoints(
@@ -3002,6 +3008,14 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
   }
   boundAnthropicRequestCache(body);
   assertAnthropicMcpRequestContract(body);
+  // Provider options can replace `messages` and `system`, so check the URLs
+  // the provider would fetch in the final payload, not only in the prompt.
+  assertProviderFetchablePayloadFileUrls(
+    "Anthropic",
+    [body.system, body.messages],
+    readAnthropicSourceUrl,
+    fileUrlPolicy,
+  );
   return {
     body,
     providerToolNamesById: new Map(providerToolNamesById),

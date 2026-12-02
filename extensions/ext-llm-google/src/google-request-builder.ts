@@ -1,4 +1,5 @@
 import {
+  assertProviderFetchablePayloadFileUrls,
   isImageFileInput,
   jsonValuesEqual,
   readInlineFileData,
@@ -1173,5 +1174,18 @@ export function buildGoogleGenerateContentRequest(
     }
     body.generationConfig = { ...generationConfig, ...structuredOutput };
   }
+  // Provider options can replace `contents` and `systemInstruction`, so check
+  // the URLs the provider would fetch in the final payload, not only in the prompt.
+  assertProviderFetchablePayloadFileUrls(
+    "Google",
+    [body.systemInstruction, body.contents],
+    readGoogleFileUri,
+    fileUrlPolicy,
+  );
   return body;
+}
+
+/** The URI of a Google `fileData` part. */
+function readGoogleFileUri(record: Readonly<Record<string, unknown>>): unknown {
+  return record.fileUri;
 }
