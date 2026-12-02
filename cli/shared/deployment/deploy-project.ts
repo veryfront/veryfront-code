@@ -1614,6 +1614,93 @@ async function cancelResponseBody(response: Response): Promise<void> {
   }
 }
 
+const PROBE_FAILURE_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+const PROBE_FAILURE_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+function probeFailureField(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+/** First transport code on the error, its cause chain, or an aggregated connect attempt. */
+function findProbeFailureCode(error: unknown, depth = 0): string | undefined {
+  if (depth > 4 || typeof error !== "object" || error === null) return undefined;
+  const code = probeFailureField(error, "code");
+  if (typeof code === "string" && PROBE_FAILURE_CODE_PATTERN.test(code)) return code;
+  const attempts = probeFailureField(error, "errors");
+  if (Array.isArray(attempts)) {
+    for (const attempt of attempts.slice(0, 8)) {
+      const found = findProbeFailureCode(attempt, depth + 1);
+      if (found) return found;
+    }
+  }
+  return findProbeFailureCode(probeFailureField(error, "cause"), depth + 1);
+}
+
+function isProbeDeadlineAbort(error: unknown): boolean {
+  const name = probeFailureField(error, "name");
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function probeFailureMessages(error: unknown): string {
+  const messages: string[] = [];
+  let current = error;
+  for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+    const message = probeFailureField(current, "message");
+    // Deno repeats the request URL in the message; a slug such as `tls-demo`
+    // must not decide the reason.
+    if (typeof message === "string") messages.push(message.replace(/\bhttps?:\/\/\S*/gi, ""));
+    current = probeFailureField(current, "cause");
+  }
+  return messages.join(" ");
+}
+
+function probeFailureReason(name: string | undefined, code: string | undefined, text: string) {
+  if (name === "TimeoutError" || name === "AbortError") return "no response before the deadline";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "DNS lookup failed";
+  if (code === "ECONNREFUSED") return "connection refused";
+  if (code === "ECONNRESET" || code === "EPIPE" || code === "UND_ERR_SOCKET") {
+    return "connection reset";
+  }
+  if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") return "connection timed out";
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return "host unreachable";
+  if (code !== undefined && /CERT|TLS|SSL|SIGNATURE/.test(code)) return "TLS failure";
+  if (code !== undefined) return undefined;
+  // Deno's fetch carries the failed phase only in its message.
+  if (/dns error|failed to lookup address/i.test(text)) return "DNS lookup failed";
+  if (/connection refused/i.test(text)) return "connection refused";
+  if (/connection reset|broken pipe/i.test(text)) return "connection reset";
+  if (/certificate|tls|handshake/i.test(text)) return "TLS failure";
+  if (/unreachable/i.test(text)) return "host unreachable";
+  if (/timed out/i.test(text)) return "connection timed out";
+  return undefined;
+}
+
+/**
+ * Why a readiness probe produced no HTTP response.
+ *
+ * Only the error name, an allow-listed shape of transport code and a fixed
+ * reason reach the operator. The thrown message is read to classify a Deno
+ * failure and never echoed: it can carry hosts and addresses that the readiness
+ * step has no business printing.
+ */
+function describeProbeFailure(error: unknown): string {
+  const rawName = probeFailureField(error, "name");
+  const name = typeof rawName === "string" && PROBE_FAILURE_NAME_PATTERN.test(rawName)
+    ? rawName
+    : undefined;
+  const code = findProbeFailureCode(error);
+  const reason = probeFailureReason(name, code, probeFailureMessages(error));
+  const evidence = [name === "Error" && code ? undefined : name, code]
+    .filter((part) => part !== undefined)
+    .join(" ");
+  return `network error${reason ? `: ${reason}` : ""}${evidence ? ` (${evidence})` : ""}`;
+}
+
 /**
  * What the readiness step actually established about the environment URL.
  *
@@ -1661,8 +1748,13 @@ export async function waitForEnvironmentReady(
           headers,
           signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         });
-      } catch {
-        lastResponse = "network error";
+      } catch (error) {
+        // The last poll sleeps up to the deadline, so its fetch gets almost no
+        // time and aborts. That abort says nothing new and must not replace the
+        // cause an earlier attempt of this probe already recorded.
+        if (!isProbeDeadlineAbort(error) || lastResponse === "no response") {
+          lastResponse = describeProbeFailure(error);
+        }
       }
 
       if (response) {

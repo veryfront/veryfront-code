@@ -2773,6 +2773,139 @@ describe("environment URL readiness", () => {
     );
   });
 
+  it("keeps the cause of a probe whose fetch throws when readiness times out", async () => {
+    const probeFailure = (failure: () => unknown) =>
+      withMockFetch(
+        () => Promise.reject(failure()),
+        () =>
+          expectErrorMessage(
+            () =>
+              waitForEnvironmentReady({ ...hostedTarget, retry: "up" }, {
+                pollIntervalMs: 1,
+                timeoutMs: 2,
+              }),
+          ),
+      );
+    const withCode = (code: string, syscall?: string) =>
+      Object.assign(new Error(`${syscall ?? "connect"} ${code}`), { code, syscall });
+
+    // Node reports the transport failure on `cause` of a bare "fetch failed".
+    const dns = await probeFailure(() =>
+      new TypeError("fetch failed", { cause: withCode("ENOTFOUND", "getaddrinfo") })
+    );
+    assertEquals(
+      dns,
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s (last response: network error: DNS lookup failed (TypeError ENOTFOUND)). Check the project in Studio and run veryfront up again.",
+    );
+
+    // Node wraps a dual-stack connect failure in an AggregateError.
+    const refused = await probeFailure(() =>
+      new TypeError("fetch failed", {
+        cause: new AggregateError([withCode("ECONNREFUSED"), withCode("ENETUNREACH")]),
+      })
+    );
+    assertStringIncludes(
+      refused ?? "",
+      "(last response: network error: connection refused (TypeError ECONNREFUSED))",
+    );
+
+    const tls = await probeFailure(() =>
+      new TypeError("fetch failed", { cause: withCode("UNABLE_TO_VERIFY_LEAF_SIGNATURE") })
+    );
+    assertStringIncludes(
+      tls ?? "",
+      "(last response: network error: TLS failure (TypeError UNABLE_TO_VERIFY_LEAF_SIGNATURE))",
+    );
+
+    // Deno reports the phase only in the message, and that message repeats the URL.
+    const denoDns = await probeFailure(() =>
+      new TypeError(
+        "error sending request for url (https://my-project.production.veryfront.com/): client error (Connect): dns error: failed to lookup address information",
+      )
+    );
+    assertStringIncludes(
+      denoDns ?? "",
+      "(last response: network error: DNS lookup failed (TypeError))",
+    );
+
+    const blocked = await probeFailure(() =>
+      Object.assign(new Error("Outbound network egress blocked for host: secret.internal"), {
+        name: "OutboundRequestBlockedError",
+      })
+    );
+    assertStringIncludes(
+      blocked ?? "",
+      "(last response: network error (OutboundRequestBlockedError))",
+    );
+    assertEquals((blocked ?? "").includes("secret.internal"), false, blocked);
+
+    const unknown = await probeFailure(() => "boom");
+    assertStringIncludes(unknown ?? "", "(last response: network error)");
+  });
+
+  it("keeps an earlier probe cause when the final attempt is cut off by the deadline", async () => {
+    const dnsFailure = () =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+      });
+    const error = await withMockFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const timer = setTimeout(() => reject(dnsFailure()), 5);
+          signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+          }, { once: true });
+        }),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 15, timeoutMs: 40 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: DNS lookup failed (TypeError ENOTFOUND))",
+    );
+  });
+
+  it("does not classify a probe failure by the slug in a Deno message URL", async () => {
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError(
+            "error sending request for url (https://tls-handshake-demo.preview.veryfront.org/): client error (SendRequest): connection closed before message completed",
+          ),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "(last response: network error (TypeError))");
+  });
+
+  it("reports a probe that hangs until the deadline as a timeout", async () => {
+    const error = await withMockFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 20 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: no response before the deadline (TimeoutError))",
+    );
+  });
+
   it("tells an up caller to rerun up, not deploy, when readiness fails", async () => {
     const timeout = await withMockFetch(
       () => Promise.resolve(new Response("not ready", { status: 404 })),
