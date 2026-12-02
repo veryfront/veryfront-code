@@ -378,8 +378,7 @@ describe("up end to end", () => {
     assertEquals(run.projectCreates, 1);
     assertEquals(run.uploadedPaths.includes("app/page.tsx"), true);
     // Preview renders the latest push to main and the API refuses deployments
-    // to it, so up creates neither a
-    // release nor a deployment.
+    // to it, so up creates neither a release nor a deployment.
     assertEquals(run.controlPlane.createdReleases, []);
     assertEquals(run.controlPlane.createdDeployments, []);
 

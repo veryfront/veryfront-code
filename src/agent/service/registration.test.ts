@@ -1349,13 +1349,13 @@ describe("agent/agent-service-registration heartbeat retry", () => {
 });
 
 describe("agent/agent-service-registration heartbeat recovery", () => {
-  // The control plane forgets a
-  // registered service (row deleted, environment reset, registry wiped by a
-  // redeploy) and answers every heartbeat for the stale id with HTTP 404. A
-  // 404 is a non-retryable client error, so three ticks later the lifecycle
-  // logs "Agent service heartbeat failing persistently" and then repeats that
-  // forever: nothing ever registers the service again, and the control plane
-  // considers it dead while it keeps running.
+  // The control plane forgets a registered service (row deleted, environment
+  // reset, registry wiped by a redeploy) and answers every heartbeat for the
+  // stale id with HTTP 404. A 404 is a non-retryable client error, so three
+  // ticks later the lifecycle logs "Agent service heartbeat failing
+  // persistently" and then repeats that forever: nothing ever registers the
+  // service again, and the control plane considers it dead while it keeps
+  // running.
   it("re-registers a service the control plane no longer knows instead of failing persistently", async () => {
     let recoveredHeartbeats = 0;
     const recoveredServiceId = "33333333-3333-4333-a333-333333333333";

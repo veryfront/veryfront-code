@@ -1649,8 +1649,8 @@ export async function requestStream(options: {
           // an internal clamp no configuration contains. Always report the
           // configured deadline (the first attempt runs on it unchanged), and
           // once a replay has happened report the whole wait. Reporting the
-          // clamp instead reintroduces the undiagnosable
-          // error this report exists to remove.
+          // clamp instead reintroduces the undiagnosable error this report
+          // exists to remove.
           timeoutMs: headersTimeoutMs,
           elapsedMs: retryCount === 0
             ? monotonicMilliseconds() - startedAt

@@ -524,11 +524,11 @@ function receiptTargetsDeploy(receipt: PushReceipt, target: BootstrapPushTarget)
  * different: the receipt targets this deploy and merely predates committed
  * work, so a refreshing caller pushes that work the same way it pushes
  * uncommitted edits. Refusing it sent `veryfront up` operators to a separate
- * `veryfront push` before the preview showed what they had committed.
- * The push finds the files those
- * commits deleted by comparing the paths the receipt recorded against the
- * tree, so a receipt written before push recorded paths cannot direct those
- * deletions: it keeps the refusal, and one `veryfront push` replaces it.
+ * `veryfront push` before the preview showed what they had committed. The push
+ * finds the files those commits deleted by comparing the paths the receipt
+ * recorded against the tree, so a receipt written before push recorded paths
+ * cannot direct those deletions: it keeps the refusal, and one `veryfront push`
+ * replaces it.
  *
  * Only a source that asked for it is refreshed. Without
  * `refreshStaleSource`, a stale receipt selects `"none"` and reaches

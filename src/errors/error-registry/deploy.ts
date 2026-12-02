@@ -160,7 +160,7 @@ export const BRANCH_NOT_FOUND = defineError({
  * This classifies the dead-end; it does not recover from it. Teaching
  * `veryfront up` to re-link or create a project for the signed-in account, and
  * adding `veryfront link <slug>` so the remedy is not "delete a dotfile", is
- * separate work.
+ * not implemented yet.
  */
 export const PROJECT_LINK_STALE = defineError({
   slug: "project-link-stale",

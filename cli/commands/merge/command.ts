@@ -264,12 +264,12 @@ export async function buildMergeTargetSyncFiles(
  *
  * `veryfront deploy` promotes only the branch the receipt names, so after
  * `veryfront merge new-headline` it refused main even though main held the
- * merged change. The receipt moves to
- * the target only when the target's tree is now exactly the source the receipt
- * describes, which keeps its proof intact: the deploy still verifies the
- * release against that digest and this directory against its local digest. A
- * target that also holds changes this directory never pushed keeps the receipt
- * as it was, and the deploy refuses with the push that fixes it.
+ * merged change. The receipt moves to the target only when the target's tree is
+ * now exactly the source the receipt describes, which keeps its proof intact:
+ * the deploy still verifies the release against that digest and this directory
+ * against its local digest. A target that also holds changes this directory
+ * never pushed keeps the receipt as it was, and the deploy refuses with the
+ * push that fixes it.
  */
 export async function recordMergeInPushReceipt(input: {
   client: ApiClient;

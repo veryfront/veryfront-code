@@ -9241,9 +9241,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(order, ["settled", "destroy"]);
   });
 
-  // A durable pause is reported as
-  // `waiting` with what it waits on and its earliest deadline, and the pause
-  // payload is never sent as a result.
+  // A durable pause is reported as `waiting` with what it waits on and its
+  // earliest deadline, and the pause payload is never sent as a result.
   it("reports a durable approval pause as waiting with its pending nodes and deadline, never as a result", async () => {
     let destroyed = false;
     const handler = new ProjectRunExecuteHandler(createDeps({
@@ -9684,8 +9683,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.waiting.pending_approvals, ["sign-off"]);
   });
 
-  // A waiting run the control plane
-  // dispatches again under the same run id is continued, never started anew.
+  // A waiting run the control plane dispatches again under the same run id is
+  // continued, never started anew.
   function resumableClient(initial: Record<string, unknown>) {
     const calls: Array<[string, ...unknown[]]> = [];
     let state: Record<string, unknown> = initial;

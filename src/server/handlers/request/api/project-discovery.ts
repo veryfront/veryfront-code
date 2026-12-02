@@ -380,8 +380,8 @@ export async function ensureProjectDiscovery(
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
         // side effects, such as reading fixtures by a CWD-relative path, on
-        // every agent turn. The configured
-        // evalDirs still mark those directories as server-only elsewhere.
+        // every agent turn. The configured evalDirs still mark those
+        // directories as server-only elsewhere.
         await assertCurrent?.();
         const result = await discoverAll({ ...discoveryOptions, assertCurrent, evalDirs: [] });
         await assertCurrent?.();
