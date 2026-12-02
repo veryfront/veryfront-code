@@ -190,7 +190,8 @@ export function assertProviderFetchableFileUrl(
  * not a function, such as the `undefined` a JSON snapshot array uses to shadow
  * an inherited hook, is not a hook.
  */
-function hasJsonHook(value: object): boolean {
+function hasJsonHook(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
   let candidate: object | null = value;
   // A prototype chain this long is not plain data; treat it as a hook.
   for (let depth = 0; depth < 64; depth++) {
