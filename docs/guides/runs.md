@@ -242,7 +242,12 @@ bytes. The complete private context, including messages, tools, neutral controls
 options, must fit 10,485,760 UTF-8 JSON bytes, 100,000 values, and depth 128. The canonical event
 envelope must also fit those bounds; persistence rejects a context whose additional event metadata
 exceeds them. Accessors, cycles,
-non-JSON values, and non-object provider buckets fail before dispatch. Execution preserves object
+non-JSON values, and non-object provider buckets fail before dispatch.
+
+A model call made from a managed executor crosses the executor request boundary first. That
+boundary allows 1,048,576 UTF-8 bytes per string and 4,194,304 serialized bytes per call, so a
+larger call fails before dispatch. It also drops object properties whose value is `undefined`. The
+provider receives the same options that capture records. Execution preserves object
 property order, including native output-schema properties. Canonical storage and readback retain JSON
 values semantically and may reorder object keys; this capture is not an ordered wire-request replay. Public observations and legacy capture omit native request options.
 

@@ -1,5 +1,6 @@
 import { createZodAdapter } from "../../extensions/ext-schema-zod/src/adapter.ts";
 import { createEventParser } from "./parser.ts";
+import type { SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import "./test-setup.ts";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
@@ -290,6 +291,16 @@ function modelInputEvent(providerOptions: unknown): Record<string, unknown> {
   };
 }
 
+/** A conforming adapter whose own key limit is larger than the provider-options bound. */
+function lenientKeyAdapter(): SchemaValidator {
+  const adapter: SchemaValidator = Object.create(createZodAdapter());
+  adapter.compileJsonSchema = <T>() => (value: unknown) => ({
+    success: true as const,
+    value: structuredClone(value) as T,
+  });
+  return adapter;
+}
+
 function nested(depth: number): Record<string, unknown> {
   let value: Record<string, unknown> = {};
   for (let level = 0; level < depth; level++) value = { a: value };
@@ -307,6 +318,15 @@ it("holds captured provider options to the producer's bounds inside the larger m
     modelInputEvent({ bucket: { value: "x".repeat(8 * 1024 * 1024) } }),
     modelInputEvent({ bucket: { values: Array.from({ length: 65_536 }, () => 0) } }),
   ];
+  const keyParser = createEventParser(lenientKeyAdapter());
+  const longKey = modelInputEvent({ bucket: { ["k".repeat(16 * 1024 + 1)]: true } });
+  const keyResult = keyParser.safeParseEvent(longKey);
+  assertEquals(keyResult.success, false);
+  if (!keyResult.success) {
+    assertEquals(keyResult.issues[0]?.instancePath, "/data/input/parameters/providerOptions");
+  }
+  const longestKey = modelInputEvent({ bucket: { ["k".repeat(16 * 1024)]: true } });
+  assertEquals<unknown>(keyParser.parseEvent(longestKey), longestKey);
   for (const event of oversized) {
     for (const result of [safeParseEvent(event), parser.safeParseEvent(event)]) {
       assertEquals(result.success, false);
