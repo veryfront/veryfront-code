@@ -1069,7 +1069,8 @@ describe("resolveConfigWithAuthNoModule", () => {
           "veryfront.config.ts is the only project reference in this directory",
         )
       );
-      // Only point at remedies the CLI supports; there is no `veryfront link` command.
+      // `veryfront link` is no remedy here: the module config outranks the
+      // local link, so link refuses in this directory.
       assertEquals((error as Error).message.includes("veryfront link"), false);
     }, { prefix: "vf-no-module-only-" });
   });

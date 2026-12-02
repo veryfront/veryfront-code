@@ -8,9 +8,10 @@ import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
 import { COMMANDS } from "../../help/command-definitions.ts";
 import { resetInteractiveMode, setNonInteractive } from "../../shared/interactive.ts";
 import { readPushReceipt, writePushReceipt } from "../../shared/deployment-provenance.ts";
-import type {
-  DeployProject,
-  DeployProjectRequest,
+import {
+  type DeployProject,
+  type DeployProjectRequest,
+  resolveBootstrapPush,
 } from "../../shared/deployment/deploy-project.ts";
 import type { LiveSourceResult } from "../../shared/deployment/result.ts";
 import { upCommand } from "../up/command.ts";
@@ -115,6 +116,22 @@ function accountFetch(lookups: string[] = []): typeof fetch {
   }) as typeof fetch;
 }
 
+/**
+ * How the next `up` would upload to `live-app` from this directory.
+ *
+ * "bootstrap" writes the project's branch outright, with no remote-conflict
+ * checks. That is only right for a project this directory has never pushed
+ * anything to, never for an existing project someone just linked.
+ */
+async function nextUpPushToLiveApp(projectDir: string): Promise<string> {
+  return resolveBootstrapPush(
+    await readPushReceipt(projectDir),
+    { kind: "ensure-pushed", refreshStaleSource: true },
+    null,
+    { controlPlane: API_URL, branch: "main", projectId: "project-live", projectSlug: "live-app" },
+  );
+}
+
 async function readLink(projectDir: string): Promise<unknown> {
   try {
     return JSON.parse(await Deno.readTextFile(join(projectDir, ".veryfront", "project.json")));
@@ -150,7 +167,7 @@ describe("veryfront link", () => {
     assertEquals(parsed.success && parsed.data.projectSlug, "live-app");
   });
 
-  it("links the directory to a project the account can see and drops the old receipt", async () => {
+  it("links the directory to a project the account can see and keeps the old receipt", async () => {
     await withStaleLinkedDir(async (projectDir) => {
       const result = await withMockFetch(
         accountFetch(),
@@ -168,9 +185,11 @@ describe("veryfront link", () => {
         projectId: "project-live",
         projectSlug: "live-app",
       });
-      // The receipt recorded an upload to the missing project; it can never
-      // validate against the new link.
-      assertEquals(await readPushReceipt(projectDir), null);
+      // The receipt records an upload to the missing project. It stays, so the
+      // next up refuses and names veryfront push instead of writing live-app's
+      // branch outright.
+      assertEquals((await readPushReceipt(projectDir))?.projectId, "project-gone");
+      assertEquals(await nextUpPushToLiveApp(projectDir), "none");
     });
   });
 
@@ -212,7 +231,7 @@ describe("veryfront link", () => {
 });
 
 describe("veryfront up with a stale project link", () => {
-  it("asks in a terminal and relinks to an existing project before publishing", async () => {
+  it("asks in a terminal, relinks to an existing project, and stops before publishing", async () => {
     await withStaleLinkedDir(async (projectDir) => {
       const { deployProject, requests } = staleThenLiveDeploy();
       const questions: string[] = [];
@@ -229,13 +248,38 @@ describe("veryfront up with a stale project link", () => {
         }));
 
       assertEquals(questions.length, 2);
-      assertEquals(requests.length, 2);
       assertEquals(await readLink(projectDir), {
         version: 1,
         controlPlane: API_URL,
         projectId: "project-live",
         projectSlug: "live-app",
       });
+      // live-app has source of its own: up does not run Deploy Execution again
+      // to publish this folder over it, and a later up still will not write
+      // its branch outright.
+      assertEquals(requests.length, 1);
+      assertEquals((await readPushReceipt(projectDir))?.projectId, "project-gone");
+      assertEquals(await nextUpPushToLiveApp(projectDir), "none");
+    });
+  });
+
+  it("asks for the slug again when the first one is not visible to the account", async () => {
+    await withStaleLinkedDir(async (projectDir) => {
+      const { deployProject, requests } = staleThenLiveDeploy();
+      const lookups: string[] = [];
+      const answers = ["e", "someone-elses-app", "live-app"];
+
+      await withMockFetch(accountFetch(lookups), () =>
+        upCommand({ projectDir }, undefined, {
+          deployProject,
+          canPrompt: () => true,
+          prompt: () => Promise.resolve(answers.shift() ?? ""),
+        }));
+
+      assertEquals(lookups, ["someone-elses-app", "live-app"]);
+      assertEquals(answers, []);
+      assertEquals(requests.length, 1);
+      assertEquals((await readLink(projectDir) as { projectId: string }).projectId, "project-live");
     });
   });
 

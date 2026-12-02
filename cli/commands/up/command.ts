@@ -22,7 +22,11 @@ import {
   inferProjectSlugFromDirectory,
   resolveOrCreateProject,
 } from "#cli/shared/project-resolution";
-import { linkProjectDirectory, unlinkProjectDirectory } from "../../shared/project-relink.ts";
+import {
+  describeRelinkNextStep,
+  linkProjectDirectory,
+  unlinkProjectDirectory,
+} from "../../shared/project-relink.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
   createDeployProject,
@@ -39,9 +43,11 @@ import { createStreamErrorResult, isJsonMode, streamJsonLine } from "../../share
 import {
   AUTHENTICATION_REQUIRED,
   DEPLOYMENT_ERROR,
+  INVALID_ARGUMENT,
   PROJECT_LINK_STALE,
   PROJECT_SLUG_TAKEN,
   PROJECT_SOURCE_EMPTY,
+  RESOURCE_NOT_FOUND,
   VeryfrontError,
 } from "veryfront/errors";
 
@@ -137,17 +143,19 @@ function isStaleProjectLinkError(error: unknown): error is VeryfrontError {
 /**
  * Ask how to replace a stale project link, and apply the answer.
  *
- * Returns true once the directory is linked to an existing project or
- * unlinked so `up` creates one; false when the person cancels. Nothing is
- * created here: a new project is created by the `up` run that follows, through
- * the same path, and the same name prompt, as any unlinked folder.
+ * - "linked": the directory now points at an existing project. That project
+ *   has source of its own, so `up` stops here and names `veryfront push`
+ *   rather than publishing this folder over it without asking.
+ * - "unlinked": the link is gone and `up` runs again to create a project
+ *   through the same path, and the same name prompt, as any unlinked folder.
+ * - "cancelled": nothing changed.
  */
 async function recoverStaleProjectLink(
   projectDir: string,
   config: ResolvedConfig,
   error: VeryfrontError,
   prompt: (question: string) => Promise<string>,
-): Promise<boolean> {
+): Promise<"linked" | "unlinked" | "cancelled"> {
   logWarning(error.detail ?? error.message);
   console.log();
   const choice = (await prompt(
@@ -155,25 +163,42 @@ async function recoverStaleProjectLink(
   )).trim().toLowerCase();
 
   if (choice === "e" || choice === "existing") {
-    const reference = (await prompt("  Project slug: ")).trim();
-    if (!reference) return false;
-    const project = await linkProjectDirectory({
-      projectDir,
-      apiUrl: config.apiUrl,
-      client: createApiClient(config),
-      reference,
-    });
-    logSuccess(`Linked this directory to project ${project.slug}`);
-    return true;
+    const client = createApiClient(config);
+    for (;;) {
+      const reference = (await prompt("  Project slug (blank to cancel): ")).trim();
+      if (!reference) return "cancelled";
+      try {
+        const project = await linkProjectDirectory({
+          projectDir,
+          apiUrl: config.apiUrl,
+          client,
+          reference,
+        });
+        logSuccess(`Linked this directory to project ${project.slug}`);
+        logInfo(describeRelinkNextStep(project.slug));
+        return "linked";
+      } catch (lookupError) {
+        // A slug that is malformed or not visible to this account leaves the
+        // link unchanged; ask again instead of losing the stale-link context.
+        if (
+          !(lookupError instanceof VeryfrontError) ||
+          (lookupError.slug !== RESOURCE_NOT_FOUND.slug &&
+            lookupError.slug !== INVALID_ARGUMENT.slug)
+        ) {
+          throw lookupError;
+        }
+        logWarning(lookupError.detail ?? lookupError.message);
+      }
+    }
   }
 
   if (choice === "n" || choice === "new") {
     await unlinkProjectDirectory(projectDir);
     logSuccess("Removed the link to the missing project");
-    return true;
+    return "unlinked";
   }
 
-  return false;
+  return "cancelled";
 }
 
 /**
@@ -496,13 +521,14 @@ async function runUp(
       isStaleProjectLinkError(error) && !jsonOutput && !dryRun && !force &&
       (dependencies.canPrompt ?? (() => isInteractive() && isTTY()))()
     ) {
-      const recovered = await recoverStaleProjectLink(
+      const recovery = await recoverStaleProjectLink(
         projectDir,
         context.config,
         error,
         dependencies.prompt ?? promptUser,
       );
-      if (recovered) {
+      if (recovery === "linked") return;
+      if (recovery === "unlinked") {
         console.log();
         return await runUp(options, env, dependencies, false);
       }

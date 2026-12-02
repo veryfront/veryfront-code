@@ -3,15 +3,15 @@
  *
  * Points this directory's local project link (`.veryfront/project.json`) at a
  * project the signed-in account can see, or removes the link. `veryfront link`
- * and the stale-link recovery in `veryfront up` both go through here, so the
- * link and the push receipt beside it always change together.
+ * and the stale-link recovery in `veryfront up` both go through here, so both
+ * treat the push receipt beside the link the same way.
  *
  * @module cli/shared/project-relink
  */
 
 import { INVALID_ARGUMENT, RESOURCE_NOT_FOUND, VeryfrontError } from "veryfront/errors";
 import type { ApiClient } from "./config.ts";
-import { clearPushReceipt, getProjectTarget, readPushReceipt } from "./deployment-provenance.ts";
+import { clearPushReceipt, getProjectTarget } from "./deployment-provenance.ts";
 import { clearProjectLink, PROJECT_LINK_RELATIVE_PATH } from "./project-link.ts";
 import { getErrorStatus, persistProjectLink, type ProjectTargetRef } from "./project-resolution.ts";
 
@@ -23,26 +23,27 @@ function isNonEmptyTrimmedString(value: unknown): value is string {
 }
 
 /**
- * Remove a push receipt that records an upload to a different project.
+ * What to run after linking a directory to an existing project.
  *
- * A receipt for another project can never validate against the new link, so
- * keeping it only blocks every later `up` and `deploy` with "the latest push
- * targeted a different project". Without it, `deploy` still refuses until this
- * directory is pushed to the linked project.
+ * That project already has source of its own, so the first upload from this
+ * directory goes through `veryfront push`, which checks for remote changes,
+ * rather than through `up`, which would publish without asking.
  */
-async function clearPushReceiptForOtherProject(
-  projectDir: string,
-  projectId: string | null,
-): Promise<void> {
-  const receipt = await readPushReceipt(projectDir);
-  if (!receipt) return;
-  if (projectId !== null && receipt.projectId === projectId) return;
-  await clearPushReceipt(projectDir);
+export function describeRelinkNextStep(projectSlug: string): string {
+  return `Run veryfront push to upload this folder to ${projectSlug} (it checks the ` +
+    "project's existing source for conflicts first), then run veryfront up.";
 }
 
 /**
  * Link `projectDir` to the project `reference` names, after confirming that the
  * signed-in account can see it. Nothing is written when the lookup fails.
+ *
+ * Only the link changes. A push receipt recorded for another project is kept on
+ * purpose: it is the evidence that this directory's source has never been
+ * pushed to the newly linked project. With it, `up` and `deploy` refuse ("the
+ * latest push targeted a different project") until `veryfront push` uploads
+ * the source with its normal remote-conflict checks. Without it, `up` would
+ * treat the existing project as never pushed and write its branch outright.
  */
 export async function linkProjectDirectory(input: {
   projectDir: string;
@@ -83,7 +84,6 @@ export async function linkProjectDirectory(input: {
 
   const target = { id: project.id, slug: project.slug };
   await persistProjectLink(input.projectDir, { apiUrl: input.apiUrl }, target);
-  await clearPushReceiptForOtherProject(input.projectDir, target.id);
   return target;
 }
 
@@ -93,5 +93,7 @@ export async function linkProjectDirectory(input: {
  */
 export async function unlinkProjectDirectory(projectDir: string): Promise<void> {
   await clearProjectLink(projectDir);
-  await clearPushReceiptForOtherProject(projectDir, null);
+  // The receipt describes an upload to the project this link named, which a
+  // new project never matches.
+  await clearPushReceipt(projectDir);
 }
