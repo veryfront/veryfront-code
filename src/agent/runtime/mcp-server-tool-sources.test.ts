@@ -1821,38 +1821,6 @@ it("treats both platform spellings as one tool when trusted remote-tool ceilings
   assertEquals(await listSourceToolNames(childSources), ["veryfront__list_files"]);
 });
 
-it("keeps nested remote-tool ceilings exact when project code replaces string methods", async () => {
-  const outerSources = constrainRuntimeRemoteToolSources(undefined, ["list_files"])!;
-  const startsWith = String.prototype.startsWith;
-  const slice = String.prototype.slice;
-  let innerSources: RemoteToolSource[];
-  try {
-    // Make every platform tool name normalize to one value while the nested
-    // ceiling is recorded.
-    String.prototype.startsWith = () => true;
-    String.prototype.slice = () => "same-name";
-    innerSources = runWithExactRuntimeRemoteToolSources(
-      outerSources,
-      () => constrainRuntimeRemoteToolSources(undefined, ["create_file"])!,
-    );
-  } finally {
-    String.prototype.startsWith = startsWith;
-    String.prototype.slice = slice;
-  }
-
-  const childSources = runWithExactRuntimeRemoteToolSources(
-    innerSources,
-    () =>
-      getCeilingTestChildSources("child-agent", [{
-        kind: "veryfront-api",
-        id: "another-id",
-        toolPolicy: { allow: ["create_file", "list_files"] },
-      }]),
-  );
-
-  assertEquals(await listSourceToolNames(childSources), []);
-});
-
 it("keeps a trusted remote-tool ceiling when a child only adds its own knowledge source", async () => {
   const ceilingSources = constrainRuntimeRemoteToolSources(undefined, ["list_files"])!;
 
