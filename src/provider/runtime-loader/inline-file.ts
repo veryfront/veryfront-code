@@ -1,16 +1,12 @@
 import { createError, toError } from "#veryfront/errors";
 import { describeUnreachableAttachmentUrl } from "../../agent/runtime/attachment-reachability.ts";
 
-const apply = Reflect.apply;
 const arrayIsArray = Array.isArray;
-const NativeWeakSet = WeakSet;
 const objectCreate = Object.create;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectGetPrototypeOf = Object.getPrototypeOf;
 const objectHasOwn = Object.hasOwn;
 const objectKeys = Object.keys;
-const weakSetAdd = WeakSet.prototype.add;
-const weakSetHas = WeakSet.prototype.has;
 
 interface FileInputPart {
   readonly url: string;
@@ -141,10 +137,12 @@ export function readRemoteFileUrlPolicy(
   return { allowPrivateNetworkUrls: config.allowPrivateNetworkFileUrls === true };
 }
 
-function privateNetworkFileUrlError(transport: string, subject: string, reason: string) {
+// The error names the kind of host, never the host: a private hostname is an
+// internal detail that must not reach errors, logs or telemetry.
+function privateNetworkFileUrlError(transport: string, subject: string) {
   return fileInputError(
-    `${transport} cannot send ${subject} from a private-network or loopback host: ` +
-      `${reason}. The provider fetches file URLs from its own network. Send the file as inline ` +
+    `${transport} cannot send ${subject} from a private-network or loopback host. ` +
+      `The provider fetches file URLs from its own network. Send the file as inline ` +
       `data, for example with fileFromBytes, or set allowPrivateNetworkFileUrls in the provider ` +
       `config when the provider endpoint runs on that network.`,
   );
@@ -179,9 +177,8 @@ export function assertProviderFetchableFileUrl(
     );
   }
   if (policy.allowPrivateNetworkUrls === true) return;
-  const reason = describeUnreachableAttachmentUrl(part.url);
-  if (reason === undefined) return;
-  throw privateNetworkFileUrlError(transport, describeFileInput(part), reason);
+  if (describeUnreachableAttachmentUrl(part.url) === undefined) return;
+  throw privateNetworkFileUrlError(transport, describeFileInput(part));
 }
 
 /**
@@ -205,16 +202,113 @@ function hasJsonHook(value: unknown): boolean {
   return true;
 }
 
+/** A payload object read into own data properties, keyed as JSON serializes it. */
+export type PayloadRecord = Readonly<Record<string, unknown>>;
+
+/** Where a provider transport finds the file URLs it asks the provider to fetch. */
+export interface PayloadFileUrlReader {
+  /**
+   * The URL that `record`, found under `key` of `parent`, asks the provider to
+   * fetch, or `undefined` when it names none.
+   */
+  readonly readFileUrl: (
+    record: PayloadRecord,
+    key: string | undefined,
+    parent: PayloadRecord | undefined,
+  ) => unknown;
+  /**
+   * Whether the value under `key` of `record` is data the provider never
+   * fetches from, such as tool arguments, so it is not searched. `recordKey`
+   * is the key `record` itself sits under.
+   */
+  readonly isOpaque?: (
+    record: PayloadRecord,
+    key: string,
+    recordKey: string | undefined,
+  ) => boolean;
+}
+
+interface PayloadAncestor {
+  readonly value: object;
+  readonly next: PayloadAncestor | undefined;
+}
+
 interface PendingPayloadValue {
   readonly value: unknown;
+  readonly key: string | undefined;
+  readonly parent: PayloadRecord | undefined;
+  readonly ancestors: PayloadAncestor | undefined;
+  readonly depth: number;
   readonly next: PendingPayloadValue | undefined;
 }
+
+// Beyond these a payload is not plausible conversation data; fail closed
+// rather than spend unbounded time on it.
+const MAX_PAYLOAD_DEPTH = 256;
+const MAX_PAYLOAD_NODES = 1_000_000;
 
 function payloadInspectionError(transport: string): TypeError {
   return fileInputError(
     `${transport} request payload could not be inspected for file URLs. ` +
-      "Use plain data properties without accessors or toJSON hooks.",
+      "Use plain, acyclic data properties without accessors or toJSON hooks.",
   );
+}
+
+function isAncestor(ancestors: PayloadAncestor | undefined, value: unknown): boolean {
+  for (let link = ancestors; link !== undefined; link = link.next) {
+    if (link.value === value) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether an array hole is filled from the prototype chain when serialized.
+ * `JSON.stringify` reads every index, so an inherited element would be sent
+ * without being an own property that was checked.
+ */
+function hasInheritedElement(array: unknown, key: string): boolean {
+  if (array === null || typeof array !== "object") return false;
+  let candidate: object | null = objectGetPrototypeOf(array);
+  for (let depth = 0; depth < 64; depth++) {
+    if (candidate === null) return false;
+    if (objectGetOwnPropertyDescriptor(candidate, key) !== undefined) return true;
+    candidate = objectGetPrototypeOf(candidate);
+  }
+  return true;
+}
+
+/**
+ * The own data properties of `value` that `JSON.stringify` serializes: every
+ * index of an array, enumerable or not, and the own enumerable keys of any
+ * other object. Throws on an accessor, a `toJSON` hook or an inherited array
+ * element, none of which is called.
+ */
+function readPayloadRecord(value: unknown, transport: string): PayloadRecord {
+  if (value === null || typeof value !== "object") throw payloadInspectionError(transport);
+  if (hasJsonHook(value)) throw payloadInspectionError(transport);
+  const record: Record<string, unknown> = objectCreate(null);
+  const readOwnData = (key: string): void => {
+    const descriptor = objectGetOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined) return;
+    if (!objectHasOwn(descriptor, "value")) throw payloadInspectionError(transport);
+    record[key] = descriptor.value;
+  };
+  if (arrayIsArray(value)) {
+    const length = objectGetOwnPropertyDescriptor(value, "length")?.value;
+    if (typeof length !== "number") throw payloadInspectionError(transport);
+    for (let index = 0; index < length; index++) {
+      const key = `${index}`;
+      if (!objectHasOwn(value, key)) {
+        if (hasInheritedElement(value, key)) throw payloadInspectionError(transport);
+        continue;
+      }
+      readOwnData(key);
+    }
+    return record;
+  }
+  const keys = objectKeys(value);
+  for (let index = 0; index < keys.length; index++) readOwnData(keys[index]!);
+  return record;
 }
 
 /**
@@ -222,55 +316,73 @@ function payloadInspectionError(transport: string): TypeError {
  * private-network or loopback host, unless `policy` allows it.
  *
  * Raw provider options can replace the conversation the runtime built from
- * the prompt, so the final payload is checked, not only the prompt.
- * `readFileUrl` returns the URL a payload record asks the provider to fetch.
- * Only http(s) URLs name a host; any other value is a provider-native
- * reference and is left to the provider. An accessor or `toJSON` hook could
- * serialize something other than what was checked, so either fails closed,
- * without being called.
+ * the prompt, so the final payload is checked, not only the prompt. `reader`
+ * says where a URL the provider fetches sits, and which values, such as tool
+ * arguments, are data that is never fetched. Only http(s) URLs name a host;
+ * any other value is a provider-native reference and is left to the provider.
+ *
+ * Every location is checked, so an object shared between two places is
+ * checked in both. A cycle, an accessor, a `toJSON` hook or an inherited
+ * array element could serialize something other than what was checked, so
+ * each fails closed without being called.
  */
 export function assertProviderFetchablePayloadFileUrls(
   transport: string,
   payload: unknown,
-  readFileUrl: (record: Readonly<Record<string, unknown>>) => unknown,
+  reader: PayloadFileUrlReader,
   policy: RemoteFileUrlPolicy = {},
 ): void {
   if (policy.allowPrivateNetworkUrls === true) return;
   // Built from captured intrinsics, index loops and a linked stack, so code
   // that patches globals or array prototypes cannot change what is checked.
-  const seen = new NativeWeakSet<object>();
-  let pending: PendingPayloadValue | undefined = { value: payload, next: undefined };
+  let pending: PendingPayloadValue | undefined = {
+    value: payload,
+    key: undefined,
+    parent: undefined,
+    ancestors: undefined,
+    depth: 0,
+    next: undefined,
+  };
+  let nodes = 0;
   while (pending !== undefined) {
-    const value: unknown = pending.value;
+    const { value, key, parent, ancestors, depth } = pending;
     pending = pending.next;
-    if (value === null || typeof value !== "object" || apply(weakSetHas, seen, [value])) {
-      continue;
+    if (value === null || typeof value !== "object") continue;
+    nodes++;
+    if (
+      depth > MAX_PAYLOAD_DEPTH || nodes > MAX_PAYLOAD_NODES || isAncestor(ancestors, value)
+    ) {
+      throw payloadInspectionError(transport);
     }
-    apply(weakSetAdd, seen, [value]);
 
-    const record: Record<string, unknown> = objectCreate(null);
+    let record: PayloadRecord;
     try {
-      if (hasJsonHook(value)) throw payloadInspectionError(transport);
-      const keys = objectKeys(value);
-      for (let index = 0; index < keys.length; index++) {
-        const key = keys[index]!;
-        const descriptor = objectGetOwnPropertyDescriptor(value, key);
-        if (descriptor === undefined) continue;
-        if (!objectHasOwn(descriptor, "value")) throw payloadInspectionError(transport);
-        record[key] = descriptor.value;
-        pending = { value: descriptor.value, next: pending };
-      }
+      record = readPayloadRecord(value, transport);
     } catch (error) {
       throw error instanceof TypeError ? error : payloadInspectionError(transport);
     }
 
-    const url = arrayIsArray(value) ? undefined : readFileUrl(record);
+    const childAncestors: PayloadAncestor = { value, next: ancestors };
+    const keys = objectKeys(record);
+    for (let index = 0; index < keys.length; index++) {
+      const childKey = keys[index]!;
+      if (reader.isOpaque?.(record, childKey, key) === true) continue;
+      pending = {
+        value: record[childKey],
+        key: childKey,
+        parent: record,
+        ancestors: childAncestors,
+        depth: depth + 1,
+        next: pending,
+      };
+    }
+
+    const url = arrayIsArray(value) ? undefined : reader.readFileUrl(record, key, parent);
     if (typeof url !== "string" || !URL.canParse(url)) continue;
     const protocol = new URL(url).protocol;
     if (protocol !== "https:" && protocol !== "http:") continue;
-    const reason = describeUnreachableAttachmentUrl(url);
-    if (reason !== undefined) {
-      throw privateNetworkFileUrlError(transport, "a file URL from provider options", reason);
+    if (describeUnreachableAttachmentUrl(url) !== undefined) {
+      throw privateNetworkFileUrlError(transport, "a file URL from provider options");
     }
   }
 }

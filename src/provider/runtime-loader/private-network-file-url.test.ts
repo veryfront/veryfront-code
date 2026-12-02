@@ -153,6 +153,8 @@ describe("provider runtimes reject private-network file URLs by default", () => 
       ) as TypeError;
       assertStringIncludes(error.message, "private-network or loopback host");
       assertStringIncludes(error.message, OPT_OUT);
+      // Private hostnames are internal details and stay out of errors.
+      assertEquals(error.message.includes(new URL(testCase.url).hostname), false);
       assertEquals(bodies.length, 0);
     });
   }
@@ -343,6 +345,7 @@ describe("provider options that replace the conversation", () => {
       ) as TypeError;
       assertStringIncludes(error.message, "private-network or loopback host");
       assertStringIncludes(error.message, OPT_OUT);
+      assertEquals(error.message.includes("10.0.0.9"), false);
       assertEquals(bodies.length, 0);
     });
 
@@ -385,6 +388,196 @@ describe("provider options that replace the conversation", () => {
     assertEquals(getterCalls, 0);
     assertEquals(bodies.length, 0);
   });
+});
+
+describe("tool arguments that look like file references", () => {
+  // Tool history is sent to the model as data; the provider never fetches it.
+  const lookalike = {
+    type: "url",
+    url: "http://localhost/callback",
+    fileUri: "http://10.0.0.9/chart.png",
+    fileData: { mimeType: "image/png", fileUri: "http://10.0.0.9/chart.png" },
+    source: { type: "url", url: "http://10.0.0.9/chart.png" },
+  };
+  const toolPrompt = {
+    prompt: [
+      { role: "user" as const, content: [{ type: "text" as const, text: "Call it." }] },
+      {
+        role: "assistant" as const,
+        content: [{
+          type: "tool-call" as const,
+          toolCallId: "tool_1",
+          toolName: "lookup",
+          input: lookalike,
+        }],
+      },
+      {
+        role: "tool" as const,
+        content: [{
+          type: "tool-result" as const,
+          toolCallId: "tool_1",
+          toolName: "lookup",
+          output: { type: "json" as const, value: lookalike },
+        }],
+      },
+    ],
+    maxOutputTokens: 16,
+  };
+  const cases: Array<{ name: string; run: (fetch: typeof globalThis.fetch) => Promise<unknown> }> =
+    [
+      {
+        name: "Anthropic tool call from the prompt",
+        run: async (fetch) =>
+          await new AnthropicProvider()
+            .createModel("claude-sonnet-4-6", { credential: "k", fetch })
+            .doGenerate(toolPrompt),
+      },
+      {
+        name: "Google tool call from the prompt",
+        run: async (fetch) =>
+          await new GoogleProvider()
+            .createModel("gemini-2.5-flash", { credential: "k", fetch })
+            .doGenerate(toolPrompt),
+      },
+      {
+        name: "Anthropic tool_use input in providerOptions messages",
+        run: async (fetch) =>
+          await new AnthropicProvider()
+            .createModel("claude-sonnet-4-6", { credential: "k", fetch })
+            .doGenerate(textPrompt({
+              anthropic: {
+                messages: [
+                  {
+                    role: "assistant",
+                    content: [{ type: "tool_use", id: "toolu_1", name: "x", input: lookalike }],
+                  },
+                  {
+                    role: "user",
+                    content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }],
+                  },
+                ],
+              },
+            })),
+      },
+      {
+        name: "Google functionCall args in providerOptions contents",
+        run: async (fetch) =>
+          await new GoogleProvider()
+            .createModel("gemini-2.5-flash", { credential: "k", fetch })
+            .doGenerate(textPrompt({
+              google: {
+                contents: [
+                  { role: "user", parts: [{ text: "Call it." }] },
+                  { role: "model", parts: [{ functionCall: { name: "x", args: lookalike } }] },
+                  {
+                    role: "user",
+                    parts: [{ functionResponse: { name: "x", response: lookalike } }],
+                  },
+                ],
+              },
+            })),
+      },
+    ];
+
+  for (const testCase of cases) {
+    it(`${testCase.name}: is sent to the provider`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      await assertRejects(() => testCase.run(fetch));
+      assertEquals(bodies.length >= 1, true);
+      assertStringIncludes(bodies[0]!, "http://localhost/callback");
+    });
+  }
+});
+
+describe("raw conversation arrays that JSON serializes past Object.keys", () => {
+  const url = "http://10.0.0.9/chart.png";
+
+  function nonEnumerableElement(element: unknown): unknown[] {
+    const array: unknown[] = [];
+    Object.defineProperty(array, "0", {
+      configurable: true,
+      enumerable: false,
+      value: element,
+      writable: true,
+    });
+    return array;
+  }
+
+  function inheritedGetterElement(element: unknown, onGet: () => void): unknown[] {
+    const prototype = Object.create(Array.prototype);
+    Object.defineProperty(prototype, "0", {
+      configurable: true,
+      get() {
+        onGet();
+        return element;
+      },
+    });
+    const array: unknown[] = new Array(1);
+    Object.setPrototypeOf(array, prototype);
+    return array;
+  }
+
+  const anthropicImage = { type: "image", source: { type: "url", url } };
+  const googleFile = { fileData: { mimeType: "image/png", fileUri: url } };
+  const cases: Array<{
+    name: string;
+    run: (fetch: typeof globalThis.fetch, array: unknown[]) => Promise<unknown>;
+    element: unknown;
+  }> = [
+    {
+      name: "Anthropic message content",
+      element: anthropicImage,
+      run: async (fetch, content) =>
+        await new AnthropicProvider()
+          .createModel("claude-sonnet-4-6", { credential: "k", fetch })
+          .doGenerate(textPrompt({ anthropic: { messages: [{ role: "user", content }] } })),
+    },
+    {
+      name: "Google parts",
+      element: googleFile,
+      run: async (fetch, parts) =>
+        await new GoogleProvider()
+          .createModel("gemini-2.5-flash", { credential: "k", fetch })
+          .doGenerate(textPrompt({ google: { contents: [{ role: "user", parts }] } })),
+    },
+  ];
+
+  it("checks an object shared with a position that is not a file reference", async () => {
+    const { bodies, fetch } = recordingFetch();
+    const shared = { mimeType: "image/png", fileUri: url };
+    // The second part is visited first; the shared object must still be
+    // checked where it is a file reference.
+    const parts = [{ fileData: shared }, { note: shared }];
+    await assertRejects(
+      async () =>
+        await new GoogleProvider()
+          .createModel("gemini-2.5-flash", { credential: "k", fetch })
+          .doGenerate(textPrompt({ google: { contents: [{ role: "user", parts }] } })),
+      TypeError,
+      "private-network or loopback host",
+    );
+    assertEquals(bodies.length, 0);
+  });
+
+  for (const testCase of cases) {
+    it(`${testCase.name}: checks a non-enumerable element`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      await assertRejects(
+        () => testCase.run(fetch, nonEnumerableElement(testCase.element)),
+        TypeError,
+      );
+      assertEquals(bodies.length, 0);
+    });
+
+    it(`${testCase.name}: fails closed on an inherited element getter`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      let getterCalls = 0;
+      const array = inheritedGetterElement(testCase.element, () => getterCalls++);
+      await assertRejects(() => testCase.run(fetch, array), TypeError);
+      assertEquals(getterCalls, 0);
+      assertEquals(bodies.length, 0);
+    });
+  }
 });
 
 describe(`assertProviderFetchableFileUrl with ${OPT_OUT}`, () => {

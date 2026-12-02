@@ -58,6 +58,8 @@ export {
   assertProviderFetchablePayloadFileUrls,
   fileInputBaseName,
   isImageFileInput,
+  type PayloadFileUrlReader,
+  type PayloadRecord,
   promptHasDocumentInput,
   readInlineFileData,
   readRemoteFileUrl,

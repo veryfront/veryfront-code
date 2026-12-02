@@ -2,6 +2,7 @@ import {
   assertProviderFetchablePayloadFileUrls,
   isImageFileInput,
   jsonValuesEqual,
+  type PayloadFileUrlReader,
   readInlineFileData,
   readRecord,
   readRemoteFileUrl,
@@ -1179,13 +1180,20 @@ export function buildGoogleGenerateContentRequest(
   assertProviderFetchablePayloadFileUrls(
     "Google",
     [body.systemInstruction, body.contents],
-    readGoogleFileUri,
+    GOOGLE_PAYLOAD_FILE_URLS,
     fileUrlPolicy,
   );
   return body;
 }
 
-/** The URI of a Google `fileData` part. */
-function readGoogleFileUri(record: Readonly<Record<string, unknown>>): unknown {
-  return record.fileUri;
-}
+/**
+ * Google fetches the `fileUri` of a `fileData` part. Function-call arguments
+ * and function responses are data sent to the model, never fetched; the
+ * `parts` of a function response can carry `fileData` and are still checked.
+ */
+const GOOGLE_PAYLOAD_FILE_URLS: PayloadFileUrlReader = {
+  readFileUrl: (record, key) => key === "fileData" ? record.fileUri : undefined,
+  isOpaque: (_record, key, recordKey) =>
+    (recordKey === "functionCall" && key === "args") ||
+    (recordKey === "functionResponse" && key === "response"),
+};

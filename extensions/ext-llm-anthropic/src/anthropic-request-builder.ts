@@ -5,6 +5,7 @@ import {
   isImageFileInput,
   isProxyWithoutHooks,
   jsonValuesEqual,
+  type PayloadFileUrlReader,
   readInlineFileData,
   readProviderOptions,
   readRecord,
@@ -2892,10 +2893,19 @@ function anthropicToolAndIdentityRequestFields(
   };
 }
 
-/** The URL of an Anthropic `{ type: "url" }` image or document source. */
-function readAnthropicSourceUrl(record: Readonly<Record<string, unknown>>): unknown {
-  return record.type === "url" ? record.url : undefined;
-}
+/**
+ * Anthropic fetches the `{ type: "url" }` source of an image or document
+ * block. Tool-use inputs are arguments sent to the model, never fetched.
+ */
+const ANTHROPIC_PAYLOAD_FILE_URLS: PayloadFileUrlReader = {
+  readFileUrl: (record, key, parent) =>
+    key === "source" && (parent?.type === "image" || parent?.type === "document") &&
+      record.type === "url"
+      ? record.url
+      : undefined,
+  isOpaque: (record, key) =>
+    key === "input" && typeof record.type === "string" && record.type.endsWith("tool_use"),
+};
 
 function boundAnthropicRequestCache(body: AnthropicCompatibleRequest): void {
   assertAnthropicCacheableRequestFields(body);
@@ -3013,7 +3023,7 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
   assertProviderFetchablePayloadFileUrls(
     "Anthropic",
     [body.system, body.messages],
-    readAnthropicSourceUrl,
+    ANTHROPIC_PAYLOAD_FILE_URLS,
     fileUrlPolicy,
   );
   return {
