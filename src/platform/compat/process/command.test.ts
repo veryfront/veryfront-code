@@ -43,6 +43,38 @@ function normalizeNewlines(output: string | undefined): string | undefined {
   return output?.replaceAll("\r\n", "\n");
 }
 
+/**
+ * Exits 0 at once while a process outside its process group keeps the capture
+ * pipes open: the shape of a pipe write end leaked into an unrelated process.
+ */
+function exitedParentWithForeignPipeHolderScript(holderLifetimeMs: number): string {
+  const holderSource = `setTimeout(() => {}, ${holderLifetimeMs});`;
+  if (isDeno) {
+    return `
+      const deno = globalThis["Deno"];
+      const holder = new deno.Command(deno.execPath(), {
+        args: ["eval", ${JSON.stringify(holderSource)}],
+        detached: true,
+        stdin: "null",
+        stdout: "inherit",
+        stderr: "inherit",
+      }).spawn();
+      holder.unref();
+      console.log("parent-output");
+      deno.exit(0);
+    `;
+  }
+  return `
+    const { spawn } = require("node:child_process");
+    const holder = spawn(process.execPath, ["-e", ${JSON.stringify(holderSource)}], {
+      detached: true,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    holder.unref();
+    process.stdout.write("parent-output\\n", () => process.exit(0));
+  `;
+}
+
 describe("runCommand", () => {
   it("runs shell command strings through the native shell", async () => {
     const result = await runCommand("echo shell-works && echo shell-stderr >&2", {
@@ -371,6 +403,98 @@ describe("runCommand", () => {
     } finally {
       await remove(directory, { recursive: true });
     }
+  });
+
+  it("does not time out a finished command for time its own event loop was blocked", async () => {
+    if (getOsType() === "windows") return;
+
+    // A synchronous spawn elsewhere on this thread can block the loop for
+    // seconds. The command below exits within milliseconds; its exit and its
+    // expired deadline are then both waiting when the loop resumes.
+    const pending = runCommand("sh", {
+      args: ["-c", "echo finished"],
+      capture: true,
+      timeoutMs: 300,
+    });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+    const result = await pending;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.stdout, "finished\n");
+  });
+
+  it("still times out a running command after its event loop was blocked past the deadline", async () => {
+    if (getOsType() === "windows") return;
+
+    const startedAt = performance.now();
+    const pending = runCommand("sleep", { args: ["30"], capture: true, timeoutMs: 200 });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+    const result = await pending;
+
+    assertEquals(result.code, 124);
+    assertEquals(performance.now() - startedAt < 3_000, true);
+  });
+
+  it("reports the exit of a command whose capture pipes an unrelated process still holds", async () => {
+    // Deno creates stdio pipes without an atomic close-on-exec on macOS, so a
+    // child that another thread spawns in that window inherits the write ends
+    // and withholds end-of-file for its own lifetime. The command has exited;
+    // its deadline bounds the command, not that stranger.
+    if (getOsType() === "windows" || !isDeno) return;
+
+    const startedAt = performance.now();
+    const result = await runCommand(execPath(), {
+      args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(4_000)),
+      capture: true,
+      timeoutMs: 2_000,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.success, true);
+    assertEquals(result.stdout, "parent-output\n");
+    assertEquals(elapsedMs < 2_000, true, `returned after ${elapsedMs}ms`);
+  });
+
+  it("returns once a command exits when an unrelated process holds its capture pipes and no deadline is set", async () => {
+    if (getOsType() === "windows" || !isDeno) return;
+
+    const startedAt = performance.now();
+    const result = await runCommand(execPath(), {
+      args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(4_000)),
+      capture: true,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.stdout, "parent-output\n");
+    assertEquals(elapsedMs < 3_000, true, `returned after ${elapsedMs}ms`);
+  });
+
+  it("keeps capturing a background descendant in the command's own process group after the parent exits", async () => {
+    if (getOsType() === "windows") return;
+
+    const result = await runCommand("sh", {
+      args: ["-c", "(sleep 0.7; echo late) & echo early"],
+      capture: true,
+    });
+
+    assertEquals(result.code, 0);
+    assertEquals(result.stdout, "early\nlate\n");
+  });
+
+  it("captures all output a command buffered before it exited", async () => {
+    if (getOsType() === "windows") return;
+
+    // Larger than one pipe read, smaller than the pipe buffer: the bytes sit
+    // in the kernel when the exit is observed.
+    const result = await runCommand("sh", {
+      args: ["-c", "head -c 60000 /dev/zero | tr '\\0' x"],
+      capture: true,
+    });
+
+    assertEquals(result.code, 0);
+    assertEquals(result.stdout?.length, 60_000);
   });
 
   it("bounds return latency when a detached POSIX descendant retains capture pipes", async () => {

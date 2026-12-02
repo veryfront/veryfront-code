@@ -7,7 +7,11 @@ import {
 } from "../abort-signal.ts";
 import { getDenoRuntime, isBun as IS_BUN, isDeno as IS_DENO } from "../runtime.ts";
 import { env as getProcessEnvironment } from "./env.ts";
-import { isWindowsPlatform, runtimeProcess } from "./runtime-process.ts";
+import {
+  getNodeCompatibilityProcess,
+  isWindowsPlatform,
+  runtimeProcess,
+} from "./runtime-process.ts";
 
 export interface CommandResult {
   success: boolean;
@@ -57,6 +61,19 @@ const COMMAND_TIMEOUT_EXIT_CODE = 124;
 const COMMAND_OUTPUT_LIMIT_EXIT_CODE = 125;
 const COMMAND_ABORT_EXIT_CODE = 130;
 const FORCE_KILL_GRACE_MS = 250;
+/**
+ * How late a deadline callback may run before the event loop is taken to have
+ * been blocked, and how long the deferred verdict then waits. See
+ * `armDeadline`.
+ */
+const DEADLINE_STALL_TOLERANCE_MS = 100;
+/**
+ * How often an exited command's unfinished capture is re-examined. It is not a
+ * deadline: a capture is released only by the evidence described on
+ * `createExitedCaptureRelease`, and a command whose pipes reach end-of-file
+ * never waits on it.
+ */
+const EXITED_CAPTURE_CHECK_MS = 100;
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_COMMAND_TIMEOUT_MS = 2_147_483_647;
 const apply = Reflect.apply;
@@ -268,11 +285,7 @@ function createProcessGuard(
   let forceTerminationCompleted = false;
   const abortListener = () => stop("abort");
 
-  if (timeoutMs && timeoutMs > 0) {
-    timeoutId = setTimeout(() => {
-      stop("timeout");
-    }, timeoutMs);
-  }
+  if (timeoutMs && timeoutMs > 0) armDeadline(timeoutMs);
   if (signal) {
     addAbortSignalListenerOnce(signal, abortListener);
     if (isAbortSignalAborted(signal)) stop("abort");
@@ -296,6 +309,26 @@ function createProcessGuard(
       forceTerminateOnce();
     },
   };
+
+  /**
+   * A deadline is judged by the event loop, and so is the command's exit. When
+   * the loop was blocked past the deadline, an exit that happened during the
+   * block is still queued behind this callback, and declaring a timeout here
+   * would blame a finished command for time the loop could not observe. A late
+   * callback therefore defers the verdict to one that runs on schedule, which
+   * the queued exit reaches first by settling the command and clearing the
+   * timer. A command that is still running is stopped by that callback.
+   */
+  function armDeadline(delayMs: number): void {
+    const dueAt = performance.now() + delayMs;
+    timeoutId = setTimeout(() => {
+      if (performance.now() - dueAt > DEADLINE_STALL_TOLERANCE_MS) {
+        armDeadline(DEADLINE_STALL_TOLERANCE_MS);
+        return;
+      }
+      stop("timeout");
+    }, delayMs);
+  }
 
   function stop(reason: TerminationReason): void {
     if (terminationReason !== null) return;
@@ -328,6 +361,8 @@ function createProcessGuard(
 
 interface CaptureBudget {
   remaining: number;
+  /** Chunks delivered so far, counted whether or not they were retained. */
+  chunksReceived: number;
   exceeded: boolean;
   onExceeded: () => void;
 }
@@ -338,6 +373,7 @@ function createCaptureBudget(
 ): CaptureBudget {
   return {
     remaining: maxOutputBytes,
+    chunksReceived: 0,
     exceeded: false,
     onExceeded,
   };
@@ -348,6 +384,7 @@ function captureChunk(
   chunk: Uint8Array,
   budget: CaptureBudget,
 ): void {
+  budget.chunksReceived += 1;
   const available = budget.remaining;
   if (available > 0) {
     // Invoke the typed-array intrinsic directly: Buffer#slice() returns a view
@@ -364,6 +401,75 @@ function captureChunk(
     budget.exceeded = true;
     budget.onExceeded();
   }
+}
+
+/** Whether any process is left in the POSIX process group led by `pid`. */
+function processGroupHasMembers(pid: number): boolean {
+  const process = getNodeCompatibilityProcess();
+  // Without a probe, assume the group is live: the capture then waits for
+  // end-of-file exactly as it did before the group could be inspected.
+  if (!process) return true;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: unknown } | null)?.code !== "ESRCH";
+  }
+}
+
+/**
+ * Stops an exited command's capture from waiting on a process the command
+ * does not own.
+ *
+ * End-of-file on a capture pipe means every holder of its write end closed
+ * it, not that the command finished. A write end can reach a process outside
+ * the command: Deno creates stdio pipes and marks them close-on-exec in two
+ * steps on macOS, so a child spawned by another thread between the two
+ * inherits them and withholds end-of-file for its own lifetime. The command's
+ * deadline then expires on a process that exited successfully long before.
+ *
+ * Once the command has exited and its process group is empty, nothing the
+ * command owns can write again, so what remains to read is what the kernel
+ * already buffered. Those reads are ready and complete on the event-loop turns
+ * that follow; the capture is released only after two consecutive checks saw
+ * the group empty and no chunk arrive. A descendant still in the group keeps
+ * the capture open, as before.
+ */
+function createExitedCaptureRelease(
+  pid: number,
+  budget: CaptureBudget,
+  release: () => void,
+): { start: () => void; clear: () => void } {
+  let intervalId: ReturnType<typeof setInterval> | undefined;
+  let cleared = false;
+  let seenChunks = 0;
+  let idleChecks = 0;
+
+  function clear(): void {
+    cleared = true;
+    if (intervalId === undefined) return;
+    clearInterval(intervalId);
+    intervalId = undefined;
+  }
+
+  return {
+    start: () => {
+      if (cleared || intervalId !== undefined) return;
+      seenChunks = budget.chunksReceived;
+      intervalId = setInterval(() => {
+        if (budget.chunksReceived !== seenChunks || processGroupHasMembers(pid)) {
+          seenChunks = budget.chunksReceived;
+          idleChecks = 0;
+          return;
+        }
+        idleChecks += 1;
+        if (idleChecks < 2) return;
+        clear();
+        release();
+      }, EXITED_CAPTURE_CHECK_MS);
+    },
+    clear,
+  };
 }
 
 function decodeChunks(chunks: readonly Uint8Array[]): string {
@@ -540,10 +646,23 @@ export async function runCommand(
     captures.stderr = shouldCapture && child.stderr
       ? captureStreamToString(child.stderr, captureBudget)
       : undefined;
+    const exitedCaptureRelease = shouldCapture && detachedProcessGroup
+      ? createExitedCaptureRelease(child.pid, captureBudget, () => {
+        const reason = new Error("Command capture closed after the command exited");
+        captures.stdout?.cancel(reason);
+        captures.stderr?.cancel(reason);
+      })
+      : undefined;
+    const exitStatus = exitedCaptureRelease
+      ? child.status.then((status) => {
+        exitedCaptureRelease.start();
+        return status;
+      })
+      : child.status;
 
     try {
       const [status, stdout, stderr] = await Promise.all([
-        child.status,
+        exitStatus,
         captures.stdout?.result ?? Promise.resolve(undefined),
         captures.stderr?.result ?? Promise.resolve(undefined),
       ]);
@@ -566,6 +685,7 @@ export async function runCommand(
         stderr,
       };
     } finally {
+      exitedCaptureRelease?.clear();
       if (terminateProcessTreeOnExit && guard.reason() === null) {
         tryForceSettledProcessTree(signalChild);
       }
