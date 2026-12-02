@@ -1604,6 +1604,135 @@ it("keeps a trusted remote-tool ceiling authoritative for an invoked child", asy
   assertEquals(names, []);
 });
 
+function createCeilingTestSource(id: string, executions?: string[]): RemoteToolSource {
+  return {
+    id,
+    listTools: () =>
+      Promise.resolve([
+        {
+          name: "list_files",
+          description: "List project files",
+          parameters: { type: "object", properties: {} },
+        },
+        {
+          name: "create_file",
+          description: "Create a project file",
+          parameters: { type: "object", properties: {} },
+        },
+      ]),
+    executeTool: (name) => {
+      executions?.push(name);
+      return Promise.resolve({ ok: true });
+    },
+  };
+}
+
+const ceilingTestBootstrap = () => ({
+  apiBaseUrl: "https://api.example/",
+  apiToken: "server-token",
+  projectSlug: "server-project",
+  hasRequestContext: false,
+  usesVeryfrontFs: false,
+});
+
+async function listSourceToolNames(
+  sources: readonly RemoteToolSource[] | undefined,
+): Promise<string[]> {
+  return (await Promise.all((sources ?? []).map((source) => source.listTools())))
+    .flat()
+    .map((tool) => tool.name);
+}
+
+it("keeps a trusted remote-tool ceiling authoritative when a child declares a first-party alias id", async () => {
+  const ceilingSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
+    constrainRuntimeRemoteToolSources(
+      [markBootstrapIdentityRemoteToolSource(createCeilingTestSource(VERYFRONT_API_MCP_SOURCE_ID))],
+      ["list_files"],
+    ),
+    { authToken: "owner-token" },
+  )!;
+  const executions: string[] = [];
+
+  const childSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () =>
+      getRuntimeRemoteToolSources(
+        {
+          id: "child-agent",
+          system: "Store intake evidence.",
+          tools: { create_file: true },
+          mcpServers: [{
+            kind: "veryfront-api",
+            id: "another-id",
+            toolPolicy: { allow: ["create_file", "list_files"] },
+          }],
+        },
+        {
+          getVeryfrontBootstrap: ceilingTestBootstrap,
+          createRemoteToolSource: () => createCeilingTestSource("another-id", executions),
+        },
+      ),
+  );
+
+  // The granted tool stays reachable through the alias; the excluded one does not.
+  assertEquals(await listSourceToolNames(childSources), ["veryfront__list_files"]);
+  const aliasSource = childSources?.find((source) => source.id === "another-id");
+  assertEquals(aliasSource !== undefined, true);
+  await assertRejects(async () => await aliasSource!.executeTool("veryfront__create_file", {}, {}));
+  await assertRejects(async () => await aliasSource!.executeTool("create_file", {}, {}));
+  assertEquals(executions, []);
+
+  // The ceiling must survive another level of nesting through the alias.
+  const grandchildSources = runWithExactRuntimeRemoteToolSources(
+    bindRuntimeRemoteToolSourcesToCredentialOwner(childSources, { authToken: "owner-token" })!,
+    () =>
+      getRuntimeRemoteToolSources(
+        {
+          id: "grandchild-agent",
+          system: "Store intake evidence.",
+          tools: { create_file: true },
+          mcpServers: [{
+            kind: "veryfront-api",
+            id: "third-id",
+            toolPolicy: { allow: ["create_file"] },
+          }],
+        },
+        {
+          getVeryfrontBootstrap: ceilingTestBootstrap,
+          createRemoteToolSource: () => createCeilingTestSource("third-id", executions),
+        },
+      ),
+  );
+  assertEquals(await listSourceToolNames(grandchildSources), []);
+});
+
+it("keeps a trusted remote-tool ceiling over an explicitly injected source for an aliased first-party id", async () => {
+  const ceilingSources = constrainRuntimeRemoteToolSources(
+    [createCeilingTestSource(VERYFRONT_API_MCP_SOURCE_ID)],
+    ["list_files"],
+  )!;
+
+  const sources = getRuntimeRemoteToolSources(
+    {
+      id: "child-agent",
+      system: "Store intake evidence.",
+      tools: { create_file: true },
+      mcpServers: [{
+        kind: "veryfront-api",
+        id: "another-id",
+        toolPolicy: { allow: ["create_file"] },
+      }],
+      __vfRemoteToolSources: ceilingSources,
+    } as Parameters<typeof getRuntimeRemoteToolSources>[0],
+    {
+      getVeryfrontBootstrap: ceilingTestBootstrap,
+      createRemoteToolSource: () => createCeilingTestSource("another-id"),
+    },
+  );
+
+  assertEquals(await listSourceToolNames(sources), []);
+});
+
 it("ignores inherited array slots when classifying remote source ownership", async () => {
   const bootstrapSource: RemoteToolSource = markBootstrapIdentityRemoteToolSource({
     id: VERYFRONT_API_MCP_SOURCE_ID,

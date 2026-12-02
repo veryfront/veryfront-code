@@ -321,15 +321,83 @@ export function isBootstrapIdentityRemoteToolSource(source: RemoteToolSource): b
   return bootstrapIdentityToolSources.get(source) === true;
 }
 
+/**
+ * The trusted remote-tool ceiling each constrained source carries, tracked by
+ * object identity through the wrappers below. The ceiling belongs to the run,
+ * not to one source id: a child that serves a first-party server under any id
+ * must stay inside it.
+ */
+const remoteToolCeilings = createPrivateWeakStore<RemoteToolSource, readonly string[]>();
+
+function inheritRemoteToolCeiling(
+  input: RemoteToolSource,
+  output: RemoteToolSource,
+): RemoteToolSource {
+  const ceiling = remoteToolCeilings.get(input);
+  if (ceiling !== undefined) {
+    remoteToolCeilings.set(output, ceiling);
+  }
+  return output;
+}
+
+function intersectRemoteToolCeilings(
+  current: readonly string[] | undefined,
+  next: readonly string[],
+): readonly string[] {
+  if (current === undefined) {
+    return filterPrivateArray(next, () => true);
+  }
+  const allowed = createPrivateSet(current);
+  return filterPrivateArray(next, (name) => allowed.has(name));
+}
+
+/** Return the narrowest ceiling any of these sources carries, if one does. */
+function getRemoteToolSourcesCeiling(
+  sources: readonly RemoteToolSource[],
+): readonly string[] | undefined {
+  let ceiling: readonly string[] | undefined;
+  for (let index = 0; index < sources.length; index++) {
+    if (!hasOwn(sources, index)) continue;
+    const source = sources[index];
+    if (source === undefined) continue;
+    const sourceCeiling = remoteToolCeilings.get(source);
+    if (sourceCeiling !== undefined) {
+      ceiling = intersectRemoteToolCeilings(ceiling, sourceCeiling);
+    }
+  }
+  return ceiling;
+}
+
+function applyRemoteToolCeiling(
+  source: RemoteToolSource,
+  ceiling: readonly string[],
+): RemoteToolSource {
+  const policy = { allow: filterPrivateArray(ceiling, () => true) };
+  // Deliberately no bootstrap-provenance propagation: the result reads as
+  // owned, so a deeper child cannot rebuild the source past the ceiling.
+  const constrained = createMcpToolPolicySource(
+    source,
+    hasTrustedPlatformSource(source) ? withPlatformMcpPolicyAliases(policy) : policy,
+  );
+  remoteToolCeilings.set(
+    constrained,
+    intersectRemoteToolCeilings(remoteToolCeilings.get(source), ceiling),
+  );
+  return constrained;
+}
+
 function propagateBootstrapIdentity(
   input: RemoteToolSource,
   output: RemoteToolSource,
 ): RemoteToolSource {
-  return inheritTrustedPlatformSource(
+  return inheritRemoteToolCeiling(
     input,
-    isBootstrapIdentityRemoteToolSource(input)
-      ? markBootstrapIdentityRemoteToolSource(output)
-      : output,
+    inheritTrustedPlatformSource(
+      input,
+      isBootstrapIdentityRemoteToolSource(input)
+        ? markBootstrapIdentityRemoteToolSource(output)
+        : output,
+    ),
   );
 }
 
@@ -341,17 +409,27 @@ export function constrainRuntimeRemoteToolSources(
     return sources;
   }
 
-  const policy = { allow: [...createPrivateSet(allowedToolNames)] };
+  const allow = [...createPrivateSet(allowedToolNames)];
+  const policy = { allow };
   const sourcesToConstrain = sources ?? getActiveRuntimeRemoteToolSources() ?? [];
   // Deliberately no bootstrap-provenance propagation: `allowedToolNames` is a
   // trusted ceiling stamped into `__vfAllowedRemoteTools` by a run (forwarded
   // grants, `runtimeOverrides.toolAllowlist`, fork authorization, retirement
   // limits), never a plain agent declaration. The wrapper must read as owned
   // so an invoked child cannot rebuild the source from the bootstrap identity
-  // and reach a tool the run's grant excluded.
+  // and reach a tool the run's grant excluded. The ceiling itself is recorded
+  // so a child that declares a first-party server under another id is held
+  // to it as well.
   return mapPrivateArray(
     sourcesToConstrain,
-    (source) => createMcpToolPolicySource(source, policy),
+    (source) => {
+      const constrained = createMcpToolPolicySource(source, policy);
+      remoteToolCeilings.set(
+        constrained,
+        intersectRemoteToolCeilings(remoteToolCeilings.get(source), allow),
+      );
+      return constrained;
+    },
   );
 }
 
@@ -600,6 +678,16 @@ function guardFrameworkKnowledgeSource(
   // Recheck dynamic catalogs at each read: a host can refresh its source or
   // switch project/branch during a run. Caching a prior absence would silently
   // restore first-match shadowing after that change.
+  return inheritRemoteToolCeiling(
+    source,
+    guardFrameworkKnowledgeSourceCatalog(source, siblingSources),
+  );
+}
+
+function guardFrameworkKnowledgeSourceCatalog(
+  source: RemoteToolSource,
+  siblingSources: readonly RemoteToolSource[],
+): RemoteToolSource {
   return inheritAgentKnowledgeSource(source, {
     id: source.id,
     async listTools(context) {
@@ -669,6 +757,9 @@ export function getRuntimeRemoteToolSources(
   // request-scoped credentials) is never replaced — it keeps exclusive
   // ownership of its id, and the child stays inside the host's boundary.
   const selfServedFirstPartyIds = createPrivateSet<string>();
+  // A trusted ceiling on any injected source bounds the whole run, whatever
+  // id the child gives its own first-party server.
+  const injectedCeiling = getRemoteToolSourcesCeiling(injectedSources);
   const defaultExposedSources: RemoteToolSource[] = [];
   const configuredSources = flatMapPrivateArray(configuredServers, (server) => {
     if (isHttpMcpServerConfig(server)) {
@@ -702,7 +793,9 @@ export function getRuntimeRemoteToolSources(
         return [];
       }
       selfServedFirstPartyIds.add(sourceId);
-      return [source];
+      return [
+        injectedCeiling === undefined ? source : applyRemoteToolCeiling(source, injectedCeiling),
+      ];
     }
     if (server.kind === "veryfront-studio") {
       if (
