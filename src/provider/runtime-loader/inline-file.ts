@@ -1,4 +1,5 @@
 import { createError, toError } from "#veryfront/errors";
+import { describeUnreachableAttachmentUrl } from "../../agent/runtime/attachment-reachability.ts";
 
 interface FileInputPart {
   readonly url: string;
@@ -21,6 +22,8 @@ const MEDIA_TYPE = /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/;
 
 function describeFileInput({ filename, mediaType }: FileInputPart): string {
   const name = fileInputBaseName(filename);
+  // An input without a declared media type, such as a Decisions image, names none.
+  if (mediaType === "") return `file input${name ? ` ${JSON.stringify(name)}` : ""}`;
   const type = MEDIA_TYPE.test(mediaType) ? mediaType : "invalid media type";
   return `file input${name ? ` ${JSON.stringify(name)}` : ""} (${type})`;
 }
@@ -107,10 +110,55 @@ export function readInlineFileData(part: FileInputPart): string | undefined {
 }
 
 /**
- * Return a remote file URL, or throw before inference. A local path or other
- * non-HTTP scheme must not reach the provider request.
+ * How a provider runtime treats file URLs on private-network or loopback hosts.
+ *
+ * The provider fetches a file URL from its own network, so by default such a
+ * URL fails before inference. Set `allowPrivateNetworkUrls` only when the
+ * provider endpoint runs on the network that serves those URLs.
  */
-export function readRemoteFileUrl(transport: string, part: FileInputPart): string {
+export interface RemoteFileUrlPolicy {
+  readonly allowPrivateNetworkUrls?: boolean;
+}
+
+/**
+ * The file URL policy a provider config selects. Only a literal `true` turns
+ * the private-network check off.
+ */
+export function readRemoteFileUrlPolicy(
+  config: { readonly allowPrivateNetworkFileUrls?: unknown },
+): RemoteFileUrlPolicy {
+  return { allowPrivateNetworkUrls: config.allowPrivateNetworkFileUrls === true };
+}
+
+/** Throw when the provider could never fetch `url` from its own network. */
+export function assertProviderFetchableFileUrl(
+  transport: string,
+  part: FileInputPart,
+  policy: RemoteFileUrlPolicy = {},
+): void {
+  if (policy.allowPrivateNetworkUrls === true) return;
+  const reason = describeUnreachableAttachmentUrl(part.url);
+  if (reason === undefined) return;
+  throw fileInputError(
+    `${transport} cannot send ${
+      describeFileInput(part)
+    } from a private-network or loopback host: ` +
+      `${reason}. The provider fetches file URLs from its own network. Send the file as inline ` +
+      `data, for example with fileFromBytes, or set allowPrivateNetworkFileUrls in the provider ` +
+      `config when the provider endpoint runs on that network.`,
+  );
+}
+
+/**
+ * Return a remote file URL, or throw before inference. A local path or other
+ * non-HTTP scheme must not reach the provider request, and neither must a URL
+ * on a private-network or loopback host unless `policy` allows it.
+ */
+export function readRemoteFileUrl(
+  transport: string,
+  part: FileInputPart,
+  policy: RemoteFileUrlPolicy = {},
+): string {
   const protocol = URL.canParse(part.url) ? new URL(part.url).protocol : undefined;
   if (protocol !== "https:" && protocol !== "http:") {
     throw unsupportedFileInputError(
@@ -119,5 +167,6 @@ export function readRemoteFileUrl(transport: string, part: FileInputPart): strin
       "Send an https URL or inline data, for example with fileFromBytes.",
     );
   }
+  assertProviderFetchableFileUrl(transport, part, policy);
   return part.url;
 }

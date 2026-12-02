@@ -22,6 +22,7 @@ import {
   ProviderError,
   ProviderRequestError,
   readRecord,
+  readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
   stringifyJsonValue,
@@ -111,6 +112,12 @@ export interface AnthropicRuntimeConfig {
   authToken?: string;
   baseURL?: string;
   name?: string;
+  /**
+   * Send document and image URLs on private-network or loopback hosts to the
+   * provider. Off by default; set `true` only when the provider endpoint runs
+   * on the network that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -548,6 +555,7 @@ export function createAnthropicModelRuntime(
         options,
         false,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const enableMcpConnector = usesAnthropicMcpConnector(body);
       let requestBody: AnthropicRequestBody = body;
@@ -631,6 +639,7 @@ export function createAnthropicModelRuntime(
         options,
         true,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const enableMcpConnector = usesAnthropicMcpConnector(body);
       throwIfAnthropicRequestAborted(options.abortSignal);
@@ -870,6 +879,7 @@ export class AnthropicProvider implements LLMProvider {
         authToken: typeof config.authToken === "string" ? config.authToken : undefined,
         baseURL: config.baseURL,
         name: config.name ?? "anthropic",
+        allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },
       modelId,

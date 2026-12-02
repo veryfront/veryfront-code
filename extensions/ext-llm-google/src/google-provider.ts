@@ -30,6 +30,7 @@ import {
   ProviderRateLimitError,
   ProviderRequestError,
   readRecord,
+  readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
   stringifyJsonValue,
@@ -84,6 +85,12 @@ export interface GoogleRuntimeConfig {
   apiKey: string;
   baseURL?: string;
   name?: string;
+  /**
+   * Send image URLs on private-network or loopback hosts to the provider. Off
+   * by default; set `true` only when the provider endpoint runs on the network
+   * that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -590,6 +597,7 @@ export function createGoogleModelRuntime(
         providerLabel,
         options,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       return requestJson({
         url,
@@ -618,6 +626,7 @@ export function createGoogleModelRuntime(
         providerLabel,
         options,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const providerAbortScope = createGoogleProviderAbortScope(options.abortSignal);
       let responseStream: ReadableStream<Uint8Array>;
@@ -752,6 +761,7 @@ export class GoogleProvider implements LLMProvider {
         apiKey: config.credential,
         baseURL: config.baseURL,
         name: config.name ?? "google",
+        allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },
       modelId,

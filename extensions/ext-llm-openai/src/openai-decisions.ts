@@ -6,11 +6,14 @@ import type {
   DecisionRuntime,
 } from "veryfront/provider/types";
 import {
+  assertProviderFetchableFileUrl,
   createOpenAIRequestInit,
   createOriginBoundOutboundFetch,
   getOpenAIDecisionsUrl,
   ProviderRequestError,
   readRecord,
+  readRemoteFileUrlPolicy,
+  type RemoteFileUrlPolicy,
   requestJson,
   snapshotProviderJsonValue,
 } from "veryfront/provider/shared";
@@ -54,11 +57,13 @@ function buildContent(
     maxBytes = 262_144,
     maxTextCharacters = DECISION_QUESTION_MAX_TEXT_CHARACTERS,
     maxTextPartCharacters = maxTextCharacters,
+    fileUrlPolicy = {},
   }: {
     minItems?: number;
     maxBytes?: number;
     maxTextCharacters?: number;
     maxTextPartCharacters?: number;
+    fileUrlPolicy?: RemoteFileUrlPolicy;
   } = {},
 ): string | Record<string, unknown>[] {
   if (typeof value === "string") {
@@ -81,6 +86,11 @@ function buildContent(
       if (!/^(https?:\/\/|data:image\/)/.test(item.url)) {
         throw new TypeError("Decision images require HTTP(S) URLs or image data URLs");
       }
+      assertProviderFetchableFileUrl(
+        "OpenAI Decisions",
+        { url: item.url, mediaType: "" },
+        fileUrlPolicy,
+      );
       return { type: "input_image", image_url: item.url };
     }
     if (item?.type === "json") {
@@ -123,7 +133,7 @@ function validateOptions(value: unknown, kind: "choice" | "score"): void {
   }
 }
 
-function buildQuestions(value: unknown): {
+function buildQuestions(value: unknown, fileUrlPolicy: RemoteFileUrlPolicy): {
   questions: DecisionQuestion[];
   wireQuestions: Record<string, unknown>[];
 } {
@@ -141,6 +151,7 @@ function buildQuestions(value: unknown): {
       instructions: buildContent(item.instructions, {
         minItems: 1,
         maxTextPartCharacters: DECISION_INPUT_MAX_TEXT_CHARACTERS,
+        fileUrlPolicy,
       }),
     };
     if (item.type === "predicate") return { ...common, type: "predicate" };
@@ -272,6 +283,7 @@ export function createOpenAIDecisionsRuntime(
   const url = getOpenAIDecisionsUrl(config.baseURL);
   const apiKey = config.credential;
   const fetchImpl = config.fetch ?? createOriginBoundOutboundFetch(url);
+  const fileUrlPolicy = readRemoteFileUrlPolicy(config);
   const providerLabel = typeof config.name === "string" && config.name.trim()
     ? config.name.trim()
     : "openai";
@@ -284,7 +296,11 @@ export function createOpenAIDecisionsRuntime(
         snapshotProviderJsonValue(options.input, {
           maxBytes: DECISION_INPUT_MAX_SNAPSHOT_BYTES,
         }),
-        { maxBytes: 262_144, maxTextCharacters: DECISION_INPUT_MAX_TEXT_CHARACTERS },
+        {
+          maxBytes: 262_144,
+          maxTextCharacters: DECISION_INPUT_MAX_TEXT_CHARACTERS,
+          fileUrlPolicy,
+        },
       );
       const { questions, wireQuestions } = buildQuestions(
         snapshotProviderJsonValue(options.questions, {
@@ -292,6 +308,7 @@ export function createOpenAIDecisionsRuntime(
           maxNodes: DECISION_QUESTION_MAX_NODES,
           maxBytes: DECISION_QUESTIONS_MAX_SNAPSHOT_BYTES,
         }),
+        fileUrlPolicy,
       );
       const promptCacheKey = options.promptCacheKey;
       if (promptCacheKey !== undefined) {

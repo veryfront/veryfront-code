@@ -7,6 +7,7 @@ import type {
   ModelRuntimeCallOptions,
   ModelRuntimeToolDefinition,
   OpenAICompatibleChatRequest,
+  RemoteFileUrlPolicy,
 } from "veryfront/provider/shared";
 import {
   rejectsOpenAISamplingParams,
@@ -63,6 +64,7 @@ export function buildOpenAIChatRequest(
   stream: boolean,
   warnings: WarningCollector,
   capabilities?: OpenAIChatRequestCapabilities,
+  fileUrlPolicy?: RemoteFileUrlPolicy,
 ): OpenAICompatibleChatRequest {
   const tools = toOpenAICompatibleTools(options.tools);
   // Env-BYOK users historically registered options under "openai-compatible";
@@ -98,6 +100,7 @@ export function buildOpenAIChatRequest(
   const dropSamplingParams = reasoningEnabled || samplingRejected || fixedSampling;
   const messages = toOpenAICompatibleMessages(options.prompt, {
     preserveSystemMessages: capabilities?.preserveSystemMessages,
+    fileUrlPolicy,
   });
 
   // OpenAI Chat Completions has no top_k surface.

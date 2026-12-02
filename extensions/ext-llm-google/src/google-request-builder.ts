@@ -4,6 +4,7 @@ import {
   readInlineFileData,
   readRecord,
   readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
   unsupportedFileInputError,
   unwrapToolInputSchema,
 } from "veryfront/provider/shared";
@@ -590,6 +591,7 @@ function toGoogleAssistantContent(
 
 function toGoogleContents(
   prompt: readonly ModelRuntimePromptMessage[],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): {
   systemInstruction?: { parts: Array<{ text: string }> };
   contents: GoogleCompatibleContent[];
@@ -607,7 +609,7 @@ function toGoogleContents(
       case "user":
         contents.push({
           role: "user",
-          parts: toGoogleUserParts(message.content),
+          parts: toGoogleUserParts(message.content, fileUrlPolicy),
         });
         break;
       case "assistant": {
@@ -674,6 +676,7 @@ function isGoogleInlineMediaType(mimeType: string): boolean {
 
 function toGoogleUserParts(
   parts: Extract<ModelRuntimePromptMessage, { readonly role: "user" }>["content"],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
 
@@ -699,7 +702,9 @@ function toGoogleUserParts(
     } else if (isGeminiFileUri(part.url)) {
       content.push({ fileData: { mimeType, fileUri: part.url } });
     } else if (isImageFileInput(part)) {
-      content.push({ fileData: { mimeType, fileUri: readRemoteFileUrl("Google", part) } });
+      content.push({
+        fileData: { mimeType, fileUri: readRemoteFileUrl("Google", part, fileUrlPolicy) },
+      });
     } else {
       throw unsupportedFileInputError(
         "Google",
@@ -1130,10 +1135,11 @@ export function buildGoogleGenerateContentRequest(
   providerName: string,
   options: OpenAICompatibleLanguageOptions,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): GoogleCompatibleRequest {
   warnUnsupportedGoogleSettings(options, warnings);
 
-  const { systemInstruction, contents } = toGoogleContents(options.prompt);
+  const { systemInstruction, contents } = toGoogleContents(options.prompt, fileUrlPolicy);
   const generationConfig = buildGoogleGenerationConfig(options);
   const tools = toGoogleTools(options.tools);
   const toolConfig = normalizeGoogleToolChoice(options.toolChoice);
