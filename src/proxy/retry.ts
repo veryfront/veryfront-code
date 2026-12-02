@@ -113,9 +113,11 @@ export function isControlPlaneRunExecutePost(request: Request, pathname: string)
 }
 
 /**
- * A run execution dispatch whose every upstream attempt was refused at connect
- * time never reached a runtime, so its caller may dispatch it again. Any other
- * failure (reset, timeout, unknown) may have reached the runtime and stays a 502.
+ * A run execution dispatch refused at connect time never reached a runtime, so
+ * its caller may dispatch it again. Any other failure (reset, timeout, unknown)
+ * may have reached the runtime and stays a 502. Only the final error is judged,
+ * which is sound because run execute dispatches are single-shot
+ * (getUpstreamRetryCount returns 0 for them; retry.test.ts pins that).
  */
 export function isRefusedRunExecuteDispatch(
   request: Request,

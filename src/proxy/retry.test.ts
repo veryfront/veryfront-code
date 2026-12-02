@@ -501,4 +501,24 @@ describe("isRefusedRunExecuteDispatch", () => {
       assertEquals(isRefusedRunExecuteDispatch(post, path, refused()), false);
     }
   });
+
+  // The not-started answer judges only the last upstream error. That proves
+  // the dispatch was never delivered only while it is single-shot: a retry
+  // after a reset that reached the runtime must never be reported as refused.
+  it("relies on run execute dispatches never being retried", () => {
+    const signed = () =>
+      new Request(`http://proxy.test${EXECUTE_PATH}`, {
+        method: "POST",
+        headers: { "content-length": "2" },
+        body: "{}",
+      });
+    const reset = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+    });
+    for (const configured of [0, 1, 3, 5]) {
+      assertEquals(getUpstreamRetryCount(signed(), EXECUTE_PATH, configured), 0);
+    }
+    assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, refused()), false);
+    assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, reset), false);
+  });
 });
