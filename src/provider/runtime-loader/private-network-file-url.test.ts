@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { LLMProviderConfig } from "#veryfront/extensions/llm/llm-provider.ts";
+import type { DecisionQuestion } from "../decision-types.ts";
 import {
   createOpenAIModelRuntime,
   createOpenAIResponsesRuntime,
@@ -44,10 +45,10 @@ function userPrompt(url: string, mediaType: string, type: "file" | "image" = "fi
   };
 }
 
-function questionWithImage(url: string) {
+function questionWithImage(url: string): DecisionQuestion {
   return {
     name: "relevant",
-    type: "predicate" as const,
+    type: "predicate",
     instructions: [{ type: "text", text: "Relevant?" }, { type: "image", url }],
   };
 }
