@@ -900,6 +900,7 @@ describe("hosted executor model dispatch", () => {
           frequencyPenalty: 0.1,
           reasoning: { enabled: false },
           responseFormat: options.responseFormat,
+          providerOptions: options.providerOptions,
         },
       });
       persisted.resolve();
@@ -914,11 +915,13 @@ describe("hosted executor model dispatch", () => {
     }
   });
 
-  it("persists effective Anthropic reasoning precedence without raw provider options", async () => {
+  it("persists effective Anthropic reasoning alongside exact native provider options", async () => {
     const cases = [
       {
         reasoning: { enabled: false },
-        providerOptions: { anthropic: { thinking: { type: "enabled", budget_tokens: 2048 } } },
+        providerOptions: {
+          anthropic: { temperature: 1, thinking: { type: "enabled", budget_tokens: 2048 } },
+        },
         expected: { enabled: true, budgetTokens: 2048 },
         expectedMaxOutputTokens: 4096,
       },
@@ -975,8 +978,119 @@ describe("hosted executor model dispatch", () => {
           assertEquals(event?.request, {
             maxOutputTokens: testCase.expectedMaxOutputTokens,
             reasoning: testCase.expected,
+            providerOptions: testCase.providerOptions,
+            ...("temperature" in testCase.providerOptions.anthropic ? { temperature: 1 } : {}),
           });
           assert(event && !("providerOptions" in event));
+        } finally {
+          await channels.close();
+        }
+      }
+    }
+  });
+
+  it("admits exact contexts above the legacy byte cap while preserving the aggregate node cap", async () => {
+    for (const tooManyNodes of [false, true]) {
+      let writes = 0;
+      let dispatches = 0;
+      const schema: Record<string, string | number[]> = tooManyNodes
+        ? { type: "number", examples: Array.from({ length: 52_000 }, (_, index) => index) }
+        : { type: "string", description: "x".repeat(30 * 1024) };
+      const options = {
+        prompt: [{
+          role: "user",
+          content: Array.from({ length: 4 }, () => ({
+            type: "text",
+            text: tooManyNodes ? "small" : "x".repeat(1024 * 1024 - 8192),
+          })),
+        }],
+        providerOptions: {
+          openai: {
+            response_format: {
+              type: "json_schema",
+              json_schema: {
+                name: "result",
+                schema,
+              },
+            },
+          },
+        },
+      };
+      const broker = createHostedExecutorModelBroker({
+        grant: grant(),
+        allowedModelIds,
+        scope: scope(),
+        resolveModelRuntime: () =>
+          model(() => {
+            dispatches++;
+          }),
+        runEventSink: () => {
+          writes++;
+        },
+      });
+      const operation = broker.get("model.generate");
+      assert(operation?.mode === "unary");
+      const dispatch = async () =>
+        operation.handle({ modelId, options }, {
+          binding,
+          signal: new AbortController().signal,
+          deadline: Date.now() + 10000,
+        });
+      if (tooManyNodes) await assertRejects(dispatch);
+      else await dispatch();
+      assertEquals(writes, tooManyNodes ? 0 : 1);
+      assertEquals(dispatches, tooManyNodes ? 0 : 1);
+    }
+  });
+
+  it("rejects conflicting or non-derived native Anthropic temperatures before persistence", async () => {
+    for (const mode of ["generate", "stream"] as const) {
+      for (
+        const controls of [
+          {
+            temperature: 0.5,
+            nativeTemperature: 1,
+            thinking: { type: "enabled", budget_tokens: 2048 },
+          },
+          {
+            temperature: undefined,
+            nativeTemperature: 0.5,
+            thinking: { type: "enabled", budget_tokens: 2048 },
+          },
+          { temperature: undefined, nativeTemperature: 1, thinking: { type: "adaptive" } },
+        ]
+      ) {
+        let events = 0;
+        let dispatches = 0;
+        const channels = pair(createHostedExecutorModelBroker({
+          grant: grant(),
+          allowedModelIds,
+          scope: scope(),
+          runEventSink: () => {
+            events++;
+          },
+          resolveModelRuntime: () => ({
+            ...model(() => {
+              dispatches++;
+            }),
+            modelProvider: "anthropic",
+            modelId: "claude-synthetic",
+          }),
+        }));
+        try {
+          const runtime = await proxy(channels);
+          const options = {
+            prompt,
+            ...(controls.temperature === undefined ? {} : { temperature: controls.temperature }),
+            providerOptions: {
+              anthropic: { temperature: controls.nativeTemperature, thinking: controls.thinking },
+            },
+          };
+          if (mode === "generate") {
+            await assertRejects(async () => await runtime.doGenerate(options));
+          } else await assertRejects(async () => await runtime.doStream(options));
+          assertEquals(events, 0);
+          assertEquals(dispatches, 0);
         } finally {
           await channels.close();
         }

@@ -94,3 +94,76 @@ describe("canonical producer source refinements", () => {
     );
   });
 });
+
+it("retains complete native provider buckets through canonical model input decoding", async () => {
+  const base = requested({});
+  const providerOptions = {
+    anthropic: { thinking: { type: "adaptive" }, output_config: { effort: "high" } },
+    arbitrary: { nested: [null, true, 2, "text"], ["é".repeat(8192)]: "x".repeat(6 * 1024 * 1024) },
+  };
+  const member = {
+    ...base,
+    event: {
+      ...base.event,
+      type: "com.veryfront.model-call.input.captured",
+      dataschema: "urn:veryfront:events:1:data:model-call.input.captured:diagnostic",
+      data: {
+        type: "com.veryfront.model-call.input.captured",
+        messages: [],
+        request: { providerOptions, parallelToolCalls: false },
+      },
+    },
+  };
+  assertEquals<unknown>(await parseRunReadMemberV1(member), member);
+  for (const bad of [null, [], 1, { ["é".repeat(8192) + "x"]: true }]) {
+    await assertRejects(
+      () =>
+        parseRunReadMemberV1({
+          ...member,
+          event: {
+            ...member.event,
+            data: { ...member.event.data, request: { providerOptions: { ignored: bad } } },
+          },
+        }),
+      TypeError,
+    );
+  }
+});
+
+it("holds canonical provider options to the producer's bounds inside the member budget", async () => {
+  const base = requested({});
+  const memberWith = (providerOptions: unknown) => ({
+    ...base,
+    event: {
+      ...base.event,
+      type: "com.veryfront.model-call.input.captured",
+      dataschema: "urn:veryfront:events:1:data:model-call.input.captured:diagnostic",
+      data: {
+        type: "com.veryfront.model-call.input.captured",
+        messages: [],
+        request: { providerOptions },
+      },
+    },
+  });
+  const nested = (depth: number) => {
+    let value: Record<string, unknown> = {};
+    for (let level = 0; level < depth; level++) value = { a: value };
+    return value;
+  };
+  // Root depth 0: a bucket chain reaching depth 64 is the deepest the producer records.
+  const deepest = memberWith({ bucket: nested(63) });
+  assertEquals<unknown>(await parseRunReadMemberV1(deepest), deepest);
+  for (
+    const providerOptions of [
+      { bucket: nested(64) },
+      { bucket: { value: "x".repeat(8 * 1024 * 1024) } },
+      { bucket: { values: Array.from({ length: 65_536 }, () => 0) } },
+    ]
+  ) {
+    await assertRejects(
+      () => parseRunReadMemberV1(memberWith(providerOptions)),
+      TypeError,
+      "provider options exceed their capture bounds",
+    );
+  }
+});
