@@ -318,12 +318,16 @@ function createProcessGuard(
    * callback therefore defers the verdict to one that runs on schedule, which
    * the queued exit reaches first by settling the command and clearing the
    * timer. A command that is still running is stopped by that callback.
+   *
+   * The verdict is deferred once. The deferred callback is scheduled after the
+   * block ended, so an exit queued during it has been delivered by then. A
+   * loop that keeps stalling must not postpone the deadline without bound.
    */
-  function armDeadline(delayMs: number): void {
+  function armDeadline(delayMs: number, mayDefer = true): void {
     const dueAt = performance.now() + delayMs;
     timeoutId = setTimeout(() => {
-      if (performance.now() - dueAt > DEADLINE_STALL_TOLERANCE_MS) {
-        armDeadline(DEADLINE_STALL_TOLERANCE_MS);
+      if (mayDefer && performance.now() - dueAt > DEADLINE_STALL_TOLERANCE_MS) {
+        armDeadline(DEADLINE_STALL_TOLERANCE_MS, false);
         return;
       }
       stop("timeout");

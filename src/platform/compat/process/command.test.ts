@@ -435,6 +435,31 @@ describe("runCommand", () => {
     assertEquals(performance.now() - startedAt < 3_000, true);
   });
 
+  it("still times out a running command while its event loop keeps stalling", async () => {
+    if (getOsType() === "windows") return;
+
+    // Every deadline callback runs late. Deferring each one would let a loop
+    // that never runs on schedule postpone the deadline until the command ends.
+    let stalling = true;
+    const stall = () => {
+      if (!stalling) return;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      setTimeout(stall, 0);
+    };
+    const startedAt = performance.now();
+    const pending = runCommand("sleep", { args: ["4"], capture: true, timeoutMs: 300 });
+    setTimeout(stall, 0);
+    try {
+      const result = await pending;
+      const elapsedMs = performance.now() - startedAt;
+
+      assertEquals(result.code, 124);
+      assertEquals(elapsedMs < 3_000, true, `returned after ${elapsedMs}ms`);
+    } finally {
+      stalling = false;
+    }
+  });
+
   it("reports the exit of a command whose capture pipes an unrelated process still holds", async () => {
     // Deno creates stdio pipes without an atomic close-on-exec on macOS, so a
     // child that another thread spawns in that window inherits the write ends
