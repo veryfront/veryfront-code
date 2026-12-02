@@ -191,6 +191,25 @@ describe("transforms/mdx/esm-module-loader/utils/source-spans", () => {
     assertLinearScan("single-line statement", scan, makeSource, 12_500);
   });
 
+  it("keeps brace checks linear inside one long statement", () => {
+    // An unterminated JSX-like statement: many `{` and no `;`. Each brace asks
+    // whether it opens a declaration block; that check must not walk back to
+    // the previous `;` and re-read the statement prefix every time.
+    const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
+    const cases = [
+      { name: "plain statement", head: "" },
+      { name: "declaration statement", head: "const x = " },
+    ];
+
+    for (const shape of cases) {
+      const makeSource = (count: number) =>
+        `${shape.head}<p>${"{value} text ".repeat(count)}</p>\nimport("./real.js");`;
+      const scan = (source: string) => findDynamicImportSpans(source, matchRelative, UNBOUNDED);
+      assertEquals(scan(makeSource(800)).map((span) => span.path), ["./real.js"]);
+      assertLinearScan(shape.name, scan, makeSource, 2_000);
+    }
+  });
+
   it("still hides imports behind a line comment that follows quoted slashes", () => {
     const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
     const source = `${'x="//";'.repeat(200)}// import hidden from "./hidden.js";\n` +
