@@ -44,6 +44,14 @@ function userPrompt(url: string, mediaType: string, type: "file" | "image" = "fi
   };
 }
 
+function questionWithImage(url: string) {
+  return {
+    name: "relevant",
+    type: "predicate" as const,
+    instructions: [{ type: "text", text: "Relevant?" }, { type: "image", url }],
+  };
+}
+
 describe("provider runtimes reject private-network file URLs by default", () => {
   const rejected: Array<{
     name: string;
@@ -100,6 +108,14 @@ describe("provider runtimes reject private-network file URLs by default", () => 
           .doGenerate(userPrompt(url, mediaType, "image")),
     },
     {
+      name: "Google image stream",
+      url: "http://172.16.0.2/chart.png",
+      mediaType: "image/png",
+      run: async (fetch, url, mediaType) =>
+        await createGoogleModelRuntime({ apiKey: "k", fetch }, "gemini-2.5-flash")
+          .doStream(userPrompt(url, mediaType, "image")),
+    },
+    {
       name: "OpenAI Decisions image",
       url: "http://files.internal/chart.png",
       mediaType: "image/png",
@@ -107,6 +123,16 @@ describe("provider runtimes reject private-network file URLs by default", () => 
         await createOpenAIDecisionsRuntime("gpt-6-luna", { credential: "k", fetch }).decide({
           input: [{ type: "image", url }],
           questions: [{ name: "relevant", type: "predicate", instructions: "Relevant?" }],
+        }),
+    },
+    {
+      name: "OpenAI Decisions question image",
+      url: "http://10.1.2.3/chart.png",
+      mediaType: "image/png",
+      run: async (fetch, url) =>
+        await createOpenAIDecisionsRuntime("gpt-6-luna", { credential: "k", fetch }).decide({
+          input: "Is the chart relevant?",
+          questions: [questionWithImage(url)],
         }),
     },
   ];
@@ -158,12 +184,28 @@ describe(`provider runtimes forward private-network file URLs with ${OPT_OUT}`, 
           .doGenerate(userPrompt(url, mediaType)),
     },
     {
+      name: "Anthropic image stream",
+      url: "http://[::1]/chart.png",
+      mediaType: "image/png",
+      run: async (config, url, mediaType) =>
+        await new AnthropicProvider().createModel("claude-sonnet-4-6", config)
+          .doStream(userPrompt(url, mediaType, "image")),
+    },
+    {
       name: "Google image",
       url: "http://172.16.0.2/chart.png",
       mediaType: "image/png",
       run: async (config, url, mediaType) =>
         await new GoogleProvider().createModel("gemini-2.5-flash", config)
           .doGenerate(userPrompt(url, mediaType, "image")),
+    },
+    {
+      name: "Google image stream",
+      url: "http://172.16.0.2/chart.png",
+      mediaType: "image/png",
+      run: async (config, url, mediaType) =>
+        await new GoogleProvider().createModel("gemini-2.5-flash", config)
+          .doStream(userPrompt(url, mediaType, "image")),
     },
     {
       name: "OpenAI Decisions image",
@@ -173,6 +215,16 @@ describe(`provider runtimes forward private-network file URLs with ${OPT_OUT}`, 
         await new OpenAIProvider().createDecisions("gpt-6-luna", config).decide({
           input: [{ type: "image", url }],
           questions: [{ name: "relevant", type: "predicate", instructions: "Relevant?" }],
+        }),
+    },
+    {
+      name: "OpenAI Decisions question image",
+      url: "http://10.1.2.3/chart.png",
+      mediaType: "image/png",
+      run: async (config, url) =>
+        await new OpenAIProvider().createDecisions("gpt-6-luna", config).decide({
+          input: "Is the chart relevant?",
+          questions: [questionWithImage(url)],
         }),
     },
   ];
@@ -206,4 +258,26 @@ describe(`provider runtimes forward private-network file URLs with ${OPT_OUT}`, 
     );
     assertEquals(bodies.length, 0);
   });
+});
+
+describe("a Decisions image URL that does not parse", () => {
+  for (const allowPrivate of [false, true]) {
+    it(`fails as a malformed URL, not a private host (${OPT_OUT}: ${allowPrivate})`, async () => {
+      const { bodies, fetch } = recordingFetch();
+      const error = await assertRejects(
+        async () =>
+          await new OpenAIProvider()
+            .createDecisions("gpt-6-luna", { credential: "k", fetch, [OPT_OUT]: allowPrivate })
+            .decide({
+              input: [{ type: "image", url: "http://exa mple.com/chart.png" }],
+              questions: [{ name: "relevant", type: "predicate", instructions: "Relevant?" }],
+            }),
+        TypeError,
+      ) as TypeError;
+      assertStringIncludes(error.message, "not an absolute URL");
+      assertEquals(error.message.includes("private-network"), false);
+      assertEquals(error.message.includes(OPT_OUT), false);
+      assertEquals(bodies.length, 0);
+    });
+  }
 });

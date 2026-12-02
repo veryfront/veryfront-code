@@ -130,12 +130,25 @@ export function readRemoteFileUrlPolicy(
   return { allowPrivateNetworkUrls: config.allowPrivateNetworkFileUrls === true };
 }
 
-/** Throw when the provider could never fetch `url` from its own network. */
+/**
+ * Throw when the provider could never fetch `url` from its own network.
+ *
+ * A URL that does not parse is no host at all, so it fails with its own error
+ * whatever `policy` says, rather than being reported as a private host.
+ */
 export function assertProviderFetchableFileUrl(
   transport: string,
   part: FileInputPart,
   policy: RemoteFileUrlPolicy = {},
 ): void {
+  if (!URL.canParse(part.url)) {
+    throw unsupportedFileInputError(
+      transport,
+      part,
+      "The file URL is not an absolute URL. Send an https URL or inline data, " +
+        "for example with fileFromBytes.",
+    );
+  }
   if (policy.allowPrivateNetworkUrls === true) return;
   const reason = describeUnreachableAttachmentUrl(part.url);
   if (reason === undefined) return;
