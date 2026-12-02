@@ -1349,7 +1349,7 @@ describe("agent/agent-service-registration heartbeat retry", () => {
 });
 
 describe("agent/agent-service-registration heartbeat recovery", () => {
-  // Sentry VERYFRONT-AGENT-E (issue-inbox#873): the control plane forgets a
+  // The control plane forgets a
   // registered service (row deleted, environment reset, registry wiped by a
   // redeploy) and answers every heartbeat for the stale id with HTTP 404. A
   // 404 is a non-retryable client error, so three ticks later the lifecycle

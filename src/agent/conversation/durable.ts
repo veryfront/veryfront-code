@@ -664,8 +664,7 @@ export function isAppendableConversationRunProjection(run: ConversationRunProjec
 /**
  * The run reached a terminal status server-side. Both this and a `waiting_for_tool`
  * projection are non-appendable, but only this one means the run can never be
- * completed either, so the two must not share a stop reason
- * (veryfront-issue-inbox#743).
+ * completed either, so the two must not share a stop reason.
  */
 export function isTerminalConversationRunProjection(run: ConversationRunProjection): boolean {
   return (
@@ -803,7 +802,7 @@ type ConversationRunAppendDisableReason =
 function stoppedAppendFailureReason(
   input: { error: unknown },
 ): ConversationRunAppendDisableReason | undefined {
-  // veryfront-issue-inbox#743: terminal runs cannot be finalized, whereas other
+  // Terminal runs cannot be finalized, whereas other
   // ignorable rejections retain the generic stop reason.
   if (isTerminalRunConversationRunAppendError(input.error)) return "run_terminal";
   if (isIgnorableConversationRunAppendError(input.error)) return "ignorable_append_rejection";

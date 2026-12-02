@@ -576,8 +576,7 @@ async function resolveWorkerHostEgressAddresses(
   } catch (error) {
     // The broker boundary forwards only WorkerEgressBlockedError messages and
     // collapses everything else into a generic failure, so translate the DNS
-    // permission diagnosis here or it never reaches the primary consumer
-    // (veryfront-issue-inbox#744).
+    // permission diagnosis here or it never reaches the primary consumer.
     if (error instanceof DnsPermissionError) {
       // Keep the resolver's error (and its NotCapable cause) on the chain so
       // logs that walk causes still see the original permission failure.

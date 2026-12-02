@@ -254,7 +254,7 @@ describe("Deno HTTP server lifecycle", () => {
   it("names the address when the port is already bound", async () => {
     // Deno.serve() throws synchronously when the address is taken. The raw
     // `AddrInUse: Address already in use (os error 98)` reached Sentry with no
-    // hostname or port in it (veryfront-issue-inbox#806).
+    // hostname or port in it.
     const addrInUse = new Error("Address already in use (os error 98)");
     addrInUse.name = "AddrInUse";
 
@@ -349,8 +349,7 @@ describe("Deno HTTP server lifecycle", () => {
     // A deployment bound through a DNS name that does not resolve made
     // Deno.serve() throw the raw getaddrinfo error, which reached Sentry as an
     // unhandled `Error: failed to lookup address information: Name or service
-    // not known` with no port and no classification
-    // (veryfront-issue-inbox#810, Sentry VERYFRONT-STUDIO-5J).
+    // not known` with no port and no classification.
     const lookupFailure = new Error(
       "failed to lookup address information: Name or service not known",
     );

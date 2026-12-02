@@ -18,7 +18,7 @@
  * Where the rule comes from: RFC 29's node contract — "there is never an inner
  * div you can't class, because you rendered it" — which only holds if the parts
  * a doc names are parts you can actually reach.
- * See veryfront/veryfront-issue-inbox#739 ("L2 - Primitives", node contract).
+ * See RFC 29 ("L2 - Primitives", node contract).
  * Proposal status lives in the issue tracker; this lint owns the durable
  * shipped composition contract.
  */

@@ -1,5 +1,5 @@
 /**
- * Declared task schema checks, warning phase (veryfront/veryfront-issue-inbox#2108).
+ * Declared task schema checks, warning phase.
  *
  * Validation happens once, here in the runtime. Submitted `input` that violates the declared
  * `inputSchema` fails before user code runs. Everything else is recorded as a schema violation

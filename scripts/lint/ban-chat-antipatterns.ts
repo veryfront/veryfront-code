@@ -17,7 +17,7 @@
  * tests and stories.
  *
  * Where the rules come from: these are RFC 29's hard rules, mechanised.
- * See veryfront/veryfront-issue-inbox#739 — rule 1 ("No `xxxClassName` /
+ * Rule 1 ("No `xxxClassName` /
  * `xxxProps` bags. Ever."), rule 7 ("Style state via `data-*`, not props"),
  * the resolved decision banning `icon` slot props, and "React 19: ref as a
  * prop". Change a baseline here only alongside the tracked design decision.

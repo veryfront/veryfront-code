@@ -1886,7 +1886,7 @@ describe("agent/durable", () => {
       },
     );
 
-    // veryfront-issue-inbox#743: only the terminal-run detail earns the
+    // Only the terminal-run detail earns the
     // finalization-skipping stop. A run waiting for a tool result is still alive
     // and a missing run is a different condition, so both keep the generic
     // ignorable stop -- and any other `validation-failed` detail must still retry

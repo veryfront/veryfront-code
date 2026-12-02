@@ -140,7 +140,7 @@ describe("server/handlers/request/public-agent-metadata.handler", () => {
 
   describe("shared runtime without a host execution grant", () => {
     it("fails closed with project-execution-unavailable instead of leaking the discovery error", async () => {
-      // Regression for Sentry VERYFRONT-SERVER-Z (issue-inbox#854): in a
+      // Regression: in a
       // shared proxy runtime the real discovery guard throws
       // "Remote executable discovery requires an isolated project runtime and
       // cannot run in the shared host", and this handler let that raw 500

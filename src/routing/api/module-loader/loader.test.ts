@@ -2797,7 +2797,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       );
 
       // Neither the error nor any log line may carry the machine's absolute
-      // paths (veryfront-issue-inbox#3820).
+      // paths.
       const logged: string[] = [];
       const unsubscribe = __subscribeLogRecordEmitter((entry) => {
         logged.push(JSON.stringify(entry));
@@ -2821,7 +2821,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     });
   }
 
-  describe("keeps host paths out of every loader log and error (veryfront-issue-inbox#3824)", () => {
+  describe("keeps host paths out of every loader log and error", () => {
     const HOST_PATH = /[/\\](?:Users|home|var[/\\]folders|private|tmp)[/\\]/;
 
     async function loadWithDebugLogs(projectDir: string, modulePath: string) {

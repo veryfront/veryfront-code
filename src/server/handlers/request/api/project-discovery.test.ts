@@ -238,7 +238,7 @@ describe(
     });
 
     it("discovers primitives in a shared runtime once the host grants execution", async () => {
-      // Regression for issue-inbox#356: agent chat 500'd on every hosted project
+      // Regression: agent chat 500'd on every hosted project
       // with agents/*.ts because this guard ignored the host-execution
       // capability that the rest of the execution surfaces already honor.
       const ctx = createHandlerContext("/granted-project", "granted", "preview");
@@ -2025,7 +2025,7 @@ describe(
       );
       await writeAgentFile(ctx, "run-path-agent", "RUN");
       // Evals may read project files at import time, which fails where the
-      // process CWD is not the project root (veryfront-issue-inbox#1620).
+      // process CWD is not the project root.
       await ctx.adapter.fs.writeFile(
         `${ctx.projectDir}/evals/reads-fixture.eval.ts`,
         "throw new Error(\"ENOENT: no such file or directory, open 'knowledge/x.md'\");\n",

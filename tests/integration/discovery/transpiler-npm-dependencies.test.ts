@@ -23,8 +23,6 @@ import { stop as stopEsbuild } from "veryfront/extensions/bundler";
  * real bundler against a fake CDN transport: the thing under test is what the
  * bundler fetches, or refuses to fetch, not a pure function over specifiers
  * (that is src/discovery/project-npm-imports.test.ts).
- *
- * Refs veryfront/veryfront-issue-inbox#1440.
  */
 
 function importModule(file: string, context: FileDiscoveryContext) {

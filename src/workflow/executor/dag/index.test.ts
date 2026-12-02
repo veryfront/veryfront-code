@@ -5389,7 +5389,7 @@ describe("DAGExecutor", () => {
       // A recovered child of a parallel composite runs against a synthetic run
       // that persists nothing, so its raised attempt reached the backend only
       // after the child side effect had already run -- repeated worker deaths
-      // re-ran the child past its retry budget (veryfront-issue-inbox#754).
+      // re-ran the child past its retry budget.
       const order: string[] = [];
       const exec = new DAGExecutor({
         stepExecutor: new MockStepExecutor(new Map(), (node) => {

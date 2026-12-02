@@ -1,6 +1,6 @@
 /**
- * Validation errors reported on a run that fails `INPUT_VALIDATION_FAILED`
- * (veryfront/veryfront-issue-inbox#2091): `{ path, message }` with `path` as a
+ * Validation errors reported on a run that fails `INPUT_VALIDATION_FAILED`:
+ * `{ path, message }` with `path` as a
  * JSON Pointer, the same shape the task path reports.
  *
  * @module schemas/validation-errors

@@ -5,7 +5,7 @@ import { defineSchema } from "./define.ts";
 import { canonicalJsonSchema, schemaIdentitySha256 } from "./schema-identity.ts";
 
 /**
- * Shared test vector (veryfront/veryfront-issue-inbox#2108). veryfront-api asserts the
+ * Shared test vector. veryfront-api asserts the
  * same canonical string and digest, so both sides compute one identity per schema.
  */
 const VECTOR_SCHEMA = {

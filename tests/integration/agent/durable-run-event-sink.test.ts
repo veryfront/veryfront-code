@@ -900,9 +900,9 @@ describe("agent/hosted/durable-run-event-sink", () => {
   });
 
   it("treats a mirror already stopped by a terminal run as cancellation, not a failure", async () => {
-    // veryfront-issue-inbox#872 (Sentry VERYFRONT-AGENT-7): `run_terminal` means
+    // `run_terminal` means
     // the API already told the mirror the run is finished server-side (a project
-    // delete cancels its in-flight runs first, see veryfront-issue-inbox#743).
+    // delete cancels its in-flight runs first).
     // Nothing the runtime can still write is lost, so every other consumer of the
     // reason treats it as a clean stop. The sink must do the same: the model
     // dispatch is still refused, but as the runtime's abort shape rather than the

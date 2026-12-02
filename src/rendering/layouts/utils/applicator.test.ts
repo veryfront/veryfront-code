@@ -316,7 +316,7 @@ describe(
     /**
      * Both applicators compile the layout themselves, so the mode pair they
      * forward decides whether the SSR output carries Studio Navigator node
-     * positions. Before veryfront/veryfront-issue-inbox#555 the parameter was
+     * positions. The parameter used to be
      * optional, every caller resolved to production, and no case here compiled
      * a TSX layout in development at all.
      */

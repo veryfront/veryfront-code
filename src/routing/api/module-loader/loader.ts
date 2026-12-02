@@ -2114,7 +2114,7 @@ function buildTranspiledModuleSource(
       // userDeps routes it through the native-CommonJS bundle plugin (or the ESM
       // file:// rewrite) like any other npm package, so its import resolves from
       // the project's node_modules. zod is still force-externalized
-      // below, never bundled inline. See veryfront-issue-inbox#217.
+      // below, never bundled inline.
       const userDeps = getUserDependencies(allDeps);
 
       // Always externalize user npm dependencies. The bundled handler is loaded

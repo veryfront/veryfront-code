@@ -472,8 +472,8 @@ export async function upCommand(
     return;
   }
 
-  // The probe cannot yet tell the pushed source from the previous one
-  // (veryfront/veryfront-issue-inbox#1457), so the output never claims the
+  // The probe cannot yet tell the pushed source from the previous one,
+  // so the output never claims the
   // new code is live.
   logSuccess(`Pushed ${result.projectSlug} to Preview`);
   console.log();

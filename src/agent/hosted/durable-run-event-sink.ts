@@ -71,9 +71,8 @@ export { DurableRunEventPersistenceError } from "../conversation/private-run-eve
 
 function assertEnabled(snapshot: ConversationRunMirrorSnapshot): void {
   if (!snapshot.disabled) return;
-  // veryfront-issue-inbox#872: `run_terminal` means the API already declared the
-  // run finished server-side (a project delete cancels its in-flight runs first,
-  // see veryfront-issue-inbox#743). Nothing the runtime can still write is lost,
+  // `run_terminal` means the API already declared the
+  // run finished server-side (a project delete cancels its in-flight runs first). Nothing the runtime can still write is lost,
   // and every other consumer of the reason treats it as a clean stop
   // (run-chunk-mirror.ts, hosted-chat-finalization.ts). The dispatch is still
   // refused, but as the runtime's abort shape rather than a persistence failure.

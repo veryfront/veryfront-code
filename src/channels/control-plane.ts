@@ -378,8 +378,7 @@ export const getRuntimeAgentSchema = defineSchema((v) =>
     suggestions: getRuntimeSuggestionsSchema().optional(),
     /**
      * The JSON Schema document of the agent's declared `outputSchema`, absent when it declares
-     * none. The API hashes it into the run's `output_schema_sha256` when it admits the run
-     * (veryfront-issue-inbox#2108).
+     * none. The API hashes it into the run's `output_schema_sha256` when it admits the run.
      */
     output_schema: v.record(v.string(), v.unknown()).optional(),
     schema_snapshot: v.object({

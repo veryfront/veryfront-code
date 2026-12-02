@@ -2379,7 +2379,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
   }
 
-  // veryfront/veryfront-issue-inbox#2100: the API numbers attempts under backoff_limit.
+  // The API numbers attempts under backoff_limit.
   it("#2100 hands the invocation attempt to the task runner", async () => {
     let receivedAttempt: number | undefined;
     const handler = new ProjectRunExecuteHandler(createDeps({
@@ -2465,7 +2465,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
   }
 
-  // veryfront/veryfront-issue-inbox#2105: business input is any JSON value and reaches the
+  // Business input is any JSON value and reaches the
   // task separately from config.
   it("#2091 forwards non-object task input to the runner", async () => {
     let received: { input?: unknown; config?: unknown } = {};
@@ -2750,7 +2750,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(receivedEnvironmentId, "11111111-1111-4111-8111-111111111111");
   });
 
-  // veryfront/veryfront-issue-inbox#2113: an output over 1 MiB never crosses the wire.
+  // An output over 1 MiB never crosses the wire.
   it("fails a result larger than 1 MiB with OUTPUT_TOO_LARGE instead of sending it", async () => {
     const handler = new ProjectRunExecuteHandler(createDeps({
       runTask: () =>
@@ -9241,7 +9241,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(order, ["settled", "destroy"]);
   });
 
-  // veryfront-issue-inbox#2085, #2102, #2110: a durable pause is reported as
+  // A durable pause is reported as
   // `waiting` with what it waits on and its earliest deadline, and the pause
   // payload is never sent as a result.
   it("reports a durable approval pause as waiting with its pending nodes and deadline, never as a result", async () => {
@@ -9482,7 +9482,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(getRunCalls > 1, true, "the poll loop must re-check the run after sleeping");
   });
 
-  // veryfront-issue-inbox#2085: a durable pause is not a completed run. The
+  // A durable pause is not a completed run. The
   // response must carry the lifecycle outcome so the backend can keep the
   // canonical run `waiting` instead of mapping `success` to `completed`.
   for (
@@ -9684,7 +9684,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.waiting.pending_approvals, ["sign-off"]);
   });
 
-  // veryfront-issue-inbox#2102 and #2110: a waiting run the control plane
+  // A waiting run the control plane
   // dispatches again under the same run id is continued, never started anew.
   function resumableClient(initial: Record<string, unknown>) {
     const calls: Array<[string, ...unknown[]]> = [];
@@ -16270,7 +16270,7 @@ describe("project run inference credential header", () => {
   });
 });
 
-// veryfront-issue-inbox#2086: a cancelled project run must reach the running
+// A cancelled project run must reach the running
 // task or workflow, not only the control-plane row.
 describe("server/handlers/request/project-run-execute.handler cancellation", () => {
   it("does not start cancellation polling when execution setup rejects registration", async () => {

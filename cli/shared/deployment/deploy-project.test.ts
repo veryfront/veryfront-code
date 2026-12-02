@@ -560,7 +560,7 @@ describe("DeployProject", () => {
 
   describe("managed Preview environment", () => {
     // Preview renders the latest push to main and the API refuses deployments
-    // to it (veryfront/veryfront-issue-inbox#1442).
+    // to it.
     it("refuses a Preview deployment before pushing, releasing, or deploying", async () => {
       await withDeployEnv(async () => {
         const { projectDir } = await createPushedProject();
@@ -1905,8 +1905,7 @@ describe("resolveBootstrapPush", () => {
     await withGitProject(async (projectDir) => {
       // The receipt targets this deploy but predates the commit on disk. A
       // caller that publishes what is on disk pushes that work instead of
-      // sending the operator to a separate veryfront push
-      // (veryfront/veryfront-issue-inbox#1470).
+      // sending the operator to a separate veryfront push.
       assertEquals(
         resolveBootstrapPush(
           { ...receipt, commitSha: "1".repeat(40), clean: true, localPaths: ["app.ts"] },

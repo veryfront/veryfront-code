@@ -1,5 +1,5 @@
 /**
- * veryfront/veryfront-issue-inbox#2117: the hosted run stream reports a
+ * The hosted run stream reports a
  * schema-bound agent's parsed `outputSchema` value as `RunFinished.result`, so
  * the API can store the object as `run.output` instead of the agent's JSON text.
  */
