@@ -10,6 +10,7 @@ import { env as getProcessEnvironment } from "./env.ts";
 import {
   getNodeCompatibilityProcess,
   isWindowsPlatform,
+  type RuntimeProcess,
   runtimeProcess,
 } from "./runtime-process.ts";
 
@@ -109,7 +110,60 @@ interface BunCommandRuntime {
 }
 
 /** Runs a short read-only command to completion and returns its stdout. */
-type SyncProbeRunner = (cmd: string, args: string[]) => string | undefined;
+export type SyncProbeRunner = (cmd: string, args: string[]) => string | undefined;
+
+/** The parts of the host process that a process-state probe reads. */
+export type ProcessStateHost = Pick<RuntimeProcess, "kill" | "platform">;
+
+/** A probe runner that uses Deno's synchronous subprocess API. */
+export function createDenoProbeRunner(deno: Pick<typeof Deno, "Command">): SyncProbeRunner {
+  return (probeCmd, probeArgs) => {
+    const output = new deno.Command(probeCmd, {
+      args: probeArgs,
+      stdin: "null",
+      stdout: "piped",
+      stderr: "null",
+    }).outputSync();
+    return output.success ? new TextDecoder().decode(output.stdout) : undefined;
+  };
+}
+
+/** A probe runner that uses `Bun.spawnSync`, when the runtime provides it. */
+export function createBunProbeRunner(bun: Pick<BunCommandRuntime, "spawnSync">): SyncProbeRunner {
+  return (probeCmd, probeArgs) => {
+    const output = bun.spawnSync?.({
+      cmd: [probeCmd, ...probeArgs],
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    return output?.exitCode === 0 && output.stdout
+      ? new TextDecoder().decode(output.stdout)
+      : undefined;
+  };
+}
+
+/** A probe runner that uses Node's `child_process.spawnSync`. */
+export function createNodeProbeRunner(
+  spawnSync: (
+    cmd: string,
+    args: string[],
+    options: {
+      encoding: "utf8";
+      stdio: ["ignore", "pipe", "ignore"];
+      windowsHide: boolean;
+    },
+  ) => { status: number | null; stdout: string },
+): SyncProbeRunner {
+  return (probeCmd, probeArgs) => {
+    const output = spawnSync(probeCmd, probeArgs, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    return output.status === 0 ? output.stdout : undefined;
+  };
+}
 
 function createTerminationResult(
   reason: TerminationReason,
@@ -285,13 +339,15 @@ function signalProcessTree(
  * reports as a zombie awaiting its parent's wait, has exited. Anything else,
  * including a probe that could not run, is taken to be still running.
  */
-function processHasVerifiablyExited(
+export function processHasVerifiablyExited(
   pid: number | undefined,
   runProbe: SyncProbeRunner,
+  getHost: () => ProcessStateHost | null = getNodeCompatibilityProcess,
+  isWindows: () => boolean = isWindowsPlatform,
 ): boolean {
-  if (isWindowsPlatform()) return false;
+  if (isWindows()) return false;
   if (!Number.isSafeInteger(pid) || (pid ?? 0) <= 0) return false;
-  const process = getNodeCompatibilityProcess();
+  const process = getHost();
   if (!process) return false;
   try {
     process.kill(pid as number, 0);
@@ -718,15 +774,7 @@ export async function runCommand(
       },
       () =>
         exitObserved ||
-        processHasVerifiablyExited(child.pid, (probeCmd, probeArgs) => {
-          const output = new deno.Command(probeCmd, {
-            args: probeArgs,
-            stdin: "null",
-            stdout: "piped",
-            stderr: "null",
-          }).outputSync();
-          return output.success ? new TextDecoder().decode(output.stdout) : undefined;
-        }),
+        processHasVerifiablyExited(child.pid, createDenoProbeRunner(deno)),
     );
     const captureBudget = createCaptureBudget(
       maxOutputBytes,
@@ -842,17 +890,7 @@ export async function runCommand(
       },
       () =>
         exitObserved ||
-        processHasVerifiablyExited(proc.pid, (probeCmd, probeArgs) => {
-          const output = bunGlobal.Bun.spawnSync?.({
-            cmd: [probeCmd, ...probeArgs],
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "ignore",
-          });
-          return output?.exitCode === 0 && output.stdout
-            ? new TextDecoder().decode(output.stdout)
-            : undefined;
-        }),
+        processHasVerifiablyExited(proc.pid, createBunProbeRunner(bunGlobal.Bun)),
     );
     const captureBudget = createCaptureBudget(
       maxOutputBytes,
@@ -951,14 +989,7 @@ export async function runCommand(
       },
       () =>
         child.exitCode !== null || child.signalCode !== null ||
-        processHasVerifiablyExited(child.pid, (probeCmd, probeArgs) => {
-          const output = spawnSync(probeCmd, probeArgs, {
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "ignore"],
-            windowsHide: true,
-          });
-          return output.status === 0 ? output.stdout : undefined;
-        }),
+        processHasVerifiablyExited(child.pid, createNodeProbeRunner(spawnSync)),
     );
     const captureBudget = createCaptureBudget(
       maxOutputBytes,

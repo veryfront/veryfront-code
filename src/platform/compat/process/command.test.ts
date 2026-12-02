@@ -4,7 +4,16 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove, writeTextFile } from "../fs.ts";
 import { deleteEnv, execPath, getEnv, getOsType, runCommand, setEnv } from "../process.ts";
 import { isDeno } from "../runtime.ts";
-import { buildWindowsTaskkillArgs, type CommandOptions } from "./command.ts";
+import {
+  buildWindowsTaskkillArgs,
+  type CommandOptions,
+  createBunProbeRunner,
+  createDenoProbeRunner,
+  createNodeProbeRunner,
+  processHasVerifiablyExited,
+  type ProcessStateHost,
+  type SyncProbeRunner,
+} from "./command.ts";
 
 function runtimeEvalArgs(source: string): string[] {
   return isDeno ? ["eval", source] : ["-e", source];
@@ -601,5 +610,195 @@ describe("runCommand", () => {
     assertEquals(result.code, 124);
     assertEquals(result.stdout?.includes("escaped-descendant"), false);
     assertEquals(elapsedMs < 600, true);
+  });
+});
+
+/** A host whose signal-0 probe succeeds, or throws an error with `killCode`. */
+function fakeProcessStateHost(
+  platform: string,
+  killCode?: string,
+): ProcessStateHost {
+  return {
+    platform: platform as ProcessStateHost["platform"],
+    kill: () => {
+      if (killCode !== undefined) throw Object.assign(new Error(killCode), { code: killCode });
+      return true;
+    },
+  };
+}
+
+function recordingProbe(output: string | undefined): {
+  runProbe: SyncProbeRunner;
+  calls: Array<[string, string[]]>;
+} {
+  const calls: Array<[string, string[]]> = [];
+  return {
+    calls,
+    runProbe: (cmd, args) => {
+      calls.push([cmd, args]);
+      return output;
+    },
+  };
+}
+
+describe("processHasVerifiablyExited", () => {
+  const notWindows = () => false;
+
+  it("never reports an exit on Windows or for an invalid pid", () => {
+    const { runProbe, calls } = recordingProbe("1 (x) Z");
+    const host = () => fakeProcessStateHost("linux");
+    assertEquals(processHasVerifiablyExited(42, runProbe, host, () => true), false);
+    for (const pid of [undefined, 0, -1, 1.5, Number.NaN]) {
+      assertEquals(processHasVerifiablyExited(pid, runProbe, host, notWindows), false);
+    }
+    assertEquals(calls, []);
+  });
+
+  it("reports a running process when no host process can be inspected", () => {
+    const { runProbe, calls } = recordingProbe("1 (x) Z");
+    assertEquals(processHasVerifiablyExited(42, runProbe, () => null, notWindows), false);
+    assertEquals(calls, []);
+  });
+
+  it("reports an exit only when signal 0 finds no such process", () => {
+    const { runProbe, calls } = recordingProbe("1 (x) Z");
+    assertEquals(
+      processHasVerifiablyExited(
+        42,
+        runProbe,
+        () => fakeProcessStateHost("linux", "ESRCH"),
+        notWindows,
+      ),
+      true,
+    );
+    assertEquals(
+      processHasVerifiablyExited(
+        42,
+        runProbe,
+        () => fakeProcessStateHost("linux", "EPERM"),
+        notWindows,
+      ),
+      false,
+    );
+    assertEquals(calls, []);
+  });
+
+  it("reads the Linux process state after the last parenthesis of /proc/<pid>/stat", () => {
+    const host = () => fakeProcessStateHost("linux");
+    const zombie = recordingProbe("42 (odd) name) Z 1 42");
+    assertEquals(processHasVerifiablyExited(42, zombie.runProbe, host, notWindows), true);
+    assertEquals(zombie.calls, [["cat", ["/proc/42/stat"]]]);
+
+    for (const stat of ["42 (Z) S 1 42", "42 no-parenthesis Z", "", undefined]) {
+      const probe = recordingProbe(stat);
+      assertEquals(processHasVerifiablyExited(42, probe.runProbe, host, notWindows), false);
+    }
+  });
+
+  it("reads the process state from ps on other POSIX platforms", () => {
+    const host = () => fakeProcessStateHost("darwin");
+    const zombie = recordingProbe(" Z+\n");
+    assertEquals(processHasVerifiablyExited(42, zombie.runProbe, host, notWindows), true);
+    assertEquals(zombie.calls, [["ps", ["-o", "stat=", "-p", "42"]]]);
+
+    for (const stat of ["S+\n", "", undefined]) {
+      const probe = recordingProbe(stat);
+      assertEquals(processHasVerifiablyExited(42, probe.runProbe, host, notWindows), false);
+    }
+  });
+
+  it("reports a running process when the state probe cannot run", () => {
+    const throwingProbe: SyncProbeRunner = () => {
+      throw new Error("probe unavailable");
+    };
+    for (const platform of ["linux", "darwin"]) {
+      assertEquals(
+        processHasVerifiablyExited(
+          42,
+          throwingProbe,
+          () => fakeProcessStateHost(platform),
+          notWindows,
+        ),
+        false,
+      );
+    }
+  });
+});
+
+describe("process-state probe runners", () => {
+  const encoder = new TextEncoder();
+
+  it("runs a Deno probe and returns stdout only on success", () => {
+    const seen: Array<{ cmd: string; options: unknown }> = [];
+    let success = true;
+    const fakeDeno = {
+      Command: class {
+        constructor(cmd: string, options: unknown) {
+          seen.push({ cmd, options });
+        }
+        outputSync() {
+          return { success, stdout: encoder.encode("Z+") };
+        }
+      },
+    } as unknown as Pick<typeof Deno, "Command">;
+    const runProbe = createDenoProbeRunner(fakeDeno);
+
+    assertEquals(runProbe("ps", ["-o", "stat="]), "Z+");
+    assertEquals(seen, [{
+      cmd: "ps",
+      options: { args: ["-o", "stat="], stdin: "null", stdout: "piped", stderr: "null" },
+    }]);
+    success = false;
+    assertEquals(runProbe("ps", ["-o", "stat="]), undefined);
+  });
+
+  it("runs a Bun probe and returns stdout only on a zero exit with output", () => {
+    const seen: unknown[] = [];
+    let result: { exitCode: number | null; stdout?: Uint8Array } = {
+      exitCode: 0,
+      stdout: encoder.encode("Z"),
+    };
+    const runProbe = createBunProbeRunner({
+      spawnSync: (options) => {
+        seen.push(options);
+        return result;
+      },
+    });
+
+    assertEquals(runProbe("cat", ["/proc/1/stat"]), "Z");
+    assertEquals(seen, [{
+      cmd: ["cat", "/proc/1/stat"],
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    }]);
+    result = { exitCode: 1, stdout: encoder.encode("Z") };
+    assertEquals(runProbe("cat", ["/proc/1/stat"]), undefined);
+    result = { exitCode: 0 };
+    assertEquals(runProbe("cat", ["/proc/1/stat"]), undefined);
+  });
+
+  it("reports nothing from a Bun runtime without spawnSync", () => {
+    assertEquals(createBunProbeRunner({})("ps", []), undefined);
+  });
+
+  it("runs a Node probe and returns stdout only on a zero exit", () => {
+    const seen: unknown[] = [];
+    let status: number | null = 0;
+    const runProbe = createNodeProbeRunner((cmd, args, options) => {
+      seen.push({ cmd, args, options });
+      return { status, stdout: "Z" };
+    });
+
+    assertEquals(runProbe("ps", ["-p", "1"]), "Z");
+    assertEquals(seen, [{
+      cmd: "ps",
+      args: ["-p", "1"],
+      options: { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+    }]);
+    status = 1;
+    assertEquals(runProbe("ps", ["-p", "1"]), undefined);
+    status = null;
+    assertEquals(runProbe("ps", ["-p", "1"]), undefined);
   });
 });
