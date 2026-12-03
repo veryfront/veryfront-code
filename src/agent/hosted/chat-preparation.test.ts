@@ -4201,9 +4201,8 @@ describe("hosted skill and tool discovery retention", () => {
       { id: "assistant-2", role: "assistant", parts: [{ type: "text", text: "Recent answer." }] },
       { id: "user-3", role: "user", parts: [{ type: "text", text: "Continue." }] },
     ];
-    const originalFetch = globalThis.fetch;
     const eventBodies: string[] = [];
-    globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const mockFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       if (!input.toString().endsWith("/events")) {
         return Promise.resolve(new Response("{}", { status: 404 }));
       }
@@ -4220,55 +4219,54 @@ describe("hosted skill and tool discovery retention", () => {
         },
       }));
     };
-    const result = await prepareHostedChatExecution({
-      request: createParsedHostedChatRequest({
-        messages,
-        runEventAppendToken: "run-event-service-token",
-        conversationId: "11111111-1111-4111-a111-111111111111",
-        projectId: "project-1",
-        validatedContext: {
+    const result = await withMockFetch(mockFetch, () =>
+      prepareHostedChatExecution({
+        request: createParsedHostedChatRequest({
+          messages,
+          runEventAppendToken: "run-event-service-token",
           conversationId: "11111111-1111-4111-a111-111111111111",
           projectId: "project-1",
-          branchId: "branch-1",
-        },
-        durableRootRun: {
-          runId: "10000000-0000-4000-8000-000000000005",
-          messageId: "message-1",
-          latestEventId: 3,
-          latestExternalEventSequence: 2,
-        },
-        ...(trusted ? { serverResolvedTrustedHostedHistoryMessageIds: ["assistant-1"] } : {}),
-      }),
-      agentConfig: { id: "agent-1", model: "anthropic/claude-sonnet-4-6" },
-      apiUrl: "https://api.example.com",
-      abortSignal: new AbortController().signal,
-      resolveModelId: (modelId) => modelId,
-      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
-      buildInstructions: () => "Agent instructions",
-      contextBudget: {
-        tokenBudget: 5_000,
-        reserveTokens: 500,
-        recentTailTokens: 20,
-        maxSummaryTokens: 100,
-        now: () => 1,
-        summaryGenerator: () => ({ text: "Older context summarized." }),
-      },
-      createRuntime: (options) =>
-        Promise.resolve({
-          runtimeKind: "framework",
-          modelId: options.model ?? "anthropic/claude-sonnet-4-6",
-          cleanup: () => Promise.resolve(),
-          agent: {
-            stream: () =>
-              Promise.resolve({
-                steps: Promise.resolve([]),
-                toUIMessageStream: async function* () {},
-              }),
+          validatedContext: {
+            conversationId: "11111111-1111-4111-a111-111111111111",
+            projectId: "project-1",
+            branchId: "branch-1",
           },
+          durableRootRun: {
+            runId: "10000000-0000-4000-8000-000000000005",
+            messageId: "message-1",
+            latestEventId: 3,
+            latestExternalEventSequence: 2,
+          },
+          ...(trusted ? { serverResolvedTrustedHostedHistoryMessageIds: ["assistant-1"] } : {}),
         }),
-    }).finally(() => {
-      globalThis.fetch = originalFetch;
-    });
+        agentConfig: { id: "agent-1", model: "anthropic/claude-sonnet-4-6" },
+        apiUrl: "https://api.example.com",
+        abortSignal: new AbortController().signal,
+        resolveModelId: (modelId) => modelId,
+        fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+        buildInstructions: () => "Agent instructions",
+        contextBudget: {
+          tokenBudget: 5_000,
+          reserveTokens: 500,
+          recentTailTokens: 20,
+          maxSummaryTokens: 100,
+          now: () => 1,
+          summaryGenerator: () => ({ text: "Older context summarized." }),
+        },
+        createRuntime: (options) =>
+          Promise.resolve({
+            runtimeKind: "framework",
+            modelId: options.model ?? "anthropic/claude-sonnet-4-6",
+            cleanup: () => Promise.resolve(),
+            agent: {
+              stream: () =>
+                Promise.resolve({
+                  steps: Promise.resolve([]),
+                  toUIMessageStream: async function* () {},
+                }),
+            },
+          }),
+      }));
     assertEquals(eventBodies.length, 1);
     assertEquals(eventBodies[0]!.includes("ACTIVE_SKILL_BODY"), false);
     assertEquals(result.contextBudgetDiagnostics?.compacted, true);
