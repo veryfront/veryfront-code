@@ -194,16 +194,21 @@ describe("transforms/mdx/esm-module-loader/utils/source-spans", () => {
   it("keeps brace checks linear inside one long statement", () => {
     // An unterminated JSX-like statement: many `{` and no `;`. Each brace asks
     // whether it opens a declaration block; that check must not walk back to
-    // the previous `;` and re-read the statement prefix every time.
+    // the previous `;` and re-read the statement prefix every time. A
+    // statement that starts with a declaration keyword the checks accept must
+    // not re-derive its start and prefix per brace either.
     const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
     const cases = [
-      { name: "plain statement", head: "" },
-      { name: "declaration statement", head: "const x = " },
+      { name: "plain statement", head: "<p>", tail: "</p>" },
+      { name: "declaration statement", head: "const x = <p>", tail: "</p>" },
+      { name: "exported declaration statement", head: "export const x = <p>", tail: "</p>" },
+      { name: "object declaration statement", head: "const x = ", tail: "" },
+      { name: "type alias statement", head: "export type T = ", tail: "" },
     ];
 
     for (const shape of cases) {
       const makeSource = (count: number) =>
-        `${shape.head}<p>${"{value} text ".repeat(count)}</p>\nimport("./real.js");`;
+        `${shape.head}${"{value} text ".repeat(count)}${shape.tail}\nimport("./real.js");`;
       const scan = (source: string) => findDynamicImportSpans(source, matchRelative, UNBOUNDED);
       assertEquals(scan(makeSource(800)).map((span) => span.path), ["./real.js"]);
       assertLinearScan(shape.name, scan, makeSource, 2_000);
