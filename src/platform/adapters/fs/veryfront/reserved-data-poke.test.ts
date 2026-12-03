@@ -8,7 +8,9 @@ import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-
 import {
   addOwnedPendingInvalidation,
   addPendingInvalidation,
+  addPendingPathInvalidations,
   clearAllPendingInvalidations,
+  getPendingPathInvalidations,
   isPrefixBeingInvalidated,
 } from "./invalidation-state.ts";
 import { runWithRequestContext } from "./request-context.ts";
@@ -36,6 +38,11 @@ interface AdapterHarness {
 
 const AGENT_SOURCE = { path: "agents/support.ts", version_id: "a1", content: "export default 1;" };
 const NOTE_PATH = "knowledge/churn/note.md";
+const MAIN_CONTEXT = {
+  sourceType: "branch",
+  projectSlug: "test-project",
+  branch: "main",
+} as const;
 
 function note(content: string): ListedFile {
   return { path: NOTE_PATH, version_id: `note-${content}`, content };
@@ -156,11 +163,7 @@ async function waitForPatch(harness: AdapterHarness, path: string, content: stri
 /** Whether reads of every file in the harness branch bypass the snapshot. */
 function wholeSourceBlocked(): boolean {
   return isPrefixBeingInvalidated(
-    buildFileCacheKeyPrefix({
-      sourceType: "branch",
-      projectSlug: "test-project",
-      branch: "main",
-    }),
+    buildFileCacheKeyPrefix(MAIN_CONTEXT),
   );
 }
 
@@ -504,12 +507,8 @@ describe("reserved data pokes", () => {
       const assertUnrelatedFromSnapshot = async () => {
         assertEquals(await adapter.readFile(AGENT_SOURCE.path), AGENT_SOURCE.content);
         assertEquals((await adapter.stat(AGENT_SOURCE.path)).isFile, true);
-        assertEquals((await adapter.stat("knowledge")).isDirectory, true);
+        assertEquals((await adapter.stat("agents")).isDirectory, true);
         assertEquals((await adapter.readdir("agents")).map((entry) => entry.name), ["support.ts"]);
-        assertEquals(
-          (await adapter.readdir("")).map((entry) => entry.name).sort(),
-          ["agents", "knowledge"],
-        );
         assertEquals(await adapter.resolveFile("agents/support"), AGENT_SOURCE.path);
         assertEquals(harness.listCalls(), 1, "unrelated files must not list the source");
         assertEquals(patches.contentReads, []);
@@ -580,6 +579,180 @@ describe("reserved data pokes", () => {
       harness.poke([`/./${NOTE_PATH}`, `./${NOTE_PATH.replace("/", "//")}`]);
       assertEquals(await harness.adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
       assertEquals(patches.contentReads, [NOTE_PATH]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  for (const spelling of [`/./${NOTE_PATH}`, `/${NOTE_PATH}`, NOTE_PATH.replace("/", "//")]) {
+    it(`patches and drops the cached entries of a file poked as ${spelling}`, async () => {
+      const harness = await createHarness();
+      try {
+        const deleted: string[] = [];
+        const cache = (harness.adapter as unknown as {
+          cache: {
+            deleteByPrefixAndSuffixAsync: (prefix: string, suffix: string) => Promise<number>;
+          };
+        }).cache;
+        const deleteAsync = cache.deleteByPrefixAndSuffixAsync.bind(cache);
+        cache.deleteByPrefixAndSuffixAsync = (prefix, suffix) => {
+          deleted.push(`${prefix.split(":")[0]} ${suffix}`);
+          return deleteAsync(prefix, suffix);
+        };
+        harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+        harness.poke([spelling]);
+        await waitFor(() => Promise.resolve(deleted.length > 0), 2_000);
+
+        assertEquals(harness.getFileCalls(), [NOTE_PATH]);
+        assertEquals(await snapshotHasContent(harness, NOTE_PATH, "1"), true);
+        assertEquals(await snapshotPaths(harness), [AGENT_SOURCE.path, NOTE_PATH]);
+        assertEquals(deleted.sort(), [
+          "dir ",
+          "dir knowledge",
+          "dir knowledge/churn",
+          `file ${NOTE_PATH}`,
+          `stat ${NOTE_PATH}`,
+        ]);
+        assertEquals(harness.listCalls(), 1);
+      } finally {
+        harness.dispose();
+      }
+    });
+  }
+
+  it("drops a folder from every ancestor when its last file is deleted", async () => {
+    const other = "knowledge/other/kept.md";
+    const harness = await createHarness({
+      initialFiles: [AGENT_SOURCE, note("0"), { path: other, content: "kept" }],
+    });
+    try {
+      const { adapter } = harness;
+      const names = async (path: string) =>
+        (await adapter.readdir(path)).map((entry) => entry.name).sort();
+      // Fill the cached listings with the folder that is about to disappear.
+      assertEquals(await names(""), ["agents", "knowledge"]);
+      assertEquals(await names("knowledge"), ["churn", "other"]);
+      assertEquals(await adapter.exists("knowledge/churn"), true);
+
+      const patches = holdPatches(harness);
+      harness.setListing([AGENT_SOURCE, { path: other, content: "kept" }]);
+      harness.poke([NOTE_PATH]);
+      await patches.started(1);
+      assertEquals(await names("knowledge"), ["other"]);
+      assertEquals(await adapter.exists("knowledge/churn"), false);
+      assertEquals(await names(""), ["agents", "knowledge"]);
+
+      const listings = harness.listCalls();
+      assertEquals(await names("knowledge/other"), ["kept.md"]);
+      assertEquals((await adapter.stat("knowledge/other")).isDirectory, true);
+      assertEquals(await names("agents"), ["support.ts"]);
+      assertEquals(harness.listCalls(), listings, "unrelated folders must not list the source");
+
+      for (const { reply } of patches.held) {
+        reply.reject(Object.assign(new Error("Not Found"), { status: 404 }));
+      }
+      await waitFor(async () => !(await snapshotPaths(harness)).includes(NOTE_PATH), 2_000);
+      await waitFor(
+        () =>
+          Promise.resolve(
+            getPendingPathInvalidations(buildFileCacheKeyPrefix(MAIN_CONTEXT)).length === 0,
+          ),
+        2_000,
+      );
+      const listingsAfterRelease = harness.listCalls();
+      assertEquals(await names("knowledge"), ["other"]);
+      assertEquals(await adapter.exists("knowledge/churn"), false);
+      assertEquals(harness.listCalls(), listingsAfterRelease);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("drops a root folder while its last file is being deleted", async () => {
+    const harness = await createHarness();
+    try {
+      const { adapter } = harness;
+      assertEquals((await adapter.readdir("")).length, 2);
+      assertEquals(await adapter.exists("knowledge"), true);
+      const patches = holdPatches(harness);
+      harness.setListing([AGENT_SOURCE]);
+      harness.poke([NOTE_PATH]);
+      await patches.started(1);
+      assertEquals((await adapter.readdir("")).map((entry) => entry.name), ["agents"]);
+      assertEquals(await adapter.exists("knowledge"), false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  for (const failure of ["path", "whole source"] as const) {
+    it(`releases a failed batch's ${failure} marks once when disposed`, async () => {
+      const harness = await createHarness();
+      const other = await createHarness();
+      const source = buildFileCacheKeyPrefix(MAIN_CONTEXT);
+      const releaseOther = failure === "path"
+        ? addPendingPathInvalidations(source, [NOTE_PATH])
+        : addOwnedPendingInvalidation(source);
+      try {
+        const cache = (harness.adapter as unknown as {
+          cache: { deleteByPrefixAndSuffixAsync: () => Promise<number> };
+        }).cache;
+        let deletions = 0;
+        cache.deleteByPrefixAndSuffixAsync = () => {
+          deletions++;
+          return Promise.reject(new Error("cache unavailable"));
+        };
+        harness.setRemoteFile(
+          NOTE_PATH,
+          failure === "path"
+            ? { path: NOTE_PATH, content: "1" }
+            : new Error("upstream unavailable"),
+        );
+        harness.poke([NOTE_PATH]);
+        await waitFor(() => Promise.resolve(deletions > 0), 2_000);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const blocked = () =>
+          failure === "path"
+            ? getPendingPathInvalidations(source).length > 0
+            : wholeSourceBlocked();
+        harness.dispose();
+        harness.dispose();
+        assertEquals(blocked(), true, "another adapter's mark must stay");
+        releaseOther();
+        assertEquals(blocked(), false, "the disposed adapter must hold no mark");
+        assertEquals(getPendingPathInvalidations(source), []);
+        assertEquals(await other.adapter.readFile(NOTE_PATH), "0");
+      } finally {
+        releaseOther();
+        harness.dispose();
+        other.dispose();
+      }
+    });
+  }
+
+  it("releases the marks of a batch that fails after the adapter was disposed", async () => {
+    const harness = await createHarness();
+    try {
+      const cache = (harness.adapter as unknown as {
+        cache: { deleteByPrefixAndSuffixAsync: () => Promise<number> };
+      }).cache;
+      const started = Promise.withResolvers<void>();
+      const deletion = Promise.withResolvers<number>();
+      cache.deleteByPrefixAndSuffixAsync = () => {
+        started.resolve();
+        return deletion.promise;
+      };
+      harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+      harness.poke([NOTE_PATH]);
+      await started.promise;
+      harness.dispose();
+      const source = buildFileCacheKeyPrefix(MAIN_CONTEXT);
+      assertEquals(getPendingPathInvalidations(source), [NOTE_PATH]);
+      deletion.reject(new Error("cache unavailable"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assertEquals(getPendingPathInvalidations(source), []);
+      assertEquals(wholeSourceBlocked(), false);
     } finally {
       harness.dispose();
     }

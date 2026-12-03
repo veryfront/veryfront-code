@@ -209,20 +209,19 @@ export class StatOperations extends VeryfrontOperationsBase {
     logger.debug("stat called", { path, normalizedPath, cacheKey });
 
     const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(ctx));
-    const invalidatedPaths = () => this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [];
-    const unshared = invalidatedPaths().includes(normalizedPath);
+    // Folders are inferred from files, so a write can also add or remove any
+    // folder above the file it names.
+    const isPathInvalidated = () => {
+      const invalidatedPaths = this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [];
+      return invalidatedPaths.includes(normalizedPath) ||
+        containsInvalidatedFile(invalidatedPaths, normalizedPath);
+    };
+    const unshared = isPathInvalidated();
     let snapshot = unshared
       ? await this.buildUnsharedIndex(ctx, scopeKey)
       : await this.ensureIndexBuilt(ctx);
-    // A directory the index lacks may be one that an invalidated file creates,
-    // and the file itself may have been written while the index was awaited.
-    if (
-      !unshared && (
-        invalidatedPaths().includes(normalizedPath) ||
-        !snapshot.directoryIndex.has(normalizedPath) &&
-          containsInvalidatedFile(invalidatedPaths(), normalizedPath)
-      )
-    ) {
+    // The write may have arrived while the index was awaited.
+    if (!unshared && isPathInvalidated()) {
       snapshot = await this.buildUnsharedIndex(ctx, scopeKey);
     }
     if (

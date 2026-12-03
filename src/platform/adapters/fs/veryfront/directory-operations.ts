@@ -4,6 +4,7 @@ import type { ProjectFile } from "../../veryfront-api-client/index.ts";
 import { VeryfrontOperationsBase } from "./base-operations.ts";
 import { buildDirCacheKeyPrefix } from "./cache-keys.ts";
 import { loadAllProjectFiles } from "./file-list-access.ts";
+import { containsInvalidatedFile } from "./invalidation-state.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
 
@@ -117,17 +118,28 @@ export class DirectoryOperations extends VeryfrontOperationsBase {
         const generation = this.treeGeneration;
         const isScopeInvalidated = () =>
           this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false;
+        // Folders are inferred from files, so a write below this folder can add
+        // or remove any of its subfolders.
+        const isListingInvalidated = () =>
+          containsInvalidatedFile(
+            this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [],
+            normalizedPath,
+          );
 
-        const cached = isScopeInvalidated()
+        let listingInvalidated = isListingInvalidated();
+        const cached = listingInvalidated || isScopeInvalidated()
           ? undefined
           : this.cache.get<DirectoryEntry[]>(cacheKey);
-        if (cached && !this.isListingInvalidated(ctx, normalizedPath, cached)) {
+        if (cached) {
           logger.debug("Cache hit (readdir)", { path: normalizedPath });
           return cached;
         }
 
-        let entries = listEntries(await this.ensureTreeBuilt(ctx), normalizedPath);
-        const listingInvalidated = this.isListingInvalidated(ctx, normalizedPath, entries ?? []);
+        let entries: DirectoryEntry[] | undefined;
+        if (!listingInvalidated) {
+          entries = listEntries(await this.ensureTreeBuilt(ctx), normalizedPath);
+          listingInvalidated = isListingInvalidated();
+        }
         if (listingInvalidated) {
           const files = await this.getAllFilesRaw(ctx, true);
           entries = listEntries(buildDirectoryTree(files), normalizedPath);
@@ -153,25 +165,6 @@ export class DirectoryOperations extends VeryfrontOperationsBase {
       },
       { "fs.path": path },
     );
-  }
-
-  /**
-   * Whether `entries` may be out of date because a file in this directory is
-   * being invalidated, or one below it in a folder `entries` does not show yet.
-   */
-  private isListingInvalidated(
-    contentContext: ResolvedContentContext | null | undefined,
-    normalizedPath: string,
-    entries: readonly DirectoryEntry[],
-  ): boolean {
-    const invalidatedPaths = this.contextProvider?.getInvalidatedPaths?.(contentContext) ?? [];
-    const directory = normalizedPath ? `${normalizedPath}/` : "";
-    return invalidatedPaths.some((invalidated) => {
-      if (!invalidated.startsWith(directory)) return false;
-      const [childDirectory, ...rest] = invalidated.slice(directory.length).split("/");
-      return rest.length === 0 ||
-        !entries.some((entry) => entry.isDirectory && entry.name === childDirectory);
-    });
   }
 
   private async ensureTreeBuilt(

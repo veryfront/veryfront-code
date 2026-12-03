@@ -336,9 +336,18 @@ export class WebSocketManager {
     contextKey: string,
     batches: readonly FailedReservedDataBatch[],
   ): void {
+    if (this.disposed) {
+      // Nothing can repeat this work any more, so nothing else would release it.
+      for (const batch of batches) this.releaseFailedReservedData(batch);
+      return;
+    }
     if (batches.length === 0) return;
     const known = this.failedReservedData.get(contextKey) ?? [];
     this.failedReservedData.set(contextKey, [...known, ...batches]);
+  }
+
+  private releaseFailedReservedData(batch: FailedReservedDataBatch): void {
+    this.completePreviewInvalidation({ entries: [], releases: batch.releases });
   }
 
   /**
@@ -378,9 +387,10 @@ export class WebSocketManager {
    */
   private getPatchableDataPaths(changedPaths: readonly string[]): string[] | undefined {
     try {
-      if (this.deps.canPatchReservedDataPaths?.(changedPaths) !== true) return undefined;
+      if (!this.deps.canPatchReservedDataPaths) return undefined;
       const normalizer = new PathNormalizer();
-      return changedPaths.map((path) => normalizer.normalize(path));
+      const projectPaths = changedPaths.map((path) => normalizer.normalize(path));
+      return this.deps.canPatchReservedDataPaths(projectPaths) ? projectPaths : undefined;
     } catch (error) {
       logger.warn("Invalidating the whole source for unreadable reserved data paths", {
         projectSlug: this.deps.projectSlug,
@@ -585,6 +595,10 @@ export class WebSocketManager {
     }
     this.pendingSelectiveInvalidations.clear();
     this.pendingFullInvalidations.clear();
+    for (const batches of this.failedReservedData.values()) {
+      for (const batch of batches) this.releaseFailedReservedData(batch);
+    }
+    this.failedReservedData.clear();
 
     if (!this.ws) return;
 
@@ -849,7 +863,8 @@ export class WebSocketManager {
 
       if (changedPaths?.length) {
         this.scheduleSelectiveInvalidation(
-          changedPaths,
+          // Patching and cache deletion must use the names the marks use.
+          reservedDataPaths ?? changedPaths,
           contentContext,
           previewInvalidationToken,
           reservedDataOnly,
@@ -1269,8 +1284,14 @@ export class WebSocketManager {
       const deletionPromises: Promise<number>[] = [];
 
       for (const path of changedPaths) {
-        const slashIndex = path.lastIndexOf("/");
-        parentDirs.add(slashIndex > 0 ? path.substring(0, slashIndex) : "");
+        // Folders are inferred from files, so the listing of every folder above
+        // the file may have gained or lost a subfolder.
+        let parentDir = path;
+        do {
+          const slashIndex = parentDir.lastIndexOf("/");
+          parentDir = slashIndex > 0 ? parentDir.substring(0, slashIndex) : "";
+          parentDirs.add(parentDir);
+        } while (parentDir !== "");
 
         for (const prefix of [...prefixesFor("file"), ...prefixesFor("stat")]) {
           deletionPromises.push(this.deps.cache.deleteByPrefixAndSuffixAsync(prefix, path));
@@ -1394,7 +1415,7 @@ export class WebSocketManager {
         this.sendPokeAck("selective", changedPaths);
         this.completePreviewInvalidation(previewInvalidationToken);
         for (const batch of failedEarlier) {
-          this.completePreviewInvalidation({ entries: [], ...batch });
+          this.releaseFailedReservedData(batch);
         }
         const retrying = this.retryFailedReservedData(contentContext);
         // A patched adapter is current; evicting it would make the next
@@ -1598,7 +1619,7 @@ export class WebSocketManager {
         this.sendPokeAck("full");
         this.completePreviewInvalidation(previewInvalidationToken);
         for (const batch of failedEarlier) {
-          this.completePreviewInvalidation({ entries: [], ...batch });
+          this.releaseFailedReservedData(batch);
         }
         const retrying = this.retryFailedReservedData(contentContext);
         if (!reloadSuperseded && !retrying) {
