@@ -1887,6 +1887,8 @@ export class AgentStreamHandler extends BaseHandler {
           crossProjectWithoutInference: payload.sourceProject !== undefined &&
             terminalProjectId !== payload.sourceProject.projectId &&
             !payload.credentials?.inferenceAuthToken,
+          crossProjectWithoutSource: payload.sourceProject !== undefined &&
+            terminalProjectId !== payload.sourceProject.projectId && !sourceAuthToken,
           persistence: projectEventPersistence,
           deadlineAt: payload.effectiveDeadlineAt,
           signal: req.signal,
@@ -2192,18 +2194,24 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        let response = withResponseCleanup(
-          await executeStream(),
-          releasePlatformSources,
-          req.signal,
-        );
-        // An admitted publication stops at its signed deadline, even mid-stream.
-        if (admittedDispatch) {
-          const stopDeadline = admittedDispatch.cancelAtDeadline(() => {
-            this.deps.sessionManager.cancelRun(payload.runId);
-          });
-          response = withResponseCleanup(response, stopDeadline, req.signal);
+        // An admitted publication stops at its signed deadline, whether that
+        // falls during runtime startup or mid-stream. A cancellation that lands
+        // before the run is registered is repeated once the response exists.
+        let deadlinePassed = false;
+        const stopDeadline = admittedDispatch?.cancelAtDeadline(() => {
+          deadlinePassed = true;
+          this.deps.sessionManager.cancelRun(payload.runId);
+        });
+        let started: Response;
+        try {
+          started = await executeStream();
+        } catch (error) {
+          stopDeadline?.();
+          throw error;
         }
+        if (deadlinePassed) this.deps.sessionManager.cancelRun(payload.runId);
+        let response = withResponseCleanup(started, releasePlatformSources, req.signal);
+        if (stopDeadline) response = withResponseCleanup(response, stopDeadline, req.signal);
         if (isSuccessfulAgentEventStream(response)) {
           response = setResponseHeaders(response, [
             [RUNTIME_ID_HEADER, runtimeIdentity.id],

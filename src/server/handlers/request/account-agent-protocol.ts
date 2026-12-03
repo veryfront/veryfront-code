@@ -59,7 +59,11 @@ export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;
 export interface AdmittedDispatch {
   /** Refuse the run once its signed deadline has passed. */
   assertBeforeDeadline(): void;
-  /** Call `cancel` at the signed deadline. Returns a function that disarms it. */
+  /**
+   * Call `cancel` once the host clock reaches the signed deadline. The timer
+   * re-arms against the absolute deadline, so long waits and clock corrections
+   * never cancel early. Returns a function that disarms it.
+   */
   cancelAtDeadline(cancel: () => void): () => void;
 }
 
@@ -75,6 +79,8 @@ export async function claimAccountAgentDispatchAdmission(input: {
   runId: string;
   sourceIsBranch: boolean;
   crossProjectWithoutInference: boolean;
+  /** Another project's agent with no credential to read its pinned source. */
+  crossProjectWithoutSource: boolean;
   persistence:
     | { canonicalRunId: string; latestEventId: number; latestExternalEventSequence: number }
     | undefined;
@@ -107,7 +113,7 @@ export async function claimAccountAgentDispatchAdmission(input: {
     throw new BrokerIngressError(503, "BROKER_UNAVAILABLE");
   }
   // A published agent from another project cannot borrow this runtime's model access.
-  if (input.crossProjectWithoutInference) {
+  if (input.crossProjectWithoutInference || input.crossProjectWithoutSource) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }
   // The transport is bound to this one endpoint string, so no URL object the
@@ -145,17 +151,25 @@ export async function claimAccountAgentDispatchAdmission(input: {
     assertBeforeDeadline,
     cancelAtDeadline(cancel) {
       if (deadline === undefined) return () => {};
-      const remaining = hostIsFinite(deadline) ? deadline - now() : 0;
-      if (remaining <= 0) {
-        cancel();
-        return () => {};
-      }
-      const timer = hostApply(hostSetTimeout, globalThis, [
-        cancel,
-        remaining > MAX_TIMER_MS ? MAX_TIMER_MS : remaining,
-      ]);
+      let timer: unknown;
+      let disarmed = false;
+      const check = () => {
+        if (disarmed) return;
+        const remaining = hostIsFinite(deadline) ? deadline - now() : 0;
+        if (remaining <= 0) {
+          disarmed = true;
+          cancel();
+          return;
+        }
+        timer = hostApply(hostSetTimeout, globalThis, [
+          check,
+          remaining > MAX_TIMER_MS ? MAX_TIMER_MS : remaining,
+        ]);
+      };
+      check();
       return () => {
-        hostApply(hostClearTimeout, globalThis, [timer]);
+        disarmed = true;
+        if (timer !== undefined) hostApply(hostClearTimeout, globalThis, [timer]);
       };
     },
   };

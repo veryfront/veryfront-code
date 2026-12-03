@@ -35,6 +35,7 @@ function claimInput(overrides: Partial<Parameters<typeof claimAccountAgentDispat
       runId: "run_1",
       sourceIsBranch: false,
       crossProjectWithoutInference: false,
+      crossProjectWithoutSource: false,
       persistence,
       deadlineAt: undefined as string | undefined,
       signal: new AbortController().signal,
@@ -173,6 +174,24 @@ describe("account-agent protocol version 2", () => {
     assertEquals(disarmedFired, false);
   });
 
+  it("re-arms against the absolute deadline instead of cancelling early", async () => {
+    const base = Date.parse("2026-12-03T12:00:00.000Z");
+    // The clock reads: claim checks at base, the first timer wakes while the
+    // deadline is still ahead (as after a long clamped wait or a clock
+    // correction), and the second wake reaches the deadline.
+    const readings = [base, base, base, base, base + 10, base + 20];
+    let reads = 0;
+    const { input } = claimInput({
+      deadlineAt: new Date(base + 20).toISOString(),
+      now: () => readings[Math.min(reads++, readings.length - 1)]!,
+    });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    const cancelled = Promise.withResolvers<number>();
+    admitted.cancelAtDeadline(() => cancelled.resolve(reads));
+    const readsAtCancel = await cancelled.promise;
+    assertEquals(readsAtCancel >= 6, true);
+  });
+
   it("cancels at once when the deadline has already passed", async () => {
     let clock = Date.parse("2026-12-03T12:00:00.000Z");
     const { input } = claimInput({ deadlineAt: "2026-12-03T12:00:01.000Z", now: () => clock });
@@ -228,6 +247,9 @@ describe("account-agent protocol version 2", () => {
     ["a branch source", { sourceIsBranch: true }, 503],
     ["another project's agent without inference authority", {
       crossProjectWithoutInference: true,
+    }, 403],
+    ["another project's agent without a source credential", {
+      crossProjectWithoutSource: true,
     }, 403],
   ] as const;
   for (const [name, overrides, status] of refusals) {
