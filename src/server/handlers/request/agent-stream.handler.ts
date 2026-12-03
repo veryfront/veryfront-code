@@ -213,6 +213,12 @@ import type {
 } from "#veryfront/platform/adapters/base.ts";
 import { createRunScopedProviderReplayCheckpointPersister } from "#veryfront/internal-agents/provider-replay-checkpoint-persister.ts";
 import { getAgentRuntimeMarkdownDiscoveryPaths } from "#veryfront/discovery/project-discovery-config.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
+import {
+  claimAccountAgentDispatchAdmission,
+  type ClaimRunAdmission,
+  servesAccountAgentProtocolV2,
+} from "./account-agent-protocol.ts";
 
 export interface AgentStreamHandlerDeps
   extends RuntimeAgentDiscoveryDeps, RuntimeAgentStreamExecutionDeps {
@@ -225,6 +231,7 @@ export interface AgentStreamHandlerDeps
   verifyRunTerminalToken?: (
     input: { token: string; projectId: string; runId: string },
   ) => Promise<boolean>;
+  claimRunAdmission?: ClaimRunAdmission;
 }
 
 type AgentSourceTargetIdentity = Pick<
@@ -1158,6 +1165,10 @@ function knownAgentStreamFailureResponse(
     return builder.json({ error: error.message }, 409);
   }
 
+  if (error instanceof BrokerIngressError) {
+    return builder.json({ error: error.errorCode }, error.status);
+  }
+
   if (
     (error instanceof Error && error.name === "ZodError") ||
     error instanceof RuntimeAgentIngressCredentialConflictError
@@ -1849,6 +1860,24 @@ export class AgentStreamHandler extends BaseHandler {
         })()
         : undefined;
       assertNamedSourceCredential(payload, apiAuthToken);
+      // Protocol version 2: consume the single-use dispatch admission while the
+      // event cursor still equals the API's acknowledged position, before any
+      // discovery, tool or model call.
+      if (payload.sourceProject && servesAccountAgentProtocolV2(ctx)) {
+        await claimAccountAgentDispatchAdmission({
+          apiUrl: resolveVeryfrontApiBaseUrlFromHostEnv(),
+          authToken: payload.credentials?.authToken ?? "",
+          terminalToken,
+          projectId: terminalProjectId,
+          runId: payload.runId,
+          sourceIsBranch: payload.agentSource.type === "branch",
+          crossProjectWithoutInference: terminalProjectId !== payload.sourceProject.projectId &&
+            !payload.credentials?.inferenceAuthToken,
+          persistence: projectEventPersistence,
+          signal: req.signal,
+          claim: this.deps.claimRunAdmission,
+        });
+      }
       // Shared execution receives the control plane's run-bound invocation
       // credential for the consuming project. The source credential only reads
       // its pinned release: agent source, and the framework knowledge tool's

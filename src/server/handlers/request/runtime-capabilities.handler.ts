@@ -11,6 +11,7 @@ import {
 } from "#veryfront/internal-agents/request-body.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
+import { servesAccountAgentProtocolV2 } from "./account-agent-protocol.ts";
 
 /** Reports this server's implemented protocol without evaluating tenant modules or reading secrets. */
 export class RuntimeCapabilitiesHandler extends BaseHandler {
@@ -31,9 +32,11 @@ export class RuntimeCapabilitiesHandler extends BaseHandler {
         const payload = await authenticateControlPlaneProjectMetadataRequest(req, ctx, rawBody);
         return this.respond(builder.json({
           project_id: payload.projectId,
-          capabilities: requiresIsolatedProjectRuntime(ctx)
-            ? {}
-            : { account_agent_publications: { version: 1 } },
+          capabilities: requiresIsolatedProjectRuntime(ctx) ? {} : {
+            account_agent_publications: {
+              version: servesAccountAgentProtocolV2(ctx) ? 2 : 1,
+            },
+          },
         }, 200));
       } catch (error) {
         if (

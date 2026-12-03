@@ -26,7 +26,7 @@ async function signed(body = JSON.stringify(payload), signaturePath = path) {
 }
 
 describe("runtime capabilities metadata", () => {
-  it("reports the exact-entrypoint protocol without touching source files or tenant configuration", async () => {
+  it("reports protocol version 2 on a dedicated runtime without touching source files or tenant configuration", async () => {
     const { req, ctx } = await signed();
     // Any attempt at source discovery or config evaluation must fail this operation.
     ctx.adapter.fs = new Proxy(ctx.adapter.fs, {
@@ -42,7 +42,7 @@ describe("runtime capabilities metadata", () => {
     assertEquals(result.response.status, 200);
     assertEquals(await result.response.json(), {
       project_id: "proj-1",
-      capabilities: { account_agent_publications: { version: 1 } },
+      capabilities: { account_agent_publications: { version: 2 } },
     });
   });
 
@@ -57,7 +57,7 @@ describe("runtime capabilities metadata", () => {
     assertEquals(await result.response.json(), { project_id: "proj-1", capabilities: {} });
   });
 
-  it("advertises on a shared host only when the operator allows project code execution", async () => {
+  it("advertises version 1 on a shared host only when the operator allows project code execution", async () => {
     const { req, ctx } = await signed();
     ctx.prepareHostedConfigContext = async () => {
       throw new Error("No tenant config may run");
