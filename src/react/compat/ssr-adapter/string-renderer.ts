@@ -259,9 +259,11 @@ export async function renderToStaticMarkupAdapter(
   adapter?: RuntimeAdapter,
 ): Promise<string> {
   const maxBufferedBytes = getSSRBufferLimitBytes(options.maxBufferedBytes);
-  const { server: { renderToStaticMarkup }, react: projectReact } = await resolveSSRRuntime(
-    options,
-    adapter,
+  throwIfAborted(options.signal);
+  // Other renders can share the runtime load, so stop waiting without cancelling it.
+  const { server: { renderToStaticMarkup }, react: projectReact } = await awaitAbortable(
+    resolveSSRRuntime(options, adapter),
+    options.signal,
   );
   const renderElement = projectReact
     ? wrapWithServerRenderContext(element, options.renderContext, projectReact)
@@ -271,9 +273,11 @@ export async function renderToStaticMarkupAdapter(
     const html = renderToStaticMarkup(renderElement, {
       identifierPrefix: options.identifierPrefix,
     });
+    throwIfAborted(options.signal);
     assertBufferedOutputWithinLimit(html, maxBufferedBytes);
     return html;
   } catch (error) {
+    throwIfAborted(options.signal);
     logger.error("SSR renderToStaticMarkup failed", error);
     notifyErrorObserver(options.onError, error);
     throw error;
