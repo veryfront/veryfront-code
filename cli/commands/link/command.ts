@@ -4,9 +4,10 @@ import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { cwd } from "veryfront/platform";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
-import { createApiClient, resolveConfigWithAuthDetails } from "#cli/shared/config";
+import { createApiClient, resolveConfigForProjectRelink } from "#cli/shared/config";
 import { PROJECT_LINK_RELATIVE_PATH } from "../../shared/project-link.ts";
 import {
+  isLocalLinkReference,
   type ProjectTargetRef,
   shouldPersistProjectLink,
 } from "../../shared/project-resolution.ts";
@@ -41,7 +42,9 @@ export interface LinkResult {
  * the lowest-precedence one. When this directory already names its project
  * elsewhere (`veryfront.json`, `veryfront.config.ts`, the environment), a new
  * link would change nothing the next command reads, so the command refuses
- * and names that source instead of reporting a link that has no effect.
+ * and names that source instead of reporting a link that has no effect. The
+ * exception is a `veryfront.json` slug that `up` or `push` wrote with the
+ * link: it moves to the new project together with the link.
  */
 export async function linkCommand(
   options: Partial<LinkOptions> = {},
@@ -57,12 +60,17 @@ export async function linkCommand(
     });
   }
 
-  const { config, projectReferenceSource } = await resolveConfigWithAuthDetails(
+  // A link recorded for another control plane is read rather than refused:
+  // replacing it is what that refusal tells the user to do.
+  const { config, projectReferenceSource } = await resolveConfigForProjectRelink(
     projectDir,
     env,
     { transport },
   );
-  if (!shouldPersistProjectLink(projectReferenceSource)) {
+  if (
+    !shouldPersistProjectLink(projectReferenceSource) &&
+    !isLocalLinkReference(projectReferenceSource)
+  ) {
     throw INVALID_ARGUMENT.create({
       detail: `This directory's project comes from ${projectReferenceSource.name}, which ` +
         `takes precedence over ${PROJECT_LINK_RELATIVE_PATH}, so a link would not change which ` +

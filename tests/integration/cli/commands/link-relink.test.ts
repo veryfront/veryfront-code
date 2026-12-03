@@ -15,10 +15,12 @@ import { COMMANDS } from "../../../../cli/help/command-definitions.ts";
 import { resetInteractiveMode, setNonInteractive } from "../../../../cli/shared/interactive.ts";
 import { readPushReceipt, writePushReceipt } from "../../../../cli/shared/deployment-provenance.ts";
 import {
+  createDeployProject,
   type DeployProject,
   type DeployProjectRequest,
   resolveBootstrapPush,
 } from "../../../../cli/shared/deployment/deploy-project.ts";
+import type { DeployControlPlane } from "../../../../cli/shared/deployment/control-plane.ts";
 import type { LiveSourceResult } from "../../../../cli/shared/deployment/result.ts";
 import { upCommand } from "../../../../cli/commands/up/command.ts";
 import { linkCommand, parseLinkArgs } from "../../../../cli/commands/link/command.ts";
@@ -30,6 +32,15 @@ const STALE_LINK = {
   controlPlane: API_URL,
   projectId: "project-gone",
   projectSlug: "gone-app",
+};
+
+/** The link `veryfront link live-app` writes: marked so up waits for a push. */
+const RELINKED_LIVE_APP = {
+  version: 1,
+  controlPlane: API_URL,
+  projectId: "project-live",
+  projectSlug: "live-app",
+  requiresPush: true,
 };
 
 const LIVE_RESULT: LiveSourceResult = {
@@ -54,8 +65,20 @@ function restoreEnv(name: string, value: string | undefined): void {
   Deno.env.set(name, value);
 }
 
+interface StaleDirSetup {
+  /** The local link to write; defaults to {@link STALE_LINK}. */
+  link?: Record<string, unknown>;
+  /** Whether a push receipt for the stale project exists; defaults to true. */
+  receipt?: boolean;
+  /** veryfront.json contents, when the directory has one. */
+  veryfrontJson?: Record<string, unknown>;
+}
+
 /** A directory whose local link names a project the signed-in account cannot see. */
-async function withStaleLinkedDir(run: (projectDir: string) => Promise<void>): Promise<void> {
+async function withStaleLinkedDir(
+  run: (projectDir: string) => Promise<void>,
+  setup: StaleDirSetup = {},
+): Promise<void> {
   const saved = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_API_BASE_URL"].map(
     (name) => [name, Deno.env.get(name)] as const,
   );
@@ -69,17 +92,25 @@ async function withStaleLinkedDir(run: (projectDir: string) => Promise<void>): P
     await Deno.mkdir(join(projectDir, ".veryfront"), { recursive: true });
     await Deno.writeTextFile(
       join(projectDir, ".veryfront", "project.json"),
-      `${JSON.stringify(STALE_LINK, null, 2)}\n`,
+      `${JSON.stringify(setup.link ?? STALE_LINK, null, 2)}\n`,
     );
-    await writePushReceipt(projectDir, {
-      controlPlane: API_URL,
-      projectId: STALE_LINK.projectId,
-      projectSlug: STALE_LINK.projectSlug,
-      branch: "main",
-      commitSha: null,
-      sourceDigest: `sha256:${"0".repeat(64)}`,
-      clean: true,
-    });
+    if (setup.veryfrontJson) {
+      await Deno.writeTextFile(
+        join(projectDir, "veryfront.json"),
+        `${JSON.stringify(setup.veryfrontJson, null, 2)}\n`,
+      );
+    }
+    if (setup.receipt ?? true) {
+      await writePushReceipt(projectDir, {
+        controlPlane: API_URL,
+        projectId: STALE_LINK.projectId,
+        projectSlug: STALE_LINK.projectSlug,
+        branch: "main",
+        commitSha: null,
+        sourceDigest: `sha256:${"0".repeat(64)}`,
+        clean: true,
+      });
+    }
     Deno.env.set("VERYFRONT_API_TOKEN", "env-token");
     Deno.env.set("VERYFRONT_API_URL", API_URL);
     Deno.env.delete("VERYFRONT_API_BASE_URL");
@@ -147,6 +178,32 @@ async function readLink(projectDir: string): Promise<unknown> {
   }
 }
 
+async function readVeryfrontJson(projectDir: string): Promise<unknown> {
+  try {
+    return JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json")));
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
+  }
+}
+
+/** A control plane on which `live-app` exists and nothing may be published. */
+function liveAppControlPlane(): DeployControlPlane {
+  const unexpected = (name: string) => () => Promise.reject(new Error(`unexpected ${name} call`));
+  return {
+    controlPlane: API_URL,
+    getProject: () => Promise.resolve({ id: "project-live", slug: "live-app" }),
+    getEnvironment: () => Promise.resolve(null),
+    createRelease: unexpected("createRelease"),
+    getRelease: unexpected("getRelease"),
+    listReleaseFiles: async function* () {},
+    getReleaseAssetManifest: () => Promise.resolve(null),
+    createDeployment: unexpected("createDeployment"),
+    getDeployment: unexpected("getDeployment"),
+    createEnvironmentAccessToken: unexpected("createEnvironmentAccessToken"),
+  };
+}
+
 /** Deploy Execution that meets the stale link first, as the real one does. */
 function staleThenLiveDeploy(): { deployProject: DeployProject; requests: DeployProjectRequest[] } {
   const requests: DeployProjectRequest[] = [];
@@ -185,12 +242,7 @@ describe("veryfront link", () => {
         projectSlug: "live-app",
         linkFile: ".veryfront/project.json",
       });
-      assertEquals(await readLink(projectDir), {
-        version: 1,
-        controlPlane: API_URL,
-        projectId: "project-live",
-        projectSlug: "live-app",
-      });
+      assertEquals(await readLink(projectDir), RELINKED_LIVE_APP);
       // The receipt records an upload to the missing project. It stays, so the
       // next up refuses and names veryfront push instead of writing live-app's
       // branch outright.
@@ -234,6 +286,107 @@ describe("veryfront link", () => {
       assertEquals(await readLink(projectDir), STALE_LINK);
     });
   });
+
+  it("replaces a link recorded for another control plane", async () => {
+    // Every other command refuses this link and says to relink, so link must
+    // not refuse it too.
+    await withStaleLinkedDir(async (projectDir) => {
+      const result = await withMockFetch(
+        accountFetch(),
+        () => linkCommand({ projectDir, projectSlug: "live-app" }),
+      );
+
+      assertEquals(result.projectSlug, "live-app");
+      assertEquals(await readLink(projectDir), RELINKED_LIVE_APP);
+    }, { link: { ...STALE_LINK, controlPlane: "https://api.previous.test" } });
+  });
+
+  it("moves a veryfront.json slug written with the link to the new project", async () => {
+    // up and push write veryfront.json's projectSlug with the link. It outranks
+    // the link, so leaving it behind would keep every command on gone-app.
+    await withStaleLinkedDir(async (projectDir) => {
+      await withMockFetch(
+        accountFetch(),
+        () => linkCommand({ projectDir, projectSlug: "live-app" }),
+      );
+
+      assertEquals(await readLink(projectDir), RELINKED_LIVE_APP);
+      assertEquals(await readVeryfrontJson(projectDir), {
+        projectSlug: "live-app",
+        apiUrl: API_URL,
+      });
+    }, { veryfrontJson: { projectSlug: "gone-app", apiUrl: API_URL } });
+  });
+
+  it("still refuses when veryfront.json names a project of its own", async () => {
+    await withStaleLinkedDir(async (projectDir) => {
+      const error = await assertRejects(
+        () =>
+          withMockFetch(
+            accountFetch(),
+            () => linkCommand({ projectDir, projectSlug: "live-app" }),
+          ),
+        VeryfrontError,
+      ) as VeryfrontError;
+
+      assertEquals(error.slug, "invalid-argument");
+      assertStringIncludes(error.detail ?? "", "veryfront.json");
+      assertEquals(await readLink(projectDir), STALE_LINK);
+      assertEquals(await readVeryfrontJson(projectDir), { projectSlug: "team-app" });
+    }, { veryfrontJson: { projectSlug: "team-app" } });
+  });
+
+  it("makes up refuse to publish over the linked project until veryfront push runs", async () => {
+    // With no receipt at all, up's first push would write live-app's main
+    // branch outright, skipping the remote-conflict checks push performs.
+    await withStaleLinkedDir(async (projectDir) => {
+      await withMockFetch(
+        accountFetch(),
+        () => linkCommand({ projectDir, projectSlug: "live-app" }),
+      );
+      assertEquals(await readPushReceipt(projectDir), null);
+
+      const requests: string[] = [];
+      const recordingFetch = ((input: string | URL | Request, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        requests.push(`${request.method} ${new URL(request.url).pathname}`);
+        return accountFetch()(request);
+      }) as typeof fetch;
+      const error = await assertRejects(
+        () =>
+          withMockFetch(recordingFetch, () =>
+            createDeployProject({
+              controlPlaneFactory: () => liveAppControlPlane(),
+              observeSource: () =>
+                Promise.resolve({
+                  gitSource: {
+                    commitSha: null,
+                    clean: false,
+                    repositoryAvailable: false,
+                    indeterminate: false,
+                  },
+                  sourceDigest: `sha256:${"1".repeat(64)}`,
+                }),
+            }).execute({
+              projectDir,
+              branch: "main",
+              environment: "preview",
+              publish: "live-source",
+              mode: "apply",
+              inferredProject: "create",
+              source: { kind: "ensure-pushed", refreshStaleSource: true },
+            })),
+        VeryfrontError,
+      ) as VeryfrontError;
+
+      assertEquals(error.slug, "deployment-error");
+      assertStringIncludes(error.detail ?? "", "veryfront push");
+      // Resolving the project rewrote the link without losing the mark.
+      assertEquals(await readLink(projectDir), RELINKED_LIVE_APP);
+      // Nothing was uploaded to live-app.
+      assertEquals(requests.filter((request) => !request.startsWith("GET ")), []);
+    }, { receipt: false });
+  });
 });
 
 describe("veryfront up with a stale project link", () => {
@@ -254,12 +407,7 @@ describe("veryfront up with a stale project link", () => {
         }));
 
       assertEquals(questions.length, 2);
-      assertEquals(await readLink(projectDir), {
-        version: 1,
-        controlPlane: API_URL,
-        projectId: "project-live",
-        projectSlug: "live-app",
-      });
+      assertEquals(await readLink(projectDir), RELINKED_LIVE_APP);
       // live-app has source of its own: up does not run Deploy Execution again
       // to publish this folder over it, and a later up still will not write
       // its branch outright.
@@ -326,6 +474,52 @@ describe("veryfront up with a stale project link", () => {
       assertEquals(link.projectId, "project-new");
       assertEquals(await readPushReceipt(projectDir), null);
     });
+  });
+
+  it("drops the veryfront.json slug written with the link when asked for a new project", async () => {
+    // A directory up created has both files. Left in veryfront.json, gone-app
+    // would outrank the removed link and the rerun would never create a project.
+    await withStaleLinkedDir(async (projectDir) => {
+      const requests: DeployProjectRequest[] = [];
+      const deployProject: DeployProject = {
+        execute(request) {
+          requests.push(request);
+          if (requests.length === 1) {
+            return Promise.reject(PROJECT_LINK_STALE.create({ detail: "gone" }));
+          }
+          return Promise.resolve({ kind: "live-source", result: LIVE_RESULT });
+        },
+      };
+      const projectCreates: string[] = [];
+      const fetchStub = (async (input: string | URL | Request, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method === "POST" && url.pathname === "/projects") {
+          const body = await request.clone().json() as { slug: string };
+          projectCreates.push(body.slug);
+          return Response.json({ id: "project-new", slug: "fresh-app" });
+        }
+        return accountFetch()(request);
+      }) as typeof fetch;
+
+      await withMockFetch(fetchStub, () =>
+        upCommand({ projectDir, name: "fresh-app" }, undefined, {
+          deployProject,
+          canPrompt: () => true,
+          prompt: () => Promise.resolve("n"),
+        }));
+
+      assertEquals(projectCreates, ["fresh-app"]);
+      assertEquals(requests.length, 2);
+      assertEquals(
+        (await readLink(projectDir) as { projectSlug: string }).projectSlug,
+        "fresh-app",
+      );
+      assertEquals(await readVeryfrontJson(projectDir), {
+        projectSlug: "fresh-app",
+        apiUrl: API_URL,
+      });
+    }, { veryfrontJson: { projectSlug: "gone-app", apiUrl: API_URL } });
   });
 
   it("fails with the classified error and names veryfront link when nobody can answer", async () => {

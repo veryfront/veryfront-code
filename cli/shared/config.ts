@@ -25,7 +25,12 @@ import {
   resolveRestApiBaseUrl,
   trimTrailingSlashes,
 } from "./constants.ts";
-import { readProjectLink, readProjectLinkForControlPlane } from "./project-link.ts";
+import {
+  type ProjectLink,
+  projectLinkTargetsControlPlane,
+  readProjectLink,
+  readProjectLinkForControlPlane,
+} from "./project-link.ts";
 import { AUTHENTICATION_REQUIRED } from "veryfront/errors";
 import { isConnectionRefusedError, isRetryableConnectionError } from "../../src/proxy/retry.ts";
 
@@ -121,7 +126,16 @@ export type ProjectReferenceSource =
   | { kind: "argument"; name: "--project" | "resolved project ID" }
   | { kind: "environment"; name: "environment configuration" }
   | { kind: "module-config"; name: string }
-  | { kind: "json-config"; name: "veryfront.json" }
+  | {
+    kind: "json-config";
+    name: "veryfront.json";
+    /**
+     * Set when veryfront.json's projectSlug repeats the local link's slug.
+     * `up` and `push` write the two together, so the reference is the link's,
+     * and a failure to find its project is a stale link.
+     */
+    mirrorsLocalLink?: true;
+  }
   | { kind: "tenant-environment"; name: string }
   | { kind: "local-link"; name: ".veryfront/project.json" }
   | { kind: "inferred"; name: "project files" };
@@ -728,13 +742,25 @@ interface ProjectReferenceResolution {
   projectReferenceSource: ProjectReferenceSource;
 }
 
-/** Which project the directory names, and where that name came from. Needs no credential. */
+/**
+ * Which project the directory names, and where that name came from. Needs no credential.
+ *
+ * `replacingLocalLink` is for the command that rewrites the link. It reads a
+ * link recorded for another control plane instead of refusing it, because
+ * replacing that link is the remedy the refusal names; the link's project id
+ * belongs to that other control plane and is not used.
+ */
 async function resolveProjectReference(
   dir: string,
   env: EnvironmentConfig,
   configFileResolution: Awaited<ReturnType<typeof readConfigFileResolution>>,
   apiUrl: string,
+  options: { replacingLocalLink?: boolean } = {},
 ): Promise<ProjectReferenceResolution> {
+  const readLocalLink = async (): Promise<ProjectLink | null> => {
+    if (!options.replacingLocalLink) return await readProjectLinkForControlPlane(dir, apiUrl);
+    return await readProjectLink(dir);
+  };
   let projectSlug: string | null | undefined;
   let projectId: string | undefined;
   let projectReferenceSource: ProjectReferenceSource;
@@ -752,7 +778,9 @@ async function resolveProjectReference(
     projectReferenceSource = { kind: "json-config", name: "veryfront.json" };
     const linked = await readProjectLink(dir);
     if (linked?.projectSlug === projectSlug) {
-      projectId = (await readProjectLinkForControlPlane(dir, apiUrl))?.projectId;
+      projectReferenceSource = { ...projectReferenceSource, mirrorsLocalLink: true };
+      const link = await readLocalLink();
+      if (link && projectLinkTargetsControlPlane(link, apiUrl)) projectId = link.projectId;
     }
   } else {
     const tenantReference = resolveEnvironmentProjectReference();
@@ -766,10 +794,10 @@ async function resolveProjectReference(
       }
       projectReferenceSource = { kind: "tenant-environment", name: tenantReference.name };
     } else {
-      const projectLink = await readProjectLinkForControlPlane(dir, apiUrl);
+      const projectLink = await readLocalLink();
       if (projectLink) {
         projectSlug = projectLink.projectSlug;
-        projectId = projectLink.projectId;
+        if (projectLinkTargetsControlPlane(projectLink, apiUrl)) projectId = projectLink.projectId;
         projectReferenceSource = { kind: "local-link", name: ".veryfront/project.json" };
       } else if (configFileResolution.skippedModuleConfigFile) {
         // The only remaining reference would be inferred from package.json or
@@ -802,9 +830,10 @@ async function resolveConfigBase(
   allowModuleConfigExecution: boolean,
   allowAuthPrompt: boolean,
   authOptions: { transport?: typeof fetch } = {},
-  options: { refuseInferredReference?: boolean } = {},
+  options: { refuseInferredReference?: boolean; replacingLocalLink?: boolean } = {},
 ): Promise<ResolvedConfigDetails> {
   const dir = projectDir ?? cwd();
+  const referenceOptions = { replacingLocalLink: options.replacingLocalLink };
   const configFileResolution = await readConfigFileResolution(dir, allowModuleConfigExecution);
   const configFile = configFileResolution.config;
 
@@ -814,7 +843,7 @@ async function resolveConfigBase(
   // A command that refuses a guessed project says so before it asks anyone
   // to log in: the reference needs no credential.
   const earlyReference = options.refuseInferredReference
-    ? await resolveProjectReference(dir, env, configFileResolution, apiUrl)
+    ? await resolveProjectReference(dir, env, configFileResolution, apiUrl, referenceOptions)
     : undefined;
   if (earlyReference?.projectReferenceSource.kind === "inferred") {
     throw INVALID_ARGUMENT.create({ detail: NO_LINKED_PROJECT_MESSAGE });
@@ -846,7 +875,7 @@ async function resolveConfigBase(
   }
 
   const { projectSlug, projectId, projectReferenceSource } = earlyReference ??
-    await resolveProjectReference(dir, env, configFileResolution, apiUrl);
+    await resolveProjectReference(dir, env, configFileResolution, apiUrl, referenceOptions);
 
   return {
     config: {
@@ -911,6 +940,29 @@ export function resolveConfigWithAuthDetails(
   authOptions: { transport?: typeof fetch } = {},
 ): Promise<ResolvedConfigDetails> {
   return resolveConfigByMode(projectDir, env, true, true, true, authOptions);
+}
+
+/**
+ * Resolve config for `veryfront link`, which replaces the local project link.
+ *
+ * Unlike {@link resolveConfigWithAuthDetails}, a link recorded for another
+ * control plane is reported as the local link instead of refused: replacing it
+ * is the remedy that refusal names. Its project id is not used.
+ */
+export function resolveConfigForProjectRelink(
+  projectDir?: string,
+  env?: EnvironmentConfig,
+  authOptions: { transport?: typeof fetch } = {},
+): Promise<ResolvedConfigDetails> {
+  return resolveConfigBase(
+    projectDir,
+    env ?? getEnvironmentConfig(),
+    true,
+    true,
+    true,
+    authOptions,
+    { replacingLocalLink: true },
+  );
 }
 
 export const NO_LINKED_PROJECT_MESSAGE =

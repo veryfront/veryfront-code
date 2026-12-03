@@ -16,7 +16,7 @@ import { createFileSystem } from "veryfront/platform";
 import { join } from "veryfront/platform/path";
 import { VeryfrontError } from "veryfront/errors";
 import type { ProjectReferenceSource, ResolvedConfig } from "./config.ts";
-import { writeProjectLink } from "./project-link.ts";
+import { readProjectLink, writeProjectLink } from "./project-link.ts";
 import { normalizeProjectSlug } from "./slug.ts";
 
 /** A project as the control plane identifies it. */
@@ -206,6 +206,16 @@ export function shouldPersistProjectLink(source: ProjectReferenceSource): boolea
   return source.kind === "inferred" || source.kind === "local-link";
 }
 
+/**
+ * Whether `source` is the local link: the link itself, or the veryfront.json
+ * slug that `up` and `push` write with it. A project such a reference cannot
+ * find is a stale link, which `veryfront link` replaces.
+ */
+export function isLocalLinkReference(source: ProjectReferenceSource): boolean {
+  return source.kind === "local-link" ||
+    (source.kind === "json-config" && source.mirrorsLocalLink === true);
+}
+
 /** Only an inferred slug may be silently replaced by an available alternative. */
 export function canPersistAlternativeSlug(source: ProjectReferenceSource): boolean {
   return source.kind === "inferred";
@@ -217,16 +227,26 @@ export function getErrorStatus(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
-/** Write `.veryfront/project.json` and fold the resolved identity into config. */
+/**
+ * Write `.veryfront/project.json` and fold the resolved identity into config.
+ *
+ * A link that `veryfront link` marked `requiresPush` keeps the mark while it
+ * names the same project: every command that resolves the project rewrites
+ * the link, and dropping the mark there would let the next `up` publish over
+ * that project without the push it is waiting for.
+ */
 export async function persistProjectLink<T extends { apiUrl: string }>(
   projectDir: string,
   config: T,
   project: ProjectTargetRef,
 ): Promise<T & { projectId: string; projectSlug: string }> {
+  const existing = await readProjectLink(projectDir);
+  const keepsPushGuard = existing?.requiresPush === true && existing.projectId === project.id;
   await writeProjectLink(projectDir, {
     controlPlane: config.apiUrl,
     projectId: project.id,
     projectSlug: project.slug,
+    ...(keepsPushGuard ? { requiresPush: true as const } : {}),
   });
   return { ...config, projectId: project.id, projectSlug: project.slug };
 }

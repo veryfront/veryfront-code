@@ -12,8 +12,14 @@
 import { INVALID_ARGUMENT, RESOURCE_NOT_FOUND, VeryfrontError } from "veryfront/errors";
 import type { ApiClient } from "./config.ts";
 import { clearPushReceipt, getProjectTarget } from "./deployment-provenance.ts";
-import { clearProjectLink, PROJECT_LINK_RELATIVE_PATH } from "./project-link.ts";
-import { getErrorStatus, persistProjectLink, type ProjectTargetRef } from "./project-resolution.ts";
+import {
+  clearProjectLink,
+  PROJECT_LINK_RELATIVE_PATH,
+  readProjectLink,
+  retargetSharedProjectAssociation,
+  writeProjectLink,
+} from "./project-link.ts";
+import { getErrorStatus, type ProjectTargetRef } from "./project-resolution.ts";
 
 /** A project slug or id: letters, digits, and hyphens, starting with a letter or digit. */
 const PROJECT_REFERENCE_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/i;
@@ -38,12 +44,16 @@ export function describeRelinkNextStep(projectSlug: string): string {
  * Link `projectDir` to the project `reference` names, after confirming that the
  * signed-in account can see it. Nothing is written when the lookup fails.
  *
- * Only the link changes. A push receipt recorded for another project is kept on
- * purpose: it is the evidence that this directory's source has never been
- * pushed to the newly linked project. With it, `up` and `deploy` refuse ("the
- * latest push targeted a different project") until `veryfront push` uploads
- * the source with its normal remote-conflict checks. Without it, `up` would
- * treat the existing project as never pushed and write its branch outright.
+ * The new link is marked `requiresPush`: the project already has source of its
+ * own, so `up` and `deploy` refuse to publish this directory over it until
+ * `veryfront push` uploads the source with its normal remote-conflict checks
+ * and records a receipt for it. That holds whether or not a receipt exists. A
+ * push receipt recorded for another project is kept too: it is the evidence
+ * that this directory's source was never pushed to the newly linked project.
+ *
+ * A veryfront.json `projectSlug` written with the old link moves to the new
+ * project, because it takes precedence over the link and would otherwise keep
+ * naming the old one.
  */
 export async function linkProjectDirectory(input: {
   projectDir: string;
@@ -83,15 +93,31 @@ export async function linkProjectDirectory(input: {
   }
 
   const target = { id: project.id, slug: project.slug };
-  await persistProjectLink(input.projectDir, { apiUrl: input.apiUrl }, target);
+  const previous = await readProjectLink(input.projectDir);
+  // veryfront.json first: if the link write then fails, the slug still names a
+  // project this account can see, rather than the old link's.
+  if (previous) {
+    await retargetSharedProjectAssociation(input.projectDir, previous.projectSlug, target.slug);
+  }
+  await writeProjectLink(input.projectDir, {
+    controlPlane: input.apiUrl,
+    projectId: target.id,
+    projectSlug: target.slug,
+    requiresPush: true,
+  });
   return target;
 }
 
 /**
- * Remove this directory's project link and any push receipt for that project,
- * so the next `veryfront up` creates a project for the signed-in account.
+ * Remove this directory's project link, the veryfront.json slug written with
+ * it, and any push receipt for that project, so the next `veryfront up`
+ * creates a project for the signed-in account.
  */
 export async function unlinkProjectDirectory(projectDir: string): Promise<void> {
+  const previous = await readProjectLink(projectDir);
+  // veryfront.json first: a slug left behind without its link would name the
+  // missing project with nothing to classify it as a stale link.
+  if (previous) await retargetSharedProjectAssociation(projectDir, previous.projectSlug, null);
   await clearProjectLink(projectDir);
   // The receipt describes an upload to the project this link named, which a
   // new project never matches.

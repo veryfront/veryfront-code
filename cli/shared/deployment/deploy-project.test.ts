@@ -862,6 +862,45 @@ describe("DeployProject", () => {
     });
   });
 
+  it("classifies a veryfront.json slug written with the local link as project-link-stale", async () => {
+    // up and push write veryfront.json's projectSlug together with the link.
+    // The lookup still uses the link's id, so its 404 is the stale link's.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: "11111111-2222-4333-8444-555555555555",
+        projectSlug: "other-account-project",
+      });
+      await Deno.writeTextFile(
+        `${projectDir}/veryfront.json`,
+        JSON.stringify({ apiUrl: CONTROL_PLANE, projectSlug: "other-account-project" }),
+      );
+      const controlPlane = new InMemoryDeployControlPlane();
+      const notFound = new Error("API request failed: 404 Not Found") as Error & {
+        status: number;
+      };
+      notFound.status = 404;
+      controlPlane.getProjectError = notFound;
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "dry-run",
+            source: { kind: "already-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-link-stale");
+        assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
   it("does not blame the local link for a --project reference that 404s", async () => {
     // `--project <typo>` 404s against a directory whose link is correct.
     // project-link-stale's suggestion is to delete that link and let the next

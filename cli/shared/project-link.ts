@@ -14,6 +14,13 @@ export interface ProjectLink {
   projectSlug: string;
   /** Previously selected slugs of this same canonical project, retained across renames. */
   previousProjectSlugs?: string[];
+  /**
+   * Set by `veryfront link` and the stale-link recovery in `veryfront up`,
+   * which point the directory at a project that already has source of its own.
+   * Until `veryfront push` records a receipt for that project, `up` and
+   * `deploy` refuse to publish this directory over it.
+   */
+  requiresPush?: true;
 }
 
 function projectLinkPath(projectDir: string): string {
@@ -96,7 +103,13 @@ function isProjectLink(value: unknown): value is ProjectLink {
     isNonEmptyTrimmedString(link.projectSlug) &&
     (link.previousProjectSlugs === undefined ||
       (Array.isArray(link.previousProjectSlugs) &&
-        link.previousProjectSlugs.every(isNonEmptyTrimmedString)));
+        link.previousProjectSlugs.every(isNonEmptyTrimmedString))) &&
+    (link.requiresPush === undefined || link.requiresPush === true);
+}
+
+/** Whether `link` was recorded for the control plane `resolvedApiUrl` names. */
+export function projectLinkTargetsControlPlane(link: ProjectLink, resolvedApiUrl: string): boolean {
+  return controlPlanesMatch(link.controlPlane, resolvedApiUrl);
 }
 
 function isNonEmptyTrimmedString(value: unknown): value is string {
@@ -218,11 +231,63 @@ export async function saveSharedProjectAssociation(
   ) {
     return;
   }
+  await replaceSharedAssociation(
+    projectDir,
+    { ...existing, projectSlug, ...(apiUrl ? { apiUrl } : {}) },
+    existingMode,
+  );
+}
+
+/**
+ * Move veryfront.json's `projectSlug` from `fromSlug` to `toSlug`, or remove it
+ * when `toSlug` is null, keeping every other key.
+ *
+ * `up` and `push` write that slug together with the local link, and it takes
+ * precedence over the link, so a link that is replaced or removed has to take
+ * the slug with it. A slug that names another project was not written with the
+ * link, so it stays.
+ */
+export async function retargetSharedProjectAssociation(
+  projectDir: string,
+  fromSlug: string,
+  toSlug: string | null,
+): Promise<void> {
+  const path = join(projectDir, "veryfront.json");
+  let info: Deno.FileInfo;
+  try {
+    info = await Deno.lstat(path);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return;
+    throw error;
+  }
+  if (info.isSymlink || !info.isFile) {
+    throw new Error("veryfront.json must be a regular file to update the project association.");
+  }
+  const existing: unknown = JSON.parse(await Deno.readTextFile(path));
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error("veryfront.json must contain a JSON object.");
+  }
+  const record = existing as Record<string, unknown>;
+  const { projectSlug, ...rest } = record;
+  if (projectSlug !== fromSlug || projectSlug === toSlug) return;
+  await replaceSharedAssociation(
+    projectDir,
+    toSlug === null ? rest : { ...record, projectSlug: toSlug },
+    info.mode === null ? undefined : info.mode & 0o777,
+  );
+}
+
+async function replaceSharedAssociation(
+  projectDir: string,
+  value: Record<string, unknown>,
+  existingMode: number | undefined,
+): Promise<void> {
+  const path = join(projectDir, "veryfront.json");
   const temporary = join(projectDir, `.veryfront-association-${crypto.randomUUID()}.tmp`);
   try {
     await Deno.writeTextFile(
       temporary,
-      `${JSON.stringify({ ...existing, projectSlug, ...(apiUrl ? { apiUrl } : {}) }, null, 2)}\n`,
+      `${JSON.stringify(value, null, 2)}\n`,
       { createNew: true, mode: existingMode ?? 0o600 },
     );
     if (existingMode !== undefined) await Deno.chmod(temporary, existingMode);
