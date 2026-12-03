@@ -499,6 +499,20 @@ Operators who need a genuine tenant boundary must leave the override unset and
 route execution to an external or dedicated isolated project runtime. Unsetting
 it re-arms every surface above with no code change.
 
+### Tenant-pinned runtimes
+
+`VERYFRONT_HOST_DEDICATED_PROJECT_ID=<project uuid>` declares that a
+multi-project runtime serves one tenant project. Together with the execution
+override, it lets that runtime report account-agent publication protocol
+version 2 for that project and claim each published-agent dispatch's
+single-use admission before running it. The multi-project filesystem can load
+the agent's pinned release, including a release of the project that published
+it, so the publisher's agent code runs in the tenant's process. Other projects
+keep version 1. The setting is read from the host environment once at startup
+and logged; absent and malformed values fail closed. It does not restrict which
+projects the runtime accepts requests for; the deployment's routing must send
+it only the pinned project's traffic.
+
 `WORKER_ISOLATION_SSR=1` additionally requires explicit registration of an
 `IsolatedSsrRendererProvider`. The provider supplies a local, offline renderer
 bundle through the isolated-SSR contract. Core does not import React, and there

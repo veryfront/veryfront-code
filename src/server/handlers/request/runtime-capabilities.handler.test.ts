@@ -26,7 +26,7 @@ async function signed(body = JSON.stringify(payload), signaturePath = path) {
 }
 
 describe("runtime capabilities metadata", () => {
-  it("reports protocol version 2 on a dedicated runtime without touching source files or tenant configuration", async () => {
+  it("reports protocol version 2 for the project a runtime is pinned to, without touching source files or tenant configuration", async () => {
     const { req, ctx } = await signed();
     // Any attempt at source discovery or config evaluation must fail this operation.
     ctx.adapter.fs = new Proxy(ctx.adapter.fs, {
@@ -37,13 +37,39 @@ describe("runtime capabilities metadata", () => {
         return Reflect.get(target, key, receiver);
       },
     });
-    const result = await new RuntimeCapabilitiesHandler().handle(req, ctx);
+    ctx.prepareHostedConfigContext = async () => {
+      throw new Error("No tenant config may run");
+    };
+    ctx.allowHostProjectCodeExecution = true;
+    const result = await new RuntimeCapabilitiesHandler("proj-1").handle(req, ctx);
     assertExists(result.response);
     assertEquals(result.response.status, 200);
     assertEquals(await result.response.json(), {
       project_id: "proj-1",
       capabilities: { account_agent_publications: { version: 2 } },
     });
+  });
+
+  it("reports version 1 for another project and on an unpinned single-project runtime", async () => {
+    const pinnedElsewhere = await signed();
+    pinnedElsewhere.ctx.prepareHostedConfigContext = async () => {
+      throw new Error("No tenant config may run");
+    };
+    pinnedElsewhere.ctx.allowHostProjectCodeExecution = true;
+    const elsewhere = await new RuntimeCapabilitiesHandler("proj-2").handle(
+      pinnedElsewhere.req,
+      pinnedElsewhere.ctx,
+    );
+    // A single-project filesystem cannot load another release, so it never serves version 2.
+    const single = await signed();
+    const unpinned = await new RuntimeCapabilitiesHandler().handle(single.req, single.ctx);
+    for (const result of [elsewhere, unpinned]) {
+      assertExists(result.response);
+      assertEquals(await result.response.json(), {
+        project_id: "proj-1",
+        capabilities: { account_agent_publications: { version: 1 } },
+      });
+    }
   });
 
   it("does not advertise execution on a shared host without isolation authority", async () => {

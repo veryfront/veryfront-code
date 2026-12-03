@@ -181,8 +181,8 @@ const GUARDED_SURFACES: Record<
     guards: 5,
   },
   "src/server/handlers/request/account-agent-protocol.ts": {
-    surface: "Account-agent protocol version and dispatch admission on dedicated runtimes",
-    guards: 1,
+    surface: "Account-agent protocol version and dispatch admission on tenant-pinned runtimes",
+    guards: 2,
   },
   "src/server/handlers/request/runtime-capabilities.handler.ts": {
     surface: "Selected-agent capability advertisement requires project execution isolation",

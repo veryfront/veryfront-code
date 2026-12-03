@@ -220,6 +220,7 @@ import {
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
   type DeadlineGuard,
+  ownDedicatedProjectId,
   ownFunction,
   requireAdmittedDispatch,
   servesAccountAgentProtocolV2,
@@ -237,6 +238,8 @@ export interface AgentStreamHandlerDeps
     input: { token: string; projectId: string; runId: string },
   ) => Promise<boolean>;
   claimRunAdmission?: ClaimRunAdmission;
+  /** Replaces the operator's dedicated-project setting in tests. */
+  dedicatedProjectId?: string;
 }
 
 type AgentSourceTargetIdentity = Pick<
@@ -1900,7 +1903,7 @@ export class AgentStreamHandler extends BaseHandler {
       let admittedDispatch: AdmittedDispatch | undefined;
       if (
         isPublicationDispatch && !payload.managedRecoveryAdmission &&
-        servesAccountAgentProtocolV2(ctx)
+        servesAccountAgentProtocolV2(ctx, terminalProjectId, ownDedicatedProjectId(this.deps))
       ) {
         admittedDispatch = requireAdmittedDispatch(
           await claimAccountAgentDispatchAdmission({

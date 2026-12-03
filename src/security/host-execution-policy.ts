@@ -41,3 +41,27 @@ export function isHostProjectExecutionOverrideEnabled(
       return false;
   }
 }
+
+export const HOST_DEDICATED_PROJECT_ENV = "VERYFRONT_HOST_DEDICATED_PROJECT_ID";
+
+const DEDICATED_PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const dedicatedProjectIdExec = RegExp.prototype.exec;
+
+/**
+ * Read the project an operator pinned this runtime to.
+ *
+ * A pinned runtime uses the multi-project filesystem, so it can load any
+ * pinned release (including another project's published agent), but it serves
+ * one tenant: the API dispatches only that project's runs to it. Like the
+ * execution override, it is host environment only and read once at startup.
+ * Absent and malformed values fail closed.
+ */
+export function readHostDedicatedProjectId(
+  value: string | undefined = getHostEnv(HOST_DEDICATED_PROJECT_ENV),
+): string | undefined {
+  if (value === undefined) return undefined;
+  const id = value.trim().toLowerCase();
+  return Reflect.apply(dedicatedProjectIdExec, DEDICATED_PROJECT_ID, [id]) === null
+    ? undefined
+    : id;
+}

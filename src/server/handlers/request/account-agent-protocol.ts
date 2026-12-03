@@ -3,7 +3,11 @@ import { runtimeAdmissionEndpoint } from "#veryfront/agent/service/runtime-admis
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { terminalRoute } from "#veryfront/agent/conversation/terminal-route.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
-import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { readHostDedicatedProjectId } from "#veryfront/security/host-execution-policy.ts";
+import {
+  isSharedProjectRuntime,
+  requiresIsolatedProjectRuntime,
+} from "#veryfront/security/project-locality.ts";
 
 // A dedicated runtime executes its project's code in this process. Everything
 // the admission claim and the deadline rely on is captured when the host loads
@@ -124,6 +128,15 @@ export function ownFunction<T extends (...args: never[]) => unknown>(
   return typeof value === "function" ? value as T : undefined;
 }
 
+/**
+ * Read a dedicated-project test seam only from an own string data property;
+ * undefined leaves the operator setting in force.
+ */
+export function ownDedicatedProjectId(owner: unknown): string | undefined {
+  const value = ownValue(owner, "dedicatedProjectId");
+  return typeof value === "string" ? value : undefined;
+}
+
 function nullRecord(entries: readonly (readonly [string, unknown])[]): Record<string, unknown> {
   const record = hostApply(hostObjectCreate, Object, [null]) as Record<string, unknown>;
   for (let index = 0; index < entries.length; index++) {
@@ -133,19 +146,31 @@ function nullRecord(entries: readonly (readonly [string, unknown])[]): Record<st
   return record;
 }
 
+const hostDedicatedProjectId = readHostDedicatedProjectId();
+
 /**
- * Account-agent publication protocol this runtime implements.
+ * Account-agent publication protocol this runtime implements for a project.
  *
- * Version 2 adds single-use dispatch admission. A dedicated single-project
- * runtime claims it before running a published agent, so it reports version 2.
- * Shared runtimes keep version 1, and runtimes that may not execute project
- * code report nothing (see the capabilities handler).
+ * Version 2 adds single-use dispatch admission. It is served only by a runtime
+ * an operator pinned to one tenant project, for that project: the runtime
+ * claims the admission before running a published agent, and its
+ * multi-project filesystem can load the agent's pinned release, including
+ * another project's. It must also be allowed to execute project code. Every
+ * other runtime and project keeps version 1, and runtimes that may not execute
+ * project code report nothing (see the capabilities handler).
  *
  * The capabilities report and the stream handler's claim both use this
  * predicate, so a runtime never reports version 2 without claiming.
+ *
+ * `dedicatedProjectId` defaults to the operator setting read at startup.
  */
-export function servesAccountAgentProtocolV2(ctx: unknown): boolean {
-  return !isSharedProjectRuntime(ctx);
+export function servesAccountAgentProtocolV2(
+  ctx: unknown,
+  projectId: string | undefined,
+  dedicatedProjectId: string | undefined = hostDedicatedProjectId,
+): boolean {
+  return typeof dedicatedProjectId === "string" && projectId === dedicatedProjectId &&
+    isSharedProjectRuntime(ctx) && !requiresIsolatedProjectRuntime(ctx);
 }
 
 export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;

@@ -31,6 +31,7 @@ const HANDLERS_DIR = fromFileUrl(new URL(".", import.meta.url));
 /** Surfaces that gate tenant code execution. These must honour the capability. */
 const CAPABILITY_GATED_SURFACES = [
   "preview/markdown-preview.handler.ts",
+  "request/account-agent-protocol.ts",
   "request/api/api-handler-wrapper.ts",
   "request/api/app-router-handler.ts",
   "request/api/project-discovery.ts",
@@ -52,7 +53,7 @@ const NON_GATE_USES: Record<string, string> = {
   "response/cors.ts":
     "Avoids reloading request-scoped hosted config after its separate capability gate admits route inspection.",
   "request/account-agent-protocol.ts":
-    "Selects the protocol version and admission claim; requiresIsolatedProjectRuntime() still gates execution.",
+    "Requires a multi-project filesystem for version 2; requiresIsolatedProjectRuntime() gates execution in the same predicate.",
 };
 
 async function readHandlerSources(): Promise<Map<string, string>> {

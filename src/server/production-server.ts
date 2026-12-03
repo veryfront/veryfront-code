@@ -46,8 +46,10 @@ import {
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
+  HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   isHostProjectExecutionOverrideEnabled,
+  readHostDedicatedProjectId,
 } from "#veryfront/security/host-execution-policy.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -446,6 +448,15 @@ export function startProductionServerWithDependencies(
         if (operatorGrant && !isolatedRuntimeGrant) {
           logger.warn("Shared runtime is executing tenant project code by operator grant", {
             overrideEnv: HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
+            proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        }
+
+        const dedicatedProjectId = readHostDedicatedProjectId();
+        if (dedicatedProjectId) {
+          logger.info("Runtime is pinned to one tenant project", {
+            dedicatedProjectId,
+            dedicatedProjectEnv: HOST_DEDICATED_PROJECT_ENV,
             proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
           });
         }
