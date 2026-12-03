@@ -56,6 +56,11 @@ const ResponseStatusGetter = Object.getOwnPropertyDescriptor(Response.prototype,
 const ResponseBodyGetter = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const ReadableStreamCancel = ReadableStream.prototype.cancel;
 const AbortSignalAny = AbortSignal.any;
+const AbortSignalReasonGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")!
+  .get!;
+const EventTargetAddEventListener = EventTarget.prototype.addEventListener;
+const EventTargetRemoveEventListener = EventTarget.prototype.removeEventListener;
+const PromiseThen = Promise.prototype.then;
 
 type DelegatedUserGrant = {
   token: string;
@@ -142,14 +147,43 @@ function statusOf(response: Response): number {
   return apply(ResponseStatusGetter, response, []) as number;
 }
 
-async function discardBody(response: Response): Promise<void> {
+/**
+ * Start cancelling a response body without waiting for it: a stream whose
+ * cancellation never settles must not hold up the call.
+ */
+function discardBody(response: Response): void {
   const body = apply(ResponseBodyGetter, response, []) as ReadableStream<Uint8Array> | null;
   if (body === null) return;
   try {
-    await apply(ReadableStreamCancel, body, []);
+    const cancelled = apply(ReadableStreamCancel, body, []) as Promise<void>;
+    apply(PromiseThen, cancelled, [undefined, () => {
+      // A body that cannot be cancelled is already closed or errored.
+    }]);
   } catch {
-    // A body that cannot be cancelled is already closed or errored.
+    // A locked body belongs to another reader.
   }
+}
+
+/**
+ * Wait for `promise` unless `signal` aborts first. The shared work behind the
+ * promise keeps running for other callers.
+ */
+function awaitUnlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new NativePromise<T>((resolve, reject) => {
+    const onAbort = () => reject(apply(AbortSignalReasonGetter, signal, []));
+    apply(EventTargetAddEventListener, signal, ["abort", onAbort, { once: true }]);
+    const settle = () => apply(EventTargetRemoveEventListener, signal, ["abort", onAbort]);
+    apply(PromiseThen, promise, [
+      (value: T) => {
+        settle();
+        resolve(value);
+      },
+      (error: unknown) => {
+        settle();
+        reject(error);
+      },
+    ]);
+  });
 }
 
 function readRenewedGrant(
@@ -241,12 +275,12 @@ export function createHostedDelegatedUserApiClient(
     const status = statusOf(response);
     if (status === 404) {
       // The control plane predates the renewal route. Asking again cannot help.
-      await discardBody(response);
+      discardBody(response);
       grant.renewalAvailable = false;
       return "unavailable";
     }
     if (status < 200 || status > 299) {
-      await discardBody(response);
+      discardBody(response);
       return "rejected";
     }
     let renewed: ReturnType<typeof readRenewedGrant>;
@@ -286,22 +320,39 @@ export function createHostedDelegatedUserApiClient(
         throw new NativeTypeError("Delegated API request body must be a string");
       }
       const url = resolveApiUrl(path);
-      if (grant.expiresAtMs !== undefined && now() >= grant.expiresAtMs - RENEWAL_LEEWAY_MS) {
-        await renew();
-        assertActive();
-      }
       // Ending the run cancels the call even when the caller passed its own signal.
       const signal = init.signal === undefined || runSignal === undefined
         ? init.signal ?? runSignal
         : apply(AbortSignalAny, AbortSignal, [[init.signal, runSignal]]) as AbortSignal;
+      // A cancelled call neither starts a renewal nor waits for one.
+      const renewForCall = (): Promise<HostedDelegatedGrantRenewalResult> => {
+        if (init.signal === undefined) return renew();
+        if (isAborted(init.signal)) {
+          return PromiseReject(apply(AbortSignalReasonGetter, init.signal, []));
+        }
+        return awaitUnlessAborted(renew(), init.signal);
+      };
+      if (grant.expiresAtMs !== undefined && now() >= grant.expiresAtMs - RENEWAL_LEEWAY_MS) {
+        await renewForCall();
+        assertActive();
+      }
       const sentToken = grant.token;
       const response = await send(url, init, signal);
       if (statusOf(response) !== 401) return response;
       // Another call may have renewed since this one was sent. Renewing again
       // could invalidate the grant that call is now using.
-      if (grant.token === sentToken && (await renew()) !== "renewed") return response;
+      if (grant.token === sentToken) {
+        let renewal: HostedDelegatedGrantRenewalResult;
+        try {
+          renewal = await renewForCall();
+        } catch (error) {
+          discardBody(response);
+          throw error;
+        }
+        if (renewal !== "renewed") return response;
+      }
       assertActive();
-      await discardBody(response);
+      discardBody(response);
       return await send(url, init, signal);
     },
     renew,

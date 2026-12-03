@@ -553,6 +553,60 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     assertEquals(renewals, 1);
   });
 
+  it("does not start or wait for a renewal for a cancelled call", async () => {
+    let releaseRenewal!: () => void;
+    const renewalHeld = new Promise<void>((resolve) => releaseRenewal = resolve);
+    const api = recordingFetch(async (call) => {
+      if (!call.url.endsWith("/renew")) return Response.json({}, { status: 401 });
+      await renewalHeld;
+      return Response.json({ token: RENEWED_TOKEN });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+
+    // Aborted while the shared renewal is pending: the call stops waiting.
+    const call = new AbortController();
+    const pending = client.request("/inbox", { signal: call.signal });
+    while (api.calls.length < 2) await Promise.resolve();
+    call.abort(new Error("caller gave up"));
+    await assertRejects(() => pending, Error, "caller gave up");
+    releaseRenewal();
+    assertEquals(await client.renew(), "renewed");
+
+    // Already aborted before a 401: no renewal is started.
+    const renewals = api.calls.filter((c) => c.url.endsWith("/renew")).length;
+    const aborted = new AbortController();
+    const respondedCall = recordingFetch(() => Response.json({}, { status: 401 }));
+    const second = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: (input, init) => {
+        aborted.abort(new Error("gone"));
+        return respondedCall.fetch(input, init);
+      },
+    })!;
+    await assertRejects(() => second.request("/inbox", { signal: aborted.signal }), Error, "gone");
+    assertEquals(respondedCall.calls.length, 1);
+    assertEquals(api.calls.filter((c) => c.url.endsWith("/renew")).length, renewals);
+  });
+
+  it("does not wait for a response body that never finishes cancelling", async () => {
+    const stuckBody = () =>
+      new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => {}) });
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? new Response(stuckBody(), { status: 404 })
+        : new Response(stuckBody(), { status: 401 })
+    );
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    assertEquals(await client.renew(), "unavailable");
+    assertEquals((await client.request("/inbox")).status, 401);
+  });
+
   it("binds nothing for a missing token or run id", () => {
     assertEquals(
       createHostedDelegatedUserApiClient(boundRequest(""), { apiBaseUrl: API_URL }),
