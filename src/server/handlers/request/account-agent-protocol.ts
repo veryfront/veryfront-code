@@ -58,18 +58,25 @@ export async function claimAccountAgentDispatchAdmission(input: {
   if (input.crossProjectWithoutInference) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }
-  await (input.claim ?? claimManagedBrokerAdmission)({
-    apiUrl: input.apiUrl,
-    authToken: input.authToken,
-    terminalAuthToken: input.terminalToken,
-    projectId: input.projectId,
-    runId: input.runId,
-    canonicalRunId: input.persistence.canonicalRunId,
-    latestEventId: input.persistence.latestEventId,
-    latestExternalEventSequence: input.persistence.latestExternalEventSequence,
-    timeoutMs: remainingMs(),
-    signal: input.signal,
-  });
+  const timeoutMs = remainingMs();
+  try {
+    await (input.claim ?? claimManagedBrokerAdmission)({
+      apiUrl: input.apiUrl,
+      authToken: input.authToken,
+      terminalAuthToken: input.terminalToken,
+      projectId: input.projectId,
+      runId: input.runId,
+      canonicalRunId: input.persistence.canonicalRunId,
+      latestEventId: input.persistence.latestEventId,
+      latestExternalEventSequence: input.persistence.latestExternalEventSequence,
+      timeoutMs,
+      signal: input.signal,
+    });
+  } catch (error) {
+    // A claim cut off by the deadline reports the run as no longer active.
+    remainingMs();
+    throw error;
+  }
   // A claim that outlived the deadline must not start execution.
   remainingMs();
 }

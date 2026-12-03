@@ -98,6 +98,23 @@ describe("account-agent protocol version 2", () => {
     });
   }
 
+  it("reports a claim cut off by the deadline as no longer active", async () => {
+    let clock = Date.parse("2026-12-03T12:00:00.000Z");
+    const { input } = claimInput({
+      deadlineAt: "2026-12-03T12:00:01.000Z",
+      now: () => clock,
+      claim: () => {
+        clock += 1_000;
+        return Promise.reject(new BrokerIngressError(503, "BROKER_UNAVAILABLE"));
+      },
+    });
+    const error = await assertRejects(
+      () => claimAccountAgentDispatchAdmission(input),
+      BrokerIngressError,
+    ) as BrokerIngressError;
+    assertEquals(error.status, 409);
+  });
+
   it("refuses to execute when the claim outlives the deadline", async () => {
     let clock = Date.parse("2026-12-03T12:00:00.000Z");
     const { calls, input } = claimInput({

@@ -1863,10 +1863,16 @@ export class AgentStreamHandler extends BaseHandler {
       // Protocol version 2: consume the single-use dispatch admission while the
       // event cursor still equals the API's acknowledged position, before any
       // discovery, tool or model call.
-      // A same-project publication carries only its exact entrypoint.
-      if ((payload.sourceProject || payload.agentEntrypoint) && servesAccountAgentProtocolV2(ctx)) {
+      // A same-project publication carries only its exact entrypoint. Managed
+      // recovery is admitted by its own recovery claim, not this one.
+      if (
+        (payload.sourceProject || payload.agentEntrypoint) && !payload.managedRecoveryAdmission &&
+        servesAccountAgentProtocolV2(ctx)
+      ) {
         await claimAccountAgentDispatchAdmission({
-          apiUrl: resolveVeryfrontApiBaseUrlFromHostEnv(),
+          // The run's credentials go only to the host-owned API, never to an
+          // address a project environment file supplied.
+          apiUrl: resolveHostOwnedSourceApiBaseUrl(),
           authToken: payload.credentials?.authToken ?? "",
           terminalToken,
           projectId: terminalProjectId,
