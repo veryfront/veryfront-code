@@ -154,8 +154,9 @@ export const BRANCH_NOT_FOUND = defineError({
  * The local link in `.veryfront/project.json` names a project the control
  * plane will not hand back. The link records no owning account, so a deleted
  * project and one owned by a different account are indistinguishable here, so
- * the CLI's detail names both. Reserved for the local link: any other project
- * reference is misdirected by a suggestion to delete this file.
+ * the CLI's detail names both. Reserved for the local link, including a
+ * veryfront.json projectSlug that `up` or `push` wrote with it: any other
+ * project reference is misdirected by a suggestion to delete this file.
  *
  * In an interactive terminal `veryfront up` recovers by asking whether to link
  * an existing project or create a new one. Everywhere else, including CI, the
