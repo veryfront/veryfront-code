@@ -48,7 +48,12 @@ import {
   buildFileListCacheKey,
   buildStatCacheKeyPrefix,
 } from "./cache-keys.ts";
-import { isPrefixBeingInvalidated } from "./invalidation-state.ts";
+import {
+  containsInvalidatedFile,
+  getPendingPathInvalidations,
+  isPrefixBeingInvalidated,
+  namesInvalidatedFile,
+} from "./invalidation-state.ts";
 import { WebSocketManager } from "./websocket-manager.ts";
 import { admitVerifiedSourceContents } from "./source-content-store.ts";
 import {
@@ -1400,6 +1405,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
       getSourceSnapshotVersion: () => this.#sourceSnapshotVersion,
       getSourceSnapshotIdentity: () => this.#getCurrentSourceSnapshotIdentity(),
       isPersistentCacheInvalidated: (prefix: string) => this.#isPersistentCacheInvalidated(prefix),
+      getInvalidatedPaths: (context: ResolvedContentContext | null | undefined) =>
+        this.#getInvalidatedPaths(context),
       isReleaseBeingInvalidated: (releaseId: string) =>
         this.#isPersistentCacheInvalidated(
           buildFileCacheKeyPrefix({
@@ -1734,6 +1741,23 @@ export class VeryfrontFSAdapter implements FSAdapter {
     return isPrefixBeingInvalidated(prefix);
   }
 
+  #getInvalidatedPaths(context: ResolvedContentContext | null | undefined): string[] {
+    return context?.sourceType === "branch"
+      ? getPendingPathInvalidations(buildFileCacheKeyPrefix(context))
+      : [];
+  }
+
+  /** Whether a lookup of `path` may miss because its source or file is being invalidated. */
+  #isLookupInvalidated(path: string): boolean {
+    const context = this.getEffectiveContentContext();
+    if (this.#isPersistentCacheInvalidated(buildFileCacheKeyPrefix(context))) return true;
+    const invalidatedPaths = this.#getInvalidatedPaths(context);
+    if (invalidatedPaths.length === 0) return false;
+    const normalizedPath = this.normalizer.normalize(path);
+    return namesInvalidatedFile(invalidatedPaths, normalizedPath) ||
+      containsInvalidatedFile(invalidatedPaths, normalizedPath);
+  }
+
   private shouldBackgroundPregenerateStyles(): boolean {
     // Branch previews should recover the last registered stylesheet artifact on
     // cold starts before rebuilding CSS locally. Live edit pokes still
@@ -1823,9 +1847,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     if (!options?.isRecoverableMissResult?.(result)) return false;
     if (
       options.requirePendingSourceInvalidation &&
-      !this.#isPersistentCacheInvalidated(
-        buildFileCacheKeyPrefix(this.getEffectiveContentContext()),
-      )
+      !this.#isLookupInvalidated(path)
     ) {
       return false;
     }

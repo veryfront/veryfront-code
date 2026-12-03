@@ -10,6 +10,17 @@ let totalBlockedReads = 0;
 
 const pendingInvalidations = new Map<string, { startedAt: number; count: number }>();
 
+interface PathInvalidationMark {
+  startedAt: number;
+}
+
+/**
+ * Files of a source that are being invalidated on their own, keyed by the
+ * source's file cache prefix and then by project path. Kept apart from
+ * `pendingInvalidations`, whose entries block every key above and below them.
+ */
+const pendingPathInvalidations = new Map<string, Map<string, Set<PathInvalidationMark>>>();
+
 function cleanupStaleInvalidations(): void {
   const now = Date.now();
 
@@ -27,6 +38,18 @@ function cleanupStaleInvalidations(): void {
     pendingInvalidations.delete(prefix);
   }
 
+  for (const [source, paths] of pendingPathInvalidations) {
+    for (const [path, marks] of paths) {
+      for (const mark of marks) {
+        const ageMs = now - mark.startedAt;
+        if (ageMs <= STALE_INVALIDATION_THRESHOLD_MS) continue;
+
+        staleEntries.push({ prefix: `${source}:${path}`, ageMs });
+        removePathMark(source, path, mark);
+      }
+    }
+  }
+
   if (staleEntries.length === 0) return;
 
   logger.warn("INVALIDATION_STALE_CLEANUP - removed orphaned entries", {
@@ -34,6 +57,63 @@ function cleanupStaleInvalidations(): void {
     entries: staleEntries,
     remainingCount: pendingInvalidations.size,
   });
+}
+
+function removePathMark(source: string, path: string, mark: PathInvalidationMark): void {
+  const paths = pendingPathInvalidations.get(source);
+  const marks = paths?.get(path);
+  if (!paths || !marks?.delete(mark)) return;
+  if (marks.size === 0) paths.delete(path);
+  if (paths.size === 0) pendingPathInvalidations.delete(source);
+}
+
+/**
+ * Mark only the named files of a source as being invalidated. `source` is the
+ * source's file cache prefix. The returned function releases exactly these
+ * marks, so one adapter can never release another adapter's.
+ */
+export function addPendingPathInvalidations(
+  source: string,
+  projectPaths: readonly string[],
+): () => void {
+  const mark: PathInvalidationMark = { startedAt: Date.now() };
+  const markedPaths = [...projectPaths];
+  const paths = pendingPathInvalidations.get(source) ??
+    new Map<string, Set<PathInvalidationMark>>();
+  for (const path of markedPaths) {
+    const marks = paths.get(path) ?? new Set<PathInvalidationMark>();
+    marks.add(mark);
+    paths.set(path, marks);
+  }
+  if (paths.size > 0) pendingPathInvalidations.set(source, paths);
+
+  return () => {
+    for (const path of markedPaths) removePathMark(source, path, mark);
+  };
+}
+
+/** Project paths of `source` that are being invalidated on their own. */
+export function getPendingPathInvalidations(source: string): string[] {
+  cleanupStaleInvalidations();
+  return Array.from(pendingPathInvalidations.get(source)?.keys() ?? []);
+}
+
+/** Whether `path` is an invalidated file, or that file without its extension. */
+export function namesInvalidatedFile(
+  invalidatedPaths: readonly string[],
+  path: string,
+): boolean {
+  return invalidatedPaths.some((invalidated) =>
+    invalidated === path || invalidated.startsWith(`${path}.`)
+  );
+}
+
+/** Whether an invalidated file lies somewhere below the directory `path`. */
+export function containsInvalidatedFile(
+  invalidatedPaths: readonly string[],
+  path: string,
+): boolean {
+  return invalidatedPaths.some((invalidated) => path === "" || invalidated.startsWith(`${path}/`));
 }
 
 export function addPendingInvalidation(prefix: string): void {
@@ -126,5 +206,6 @@ export function getInvalidationDebugState(): {
 
 export function clearAllPendingInvalidations(): void {
   pendingInvalidations.clear();
+  pendingPathInvalidations.clear();
   totalBlockedReads = 0;
 }

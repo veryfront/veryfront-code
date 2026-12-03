@@ -15,6 +15,7 @@ import {
   createNotFoundLikeError,
   getResolvedCacheKey,
   isNotFoundLikeError,
+  isReadPathInvalidated,
   READ_OPERATION_EXTENSION_PRIORITY as EXTENSION_PRIORITY,
   requiresExactPublishedPath,
   splitKnownFileExtension,
@@ -370,6 +371,9 @@ export class ReadOperations {
     }
 
     const match = await this.fileListIndex.match(normalizedPath, fileListCacheKey, ctx);
+    if (isReadPathInvalidated(this.contextProvider, ctx, normalizedPath)) {
+      return { status: "unavailable", fresh: false };
+    }
     if (match.status === "hit" && match.content !== undefined) {
       logContentMetric("FILE_LIST_HIT", {
         path: normalizedPath,
@@ -409,7 +413,8 @@ export class ReadOperations {
     const fileCachePrefix = ctx ? buildFileCacheKeyPrefix(ctx) : undefined;
     const isInvalidated = () =>
       fileCachePrefix !== undefined &&
-      (this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false);
+      ((this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false) ||
+        isReadPathInvalidated(this.contextProvider, ctx, normalizedPath));
     const inFlightKey = this.getInFlightKey(cacheKey, snapshotVersion, isInvalidated());
     if (signal === undefined) {
       const existingEntry = this.inFlightRequests.get(inFlightKey);
@@ -570,6 +575,9 @@ export class ReadOperations {
       fileListCacheKey,
       ctx,
     );
+    if (isReadPathInvalidated(this.contextProvider, ctx, normalizedPath)) {
+      return { status: "unavailable", fresh: false };
+    }
     if (resolved.status !== "hit" || !resolved.path || resolved.content === undefined) {
       return resolved;
     }
@@ -869,7 +877,8 @@ export class ReadOperations {
         scopedCacheKeyPrefix,
         cacheKey,
         isProduction,
-        skipPersistentCaches,
+        skipPersistentCaches ||
+          isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath),
         effectiveContentContext,
         signal,
       );

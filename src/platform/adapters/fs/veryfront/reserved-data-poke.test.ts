@@ -1,11 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { buildFileListCacheKey } from "./cache-keys.ts";
+import { buildFileCacheKeyPrefix, buildFileListCacheKey } from "./cache-keys.ts";
 import { observeCachedSource } from "../cached-source-observation.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
-import { clearAllPendingInvalidations } from "./invalidation-state.ts";
+import { clearAllPendingInvalidations, isPrefixBeingInvalidated } from "./invalidation-state.ts";
 import { runWithRequestContext } from "./request-context.ts";
 
 type ListedFile = { path: string; version_id?: string; content?: string };
@@ -145,6 +145,53 @@ async function snapshotHasContent(
 /** Wait until every remote file request the pokes scheduled has been patched in. */
 async function waitForPatch(harness: AdapterHarness, path: string, content: string) {
   await waitFor(async () => await snapshotHasContent(harness, path, content), 2_000);
+}
+
+/** Whether reads of every file in the harness branch bypass the snapshot. */
+function wholeSourceBlocked(): boolean {
+  return isPrefixBeingInvalidated(
+    buildFileCacheKeyPrefix({
+      sourceType: "branch",
+      projectSlug: "test-project",
+      branch: "main",
+    }),
+  );
+}
+
+/** Hold every patch fetch open and count the single-file content reads. */
+function holdPatches(harness: AdapterHarness) {
+  const client = (harness.adapter as unknown as {
+    client: {
+      getFile: (path: string) => Promise<FetchedFile>;
+      getFileContent: (path: string) => Promise<string>;
+      searchFiles: (pattern: string) => Promise<Array<{ path: string }>>;
+    };
+  }).client;
+  const held: Array<{ path: string; reply: PromiseWithResolvers<FetchedFile> }> = [];
+  const contentReads: string[] = [];
+  const searches: string[] = [];
+  client.getFile = (path) => {
+    const reply = Promise.withResolvers<FetchedFile>();
+    held.push({ path, reply });
+    return reply.promise;
+  };
+  client.getFileContent = (path) => {
+    contentReads.push(path);
+    return Promise.resolve(`api:${path}`);
+  };
+  client.searchFiles = (pattern) => {
+    searches.push(pattern);
+    return Promise.resolve([]);
+  };
+  return {
+    held,
+    contentReads,
+    searches,
+    started: (count: number) => waitFor(() => Promise.resolve(held.length >= count), 2_000),
+    releaseAll: (content: string) => {
+      for (const { path, reply } of held.splice(0)) reply.resolve({ path, content });
+    },
+  };
 }
 
 describe("reserved data pokes", () => {
@@ -436,6 +483,243 @@ describe("reserved data pokes", () => {
       assertEquals(harness.adapter.canPatchReservedDataPaths(paths), false);
       assertEquals(harness.adapter.canPatchReservedDataPaths(paths.slice(0, 16)), true);
       assertEquals(harness.adapter.canPatchReservedDataPaths([]), false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("keeps serving unrelated files from the snapshot during a burst of data pokes", async () => {
+    const harness = await createHarness();
+    try {
+      const { adapter } = harness;
+      const patches = holdPatches(harness);
+      for (let write = 0; write < 5; write++) harness.poke([NOTE_PATH]);
+
+      const assertUnrelatedFromSnapshot = async () => {
+        assertEquals(await adapter.readFile(AGENT_SOURCE.path), AGENT_SOURCE.content);
+        assertEquals((await adapter.stat(AGENT_SOURCE.path)).isFile, true);
+        assertEquals((await adapter.stat("knowledge")).isDirectory, true);
+        assertEquals((await adapter.readdir("agents")).map((entry) => entry.name), ["support.ts"]);
+        assertEquals(
+          (await adapter.readdir("")).map((entry) => entry.name).sort(),
+          ["agents", "knowledge"],
+        );
+        assertEquals(await adapter.resolveFile("agents/support"), AGENT_SOURCE.path);
+        assertEquals(harness.listCalls(), 1, "unrelated files must not list the source");
+        assertEquals(patches.contentReads, []);
+        assertEquals(patches.searches, []);
+      };
+      await assertUnrelatedFromSnapshot();
+      await patches.started(1);
+      await assertUnrelatedFromSnapshot();
+      assertEquals(wholeSourceBlocked(), false);
+
+      // The named file and the folder that lists it still bypass the snapshot.
+      assertEquals(await adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
+      harness.setListing([AGENT_SOURCE, { ...note("1"), path: "knowledge/churn/other.md" }]);
+      assertEquals(
+        (await adapter.readdir("knowledge/churn")).map((entry) => entry.name),
+        ["other.md"],
+      );
+      assertEquals(harness.listCalls(), 2);
+      assertEquals(await adapter.exists(NOTE_PATH), false);
+      assertEquals(harness.listCalls(), 3);
+
+      // What those reads fetched must not become everyone's snapshot.
+      assertEquals(await adapter.resolveFile("agents/support"), AGENT_SOURCE.path);
+      assertEquals((await adapter.readdir("agents")).length, 1);
+      assertEquals(harness.listCalls(), 3);
+
+      patches.releaseAll("patched");
+      await waitForPatch(harness, NOTE_PATH, "patched");
+      await waitFor(async () => await adapter.readFile(NOTE_PATH) === "patched", 2_000);
+      assertEquals(
+        (await adapter.readdir("knowledge/churn")).map((entry) => entry.name),
+        ["note.md"],
+      );
+      assertEquals(harness.listCalls(), 3);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("does not answer for a new data file from the listing that predates it", async () => {
+    const harness = await createHarness();
+    try {
+      const { adapter } = harness;
+      const created = "knowledge/fresh/created.md";
+      holdPatches(harness);
+      assertEquals(await adapter.exists("knowledge/fresh"), false);
+      assertEquals(await adapter.resolveFile("knowledge/fresh/created"), null);
+
+      harness.setListing([AGENT_SOURCE, note("0"), { path: created, content: "new" }]);
+      harness.poke([created]);
+
+      assertEquals(await adapter.exists(created), true);
+      assertEquals(await adapter.exists("knowledge/fresh"), true);
+      assertEquals(await adapter.resolveFile("knowledge/fresh/created"), created);
+      assertEquals(
+        (await adapter.readdir("knowledge")).map((entry) => entry.name).sort(),
+        ["churn", "fresh"],
+      );
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("blocks the named file for a poke that spells its path differently", async () => {
+    const harness = await createHarness();
+    try {
+      const patches = holdPatches(harness);
+      harness.poke([`/./${NOTE_PATH}`, `./${NOTE_PATH.replace("/", "//")}`]);
+      assertEquals(await harness.adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
+      assertEquals(patches.contentReads, [NOTE_PATH]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("blocks the whole source before clearing it when the patch fails", async () => {
+    const harness = await createHarness();
+    try {
+      const blockedAtClear: boolean[] = [];
+      const internals = harness.adapter as unknown as { clearMemoryCaches: () => void };
+      const clearMemoryCaches = internals.clearMemoryCaches;
+      internals.clearMemoryCaches = () => {
+        blockedAtClear.push(wholeSourceBlocked());
+        clearMemoryCaches();
+      };
+      harness.setRemoteFile(NOTE_PATH, new Error("upstream unavailable"));
+      const listing = harness.blockNextListing();
+      harness.poke([NOTE_PATH]);
+      assertEquals(wholeSourceBlocked(), false);
+
+      await listing.started;
+      assertEquals(blockedAtClear, [true]);
+      assertEquals(wholeSourceBlocked(), true);
+      listing.release([AGENT_SOURCE, note("1")]);
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+      assertEquals(await harness.adapter.readFile(NOTE_PATH), "1");
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("keeps a failed patch from releasing a newer source poke", async () => {
+    const harness = await createHarness();
+    try {
+      const patches = holdPatches(harness);
+      harness.poke([NOTE_PATH]);
+      await patches.started(1);
+      const listing = harness.blockNextListing();
+      harness.poke([AGENT_SOURCE.path]);
+      for (const { reply } of patches.held) reply.reject(new Error("upstream unavailable"));
+
+      // The failed patch re-lists first; hold the source poke's own listing.
+      await listing.started;
+      const second = harness.blockNextListing();
+      listing.release([AGENT_SOURCE, note("0")]);
+      await second.started;
+      assertEquals(wholeSourceBlocked(), true);
+      second.release([AGENT_SOURCE, note("0")]);
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("blocks the whole source for data and source pokes in either order", async () => {
+    const batches: string[][][] = [
+      [[NOTE_PATH, AGENT_SOURCE.path]],
+      [[NOTE_PATH], [AGENT_SOURCE.path]],
+      [[AGENT_SOURCE.path], [NOTE_PATH]],
+    ];
+    for (const batch of batches) {
+      const harness = await createHarness();
+      try {
+        const patches = holdPatches(harness);
+        const listing = harness.blockNextListing();
+        for (const paths of batch) harness.poke(paths);
+        assertEquals(wholeSourceBlocked(), true);
+        await listing.started;
+        assertEquals(wholeSourceBlocked(), true);
+        listing.release([AGENT_SOURCE, note("1")]);
+        await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+        assertEquals(await harness.adapter.readFile(NOTE_PATH), "1");
+        assertEquals(patches.contentReads, [], "the finished batch must release the named file");
+      } finally {
+        harness.dispose();
+      }
+    }
+  });
+
+  it("holds a path until every adapter that marked it has released its own mark", async () => {
+    const first = await createHarness();
+    const second = await createHarness();
+    const third = await createHarness();
+    try {
+      const firstPatches = holdPatches(first);
+      const secondPatches = holdPatches(second);
+      const thirdPatches = holdPatches(third);
+      for (const harness of [first, second, third]) harness.poke([NOTE_PATH]);
+      await firstPatches.started(1);
+      await secondPatches.started(1);
+
+      firstPatches.releaseAll("patched");
+      await waitForPatch(first, NOTE_PATH, "patched");
+      assertEquals(await first.adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
+      thirdPatches.releaseAll("patched");
+      third.dispose();
+      assertEquals(await first.adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
+      assertEquals(await second.adapter.readFile(AGENT_SOURCE.path), AGENT_SOURCE.content);
+
+      secondPatches.releaseAll("patched");
+      await waitFor(async () => await first.adapter.readFile(NOTE_PATH) === "patched", 2_000);
+      assertEquals(await second.adapter.readFile(NOTE_PATH), "patched");
+    } finally {
+      first.dispose();
+      second.dispose();
+      third.dispose();
+    }
+  });
+
+  it("releases a data poke that never ran when the adapter is disposed", async () => {
+    const writer = await createHarness();
+    const reader = await createHarness();
+    try {
+      const patches = holdPatches(reader);
+      writer.poke([NOTE_PATH]);
+      assertEquals(await reader.adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
+      writer.dispose();
+      assertEquals(await reader.adapter.readFile(NOTE_PATH), "0");
+      assertEquals(patches.contentReads.length, 1);
+    } finally {
+      writer.dispose();
+      reader.dispose();
+    }
+  });
+
+  it("keeps the named file blocked after its invalidation fails", async () => {
+    const harness = await createHarness();
+    try {
+      const patches = holdPatches(harness);
+      const cache = (harness.adapter as unknown as {
+        cache: { deleteByPrefixAndSuffixAsync: () => Promise<number> };
+      }).cache;
+      let deletions = 0;
+      cache.deleteByPrefixAndSuffixAsync = () => {
+        deletions++;
+        return Promise.reject(new Error("cache unavailable"));
+      };
+      harness.poke([NOTE_PATH]);
+      await patches.started(1);
+      patches.releaseAll("patched");
+      await waitFor(() => Promise.resolve(deletions > 0), 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      assertEquals(await harness.adapter.readFile(NOTE_PATH), `api:${NOTE_PATH}`);
+      assertEquals(await harness.adapter.readFile(AGENT_SOURCE.path), AGENT_SOURCE.content);
+      assertEquals(wholeSourceBlocked(), false);
     } finally {
       harness.dispose();
     }

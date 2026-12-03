@@ -23,9 +23,11 @@ import {
 } from "#veryfront/cache/keys/builders/file.ts";
 import {
   addPendingInvalidation,
+  addPendingPathInvalidations,
   getPendingInvalidationsCount,
   removePendingInvalidation,
 } from "./invalidation-state.ts";
+import { PathNormalizer } from "./path-normalizer.ts";
 import {
   buildContentSourceLabel,
   buildReloadProjectContext,
@@ -58,6 +60,8 @@ type WebSocketFactory = (
 
 interface PreviewInvalidationToken {
   entries: Array<{ prefix: string; version: number }>;
+  /** Release the marks that belong to this invalidation alone. */
+  releases: Array<() => void>;
 }
 
 interface PendingSelectiveInvalidation {
@@ -283,10 +287,58 @@ export class WebSocketManager {
       addPendingInvalidation(prefix);
       this.activePreviewInvalidationPrefixes.add(prefix);
     }
-    return { entries };
+    return { entries, releases: [] };
+  }
+
+  /**
+   * Mark only the files a reserved data poke names. Reads of the rest of the
+   * source keep the snapshot, which the poke leaves in place.
+   */
+  private beginReservedDataInvalidation(
+    contentContext: ResolvedContentContext,
+    projectPaths: readonly string[],
+  ): PreviewInvalidationToken {
+    const release = addPendingPathInvalidations(
+      buildFileCacheKeyPrefix(contentContext),
+      projectPaths,
+    );
+    return { entries: [], releases: [release] };
+  }
+
+  /**
+   * Mark the whole source for a reserved data batch that could not be patched.
+   * The batch releases only these marks: a newer poke keeps its own.
+   */
+  private escalateReservedDataInvalidation(
+    contentContext: ResolvedContentContext | null,
+    token: PreviewInvalidationToken,
+  ): void {
+    for (const prefix of this.getPreviewInvalidationPrefixes(contentContext)) {
+      addPendingInvalidation(prefix);
+      token.releases.push(() => removePendingInvalidation(prefix));
+    }
+  }
+
+  /**
+   * The project paths of a poke that can be patched into the snapshot, spelled
+   * the way reads spell them; undefined when the poke must invalidate it all.
+   */
+  private getPatchableDataPaths(changedPaths: readonly string[]): string[] | undefined {
+    try {
+      if (this.deps.canPatchReservedDataPaths?.(changedPaths) !== true) return undefined;
+      const normalizer = new PathNormalizer();
+      return changedPaths.map((path) => normalizer.normalize(path));
+    } catch (error) {
+      logger.warn("Invalidating the whole source for unreadable reserved data paths", {
+        projectSlug: this.deps.projectSlug,
+        error,
+      });
+      return undefined;
+    }
   }
 
   private completePreviewInvalidation(token: PreviewInvalidationToken): void {
+    for (const release of token.releases.splice(0)) release();
     for (const { prefix, version } of token.entries) {
       if (this.previewInvalidationVersions.get(prefix) !== version) continue;
       this.previewInvalidationVersions.delete(prefix);
@@ -718,16 +770,19 @@ export class WebSocketManager {
         isPublishPoke,
       });
 
-      const previewInvalidationToken = this.beginPreviewInvalidation(contentContext);
-      this.deps.invalidationCallbacks.clearDomainCache?.();
-      this.acceptedPokes++;
       // A write to reserved data files is patched into the snapshot once the
       // files are fetched. Clearing it here would supersede every in-flight
       // source refresh, and agents write these files throughout a run.
-      const reservedDataOnly = !isPublishPoke &&
-        contentContext?.sourceType === "branch" &&
-        !!changedPaths?.length &&
-        this.deps.canPatchReservedDataPaths?.(changedPaths) === true;
+      const reservedDataPaths = !isPublishPoke &&
+          contentContext?.sourceType === "branch" && changedPaths?.length
+        ? this.getPatchableDataPaths(changedPaths)
+        : undefined;
+      const reservedDataOnly = reservedDataPaths !== undefined;
+      const previewInvalidationToken = contentContext && reservedDataPaths
+        ? this.beginReservedDataInvalidation(contentContext, reservedDataPaths)
+        : this.beginPreviewInvalidation(contentContext);
+      this.deps.invalidationCallbacks.clearDomainCache?.();
+      this.acceptedPokes++;
       if (reservedDataOnly) {
         logger.debug("Keeping the source snapshot for a reserved data POKE");
       } else {
@@ -904,14 +959,18 @@ export class WebSocketManager {
     reservedDataOnly = false,
   ): void {
     const contextKey = this.invalidationContextKey(contentContext);
-    const pending = this.pendingSelectiveInvalidations.get(contextKey) ?? {
+    const pending: PendingSelectiveInvalidation = this.pendingSelectiveInvalidations.get(
+      contextKey,
+    ) ?? {
       contentContext,
       changedPaths: new Set<string>(),
-      token,
+      token: { entries: [], releases: [] },
       reservedDataOnly,
     };
     for (const path of changedPaths) pending.changedPaths.add(path);
-    pending.token = token;
+    // A data poke marks no prefix, so it must not drop the batch's newest one.
+    if (token.entries.length > 0) pending.token.entries = token.entries;
+    pending.token.releases.push(...token.releases);
     pending.reservedDataOnly &&= reservedDataOnly;
     this.pendingSelectiveInvalidations.set(contextKey, pending);
 
@@ -1081,11 +1140,22 @@ export class WebSocketManager {
    */
   private async patchReservedData(
     changedPaths: string[],
+    contentContext: ResolvedContentContext | null,
+    token: PreviewInvalidationToken,
   ): Promise<"data" | "definition" | undefined> {
-    const kind = this.isAdapterInUse()
-      ? await this.deps.refreshReservedDataPaths?.(changedPaths)
-      : undefined;
+    let kind: "data" | "definition" | undefined;
+    try {
+      kind = this.isAdapterInUse()
+        ? await this.deps.refreshReservedDataPaths?.(changedPaths)
+        : undefined;
+    } catch (error) {
+      // The snapshot may be half patched, so block all of it.
+      this.escalateReservedDataInvalidation(contentContext, token);
+      throw error;
+    }
     if (kind === undefined) {
+      // Before the clear, so no read can refill what it is about to drop.
+      this.escalateReservedDataInvalidation(contentContext, token);
       this.deps.clearMemoryCaches();
       logger.debug("All in-memory caches cleared for an unpatched reserved data POKE");
     }
@@ -1106,7 +1176,13 @@ export class WebSocketManager {
     let reservedDataKind: "data" | "definition" | undefined;
 
     try {
-      if (reservedDataOnly) reservedDataKind = await this.patchReservedData(changedPaths);
+      if (reservedDataOnly) {
+        reservedDataKind = await this.patchReservedData(
+          changedPaths,
+          contentContext,
+          previewInvalidationToken,
+        );
+      }
       // Read after any fallback clear above, which advances the version.
       const sourceSnapshotVersion = this.deps.getSourceSnapshotVersion?.();
       // Pure data writes cannot change modules, routes, discovered agents or
