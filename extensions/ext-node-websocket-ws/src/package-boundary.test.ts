@@ -16,7 +16,7 @@ Deno.test("ws extension is auto-activated and owns every third-party dependency"
     type: "env:read",
     keys: ["WS_NO_BUFFER_UTIL", "WS_NO_UTF_8_VALIDATE"],
   }]);
-  assertEquals(manifest.imports.ws, "npm:ws@8.21.1");
+  assertEquals(manifest.imports.ws, "npm:ws@8.23.0");
   assertEquals(manifest.imports["@types/ws"], "npm:@types/ws@8.18.1");
   assertEquals(manifest.exports, {
     ".": "./src/index.ts",

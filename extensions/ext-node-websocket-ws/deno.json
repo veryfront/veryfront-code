@@ -28,7 +28,7 @@
     "@types/ws": "npm:@types/ws@8.18.1",
     "veryfront/extensions": "../../src/extensions/index.ts",
     "veryfront/extensions/websocket": "../../src/extensions/websocket/index.ts",
-    "ws": "npm:ws@8.21.1"
+    "ws": "npm:ws@8.23.0"
   },
   "tasks": {
     "check": "deno check src/index.ts src/*.test.ts",
