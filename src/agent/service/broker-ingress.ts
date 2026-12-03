@@ -9,6 +9,7 @@ import {
 } from "../hosted/manual-pause-credential.ts";
 import { resolveHostOwnedSourceApiBaseUrl } from "#veryfront/config/host-api-base.ts";
 import {
+  INGRESS_DELEGATED_USER_TOKEN_HEADER,
   INGRESS_RUN_STOP_TOKEN_HEADER,
   INGRESS_RUN_TERMINAL_TOKEN_HEADER,
   readIngressCredential,
@@ -189,6 +190,8 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
   const runEventToken = readIngressCredential(request, RUN_EVENT_APPEND_TOKEN_HEADER);
   const stopToken = readIngressCredential(request, INGRESS_RUN_STOP_TOKEN_HEADER);
   const terminalAuthToken = readIngressCredential(request, INGRESS_RUN_TERMINAL_TOKEN_HEADER);
+  // Never handed to the executor; read only so a reflected copy is refused.
+  const delegatedUserToken = readIngressCredential(request, INGRESS_DELEGATED_USER_TOKEN_HEADER);
   // A header credential takes the place of its body field; a differing body
   // field fails validation below.
   const ingressCredentials = readInvocationIngressCredentials(request);
@@ -382,6 +385,7 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       invocation.credentials?.sourceAuthToken,
       stopToken,
       terminalAuthToken,
+      delegatedUserToken,
     ])
   ) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
