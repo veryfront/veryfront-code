@@ -8,7 +8,10 @@ import { AgentStreamHandler } from "./agent-stream.handler.ts";
 import {
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
+  claimWithHostIntrinsics,
+  createForwardClock,
   ownFunction,
+  requireAdmittedDispatch,
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
 import { createControlPlaneSignature } from "./internal-agent-run.test-helpers.ts";
@@ -68,9 +71,7 @@ describe("account-agent protocol version 2", () => {
     const { calls, input } = claimInput({});
     await claimAccountAgentDispatchAdmission(input);
     assertEquals(calls.length, 1);
-    const { fetch: transport, ...call } = calls[0]!;
-    assertEquals(typeof transport, "function");
-    assertEquals(call, {
+    assertEquals(calls[0], {
       apiUrl: "https://api.example.com",
       authToken: "invocation-token",
       terminalAuthToken: "terminal-token",
@@ -151,35 +152,47 @@ describe("account-agent protocol version 2", () => {
     void claim;
   });
 
-  it("cancels an admitted run at its signed deadline", async () => {
-    const start = Date.now();
+  it("cancels an admitted run and its pending preparation at the signed deadline", async () => {
     const { input } = claimInput({
-      deadlineAt: new Date(start + 30).toISOString(),
+      deadlineAt: new Date(Date.now() + 30).toISOString(),
       now: () => Date.now(),
     });
     const admitted = await claimAccountAgentDispatchAdmission(input);
     const cancelled = Promise.withResolvers<void>();
-    admitted.cancelAtDeadline(() => cancelled.resolve());
+    const guard = admitted.armDeadline(() => cancelled.resolve());
+    // Preparation that never settles is cut off by the deadline.
+    const error = await assertRejects(
+      () => guard.race(new Promise<never>(() => {})),
+      BrokerIngressError,
+    ) as BrokerIngressError;
     await cancelled.promise;
-    let disarmedFired = false;
-    const second = await claimAccountAgentDispatchAdmission(
-      claimInput({ deadlineAt: new Date(Date.now() + 20).toISOString(), now: () => Date.now() })
-        .input,
-    );
-    const disarm = second.cancelAtDeadline(() => {
-      disarmedFired = true;
-    });
-    disarm();
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    assertEquals(disarmedFired, false);
+    assertEquals(error.status, 409);
+    assertEquals(guard.passed, true);
+    assertEquals(guard.signal.aborted, true);
   });
 
-  it("re-arms against the absolute deadline instead of cancelling early", async () => {
+  it("lets work that settles first through, and stops when disarmed", async () => {
+    const { input } = claimInput({
+      deadlineAt: new Date(Date.now() + 20).toISOString(),
+      now: () => Date.now(),
+    });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    let fired = false;
+    const guard = admitted.armDeadline(() => {
+      fired = true;
+    });
+    assertEquals(await guard.race(Promise.resolve("ready")), "ready");
+    guard.stop();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assertEquals(fired, false);
+    assertEquals(guard.passed, false);
+  });
+
+  it("re-checks the absolute deadline on each wake instead of cancelling early", async () => {
     const base = Date.parse("2026-12-03T12:00:00.000Z");
-    // The clock reads: claim checks at base, the first timer wakes while the
-    // deadline is still ahead (as after a long clamped wait or a clock
-    // correction), and the second wake reaches the deadline.
-    const readings = [base, base, base, base, base + 10, base + 20];
+    // Two reads during the claim, then the first wake finds the deadline
+    // ahead (as after a clock correction) and a later wake reaches it.
+    const readings = [base, base, base, base + 10, base + 20];
     let reads = 0;
     const { input } = claimInput({
       deadlineAt: new Date(base + 20).toISOString(),
@@ -187,9 +200,23 @@ describe("account-agent protocol version 2", () => {
     });
     const admitted = await claimAccountAgentDispatchAdmission(input);
     const cancelled = Promise.withResolvers<number>();
-    admitted.cancelAtDeadline(() => cancelled.resolve(reads));
-    const readsAtCancel = await cancelled.promise;
-    assertEquals(readsAtCancel >= 6, true);
+    admitted.armDeadline(() => cancelled.resolve(reads));
+    assertEquals(await cancelled.promise >= 5, true);
+  });
+
+  it("wakes at least every second however far away the deadline is", async () => {
+    let clock = Date.parse("2026-12-03T12:00:00.000Z");
+    const { input } = claimInput({
+      deadlineAt: "2026-12-03T13:00:00.000Z",
+      now: () => clock,
+    });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    const cancelled = Promise.withResolvers<void>();
+    const guard = admitted.armDeadline(() => cancelled.resolve());
+    // A forward clock correction past the deadline is noticed on the next wake.
+    clock += 2 * 60 * 60 * 1_000;
+    await cancelled.promise;
+    assertEquals(guard.passed, true);
   });
 
   it("cancels at once when the deadline has already passed", async () => {
@@ -198,10 +225,44 @@ describe("account-agent protocol version 2", () => {
     const admitted = await claimAccountAgentDispatchAdmission(input);
     clock += 2_000;
     let cancelled = 0;
-    admitted.cancelAtDeadline(() => {
+    const guard = admitted.armDeadline(() => {
       cancelled += 1;
     });
     assertEquals(cancelled, 1);
+    await assertRejects(() => guard.race(Promise.resolve("late")), BrokerIngressError);
+  });
+
+  it("keeps time moving forward across wall-clock corrections", () => {
+    let wall = 1_000;
+    let elapsed = 0;
+    const now = createForwardClock(() => wall, () => elapsed);
+    assertEquals(now(), 1_000);
+    // A rollback cannot move the clock backward or extend a deadline.
+    elapsed = 100;
+    wall = 500;
+    assertEquals(now(), 1_100);
+    // A forward correction is honoured at once and kept.
+    elapsed = 200;
+    wall = 5_000;
+    assertEquals(now(), 5_000);
+    elapsed = 300;
+    wall = 4_000;
+    assertEquals(now(), 5_100);
+  });
+
+  it("accepts only dispatches it admitted", async () => {
+    const admitted = await claimAccountAgentDispatchAdmission(claimInput({}).input);
+    assertEquals(requireAdmittedDispatch(admitted), admitted);
+    for (const forged of [undefined, null, { ...admitted }]) {
+      const error = (() => {
+        try {
+          requireAdmittedDispatch(forged);
+        } catch (caught) {
+          return caught;
+        }
+      })();
+      assertEquals(error instanceof BrokerIngressError && error.status, 503);
+    }
   });
 
   it("reports a claim cut off by the deadline as no longer active", async () => {
@@ -410,4 +471,153 @@ describe("account-agent protocol version 2", () => {
       assertEquals(discoveryCalls, 0);
     });
   }
+});
+
+describe("account-agent admission claim with host intrinsics", () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+  const nonce = "33333333-3333-4333-8333-333333333333";
+  // Routing hints only: the API verifies both credentials.
+  const terminal = `header.${
+    btoa(JSON.stringify({
+      runId: "run-owned",
+      canonicalRunId,
+      dispatchNonce: nonce,
+      tokenUse: "run_event_writer",
+      writerPurpose: "current_run_terminal",
+    }))
+  }.signature`;
+  const claim = () => ({
+    apiUrl: "https://api.example.test/",
+    authToken: "private-execution-token",
+    terminalAuthToken: terminal,
+    projectId,
+    runId: "run-owned",
+    canonicalRunId,
+    latestEventId: 3,
+    latestExternalEventSequence: 2,
+    signal: new AbortController().signal,
+  });
+  const receipt = () => ({
+    version: 1,
+    accepted: true,
+    identity: {
+      project_id: projectId,
+      canonical_run_id: canonicalRunId,
+      public_run_id: "run-owned",
+    },
+    generation: { worker_id: "worker", dispatch_nonce: nonce, transport_recovery_attempt: 0 },
+    lease_remaining_ms: 1000,
+    acknowledged_event_id: 3,
+    acknowledged_external_sequence: 2,
+  });
+  const refusal = async (transport: typeof fetch, timeoutMs?: number) =>
+    await assertRejects(
+      () => claimWithHostIntrinsics({ ...claim(), timeoutMs }, transport),
+      BrokerIngressError,
+    ) as BrokerIngressError;
+
+  it("sends only the run's authority and exact cursor to the one endpoint", async () => {
+    let calls = 0;
+    await claimWithHostIntrinsics(claim(), (url, init) => {
+      calls++;
+      assertEquals(url, `https://api.example.test/runs/${canonicalRunId}/runtime/admission`);
+      assertEquals(init?.method, "POST");
+      assertEquals(init?.redirect, "error");
+      const headers = new Headers(init?.headers);
+      assertEquals(headers.get("authorization"), "Bearer private-execution-token");
+      assertEquals(headers.get("x-veryfront-run-terminal-token"), terminal);
+      assertEquals(JSON.parse(String(init?.body)), {
+        latest_event_id: 3,
+        latest_external_event_sequence: 2,
+      });
+      return Promise.resolve(Response.json(receipt()));
+    });
+    assertEquals(calls, 1);
+  });
+
+  for (
+    const [field, mutate] of [
+      ["project", (value) => value.identity.project_id = canonicalRunId],
+      ["run", (value) => value.identity.public_run_id = "foreign-run"],
+      ["generation", (value) => value.generation.dispatch_nonce = projectId],
+      ["cursor", (value) => value.acknowledged_external_sequence = 3],
+      ["lease", (value) => value.lease_remaining_ms = 0],
+      ["version", (value) => value.version = 2],
+    ] as const satisfies readonly (readonly [string, (value: ReturnType<typeof receipt>) => void])[]
+  ) {
+    it(`refuses an unbound ${field} receipt`, async () => {
+      const value = receipt();
+      mutate(value);
+      const error = await refusal(() => Promise.resolve(Response.json(value)));
+      assertEquals(error.status, 403);
+    });
+  }
+
+  it("refuses a receipt carried only by an inherited property", async () => {
+    const { accepted: _accepted, ...rest } = receipt();
+    const body = JSON.stringify(rest);
+    const error = await refusal(() => Promise.resolve(new Response(body, { status: 200 })));
+    assertEquals(error.status, 403);
+  });
+
+  it("refuses a response that is not a native Response", async () => {
+    const forged = {
+      status: 200,
+      body: null,
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+    };
+    const error = await refusal(() => Promise.resolve(forged as unknown as Response));
+    assertEquals(error.status, 503);
+  });
+
+  it("refuses oversized and malformed bodies", async () => {
+    for (const body of ["x".repeat(16 * 1024 + 1), "not-json", ""]) {
+      const error = await refusal(() => Promise.resolve(new Response(body, { status: 200 })));
+      assertEquals(error.status, 503);
+    }
+  });
+
+  for (
+    const [status, expected] of [[409, 409], [401, 403], [403, 403], [500, 503], [
+      302,
+      503,
+    ]] as const
+  ) {
+    it(`maps API status ${status} to ${expected}`, async () => {
+      const error = await refusal(() =>
+        Promise.resolve(new Response("refused", { status: status === 302 ? 307 : status }))
+      );
+      assertEquals(error.status, expected);
+    });
+  }
+
+  it("refuses exhausted budgets before any request", async () => {
+    let calls = 0;
+    for (const timeoutMs of [0, -1, Number.NaN]) {
+      await refusal(() => {
+        calls++;
+        return Promise.resolve(Response.json(receipt()));
+      }, timeoutMs);
+    }
+    assertEquals(calls, 0);
+  });
+
+  it("aborts a request that outlives its budget", async () => {
+    let aborted = false;
+    const error = await refusal((_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(init.signal?.reason);
+        });
+      }), 10);
+    assertEquals(error.status, 503);
+    assertEquals(aborted, true);
+  });
+
+  it("refuses a transport failure", async () => {
+    const error = await refusal(() => Promise.reject(new TypeError("network")));
+    assertEquals(error.status, 503);
+  });
 });
