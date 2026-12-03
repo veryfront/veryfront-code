@@ -34,9 +34,20 @@ export async function claimAccountAgentDispatchAdmission(input: {
   persistence:
     | { canonicalRunId: string; latestEventId: number; latestExternalEventSequence: number }
     | undefined;
+  /** The run's signed deadline. An expired dispatch never consumes its admission. */
+  deadlineAt: string | undefined;
   signal: AbortSignal;
   claim?: ClaimRunAdmission;
+  now?: () => number;
 }): Promise<void> {
+  const now = input.now ?? Date.now;
+  const remainingMs = () => {
+    if (input.deadlineAt === undefined) return undefined;
+    const deadline = Date.parse(input.deadlineAt);
+    const remaining = Number.isFinite(deadline) ? deadline - now() : 0;
+    if (remaining <= 0) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+    return remaining;
+  };
   if (
     !input.persistence || !input.terminalToken || !input.authToken || !input.projectId ||
     input.sourceIsBranch
@@ -56,6 +67,9 @@ export async function claimAccountAgentDispatchAdmission(input: {
     canonicalRunId: input.persistence.canonicalRunId,
     latestEventId: input.persistence.latestEventId,
     latestExternalEventSequence: input.persistence.latestExternalEventSequence,
+    timeoutMs: remainingMs(),
     signal: input.signal,
   });
+  // A claim that outlived the deadline must not start execution.
+  remainingMs();
 }

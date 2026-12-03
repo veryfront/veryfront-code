@@ -35,7 +35,9 @@ function claimInput(overrides: Partial<Parameters<typeof claimAccountAgentDispat
       sourceIsBranch: false,
       crossProjectWithoutInference: false,
       persistence,
+      deadlineAt: undefined as string | undefined,
       signal: new AbortController().signal,
+      now: () => Date.parse("2026-12-03T12:00:00.000Z"),
       claim: async (input: Parameters<ClaimRunAdmission>[0]) => {
         calls.push(input);
       },
@@ -73,8 +75,45 @@ describe("account-agent protocol version 2", () => {
       canonicalRunId: persistence.canonicalRunId,
       latestEventId: 7,
       latestExternalEventSequence: 3,
+      timeoutMs: undefined,
       signal: input.signal,
     });
+  });
+
+  it("bounds the claim by the remaining signed deadline", async () => {
+    const { calls, input } = claimInput({ deadlineAt: "2026-12-03T12:00:02.500Z" });
+    await claimAccountAgentDispatchAdmission(input);
+    assertEquals(calls[0]?.timeoutMs, 2_500);
+  });
+
+  for (const deadlineAt of ["2026-12-03T12:00:00.000Z", "2026-12-03T11:59:00.000Z", "invalid"]) {
+    it(`refuses an expired dispatch (${deadlineAt}) without consuming its admission`, async () => {
+      const { calls, input } = claimInput({ deadlineAt });
+      const error = await assertRejects(
+        () => claimAccountAgentDispatchAdmission(input),
+        BrokerIngressError,
+      ) as BrokerIngressError;
+      assertEquals(error.status, 409);
+      assertEquals(calls.length, 0);
+    });
+  }
+
+  it("refuses to execute when the claim outlives the deadline", async () => {
+    let clock = Date.parse("2026-12-03T12:00:00.000Z");
+    const { calls, input } = claimInput({
+      deadlineAt: "2026-12-03T12:00:01.000Z",
+      now: () => clock,
+      claim: async (claim) => {
+        calls.push(claim);
+        clock += 1_000;
+      },
+    });
+    const error = await assertRejects(
+      () => claimAccountAgentDispatchAdmission(input),
+      BrokerIngressError,
+    ) as BrokerIngressError;
+    assertEquals(error.status, 409);
+    assertEquals(calls.length, 1);
   });
 
   const refusals = [
@@ -110,66 +149,89 @@ describe("account-agent protocol version 2", () => {
     assertEquals(error.status, 409);
   });
 
-  it("refuses a published-agent dispatch on a dedicated runtime before discovery when it cannot claim", async () => {
-    const sourceId = "20000000-1000-4000-8000-100000000005";
-    let discoveryCalls = 0;
-    let claimCalls = 0;
-    const handler = new AgentStreamHandler({
-      loadAgentSourceEnvironment: () => Promise.resolve({}),
-      ensureProjectDiscovery: async () => {
-        discoveryCalls += 1;
-        return createEmptyDiscoveryResult();
-      },
-      getAgent: () => undefined,
-      getAllAgentIds: () => [],
-      sessionManager: new AgentRunSessionManager(),
-      claimRunAdmission: async () => {
-        claimCalls += 1;
-      },
-    });
-    const body = createAgentStreamRequestBody({
-      project: { runtimeTargetBranchName: "trunk" },
-      sourceProject: {
-        projectId: sourceId,
-        projectSlug: "source-project",
-        runtimeTargetKind: "main_branch",
-      },
-      agentSource: { type: "release", releaseId: "release-1" },
-      credentials: {
-        authToken: "execution-token",
-        sourceAuthToken: "source-read-token",
-        inferenceAuthToken: "inference-token",
-      },
-    });
-    const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
-      requestId: "run_1",
-      projectId: sourceId,
-      audience: "source-project",
-    });
-    const request = () =>
-      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
-        method: "POST",
-        headers: { "x-veryfront-control-plane-jws": jws },
-        body,
-      });
-    const shared = {
-      ...createCtx(publicKeyPem),
-      projectId: sourceId,
+  const publications = [
+    {
+      name: "another project's",
+      projectId: "20000000-1000-4000-8000-100000000005",
       projectSlug: "source-project",
-    };
-    // A shared runtime serves version 1 and never claims.
-    const sharedResult = await handler.handle(request(), shared);
-    assertEquals(sharedResult.response?.status, 404);
-    assertEquals(discoveryCalls, 1);
-    discoveryCalls = 0;
-    const dedicated = {
-      ...shared,
-      adapter: { ...shared.adapter, fs: { ...shared.adapter.fs, isMultiProjectMode: () => false } },
-    } as typeof shared;
-    const result = await handler.handle(request(), dedicated);
-    assertEquals(await result.response?.json(), { error: "BROKER_UNAVAILABLE" });
-    assertEquals(result.response?.status, 503);
-    assertEquals(claimCalls, 0);
-    assertEquals(discoveryCalls, 0);
-  });
+      overrides: {
+        project: { runtimeTargetBranchName: "trunk" },
+        sourceProject: {
+          projectId: "20000000-1000-4000-8000-100000000005",
+          projectSlug: "source-project",
+          runtimeTargetKind: "main_branch",
+        },
+        credentials: {
+          authToken: "execution-token",
+          sourceAuthToken: "source-read-token",
+          inferenceAuthToken: "inference-token",
+        },
+      },
+    },
+    {
+      name: "the same project's",
+      projectId: "10000000-1000-4000-8000-100000000005",
+      projectSlug: "test-project",
+      overrides: {
+        agentEntrypoint: { path: "agents/assistant-1.ts" },
+        credentials: { authToken: "execution-token" },
+      },
+    },
+  ];
+  for (const publication of publications) {
+    it(`refuses ${publication.name} published agent on a dedicated runtime before discovery when it cannot claim`, async () => {
+      let discoveryCalls = 0;
+      let claimCalls = 0;
+      const handler = new AgentStreamHandler({
+        loadAgentSourceEnvironment: () => Promise.resolve({}),
+        ensureProjectDiscovery: async () => {
+          discoveryCalls += 1;
+          return createEmptyDiscoveryResult();
+        },
+        getAgent: () => undefined,
+        getAllAgentIds: () => [],
+        sessionManager: new AgentRunSessionManager(),
+        claimRunAdmission: async () => {
+          claimCalls += 1;
+        },
+      });
+      const body = createAgentStreamRequestBody({
+        agentSource: { type: "release", releaseId: "release-1" },
+        ...publication.overrides,
+      });
+      const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+        requestId: "run_1",
+        projectId: publication.projectId,
+        audience: publication.projectSlug,
+      });
+      const request = () =>
+        new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+          method: "POST",
+          headers: { "x-veryfront-control-plane-jws": jws },
+          body,
+        });
+      const shared = {
+        ...createCtx(publicKeyPem),
+        projectId: publication.projectId,
+        projectSlug: publication.projectSlug,
+      };
+      // A shared runtime serves version 1 and never claims.
+      const sharedResult = await handler.handle(request(), shared);
+      assertEquals(sharedResult.response?.status, 404);
+      assertEquals(discoveryCalls, 1);
+      discoveryCalls = 0;
+      const dedicated = {
+        ...shared,
+        adapter: {
+          ...shared.adapter,
+          fs: { ...shared.adapter.fs, isMultiProjectMode: () => false },
+        },
+      } as typeof shared;
+      const result = await handler.handle(request(), dedicated);
+      assertEquals(await result.response?.json(), { error: "BROKER_UNAVAILABLE" });
+      assertEquals(result.response?.status, 503);
+      assertEquals(claimCalls, 0);
+      assertEquals(discoveryCalls, 0);
+    });
+  }
 });

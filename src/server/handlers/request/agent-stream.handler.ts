@@ -1863,7 +1863,8 @@ export class AgentStreamHandler extends BaseHandler {
       // Protocol version 2: consume the single-use dispatch admission while the
       // event cursor still equals the API's acknowledged position, before any
       // discovery, tool or model call.
-      if (payload.sourceProject && servesAccountAgentProtocolV2(ctx)) {
+      // A same-project publication carries only its exact entrypoint.
+      if ((payload.sourceProject || payload.agentEntrypoint) && servesAccountAgentProtocolV2(ctx)) {
         await claimAccountAgentDispatchAdmission({
           apiUrl: resolveVeryfrontApiBaseUrlFromHostEnv(),
           authToken: payload.credentials?.authToken ?? "",
@@ -1871,9 +1872,11 @@ export class AgentStreamHandler extends BaseHandler {
           projectId: terminalProjectId,
           runId: payload.runId,
           sourceIsBranch: payload.agentSource.type === "branch",
-          crossProjectWithoutInference: terminalProjectId !== payload.sourceProject.projectId &&
+          crossProjectWithoutInference: payload.sourceProject !== undefined &&
+            terminalProjectId !== payload.sourceProject.projectId &&
             !payload.credentials?.inferenceAuthToken,
           persistence: projectEventPersistence,
+          deadlineAt: payload.effectiveDeadlineAt,
           signal: req.signal,
           claim: this.deps.claimRunAdmission,
         });
