@@ -570,3 +570,62 @@ class RateLimitTests(unittest.TestCase):
         def public(url):raise rate_limited(url,headers={'X-RateLimit-Remaining':'4999'},message='Resource not accessible by integration')
         with self.assertRaises(HTTPError):
             publisher.witness_when_ready(VERSION,ENV,public,Facts().source,sleep=no_sleep)
+
+    def run_repeated(self,public,jitter=lambda:0.0):
+        waits=[];elapsed=[0]
+        def sleep(seconds):waits.append(seconds);elapsed[0]+=seconds
+        with contextlib.redirect_stderr(io.StringIO()):
+            result=publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,
+                                                wall=lambda:1796000000+elapsed[0],jitter=jitter)
+        return result,waits
+
+    def limited_then_served(self,limited_attempts,headers,message='You have exceeded a secondary rate limit.'):
+        facts=Facts();attempts=[]
+        def public(url):
+            attempts.append(url)
+            if len(attempts)<=limited_attempts:raise rate_limited(url,headers=headers,message=message)
+            return facts.public(url)
+        return public
+
+    def test_repeated_secondary_limits_back_off_exponentially_with_jitter(self):
+        result,waits=self.run_repeated(self.limited_then_served(3,{}),jitter=lambda:0.5)
+        self.assertEqual(result['release']['package_source_revision'],SOURCE)
+        # 60, then double plus an eighth (half of the quarter jitter bound).
+        self.assertEqual(waits,[60,135,303])
+
+    def test_repeated_short_retry_after_is_honoured_and_still_grows(self):
+        _,waits=self.run_repeated(self.limited_then_served(4,{'Retry-After':'1'}))
+        self.assertEqual(waits,[1,2,4,8])
+        # A Retry-After longer than the backoff is honoured as named.
+        _,waits=self.run_repeated(self.limited_then_served(2,{'Retry-After':'50'}))
+        self.assertEqual(waits,[50,100])
+        # A long Retry-After after a short backoff is honoured in full.
+        facts=Facts();answers=[{},{'Retry-After':'500'}]
+        def mixed(url):
+            if answers:raise rate_limited(url,headers=answers.pop(0),message='You have exceeded a secondary rate limit.')
+            return facts.public(url)
+        _,waits=self.run_repeated(mixed)
+        self.assertEqual(waits,[60,500])
+
+    def test_repeated_secondary_limits_stop_at_the_retry_bound(self):
+        attempts=[]
+        def public(url):attempts.append(url);raise rate_limited(url,headers={'Retry-After':'1'},message='secondary rate limit')
+        waits=[];elapsed=[0]
+        def sleep(seconds):waits.append(seconds);elapsed[0]+=seconds
+        with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(HTTPError):
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,
+                                         wall=lambda:0,jitter=lambda:0.0)
+        self.assertEqual(len(waits),publisher.RATE_LIMIT_RETRIES)
+        self.assertEqual(len(attempts),publisher.RATE_LIMIT_RETRIES+1)
+
+    def test_secondary_backoff_stops_before_crossing_the_deadline(self):
+        attempts=[]
+        def public(url):attempts.append(url);raise rate_limited(url,message='You have exceeded a secondary rate limit.')
+        waits=[];elapsed=[0]
+        def sleep(seconds):waits.append(seconds);elapsed[0]+=seconds
+        with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(HTTPError):
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,
+                                         wall=lambda:0,jitter=lambda:0.0)
+        # 60+120+240+480 would end at 900 s, the deadline itself, so the fourth wait is refused.
+        self.assertEqual(waits,[60,120,240])
+        self.assertLess(sum(waits),15*60)

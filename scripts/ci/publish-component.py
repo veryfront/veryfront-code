@@ -13,6 +13,7 @@ from http.client import HTTPException
 import io
 import json
 import os
+import random
 from pathlib import Path
 import re
 import ssl
@@ -39,6 +40,10 @@ TRANSIENT_DELAYS=(5,10,20,40)
 # GitHub asks clients to wait at least this long after a secondary rate limit
 # that names no Retry-After.
 SECONDARY_LIMIT_WAIT=60
+# Rate-limit waits a witness takes before it refuses. A repeated secondary limit
+# doubles the previous wait and adds up to a quarter of it as jitter, as GitHub
+# asks of clients that keep meeting one.
+RATE_LIMIT_RETRIES=8
 # Response headers that name why GitHub refused or limited a read.
 LIMIT_HEADERS=('retry-after','x-ratelimit-limit','x-ratelimit-remaining','x-ratelimit-used',
                'x-ratelimit-reset','x-ratelimit-resource','x-accepted-github-permissions')
@@ -123,18 +128,28 @@ def refusal_reason(error):
 
 
 def rate_limit_wait(error,now):
-    # Seconds GitHub asks the client to wait before the next read, or None when
-    # the refusal is not a rate limit (for example a token or permission refusal).
+    # Seconds GitHub asks the client to wait before the next read and whether the
+    # limit is a secondary one, or None when the refusal is not a rate limit (for
+    # example a token or permission refusal).
     if error.code not in (403,429):return None
     detail=refusal_detail(error);headers=detail['headers'];message=(detail['message'] or '').lower()
     retry_after=headers.get('retry-after','')
-    if re.fullmatch(r'[0-9]{1,6}',retry_after):return max(1,int(retry_after))
+    if re.fullmatch(r'[0-9]{1,6}',retry_after):return max(1,int(retry_after)),True
     reset=headers.get('x-ratelimit-reset','')
     if headers.get('x-ratelimit-remaining')=='0' and re.fullmatch(r'[0-9]{1,12}',reset):
-        return max(1,int(reset)-int(now)+1)
-    if 'secondary rate limit' in message:return SECONDARY_LIMIT_WAIT
-    if 'rate limit' in message and error.code==429:return SECONDARY_LIMIT_WAIT
+        return max(1,int(reset)-int(now)+1),False
+    if 'secondary rate limit' in message:return SECONDARY_LIMIT_WAIT,True
+    if 'rate limit' in message and error.code==429:return SECONDARY_LIMIT_WAIT,True
     return None
+
+
+def secondary_backoff(named,previous,jitter):
+    # The first secondary limit waits what GitHub names. Each repeat waits at
+    # least that, and at least double the previous wait plus up to a quarter of
+    # it as jitter, so a run of short Retry-After answers still spreads out.
+    if previous is None:return named
+    grown=previous*2
+    return max(named,grown+int(grown*0.25*jitter()))
 
 
 def unique(pairs):
@@ -327,25 +342,29 @@ def witness(version,env,read_public=public_json,read_source=source_json,read_ass
 
 
 def witness_when_ready(version,env,read_public=public_json,read_source=source_json,
-                       clock=time.monotonic,sleep=time.sleep,read_asset=public_asset,wall=time.time):
+                       clock=time.monotonic,sleep=time.sleep,read_asset=public_asset,wall=time.time,
+                       jitter=random.random):
     # An unchanged-version main run can overtake the run publishing that version.
     # Wait only for absent public material, never for invalid release facts.
     # The observed publication gap was ten minutes; bound this wait to fifteen.
     # A server error or a transport failure says nothing about the release facts,
     # so the read-only witness is repeated a bounded number of times inside the
     # same deadline. A GitHub rate limit is waited out for the time GitHub names,
-    # only when that wait ends before the deadline. Every other status and every
-    # failed check refuses at once.
+    # a repeated secondary limit backs off exponentially with jitter, and a wait
+    # is taken only when it ends before the deadline and within the bounded
+    # number of rate-limit waits. Every other status and every failed check
+    # refuses at once.
     deadline=clock()+15*60
     ATTEMPT_BUDGET.update(deadline=deadline,clock=clock)
     try:
-        return witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset,wall)
+        return witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset,wall,jitter)
     finally:
         ATTEMPT_BUDGET.clear()
 
 
-def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset,wall=time.time):
-    transient=0
+def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset,wall=time.time,
+                  jitter=random.random):
+    transient=0;limited=0;secondary_wait=None
     while True:
         try:
             return witness(version,env,read_public,read_source,read_asset)
@@ -357,9 +376,12 @@ def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_
                 sleep(min(30,remaining))
                 if clock()>=deadline:raise TimeoutError('Code release material was not published within fifteen minutes') from None
                 continue
-            wait=rate_limit_wait(error,wall())
-            if wait is not None:
-                if clock()+wait>=deadline:raise
+            limit=rate_limit_wait(error,wall())
+            if limit is not None:
+                wait,secondary=limit
+                if secondary:wait=secondary_wait=secondary_backoff(wait,secondary_wait,jitter)
+                limited+=1
+                if limited>RATE_LIMIT_RETRIES or clock()+wait>=deadline:raise
                 print('Waiting '+str(wait)+' s for the GitHub API rate limit ('+refusal_reason(error)+')',file=sys.stderr)
                 sleep(wait)
                 continue
