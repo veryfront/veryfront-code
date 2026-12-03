@@ -1,21 +1,27 @@
+/**
+ * `veryfront link <slug>` and the stale-link recovery in `veryfront up`: both
+ * rewrite `.veryfront/project.json` in a real directory, so they run here
+ * rather than as unit tests.
+ */
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { join } from "veryfront/platform/path";
 import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
-import { COMMANDS } from "../../help/command-definitions.ts";
-import { resetInteractiveMode, setNonInteractive } from "../../shared/interactive.ts";
-import { readPushReceipt, writePushReceipt } from "../../shared/deployment-provenance.ts";
+import { COMMANDS } from "../../../../cli/help/command-definitions.ts";
+import { resetInteractiveMode, setNonInteractive } from "../../../../cli/shared/interactive.ts";
+import { readPushReceipt, writePushReceipt } from "../../../../cli/shared/deployment-provenance.ts";
 import {
   type DeployProject,
   type DeployProjectRequest,
   resolveBootstrapPush,
-} from "../../shared/deployment/deploy-project.ts";
-import type { LiveSourceResult } from "../../shared/deployment/result.ts";
-import { upCommand } from "../up/command.ts";
-import { linkCommand, parseLinkArgs } from "./command.ts";
+} from "../../../../cli/shared/deployment/deploy-project.ts";
+import type { LiveSourceResult } from "../../../../cli/shared/deployment/result.ts";
+import { upCommand } from "../../../../cli/commands/up/command.ts";
+import { linkCommand, parseLinkArgs } from "../../../../cli/commands/link/command.ts";
 
 const API_URL = "https://api.link.test";
 
@@ -54,7 +60,7 @@ async function withStaleLinkedDir(run: (projectDir: string) => Promise<void>): P
     (name) => [name, Deno.env.get(name)] as const,
   );
   const savedSlug = Deno.env.get("VERYFRONT_PROJECT_SLUG");
-  const projectDir = await Deno.makeTempDir();
+  const projectDir = await makeTempDir();
   const originalLog = console.log;
   const originalWarn = console.warn;
   const originalError = console.error;
@@ -202,7 +208,7 @@ describe("veryfront link", () => {
             () => linkCommand({ projectDir, projectSlug: "someone-elses-app" }),
           ),
         VeryfrontError,
-      );
+      ) as VeryfrontError;
 
       assertEquals(error.slug, "resource-not-found");
       assertStringIncludes(error.detail ?? "", "someone-elses-app");
@@ -221,7 +227,7 @@ describe("veryfront link", () => {
             () => linkCommand({ projectDir, projectSlug: "../other" }),
           ),
         VeryfrontError,
-      );
+      ) as VeryfrontError;
 
       assertEquals(error.slug, "invalid-argument");
       assertEquals(lookups, []);
@@ -339,7 +345,7 @@ describe("veryfront up with a stale project link", () => {
               },
             })),
         VeryfrontError,
-      );
+      ) as VeryfrontError;
 
       assertEquals(error.slug, "project-link-stale");
       assertStringIncludes(error.suggestion ?? "", "veryfront link <slug>");
@@ -362,7 +368,7 @@ describe("veryfront up with a stale project link", () => {
               prompt: () => Promise.resolve(""),
             })),
         VeryfrontError,
-      );
+      ) as VeryfrontError;
 
       assertEquals(error.slug, "project-link-stale");
       assertEquals(requests.length, 1);
