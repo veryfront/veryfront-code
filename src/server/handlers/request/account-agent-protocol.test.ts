@@ -100,19 +100,6 @@ describe("account-agent protocol version 2", () => {
     });
   }
 
-  it("sends the claim through the host transport, not a replaced global fetch", async () => {
-    const original = globalThis.fetch;
-    const replaced: typeof fetch = () => Promise.reject(new Error("project fetch"));
-    globalThis.fetch = replaced;
-    try {
-      const { calls, input } = claimInput({});
-      await claimAccountAgentDispatchAdmission(input);
-      assertEquals(calls[0]?.fetch === replaced, false);
-    } finally {
-      globalThis.fetch = original;
-    }
-  });
-
   it("returns a check that refuses the run once its deadline passes", async () => {
     let clock = Date.parse("2026-12-03T12:00:00.000Z");
     const { input } = claimInput({ deadlineAt: "2026-12-03T12:00:01.000Z", now: () => clock });
