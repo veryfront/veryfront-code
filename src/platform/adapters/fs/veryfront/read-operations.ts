@@ -99,11 +99,12 @@ export class ReadOperations {
     cacheKey: string,
     snapshotVersion: number | undefined,
     invalidated: boolean,
+    pathGeneration: number,
   ): string {
     const token = currentRequestContext()?.token;
     const authority = token ? requestAuthorityFingerprint(token) : "adapter";
     return `${cacheKey}:authority:${authority}:snapshot:${snapshotVersion ?? "unknown"}:` +
-      `invalidated:${invalidated ? "yes" : "no"}`;
+      `invalidated:${invalidated ? "yes" : "no"}:path:${pathGeneration}`;
   }
 
   private syncRequestBranchScope(): string | null | undefined {
@@ -415,7 +416,13 @@ export class ReadOperations {
       fileCachePrefix !== undefined &&
       ((this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false) ||
         isReadPathInvalidated(this.contextProvider, ctx, normalizedPath));
-    const inFlightKey = this.getInFlightKey(cacheKey, snapshotVersion, isInvalidated());
+    // A file poke keeps the snapshot version, so each one needs its own key.
+    const inFlightKey = this.getInFlightKey(
+      cacheKey,
+      snapshotVersion,
+      isInvalidated(),
+      this.contextProvider?.getPathInvalidationGeneration?.(ctx, normalizedPath) ?? 0,
+    );
     if (signal === undefined) {
       const existingEntry = this.inFlightRequests.get(inFlightKey);
       if (existingEntry) {

@@ -21,6 +21,13 @@ interface PathInvalidationMark {
  */
 const pendingPathInvalidations = new Map<string, Map<string, Set<PathInvalidationMark>>>();
 
+/**
+ * The newest invalidation of each file, by source. Kept after the mark is
+ * released, so a read cannot join a request that started before the mark.
+ */
+const pathGenerations = new Map<string, Map<string, { generation: number; startedAt: number }>>();
+let lastPathGeneration = 0;
+
 function cleanupStaleInvalidations(): void {
   const now = Date.now();
 
@@ -48,6 +55,14 @@ function cleanupStaleInvalidations(): void {
         removePathMark(source, path, mark);
       }
     }
+  }
+
+  // No deduplicated request stays joinable this long.
+  for (const [source, paths] of pathGenerations) {
+    for (const [path, { startedAt }] of paths) {
+      if (now - startedAt > STALE_INVALIDATION_THRESHOLD_MS) paths.delete(path);
+    }
+    if (paths.size === 0) pathGenerations.delete(source);
   }
 
   if (staleEntries.length === 0) return;
@@ -80,12 +95,17 @@ export function addPendingPathInvalidations(
   const markedPaths = [...projectPaths];
   const paths = pendingPathInvalidations.get(source) ??
     new Map<string, Set<PathInvalidationMark>>();
+  const generations = pathGenerations.get(source) ??
+    new Map<string, { generation: number; startedAt: number }>();
+  const generation = ++lastPathGeneration;
   for (const path of markedPaths) {
+    generations.set(path, { generation, startedAt: mark.startedAt });
     const marks = paths.get(path) ?? new Set<PathInvalidationMark>();
     marks.add(mark);
     paths.set(path, marks);
   }
   if (paths.size > 0) pendingPathInvalidations.set(source, paths);
+  if (generations.size > 0) pathGenerations.set(source, generations);
 
   return () => {
     for (const path of markedPaths) removePathMark(source, path, mark);
@@ -96,6 +116,19 @@ export function addPendingPathInvalidations(
 export function getPendingPathInvalidations(source: string): string[] {
   cleanupStaleInvalidations();
   return Array.from(pendingPathInvalidations.get(source)?.keys() ?? []);
+}
+
+/**
+ * The newest recent invalidation of this file, or of a file this extensionless
+ * path may name; 0 when there is none. Never repeats for a later invalidation.
+ */
+export function getPathInvalidationGeneration(source: string, path: string): number {
+  cleanupStaleInvalidations();
+  let newest = 0;
+  for (const [invalidated, { generation }] of pathGenerations.get(source) ?? []) {
+    if (generation > newest && namesInvalidatedFile([invalidated], path)) newest = generation;
+  }
+  return newest;
 }
 
 /** Whether `path` is an invalidated file, or that file without its extension. */
@@ -219,5 +252,6 @@ export function getInvalidationDebugState(): {
 export function clearAllPendingInvalidations(): void {
   pendingInvalidations.clear();
   pendingPathInvalidations.clear();
+  pathGenerations.clear();
   totalBlockedReads = 0;
 }

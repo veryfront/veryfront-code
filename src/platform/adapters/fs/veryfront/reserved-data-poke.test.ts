@@ -668,6 +668,132 @@ describe("reserved data pokes", () => {
     }
   });
 
+  for (const released of [false, true]) {
+    const when = released ? "after the marks are released" : "while the file is marked";
+    it(`does not join a read from before the latest data poke ${when}`, async () => {
+      const harness = await createHarness({
+        initialFiles: [AGENT_SOURCE, { path: NOTE_PATH, version_id: "n0" }],
+      });
+      try {
+        const { adapter } = harness;
+        const client = (adapter as unknown as {
+          client: { getFileContent: (path: string) => Promise<string> };
+        }).client;
+        const replies: PromiseWithResolvers<string>[] = [];
+        client.getFileContent = () => {
+          const reply = Promise.withResolvers<string>();
+          replies.push(reply);
+          return reply.promise;
+        };
+        const source = buildFileCacheKeyPrefix(MAIN_CONTEXT);
+        const release: Array<() => void> = [];
+        if (!released) release.push(addPendingPathInvalidations(source, [NOTE_PATH]));
+        const before = adapter.readFile(NOTE_PATH);
+        await waitFor(() => Promise.resolve(replies.length === 1), 2_000);
+
+        release.push(addPendingPathInvalidations(source, [NOTE_PATH]));
+        if (released) { for (const done of release) done(); }
+        const after = adapter.readFile(NOTE_PATH);
+        const joined = adapter.readFile(NOTE_PATH);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assertEquals(replies.length, 2, "only reads of the same generation may share a request");
+        replies[1]!.resolve("after the second write");
+        replies[0]!.resolve("before the second write");
+        assertEquals(await before, "before the second write");
+        assertEquals(await after, "after the second write");
+        assertEquals(await joined, "after the second write");
+        for (const done of release) done();
+      } finally {
+        harness.dispose();
+      }
+    });
+  }
+
+  it("does not join an open read when a second data poke arrives", async () => {
+    const harness = await createHarness();
+    try {
+      const { adapter } = harness;
+      const patches = holdPatches(harness);
+      const client = (adapter as unknown as {
+        client: { getFileContent: (path: string) => Promise<string> };
+      }).client;
+      const first = Promise.withResolvers<string>();
+      let reads = 0;
+      client.getFileContent = () => ++reads === 1 ? first.promise : Promise.resolve("second");
+      harness.poke([NOTE_PATH]);
+      const before = adapter.readFile(NOTE_PATH);
+      await waitFor(() => Promise.resolve(reads === 1), 2_000);
+      await patches.started(1);
+      harness.poke([NOTE_PATH]);
+      const after = adapter.readFile(NOTE_PATH);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      first.resolve("first");
+      assertEquals(await after, "second");
+      assertEquals(await before, "first");
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  const lookups: Array<[string, number, (adapter: VeryfrontFSAdapter) => Promise<unknown>]> = [
+    ["readdir", 1, async (adapter) => (await adapter.readdir("knowledge/churn")).length === 0],
+    ["resolveFile", 1, async (adapter) => await adapter.resolveFile(NOTE_PATH) === null],
+    ["exists of the file", 1, async (adapter) => !(await adapter.exists(NOTE_PATH))],
+    ["exists of its folder", 1, async (adapter) => !(await adapter.exists("knowledge/churn"))],
+    ["readFile", 0, (adapter) => adapter.readFile(NOTE_PATH).then(() => false, () => true)],
+    [
+      "readFileBytes",
+      0,
+      (adapter) => adapter.readFileBytes(NOTE_PATH).then(() => false, () => true),
+    ],
+    [
+      "readOptionalTextFile",
+      0,
+      (adapter) => adapter.readOptionalTextFile(NOTE_PATH).then(() => false, () => true),
+    ],
+  ];
+  for (const [name, listings, isMissing] of lookups) {
+    it(`does not recover the source snapshot after a marked ${name} miss`, async () => {
+      const harness = await createHarness();
+      try {
+        const { adapter } = harness;
+        const patches = holdPatches(harness);
+        const missing = () =>
+          Promise.reject(Object.assign(new Error("Not Found"), { status: 404 }));
+        Object.assign((adapter as unknown as { client: object }).client, {
+          getFileContent: missing,
+          getFileContentBytesWithinLimit: missing,
+          getOptionalFileContent: missing,
+        });
+        harness.setListing([AGENT_SOURCE]);
+        harness.poke([NOTE_PATH]);
+        await patches.started(1);
+        const before = harness.listCalls();
+        const version = adapter.getSourceSnapshotVersion();
+        assertEquals(await isMissing(adapter), true);
+        assertEquals(harness.listCalls() - before, listings);
+        assertEquals(adapter.getSourceSnapshotVersion(), version);
+        assertEquals((await snapshotPaths(harness)).includes(NOTE_PATH), true);
+      } finally {
+        harness.dispose();
+      }
+    });
+  }
+
+  it("still recovers an empty listing while the whole source is invalidated", async () => {
+    const harness = await createHarness();
+    try {
+      const release = addOwnedPendingInvalidation(buildFileCacheKeyPrefix(MAIN_CONTEXT));
+      harness.setListing([AGENT_SOURCE]);
+      assertEquals(await harness.adapter.readdir("knowledge/churn"), []);
+      assertEquals(harness.listCalls() > 2, true);
+      assertEquals(await snapshotPaths(harness), [AGENT_SOURCE.path]);
+      release();
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it("drops a root folder while its last file is being deleted", async () => {
     const harness = await createHarness();
     try {

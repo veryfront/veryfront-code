@@ -50,6 +50,7 @@ import {
 } from "./cache-keys.ts";
 import {
   containsInvalidatedFile,
+  getPathInvalidationGeneration,
   getPendingPathInvalidations,
   isPrefixBeingInvalidated,
   namesInvalidatedFile,
@@ -952,7 +953,12 @@ async function computeSourceSnapshotFingerprint(
   return IntrinsicReflectApply(HashPrototypeDigest, fingerprintHash, ["hex"]) as string;
 }
 
+/** Which lookups an operation that fails with not-found answers from the API. */
+type BranchLookupKind = "read" | "stat";
+
 interface BranchSnapshotRecoveryOptions<T> {
+  /** Defaults to "read". */
+  lookup?: BranchLookupKind;
   isRecoverableMissResult?: (result: T) => boolean;
   requirePendingSourceInvalidation?: boolean;
   signal?: AbortSignal;
@@ -1407,6 +1413,13 @@ export class VeryfrontFSAdapter implements FSAdapter {
       isPersistentCacheInvalidated: (prefix: string) => this.#isPersistentCacheInvalidated(prefix),
       getInvalidatedPaths: (context: ResolvedContentContext | null | undefined) =>
         this.#getInvalidatedPaths(context),
+      getPathInvalidationGeneration: (
+        context: ResolvedContentContext | null | undefined,
+        path: string,
+      ) =>
+        context?.sourceType === "branch"
+          ? getPathInvalidationGeneration(buildFileCacheKeyPrefix(context), path)
+          : 0,
       isReleaseBeingInvalidated: (releaseId: string) =>
         this.#isPersistentCacheInvalidated(
           buildFileCacheKeyPrefix({
@@ -1747,15 +1760,18 @@ export class VeryfrontFSAdapter implements FSAdapter {
       : [];
   }
 
-  /** Whether a lookup of `path` may miss because its source or file is being invalidated. */
-  #isLookupInvalidated(path: string): boolean {
-    const context = this.getEffectiveContentContext();
-    if (this.#isPersistentCacheInvalidated(buildFileCacheKeyPrefix(context))) return true;
-    const invalidatedPaths = this.#getInvalidatedPaths(context);
+  /**
+   * Whether `operation` on this path bypasses every cached listing because the
+   * file it names, or one below it, is being invalidated on its own.
+   */
+  #isPathLookupCurrent(path: string, operation: BranchLookupKind): boolean {
+    const invalidatedPaths = this.#getInvalidatedPaths(this.getEffectiveContentContext());
     if (invalidatedPaths.length === 0) return false;
     const normalizedPath = this.normalizer.normalize(path);
-    return namesInvalidatedFile(invalidatedPaths, normalizedPath) ||
-      containsInvalidatedFile(invalidatedPaths, normalizedPath);
+    return operation === "stat"
+      ? invalidatedPaths.includes(normalizedPath) ||
+        containsInvalidatedFile(invalidatedPaths, normalizedPath)
+      : namesInvalidatedFile(invalidatedPaths, normalizedPath);
   }
 
   private shouldBackgroundPregenerateStyles(): boolean {
@@ -1847,7 +1863,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
     if (!options?.isRecoverableMissResult?.(result)) return false;
     if (
       options.requirePendingSourceInvalidation &&
-      !this.#isLookupInvalidated(path)
+      !this.#isPersistentCacheInvalidated(
+        buildFileCacheKeyPrefix(this.getEffectiveContentContext()),
+      )
     ) {
       return false;
     }
@@ -1915,6 +1933,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
     operation: () => Promise<T>,
     options?: BranchSnapshotRecoveryOptions<T>,
   ): Promise<T> {
+    // Checked first: a mark added later may not have reached the lookup.
+    const lookedUpCurrent = this.#isPathLookupCurrent(path, options?.lookup ?? "read");
     try {
       const result = await operation();
       if (!this.#shouldRecoverBranchMissResult(path, result, options)) return result;
@@ -1945,6 +1965,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // listing for other root spellings while invalidation keeps the index bypassed.
       if (isNotFoundLikeError(error) && this.#canReuseConfigAbsenceProof(normalizedPath)) {
         throw createNotFoundLikeError(normalizedPath);
+      }
+      // The API just answered for this path, so listing again adds nothing.
+      if (
+        lookedUpCurrent &&
+        !this.#isPersistentCacheInvalidated(
+          buildFileCacheKeyPrefix(this.getEffectiveContentContext()),
+        )
+      ) {
+        throw error;
       }
       if (!this.#shouldRecoverBranchMiss(path, error)) throw error;
 
@@ -3062,13 +3091,17 @@ export class VeryfrontFSAdapter implements FSAdapter {
 
   async stat(path: string): Promise<FileInfo> {
     await this.#ensureInitialized();
-    return this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path));
+    return this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path), {
+      lookup: "stat",
+    });
   }
 
   async exists(path: string): Promise<boolean> {
     await this.#ensureInitialized();
     try {
-      await this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path));
+      await this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path), {
+        lookup: "stat",
+      });
       return true;
     } catch {
       // Existence probes report any failed lookup as absent, preserving their boolean contract.
