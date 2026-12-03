@@ -24,6 +24,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { rendererLogger as logger } from "#veryfront/utils";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
 import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -1183,11 +1184,16 @@ export class RenderPipeline {
     const timing: Record<string, number> = {};
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
-    const dependencySnapshot = await resolveDependencyPinningSnapshot(
-      dependencyPinningSource,
-      options?.dependencyPinningCacheKey,
-      options?.dependencyPinningDependencies,
-      options?.dependencyPinningConfiguredVersions,
+    // Package metadata reads may stall. Other renders can share that work, so
+    // an aborted request stops waiting without cancelling it.
+    const dependencySnapshot = await awaitAbortable(
+      resolveDependencyPinningSnapshot(
+        dependencyPinningSource,
+        options?.dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
+      ),
+      options?.abortSignal,
     );
     const dependencyPinningCacheKey = dependencySnapshot.cacheKey;
     options = {
@@ -1286,11 +1292,16 @@ export class RenderPipeline {
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
-    const dependencySnapshot = await resolveDependencyPinningSnapshot(
-      dependencyPinningSource,
-      options?.dependencyPinningCacheKey,
-      options?.dependencyPinningDependencies,
-      options?.dependencyPinningConfiguredVersions,
+    // Package metadata reads may stall. Other renders can share that work, so
+    // an aborted request stops waiting without cancelling it.
+    const dependencySnapshot = await awaitAbortable(
+      resolveDependencyPinningSnapshot(
+        dependencyPinningSource,
+        options?.dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
+      ),
+      options?.abortSignal,
     );
     options = {
       ...options,
@@ -1477,6 +1488,8 @@ export class RenderPipeline {
           : [],
       };
     } catch (error) {
+      // A cancelled request must fail here, not continue with empty metadata.
+      throwIfAborted(options?.abortSignal);
       renderPipelineLog.error("Frontmatter/headings extraction failed", {
         slug,
         error: error instanceof Error ? error.message : String(error),
@@ -1588,6 +1601,8 @@ export class RenderPipeline {
       if (css) cachePageCss(cssCacheKey, css);
       return { css, cssAction, cssError: undefined };
     } catch (error) {
+      // A cancelled request must fail, not resolve with a CSS error.
+      throwIfAborted(options?.abortSignal);
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
       // This allows clients to show a warning or fall back gracefully.
