@@ -37,6 +37,7 @@ const hostGetPrototypeOf = Object.getPrototypeOf;
 const hostGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const hostIsPrototypeOf = Object.prototype.isPrototypeOf;
 const hostToLowerCase = String.prototype.toLowerCase;
+const hostRegExpExec = RegExp.prototype.exec;
 const hostFSWrapperPrototype = FSAdapterWrapper.prototype;
 const hostFSWrapperIsMultiProject = hostFSWrapperPrototype.isMultiProjectMode;
 const hostMultiProjectPrototype = MultiProjectFSAdapter.prototype;
@@ -196,7 +197,8 @@ function admissionFailure(status: number): BrokerIngressError {
   return new BrokerIngressError(503, "BROKER_UNAVAILABLE");
 }
 
-function cancelBody(response: Response): void {
+/** Cancel a response nobody will read, through native methods only. */
+export function cancelBody(response: Response): void {
   const body = hostApply(hostResponseBody, response, []) as ReadableStream | null;
   if (body === null) return;
   const reader = hostApply(hostGetReader, body, []) as ReadableStreamDefaultReader;
@@ -251,10 +253,24 @@ function readBoundedBody(
   step();
 }
 
+// The UUID forms the shared receipt schema accepts.
+const UUID_PATTERN =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|0{8}-(?:0{4}-){3}0{12}|f{8}-(?:f{4}-){3}f{12})$/i;
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" &&
+    hostApply(hostRegExpExec, UUID_PATTERN, [value]) !== null;
+}
+
 /** UUIDs name the same record in any letter case. */
-function sameUuid(received: unknown, expected: string): boolean {
-  return typeof received === "string" &&
+export function sameProjectId(received: unknown, expected: unknown): boolean {
+  return typeof received === "string" && typeof expected === "string" &&
     hostApply(hostToLowerCase, received, []) === hostApply(hostToLowerCase, expected, []);
+}
+
+/** Both values must be UUIDs, as in the shared receipt schema. */
+function sameUuid(received: unknown, expected: string): boolean {
+  return isUuid(received) && sameProjectId(received, expected);
 }
 
 function isBoundedInteger(value: unknown, min: number, max: number): boolean {
@@ -428,8 +444,13 @@ export interface DeadlineGuard {
   /**
    * Settle with the guard's refusal once the deadline passes or the request
    * ends before `work` does: 409 BROKER_RUN_NOT_ACTIVE or 503 BROKER_UNAVAILABLE.
+   * `settled` runs once `work` itself settles. `dropped` tells it the refusal
+   * won, so it must dispose of `value`, which no caller will receive.
    */
-  race<T>(work: Promise<T>): Promise<T>;
+  race<T>(
+    work: Promise<T>,
+    settled?: (value: T | undefined, dropped: boolean) => void,
+  ): Promise<T>;
   /** Cancel again, for a run registered after the guard fired. */
   repeatCancellation(): void;
   /** Disarm the guard. */
@@ -529,12 +550,20 @@ function armDeadlineGuard(
     assertActive() {
       if (refusal !== undefined) throw refusal;
     },
-    race<T>(work: Promise<T>): Promise<T> {
+    race<T>(
+      work: Promise<T>,
+      settled: (value: T | undefined, dropped: boolean) => void = ignore,
+    ): Promise<T> {
       return new HostPromise<T>((resolve, reject) => {
         observe(work, (value) => {
-          if (refusal !== undefined) reject(refusal);
+          const dropped = refusal !== undefined;
+          if (dropped) reject(refusal);
           else resolve(value);
-        }, reject);
+          settled(value, dropped);
+        }, (reason) => {
+          reject(reason);
+          settled(undefined, refusal !== undefined);
+        });
         observe(expiry, ignore, reject);
       });
     },

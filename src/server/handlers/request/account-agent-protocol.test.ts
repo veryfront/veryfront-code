@@ -12,6 +12,7 @@ import {
   createForwardClock,
   ownFunction,
   requireAdmittedDispatch,
+  sameProjectId,
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
 import { createControlPlaneSignature } from "./internal-agent-run.test-helpers.ts";
@@ -267,6 +268,31 @@ describe("account-agent protocol version 2", () => {
     clock += 2 * 60 * 60 * 1_000;
     await cancelled.promise;
     assertEquals(guard.passed, true);
+  });
+
+  it("reports when abandoned work settles so its result can be discarded", async () => {
+    const { input } = claimInput({
+      deadlineAt: new Date(Date.now() + 20).toISOString(),
+      now: () => Date.now(),
+    });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    const guard = admitted.armDeadline(() => {});
+    const work = Promise.withResolvers<string>();
+    const outcomes: unknown[] = [];
+    await assertRejects(
+      () => guard.race(work.promise, (value, dropped) => outcomes.push([value, dropped])),
+      BrokerIngressError,
+    );
+    assertEquals(outcomes, []);
+    work.resolve("late");
+    await work.promise;
+    assertEquals(outcomes, [["late", true]]);
+  });
+
+  it("compares project IDs in any letter case", () => {
+    assertEquals(sameProjectId("ABCDEF11", "abcdef11"), true);
+    assertEquals(sameProjectId("abcdef11", "abcdef12"), false);
+    assertEquals(sameProjectId(undefined, undefined), false);
   });
 
   it("stops preparation when the control-plane request ends", async () => {
@@ -657,6 +683,29 @@ describe("account-agent admission claim with host intrinsics", () => {
       assertEquals(error.status, 403);
     });
   }
+
+  it("refuses a dispatch nonce that is not a UUID even when the token carries the same value", async () => {
+    const terminalAuthToken = `header.${
+      btoa(JSON.stringify({
+        runId: "run-owned",
+        canonicalRunId,
+        dispatchNonce: "not-a-uuid",
+        tokenUse: "run_event_writer",
+        writerPurpose: "current_run_terminal",
+      }))
+    }.signature`;
+    const value = receipt();
+    value.generation.dispatch_nonce = "not-a-uuid";
+    const error = await assertRejects(
+      () =>
+        claimWithHostIntrinsics(
+          { ...claim(), terminalAuthToken },
+          () => Promise.resolve(Response.json(value)),
+        ),
+      BrokerIngressError,
+    ) as BrokerIngressError;
+    assertEquals(error.status, 403);
+  });
 
   it("accepts the same project in another letter case", async () => {
     const upper = "ABCDEF11-1111-4111-8111-111111111111";

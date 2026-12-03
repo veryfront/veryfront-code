@@ -218,11 +218,13 @@ import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import {
   type AdmittedDispatch,
+  cancelBody,
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
   type DeadlineGuard,
   ownFunction,
   requireAdmittedDispatch,
+  sameProjectId,
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
 
@@ -1805,6 +1807,8 @@ export class AgentStreamHandler extends BaseHandler {
     // released when its response ends, or here if no response takes them over.
     const platformSources = createRemoteToolSourceOwner();
     let platformSourcesReleaseDeferred = false;
+    // Work the deadline cut off keeps its sources until it settles.
+    let racedWorkPending = false;
     let deadlineGuard: DeadlineGuard | undefined;
     const releasePlatformSources = () => {
       platformSources.dispose().catch((cleanupError: unknown) => {
@@ -1898,6 +1902,7 @@ export class AgentStreamHandler extends BaseHandler {
       // Branch runs that select an exact entrypoint are not publications.
       const isPublicationDispatch = payload.sourceProject !== undefined ||
         (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
+      const cancelStartedRun = captureRunCanceller(this.deps.sessionManager);
       let admittedDispatch: AdmittedDispatch | undefined;
       if (
         isPublicationDispatch && !payload.managedRecoveryAdmission &&
@@ -1914,10 +1919,11 @@ export class AgentStreamHandler extends BaseHandler {
             runId: payload.runId,
             sourceIsBranch: payload.agentSource.type === "branch",
             crossProjectWithoutInference: payload.sourceProject !== undefined &&
-              terminalProjectId !== payload.sourceProject.projectId &&
+              !sameProjectId(terminalProjectId, payload.sourceProject.projectId) &&
               !payload.credentials?.inferenceAuthToken,
             crossProjectWithoutSource: payload.sourceProject !== undefined &&
-              terminalProjectId !== payload.sourceProject.projectId && !sourceAuthToken,
+              !sameProjectId(terminalProjectId, payload.sourceProject.projectId) &&
+              !sourceAuthToken,
             persistence: projectEventPersistence,
             deadlineAt: payload.effectiveDeadlineAt,
             signal: req.signal,
@@ -1927,14 +1933,37 @@ export class AgentStreamHandler extends BaseHandler {
         // From admission on, the signed deadline cancels the run and aborts
         // preparation, even while config or discovery never settles.
         // The control-plane request ending stops preparation the same way.
-        const cancelRun = captureRunCanceller(this.deps.sessionManager);
-        deadlineGuard = admittedDispatch.armDeadline(() => cancelRun(payload.runId), req.signal);
+        deadlineGuard = admittedDispatch.armDeadline(
+          () => cancelStartedRun(payload.runId),
+          req.signal,
+        );
       }
       const preparationSignal = deadlineGuard
         ? joinPrivateAbortSignals(req.signal, deadlineGuard.signal)
         : req.signal;
-      const raceDeadline = <T>(work: Promise<T>): Promise<T> =>
-        deadlineGuard ? deadlineGuard.race(work) : work;
+      // A module already evaluating cannot be interrupted. Every later import,
+      // registry commit and execution step asserts the guard, and the abandoned
+      // work keeps its resources until it settles.
+      const discardResponse = (response: Response) => {
+        try {
+          cancelBody(response);
+        } catch (error) {
+          logger.warn("Unused agent stream response could not be cancelled", {
+            runId: payload.runId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      };
+      const raceDeadline = (work: Promise<HandlerResult>): Promise<HandlerResult> => {
+        if (!deadlineGuard) return work;
+        racedWorkPending = true;
+        return deadlineGuard.race(work, (result, dropped) => {
+          racedWorkPending = false;
+          if (!dropped) return;
+          if (result?.response) discardResponse(result.response);
+          releasePlatformSources();
+        });
+      };
       // Shared execution receives the control plane's run-bound invocation
       // credential for the consuming project. The source credential only reads
       // its pinned release: agent source, and the framework knowledge tool's
@@ -2236,41 +2265,49 @@ export class AgentStreamHandler extends BaseHandler {
         };
         await assertRecoveryActive();
         const started = await executeStream();
-        // A deadline cancellation that landed before the run was registered
-        // is repeated once the run exists; the guard then lives with the body.
-        deadlineGuard?.repeatCancellation();
-        let response = withResponseCleanup(started, releasePlatformSources, req.signal);
-        if (deadlineGuard) {
-          const guard = deadlineGuard;
-          response = withResponseCleanup(response, () => guard.stop(), req.signal);
+        let response = started;
+        try {
+          // A deadline cancellation that landed before the run was registered
+          // is repeated once the run exists; the guard then lives with the body.
+          deadlineGuard?.repeatCancellation();
+          response = withResponseCleanup(started, releasePlatformSources, req.signal);
+          if (deadlineGuard) {
+            const guard = deadlineGuard;
+            response = withResponseCleanup(response, () => guard.stop(), req.signal);
+          }
+          if (isSuccessfulAgentEventStream(response)) {
+            response = setResponseHeaders(response, [
+              [RUNTIME_ID_HEADER, runtimeIdentity.id],
+              [RUNTIME_NAME_HEADER, runtimeNameHeader],
+              [RUNTIME_MODE_HEADER, runtimeIdentity.mode],
+            ]);
+          }
+          logger.info("Internal agent stream response created", {
+            runId: payload.runId,
+            threadId: payload.threadId,
+            agentId: payload.agentId,
+            projectId: projectScopedContext.projectId,
+            projectSlug: projectScopedContext.projectSlug,
+          });
+          const runtimeOwnerInvokeUrl = await this.deps.resolveRuntimeOwnerInvokeUrl?.(req) ??
+            null;
+          const responseWithOwner = runtimeOwnerInvokeUrl
+            ? setResponseHeaders(response, [[
+              RUNTIME_OWNER_INVOKE_URL_HEADER,
+              runtimeOwnerInvokeUrl,
+            ]])
+            : response;
+          // The response body now owns the release and the deadline guard.
+          platformSourcesReleaseDeferred = true;
+          return this.respond(
+            applyBuilderHeaders(responseWithOwner, builder.headers),
+          );
+        } catch (error) {
+          // No caller receives this run's response, so stop what was started.
+          if (isSuccessfulAgentEventStream(started)) cancelStartedRun(payload.runId);
+          discardResponse(response);
+          throw error;
         }
-        if (isSuccessfulAgentEventStream(response)) {
-          response = setResponseHeaders(response, [
-            [RUNTIME_ID_HEADER, runtimeIdentity.id],
-            [RUNTIME_NAME_HEADER, runtimeNameHeader],
-            [RUNTIME_MODE_HEADER, runtimeIdentity.mode],
-          ]);
-        }
-        logger.info("Internal agent stream response created", {
-          runId: payload.runId,
-          threadId: payload.threadId,
-          agentId: payload.agentId,
-          projectId: projectScopedContext.projectId,
-          projectSlug: projectScopedContext.projectSlug,
-        });
-        const runtimeOwnerInvokeUrl = await this.deps.resolveRuntimeOwnerInvokeUrl?.(req) ??
-          null;
-        const responseWithOwner = runtimeOwnerInvokeUrl
-          ? setResponseHeaders(response, [[
-            RUNTIME_OWNER_INVOKE_URL_HEADER,
-            runtimeOwnerInvokeUrl,
-          ]])
-          : response;
-        // The response body now owns the release and the deadline guard.
-        platformSourcesReleaseDeferred = true;
-        return this.respond(
-          applyBuilderHeaders(responseWithOwner, builder.headers),
-        );
       };
 
       let sharedRegistryScope: string | null = null;
@@ -2458,7 +2495,7 @@ export class AgentStreamHandler extends BaseHandler {
       return this.respondToStreamFailure(error_, req, ctx, builder);
     } finally {
       if (!platformSourcesReleaseDeferred) {
-        releasePlatformSources();
+        if (!racedWorkPending) releasePlatformSources();
         deadlineGuard?.stop();
       }
       if (pendingRecovery) {
