@@ -907,6 +907,12 @@ export async function prepareHostedChatExecution<
     }
   }
 
+  if (budgetedContext?.droppedActiveSkill) {
+    historicalToolOutputCompactions.push(budgetedContext.droppedActiveSkill);
+    input.contextBudget?.logger?.debug?.("Hosted chat active skill dropped by compaction", {
+      toolOutputCompactions: [budgetedContext.droppedActiveSkill],
+    });
+  }
   if (budgetedContext?.eventPayload) {
     input.contextBudget?.logger?.debug?.("Hosted chat context compacted", {
       ...budgetedContext.diagnostics,

@@ -4119,8 +4119,9 @@ describe("hosted skill and tool discovery retention", () => {
     assertEquals(serialized.includes("Search again"), true);
     assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, undefined);
     assertEquals(
-      messages.flatMap((message) => message.parts).filter(isToolResultPart)
-        .some(hasTrustedPlatformPolicyToolResultPart),
+      messages.flatMap((message) => message.parts).some((part) =>
+        isToolResultPart(part) && hasTrustedPlatformPolicyToolResultPart(part)
+      ),
       false,
     );
     assertEquals(outputDiagnostics.map(({ toolCallId }) => toolCallId), ["find-tools"]);
@@ -4177,6 +4178,137 @@ describe("hosted skill and tool discovery retention", () => {
         [...callable, TOOL_SEARCH_TOOL_NAME],
       );
     }
+  });
+
+  // Run hosted preparation with a budget that forces the older turns into a summary.
+  async function prepareCompactedHostedChat(instructionChars: number, trusted = false) {
+    const instructions = `ACTIVE_SKILL_BODY ${"x".repeat(instructionChars)}`;
+    const messages: ChatUiMessage[] = [
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "Load the plan skill." }] },
+      {
+        id: "assistant-1",
+        role: "assistant",
+        parts: [{ type: "text", text: "SIBLING_TEXT ".repeat(400) }, {
+          type: "dynamic-tool",
+          toolName: "veryfront__load_skill",
+          toolCallId: "load-plan",
+          state: "output-available",
+          input: { skillId: "plan" },
+          output: { skillId: "plan", instructions, references: [], scripts: [] },
+        }],
+      },
+      { id: "user-2", role: "user", parts: [{ type: "text", text: "Older. ".repeat(4_000) }] },
+      { id: "assistant-2", role: "assistant", parts: [{ type: "text", text: "Recent answer." }] },
+      { id: "user-3", role: "user", parts: [{ type: "text", text: "Continue." }] },
+    ];
+    const originalFetch = globalThis.fetch;
+    const eventBodies: string[] = [];
+    globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      if (!input.toString().endsWith("/events")) {
+        return Promise.resolve(new Response("{}", { status: 404 }));
+      }
+      eventBodies.push(String(observeFetchRequestInit(init).body ?? "{}"));
+      return Promise.resolve(Response.json({
+        latest_event_id: 4,
+        latest_external_event_sequence: 3,
+        appended_count: 1,
+        run: {
+          run_id: "10000000-0000-4000-8000-000000000005",
+          conversation_id: "11111111-1111-4111-a111-111111111111",
+          latest_event_id: 4,
+          latest_external_event_sequence: 3,
+        },
+      }));
+    };
+    const result = await prepareHostedChatExecution({
+      request: createParsedHostedChatRequest({
+        messages,
+        runEventAppendToken: "run-event-service-token",
+        conversationId: "11111111-1111-4111-a111-111111111111",
+        projectId: "project-1",
+        validatedContext: {
+          conversationId: "11111111-1111-4111-a111-111111111111",
+          projectId: "project-1",
+          branchId: "branch-1",
+        },
+        durableRootRun: {
+          runId: "10000000-0000-4000-8000-000000000005",
+          messageId: "message-1",
+          latestEventId: 3,
+          latestExternalEventSequence: 2,
+        },
+        ...(trusted ? { serverResolvedTrustedHostedHistoryMessageIds: ["assistant-1"] } : {}),
+      }),
+      agentConfig: { id: "agent-1", model: "anthropic/claude-sonnet-4-6" },
+      apiUrl: "https://api.example.com",
+      abortSignal: new AbortController().signal,
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Agent instructions",
+      contextBudget: {
+        tokenBudget: 5_000,
+        reserveTokens: 500,
+        recentTailTokens: 20,
+        maxSummaryTokens: 100,
+        now: () => 1,
+        summaryGenerator: () => ({ text: "Older context summarized." }),
+      },
+      createRuntime: (options) =>
+        Promise.resolve({
+          runtimeKind: "framework",
+          modelId: options.model ?? "anthropic/claude-sonnet-4-6",
+          cleanup: () => Promise.resolve(),
+          agent: {
+            stream: () =>
+              Promise.resolve({
+                steps: Promise.resolve([]),
+                toUIMessageStream: async function* () {},
+              }),
+          },
+        }),
+    }).finally(() => {
+      globalThis.fetch = originalFetch;
+    });
+    assertEquals(eventBodies.length, 1);
+    assertEquals(eventBodies[0]!.includes("ACTIVE_SKILL_BODY"), false);
+    assertEquals(result.contextBudgetDiagnostics?.compacted, true);
+    assertEquals((result.contextBudgetDiagnostics?.tokensAfter ?? Infinity) <= 4_500, true);
+    return result;
+  }
+
+  it("keeps the active skill pair through hosted context compaction", async () => {
+    for (const trusted of [false, true]) {
+      const result = await prepareCompactedHostedChat(5_000, trusted);
+      const serialized = JSON.stringify(result.finalMessages);
+      assertEquals(serialized.includes(`ACTIVE_SKILL_BODY ${"x".repeat(5_000)}`), true);
+      assertEquals(serialized.includes("SIBLING_TEXT"), false);
+      assertEquals(
+        result.finalMessages.flatMap((message) =>
+          message.parts.flatMap((part) =>
+            "toolCallId" in part ? [`${message.role}:${part.type}:${part.toolCallId}`] : []
+          )
+        ),
+        ["assistant:tool-call:load-plan", "tool:tool-result:load-plan"],
+      );
+      assertEquals(result.finalMessages.at(-1)?.id, "user-3");
+      assertEquals(
+        hydrateActiveSkillStateFromMessages(result.finalMessages).activeSkillId,
+        trusted ? "plan" : undefined,
+      );
+      assertEquals(result.historicalToolOutputCompactions, undefined);
+    }
+  });
+
+  it("reports an active skill that cannot fit the hosted context budget", async () => {
+    const result = await prepareCompactedHostedChat(30_000);
+    assertEquals(JSON.stringify(result.finalMessages).includes("ACTIVE_SKILL_BODY"), false);
+    assertEquals(
+      result.historicalToolOutputCompactions?.map(({ toolCallId, reason }) => ({
+        toolCallId,
+        reason,
+      })),
+      [{ toolCallId: "load-plan", reason: "active_skill_over_token_budget" }],
+    );
   });
 
   it("returns and logs output compaction diagnostics from hosted execution", async () => {

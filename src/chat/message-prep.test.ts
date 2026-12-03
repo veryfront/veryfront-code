@@ -9,7 +9,10 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatToolResultPart, ChatUiMessage, ProviderModelMessage } from "./types.ts";
-import { withProviderModelMessageSourceId } from "./conversation.ts";
+import {
+  getProviderModelMessageSourceId,
+  withProviderModelMessageSourceId,
+} from "./conversation.ts";
 import { repairToolPairsForPreparation } from "./provider-message-tool-pair-repair.ts";
 import type {
   HistoricalToolInputCompactionDiagnostic,
@@ -3426,6 +3429,99 @@ describe("active skill retention", () => {
         message.content.some((part) => part.type === "tool-call" && part.toolCallId === "active")
       ),
     );
+  });
+
+  it("keeps the skill pair but not large parallel calls beside it", () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const [request, , result] = toolTurn(
+      "active",
+      "load_skill",
+      skillOutput("ACTIVE_SKILL", 9_000),
+    );
+    assert(result?.role === "tool");
+    const compacted = compactForStep(
+      [
+        request!,
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "PARALLEL_TEXT ".repeat(60_000) },
+            { type: "tool-call", toolCallId: "other", toolName: "other_tool", input: {} },
+            { type: "tool-call", toolCallId: "active", toolName: "load_skill", input: {} },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "other",
+              toolName: "other_tool",
+              output: { type: "text", value: "done" },
+            },
+            ...result.content,
+          ],
+        },
+        followUp,
+      ],
+      0,
+      { historicalToolInputRetention: { outputDiagnostics }, requireBudgetFit: true },
+    );
+    const parts = compacted.flatMap((message) =>
+      Array.isArray(message.content) ? message.content.map((part) => ({ ...part })) : []
+    );
+    assertEquals(
+      parts.flatMap((part) => "toolCallId" in part ? [`${part.type}:${part.toolCallId}`] : []),
+      ["tool-call:active", "tool-result:active"],
+    );
+    assertStringIncludes(JSON.stringify(compacted), `ACTIVE_SKILL:${"x".repeat(9_000)}`);
+    assertEquals(
+      JSON.stringify(compacted).includes("PARALLEL_TEXT PARALLEL_TEXT ".repeat(20)),
+      false,
+    );
+    assertEquals(outputDiagnostics.map((entry) => entry.reason), []);
+  });
+
+  it("does not leave a partial replay anchor when it keeps only the skill pair", () => {
+    const messages = [
+      userReplayMessage("Load the plan.", "user-1"),
+      assistantReplayMessage([
+        { type: "text", text: "PARALLEL_TEXT ".repeat(60_000) },
+        dynamicToolReplayPart("active", "load_skill", { skillId: "plan" }, "output-available", {
+          skillId: "plan",
+          instructions: `ACTIVE_SKILL:${"x".repeat(9_000)}`,
+        }),
+      ]),
+      userReplayMessage("Continue.", "user-2"),
+    ] as unknown as ChatUiMessage[];
+    const anchorId = messages[1]!.id;
+    const prepared = prepareProviderModelMessagesFromUiMessages(messages, {
+      preserveProviderOwnedToolSourceMessageIds: [anchorId],
+    });
+    assertStringIncludes(JSON.stringify(prepared), "ACTIVE_SKILL");
+    assertEquals(
+      JSON.stringify(prepared).includes("PARALLEL_TEXT PARALLEL_TEXT ".repeat(20)),
+      false,
+    );
+    assertEquals(
+      prepared.some((message) => getProviderModelMessageSourceId(message) === anchorId),
+      false,
+    );
+  });
+
+  it("keeps a real skill whose text equals the repeated-load notice", () => {
+    const messages = [
+      ...toolTurn("active", "load_skill", {
+        type: "json",
+        value: {
+          skillId: "plan",
+          instructions: 'Skill "plan" is already loaded in this turn.',
+          references: Array.from({ length: 200 }, (_, index) => `references/guide-${index}.md`),
+        },
+      }),
+      followUp,
+    ];
+    assertEquals(maskOldToolOutputs(messages)[2], messages[2]);
   });
 
   it("drops a skill that cannot fit the token budget and reports it", () => {

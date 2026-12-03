@@ -63,7 +63,10 @@ export type HistoricalToolOutputCompactionDiagnostic = {
   toolCallId: string;
   originalOutputChars: number;
   retainedOutputChars: number;
-  reason: "historical_tool_output" | "active_skill_over_token_budget";
+  reason:
+    | "historical_tool_output"
+    | "active_skill_over_token_budget"
+    | "active_skill_tool_call_conflict";
 };
 
 /** Options for historical tool-input compaction. */

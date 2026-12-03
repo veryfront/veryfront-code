@@ -1,84 +1,84 @@
-import { isLoadSkillToolName } from "#veryfront/agent/platform-tool-names.ts";
+import { type ActiveSkill, findActiveSkill } from "#veryfront/skill/active-skill.ts";
 import {
-  getAlreadyLoadedSkillInstructions,
-  getSkillActivationResult,
-} from "#veryfront/skill/activation-result.ts";
-import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
+  getProviderModelMessageSourceId,
+  withProviderModelMessageSourceId,
+} from "./conversation.ts";
 import { stringifyChatJson } from "./json-value.ts";
 import { estimateTokens } from "./message-prep-budget.ts";
 import type { HistoricalToolOutputCompactionDiagnostic } from "./message-prep-types.ts";
 import { recordHistoricalToolOutputCompaction } from "./tool-output-diagnostics.ts";
 import type { ChatToolResultPart, ProviderModelMessage } from "./types.ts";
 
-type ActiveSkillResult = {
-  readonly messageIndex: number;
-  readonly part: ChatToolResultPart;
-};
-
-/**
- * @internal Find the full instructions of the latest skill activated in provider history.
- * A repeated load returns a short notice instead of the instructions. In that case,
- * this finds the most recent full result for the same skill.
- * This selects text to keep. It never grants skill policy or file access.
- */
+/** @internal Find the active skill in provider history. */
 export function findActiveSkillResult(
   messages: readonly ProviderModelMessage[],
-): ActiveSkillResult | undefined {
-  let activeSkillId: unknown;
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const message = messages[messageIndex];
-    if (message?.role !== "tool" || !Array.isArray(message.content)) continue;
-    for (let partIndex = message.content.length - 1; partIndex >= 0; partIndex--) {
-      const part = message.content[partIndex];
-      if (part?.type !== "tool-result" || !isLoadSkillToolName(part.toolName)) continue;
-      const { output } = part;
-      if (output.type !== "json" && output.type !== "text") continue;
-      const activation = getSkillActivationResult(output.value);
-      if (!activation) continue;
-      const skillId = readToolResultOwnDataProperty(activation, "skillId") as string;
-      activeSkillId ??= skillId;
-      if (skillId !== activeSkillId) continue;
-      const instructions = readToolResultOwnDataProperty(activation, "instructions");
-      if (instructions === getAlreadyLoadedSkillInstructions(skillId)) continue;
-      return { messageIndex, part };
-    }
-  }
-  return undefined;
+): ActiveSkill<ChatToolResultPart> | undefined {
+  return findActiveSkill(
+    messages.map((message) => ({
+      role: message.role,
+      parts: message.role === "tool" ? message.content : [],
+    })),
+    (part) =>
+      part.type === "tool-result" && (part.output.type === "json" || part.output.type === "text")
+        ? { toolName: part.toolName, value: part.output.value }
+        : undefined,
+  );
 }
 
-/** Collect the active skill result message and the message that called it. */
-function collectActiveSkillMessages(
+/** Copy a message with only one part. A copy must not look like a complete replay anchor. */
+function keepOnlyPart(
+  source: ProviderModelMessage,
+  target: ProviderModelMessage,
+  replayAnchorIds: readonly string[],
+): ProviderModelMessage {
+  const sourceId = getProviderModelMessageSourceId(source);
+  return sourceId === undefined || replayAnchorIds.includes(sourceId)
+    ? target
+    : withProviderModelMessageSourceId(target, sourceId);
+}
+
+/** Map the active skill result message and its call message to copies with only that pair. */
+function collectActiveSkillPair(
   messages: readonly ProviderModelMessage[],
-  active: ActiveSkillResult,
-): ReadonlySet<ProviderModelMessage> {
-  const kept = new Set<ProviderModelMessage>([messages[active.messageIndex]!]);
+  active: ActiveSkill<ChatToolResultPart>,
+  replayAnchorIds: readonly string[],
+): ReadonlyMap<ProviderModelMessage, ProviderModelMessage> | undefined {
+  const resultMessage = messages[active.messageIndex]!;
   for (let index = active.messageIndex - 1; index >= 0; index--) {
     const message = messages[index];
     // A tool call and its result always belong to the same turn.
-    if (message?.role === "user") break;
+    if (message?.role === "user") return undefined;
     if (message?.role !== "assistant" || !Array.isArray(message.content)) continue;
     for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
       const part = message.content[partIndex];
-      if (part?.type === "tool-call" && part.toolCallId === active.part.toolCallId) {
-        kept.add(message);
-        return kept;
-      }
+      if (part?.type !== "tool-call" || part.toolCallId !== active.part.toolCallId) continue;
+      return new Map([
+        [message, keepOnlyPart(message, { role: "assistant", content: [part] }, replayAnchorIds)],
+        [
+          resultMessage,
+          keepOnlyPart(resultMessage, { role: "tool", content: [active.part] }, replayAnchorIds),
+        ],
+      ]);
     }
   }
-  return kept;
+  return undefined;
 }
 
 /** @internal Keep the active skill through turn compression unless it cannot fit the budget. */
 export function keepActiveSkillWithinBudget(
   messages: ProviderModelMessage[],
   effectiveBudget: number,
-  enforce: (keptMessages?: ReadonlySet<ProviderModelMessage>) => ProviderModelMessage[],
+  enforce: (
+    kept?: ReadonlyMap<ProviderModelMessage, ProviderModelMessage>,
+  ) => ProviderModelMessage[],
   diagnostics?: HistoricalToolOutputCompactionDiagnostic[],
+  replayAnchorIds: readonly string[] = [],
 ): ProviderModelMessage[] {
   const active = findActiveSkillResult(messages);
-  if (!active) return enforce();
+  const pair = active && collectActiveSkillPair(messages, active, replayAnchorIds);
+  if (!active || !pair) return enforce();
 
-  const kept = enforce(collectActiveSkillMessages(messages, active));
+  const kept = enforce(pair);
   const tokens = kept.reduce((sum, message) => sum + estimateTokens(message.content), 0);
   if (tokens <= effectiveBudget) return kept;
 
@@ -93,4 +93,25 @@ export function keepActiveSkillWithinBudget(
     });
   }
   return compacted;
+}
+
+/** @internal Decide which messages of a compressed turn stay, and in which form. */
+export function createTurnPreservation(
+  sourceMessageIds: readonly string[],
+  reducedCopies?: ReadonlyMap<ProviderModelMessage, ProviderModelMessage>,
+): {
+  isPreserved: (message: ProviderModelMessage) => boolean;
+  keep: (message: ProviderModelMessage) => ProviderModelMessage;
+} {
+  const preservedIds = new Set(sourceMessageIds);
+  const copies = new Set(reducedCopies?.values());
+  const isPreservedById = (message: ProviderModelMessage): boolean => {
+    const sourceId = getProviderModelMessageSourceId(message);
+    return sourceId !== undefined && preservedIds.has(sourceId);
+  };
+  return {
+    isPreserved: (message) =>
+      reducedCopies?.has(message) || copies.has(message) || isPreservedById(message),
+    keep: (message) => isPreservedById(message) ? message : reducedCopies?.get(message) ?? message,
+  };
 }

@@ -8,7 +8,11 @@ export {
   estimateOverhead,
   estimateTokens,
 } from "./message-prep-budget.ts";
-import { findActiveSkillResult, keepActiveSkillWithinBudget } from "./active-skill-retention.ts";
+import {
+  createTurnPreservation,
+  findActiveSkillResult,
+  keepActiveSkillWithinBudget,
+} from "./active-skill-retention.ts";
 import { recordHistoricalToolOutputCompaction } from "./tool-output-diagnostics.ts";
 import { inheritToolResultSource } from "./tool-result-source.ts";
 import { cleanContent, hasValidContent } from "./provider-message-content.ts";
@@ -184,14 +188,9 @@ export function enforceTokenBudgetWithTurnCompression(
   budget: number,
   overhead: number,
   preserveSourceMessageIds: readonly string[] = [],
-  preserveMessages?: ReadonlySet<ProviderModelMessage>,
+  preserveMessages?: ReadonlyMap<ProviderModelMessage, ProviderModelMessage>,
 ): ProviderModelMessage[] {
-  const preservedIds = new Set(preserveSourceMessageIds);
-  const isPreserved = (message: ProviderModelMessage): boolean => {
-    if (preserveMessages?.has(message)) return true;
-    const sourceId = getProviderModelMessageSourceId(message);
-    return sourceId !== undefined && preservedIds.has(sourceId);
-  };
+  const { isPreserved, keep } = createTurnPreservation(preserveSourceMessageIds, preserveMessages);
   if (!Number.isSafeInteger(budget) || budget < 0) {
     throw new TypeError("Chat message token budget must be a non-negative safe integer");
   }
@@ -219,8 +218,9 @@ export function enforceTokenBudgetWithTurnCompression(
     // Read from `result`: after the first splice, turn indices are positions
     // in the mutated array, not in the original `messages`.
     const turnMessages = result.slice(turn.startIdx, turn.endIdx + 1);
-    const preserved = turnMessages.filter(isPreserved);
-    const compressible = turnMessages.filter((message) => !isPreserved(message));
+    const preserved = turnMessages.filter(isPreserved).map(keep);
+    // Summarize the full version of each message that is kept only in part.
+    const compressible = turnMessages.filter((message) => !preserved.includes(message));
     const summary = compressTurn(compressible, 0, compressible.length - 1);
     const compressed = preserved.length === 0
       ? summary
@@ -916,6 +916,7 @@ export function prepareProviderModelMessagesFromUiMessages(
     0,
     undefined,
     historicalToolInputRetention?.outputDiagnostics,
+    options.preserveProviderOwnedToolSourceMessageIds,
   );
   const filtered = filterValidMessages(compacted, preserveOptions);
   return repairToolPairsForPreparation(
@@ -1646,6 +1647,7 @@ function enforceTokenBudgetKeepingActiveSkill(
   overhead: number,
   preserveIds?: readonly string[],
   diagnostics?: HistoricalToolOutputCompactionDiagnostic[],
+  replayAnchorIds?: readonly string[],
 ): ProviderModelMessage[] {
   const budget = DEFAULT_TOKEN_BUDGET;
   return keepActiveSkillWithinBudget(
@@ -1653,6 +1655,7 @@ function enforceTokenBudgetKeepingActiveSkill(
     budget - overhead,
     (kept) => enforceTokenBudgetWithTurnCompression(messages, budget, overhead, preserveIds, kept),
     diagnostics,
+    replayAnchorIds,
   );
 }
 

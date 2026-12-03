@@ -1,11 +1,13 @@
 import {
   estimateMessageTokenBreakdown,
   estimateTokens,
+  type HistoricalToolOutputCompactionDiagnostic,
   type MessageTokenBreakdown,
 } from "../../chat/message-prep.ts";
 import { defineSchema } from "../../schemas/index.ts";
 import type { InferSchema } from "../../extensions/schema/index.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
+import { restoreActiveSkillPair } from "./active-skill-context.ts";
 
 export const AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE = "AGENT_RUN_CONTEXT_COMPACTED" as const;
 
@@ -109,6 +111,8 @@ export type ContextBudgetManagerResult = {
   messages: AgentRuntimeMessage[];
   eventPayload?: ContextCompactionEventPayload;
   diagnostics: ContextBudgetDiagnostics;
+  /** Set when compaction removed the active skill instructions. */
+  droppedActiveSkill?: HistoricalToolOutputCompactionDiagnostic;
 };
 
 export class ContextCompactionError extends Error {
@@ -487,7 +491,14 @@ export async function applyContextBudget(
     firstKeptEntryId,
     timestamp: options.now?.() ?? Date.now(),
   });
-  const compactedMessages = [summaryMessage, ...retainedMessages];
+  const { messages: compactedMessages, droppedActiveSkill } = restoreActiveSkillPair({
+    messages,
+    tailStartIndex,
+    summaryMessage,
+    retainedMessages,
+    preservedRequest,
+    usableBudget,
+  });
   const tokensAfter = getMessageListTokens(compactedMessages);
   const afterBreakdown = estimateMessageTokenBreakdown(compactedMessages);
   if (tokensAfter > usableBudget) {
@@ -509,6 +520,7 @@ export async function applyContextBudget(
   return {
     messages: compactedMessages,
     eventPayload,
+    ...(droppedActiveSkill ? { droppedActiveSkill } : {}),
     diagnostics: {
       compacted: true,
       tokensBefore,

@@ -2,6 +2,7 @@ import {
   assertProviderFetchablePayloadFileUrls,
   canIdentifyProxyWithoutHooks,
   closeSchemaForOutputConfig,
+  findActiveSkillCallIndex,
   isImageFileInput,
   isProxyWithoutHooks,
   jsonValuesEqual,
@@ -856,8 +857,10 @@ function shouldCompactAnthropicToolRound(
   message: Extract<ModelRuntimePromptMessage, { readonly role: "assistant" }>,
   index: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCallIndex: number,
 ): boolean {
   return index < lastHistoricalAssistantTextIndex &&
+    index !== activeSkillCallIndex &&
     message.content.some((part) => part.type === "tool-call");
 }
 
@@ -961,6 +964,7 @@ function scanAnthropicReplayMessage(
   rawAssistantMessagesByIndex: ReadonlyMap<number, unknown[]>,
   lastUserIndex: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCallIndex: number,
   state: AnthropicReplayPlanState,
 ): void {
   if (message.role === "system" || message.role === "user") {
@@ -975,6 +979,7 @@ function scanAnthropicReplayMessage(
     message,
     index,
     lastHistoricalAssistantTextIndex,
+    activeSkillCallIndex,
   );
   if (shouldCompactCompletedToolRound) state.compactedToolRoundIndices.add(index);
   if (
@@ -1020,6 +1025,7 @@ function planAnthropicRawAssistantReplay(
   rawAssistantMessagesByIndex: ReadonlyMap<number, unknown[]>,
   lastUserIndex: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCallIndex: number,
 ): {
   exactReplayIndices: Set<number>;
   thinkingOnlyReplayIndices: Set<number>;
@@ -1049,6 +1055,7 @@ function planAnthropicRawAssistantReplay(
       rawAssistantMessagesByIndex,
       lastUserIndex,
       lastHistoricalAssistantTextIndex,
+      activeSkillCallIndex,
       state,
     );
   }
@@ -1329,6 +1336,7 @@ function appendAnthropicAssistantMessage(
   message: Extract<ModelRuntimePromptMessage, { readonly role: "assistant" }>,
   index: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCallIndex: number,
   rawAssistantMessagesByIndex: ReadonlyMap<number, unknown[]>,
   rawReplayPlan: ReturnType<typeof planAnthropicRawAssistantReplay>,
   messages: AnthropicCompatibleMessage[],
@@ -1339,6 +1347,7 @@ function appendAnthropicAssistantMessage(
     message,
     index,
     lastHistoricalAssistantTextIndex,
+    activeSkillCallIndex,
   );
   const rawAssistantMessages = rawAssistantMessagesByIndex.get(index);
   if (rawAssistantMessages && rawReplayPlan.exactReplayIndices.has(index)) {
@@ -1540,6 +1549,8 @@ function toAnthropicMessages(
     message.role === "assistant" &&
     message.content.some((part) => part.type === "text" && part.text.length > 0)
   );
+  // The model still follows the active skill, so its instructions stay in the request.
+  const activeSkillCallIndex = findActiveSkillCallIndex(prompt);
   const rawAssistantMessagesByIndex = new Map<number, unknown[]>();
   for (const [index, message] of prompt.entries()) {
     if (message.role !== "assistant") continue;
@@ -1553,6 +1564,7 @@ function toAnthropicMessages(
     rawAssistantMessagesByIndex,
     lastUserIndex,
     lastHistoricalAssistantTextIndex,
+    activeSkillCallIndex,
   );
   const state: AnthropicPromptConversionState = {
     skippingHistoricalToolResults: false,
@@ -1588,6 +1600,7 @@ function toAnthropicMessages(
           message,
           index,
           lastHistoricalAssistantTextIndex,
+          activeSkillCallIndex,
           rawAssistantMessagesByIndex,
           rawReplayPlan,
           messages,

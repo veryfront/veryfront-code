@@ -570,6 +570,42 @@ Deno.test("applyContextBudget keeps split checkpoint anchors atomic", async () =
   );
 });
 
+Deno.test("applyContextBudget does not let a kept skill form a partial checkpoint anchor", async () => {
+  const skillCall = { type: "tool-call", toolCallId: "load", toolName: "load_skill", args: {} };
+  const skillResult = {
+    type: "tool-result" as const,
+    toolCallId: "load",
+    toolName: "load_skill",
+    result: { skillId: "plan", instructions: "ACTIVE_SKILL" },
+  };
+  const history = (tailCallId: string): AgentRuntimeMessage[] => [
+    message("user-old", "user", "Older goal ".repeat(200)),
+    { id: "checkpoint", role: "assistant", parts: [skillCall], timestamp: 1 },
+    { id: "checkpoint", role: "tool", parts: [skillResult], timestamp: 1 },
+    message("checkpoint", "assistant", "Trailing answer ".repeat(200)),
+    message("user-middle", "user", "Middle ".repeat(200)),
+    toolCallMessage("recent-call", tailCallId),
+    toolResultMessage("recent-result", tailCallId),
+    message("user-latest", "user", "Continue."),
+  ];
+  const options = {
+    tokenBudget: 400,
+    reserveTokens: 20,
+    recentTailTokens: 20,
+    atomicMessageIds: ["checkpoint"],
+    summaryGenerator: () => ({ text: "Summarized." }),
+  };
+
+  const result = await applyContextBudget(history("recent"), options);
+  assertStringIncludes(JSON.stringify(result.messages), "ACTIVE_SKILL");
+  assertEquals(result.messages.some((entry) => entry.id === "checkpoint"), false);
+  assertEquals(result.droppedActiveSkill, undefined);
+
+  const conflict = await applyContextBudget(history("load"), { ...options, recentTailTokens: 80 });
+  assertEquals(JSON.stringify(conflict.messages).includes("ACTIVE_SKILL"), false);
+  assertEquals(conflict.droppedActiveSkill?.reason, "active_skill_tool_call_conflict");
+});
+
 Deno.test("applyContextBudget rejects invalid summary output", async () => {
   await assertRejects(
     () =>

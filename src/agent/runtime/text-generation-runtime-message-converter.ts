@@ -592,7 +592,8 @@ function isCompactedHistoricalAssistant(
  * Assistant messages Anthropic removes when compacting completed historical
  * client-tool rounds. The request builder drops their tool calls once a later
  * historical assistant text answer exists, so a tool-call-only message no
- * longer separates the user turns on either side.
+ * longer separates the user turns on either side. The builder keeps the active
+ * skill round. This set still includes it, so validation stays the stricter side.
  */
 export function getAnthropicCompactedAssistantMessages(
   messages: readonly Message[],

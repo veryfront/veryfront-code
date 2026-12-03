@@ -4897,6 +4897,123 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
     assertEquals(body.thinking, { type: "enabled", budget_tokens: 4096 });
   });
 
+  it("keeps the active skill round when it compacts completed historical tool rounds", () => {
+    const round = (toolCallId: string, instructions: string): RuntimePromptMessage[] => [
+      {
+        role: "assistant",
+        content: [{
+          type: "tool-call",
+          toolCallId,
+          toolName: "veryfront__load_skill",
+          input: { skillId: "plan" },
+        }],
+      },
+      {
+        role: "tool",
+        content: [{
+          type: "tool-result",
+          toolCallId,
+          toolName: "veryfront__load_skill",
+          output: { type: "json", value: { skillId: "plan", instructions } },
+        }],
+      },
+    ];
+    const prompt: RuntimePromptMessage[] = [
+      { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+      ...round("old", "OLD_SKILL"),
+      ...round("active", "ACTIVE_SKILL"),
+      ...round("repeat", 'Skill "plan" is already loaded in this turn.'),
+      { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+      { role: "user", content: [{ type: "text", text: "Continue." }] },
+    ];
+
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      { prompt },
+      false,
+      createWarningCollector(),
+    );
+
+    const serialized = JSON.stringify(body.messages);
+    assertEquals(serialized.includes("ACTIVE_SKILL"), true);
+    assertEquals(serialized.includes("OLD_SKILL"), false);
+    assertEquals(
+      body.messages.flatMap(({ content }: { content: Array<Record<string, unknown>> }) =>
+        content.flatMap((block) =>
+          block.type === "tool_use"
+            ? [`use:${block.id}`]
+            : block.type === "tool_result"
+            ? [`result:${block.tool_use_id}`]
+            : []
+        )
+      ),
+      ["use:active", "result:active"],
+    );
+  });
+
+  it("replays thinking with the active skill round and its result", () => {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      {
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+          {
+            role: "assistant",
+            content: [{
+              type: "tool-call",
+              toolCallId: "active",
+              toolName: "load_skill",
+              input: { skillId: "plan" },
+            }],
+            providerMetadata: {
+              anthropic: {
+                rawAssistantMessages: [[
+                  { type: "thinking", thinking: "Load it.", signature: "signed" },
+                  {
+                    type: "tool_use",
+                    id: "active",
+                    name: "load_skill",
+                    input: { skillId: "plan" },
+                  },
+                ]],
+              },
+            },
+          },
+          {
+            role: "tool",
+            content: [{
+              type: "tool-result",
+              toolCallId: "active",
+              toolName: "load_skill",
+              output: { type: "json", value: { skillId: "plan", instructions: "ACTIVE" } },
+            }],
+          },
+          { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+          { role: "user", content: [{ type: "text", text: "Continue." }] },
+        ],
+      },
+      false,
+      createWarningCollector(),
+    );
+
+    assertEquals(JSON.parse(JSON.stringify(body.messages)).slice(1, 3), [{
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Load it.", signature: "signed" },
+        { type: "tool_use", id: "active", name: "load_skill", input: { skillId: "plan" } },
+      ],
+    }, {
+      role: "user",
+      content: [{
+        type: "tool_result",
+        tool_use_id: "active",
+        content: '{"skillId":"plan","instructions":"ACTIVE"}',
+      }],
+    }]);
+  });
+
   it("compacts completed historical tool rounds before replaying later user turns", () => {
     const prompt: RuntimePromptMessage[] = [
       { role: "user", content: [{ type: "text", text: "Build a briefing." }] },
