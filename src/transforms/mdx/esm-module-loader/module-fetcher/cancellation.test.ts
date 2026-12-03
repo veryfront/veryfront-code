@@ -248,33 +248,94 @@ describe("module fetcher cancellation", () => {
     assertEquals(observedSignal?.aborted, true);
   });
 
-  it("bounds the local HTTP module fetch by the remaining transform deadline", async () => {
-    const fetchFn = ((_url: string, init?: RequestInit) =>
-      new Promise<Response>((_, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
-          once: true,
-        });
-      })) as typeof fetch;
-    const adapter = { env: { get: () => undefined } } as unknown as RuntimeAdapter;
-
-    const pending = fetchModuleViaHTTP(
-      "_vf_modules/page.js",
-      adapter,
-      () => Promise.resolve(null),
-      rendererLogger,
-      undefined,
-      true,
-      undefined,
-      {
-        fetchFn,
-        moduleServerOrigin: "http://localhost:3001",
-        timeoutMs: 60_000,
-        deadline: Date.now() + 100,
+  it("keeps a shared resolution alive when a sibling resolution it joined is cancelled", async () => {
+    // Entries x and y both import m. One render leads the resolutions of both
+    // entries, and y starts m first, so x joins y's fetch of m. A second render
+    // waits for x only. When the first render is aborted, y is cancelled (no
+    // one else waits for it), but x must still resolve for the second render.
+    const sourceByPath = new Map<string, string>([
+      ["/virtual/x.ts", `import { m } from "./m.js"; export const x = [m];`],
+      ["/virtual/y.ts", `import { m } from "./m.js"; export const y = [m];`],
+      ["/virtual/m.ts", `export const m = "m";`],
+    ]);
+    const firstMReadStarted = Promise.withResolvers<void>();
+    const releaseFirstMRead = Promise.withResolvers<void>();
+    releases.push(() => releaseFirstMRead.resolve());
+    let mReads = 0;
+    const adapter = {
+      env: { get: (_key: string) => undefined },
+      fs: {
+        resolveFile: (path: string) => {
+          const candidate = `/virtual/${path}.ts`;
+          return Promise.resolve(sourceByPath.has(candidate) ? candidate : null);
+        },
+        readFile: async (path: string) => {
+          if (path === "/virtual/x.ts") await firstMReadStarted.promise;
+          if (path === "/virtual/m.ts" && mReads++ === 0) {
+            firstMReadStarted.resolve();
+            await releaseFirstMRead.promise;
+          }
+          const source = sourceByPath.get(path);
+          if (source === undefined) throw new Error(`File not found: ${path}`);
+          return source;
+        },
       },
-    );
+    } as unknown as RuntimeAdapter;
 
-    const outcome = await settleWithin(pending, PROMPT_MS);
-    assert(outcome !== "still-running", "the module fetch must not outlive the transform tree");
-    assertEquals(outcome.status, "rejected");
+    // Learn when x's resolution has joined y's in-flight fetch of m.
+    const xJoinedM = Promise.withResolvers<void>();
+    const watchingLogger: typeof rendererLogger = {
+      ...rendererLogger,
+      debug: (message: string, ...args: unknown[]) => {
+        if (message.includes("Waiting for in-flight module")) xJoinedM.resolve();
+        return rendererLogger.debug(message, ...args);
+      },
+    };
+
+    const dirs = {
+      esmCacheDir: await tempDir("vf-cancel-sibling-cache-"),
+      projectDir: await tempDir("vf-cancel-sibling-proj-"),
+    };
+    const strictRender = (logger: typeof rendererLogger, signal?: AbortSignal) =>
+      createModuleFetcherContext(
+        dirs.esmCacheDir,
+        adapter,
+        dirs.projectDir,
+        "p-cancel-sibling",
+        {
+          contentSourceId: "release-1",
+          strictMissingModules: true,
+          logger,
+          ...(signal ? { signal } : {}),
+        },
+      );
+    const controller = new AbortController();
+    const leader = strictRender(watchingLogger, controller.signal);
+    const follower = strictRender(rendererLogger);
+
+    const leaderY = fetchAndCacheModule("/_vf_modules/y.js", leader);
+    const leaderX = fetchAndCacheModule("/_vf_modules/x.js", leader);
+    const followerX = fetchAndCacheModule("/_vf_modules/x.js", follower);
+    await xJoinedM.promise;
+
+    controller.abort(new Error("leader cancelled"));
+    for (const fetch of [leaderX, leaderY]) {
+      const outcome = await settleWithin(fetch, PROMPT_MS);
+      assert(outcome !== "still-running", "the aborted render must detach promptly");
+      assertEquals(outcome.status, "rejected");
+    }
+
+    // y's fetch of m now fails with the aborted render's reason.
+    releaseFirstMRead.resolve();
+    const followerOutcome = await settleWithin(followerX, 30_000);
+    assert(followerOutcome !== "still-running");
+    assertEquals(
+      followerOutcome.status,
+      "fulfilled",
+      followerOutcome.status === "rejected"
+        ? `the follower must not fail with another render's abort: ${followerOutcome.reason}`
+        : undefined,
+    );
+    assert(followerOutcome.status === "fulfilled" && typeof followerOutcome.value === "string");
   });
 });

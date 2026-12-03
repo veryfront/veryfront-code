@@ -208,6 +208,13 @@ function isRefusedTenantFrameworkModuleFetch(
  */
 const borrowedModulesByFetch = new WeakMap<Promise<string | null>, BorrowedModules>();
 
+/**
+ * The signal each request-local in-flight fetch runs under. A sibling that
+ * joins the fetch belongs to another resolution, which other requests may
+ * still be waiting on, so the owner's cancellation must not end it.
+ */
+const ownerSignalByFetch = new WeakMap<Promise<string | null>, AbortSignal>();
+
 /** Add modules resolved by a shared resolution to this request's graph. */
 function admitSharedModules(moduleGraph: Set<string>, modulePaths: ReadonlySet<string>): void {
   for (const modulePath of modulePaths) {
@@ -359,7 +366,17 @@ async function fetchModule(
     // A sibling entry fetch of this request started the module. Read its record
     // before awaiting, so it survives the owner clearing the in-flight entry.
     const borrowed = borrowedModulesByFetch.get(existingPromise);
-    const joined = await waitForSharedPromise(existingPromise, signal);
+    let joined: string | null;
+    try {
+      joined = await waitForSharedPromise(existingPromise, signal);
+    } catch (error) {
+      // The sibling's resolution was cancelled while this one still runs: its
+      // failure belongs to the requests that gave it up, not to the requests
+      // waiting on this resolution. Resolve the module under this signal.
+      if (signal.aborted || !ownerSignalByFetch.get(existingPromise)?.aborted) throw error;
+      if (inFlight?.get(bindingKey) === existingPromise) inFlight.delete(bindingKey);
+      return await fetchModule(modulePath, context, parentModulePath, lineage, signal);
+    }
     // Modules resolved by the sibling still belong to this caller's shared
     // resolution, which replays them to the renders that join it.
     if (borrowed) replayBorrowedModules(borrowed);
@@ -429,6 +446,7 @@ async function fetchModule(
   // the same modules into its own shared resolution.
   const { borrowed, result: fetchPromise } = runCollectingBorrowedModules(startFetch);
   borrowedModulesByFetch.set(fetchPromise, borrowed);
+  ownerSignalByFetch.set(fetchPromise, signal);
 
   inFlight?.set(bindingKey, fetchPromise);
 
@@ -444,7 +462,8 @@ async function fetchModule(
     });
     return result;
   } finally {
-    inFlight?.delete(bindingKey);
+    // A sibling that gave up on this fetch may already run its own.
+    if (inFlight?.get(bindingKey) === fetchPromise) inFlight.delete(bindingKey);
   }
 }
 
@@ -530,8 +549,10 @@ async function doFetchAndCacheModule(
         dev,
         runtimeScope,
         parentModulePath,
+        // The resolution signal carries every deadline that applies: this
+        // request's own, or, in a shared resolution, the point at which no
+        // waiting request has budget left.
         signal,
-        deadline: context.transformDeadline,
       });
     }
 

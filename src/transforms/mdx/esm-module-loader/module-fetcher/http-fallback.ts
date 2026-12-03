@@ -33,8 +33,6 @@ export interface ResolveUnresolvedModuleViaHttpFallbackInput {
   runtimeScope?: string;
   /** Cancels the HTTP fetch together with the module resolution. */
   signal?: AbortSignal;
-  /** Transform tree deadline (epoch ms) that also bounds the HTTP fetch. */
-  deadline?: number;
   fetchViaHttp?: FetchModuleViaHttpFn;
   cacheLocalModule?: CacheLocalModuleFn;
 }
@@ -61,7 +59,6 @@ export async function resolveUnresolvedModuleViaHttpFallback(
       moduleServerOrigin: input.moduleServerOrigin,
       strictMissingModules: input.strictMissingModules ?? true,
       signal: input.signal,
-      deadline: input.deadline,
     },
   );
   input.signal?.throwIfAborted();
