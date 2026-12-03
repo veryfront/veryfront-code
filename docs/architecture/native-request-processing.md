@@ -36,9 +36,9 @@ The framework captures the compared values when its modules load, so it must loa
 
 An interactive hosted run can also carry `x-veryfront-delegated-user-token`: a short-lived grant from the control plane that lets the run act as the person who started it. Ingress sealing takes it off the request with the other credential headers. It has no body field. The hosted chat parser binds it to the parsed request in private storage, and only when the request also carries a verified run-event token. A value that is empty, not visible ASCII or over 16 KB is rejected with 400, and the message never contains the value.
 
-The grant has one reader, the hosted delegated API client. The client sends it as a bearer token to the configured Veryfront API origin only, does not follow redirects, and never returns or logs it. The parsed request, tool context, model input and project code have no accessor for it. The client renews the grant with `POST /runs/{run_id}/delegated-grant/renew`; the path is configurable. A control plane that answers 404 has no renewal route yet, so the client keeps the current grant and stops asking.
+The grant has one reader, the hosted delegated API client. The client sends it as a bearer token to the configured Veryfront API origin only, does not follow redirects, and never returns or logs it. The parsed request, tool context, model input and project code have no accessor for it. The client renews the grant with `POST /runs/{run_id}/delegated-grant/renew`; the path is configurable. The response is `{ token, expires_at }` with `expires_at` in unix seconds, and the client renews a little before that time. A control plane that answers 404 has no renewal route yet, so the client keeps the current grant and stops asking.
 
-A runtime that handles the header this way registers with `capabilities: { "delegated-user-token": true }`.
+A runtime that handles the header this way registers with `capabilities: { "delegated_user_token": true }`.
 
 ## Ownership and limits
 

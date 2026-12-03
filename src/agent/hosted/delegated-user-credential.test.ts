@@ -317,7 +317,10 @@ describe("agent/hosted/delegated-user-credential API client", () => {
   it("renews through the default route and uses the fresh grant afterwards", async () => {
     const api = recordingFetch((call) =>
       call.url.endsWith("/renew")
-        ? Response.json({ token: RENEWED_TOKEN, expires_at: "2026-12-03T10:15:00.000Z" })
+        ? Response.json({
+          token: RENEWED_TOKEN,
+          expires_at: Date.parse("2026-12-03T10:15:00.000Z") / 1000,
+        })
         : Response.json({})
     );
     const request = boundRequest();
@@ -390,7 +393,10 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     let nowMs = Date.parse("2026-12-03T10:00:00.000Z");
     const api = recordingFetch((call) =>
       call.url.endsWith("/renew")
-        ? Response.json({ token: RENEWED_TOKEN, expires_at: "2026-12-03T10:15:00.000Z" })
+        ? Response.json({
+          token: RENEWED_TOKEN,
+          expires_at: Date.parse("2026-12-03T10:15:00.000Z") / 1000,
+        })
         : Response.json({})
     );
     const client = createHostedDelegatedUserApiClient(boundRequest(), {
@@ -409,6 +415,29 @@ describe("agent/hosted/delegated-user-credential API client", () => {
       `/runs/${RUN_ID}/delegated-grant/renew`,
       "/inbox",
     ]);
+  });
+
+  it("ignores an expiry that is not unix seconds", async () => {
+    for (const expiresAt of ["2026-12-03T10:15:00.000Z", -1, Number.MAX_VALUE * 2, null]) {
+      let nowMs = Date.parse("2026-12-03T10:00:00.000Z");
+      const api = recordingFetch((call) =>
+        call.url.endsWith("/renew")
+          ? Response.json({ token: RENEWED_TOKEN, expires_at: expiresAt })
+          : Response.json({})
+      );
+      const client = createHostedDelegatedUserApiClient(boundRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+        now: () => nowMs,
+      })!;
+      assertEquals(await client.renew(), "renewed");
+      nowMs = Date.parse("2026-12-03T11:00:00.000Z");
+      await client.request("/inbox");
+      assertEquals(api.calls.map((call) => new URL(call.url).pathname), [
+        `/runs/${RUN_ID}/delegated-grant/renew`,
+        "/inbox",
+      ]);
+    }
   });
 
   it("keeps the current grant when the renewal is refused or unusable", async () => {

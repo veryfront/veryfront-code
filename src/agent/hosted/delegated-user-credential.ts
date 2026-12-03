@@ -44,7 +44,6 @@ const NativePromise = Promise;
 const PromiseReject = <T>(reason: unknown): Promise<T> =>
   new NativePromise<T>((_resolve, reject) => reject(reason));
 const DateNow = Date.now;
-const DateParse = Date.parse;
 const NumberIsFinite = Number.isFinite;
 const HeadersSet = Headers.prototype.set;
 const HeadersDelete = Headers.prototype.delete;
@@ -166,11 +165,11 @@ function readRenewedGrant(
   const expiresAt = apply(ObjectHasOwn, undefined, [value, "expires_at"])
     ? (value as { expires_at: unknown }).expires_at
     : undefined;
-  const expiresAtMs = typeof expiresAt === "string" ? DateParse(expiresAt) : undefined;
-  return {
-    token,
-    expiresAtMs: expiresAtMs !== undefined && NumberIsFinite(expiresAtMs) ? expiresAtMs : undefined,
-  };
+  // `expires_at` is unix seconds.
+  const expiresAtMs = typeof expiresAt === "number" && NumberIsFinite(expiresAt) && expiresAt > 0
+    ? expiresAt * 1000
+    : undefined;
+  return { token, expiresAtMs };
 }
 
 /**

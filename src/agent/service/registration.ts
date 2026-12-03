@@ -88,7 +88,7 @@ export type RegisterAgentPushRuntimeServiceRequest = {
  * to its own API client. The control plane mints a delegated grant only for a
  * runtime that advertises it.
  */
-export const AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY = "delegated-user-token";
+export const AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY = "delegated_user_token";
 
 /** Capabilities this runtime advertises to the control plane at registration. */
 export type AgentServiceRegistrationCapabilities = {
