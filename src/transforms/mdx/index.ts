@@ -9,6 +9,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { rendererLogger as logger } from "#veryfront/utils";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import { MDX_RENDERER_MAX_ENTRIES, MDX_RENDERER_TTL_MS } from "#veryfront/utils/constants/cache.ts";
 import React from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -120,12 +121,18 @@ export class MDXRenderer {
           moduleServerOrigin: legacyModuleServerOrigin,
           isLocalProject: legacyIsLocalProject,
         };
+    options.signal?.throwIfAborted();
     const prepared = getRuntimeModuleLoader(options.adapter);
     if (prepared) {
       if (!options.sourcePath) {
         throw INVALID_ARGUMENT.create({ detail: "Prepared MDX imports require sourcePath" });
       }
-      const module = await prepared.importModule({ kind: "source", path: options.sourcePath });
+      // The prepared loader takes no signal, and module evaluation, such as a
+      // top-level await, may never settle. An aborted render stops waiting.
+      const module = await waitForSharedPromise(
+        prepared.importModule({ kind: "source", path: options.sourcePath }),
+        options.signal,
+      );
       // Older prepared modules expose the compiler-private layout under this alias.
       return !module.MDXLayout && module.__vfLayout
         ? { ...module, MDXLayout: module.__vfLayout } as MDXModule
@@ -179,7 +186,9 @@ export class MDXRenderer {
       signal,
     };
 
-    return await loadModuleESM(compiledProgramCode, context);
+    // Module resolution stops on the signal itself; evaluating the compiled
+    // module does not, so an aborted render also stops waiting for it.
+    return await waitForSharedPromise(loadModuleESM(compiledProgramCode, context), signal);
   }
 
   render(_compiledCode: string, _options: MDXRenderOptions = {}): React.ReactElement {

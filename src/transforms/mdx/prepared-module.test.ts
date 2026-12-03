@@ -66,4 +66,44 @@ describe("prepared MDX modules", () => {
       renderer.clearCache();
     }
   });
+
+  it("stops waiting for a prepared module when the render is aborted", async () => {
+    // Evaluation that never settles, like a module blocked in a top-level await.
+    let imports = 0;
+    const adapter = createMockAdapter();
+    Object.defineProperty(adapter, "moduleLoader", {
+      value: {
+        importModule: () => {
+          imports++;
+          return new Promise<never>(() => {});
+        },
+      },
+    });
+    const renderer = new MDXRenderer();
+    try {
+      const controller = new AbortController();
+      const reason = new Error("render cancelled");
+      const pending = renderer.loadModuleESM("", {
+        adapter,
+        sourcePath: "/project/app/page.mdx",
+        signal: controller.signal,
+      });
+      controller.abort(reason);
+      assertStrictEquals(await pending.catch((error: unknown) => error), reason);
+      assertEquals(imports, 1);
+
+      // An already aborted render does not start the import at all.
+      assertStrictEquals(
+        await renderer.loadModuleESM("", {
+          adapter,
+          sourcePath: "/project/app/page.mdx",
+          signal: controller.signal,
+        }).catch((error: unknown) => error),
+        reason,
+      );
+      assertEquals(imports, 1);
+    } finally {
+      renderer.clearCache();
+    }
+  });
 });
