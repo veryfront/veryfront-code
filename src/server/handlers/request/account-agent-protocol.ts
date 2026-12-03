@@ -347,10 +347,17 @@ export function claimWithHostIntrinsics(
 export interface DeadlineGuard {
   /** Whether the deadline has passed. */
   readonly passed: boolean;
-  /** Aborted once the deadline passes. */
+  /** Aborted once the deadline passes or the request ends. */
   readonly signal: AbortSignal;
-  /** Settle with 409 BROKER_RUN_NOT_ACTIVE once the deadline passes before `work`. */
+  /** Throw once the deadline has passed or the request has ended. */
+  assertActive(): void;
+  /**
+   * Settle with the guard's refusal once the deadline passes or the request
+   * ends before `work` does: 409 BROKER_RUN_NOT_ACTIVE or 503 BROKER_UNAVAILABLE.
+   */
   race<T>(work: Promise<T>): Promise<T>;
+  /** Cancel again, for a run registered after the guard fired. */
+  repeatCancellation(): void;
   /** Disarm the guard. */
   stop(): void;
 }
@@ -360,11 +367,12 @@ export interface AdmittedDispatch {
   /** Refuse the run once its signed deadline has passed. */
   assertBeforeDeadline(): void;
   /**
-   * Call `cancel` once the deadline passes. The guard wakes at least every
-   * second and compares a forward-only clock with the absolute deadline, so
-   * clock corrections and long waits neither delay nor advance cancellation.
+   * Call `cancel` once the deadline passes or `request` aborts. The guard
+   * wakes at least every second and compares a forward-only clock with the
+   * absolute deadline, so clock corrections and long waits neither delay nor
+   * advance cancellation.
    */
-  armDeadline(cancel: () => void): DeadlineGuard;
+  armDeadline(cancel: () => void, request?: AbortSignal): DeadlineGuard;
 }
 
 const admittedDispatches = new HostWeakSet<object>();
@@ -387,9 +395,11 @@ function armDeadlineGuard(
   deadline: number | undefined,
   now: () => number,
   cancel: () => void,
+  request: AbortSignal | undefined,
 ): DeadlineGuard {
   let passed = false;
   let stopped = false;
+  let refusal: BrokerIngressError | undefined;
   let timer: unknown;
   let rejectExpiry: (reason: unknown) => void = ignore;
   const controller = new HostAbortController();
@@ -398,16 +408,24 @@ function armDeadlineGuard(
   });
   // Observed only through race(); never left unhandled.
   observe(expiry, ignore, ignore);
-  const expire = () => {
-    passed = true;
+  const end = (reason: BrokerIngressError) => {
+    if (stopped) return;
     stopped = true;
+    refusal = reason;
+    if (timer !== undefined) hostApply(hostClearTimeout, globalThis, [timer]);
+    timer = undefined;
     try {
       hostApply(hostAbort, controller, []);
       cancel();
     } finally {
-      rejectExpiry(new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE"));
+      rejectExpiry(reason);
     }
   };
+  const expire = () => {
+    passed = true;
+    end(new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE"));
+  };
+  const requestEnded = () => end(new BrokerIngressError(503, "BROKER_UNAVAILABLE"));
   const wake = () => {
     timer = undefined;
     if (stopped || deadline === undefined) return;
@@ -422,19 +440,32 @@ function armDeadlineGuard(
     ]);
   };
   wake();
+  if (request !== undefined) {
+    if (hostApply(hostSignalAborted, request, [])) {
+      requestEnded();
+    } else {
+      hostApply(hostEventListen, request, ["abort", requestEnded, nullRecord([["once", true]])]);
+    }
+  }
   return {
     get passed() {
       return passed;
     },
     signal: hostApply(hostControllerSignal, controller, []) as AbortSignal,
+    assertActive() {
+      if (refusal !== undefined) throw refusal;
+    },
     race<T>(work: Promise<T>): Promise<T> {
       return new HostPromise<T>((resolve, reject) => {
         observe(work, (value) => {
-          if (passed) reject(new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE"));
+          if (refusal !== undefined) reject(refusal);
           else resolve(value);
         }, reject);
         observe(expiry, ignore, reject);
       });
+    },
+    repeatCancellation() {
+      if (refusal !== undefined) cancel();
     },
     stop() {
       if (stopped) return;
@@ -536,7 +567,7 @@ export async function claimAccountAgentDispatchAdmission(input: {
   assertBeforeDeadline();
   const dispatch: AdmittedDispatch = {
     assertBeforeDeadline,
-    armDeadline: (cancel) => armDeadlineGuard(deadline, now, cancel),
+    armDeadline: (cancel, request) => armDeadlineGuard(deadline, now, cancel, request),
   };
   hostApply(hostWeakSetAdd, admittedDispatches, [dispatch]);
   return dispatch;

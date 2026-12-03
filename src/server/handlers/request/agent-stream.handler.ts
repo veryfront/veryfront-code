@@ -118,6 +118,7 @@ import {
 } from "#veryfront/internal-agents/request-body.ts";
 import {
   AgentRunAlreadyExistsError,
+  AgentRunSessionManager,
   agentRunSessionManager,
 } from "#veryfront/internal-agents/session-manager.ts";
 import {
@@ -286,6 +287,29 @@ const FSAdapterWrapperPrototype = FSAdapterWrapper.prototype;
 const FSAdapterWrapperRunWithContext = FSAdapterWrapperPrototype.runWithContext;
 const MultiProjectFSAdapterPrototype = MultiProjectFSAdapter.prototype;
 const MultiProjectFSAdapterRunWithContext = MultiProjectFSAdapterPrototype.runWithContext;
+const SessionManagerPrototype = AgentRunSessionManager.prototype;
+const SessionManagerCancelRun = SessionManagerPrototype.cancelRun;
+
+/**
+ * Bind run cancellation before project code runs. The host session manager
+ * uses its class method captured at load, so a project that replaces
+ * `cancelRun` on the shared instance cannot keep a run alive past its deadline.
+ */
+export function captureRunCanceller(
+  sessionManager: AgentStreamHandlerDeps["sessionManager"],
+): (runId: string) => void {
+  if (
+    IntrinsicReflectApply(ObjectPrototypeIsPrototypeOf, SessionManagerPrototype, [sessionManager])
+  ) {
+    return (runId) => {
+      IntrinsicReflectApply(SessionManagerCancelRun, sessionManager, [runId]);
+    };
+  }
+  const cancelRun = sessionManager.cancelRun;
+  return (runId) => {
+    IntrinsicReflectApply(cancelRun, sessionManager, [runId]);
+  };
+}
 
 /** VeryfrontError.cause is `unknown` and is often a plain string. */
 function describeErrorCause(cause: unknown): string | undefined {
@@ -1901,9 +1925,9 @@ export class AgentStreamHandler extends BaseHandler {
         );
         // From admission on, the signed deadline cancels the run and aborts
         // preparation, even while config or discovery never settles.
-        deadlineGuard = admittedDispatch.armDeadline(() =>
-          this.deps.sessionManager.cancelRun(payload.runId)
-        );
+        // The control-plane request ending stops preparation the same way.
+        const cancelRun = captureRunCanceller(this.deps.sessionManager);
+        deadlineGuard = admittedDispatch.armDeadline(() => cancelRun(payload.runId), req.signal);
       }
       const preparationSignal = deadlineGuard
         ? AbortSignal.any([req.signal, deadlineGuard.signal])
@@ -1961,7 +1985,7 @@ export class AgentStreamHandler extends BaseHandler {
         // An admitted publication must still be inside its signed deadline
         // at every startup step until execution begins.
         admittedDispatch?.assertBeforeDeadline();
-        if (deadlineGuard?.passed) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+        deadlineGuard?.assertActive();
         reservedRecovery?.signal.throwIfAborted();
         await reservedRecovery?.lifetime.assertCurrent();
         reservedRecovery?.signal.throwIfAborted();
@@ -2213,7 +2237,7 @@ export class AgentStreamHandler extends BaseHandler {
         const started = await executeStream();
         // A deadline cancellation that landed before the run was registered
         // is repeated once the run exists; the guard then lives with the body.
-        if (deadlineGuard?.passed) this.deps.sessionManager.cancelRun(payload.runId);
+        deadlineGuard?.repeatCancellation();
         let response = withResponseCleanup(started, releasePlatformSources, req.signal);
         if (deadlineGuard) {
           const guard = deadlineGuard;

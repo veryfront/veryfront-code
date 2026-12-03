@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
-import { AgentStreamHandler } from "./agent-stream.handler.ts";
+import { AgentStreamHandler, captureRunCanceller } from "./agent-stream.handler.ts";
 import {
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
@@ -217,6 +217,50 @@ describe("account-agent protocol version 2", () => {
     clock += 2 * 60 * 60 * 1_000;
     await cancelled.promise;
     assertEquals(guard.passed, true);
+  });
+
+  it("stops preparation when the control-plane request ends", async () => {
+    const { input } = claimInput({
+      deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+      now: () => Date.now(),
+    });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    const request = new AbortController();
+    let cancelled = 0;
+    const guard = admitted.armDeadline(() => {
+      cancelled += 1;
+    }, request.signal);
+    const pending = guard.race(new Promise<never>(() => {}));
+    guard.assertActive();
+    request.abort();
+    const error = await assertRejects(() => pending, BrokerIngressError) as BrokerIngressError;
+    assertEquals(error.status, 503);
+    assertEquals(cancelled, 1);
+    assertEquals(guard.signal.aborted, true);
+    assertEquals(guard.passed, false);
+    let thrown: unknown;
+    try {
+      guard.assertActive();
+    } catch (caught) {
+      thrown = caught;
+    }
+    assertEquals(thrown, error);
+    guard.repeatCancellation();
+    assertEquals(cancelled, 2);
+  });
+
+  it("binds cancellation to the host session manager method", () => {
+    const manager = new AgentRunSessionManager();
+    const cancel = captureRunCanceller(manager);
+    let replacedCalls = 0;
+    Object.defineProperty(manager, "cancelRun", {
+      value: () => {
+        replacedCalls += 1;
+        return false;
+      },
+    });
+    cancel("run_unknown");
+    assertEquals(replacedCalls, 0);
   });
 
   it("cancels at once when the deadline has already passed", async () => {
