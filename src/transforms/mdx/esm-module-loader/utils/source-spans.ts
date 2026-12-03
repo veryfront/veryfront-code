@@ -1186,6 +1186,104 @@ function startsWithDeclarationKeywordAt(
   return false;
 }
 
+/**
+ * Keywords whose bounded occurrences the statement scan indexes. Declaration
+ * checks pass subsets of this list.
+ */
+const INDEXED_DECLARATION_KEYWORDS: readonly string[] = [
+  "async",
+  "class",
+  "const",
+  "declare",
+  "enum",
+  "export",
+  "function",
+  "interface",
+  "module",
+  "namespace",
+  "type",
+];
+
+/**
+ * Forward index of the `;` characters and declaration keywords in the most
+ * recently scanned source. Every `{` asks whether it opens a declaration
+ * block, and each of those checks used to search back to the previous `;`
+ * and re-read the statement prefix for keywords. Inside one long statement
+ * with many braces (an unterminated JSX-like line, say) that is quadratic.
+ * The index grows once over the source, and each check becomes a binary
+ * search, so the scan stays linear while the queries move forward.
+ */
+interface StatementIndex {
+  source: string;
+  /** First position not yet indexed. */
+  scannedTo: number;
+  /** Positions of every `;` in `[0, scannedTo)`, ascending. */
+  semicolons: number[];
+  /** Start positions of bounded keyword occurrences in `[0, scannedTo)`, ascending. */
+  keywords: Map<string, number[]>;
+}
+
+let statementIndex: StatementIndex | null = null;
+
+function statementIndexFor(source: string, through: number): StatementIndex {
+  let index = statementIndex;
+  if (index?.source !== source) {
+    const keywords = new IntrinsicMap<string, number[]>();
+    for (const keyword of primordialArrayValues(INDEXED_DECLARATION_KEYWORDS)) {
+      mapSet(keywords, keyword, []);
+    }
+    index = { source, scannedTo: 0, semicolons: [], keywords };
+    statementIndex = index;
+  }
+
+  const end = MathMin(through, source.length - 1);
+  let cursor = index.scannedTo;
+  while (cursor <= end) {
+    scanWork.units++;
+    const char = source[cursor];
+    if (char === ";") {
+      primordialArrayPush(index.semicolons, cursor);
+    } else if (
+      char !== undefined && char >= "a" && char <= "z" &&
+      !isIdentifierBoundaryBefore(source, cursor)
+    ) {
+      for (const keyword of primordialArrayValues(INDEXED_DECLARATION_KEYWORDS)) {
+        scanWork.units++;
+        if (
+          stringStartsWith(source, keyword, cursor) &&
+          !isIdentifierBoundaryAfter(source, cursor + keyword.length)
+        ) {
+          primordialArrayPush(mapGet(index.keywords, keyword)!, cursor);
+          break;
+        }
+      }
+    }
+    cursor++;
+  }
+  if (cursor > index.scannedTo) index.scannedTo = cursor;
+  return index;
+}
+
+/** The last entry of the ascending `positions` that is at most `limit`, or -1. */
+function lastPositionAtMost(positions: readonly number[], limit: number): number {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    scanWork.units++;
+    const middle = MathFloor((low + high) / 2);
+    if (positions[middle]! <= limit) low = middle + 1;
+    else high = middle;
+  }
+  return low === 0 ? -1 : positions[low - 1]!;
+}
+
+/** Start of the statement holding `index`: one past the last `;` before it. */
+function semicolonStatementStartBefore(source: string, index: number): number {
+  // Matches `source.lastIndexOf(";", index - 1)`, which clamps a negative position to 0.
+  const position = MathMax(0, index - 1);
+  return lastPositionAtMost(statementIndexFor(source, position).semicolons, position) + 1;
+}
+
 function hasDeclarationKeywordBefore(
   source: string,
   start: number,
@@ -1194,6 +1292,12 @@ function hasDeclarationKeywordBefore(
 ): boolean {
   for (const keyword of primordialArrayValues(keywords)) {
     scanWork.units++;
+    if (ReflectApply(ArrayPrototypeIncludes, INDEXED_DECLARATION_KEYWORDS, [keyword])) {
+      // A keyword occurrence counts when it starts in `[start, end)`.
+      const positions = mapGet(statementIndexFor(source, end - 1).keywords, keyword)!;
+      if (lastPositionAtMost(positions, end - 1) >= start) return true;
+      continue;
+    }
     // Search a window that ends where a match may last start. Searching the
     // whole source walks to its end whenever the keyword is absent, which is
     // quadratic across the statements of a large module.
@@ -1284,7 +1388,7 @@ function isTypeScriptFunctionDeclarationBlockOpenBrace(
     return false;
   }
 
-  const separatorStart = stringLastIndexOf(source, ";", index - 1) + 1;
+  const separatorStart = semicolonStatementStartBefore(source, index);
   if (
     !hasDeclarationKeywordBefore(source, separatorStart, index, [
       "async",
@@ -1321,7 +1425,7 @@ function isClassDeclarationBlockOpenBrace(
     return false;
   }
 
-  const separatorStart = stringLastIndexOf(source, ";", index - 1) + 1;
+  const separatorStart = semicolonStatementStartBefore(source, index);
   if (!hasDeclarationKeywordBefore(source, separatorStart, index, ["class", "export"])) {
     return false;
   }
@@ -1358,7 +1462,7 @@ function isTypeScriptDeclarationBlockOpenBrace(
     "module",
     "namespace",
   ];
-  const separatorStart = stringLastIndexOf(source, ";", index - 1) + 1;
+  const separatorStart = semicolonStatementStartBefore(source, index);
   if (!hasDeclarationKeywordBefore(source, separatorStart, index, keywords)) {
     return false;
   }
