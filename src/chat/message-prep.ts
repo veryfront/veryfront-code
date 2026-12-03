@@ -8,6 +8,8 @@ export {
   estimateOverhead,
   estimateTokens,
 } from "./message-prep-budget.ts";
+import { findActiveSkillResult, keepActiveSkillWithinBudget } from "./active-skill-retention.ts";
+import { recordHistoricalToolOutputCompaction } from "./tool-output-diagnostics.ts";
 import { inheritToolResultSource } from "./tool-result-source.ts";
 import { cleanContent, hasValidContent } from "./provider-message-content.ts";
 import { filterPrivateArray } from "#veryfront/security/private-array.ts";
@@ -58,6 +60,7 @@ import type {
   HistoricalToolInputRetainedField,
   HistoricalToolInputRetentionOptions,
   HistoricalToolInputRetentionPolicy,
+  HistoricalToolOutputCompactionDiagnostic,
   MessagePrepLimits,
   PrepareProviderModelMessagesFromUiMessagesOptions,
 } from "./message-prep-types.ts";
@@ -74,6 +77,7 @@ export type {
   HistoricalToolInputRetentionOptions,
   HistoricalToolInputRetentionPolicy,
   HistoricalToolInputRetentionPolicyResolver,
+  HistoricalToolOutputCompactionDiagnostic,
   MessagePrepLimits,
   MessageTokenBreakdown,
   PrepareProviderModelMessagesFromUiMessagesOptions,
@@ -180,9 +184,11 @@ export function enforceTokenBudgetWithTurnCompression(
   budget: number,
   overhead: number,
   preserveSourceMessageIds: readonly string[] = [],
+  preserveMessages?: ReadonlySet<ProviderModelMessage>,
 ): ProviderModelMessage[] {
   const preservedIds = new Set(preserveSourceMessageIds);
   const isPreserved = (message: ProviderModelMessage): boolean => {
+    if (preserveMessages?.has(message)) return true;
     const sourceId = getProviderModelMessageSourceId(message);
     return sourceId !== undefined && preservedIds.has(sourceId);
   };
@@ -277,6 +283,7 @@ const PRECEDING_TURN_FILE_READ_TOOL_NAMES = new Set([
   "readFile",
   "veryfront__readFile",
 ]);
+const TOOL_SEARCH_TOOL_NAMES = new Set(["tool_search", "veryfront__tool_search"]);
 const WRITE_TOOL_INPUT_NAMES = new Set([
   "create_file",
   "createfile",
@@ -904,7 +911,12 @@ export function prepareProviderModelMessagesFromUiMessages(
   );
   const masked = maskOldToolOutputs(sanitized, historicalToolInputRetention);
   const compactedInputs = compactOldToolInputs(masked, historicalToolInputRetention);
-  const compacted = enforceTokenBudget(compactedInputs);
+  const compacted = enforceTokenBudgetKeepingActiveSkill(
+    compactedInputs,
+    0,
+    undefined,
+    historicalToolInputRetention?.outputDiagnostics,
+  );
   const filtered = filterValidMessages(compacted, preserveOptions);
   return repairToolPairsForPreparation(
     filtered,
@@ -977,7 +989,10 @@ function maskTask(output: unknown, charCount: number): unknown {
 }
 
 function maskGeneric(toolName: string, charCount: number): string {
-  return `[${toolName} output omitted (${charCount} chars)]`;
+  const hint = TOOL_SEARCH_TOOL_NAMES.has(toolName)
+    ? ". Search again to get a tool's schema before you call it"
+    : "";
+  return `[${toolName} output omitted (${charCount} chars)${hint}]`;
 }
 
 type HistoricalToolSummaryField = IntegrationEndpointHistoricalSummary["itemFields"][number];
@@ -1224,12 +1239,16 @@ function hasRecentResourceIdentity(collection: unknown): boolean {
 
 /**
  * Mask old tool outputs while retaining preceding-turn file evidence and resource results for follow-ups.
+ * The latest successful skill activation stays in full.
  * Resource arrays, collection results, and objects with resource IDs retain up to 4,096 output characters;
  * request, tool-call, trace, span, and correlation IDs alone do not qualify. Existing summary contracts take precedence.
  */
 export function maskOldToolOutputs(
   messages: ProviderModelMessage[],
-  options: Pick<HistoricalToolInputRetentionOptions, "preserveSourceMessageIds"> = {},
+  options: Pick<
+    HistoricalToolInputRetentionOptions,
+    "preserveSourceMessageIds" | "outputDiagnostics"
+  > = {},
 ): ProviderModelMessage[] {
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1251,6 +1270,7 @@ export function maskOldToolOutputs(
   }
 
   const toolCallMap = buildToolCallMap(messages);
+  const activeSkillPart = findActiveSkillResult(messages)?.part;
   const preservedSourceMessageIds = new Set(options.preserveSourceMessageIds ?? []);
 
   return messages.map((msg, idx) => {
@@ -1275,7 +1295,7 @@ export function maskOldToolOutputs(
     }
 
     const newContent: ChatToolResultPart[] = msg.content.map((part) => {
-      if (part.type !== "tool-result") {
+      if (part.type !== "tool-result" || part === activeSkillPart) {
         return part;
       }
       const callInfo = toolCallMap.get(part.toolCallId);
@@ -1339,10 +1359,15 @@ export function maskOldToolOutputs(
         }
       }
 
-      return inheritToolResultSource(part, {
-        ...part,
-        output: wrapToolResultOutput(part.output, masked),
+      const output = wrapToolResultOutput(part.output, masked);
+      recordHistoricalToolOutputCompaction(options.outputDiagnostics, {
+        toolName,
+        toolCallId: part.toolCallId,
+        originalOutputChars: charCount,
+        retainedOutputChars: serializedLength(getOutputValue(output)),
+        reason: "historical_tool_output",
       });
+      return inheritToolResultSource(part, { ...part, output });
     });
 
     return copyProviderModelMessageSourceId(msg, { ...msg, content: newContent });
@@ -1594,14 +1619,14 @@ export function compactForStep(
     requireBudgetFit?: boolean;
   } = {},
 ): ProviderModelMessage[] {
-  const compacted = enforceTokenBudget(
+  const compacted = enforceTokenBudgetKeepingActiveSkill(
     compactOldToolInputs(
       maskOldToolOutputs(messages, options.historicalToolInputRetention),
       options.historicalToolInputRetention,
     ),
-    DEFAULT_TOKEN_BUDGET,
     overhead,
     options.historicalToolInputRetention?.preserveSourceMessageIds,
+    options.historicalToolInputRetention?.outputDiagnostics,
   );
 
   let end = compacted.length;
@@ -1614,6 +1639,21 @@ export function compactForStep(
   const prepared = ensureToolCallInputs(repairToolPairs(dedupeToolHistory(trimmed)));
   if (options.requireBudgetFit) assertPreparedMessageBudget(prepared, overhead);
   return prepared;
+}
+
+function enforceTokenBudgetKeepingActiveSkill(
+  messages: ProviderModelMessage[],
+  overhead: number,
+  preserveIds?: readonly string[],
+  diagnostics?: HistoricalToolOutputCompactionDiagnostic[],
+): ProviderModelMessage[] {
+  const budget = DEFAULT_TOKEN_BUDGET;
+  return keepActiveSkillWithinBudget(
+    messages,
+    budget - overhead,
+    (kept) => enforceTokenBudgetWithTurnCompression(messages, budget, overhead, preserveIds, kept),
+    diagnostics,
+  );
 }
 
 /** Dedupe tool history. */

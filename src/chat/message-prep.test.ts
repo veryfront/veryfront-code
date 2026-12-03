@@ -11,7 +11,10 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatToolResultPart, ChatUiMessage, ProviderModelMessage } from "./types.ts";
 import { withProviderModelMessageSourceId } from "./conversation.ts";
 import { repairToolPairsForPreparation } from "./provider-message-tool-pair-repair.ts";
-import type { HistoricalToolInputCompactionDiagnostic } from "./message-prep.ts";
+import type {
+  HistoricalToolInputCompactionDiagnostic,
+  HistoricalToolOutputCompactionDiagnostic,
+} from "./message-prep.ts";
 import {
   compactForStep,
   compactHistoricalUiMessageToolInputs,
@@ -3224,5 +3227,181 @@ describe("recent tool resource results", () => {
       ];
       assertStringIncludes(JSON.stringify(maskOldToolOutputs(messages)[1]), "output omitted");
     }
+  });
+});
+
+function toolTurn(
+  toolCallId: string,
+  toolName: string,
+  value: ChatToolResultPart["output"],
+  input: Record<string, unknown> = {},
+): ProviderModelMessage[] {
+  return [
+    { role: "user", content: `request ${toolCallId}` },
+    { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input }] },
+    { role: "tool", content: [{ type: "tool-result", toolCallId, toolName, output: value }] },
+  ];
+}
+
+function skillOutput(marker: string, length = 5_000): ChatToolResultPart["output"] {
+  return {
+    type: "json",
+    value: {
+      skillId: "plan",
+      instructions: `${marker}:${"x".repeat(length)}`,
+      references: [],
+      scripts: [],
+    },
+  };
+}
+
+const followUp: ProviderModelMessage = { role: "user", content: "Continue." };
+
+describe("active skill retention", () => {
+  for (const toolName of ["load_skill", "veryfront__load_skill"]) {
+    it(`keeps only the latest successful ${toolName} activation`, () => {
+      const messages: ProviderModelMessage[] = [
+        ...toolTurn("old", toolName, skillOutput("OLD_SKILL")),
+        ...toolTurn("active", toolName, skillOutput("ACTIVE_SKILL")),
+        ...toolTurn("reference", toolName, {
+          type: "json",
+          value: { skillId: "plan", file: "references/a.md", content: "REFERENCE ".repeat(500) },
+        }),
+        ...toolTurn("failed", toolName, {
+          type: "json",
+          value: {
+            skillId: "plan",
+            instructions: "FAILED ".repeat(800),
+            error: "skill unavailable",
+          },
+        }),
+        followUp,
+      ];
+      const diagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+      const masked = maskOldToolOutputs(messages, { outputDiagnostics: diagnostics });
+      const serialized = JSON.stringify(masked);
+
+      assertEquals(masked[5], messages[5]);
+      for (const marker of ["OLD_SKILL", "REFERENCE REFERENCE", "FAILED FAILED"]) {
+        assertEquals(serialized.includes(marker), false);
+      }
+      assertEquals(diagnostics.map((entry) => entry.toolCallId), ["old", "reference", "failed"]);
+      for (const entry of diagnostics) {
+        assertEquals(entry.source, "provider");
+        assertEquals(entry.toolName, toolName);
+        assertEquals(entry.reason, "historical_tool_output");
+        assert(entry.originalOutputChars > entry.retainedOutputChars);
+      }
+    });
+  }
+
+  it("treats both spellings as one active skill and reads text outputs", () => {
+    const messages: ProviderModelMessage[] = [
+      ...toolTurn("old", "load_skill", skillOutput("OLD_SKILL")),
+      ...toolTurn("active", "veryfront__load_skill", {
+        type: "text",
+        value: JSON.stringify({ skillId: "plan", instructions: "ACTIVE ".repeat(800) }),
+      }),
+      followUp,
+    ];
+    const masked = maskOldToolOutputs(messages);
+    assertEquals(JSON.stringify(masked).includes("OLD_SKILL"), false);
+    assertEquals(masked[5], messages[5]);
+  });
+
+  it("masks a historical skill superseded in the current turn", () => {
+    const messages = [
+      ...toolTurn("old", "load_skill", skillOutput("OLD_SKILL")),
+      ...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL")),
+    ];
+    const serialized = JSON.stringify(maskOldToolOutputs(messages));
+    assertEquals(serialized.includes("OLD_SKILL"), false);
+    assertStringIncludes(serialized, "ACTIVE_SKILL");
+  });
+
+  it("does not keep an activation-shaped result from another tool", () => {
+    const messages = [
+      ...toolTurn("other", "load_skill_reference", skillOutput("OTHER_TOOL")),
+      followUp,
+    ];
+    assertEquals(JSON.stringify(maskOldToolOutputs(messages)).includes("OTHER_TOOL"), false);
+  });
+
+  it("keeps preserved sources intact beside the active skill", () => {
+    const messages = [
+      ...toolTurn("preserved", "load_skill", skillOutput("PRESERVED_SKILL")).map((message) =>
+        withProviderModelMessageSourceId(message, "trusted")
+      ),
+      ...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL")),
+      followUp,
+    ];
+    const masked = maskOldToolOutputs(messages, { preserveSourceMessageIds: ["trusted"] });
+    assertEquals(masked[2], messages[2]);
+    assertEquals(masked[5], messages[5]);
+  });
+
+  for (const toolName of ["tool_search", "veryfront__tool_search"]) {
+    it(`tells the model to search again when it masks ${toolName}`, () => {
+      const messages = [
+        ...toolTurn("search", toolName, {
+          type: "json",
+          value: { matches: [{ name: "get_release", description: "SEARCH_BODY ".repeat(90) }] },
+        }),
+        followUp,
+      ];
+      const serialized = JSON.stringify(maskOldToolOutputs(messages));
+      assertEquals(serialized.includes("SEARCH_BODY"), false);
+      assertStringIncludes(serialized, `[${toolName} output omitted (`);
+      assertStringIncludes(serialized, "Search again");
+    });
+  }
+
+  it("compactForStep keeps the active skill when older turns are compressed", () => {
+    const compacted = compactForStep([
+      ...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL", 9_000)),
+      { role: "assistant", content: "LONG_ANSWER ".repeat(60_000) },
+      followUp,
+    ]);
+    const serialized = JSON.stringify(compacted);
+    assertEquals(serialized.includes("LONG_ANSWER LONG_ANSWER".repeat(20)), false);
+    assertStringIncludes(serialized, "ACTIVE_SKILL");
+    assertEquals(compacted.at(-1), followUp);
+    assert(
+      compacted.some((message) =>
+        message.role === "assistant" && Array.isArray(message.content) &&
+        message.content.some((part) => part.type === "tool-call" && part.toolCallId === "active")
+      ),
+    );
+  });
+
+  it("drops a skill that cannot fit the token budget and reports it", () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const compacted = compactForStep(
+      [...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL", 800_000)), followUp],
+      0,
+      { historicalToolInputRetention: { outputDiagnostics }, requireBudgetFit: true },
+    );
+    assertEquals(JSON.stringify(compacted).includes("ACTIVE_SKILL"), false);
+    assertEquals(outputDiagnostics.map(({ toolCallId, reason }) => ({ toolCallId, reason })), [{
+      toolCallId: "active",
+      reason: "active_skill_over_token_budget",
+    }]);
+  });
+
+  it("prepareProviderModelMessagesFromUiMessages keeps the active skill on long histories", () => {
+    const messages = [
+      userReplayMessage("Load the plan.", "user-1"),
+      assistantReplayMessage([
+        dynamicToolReplayPart("active", "load_skill", { skillId: "plan" }, "output-available", {
+          skillId: "plan",
+          instructions: `ACTIVE_SKILL:${"x".repeat(9_000)}`,
+        }),
+      ]),
+      userReplayMessage("LONG_REQUEST ".repeat(60_000), "user-2"),
+      userReplayMessage("Continue.", "user-3"),
+    ] as unknown as ChatUiMessage[];
+    const serialized = JSON.stringify(prepareProviderModelMessagesFromUiMessages(messages));
+    assertStringIncludes(serialized, "ACTIVE_SKILL");
+    assertEquals(serialized.includes("LONG_REQUEST ".repeat(50)), false);
   });
 });

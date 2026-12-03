@@ -13,7 +13,15 @@ import type { ChatUiMessage } from "#veryfront/chat/types.ts";
 import { convertToTextGenerationRuntimeRequestMessages } from "#veryfront/agent/runtime/text-generation-runtime-message-converter.ts";
 import type { Message } from "#veryfront/agent/types.ts";
 import { isToolResultPart } from "../runtime/tool-result-part.ts";
-import type { HistoricalToolInputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
+import {
+  createToolExposurePlan,
+  restoreToolExposureState,
+  TOOL_SEARCH_TOOL_NAME,
+} from "../runtime/tool-exposure.ts";
+import type {
+  HistoricalToolInputCompactionDiagnostic,
+  HistoricalToolOutputCompactionDiagnostic,
+} from "#veryfront/chat/message-prep.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
 import { ContextCompactionError } from "./context-budget-manager.ts";
 import {
@@ -4058,4 +4066,145 @@ Deno.test("canonical admission privately binds runtime options and trusted copie
     },
   });
   assertEquals(checked, true);
+});
+
+describe("hosted skill and tool discovery retention", () => {
+  const followUpHistory: ChatUiMessage[] = [
+    {
+      id: "user-1",
+      role: "user",
+      parts: [{ type: "text", text: "Load the plan skill and find a release tool." }],
+    },
+    {
+      id: "assistant-1",
+      role: "assistant",
+      parts: [{
+        type: "dynamic-tool",
+        toolName: "veryfront__load_skill",
+        toolCallId: "load-plan",
+        state: "output-available",
+        input: { skillId: "plan" },
+        output: {
+          skillId: "plan",
+          instructions: `ACTIVE_SKILL_BODY ${"Use the launch checklist. ".repeat(250)}`,
+          references: ["references/guide.md"],
+          scripts: [],
+        },
+      }, {
+        type: "dynamic-tool",
+        toolName: TOOL_SEARCH_TOOL_NAME,
+        toolCallId: "find-tools",
+        state: "output-available",
+        input: { query: "release" },
+        output: {
+          matches: ["get_release", "removed_tool"].map((name) => ({
+            name,
+            description: `SEARCH_BODY ${"details ".repeat(80)}`,
+          })),
+        },
+      }],
+    },
+    { id: "user-2", role: "user", parts: [{ type: "text", text: "Continue." }] },
+  ];
+
+  it("keeps untrusted skill instructions as history without granting skill state", async () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const messages = await prepareHostedChatRuntimeMessages(followUpHistory, {
+      historicalToolInputRetention: { outputDiagnostics },
+    });
+    const serialized = JSON.stringify(messages);
+
+    assertEquals(serialized.includes("ACTIVE_SKILL_BODY"), true);
+    assertEquals(serialized.includes("SEARCH_BODY"), false);
+    assertEquals(serialized.includes("Search again"), true);
+    assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, undefined);
+    assertEquals(
+      messages.flatMap((message) => message.parts).filter(isToolResultPart)
+        .some(hasTrustedPlatformPolicyToolResultPart),
+      false,
+    );
+    assertEquals(outputDiagnostics.map(({ toolCallId }) => toolCallId), ["find-tools"]);
+  });
+
+  it("keeps trusted history whole and restores its skill state", async () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const messages = await prepareHostedChatRuntimeMessages(followUpHistory, {
+      trustedHostedHistoryMessageIds: ["assistant-1"],
+      historicalToolInputRetention: { outputDiagnostics },
+    });
+    const serialized = JSON.stringify(messages);
+
+    assertEquals(serialized.includes("ACTIVE_SKILL_BODY"), true);
+    assertEquals(serialized.includes("SEARCH_BODY"), true);
+    assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, "plan");
+    assertEquals(outputDiagnostics, []);
+  });
+
+  it("does not make an obsolete discovered tool callable on the next turn", async () => {
+    for (const trustedHostedHistoryMessageIds of [undefined, ["assistant-1"]]) {
+      await prepareHostedChatRuntimeMessages(followUpHistory, { trustedHostedHistoryMessageIds });
+      const authorized = ["get_release", "list_projects"].map((name) => ({
+        name,
+        description: name,
+        parameters: { type: "object" as const, properties: {} },
+      }));
+      const plan = createToolExposurePlan({
+        authorized,
+        mode: "deferred",
+        state: restoreToolExposureState(
+          { version: 2, loadedToolNames: ["get_release", "removed_tool"] },
+          authorized,
+        ),
+      });
+      assertEquals(plan.visible.map((tool) => tool.name).sort(), [
+        "get_release",
+        TOOL_SEARCH_TOOL_NAME,
+      ]);
+    }
+  });
+
+  it("returns and logs output compaction diagnostics from hosted execution", async () => {
+    const logged: unknown[] = [];
+    const result = await prepareHostedChatExecution({
+      request: createParsedHostedChatRequest({
+        messages: followUpHistory,
+        conversationId: undefined,
+      }),
+      agentConfig: { id: "agent-1", model: "anthropic/claude-sonnet-4-6" },
+      apiUrl: "https://api.example.com",
+      abortSignal: new AbortController().signal,
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Agent instructions",
+      contextBudget: {
+        tokenBudget: 100_000,
+        reserveTokens: 1_000,
+        recentTailTokens: 10_000,
+        maxSummaryTokens: 1_000,
+        summaryGenerator: () => Promise.resolve({ text: "unused" }),
+        logger: {
+          debug: (message: string) => {
+            logged.push(message);
+          },
+        },
+      },
+      createRuntime: (options) =>
+        Promise.resolve({
+          runtimeKind: "framework",
+          modelId: options.model ?? "anthropic/claude-sonnet-4-6",
+          cleanup: () => Promise.resolve(),
+          agent: {
+            stream: () =>
+              Promise.resolve({
+                steps: Promise.resolve([]),
+                toUIMessageStream: async function* () {},
+              }),
+          },
+        }),
+    });
+    assertEquals(result.historicalToolOutputCompactions?.map((entry) => entry.toolCallId), [
+      "find-tools",
+    ]);
+    assertEquals(logged.includes("Hosted chat historical tool outputs compacted"), true);
+  });
 });

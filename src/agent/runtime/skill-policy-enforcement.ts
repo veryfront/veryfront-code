@@ -2,7 +2,7 @@ import { PLATFORM_TOOL_RESULT_MAX_SERIALIZED_BYTES } from "../platform-tool-resu
 import type { ProviderObservedSkillBody } from "#veryfront/tool/provider-observed-skill-bodies.ts";
 import type { ChatUiMessage } from "#veryfront/chat/types.ts";
 import { getToolResultSource } from "#veryfront/chat/tool-result-source.ts";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import {
   forEachPrivateArray,
   pushPrivateArray,
@@ -36,13 +36,16 @@ import {
 } from "#veryfront/skill/allowed-tools.ts";
 import {
   SKILL_DOCUMENT_MAX_CHARACTERS,
-  SKILL_ID_MAX_LENGTH,
   SKILL_LOADABLE_REFERENCE_MAX_ENTRIES,
   SKILL_RELATIVE_PATH_MAX_LENGTH,
   SKILL_SUBDIR_MAX_ENTRIES,
 } from "#veryfront/skill/limits.ts";
 import { SKILL_READABLE_DIRS } from "#veryfront/skill/types.ts";
-import { hasControlCharacters, isWellFormedUtf16 } from "#veryfront/skill/string-safety.ts";
+import {
+  getSkillActivationResult,
+  normalizeToolResultPayload,
+} from "#veryfront/skill/activation-result.ts";
+export { getSkillActivationResult } from "#veryfront/skill/activation-result.ts";
 import {
   hasToolExecutionErrorMarker,
   readToolResultOwnDataProperty,
@@ -321,34 +324,6 @@ function getActiveSkillReferenceSnapshot(
     }
   }
   return snapshot;
-}
-
-function normalizeToolResultPayload(result: unknown): unknown {
-  const parsed = typeof result === "string" ? parseToolResultJson(result) : result;
-  if (!isRecord(parsed)) return parsed;
-  const type = readToolResultOwnDataProperty(parsed, "type");
-  if (type === "json" && objectHasOwn(parsed, "value")) {
-    const value = readToolResultOwnDataProperty(parsed, "value");
-    return typeof value === "string" ? parseToolResultJson(value) : value;
-  }
-  return parsed;
-}
-
-/** @internal Normalize a validated skill activation without granting result provenance. */
-export function getSkillActivationResult(result: unknown): Record<string, unknown> | undefined {
-  const normalized = normalizeToolResultPayload(result);
-  if (!isRecord(normalized) || hasToolExecutionErrorMarker(normalized)) return undefined;
-  const skillId = readToolResultOwnDataProperty(normalized, "skillId");
-  const instructions = readToolResultOwnDataProperty(normalized, "instructions");
-  const isActivation = typeof skillId === "string" &&
-    skillId.length > 0 &&
-    skillId.length <= SKILL_ID_MAX_LENGTH &&
-    isWellFormedUtf16(skillId) &&
-    !hasControlCharacters(skillId) &&
-    typeof instructions === "string" &&
-    instructions.length <= SKILL_DOCUMENT_MAX_CHARACTERS &&
-    isWellFormedUtf16(instructions);
-  return isActivation ? normalized : undefined;
 }
 
 function isSkillActivationResult(result: unknown): boolean {
@@ -685,14 +660,6 @@ export function applySkillActivationResult(
       error,
     });
     return current;
-  }
-}
-
-function parseToolResultJson(result: string): unknown {
-  try {
-    return privateJsonParse(result);
-  } catch {
-    return null;
   }
 }
 
