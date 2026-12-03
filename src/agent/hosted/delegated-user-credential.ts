@@ -157,14 +157,14 @@ function statusOf(response: Response): number {
 function discardBody(response: Response): void {
   const body = apply(ResponseBodyGetter, response, []) as ReadableStream<Uint8Array> | null;
   if (body === null) return;
-  try {
-    const cancelled = apply(ReadableStreamCancel, body, []) as Promise<void>;
-    apply(PromiseThen, cancelled, [undefined, () => {
-      // A body that cannot be cancelled is already closed or errored.
-    }]);
-  } catch {
-    // A locked body belongs to another reader.
-  }
+  // cancel() reports a locked, closed or errored body as a rejection, which
+  // is ignored here.
+  const cancelled = apply(ReadableStreamCancel, body, []) as Promise<void>;
+  void apply(PromiseThen, cancelled, [undefined, ignoreRejection]);
+}
+
+function ignoreRejection(): void {
+  // Cleanup is best effort.
 }
 
 /**
