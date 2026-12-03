@@ -34,6 +34,8 @@ const RUN_ID_PLACEHOLDER = "{run_id}";
 const MAX_RENEWAL_RESPONSE_BYTES = 32 * 1024;
 /** Renew this long before a known expiry, so a call in flight stays valid. */
 const RENEWAL_LEEWAY_MS = 60_000;
+/** A renewal is shared by every client of the run, so it has its own deadline. */
+const RENEWAL_TIMEOUT_MS = 30_000;
 
 const apply = Reflect.apply;
 const ObjectFreeze = Object.freeze;
@@ -56,6 +58,7 @@ const ResponseStatusGetter = Object.getOwnPropertyDescriptor(Response.prototype,
 const ResponseBodyGetter = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const ReadableStreamCancel = ReadableStream.prototype.cancel;
 const AbortSignalAny = AbortSignal.any;
+const AbortSignalTimeout = AbortSignal.timeout;
 const AbortSignalReasonGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")!
   .get!;
 const EventTargetAddEventListener = EventTarget.prototype.addEventListener;
@@ -263,13 +266,17 @@ export function createHostedDelegatedUserApiClient(
     return fetchImpl(url, requestInit);
   };
 
+  // The exchange is shared through `grant.renewing` with clients of other
+  // runs, so it does not follow this client's run signal. Each waiter stops
+  // waiting on its own signal instead.
   const exchange = async (): Promise<HostedDelegatedGrantRenewalResult> => {
+    const deadline = apply(AbortSignalTimeout, AbortSignal, [RENEWAL_TIMEOUT_MS]) as AbortSignal;
     let response: Response;
     try {
       response = await send(
         renewalUrl,
         { method: "POST", headers: { Accept: "application/json" } },
-        runSignal,
+        deadline,
       );
     } catch {
       return "rejected";
@@ -287,12 +294,12 @@ export function createHostedDelegatedUserApiClient(
     }
     let renewed: ReturnType<typeof readRenewedGrant>;
     try {
-      const body = await readResponseTextPrefix(response, MAX_RENEWAL_RESPONSE_BYTES, runSignal);
+      const body = await readResponseTextPrefix(response, MAX_RENEWAL_RESPONSE_BYTES, deadline);
       renewed = body.truncated ? undefined : readRenewedGrant(privateJsonParse(body.text));
     } catch {
       renewed = undefined;
     }
-    if (renewed === undefined || isAborted(runSignal)) return "rejected";
+    if (renewed === undefined) return "rejected";
     grant.token = renewed.token;
     grant.expiresAtMs = renewed.expiresAtMs;
     return "renewed";
@@ -309,7 +316,7 @@ export function createHostedDelegatedUserApiClient(
       });
       grant.renewing = renewing;
     }
-    return grant.renewing;
+    return runSignal === undefined ? grant.renewing : awaitUnlessAborted(grant.renewing, runSignal);
   };
 
   return ObjectFreeze({

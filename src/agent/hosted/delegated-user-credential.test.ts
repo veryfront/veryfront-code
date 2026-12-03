@@ -621,6 +621,41 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     assertEquals(await shared, "renewed");
   });
 
+  it("finishes a shared renewal for other runs after the starting run ends", async () => {
+    let releaseRenewal!: () => void;
+    const renewalHeld = new Promise<void>((resolve) => releaseRenewal = resolve);
+    const api = recordingFetch(async (call) => {
+      if (call.url.endsWith("/renew")) {
+        await renewalHeld;
+        return Response.json({ token: RENEWED_TOKEN });
+      }
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const request = boundRequest();
+    const endedRun = new AbortController();
+    const starter = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      signal: endedRun.signal,
+    })!;
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      signal: new AbortController().signal,
+    })!;
+
+    const started = starter.renew();
+    const pending = client.request("/inbox");
+    while (api.calls.length < 2) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    endedRun.abort(new Error("first run ended"));
+    await assertRejects(() => started, Error, "first run ended");
+    releaseRenewal();
+    assertEquals(await (await pending).json(), { ok: true });
+  });
+
   it("does not wait for a response body that never finishes cancelling", async () => {
     const stuckBody = () =>
       new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => {}) });
