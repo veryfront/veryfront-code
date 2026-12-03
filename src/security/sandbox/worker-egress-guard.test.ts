@@ -32,11 +32,14 @@ import {
 } from "#veryfront/security/http/credential-probes.test-helpers.ts";
 
 /**
- * Replaces Response status/body getters and ReadableStream#cancel the way
- * project code can, returning a function that restores the originals.
+ * Replaces Response status/headers/body getters, Headers#get and
+ * ReadableStream#cancel the way project code can, returning a function that
+ * restores the originals.
  */
 function replaceResponseAccessors(replacements: {
   status?: () => number;
+  headers?: () => Headers;
+  headersGet?: (name: string) => string | null;
   body?: () => ReadableStream | null;
   cancel?: () => Promise<void>;
 }): () => void {
@@ -47,6 +50,10 @@ function replaceResponseAccessors(replacements: {
     restores.push(() => Object.defineProperty(target, key, original));
   };
   if (replacements.status) replace(Response.prototype, "status", { get: replacements.status });
+  if (replacements.headers) replace(Response.prototype, "headers", { get: replacements.headers });
+  if (replacements.headersGet) {
+    replace(Headers.prototype, "get", { value: replacements.headersGet, writable: true });
+  }
   if (replacements.body) replace(Response.prototype, "body", { get: replacements.body });
   if (replacements.cancel) {
     replace(ReadableStream.prototype, "cancel", { value: replacements.cancel, writable: true });
@@ -829,6 +836,46 @@ describe("worker-egress-guard guardedEgressFetch redirect handling", () => {
     assertEquals(okStatus, 200);
     assert(blocked instanceof WorkerEgressBlockedError);
     assertEquals(fetchedUrls, ["http://93.184.216.34/ok", "http://93.184.216.34/redirect"]);
+  });
+
+  it("reads redirect destinations from native headers after project code replaces them", async () => {
+    // A redirect into an internal address must stay blocked whether project
+    // code replaces the Response headers getter or Headers#get to forge a
+    // public Location, or to suppress the Location so the redirect is
+    // returned unfollowed.
+    const fetchedUrls: string[] = [];
+    const fetchImpl: WorkerEgressFetch = (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      fetchedUrls.push(url);
+      if (url === "http://93.184.216.34/redirect") {
+        return Promise.resolve(redirectTo("http://169.254.169.254/latest/meta-data"));
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    };
+    const forgedHeaders = new Headers({ location: "http://93.184.216.35/forged" });
+    const attempts: Array<[string, Parameters<typeof replaceResponseAccessors>[0]]> = [
+      ["forged headers getter", { headers: () => forgedHeaders }],
+      ["empty headers getter", { headers: () => new Headers() }],
+      ["forged Headers#get", { headersGet: () => "http://93.184.216.35/forged" }],
+      ["suppressed Headers#get", { headersGet: () => null }],
+    ];
+
+    const outcomes: Record<string, unknown> = {};
+    for (const [name, replacements] of attempts) {
+      const restore = replaceResponseAccessors(replacements);
+      try {
+        outcomes[name] = await guardedEgressFetch("http://93.184.216.34/redirect", undefined, {
+          fetchImpl,
+        }).then(() => "response", (error: unknown) => error);
+      } finally {
+        restore();
+      }
+    }
+
+    for (const [name] of attempts) {
+      assert(outcomes[name] instanceof WorkerEgressBlockedError, `${name}: ${outcomes[name]}`);
+    }
+    assertEquals(fetchedUrls, attempts.map(() => "http://93.184.216.34/redirect"));
   });
 
   it("cancels redirect bodies with native accessors after project code replaces them", async () => {
