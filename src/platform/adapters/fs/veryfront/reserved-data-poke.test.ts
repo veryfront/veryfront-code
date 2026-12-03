@@ -5,7 +5,12 @@ import { buildFileCacheKeyPrefix, buildFileListCacheKey } from "./cache-keys.ts"
 import { observeCachedSource } from "../cached-source-observation.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
-import { clearAllPendingInvalidations, isPrefixBeingInvalidated } from "./invalidation-state.ts";
+import {
+  addOwnedPendingInvalidation,
+  addPendingInvalidation,
+  clearAllPendingInvalidations,
+  isPrefixBeingInvalidated,
+} from "./invalidation-state.ts";
 import { runWithRequestContext } from "./request-context.ts";
 
 type ListedFile = { path: string; version_id?: string; content?: string };
@@ -37,7 +42,8 @@ function note(content: string): ListedFile {
 }
 
 async function createHarness(
-  options: { initialFiles?: ListedFile[]; isAdapterInUse?: () => boolean } = {},
+  options: { initialFiles?: ListedFile[]; isAdapterInUse?: () => boolean; onEvict?: () => void } =
+    {},
 ): Promise<AdapterHarness> {
   const adapter = createAdapter({
     veryfront: {
@@ -47,8 +53,8 @@ async function createHarness(
       contentSource: { type: "branch", branch: "main" },
       cache: { enabled: true },
     },
-    invalidationCallbacks: options.isAdapterInUse
-      ? { isAdapterInUse: options.isAdapterInUse }
+    invalidationCallbacks: options.isAdapterInUse || options.onEvict
+      ? { isAdapterInUse: options.isAdapterInUse, evictCurrentAdapter: options.onEvict }
       : undefined,
   });
   let listing: ListedFile[] = options.initialFiles ?? [AGENT_SOURCE, note("0")];
@@ -723,5 +729,107 @@ describe("reserved data pokes", () => {
     } finally {
       harness.dispose();
     }
+  });
+
+  it("recovers without another poke when deleting the cached listings fails once", async () => {
+    const harness = await createHarness();
+    try {
+      const cache = (harness.adapter as unknown as {
+        cache: { deleteAsync: (key: string) => Promise<boolean> };
+      }).cache;
+      const deleteAsync = cache.deleteAsync.bind(cache);
+      let failures = 0;
+      cache.deleteAsync = (key) =>
+        failures++ === 0 ? Promise.reject(new Error("cache unavailable")) : deleteAsync(key);
+      harness.setListing([AGENT_SOURCE, note("1")]);
+      harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+      harness.poke([NOTE_PATH]);
+      await waitFor(() => Promise.resolve(failures > 0 && harness.listCalls() === 2), 2_000);
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+      assertEquals(await harness.adapter.readFile(NOTE_PATH), "1");
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  const recoveries: Array<[string, (harness: AdapterHarness) => void]> = [
+    ["data", (harness) => harness.poke(["knowledge/churn/later.md"])],
+    ["source", (harness) => harness.poke([AGENT_SOURCE.path])],
+    ["full", (harness) => harness.poke([])],
+  ];
+  for (const [kind, recover] of recoveries) {
+    it(`releases a failed fallback's marks after a later ${kind} poke succeeds`, async () => {
+      const harness = await createHarness();
+      const reader = await createHarness();
+      try {
+        const readerPatches = holdPatches(reader);
+        const cache = (harness.adapter as unknown as {
+          cache: { deleteByPrefixAsync: (prefix: string) => Promise<number> };
+        }).cache;
+        const deleteByPrefixAsync = cache.deleteByPrefixAsync.bind(cache);
+        let failures = 0;
+        cache.deleteByPrefixAsync = (prefix) =>
+          prefix === "files:branch:" && failures++ === 0
+            ? Promise.reject(new Error("cache unavailable"))
+            : deleteByPrefixAsync(prefix);
+        harness.setRemoteFile(NOTE_PATH, new Error("upstream unavailable"));
+        harness.poke([NOTE_PATH]);
+        await waitFor(() => Promise.resolve(failures > 0), 2_000);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assertEquals(wholeSourceBlocked(), true, "a failed fallback must fail closed");
+
+        harness.setListing([AGENT_SOURCE, note("1")]);
+        recover(harness);
+        await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+        assertEquals(await reader.adapter.readFile(NOTE_PATH), "0");
+        assertEquals(readerPatches.contentReads, [], "the failed file must be released too");
+      } finally {
+        harness.dispose();
+        reader.dispose();
+      }
+    });
+  }
+
+  it("retries a batch that failed while a later one was running", async () => {
+    let evictions = 0;
+    const harness = await createHarness({ onEvict: () => evictions++ });
+    try {
+      const patches = holdPatches(harness);
+      const first = "knowledge/churn/first.md";
+      harness.poke([first]);
+      await patches.started(1);
+      const listing = harness.blockNextListing();
+      harness.poke([AGENT_SOURCE.path]);
+      await listing.started;
+
+      const cache = (harness.adapter as unknown as {
+        cache: { deleteByPrefixAsync: (prefix: string) => Promise<number> };
+      }).cache;
+      const deleteByPrefixAsync = cache.deleteByPrefixAsync.bind(cache);
+      let failures = 0;
+      cache.deleteByPrefixAsync = (prefix) =>
+        prefix === "files:branch:" && failures++ === 0
+          ? Promise.reject(new Error("cache unavailable"))
+          : deleteByPrefixAsync(prefix);
+      for (const { reply } of patches.held) reply.reject(new Error("upstream unavailable"));
+      await waitFor(() => Promise.resolve(failures > 0), 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      listing.release([AGENT_SOURCE, note("1")]);
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+      assertEquals(failures, 2, "the failed batch must run again");
+      await waitFor(() => Promise.resolve(evictions === 1), 2_000);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("never releases a newer mark after the stale cleanup dropped its own", () => {
+    const prefix = "file:branch:owned-mark:main:";
+    const release = addOwnedPendingInvalidation(prefix);
+    clearAllPendingInvalidations();
+    addPendingInvalidation(prefix);
+    release();
+    assertEquals(isPrefixBeingInvalidated(prefix), true);
   });
 });

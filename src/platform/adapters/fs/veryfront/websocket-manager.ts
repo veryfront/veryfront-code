@@ -22,10 +22,12 @@ import {
   canUseLegacyFileOperationPrefix,
 } from "#veryfront/cache/keys/builders/file.ts";
 import {
+  addOwnedPendingInvalidation,
   addPendingInvalidation,
   addPendingPathInvalidations,
   getPendingInvalidationsCount,
   removePendingInvalidation,
+  STALE_INVALIDATION_THRESHOLD_MS,
 } from "./invalidation-state.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
 import {
@@ -70,6 +72,15 @@ interface PendingSelectiveInvalidation {
   token: PreviewInvalidationToken;
   /** Every poke in this batch changed only reserved data files and kept the snapshot. */
   reservedDataOnly: boolean;
+}
+
+/** A failed batch whose marks a later successful invalidation must release. */
+interface FailedReservedDataBatch {
+  startedAt: number;
+  changedPaths: string[];
+  releases: Array<() => void>;
+  /** The whole source is marked, so only a new listing can recover it. */
+  relist: boolean;
 }
 
 function createIntrinsicWebSocket(
@@ -201,6 +212,9 @@ export class WebSocketManager {
     { contentContext: ResolvedContentContext | null; token: PreviewInvalidationToken }
   >();
 
+  /** Failed batches that still hold reserved data marks, by source. */
+  private failedReservedData = new Map<string, FailedReservedDataBatch[]>();
+
   private wsConnectionId: string | null = null;
   private wsConsecutiveFailures = 0;
   private wsErrorLogged = false;
@@ -314,9 +328,48 @@ export class WebSocketManager {
     token: PreviewInvalidationToken,
   ): void {
     for (const prefix of this.getPreviewInvalidationPrefixes(contentContext)) {
-      addPendingInvalidation(prefix);
-      token.releases.push(() => removePendingInvalidation(prefix));
+      token.releases.push(addOwnedPendingInvalidation(prefix));
     }
+  }
+
+  private rememberFailedReservedData(
+    contextKey: string,
+    batches: readonly FailedReservedDataBatch[],
+  ): void {
+    if (batches.length === 0) return;
+    const known = this.failedReservedData.get(contextKey) ?? [];
+    this.failedReservedData.set(contextKey, [...known, ...batches]);
+  }
+
+  /**
+   * Take over the failed batches of a source. The caller releases their marks
+   * once it has repeated their work, or remembers them again. Batches older than
+   * the stale threshold are forgotten; the stale cleanup drops their marks.
+   */
+  private takeFailedReservedData(contextKey: string): FailedReservedDataBatch[] {
+    const batches = this.failedReservedData.get(contextKey) ?? [];
+    this.failedReservedData.delete(contextKey);
+    const oldest = currentTime() - STALE_INVALIDATION_THRESHOLD_MS;
+    return batches.filter((batch) => batch.startedAt >= oldest);
+  }
+
+  /**
+   * Repeat a batch that failed while a later one was already running, since no
+   * other poke may follow. Returns whether a retry was scheduled.
+   */
+  private retryFailedReservedData(contentContext: ResolvedContentContext | null): boolean {
+    if (this.disposed) return false;
+    const contextKey = this.invalidationContextKey(contentContext);
+    const failed = this.takeFailedReservedData(contextKey);
+    if (failed.length === 0) return false;
+    this.rememberFailedReservedData(contextKey, failed);
+    this.scheduleSelectiveInvalidation(
+      failed.flatMap((batch) => batch.changedPaths),
+      contentContext,
+      { entries: [], releases: [] },
+      true,
+    );
+    return true;
   }
 
   /**
@@ -1136,22 +1189,27 @@ export class WebSocketManager {
   /**
    * Patch a reserved-data-only batch into the snapshot. Falls back to clearing
    * the snapshot, which the poke skipped, when the adapter is idle (it is
-   * evicted instead) or the files cannot be patched.
+   * evicted instead), the files cannot be patched, or an earlier failure left
+   * the whole source marked.
    */
   private async patchReservedData(
     changedPaths: string[],
     contentContext: ResolvedContentContext | null,
     token: PreviewInvalidationToken,
+    relist: boolean,
   ): Promise<"data" | "definition" | undefined> {
     let kind: "data" | "definition" | undefined;
     try {
-      kind = this.isAdapterInUse()
+      kind = !relist && this.isAdapterInUse()
         ? await this.deps.refreshReservedDataPaths?.(changedPaths)
         : undefined;
     } catch (error) {
-      // The snapshot may be half patched, so block all of it.
-      this.escalateReservedDataInvalidation(contentContext, token);
-      throw error;
+      // The snapshot may be half patched. The fallback below drops it, deletes
+      // the cached listings again and lists the source.
+      logger.warn("Failed to patch reserved data files into the source snapshot", {
+        projectSlug: this.deps.projectSlug,
+        error,
+      });
     }
     if (kind === undefined) {
       // Before the clear, so no read can refill what it is about to drop.
@@ -1163,7 +1221,7 @@ export class WebSocketManager {
   }
 
   private async performSelectiveInvalidation(
-    changedPaths: string[],
+    batchPaths: string[],
     contentContext: ResolvedContentContext | null,
     previewInvalidationToken: PreviewInvalidationToken,
     reservedDataOnly = false,
@@ -1174,6 +1232,11 @@ export class WebSocketManager {
     let reloadSuperseded = false;
     let cacheInvalidated = false;
     let reservedDataKind: "data" | "definition" | undefined;
+    const contextKey = this.invalidationContextKey(contentContext);
+    const failedEarlier = this.takeFailedReservedData(contextKey);
+    const changedPaths = [
+      ...new Set([...batchPaths, ...failedEarlier.flatMap((batch) => batch.changedPaths)]),
+    ];
 
     try {
       if (reservedDataOnly) {
@@ -1181,6 +1244,7 @@ export class WebSocketManager {
           changedPaths,
           contentContext,
           previewInvalidationToken,
+          failedEarlier.some((batch) => batch.relist),
         );
       }
       // Read after any fallback clear above, which advances the version.
@@ -1329,11 +1393,26 @@ export class WebSocketManager {
       if (cacheInvalidated) {
         this.sendPokeAck("selective", changedPaths);
         this.completePreviewInvalidation(previewInvalidationToken);
+        for (const batch of failedEarlier) {
+          this.completePreviewInvalidation({ entries: [], ...batch });
+        }
+        const retrying = this.retryFailedReservedData(contentContext);
         // A patched adapter is current; evicting it would make the next
-        // request list the whole project again.
-        if (!reloadSuperseded && reservedDataKind === undefined) {
+        // request list the whole project again. Eviction would cancel a retry.
+        if (!reloadSuperseded && !retrying && reservedDataKind === undefined) {
           this.deps.invalidationCallbacks.evictCurrentAdapter?.();
         }
+      } else {
+        const { releases } = previewInvalidationToken;
+        this.rememberFailedReservedData(contextKey, [
+          ...failedEarlier,
+          ...(releases.length === 0 ? [] : [{
+            startedAt: startTime,
+            changedPaths: batchPaths,
+            releases,
+            relist: !reservedDataOnly || reservedDataKind === undefined,
+          }]),
+        ]);
       }
     }
   }
@@ -1346,6 +1425,8 @@ export class WebSocketManager {
     // Captured before the awaited deletions below, so a poke that arrives
     // while they run counts as newer than this invalidation.
     const acceptedPokes = this.acceptedPokes;
+    const contextKey = this.invalidationContextKey(contentContext);
+    const failedEarlier = this.takeFailedReservedData(contextKey);
     let preparedStyleArtifact: PreviewStyleArtifactInfo | undefined;
     let reloadSuperseded = false;
     let cacheInvalidated = false;
@@ -1516,9 +1597,15 @@ export class WebSocketManager {
       if (cacheInvalidated) {
         this.sendPokeAck("full");
         this.completePreviewInvalidation(previewInvalidationToken);
-        if (!reloadSuperseded) {
+        for (const batch of failedEarlier) {
+          this.completePreviewInvalidation({ entries: [], ...batch });
+        }
+        const retrying = this.retryFailedReservedData(contentContext);
+        if (!reloadSuperseded && !retrying) {
           this.deps.invalidationCallbacks.evictCurrentAdapter?.();
         }
+      } else {
+        this.rememberFailedReservedData(contextKey, failedEarlier);
       }
     }
   }

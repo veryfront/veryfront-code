@@ -2,7 +2,7 @@ import { logger as baseLogger } from "#veryfront/utils";
 
 const logger = baseLogger.component("invalidation-state");
 
-const STALE_INVALIDATION_THRESHOLD_MS = 5 * 60 * 1000;
+export const STALE_INVALIDATION_THRESHOLD_MS = 5 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 30 * 1000;
 
 let lastCleanupTime = 0;
@@ -118,13 +118,12 @@ export function containsInvalidatedFile(
 
 export function addPendingInvalidation(prefix: string): void {
   const startedAt = Date.now();
-  const existing = pendingInvalidations.get(prefix);
-  pendingInvalidations.set(prefix, {
-    startedAt: existing?.startedAt ?? startedAt,
-    count: (existing?.count ?? 0) + 1,
-  });
+  // The entry object identifies the mark, so it is updated in place.
+  const entry = pendingInvalidations.get(prefix) ?? { startedAt, count: 0 };
+  entry.count++;
+  pendingInvalidations.set(prefix, entry);
 
-  const count = pendingInvalidations.get(prefix)?.count ?? 1;
+  const count = entry.count;
 
   logger.info("INVALIDATION_STARTED - cache prefix marked for invalidation", {
     prefix,
@@ -134,15 +133,28 @@ export function addPendingInvalidation(prefix: string): void {
   });
 }
 
+/**
+ * Mark a prefix and return a function that releases this mark once. After the
+ * stale cleanup dropped the mark, it does nothing, so it can never release a
+ * newer mark on the same prefix.
+ */
+export function addOwnedPendingInvalidation(prefix: string): () => void {
+  addPendingInvalidation(prefix);
+  const entry = pendingInvalidations.get(prefix);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (pendingInvalidations.get(prefix) === entry) removePendingInvalidation(prefix);
+  };
+}
+
 export function removePendingInvalidation(prefix: string): void {
   const entry = pendingInvalidations.get(prefix);
   const durationMs = entry != null ? Date.now() - entry.startedAt : null;
 
   if (entry && entry.count > 1) {
-    pendingInvalidations.set(prefix, {
-      startedAt: entry.startedAt,
-      count: entry.count - 1,
-    });
+    entry.count--;
   } else {
     pendingInvalidations.delete(prefix);
   }
