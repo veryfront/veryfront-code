@@ -35,6 +35,7 @@ import {
 import type { MdxPreparationContext } from "./types.ts";
 import type { ModuleSourceCapture } from "#veryfront/transforms/esm/module-source-capture.ts";
 import { parallelMap } from "#veryfront/utils/parallel.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import {
   assertMdxModuleImportCount,
   MAX_MDX_MODULE_IMPORTS_PER_FILE,
@@ -257,6 +258,8 @@ export async function processVfModuleImports(
               fetcherContext,
             );
           } catch (error) {
+            // A cancelled load must fail, never defer the import to a stub.
+            throwIfAborted(context.signal);
             if (!isDynamic) throw error;
             deferredError = dynamicDependencyFailure(path, error) ?? undefined;
             if (!deferredError) throw error;

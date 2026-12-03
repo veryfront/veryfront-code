@@ -463,6 +463,54 @@ describe("rendering/orchestrator/ssr-orchestrator", () => {
       );
     });
 
+    it("fails with the abort reason instead of rendering the error boundary", async () => {
+      const owner = new AbortController();
+      const reason = new Error("SSR cancelled");
+      let resolveErrorComponentCalls = 0;
+      const config = createMockConfig({
+        ssrRenderer: {
+          renderToHTML: async () => {
+            owner.abort(reason);
+            throw new Error("render failed after cancellation");
+          },
+        } as unknown as SSROrchestratorConfig["ssrRenderer"],
+        htmlGenerator: {
+          resolveErrorComponent: async () => {
+            resolveErrorComponentCalls += 1;
+            return { element: React.createElement("p", null, "error"), path: "app/error.tsx" };
+          },
+          generateFullHTML: async (ctx: { html: string }) =>
+            `<!doctype html><html><body>${ctx.html}</body></html>`,
+          generateHTMLStream: async () => new ReadableStream(),
+        } as unknown as SSROrchestratorConfig["htmlGenerator"],
+      });
+
+      const orchestrator = new SSROrchestrator(config);
+      let caught: unknown;
+
+      try {
+        await orchestrator.performSSRRendering(
+          React.createElement("main"),
+          {
+            meta: { title: "Cancelled", slug: "/cancelled" },
+            pageBundle: {
+              compiledCode: "",
+              frontmatter: {},
+              globals: {},
+              headings: [],
+              nodeMap: new Map(),
+            },
+          } as any,
+          { abortSignal: owner.signal },
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      assertStrictEquals(caught, reason, "a cancelled render must fail with its abort reason");
+      assertEquals(resolveErrorComponentCalls, 0, "a cancelled render must not render error.tsx");
+    });
+
     it("propagates an SSR control outcome without consulting the error boundary", async () => {
       const controlOutcome = notFound();
       let resolveErrorComponentCalls = 0;

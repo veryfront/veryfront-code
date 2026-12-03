@@ -3,6 +3,7 @@ import type * as React from "react";
 import { createError, toError } from "#veryfront/errors";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { ElementValidator } from "../element-validator/index.ts";
 import type { SSRRenderer } from "../ssr-renderer.ts";
 import { computeHash } from "../utils/index.ts";
@@ -124,6 +125,8 @@ export class SSROrchestrator {
       // A thrown notFound()/redirect() control result is NOT a render error —
       // let it propagate to the SSR error handler (→ 404 / redirect).
       if (isSSRControlOutcome(renderError)) throw renderError;
+      // A cancelled or timed-out render must stop, not render the error page.
+      throwIfAborted(options?.abortSignal);
 
       // The page threw during SSR (React error boundaries don't catch SSR render
       // throws). Render the segment's app-router error.tsx instead, if present;

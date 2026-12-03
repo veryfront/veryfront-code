@@ -12,6 +12,7 @@ import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-load
 import { flattenRouteParams } from "#veryfront/routing";
 import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { DependencyPinningSourceInput } from "#veryfront/transforms/esm/package-registry.ts";
 
 interface MDXPageResult {
@@ -413,18 +414,23 @@ export function handleMDXPage(
             const params = flattenRouteParams(options?.params);
             const query = options?.url ? Object.fromEntries(options.url.searchParams) : {};
 
-            const gen = await mod.generateMetadata({
-              params,
-              query,
-              slug,
-              path,
-              frontmatter: frontmatter || {},
-            });
+            // Project code may wait on I/O that ignores the render's signal.
+            const gen = await awaitAbortable(
+              mod.generateMetadata({
+                params,
+                query,
+                slug,
+                path,
+                frontmatter: frontmatter || {},
+              }),
+              options?.abortSignal,
+            );
 
             if (gen && typeof gen === "object") {
               collectedMetadata = { ...collectedMetadata, ...(gen as Record<string, unknown>) };
             }
           } catch (e) {
+            throwIfAborted(options?.abortSignal);
             const normalizedError = ensureError(e);
             logger.warn("generateMetadata threw for MDX page", {
               error: normalizedError.message,
@@ -448,6 +454,9 @@ export function handleMDXPage(
       try {
         return await loadPageElement();
       } catch (error) {
+        // A cancelled render fails with its abort reason: no cache recovery, no
+        // retry, and no render error that hides the cancellation.
+        throwIfAborted(options?.abortSignal);
         if (!getRuntimeModuleLoader(adapter) && isMdxEsmExportMismatchError(error)) {
           let recovered = false;
 
@@ -463,6 +472,7 @@ export function handleMDXPage(
               mode: options?.mode,
             });
           } catch (recoveryError) {
+            throwIfAborted(options?.abortSignal);
             logger.warn("Failed to recover stale MDX ESM preview caches", {
               slug,
               path,
@@ -474,6 +484,7 @@ export function handleMDXPage(
             try {
               return await loadPageElement();
             } catch (retryError) {
+              throwIfAborted(options?.abortSignal);
               throw RENDER_ERROR.create({
                 detail: `Failed to import MDX page via ESM after cache refresh: ${
                   getErrorMessage(retryError)

@@ -165,6 +165,100 @@ describe("rendering/page-rendering", () => {
     }
   });
 
+  it("fails with the abort reason, without recovery, when the module load is cancelled", async () => {
+    const originalLoadModuleESM = mdxRenderer.loadModuleESM;
+    const owner = new AbortController();
+    const reason = new Error("render cancelled during the module load");
+    let loadAttempts = 0;
+    let sourceRefreshes = 0;
+    const mutableRenderer = mdxRenderer as unknown as {
+      loadModuleESM: typeof mdxRenderer.loadModuleESM;
+    };
+    mutableRenderer.loadModuleESM = () => {
+      loadAttempts++;
+      owner.abort(reason);
+      // A cancelled load can surface as an export mismatch from a partial graph.
+      return Promise.reject(
+        new SyntaxError("The requested module does not provide an export named 'MDXContent'"),
+      );
+    };
+
+    try {
+      const error = await assertRejects(() =>
+        handleMDXPage(
+          createMDXPageInfo("# MDX Probe"),
+          "probe",
+          "/project",
+          {},
+          () => Promise.resolve({ compiledCode: "", frontmatter: {}, headings: [] }),
+          {
+            fs: {
+              refreshSourceSnapshot: () => {
+                sourceRefreshes++;
+                return Promise.resolve();
+              },
+            },
+          } as unknown as RuntimeAdapter,
+          {
+            projectId: "project-abort",
+            contentSourceId: "preview-main",
+            studioEmbed: true,
+            abortSignal: owner.signal,
+          },
+        )
+      );
+
+      assertEquals(error, reason, "the abort reason must not be wrapped in a render error");
+      assertEquals(loadAttempts, 1, "a cancelled load must not be retried");
+      assertEquals(sourceRefreshes, 0, "a cancelled load must not refresh preview caches");
+    } finally {
+      mutableRenderer.loadModuleESM = originalLoadModuleESM;
+    }
+  });
+
+  it("stops waiting for generateMetadata when the render is aborted", async () => {
+    const originalLoadModuleESM = mdxRenderer.loadModuleESM;
+    const owner = new AbortController();
+    const reason = new Error("render cancelled during generateMetadata");
+    const started = Promise.withResolvers<void>();
+    const mutableRenderer = mdxRenderer as unknown as {
+      loadModuleESM: typeof mdxRenderer.loadModuleESM;
+    };
+    mutableRenderer.loadModuleESM = () =>
+      Promise.resolve({
+        default: () => null,
+        generateMetadata: () => {
+          started.resolve();
+          // Project code waiting on I/O that never settles.
+          return new Promise<never>(() => {});
+        },
+      });
+
+    try {
+      const rendered = handleMDXPage(
+        createMDXPageInfo("# MDX Probe"),
+        "probe",
+        "/project",
+        {},
+        () => Promise.resolve({ compiledCode: "", frontmatter: {}, headings: [] }),
+        { fs: {} } as unknown as RuntimeAdapter,
+        {
+          projectId: "project-abort-metadata",
+          contentSourceId: "preview-main",
+          studioEmbed: true,
+          abortSignal: owner.signal,
+        },
+      );
+      const rejected = assertRejects(() => rendered);
+      await started.promise;
+      owner.abort(reason);
+
+      assertEquals(await rejected, reason);
+    } finally {
+      mutableRenderer.loadModuleESM = originalLoadModuleESM;
+    }
+  });
+
   it("does not recover preview caches for an immutable release content source", async () => {
     const pageInfo = createMDXPageInfo("# MDX Probe");
     const originalLoadModuleESM = mdxRenderer.loadModuleESM;
