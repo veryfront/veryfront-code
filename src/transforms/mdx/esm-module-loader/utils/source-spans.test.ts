@@ -215,6 +215,24 @@ describe("transforms/mdx/esm-module-loader/utils/source-spans", () => {
     }
   });
 
+  it("keeps declaration head checks fast after a run of adjacent block comments", () => {
+    // `/**//**/...` must split into comments one way only. If a comment could
+    // run on to a later `*/`, a head that fails after the comments would
+    // backtrack through exponentially many splits. The work counter does not
+    // see regex backtracking, so this bounds the wall time instead.
+    const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
+    for (const body of ["export class A {}", "export function f() {}", "export const x = {a: 1}"]) {
+      const source = `${"/**/".repeat(28)}${body}\nimport("./real.js");`;
+      const started = performance.now();
+      const paths = findDynamicImportSpans(source, matchRelative, UNBOUNDED).map((span) =>
+        span.path
+      );
+      const elapsed = performance.now() - started;
+      assertEquals(paths, ["./real.js"]);
+      assert(elapsed < 1_000, `${body} after block comments took ${elapsed.toFixed(0)}ms`);
+    }
+  });
+
   it("still hides imports behind a line comment that follows quoted slashes", () => {
     const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
     const source = `${'x="//";'.repeat(200)}// import hidden from "./hidden.js";\n` +

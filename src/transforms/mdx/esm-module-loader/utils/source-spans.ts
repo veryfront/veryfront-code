@@ -160,8 +160,12 @@ const COMMENT_PATTERN = /\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*/g;
  * may accept more than its prefix pattern does, never less, so a statement
  * whose head fails cannot match at any of its braces.
  */
+// Each comment alternative can end in only one place (a block comment at its
+// first `*/`, a line comment at its line end), so a run of separators splits
+// one way. With a lazy `[\s\S]*?` body, `/**//**/...` could split
+// exponentially many ways and a failing head would backtrack through them all.
 const DECLARATION_HEAD_SEPARATOR_SOURCE = String
-  .raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*)`;
+  .raw`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\r\n\u2028\u2029]*(?![^\r\n\u2028\u2029]))`;
 const DECLARATION_HEAD_LEAD_SOURCE = `${DECLARATION_HEAD_SEPARATOR_SOURCE}*`;
 const DECLARATION_HEAD_GAP_SOURCE = `${DECLARATION_HEAD_SEPARATOR_SOURCE}+`;
 const DECLARATION_HEAD_WORD_END_SOURCE = String.raw`(?![$\p{ID_Continue}\u200C\u200D\\])`;
