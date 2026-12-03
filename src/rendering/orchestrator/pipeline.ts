@@ -1090,34 +1090,49 @@ export class RenderPipeline {
       // These are passed to the HTML generator to be included in the output.
       const collectedCSSImports = getCSSImportReferences();
 
+      // SSR work, including the module resolution it starts, stops when the
+      // request is aborted or when the SSR deadline fires.
+      const ssrAbort = new AbortController();
+      const requestSignal = renderOptions.abortSignal;
+      const abortSSRWithRequest = (): void => ssrAbort.abort(requestSignal?.reason);
+      if (requestSignal?.aborted) abortSSRWithRequest();
+      else requestSignal?.addEventListener("abort", abortSSRWithRequest, { once: true });
+      const ssrRenderOptions = { ...renderOptions, abortSignal: ssrAbort.signal };
+
       const ssrStart = performance.now();
-      const ssrResult = await profilePhase(
-        "render.ssr",
-        () =>
-          withSpan(
-            "render.ssr",
-            () =>
-              withTimeoutThrow(
-                this.config.ssrOrchestrator.performSSRRendering(
-                  wrappedElement,
-                  {
-                    pageInfo,
-                    pageBundle,
-                    layoutBundle: layoutResult.layoutBundle,
-                    nestedLayouts: layoutResult.nestedLayouts,
-                    collectedMetadata: pageBundleResult.collectedMetadata,
-                    slug,
-                    cssImports: collectedCSSImports,
-                    options: renderOptions,
-                  },
-                  renderOptions,
+      let ssrResult: Awaited<ReturnType<SSROrchestrator["performSSRRendering"]>>;
+      try {
+        ssrResult = await profilePhase(
+          "render.ssr",
+          () =>
+            withSpan(
+              "render.ssr",
+              () =>
+                withTimeoutThrow(
+                  this.config.ssrOrchestrator.performSSRRendering(
+                    wrappedElement,
+                    {
+                      pageInfo,
+                      pageBundle,
+                      layoutBundle: layoutResult.layoutBundle,
+                      nestedLayouts: layoutResult.nestedLayouts,
+                      collectedMetadata: pageBundleResult.collectedMetadata,
+                      slug,
+                      cssImports: collectedCSSImports,
+                      options: ssrRenderOptions,
+                    },
+                    ssrRenderOptions,
+                  ),
+                  SSR_RENDER_TIMEOUT_MS,
+                  `SSR rendering for ${slug}`,
+                  { onTimeout: (error) => ssrAbort.abort(error) },
                 ),
-                SSR_RENDER_TIMEOUT_MS,
-                `SSR rendering for ${slug}`,
-              ),
-            { "render.slug": slug, "render.delivery": mergedOptions?.delivery || "full" },
-          ),
-      );
+              { "render.slug": slug, "render.delivery": mergedOptions?.delivery || "full" },
+            ),
+        );
+      } finally {
+        requestSignal?.removeEventListener("abort", abortSSRWithRequest);
+      }
       timing.ssr = Math.round(performance.now() - ssrStart);
 
       if (collectedCSSImports.length > 0) {

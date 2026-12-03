@@ -328,6 +328,7 @@ export class PageRenderer {
                 dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
                 dependencyPinningSource: options?.dependencyPinningSource,
                 isLocalProject: this.isLocalProject,
+                abortSignal: options?.abortSignal,
               },
             ),
           { "render.mdx_path": pageInfo.entity.path },

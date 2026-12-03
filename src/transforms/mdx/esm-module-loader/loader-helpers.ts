@@ -231,6 +231,7 @@ export async function processVfModuleImports(
         project_slug: context.projectSlug,
       }),
       strictMissingModules,
+      signal: context.signal,
     },
   );
 

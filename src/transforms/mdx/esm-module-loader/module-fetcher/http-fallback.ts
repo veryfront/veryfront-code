@@ -31,6 +31,10 @@ export interface ResolveUnresolvedModuleViaHttpFallbackInput {
   /** Compile mode of the render fetching this module, part of the cache identity. */
   dev?: boolean;
   runtimeScope?: string;
+  /** Cancels the HTTP fetch together with the module resolution. */
+  signal?: AbortSignal;
+  /** Transform tree deadline (epoch ms) that also bounds the HTTP fetch. */
+  deadline?: number;
   fetchViaHttp?: FetchModuleViaHttpFn;
   cacheLocalModule?: CacheLocalModuleFn;
 }
@@ -56,8 +60,11 @@ export async function resolveUnresolvedModuleViaHttpFallback(
       esmCacheDir: input.esmCacheDir,
       moduleServerOrigin: input.moduleServerOrigin,
       strictMissingModules: input.strictMissingModules ?? true,
+      signal: input.signal,
+      deadline: input.deadline,
     },
   );
+  input.signal?.throwIfAborted();
 
   if (moduleCode) {
     return await cacheLocalModule(

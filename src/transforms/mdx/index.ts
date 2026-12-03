@@ -52,6 +52,8 @@ export interface MDXLoadModuleOptions {
   dependencyPinningSource?: DependencyPinningSourceInput;
   moduleServerOrigin?: string;
   isLocalProject?: boolean;
+  /** Cancels module resolution when the render that owns this load is aborted. */
+  signal?: AbortSignal;
 }
 
 function isRuntimeAdapter(value: unknown): value is RuntimeAdapter {
@@ -145,6 +147,7 @@ export class MDXRenderer {
       dependencyPinningSource,
       moduleServerOrigin,
       isLocalProject,
+      signal,
     } = options;
     const resolvedDependencyPinningSource = dependencyPinningSource ?? projectDir;
     const dependencySnapshot = await resolveDependencyPinningSnapshot(
@@ -173,6 +176,7 @@ export class MDXRenderer {
         ? moduleServerOrigin
         : undefined,
       isLocalProject,
+      signal,
     };
 
     return await loadModuleESM(compiledProgramCode, context);

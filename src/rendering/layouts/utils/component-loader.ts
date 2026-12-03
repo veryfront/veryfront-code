@@ -420,9 +420,9 @@ export interface MDXLayoutModuleOptions {
   config?: VeryfrontConfig;
   isLocalProject?: boolean;
   /**
-   * Request cancellation. The import-map preloader and ESM module loader do
-   * not take a signal themselves, so each stage is guarded and the module wait
-   * is raced against cancellation.
+   * Request cancellation. The ESM module loader stops its module resolution on
+   * it. The import-map preloader does not take a signal, so each stage is
+   * guarded and the module wait is raced against cancellation.
    */
   signal?: AbortSignal;
 }
@@ -514,6 +514,7 @@ export function loadMDXLayout(
           moduleServerOrigin,
           isLocalProject,
           serverExternalPackages: config?.build?.serverExternalPackages,
+          signal,
         }),
         signal,
       )) as MDXModule;

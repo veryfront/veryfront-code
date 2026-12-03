@@ -34,6 +34,10 @@ export interface FetchModuleViaHttpOptions {
   moduleServerOrigin?: string;
   strictMissingModules?: boolean;
   timeoutMs?: number;
+  /** Cancels the fetch when the module resolution that needs it is cancelled. */
+  signal?: AbortSignal;
+  /** Transform tree deadline (epoch ms); the fetch never outlives it. */
+  deadline?: number;
 }
 
 function discardResponseBody(response: Response): void {
@@ -190,17 +194,26 @@ export async function fetchModuleViaHTTP(
     moduleUrl.searchParams.set("pins", dependencyPinningCacheKey);
   }
   const moduleUrlString = moduleUrl.toString();
+  const parentSignal = options.signal;
+  parentSignal?.throwIfAborted();
+  // The fetch stops at whichever comes first: its own timeout, the remaining
+  // transform tree deadline, or cancellation of the resolution that needs it.
+  const effectiveTimeoutMs = options.deadline === undefined
+    ? timeoutMs
+    : Math.max(0, Math.min(timeoutMs, options.deadline - Date.now()));
   const controller = new AbortController();
   const timeout = setTimeout(
     () =>
       controller.abort(
         new DOMException(
-          `Local module fetch timed out after ${timeoutMs}ms`,
+          `Local module fetch timed out after ${effectiveTimeoutMs}ms`,
           "TimeoutError",
         ),
       ),
-    timeoutMs,
+    effectiveTimeoutMs,
   );
+  const abortWithParent = (): void => controller.abort(parentSignal?.reason);
+  parentSignal?.addEventListener("abort", abortWithParent, { once: true });
 
   let response: Response;
   try {
@@ -332,5 +345,6 @@ export async function fetchModuleViaHTTP(
     return replaceSourceSpans(moduleCode, replacements);
   } finally {
     clearTimeout(timeout);
+    parentSignal?.removeEventListener("abort", abortWithParent);
   }
 }

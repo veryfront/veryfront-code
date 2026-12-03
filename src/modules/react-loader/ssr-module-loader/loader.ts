@@ -1226,6 +1226,7 @@ export class SSRModuleLoader {
             dependencyPinningDependencies: this.options.dependencyPinningDependencies,
             dependencyPinningConfiguredVersions: this.options.dependencyPinningConfiguredVersions,
             dependencyPinningSource: this.options.dependencyPinningSource,
+            signal: sharedSignal,
           });
 
           // Ensure HTTP bundles exist for this transform (handles nested bundle deps)

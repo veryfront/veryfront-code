@@ -43,6 +43,8 @@ interface ResolveVfModuleImportsOptions {
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
   dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   dependencyPinningSource?: DependencyPinningSourceInput;
+  /** Cancels module resolution together with the transform that needs it. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -114,6 +116,7 @@ export async function resolveVfModuleImports(
       dependencyPinningSource: options.dependencyPinningSource,
       projectSlug: options.projectId,
       strictMissingModules: false,
+      signal: options.signal,
     },
   );
 
@@ -123,6 +126,8 @@ export async function resolveVfModuleImports(
         const cachedFilePath = await fetchAndCacheModule(path, fetcherContext);
         return { specifier, path, cachedFilePath };
       } catch (error) {
+        // A cancelled transform must fail rather than emit unresolved imports.
+        options.signal?.throwIfAborted();
         logger.warn("Failed to fetch _vf_modules import", {
           file: options.filePath.slice(-40),
           path,

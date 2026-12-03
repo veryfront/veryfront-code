@@ -359,6 +359,8 @@ export function handleMDXPage(
     isLocalProject?: boolean;
     /** Request mode ("development" | "production") for the module compile mode */
     mode?: string;
+    /** Cancels the page's module resolution when the render is aborted. */
+    abortSignal?: AbortSignal;
   },
 ): Promise<MDXPageResult> {
   return withSpan(
@@ -392,6 +394,7 @@ export function handleMDXPage(
           dependencyPinningSource: options?.dependencyPinningSource,
           moduleServerOrigin: options?.url?.origin,
           isLocalProject: options?.isLocalProject,
+          signal: options?.abortSignal,
         })) as MDXModule;
 
         const MDXComp = mod.MDXContent || mod.default;
