@@ -176,8 +176,11 @@ export const PROJECT_LINK_STALE = defineError({
   // all of them, and `push` completes the remedy on its own
   // (createMissingReference: true, then shouldPersistProjectLink re-links).
   // `veryfront link` only rewrites the link, so it is safe to name here too.
+  // Removing the link alone is not enough: `up` and `push` write the same slug
+  // to veryfront.json, which outranks the link, so the next push would look up
+  // the dead slug again. The remedy names both files.
   suggestion:
-    "Run veryfront whoami to check which account is signed in, then run veryfront link <slug> to link this directory to one of your projects, or remove .veryfront/project.json to let veryfront push create and link a new project",
+    "Run veryfront whoami to check which account is signed in, then run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, delete .veryfront/project.json and the matching projectSlug in veryfront.json, then run veryfront push",
   exitCode: 1,
 });
 

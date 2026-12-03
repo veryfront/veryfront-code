@@ -1847,13 +1847,19 @@ describe("push receipt source snapshot", () => {
         // The registry suggestion is one static string, and this raise site is
         // `push`. `veryfront up` creates the project *and* publishes a live
         // Preview deployment, so a remedy that names it hands a push or CI
-        // user a deploy they never asked for. Unlinking is the whole remedy:
-        // push resolves the inferred slug and re-links on the next run.
+        // user a deploy they never asked for. Once unlinked, push resolves the
+        // inferred slug and re-links on the next run.
         assertStringIncludes(rendered, "veryfront push");
         assertEquals(
           rendered.includes("veryfront up"),
           false,
           "the remedy must not send a push user through a deployment",
+        );
+        // veryfront.json's projectSlug outranks the link, so deleting only the
+        // link leaves push looking up the same missing project.
+        assertStringIncludes(
+          error.suggestion ?? "",
+          "delete .veryfront/project.json and the matching projectSlug in veryfront.json",
         );
       });
     } finally {
