@@ -418,6 +418,7 @@ async function fetchModule(
         fetchNestedWith(signal),
         context.sourceCapture,
         reference.suffix,
+        signal,
       );
     }
     if (isEntryFetch) {
