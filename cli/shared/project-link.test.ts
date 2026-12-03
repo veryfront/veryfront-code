@@ -395,6 +395,14 @@ describe("retargetSharedProjectAssociation", () => {
     });
   });
 
+  it("moves a slug the link held before a rename", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, { projectSlug: "older-app" });
+      await retargetSharedProjectAssociation(projectDir, ["gone-app", "older-app"], "live-app");
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), { projectSlug: "live-app" });
+    });
+  });
+
   it("does not add an apiUrl the file never recorded", async () => {
     await withTempProject(async (projectDir) => {
       const path = await writeAssociation(projectDir, { projectSlug: "gone-app" });

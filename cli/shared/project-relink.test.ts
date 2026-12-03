@@ -98,6 +98,23 @@ describe("linkProjectDirectory", () => {
     ]);
   });
 
+  it("moves a veryfront.json slug the link held before a rename", async () => {
+    const renamed = { ...OLD_LINK, previousProjectSlugs: ["older-app"] };
+    const linking = memoryFiles(renamed);
+    await linkProjectDirectory({
+      projectDir: "/project",
+      apiUrl: API_URL,
+      client: client(() => Promise.resolve({ id: "project-live", slug: "live-app" })).client,
+      reference: "live-app",
+      files: linking.files,
+    });
+    assertEquals(linking.calls[0], `retarget gone-app,older-app -> live-app at ${API_URL}`);
+
+    const unlinking = memoryFiles(renamed);
+    await unlinkProjectDirectory("/project", unlinking.files);
+    assertEquals(unlinking.calls[0], "retarget gone-app,older-app -> null");
+  });
+
   it("writes only the link when the directory had none", async () => {
     const { files, calls } = memoryFiles(null);
     const api = client(() => Promise.resolve({ id: "project-live", slug: "live-app" }));

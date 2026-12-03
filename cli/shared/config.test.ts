@@ -89,6 +89,7 @@ async function writeRawProjectLink(
     controlPlane?: string;
     projectId?: string;
     projectSlug?: string;
+    previousProjectSlugs?: string[];
   } = {},
 ): Promise<void> {
   await Deno.mkdir(join(projectDir, ".veryfront"), { recursive: true });
@@ -2386,6 +2387,27 @@ describe("project link references", () => {
         JSON.stringify({ projectSlug: "linked-project" }),
       );
       await writeRawProjectLink(tempDir);
+
+      const details = await resolveConfigWithAuthDetails(tempDir, env());
+
+      assertEquals(projectIdOf(details.config), "linked-project-id");
+      assertEquals(details.projectReferenceSource, {
+        kind: "json-config",
+        name: "veryfront.json",
+        mirrorsLocalLink: true,
+      });
+    });
+  });
+
+  it("marks a veryfront.json slug the link held before a rename as the link's", async () => {
+    await withTempDir(async (tempDir) => {
+      // Connected dev recorded the rename in the link; veryfront.json still
+      // has the slug up or push wrote with it.
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "old-linked-project" }),
+      );
+      await writeRawProjectLink(tempDir, { previousProjectSlugs: ["old-linked-project"] });
 
       const details = await resolveConfigWithAuthDetails(tempDir, env());
 

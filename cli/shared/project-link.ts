@@ -112,6 +112,16 @@ export function projectLinkTargetsControlPlane(link: ProjectLink, resolvedApiUrl
   return controlPlanesMatch(link.controlPlane, resolvedApiUrl);
 }
 
+/**
+ * Every slug `link` has recorded for its project: the current one and the
+ * names it had before a rename. `up` and `push` wrote one of them to
+ * veryfront.json, and a rename recorded by connected dev may not have reached
+ * that file.
+ */
+export function projectLinkSlugs(link: ProjectLink): string[] {
+  return [link.projectSlug, ...(link.previousProjectSlugs ?? [])];
+}
+
 function isNonEmptyTrimmedString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value === value.trim();
 }
@@ -266,7 +276,8 @@ export async function saveSharedProjectAssociation(
 }
 
 /**
- * Move veryfront.json's `projectSlug` from `fromSlug` to `toSlug`, or remove it
+ * Move veryfront.json's `projectSlug` from `fromSlugs` (one slug, or every
+ * slug the link has recorded, see {@link projectLinkSlugs}) to `toSlug`, or remove it
  * when `toSlug` is null, keeping every other key. A moved slug takes `apiUrl`
  * with it when the file records one, as `up` and `push` write both together.
  *
@@ -280,7 +291,7 @@ export async function saveSharedProjectAssociation(
  */
 export async function retargetSharedProjectAssociation(
   projectDir: string,
-  fromSlug: string,
+  fromSlugs: string | readonly string[],
   toSlug: string | null,
   apiUrl?: string,
 ): Promise<() => Promise<void>> {
@@ -303,7 +314,8 @@ export async function retargetSharedProjectAssociation(
   }
   const record = existing as Record<string, unknown>;
   const { projectSlug, ...rest } = record;
-  if (projectSlug !== fromSlug) return unchanged;
+  const matches = typeof fromSlugs === "string" ? [fromSlugs] : fromSlugs;
+  if (typeof projectSlug !== "string" || !matches.includes(projectSlug)) return unchanged;
   const next = toSlug === null ? rest : {
     ...record,
     projectSlug: toSlug,

@@ -15,6 +15,7 @@ import { clearPushReceipt, getProjectTarget } from "./deployment-provenance.ts";
 import {
   clearProjectLink,
   PROJECT_LINK_RELATIVE_PATH,
+  projectLinkSlugs,
   readProjectLink,
   retargetSharedProjectAssociation,
   writeProjectLink,
@@ -146,7 +147,7 @@ export async function linkProjectDirectory(input: {
   const restore = previous
     ? await files.retargetSharedAssociation(
       input.projectDir,
-      previous.projectSlug,
+      projectLinkSlugs(previous),
       target.slug,
       input.apiUrl,
     )
@@ -172,7 +173,7 @@ export async function unlinkProjectDirectory(
 ): Promise<void> {
   const previous = await files.readLink(projectDir);
   const restore = previous
-    ? await files.retargetSharedAssociation(projectDir, previous.projectSlug, null)
+    ? await files.retargetSharedAssociation(projectDir, projectLinkSlugs(previous), null)
     : null;
   await withRollback(restore, () => files.clearLink(projectDir));
   // The receipt describes an upload to the project this link named, which a

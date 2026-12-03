@@ -27,6 +27,7 @@ import {
 } from "./constants.ts";
 import {
   type ProjectLink,
+  projectLinkSlugs,
   projectLinkTargetsControlPlane,
   readProjectLink,
   readProjectLinkForControlPlane,
@@ -777,7 +778,9 @@ async function resolveProjectReference(
     projectSlug = configFileResolution.jsonProjectSlug;
     projectReferenceSource = { kind: "json-config", name: "veryfront.json" };
     const linked = await readProjectLink(dir);
-    if (linked?.projectSlug === projectSlug) {
+    // A slug the link held before a rename counts too: connected dev records
+    // a rename in the link before veryfront.json catches up.
+    if (linked && projectLinkSlugs(linked).includes(projectSlug)) {
       projectReferenceSource = { ...projectReferenceSource, mirrorsLocalLink: true };
       const link = await readLocalLink();
       if (link && projectLinkTargetsControlPlane(link, apiUrl)) projectId = link.projectId;
