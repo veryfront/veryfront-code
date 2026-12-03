@@ -35,6 +35,7 @@ import {
   resolveProdHydrationModulePath,
 } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { StreamTimeoutError, streamToString } from "../utils/stream-utils.ts";
 import {
   extractProjectClassesForRoute,
@@ -322,7 +323,12 @@ export class HTMLGenerator {
   ): Promise<ReadableStream> {
     let reactContent: string;
     try {
-      reactContent = (await streamToString(reactStream)).trim();
+      reactContent = (await streamToString(
+        reactStream,
+        undefined,
+        undefined,
+        context.options?.abortSignal,
+      )).trim();
     } catch (error) {
       if (!(error instanceof StreamTimeoutError)) throw error;
 
@@ -691,8 +697,10 @@ export class HTMLGenerator {
         props: unknown,
       ) => unknown;
       const element = createElement(loaded.component, { error, reset: () => {} });
+      throwIfAborted(context.options?.abortSignal);
       return { element, path: loaded.path };
     } catch (_) {
+      throwIfAborted(context.options?.abortSignal);
       return null;
     }
   }
@@ -709,6 +717,7 @@ export class HTMLGenerator {
         const st = await this.config.adapter.fs.stat(appRoot);
         if (!st.isDirectory) return null;
       } catch (_) {
+        throwIfAborted(context.options?.abortSignal);
         return null; // no app directory
       }
 
@@ -765,7 +774,7 @@ export class HTMLGenerator {
         context.options?.dependencyPinningSource,
         context.options?.url?.origin,
         this.config.config?.build?.serverExternalPackages,
-        undefined,
+        context.options?.abortSignal,
         undefined,
         context.options?.dependencyPinningConfiguredVersions,
         context.options?.reactPeers,
@@ -774,6 +783,8 @@ export class HTMLGenerator {
 
       return { component: loaded.component, path: loaded.filePath };
     } catch (_) {
+      // A cancelled request must fail here, not continue without error.tsx.
+      throwIfAborted(context.options?.abortSignal);
       return null; // error.tsx resolution is best-effort
     }
   }

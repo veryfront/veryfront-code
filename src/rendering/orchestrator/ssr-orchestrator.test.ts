@@ -13,6 +13,7 @@ import {
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/render-sessions.ts";
 import { getHeadCollectorNonce } from "#veryfront/react/head-collector.ts";
 import type { SSRRenderOptions } from "../ssr-renderer.ts";
+import { createHTMLContext, createHTMLGenerator } from "./html.test-helpers.ts";
 import { computeHash } from "../utils/index.ts";
 import { notFound } from "#veryfront/data/helpers.ts";
 
@@ -510,6 +511,80 @@ describe("rendering/orchestrator/ssr-orchestrator", () => {
       assertStrictEquals(caught, reason, "a cancelled render must fail with its abort reason");
       assertEquals(resolveErrorComponentCalls, 0, "a cancelled render must not render error.tsx");
     });
+
+    it("fails with the abort reason when cancelled while the error boundary loads", async () => {
+      const owner = new AbortController();
+      const reason = new Error("cancelled during error.tsx");
+      const generator = createHTMLGenerator({
+        readFile: async () => {
+          owner.abort(reason);
+          throw new Error("source read cancelled");
+        },
+      });
+      (generator as any).config.adapter.fs.stat = async () => ({
+        isFile: false,
+        isDirectory: true,
+        isSymlink: false,
+      });
+      const orchestrator = new SSROrchestrator(createMockConfig({
+        ssrRenderer: {
+          renderToHTML: async () => {
+            throw new Error("page render failed");
+          },
+        } as unknown as SSROrchestratorConfig["ssrRenderer"],
+        htmlGenerator: generator,
+      }));
+      const context = createHTMLContext({ options: { abortSignal: owner.signal } });
+      let caught: unknown;
+      try {
+        await orchestrator.performSSRRendering(
+          React.createElement("main"),
+          context,
+          context.options,
+        );
+      } catch (error) {
+        caught = error;
+      }
+      assertStrictEquals(caught, reason, "the page error must not replace the cancellation");
+    });
+
+    for (const outcome of ["missing", "rejected"] as const) {
+      it(`keeps the page error when the error.tsx read fails (${outcome})`, async () => {
+        const pageError = new Error("page render failed");
+        const generator = createHTMLGenerator({
+          readFile: async () => {
+            if (outcome === "rejected") throw new Error("source read failed");
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+          },
+        });
+        (generator as any).config.adapter.fs.stat = async () => ({
+          isFile: false,
+          isDirectory: true,
+          isSymlink: false,
+        });
+        const orchestrator = new SSROrchestrator(createMockConfig({
+          ssrRenderer: {
+            renderToHTML: async () => {
+              throw pageError;
+            },
+          } as unknown as SSROrchestratorConfig["ssrRenderer"],
+          htmlGenerator: generator,
+        }));
+        const owner = new AbortController();
+        const context = createHTMLContext({ options: { abortSignal: owner.signal } });
+        let caught: unknown;
+        try {
+          await orchestrator.performSSRRendering(
+            React.createElement("main"),
+            context,
+            context.options,
+          );
+        } catch (error) {
+          caught = error;
+        }
+        assertStrictEquals(caught, pageError);
+      });
+    }
 
     it("propagates an SSR control outcome without consulting the error boundary", async () => {
       const controlOutcome = notFound();

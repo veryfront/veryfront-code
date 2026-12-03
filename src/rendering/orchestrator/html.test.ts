@@ -1568,6 +1568,69 @@ describe("HTMLGenerator helpers", () => {
     });
   });
 
+  describe("cancellation", () => {
+    it("stops waiting for a hanging error.tsx load when the request is aborted", async () => {
+      const importStarted = Promise.withResolvers<void>();
+      const adapter = createMockAdapter() as any;
+      adapter.fs.stat = async (path: string) => ({
+        isFile: path.endsWith("error.tsx"),
+        isDirectory: path.endsWith("/app"),
+        isSymlink: false,
+      });
+      Object.defineProperty(adapter, "moduleLoader", {
+        value: {
+          importModule: (reference: { kind: string }) => {
+            if (reference.kind !== "source") return Promise.resolve({ version: "19.2.4" });
+            importStarted.resolve();
+            return new Promise(() => {});
+          },
+        },
+      });
+      const generator = new HTMLGenerator({
+        projectDir: "/project",
+        adapter,
+        config: {} as any,
+        mode: "production",
+      });
+      const owner = new AbortController();
+      const reason = new Error("cancelled during error.tsx");
+      const loading = generator.resolveErrorComponentPath(
+        createHTMLContext({ options: { abortSignal: owner.signal } }),
+      );
+      const outcome = Promise.race([
+        loading.then((value) => value, (error: unknown) => error),
+        importStarted.promise.then(() =>
+          new Promise((resolve) => setTimeout(resolve, 200, "hung"))
+        ),
+      ]);
+      await importStarted.promise;
+      owner.abort(reason);
+
+      assertStrictEquals(await outcome, reason);
+      await new Promise((resolve) => setTimeout(resolve, 210));
+    });
+
+    it("cancels the React stream when the request is aborted while it is buffered", async () => {
+      const owner = new AbortController();
+      const reason = new Error("cancelled while buffering");
+      let cancelReason: unknown;
+      const stream = new ReadableStream({
+        cancel(value) {
+          cancelReason = value;
+        },
+      });
+      const { html: _html, ...context } = createHTMLContext({
+        options: { abortSignal: owner.signal },
+      });
+      const pending = createHTMLGenerator().generateHTMLStream(stream, context);
+      owner.abort(reason);
+
+      const error = await assertRejects(() => pending);
+      assertStrictEquals(error, reason);
+      assertStrictEquals(cancelReason, reason);
+    });
+  });
+
   describe("mergeImportedCSS", () => {
     it("deduplicates only exact configured stylesheet path", async () => {
       const readPaths: string[] = [];
