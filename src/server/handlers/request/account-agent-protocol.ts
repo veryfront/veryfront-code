@@ -25,9 +25,12 @@ function hostNow(): number {
  * accessor value (for example one planted on Object.prototype) is ignored.
  */
 export function ownFunction<T extends (...args: never[]) => unknown>(
-  owner: object,
+  owner: unknown,
   key: PropertyKey,
 ): T | undefined {
+  if (owner === null || (typeof owner !== "object" && typeof owner !== "function")) {
+    return undefined;
+  }
   const descriptor = hostApply(hostGetOwnPropertyDescriptor, Object, [owner, key]) as
     | PropertyDescriptor
     | undefined;
