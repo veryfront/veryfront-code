@@ -36,6 +36,12 @@ PROVENANCE_LIMIT=64*1024
 TARBALL_LIMIT=256*1024*1024
 # Seconds to wait before each repeat of a transiently failed witness.
 TRANSIENT_DELAYS=(5,10,20,40)
+# GitHub asks clients to wait at least this long after a secondary rate limit
+# that names no Retry-After.
+SECONDARY_LIMIT_WAIT=60
+# Response headers that name why GitHub refused or limited a read.
+LIMIT_HEADERS=('retry-after','x-ratelimit-limit','x-ratelimit-remaining','x-ratelimit-used',
+               'x-ratelimit-reset','x-ratelimit-resource','x-accepted-github-permissions')
 
 
 class Refused(ValueError):
@@ -78,13 +84,57 @@ def require(value,check):
     if not value:raise Refused(check)
 
 
+def refusal_detail(error):
+    # GitHub's own refusal message and its limit headers, for a 403 or 429 only.
+    # Read once and kept on the error. Addresses are masked and the message is
+    # bounded; no other part of a response body reaches the log.
+    cached=vars(error).get('witness_detail')
+    if cached is not None:return cached
+    detail={'message':None,'headers':{}}
+    if error.code in (403,429):
+        try:
+            raw=error.read(64*1024) if error.fp is not None else b''
+            body=json.loads(raw) if raw else None
+        except (ValueError,OSError,HTTPException):
+            body=None
+        message=body.get('message') if type(body) is dict else None
+        if type(message) is str:
+            message=re.sub(r'\b[0-9]{1,3}(?:\.[0-9]{1,3}){3}\b|\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\b','[address]',message)
+            detail['message']=re.sub(r'\s+',' ',message).strip()[:200]
+        headers=error.headers
+        for name in LIMIT_HEADERS:
+            value=headers.get(name) if headers is not None else None
+            if type(value) is str and re.fullmatch(r'[0-9A-Za-z=,;:._ -]{1,200}',value):detail['headers'][name]=value
+    error.witness_detail=detail
+    return detail
+
+
 def refusal_reason(error):
     if isinstance(error,Refused):return 'failed check: '+error.check
     if isinstance(error,TransientRead):return error.check
     if isinstance(error,HTTPError):
         route=urlsplit(error.url or '')
-        return 'HTTP '+str(error.code)+' from '+route.scheme+'://'+(route.hostname or '')+route.path
+        reason='HTTP '+str(error.code)+' from '+route.scheme+'://'+(route.hostname or '')+route.path
+        detail=refusal_detail(error)
+        if detail['message']:reason+='; message: '+detail['message']
+        if detail['headers']:reason+='; '+', '.join(name+'='+value for name,value in detail['headers'].items())
+        return reason
     return type(error).__name__
+
+
+def rate_limit_wait(error,now):
+    # Seconds GitHub asks the client to wait before the next read, or None when
+    # the refusal is not a rate limit (for example a token or permission refusal).
+    if error.code not in (403,429):return None
+    detail=refusal_detail(error);headers=detail['headers'];message=(detail['message'] or '').lower()
+    retry_after=headers.get('retry-after','')
+    if re.fullmatch(r'[0-9]{1,6}',retry_after):return max(1,int(retry_after))
+    reset=headers.get('x-ratelimit-reset','')
+    if headers.get('x-ratelimit-remaining')=='0' and re.fullmatch(r'[0-9]{1,12}',reset):
+        return max(1,int(reset)-int(now)+1)
+    if 'secondary rate limit' in message:return SECONDARY_LIMIT_WAIT
+    if 'rate limit' in message and error.code==429:return SECONDARY_LIMIT_WAIT
+    return None
 
 
 def unique(pairs):
@@ -94,13 +144,26 @@ def unique(pairs):
     return result
 
 
+def github_api_headers(url,headers):
+    # Reads of the public release route are authenticated with the run's own
+    # read-only token when one is present. Anonymous API reads share a small
+    # per-address limit with every other job on the same runner egress address.
+    # The token goes only to api.github.com, never to the registry or the asset host.
+    token=os.environ.get('GH_TOKEN','')
+    target=urlsplit(url)
+    if token and target.scheme=='https' and target.hostname=='api.github.com' and target.port is None:
+        headers={**headers,'Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'}
+    return headers
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):return None
 
 
 def public_json(url):
     # Call sites construct only the fixed public registry/release routes below.
-    with build_opener(NoRedirect).open(Request(url,headers={'Accept':'application/json','User-Agent':'platform-component-publication'}),timeout=read_timeout(30)) as response:
+    headers=github_api_headers(url,{'Accept':'application/json','User-Agent':'platform-component-publication'})
+    with build_opener(NoRedirect).open(Request(url,headers=headers),timeout=read_timeout(30)) as response:
         require(response.status==200,'public record status')
         raw=read_bounded(response,2*1024*1024+1)
         require(0<len(raw)<=2*1024*1024,'public record size')
@@ -122,7 +185,7 @@ def public_asset(asset_id,size):
     # Call sites pass only asset ids from the fixed public release listing.
     require(type(asset_id) is int and asset_id>0 and type(size) is int and 0<size<=TARBALL_LIMIT,'release asset request bounds')
     url='https://api.github.com/repos/veryfront/veryfront/releases/assets/'+str(asset_id)
-    request=Request(url,headers={'Accept':'application/octet-stream','User-Agent':'platform-component-publication'})
+    request=Request(url,headers=github_api_headers(url,{'Accept':'application/octet-stream','User-Agent':'platform-component-publication'}))
     with build_opener(AssetRedirect).open(request,timeout=read_timeout(120)) as response:
         # GitHub either streams the asset from the fixed route or redirects once.
         final=response.geturl()
@@ -264,22 +327,24 @@ def witness(version,env,read_public=public_json,read_source=source_json,read_ass
 
 
 def witness_when_ready(version,env,read_public=public_json,read_source=source_json,
-                       clock=time.monotonic,sleep=time.sleep,read_asset=public_asset):
+                       clock=time.monotonic,sleep=time.sleep,read_asset=public_asset,wall=time.time):
     # An unchanged-version main run can overtake the run publishing that version.
     # Wait only for absent public material, never for invalid release facts.
     # The observed publication gap was ten minutes; bound this wait to fifteen.
     # A server error or a transport failure says nothing about the release facts,
     # so the read-only witness is repeated a bounded number of times inside the
-    # same deadline. Every other status and every failed check refuses at once.
+    # same deadline. A GitHub rate limit is waited out for the time GitHub names,
+    # only when that wait ends before the deadline. Every other status and every
+    # failed check refuses at once.
     deadline=clock()+15*60
     ATTEMPT_BUDGET.update(deadline=deadline,clock=clock)
     try:
-        return witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset)
+        return witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset,wall)
     finally:
         ATTEMPT_BUDGET.clear()
 
 
-def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset):
+def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_asset,wall=time.time):
     transient=0
     while True:
         try:
@@ -291,6 +356,12 @@ def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_
                 print('Waiting for public Code release material',file=sys.stderr)
                 sleep(min(30,remaining))
                 if clock()>=deadline:raise TimeoutError('Code release material was not published within fifteen minutes') from None
+                continue
+            wait=rate_limit_wait(error,wall())
+            if wait is not None:
+                if clock()+wait>=deadline:raise
+                print('Waiting '+str(wait)+' s for the GitHub API rate limit ('+refusal_reason(error)+')',file=sys.stderr)
+                sleep(wait)
                 continue
             if error.code<500:raise
             failure=error

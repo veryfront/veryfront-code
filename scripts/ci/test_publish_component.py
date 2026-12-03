@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+import unittest.mock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -447,3 +448,125 @@ class RefusalReportTests(unittest.TestCase):
         self.assertEqual(result.returncode,1)
         self.assertEqual(result.stderr.strip(),
                          'Code release witness refused (failed check: version format); no component receipt issued')
+
+
+class Headers(dict):
+    # Case-insensitive header lookup, as on a real HTTP response.
+    def get(self,key,default=None):
+        for name,value in self.items():
+            if name.lower()==key.lower():return value
+        return default
+
+
+def rate_limited(url,status=403,headers=None,message='API rate limit exceeded for 203.0.113.7. (But here\'s the good news...)'):
+    body=json.dumps({'message':message,'documentation_url':'https://docs.github.com/rest'}).encode()
+    return HTTPError(url,status,'Forbidden',Headers(headers or {}),io.BytesIO(body))
+
+
+class AuthenticatedReadTests(unittest.TestCase):
+    def opener(self,seen,body=b'{}',final=None):
+        class Response:
+            status=200
+            def __init__(self,url):self.url=url;self.body=body
+            def __enter__(self):return self
+            def __exit__(self,*_):return False
+            def geturl(self):return final or self.url
+            def read(self,limit):
+                chunk,self.body=self.body[:limit],self.body[limit:]
+                return chunk
+        class Opener:
+            def open(self,request,timeout):
+                seen.append(request);return Response(request.full_url)
+        return lambda *_:Opener()
+
+    def test_github_api_reads_use_the_run_token_and_other_hosts_do_not(self):
+        seen=[];original=publisher.build_opener;token='t'*12
+        publisher.build_opener=self.opener(seen,body=b'xxx')
+        try:
+            with unittest.mock.patch.dict(publisher.os.environ,{'GH_TOKEN':token}):
+                publisher.build_opener=self.opener(seen,body=b'{"id":1}')
+                publisher.public_json('https://api.github.com/repos/veryfront/veryfront/releases/tags/v1.0.0')
+                publisher.public_json('https://registry.npmjs.org/veryfront/1.0.0')
+                publisher.build_opener=self.opener(seen,body=b'xxx')
+                publisher.public_asset(701,3)
+        finally:
+            publisher.build_opener=original
+        release,registry,asset=seen
+        self.assertEqual(release.get_header('Authorization'),'Bearer '+token)
+        self.assertIsNone(registry.get_header('Authorization'))
+        self.assertEqual(asset.get_header('Authorization'),'Bearer '+token)
+        # The one redirect to the asset host never carries the token.
+        hop=publisher.AssetRedirect().redirect_request(asset,None,302,'Found',{},'https://release-assets.githubusercontent.com/x')
+        self.assertIsNone(hop.get_header('Authorization'))
+
+    def test_reads_without_a_token_stay_anonymous(self):
+        seen=[];original=publisher.build_opener
+        publisher.build_opener=self.opener(seen,body=b'{"id":1}')
+        try:
+            with unittest.mock.patch.dict(publisher.os.environ,{},clear=True):
+                publisher.public_json('https://api.github.com/repos/veryfront/veryfront/releases/tags/v1.0.0')
+        finally:
+            publisher.build_opener=original
+        self.assertIsNone(seen[0].get_header('Authorization'))
+
+
+class RateLimitTests(unittest.TestCase):
+    route='https://api.github.com/repos/veryfront/veryfront/releases/tags/v'+VERSION
+
+    def test_forbidden_refusal_names_message_and_rate_limit_headers(self):
+        error=rate_limited(self.route+'?q=secret',headers={'X-RateLimit-Limit':'60','X-RateLimit-Remaining':'0',
+            'X-RateLimit-Used':'60','X-RateLimit-Reset':'1796000000','X-RateLimit-Resource':'core',
+            'X-Accepted-GitHub-Permissions':'contents=read','Set-Cookie':'private'})
+        reason=publisher.refusal_reason(error)
+        self.assertTrue(reason.startswith('HTTP 403 from '+self.route+'; message: API rate limit exceeded for [address].'),reason)
+        for header in ['x-ratelimit-limit=60','x-ratelimit-remaining=0','x-ratelimit-used=60','x-ratelimit-reset=1796000000',
+                       'x-ratelimit-resource=core','x-accepted-github-permissions=contents=read']:
+            self.assertIn(header,reason)
+        self.assertNotIn('203.0.113.7',reason);self.assertNotIn('secret',reason);self.assertNotIn('private',reason)
+        # The detail survives a second report of the same error.
+        self.assertEqual(publisher.refusal_reason(error),reason)
+
+    def test_forbidden_refusal_without_a_json_body_still_reports_status_and_route(self):
+        error=HTTPError(self.route,403,'Forbidden',Headers({}),io.BytesIO(b'<html>nope</html>'))
+        self.assertEqual(publisher.refusal_reason(error),'HTTP 403 from '+self.route)
+
+    def run_limited(self,headers,limited_attempts=1,wall=1796000000,message=None):
+        facts=Facts();attempts=[];elapsed=[0];log=io.StringIO()
+        def public(url):
+            attempts.append(url)
+            if len(attempts)<=limited_attempts:
+                raise rate_limited(url,headers=headers,**({'message':message} if message else {}))
+            return facts.public(url)
+        def sleep(seconds):elapsed[0]+=seconds
+        with contextlib.redirect_stderr(log):
+            result=publisher.witness_when_ready(VERSION,ENV,public,facts.source,clock=lambda:elapsed[0],sleep=sleep,
+                                                wall=lambda:wall+elapsed[0])
+        return result,elapsed[0],log.getvalue()
+
+    def test_secondary_rate_limit_waits_for_retry_after(self):
+        result,waited,log=self.run_limited({'Retry-After':'42'},
+            message='You have exceeded a secondary rate limit. Please wait a few minutes before you try again.')
+        self.assertEqual(result['release']['package_source_revision'],SOURCE)
+        self.assertEqual(waited,42)
+        self.assertIn('Waiting 42 s for the GitHub API rate limit',log)
+
+    def test_primary_rate_limit_waits_until_reset(self):
+        result,waited,_=self.run_limited({'X-RateLimit-Remaining':'0','X-RateLimit-Reset':str(1796000000+90)})
+        self.assertEqual(result['release']['release_id'],501)
+        self.assertEqual(waited,91)
+
+    def test_secondary_rate_limit_without_retry_after_waits_one_minute(self):
+        _,waited,_=self.run_limited({},message='You have exceeded a secondary rate limit.')
+        self.assertEqual(waited,60)
+
+    def test_rate_limit_past_the_deadline_is_refused_without_waiting(self):
+        def no_sleep(_):self.fail('A wait past the deadline must not start')
+        def public(url):raise rate_limited(url,headers={'Retry-After':str(16*60)})
+        with self.assertRaises(HTTPError):
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:0,sleep=no_sleep,wall=lambda:0)
+
+    def test_plain_forbidden_is_still_refused_at_once(self):
+        def no_sleep(_):self.fail('A permission refusal must not be retried')
+        def public(url):raise rate_limited(url,headers={'X-RateLimit-Remaining':'4999'},message='Resource not accessible by integration')
+        with self.assertRaises(HTTPError):
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,sleep=no_sleep)
