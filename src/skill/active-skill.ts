@@ -51,44 +51,52 @@ export function findActiveSkill<TPart>(
   return latest;
 }
 
-type SkillPromptMessage = {
-  readonly role: string;
-  readonly content: string | readonly unknown[];
-};
+/** @internal Where the assistant loaded the active skill. */
+export type ActiveSkillCall = { readonly index: number; readonly toolCallId: string };
 
-type SkillPromptResult = {
-  readonly type: "tool-result";
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly output: { readonly type: string; readonly value: unknown };
-};
+/**
+ * @internal Find the call that loaded the active skill. Only tool messages can come
+ * between the call and its result. A provider cannot accept the pair otherwise.
+ */
+export function findActiveSkillCall<TPart>(
+  messages: readonly SkillHistoryMessage<TPart>[],
+  readResult: (part: TPart) => { toolName: string; value: unknown } | undefined,
+): ActiveSkillCall | undefined {
+  const active = findActiveSkill(messages, readResult);
+  if (!active) return undefined;
+  const toolCallId = readToolResultOwnDataProperty(active.part, "toolCallId");
+  if (typeof toolCallId !== "string") return undefined;
+  let index = active.messageIndex - 1;
+  while (index >= 0 && messages[index]!.role === "tool") index--;
+  const message = messages[index];
+  if (message?.role !== "assistant") return undefined;
+  for (let partIndex = 0; partIndex < message.parts.length; partIndex++) {
+    const part = message.parts[partIndex];
+    if (
+      readToolResultOwnDataProperty(part, "type") !== "tool-result" &&
+      readToolResultOwnDataProperty(part, "providerExecuted") !== true &&
+      readToolResultOwnDataProperty(part, "toolCallId") === toolCallId
+    ) return { index, toolCallId };
+  }
+  return undefined;
+}
 
-/** Find the assistant message that loaded the active skill, or return -1. */
-export function findActiveSkillCallIndex(prompt: readonly SkillPromptMessage[]): number {
-  const active = findActiveSkill<SkillPromptResult>(
+/** Find the prompt call that loaded the active skill. */
+export function findActiveSkillPromptCall(
+  prompt: readonly { readonly role: string; readonly content: string | readonly unknown[] }[],
+): ActiveSkillCall | undefined {
+  return findActiveSkillCall<unknown>(
     prompt.map(({ role, content }) => ({
       role,
-      parts: role === "tool" && typeof content !== "string"
-        ? content as readonly SkillPromptResult[]
-        : [],
+      parts: typeof content === "string" ? [] : content,
     })),
-    ({ toolName, output }) =>
-      output.type === "json" || output.type === "text"
-        ? { toolName, value: output.value }
-        : undefined,
+    (part) => {
+      const toolName = readToolResultOwnDataProperty(part, "toolName");
+      const output = readToolResultOwnDataProperty(part, "output");
+      const type = readToolResultOwnDataProperty(output, "type");
+      return typeof toolName === "string" && (type === "json" || type === "text")
+        ? { toolName, value: readToolResultOwnDataProperty(output, "value") }
+        : undefined;
+    },
   );
-  if (!active) return -1;
-  for (let index = active.messageIndex - 1; index >= 0; index--) {
-    const { role, content } = prompt[index]!;
-    // A tool call and its result always belong to the same turn.
-    if (role === "user") return -1;
-    if (role !== "assistant" || typeof content === "string") continue;
-    if (
-      content.some((part) =>
-        readToolResultOwnDataProperty(part, "type") === "tool-call" &&
-        readToolResultOwnDataProperty(part, "toolCallId") === active.part.toolCallId
-      )
-    ) return index;
-  }
-  return -1;
 }

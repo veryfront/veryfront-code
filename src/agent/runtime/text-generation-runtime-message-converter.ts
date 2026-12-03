@@ -1,3 +1,5 @@
+import { findActiveSkillCall } from "#veryfront/skill/active-skill.ts";
+import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {
@@ -588,17 +590,31 @@ function isCompactedHistoricalAssistant(
       (part as { text: string }).text.length > 0);
 }
 
+function readRuntimeToolResult(
+  part: Message["parts"][number],
+): { toolName: string; value: unknown } | undefined {
+  const toolName = readToolResultOwnDataProperty(part, "toolName");
+  return readToolResultOwnDataProperty(part, "type") === "tool-result" &&
+      typeof toolName === "string"
+    ? { toolName, value: readToolResultOwnDataProperty(part, "result") }
+    : undefined;
+}
+
 /**
  * Assistant messages Anthropic removes when compacting completed historical
  * client-tool rounds. The request builder drops their tool calls once a later
  * historical assistant text answer exists, so a tool-call-only message no
  * longer separates the user turns on either side. The builder keeps the active
- * skill round. This set still includes it, so validation stays the stricter side.
+ * skill call and result. Set `keepActiveSkill` to leave that message out.
  */
 export function getAnthropicCompactedAssistantMessages(
   messages: readonly Message[],
+  options: { keepActiveSkill?: boolean } = {},
 ): ReadonlySet<Message> {
   const compacted = createPrivateSet<Message>();
+  const activeSkillIndex = options.keepActiveSkill
+    ? findActiveSkillCall(messages, readRuntimeToolResult)?.index
+    : undefined;
   const lastUserIndex = findLastPrivateArrayIndex(messages, (message) => message.role === "user");
   const lastHistoricalAssistantTextIndex = findLastPrivateArrayIndex(
     messages,
@@ -620,6 +636,7 @@ export function getAnthropicCompactedAssistantMessages(
     addProviderMetadataToolCallIds(message, providerExecutedToolCallIds);
     collectMessageProviderToolCallIds(message, providerExecutedToolCallIds);
     if (
+      index !== activeSkillIndex &&
       isCompactedHistoricalAssistant(
         message,
         index,

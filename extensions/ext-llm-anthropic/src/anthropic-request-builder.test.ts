@@ -4952,6 +4952,155 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
     );
   });
 
+  const skillCallPart = {
+    type: "tool-call" as const,
+    toolCallId: "active",
+    toolName: "load_skill",
+    input: { skillId: "plan" },
+  };
+  const largeCallPart = {
+    type: "tool-call" as const,
+    toolCallId: "large",
+    toolName: "read_file",
+    input: {},
+  };
+  const skillResultPart = {
+    type: "tool-result" as const,
+    toolCallId: "active",
+    toolName: "load_skill",
+    output: { type: "json" as const, value: { skillId: "plan", instructions: "ACTIVE" } },
+  };
+  const largeResultPart = {
+    type: "tool-result" as const,
+    toolCallId: "large",
+    toolName: "read_file",
+    output: { type: "json" as const, value: "LARGE ".repeat(50_000) },
+  };
+  const skillPairMessages = [
+    { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Loading." },
+        { type: "tool_use", id: "active", name: "load_skill", input: { skillId: "plan" } },
+      ],
+    },
+    {
+      role: "user",
+      content: [{
+        type: "tool_result",
+        tool_use_id: "active",
+        content: '{"skillId":"plan","instructions":"ACTIVE"}',
+      }],
+    },
+    { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+    { role: "user", content: [{ type: "text", text: "Continue." }] },
+  ];
+  function sentSkillRound(
+    round: RuntimePromptMessage,
+    between: RuntimePromptMessage[],
+  ): unknown {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      {
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+          round,
+          ...between,
+          { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+          { role: "user", content: [{ type: "text", text: "Continue." }] },
+        ],
+      },
+      false,
+      createWarningCollector(),
+    );
+    return JSON.parse(JSON.stringify(body.messages));
+  }
+  const parallelRound: RuntimePromptMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "Loading." }, largeCallPart, skillCallPart],
+  };
+
+  it("keeps only the active skill pair from a historical parallel round", () => {
+    for (
+      const between of [
+        [{ role: "tool" as const, content: [largeResultPart, skillResultPart] }],
+        [
+          { role: "tool" as const, content: [largeResultPart] },
+          { role: "tool" as const, content: [skillResultPart] },
+        ],
+        // The parallel call has no result.
+        [{ role: "tool" as const, content: [skillResultPart] }],
+      ]
+    ) {
+      assertEquals(sentSkillRound(parallelRound, between), skillPairMessages);
+    }
+  });
+
+  it("keeps only the active skill pair when it has no parallel call", () => {
+    assertEquals(
+      sentSkillRound(
+        { role: "assistant", content: [{ type: "text", text: "Loading." }, skillCallPart] },
+        [{ role: "tool", content: [skillResultPart] }],
+      ),
+      skillPairMessages,
+    );
+  });
+
+  it("sends no skill call when its result is missing or not next to it", () => {
+    const withoutTools = skillPairMessages.filter((_, index) => index !== 2).map((message) => ({
+      ...message,
+      content: message.content.filter((block) => block.type === "text"),
+    }));
+    assertEquals(
+      sentSkillRound(parallelRound, [{ role: "tool", content: [largeResultPart] }]),
+      withoutTools,
+    );
+    const separated = JSON.stringify(sentSkillRound(parallelRound, [
+      { role: "assistant", content: [{ type: "text", text: "Waiting." }] },
+      { role: "tool", content: [skillResultPart] },
+    ]));
+    assertEquals(separated.includes("tool_use"), false);
+    assertEquals(separated.includes("tool_result"), false);
+  });
+
+  it("drops thinking and server tools beside a partial skill round", () => {
+    const largeUse = { type: "tool_use", id: "large", name: "read_file", input: {} };
+    const serverUse = {
+      type: "server_tool_use",
+      id: "server_search",
+      name: "web_search",
+      input: { query: "plan" },
+    };
+    for (
+      const { parallel, siblings } of [
+        { parallel: [largeCallPart], siblings: [largeUse] },
+        { parallel: [], siblings: [serverUse] },
+        // The raw message has a call that the canonical history no longer has.
+        { parallel: [], siblings: [largeUse] },
+      ]
+    ) {
+      assertEquals(
+        sentSkillRound({
+          role: "assistant",
+          content: [{ type: "text", text: "Loading." }, ...parallel, skillCallPart],
+          providerMetadata: {
+            anthropic: {
+              rawAssistantMessages: [[
+                { type: "thinking", thinking: "Load it.", signature: "signed" },
+                { type: "text", text: "Loading." },
+                ...siblings,
+                { type: "tool_use", id: "active", name: "load_skill", input: { skillId: "plan" } },
+              ]],
+            },
+          },
+        }, [{ role: "tool", content: [largeResultPart, skillResultPart] }]),
+        skillPairMessages,
+      );
+    }
+  });
+
   it("replays thinking with the active skill round and its result", () => {
     const body = buildAnthropicMessagesRequest(
       "claude-sonnet-4-6",
