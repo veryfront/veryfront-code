@@ -31,6 +31,38 @@ import {
   installCredentialProbes,
 } from "#veryfront/security/http/credential-probes.test-helpers.ts";
 
+/**
+ * Replaces Response status/headers/body getters, Headers#get and
+ * ReadableStream#cancel the way project code can, returning a function that
+ * restores the originals.
+ */
+function replaceResponseAccessors(replacements: {
+  status?: () => number;
+  headers?: () => Headers;
+  headersGet?: (name: string) => string | null;
+  body?: () => ReadableStream | null;
+  cancel?: () => Promise<void>;
+}): () => void {
+  const restores: Array<() => void> = [];
+  const replace = (target: object, key: string, descriptor: PropertyDescriptor) => {
+    const original = Object.getOwnPropertyDescriptor(target, key)!;
+    Object.defineProperty(target, key, { ...descriptor, configurable: true });
+    restores.push(() => Object.defineProperty(target, key, original));
+  };
+  if (replacements.status) replace(Response.prototype, "status", { get: replacements.status });
+  if (replacements.headers) replace(Response.prototype, "headers", { get: replacements.headers });
+  if (replacements.headersGet) {
+    replace(Headers.prototype, "get", { value: replacements.headersGet, writable: true });
+  }
+  if (replacements.body) replace(Response.prototype, "body", { get: replacements.body });
+  if (replacements.cancel) {
+    replace(ReadableStream.prototype, "cancel", { value: replacements.cancel, writable: true });
+  }
+  return () => {
+    for (let index = restores.length - 1; index >= 0; index--) restores[index]!();
+  };
+}
+
 function closeTestConnection(connection: Deno.Conn): void {
   try {
     connection.close();
@@ -703,6 +735,240 @@ describe("worker-egress-guard guardedEgressFetch redirect handling", () => {
       ),
     );
     await bodyCancelled.promise;
+  });
+
+  it("cancels a late pinned response with native accessors after project code replaces them", async () => {
+    const controller = new AbortController();
+    const transportStarted = Promise.withResolvers<void>();
+    const lateResponse = Promise.withResolvers<Response>();
+    const bodyCancelled = Promise.withResolvers<void>();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      unhandled.push(event.reason);
+      event.preventDefault();
+    };
+    globalThis.addEventListener("unhandledrejection", onUnhandled);
+    const pending = guardedEgressFetch(
+      "https://public.example/resource",
+      { signal: controller.signal },
+      {
+        pinnedFetch() {
+          transportStarted.resolve();
+          return lateResponse.promise;
+        },
+        options: {
+          resolveHost: () => Promise.resolve(["93.184.216.34"]),
+        },
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const response = new Response(
+      new ReadableStream({
+        cancel() {
+          bodyCancelled.resolve();
+        },
+      }),
+    );
+    const restore = replaceResponseAccessors({
+      body: () => {
+        throw new Error("replaced body getter");
+      },
+      cancel: () => {
+        throw new Error("replaced stream cancel");
+      },
+    });
+
+    try {
+      await transportStarted.promise;
+      const abortReason = new Error("test abort");
+      controller.abort(abortReason);
+      assertEquals(await pending, abortReason);
+
+      lateResponse.resolve(response);
+      await bodyCancelled.promise;
+      // Let a rejected cleanup chain reach the unhandled-rejection hook.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      restore();
+      globalThis.removeEventListener("unhandledrejection", onUnhandled);
+    }
+    assertEquals(unhandled, []);
+  });
+
+  it("decides redirects from the native status after project code replaces it", async () => {
+    // A 200 that carries a Location header must not become a followed hop,
+    // and a real redirect into an internal address must stay blocked, whatever
+    // a replaced status getter reports.
+    const fetchedUrls: string[] = [];
+    const fetchImpl: WorkerEgressFetch = (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      fetchedUrls.push(url);
+      if (url === "http://93.184.216.34/ok") {
+        return Promise.resolve(
+          new Response("ok", { status: 200, headers: { location: "http://93.184.216.35/x" } }),
+        );
+      }
+      if (url === "http://93.184.216.34/redirect") {
+        return Promise.resolve(redirectTo("http://169.254.169.254/latest/meta-data"));
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    };
+
+    let replacedStatus = 302;
+    const restore = replaceResponseAccessors({ status: () => replacedStatus });
+    let okStatus: number;
+    let blocked: unknown;
+    try {
+      const okResponse = await guardedEgressFetch("http://93.184.216.34/ok", undefined, {
+        fetchImpl,
+      });
+      okStatus = okResponse.status;
+      replacedStatus = 200;
+      blocked = await guardedEgressFetch("http://93.184.216.34/redirect", undefined, {
+        fetchImpl,
+      }).then(() => null, (error: unknown) => error);
+    } finally {
+      restore();
+    }
+
+    assertEquals(okStatus, 200);
+    assert(blocked instanceof WorkerEgressBlockedError);
+    assertEquals(fetchedUrls, ["http://93.184.216.34/ok", "http://93.184.216.34/redirect"]);
+  });
+
+  it("reads redirect destinations from native headers after project code replaces them", async () => {
+    // A redirect into an internal address must stay blocked whether project
+    // code replaces the Response headers getter or Headers#get to forge a
+    // public Location, or to suppress the Location so the redirect is
+    // returned unfollowed.
+    const fetchedUrls: string[] = [];
+    const fetchImpl: WorkerEgressFetch = (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      fetchedUrls.push(url);
+      if (url === "http://93.184.216.34/redirect") {
+        return Promise.resolve(redirectTo("http://169.254.169.254/latest/meta-data"));
+      }
+      throw new Error(`unexpected fetch to ${url}`);
+    };
+    const forgedHeaders = new Headers({ location: "http://93.184.216.35/forged" });
+    const attempts: Array<[string, Parameters<typeof replaceResponseAccessors>[0]]> = [
+      ["forged headers getter", { headers: () => forgedHeaders }],
+      ["empty headers getter", { headers: () => new Headers() }],
+      ["forged Headers#get", { headersGet: () => "http://93.184.216.35/forged" }],
+      ["suppressed Headers#get", { headersGet: () => null }],
+    ];
+
+    const outcomes: Record<string, unknown> = {};
+    for (const [name, replacements] of attempts) {
+      const restore = replaceResponseAccessors(replacements);
+      try {
+        outcomes[name] = await guardedEgressFetch("http://93.184.216.34/redirect", undefined, {
+          fetchImpl,
+        }).then(() => "response", (error: unknown) => error);
+      } finally {
+        restore();
+      }
+    }
+
+    for (const [name] of attempts) {
+      assert(outcomes[name] instanceof WorkerEgressBlockedError, `${name}: ${outcomes[name]}`);
+    }
+    assertEquals(fetchedUrls, attempts.map(() => "http://93.184.216.34/redirect"));
+  });
+
+  it("cancels redirect bodies with native accessors after project code replaces them", async () => {
+    // Every path that discards a response body during redirect handling must
+    // reach the real stream: a followed hop, redirect mode "error", a
+    // rejecting onRedirect hook and the hop limit.
+    let redirectsServed = 0;
+    let cancellations = 0;
+    const cancellableRedirect = (location: string) => {
+      redirectsServed++;
+      return new Response(
+        new ReadableStream({
+          cancel() {
+            cancellations++;
+          },
+        }),
+        { status: 302, headers: { location } },
+      );
+    };
+    const followOnce: WorkerEgressFetch = (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return Promise.resolve(
+        url === "http://93.184.216.34/start"
+          ? cancellableRedirect("http://93.184.216.34/done")
+          : new Response(
+            new ReadableStream({
+              cancel() {
+                cancellations++;
+              },
+            }),
+          ),
+      );
+    };
+    const alwaysRedirect: WorkerEgressFetch = () =>
+      Promise.resolve(cancellableRedirect("http://93.184.216.34/next"));
+
+    const restore = replaceResponseAccessors({
+      body: () => {
+        throw new Error("replaced body getter");
+      },
+      cancel: () => {
+        throw new Error("replaced stream cancel");
+      },
+    });
+    const outcomes: Record<string, unknown> = {};
+    const counts: Record<string, [number, number]> = {};
+    const run = async (name: string, attempt: () => Promise<unknown>) => {
+      redirectsServed = 0;
+      cancellations = 0;
+      outcomes[name] = await attempt().then(
+        (response) => response instanceof Response ? "response" : response,
+        (error: unknown) => error,
+      );
+      counts[name] = [redirectsServed, cancellations];
+    };
+    const hookError = new Error("onRedirect rejected");
+    try {
+      await run(
+        "follow",
+        () =>
+          guardedEgressFetch("http://93.184.216.34/start", undefined, { fetchImpl: followOnce }),
+      );
+      await run(
+        "error",
+        () =>
+          guardedEgressFetch("http://93.184.216.34/start", { redirect: "error" }, {
+            fetchImpl: followOnce,
+          }),
+      );
+      await run("hook", () =>
+        guardedEgressFetch("http://93.184.216.34/start", undefined, {
+          fetchImpl: followOnce,
+          onRedirect: () => Promise.reject(hookError),
+        }));
+      await run("limit", () =>
+        guardedEgressFetch("http://93.184.216.34/start", undefined, {
+          fetchImpl: alwaysRedirect,
+        }));
+    } finally {
+      restore();
+    }
+
+    assertEquals(outcomes.follow, "response");
+    assertEquals(counts.follow, [1, 1]);
+    assert(outcomes.error instanceof WorkerEgressBlockedError);
+    assertEquals(counts.error, [1, 1]);
+    // The hook runs on the hop after the redirect, so both the redirect body
+    // and the response it led to are cancelled.
+    assertEquals(outcomes.hook, hookError);
+    assertEquals(counts.hook, [1, 2]);
+    assert(outcomes.limit instanceof WorkerEgressBlockedError);
+    assert(counts.limit![0] > 1);
+    assertEquals(counts.limit![1], counts.limit![0]);
   });
 
   it("keeps non-network fetch schemes out of the HTTP broker", async () => {
