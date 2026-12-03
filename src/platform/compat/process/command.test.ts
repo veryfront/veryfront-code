@@ -55,19 +55,56 @@ function normalizeNewlines(output: string | undefined): string | undefined {
 /**
  * Exits 0 at once while a process outside its process group keeps the capture
  * pipes open: the shape of a pipe write end leaked into an unrelated process.
+ *
+ * With `holderWrites`, the parent writes its own output first, then the
+ * holder writes to the pipes every 50ms until `untilEpochMs`, and the parent
+ * exits only after the holder created `readyPath` following its first write.
+ * The holder is then provably holding and writing to the pipes when the
+ * command exits, however long it took to start.
  */
 function exitedParentWithForeignPipeHolderScript(
   holderLifetimeMs: number,
-  holderWritesForMs = 0,
+  holderWrites?: { untilEpochMs: number; readyPath: string },
 ): string {
-  const holderSource = `
-    const writing = setInterval(() => console.log("holder-output"), 50);
-    setTimeout(() => clearInterval(writing), ${holderWritesForMs});
+  const readyPath = holderWrites?.readyPath;
+  const writeHolderOutput = isDeno
+    ? 'console.log("holder-output");'
+    : 'process.stdout.write("holder-output\\n");';
+  const signalReady = readyPath === undefined
+    ? ""
+    : isDeno
+    ? `globalThis["Deno"].writeTextFileSync(${JSON.stringify(readyPath)}, "");`
+    : `require("node:fs").writeFileSync(${JSON.stringify(readyPath)}, "");`;
+  const holderSource = holderWrites === undefined ? `setTimeout(() => {}, ${holderLifetimeMs});` : `
+    ${writeHolderOutput}
+    ${signalReady}
+    const writing = setInterval(() => {
+      if (Date.now() >= ${holderWrites.untilEpochMs}) return clearInterval(writing);
+      ${writeHolderOutput}
+    }, 50);
     setTimeout(() => {}, ${holderLifetimeMs});
   `;
+  const waitForReady = readyPath === undefined ? "" : isDeno
+    ? `
+      while (true) {
+        try {
+          deno.statSync(${JSON.stringify(readyPath)});
+          break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+    `
+    : `
+      const { existsSync } = require("node:fs");
+      while (!existsSync(${JSON.stringify(readyPath)})) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    `;
   if (isDeno) {
     return `
       const deno = globalThis["Deno"];
+      console.log("parent-output");
       const holder = new deno.Command(deno.execPath(), {
         args: ["eval", ${JSON.stringify(holderSource)}],
         detached: true,
@@ -76,18 +113,22 @@ function exitedParentWithForeignPipeHolderScript(
         stderr: "inherit",
       }).spawn();
       holder.unref();
-      console.log("parent-output");
+      ${waitForReady}
       deno.exit(0);
     `;
   }
   return `
-    const { spawn } = require("node:child_process");
-    const holder = spawn(process.execPath, ["-e", ${JSON.stringify(holderSource)}], {
-      detached: true,
-      stdio: ["ignore", "inherit", "inherit"],
-    });
-    holder.unref();
-    process.stdout.write("parent-output\\n", () => process.exit(0));
+    (async () => {
+      const { spawn } = require("node:child_process");
+      await new Promise((resolve) => process.stdout.write("parent-output\\n", resolve));
+      const holder = spawn(process.execPath, ["-e", ${JSON.stringify(holderSource)}], {
+        detached: true,
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      holder.unref();
+      ${waitForReady}
+      process.exit(0);
+    })();
   `;
 }
 
@@ -537,22 +578,34 @@ describe("runCommand", () => {
   it("reports a timely exit when draining held capture pipes crosses the deadline", async () => {
     if (getOsType() === "windows" || !isDeno) return;
 
-    // The command exits at once, well before its deadline. The holder keeps
-    // writing past the deadline, so the capture cannot be released as idle
-    // until after the deadline has fired.
-    const startedAt = performance.now();
-    const result = await runCommand(execPath(), {
-      args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(6_000, 2_500)),
-      capture: true,
-      timeoutMs: 1_500,
-    });
-    const elapsedMs = performance.now() - startedAt;
+    // The command exits as soon as the holder is writing, well before its
+    // deadline. The holder keeps writing past the deadline, so the capture
+    // cannot be released as idle until after the deadline has fired.
+    const dir = await makeTempDir({ prefix: "vf-command-drain-deadline-" });
+    try {
+      const startedAt = performance.now();
+      const result = await runCommand(execPath(), {
+        args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(6_000, {
+          untilEpochMs: Date.now() + 2_500,
+          readyPath: `${dir}/holder-ready`,
+        })),
+        capture: true,
+        timeoutMs: 1_500,
+      });
+      const elapsedMs = performance.now() - startedAt;
 
-    assertEquals(result.code, 0, result.stderr);
-    assertEquals(result.success, true);
-    assertEquals(result.stdout?.startsWith("parent-output\n"), true, result.stdout);
-    assertEquals(elapsedMs >= 1_500, true, `returned after ${elapsedMs}ms`);
-    assertEquals(elapsedMs < 4_000, true, `returned after ${elapsedMs}ms`);
+      assertEquals(result.code, 0, result.stderr);
+      assertEquals(result.success, true);
+      assertEquals(
+        result.stdout?.startsWith("parent-output\nholder-output\n"),
+        true,
+        result.stdout,
+      );
+      assertEquals(elapsedMs >= 1_500, true, `returned after ${elapsedMs}ms`);
+      assertEquals(elapsedMs < 4_000, true, `returned after ${elapsedMs}ms`);
+    } finally {
+      await remove(dir, { recursive: true });
+    }
   });
 
   it("returns once a command exits when an unrelated process holds its capture pipes and no deadline is set", async () => {
