@@ -57,7 +57,9 @@ describe("account-agent protocol version 2", () => {
   it("is served only for the project an executing multi-project runtime is pinned to", () => {
     const pin = "10000000-1000-4000-8000-10000000000a";
     const pinned = {
-      adapter: { fs: { isMultiProjectMode: () => true } },
+      adapter: {
+        fs: { isMultiProjectMode: () => true, runWithContext: () => Promise.resolve() },
+      },
       allowHostProjectCodeExecution: true,
       dedicatedProjectId: pin,
     };
@@ -76,6 +78,8 @@ describe("account-agent protocol version 2", () => {
         // A single-project filesystem cannot load a pinned release, even when
         // the request also prepares hosted config.
         [{ ...pinned, adapter: { fs: {} } }, pin],
+        // Multi-project mode without a way to enter another source.
+        [{ ...pinned, adapter: { fs: { isMultiProjectMode: () => true } } }, pin],
         [{
           ...pinned,
           adapter: { fs: { isMultiProjectMode: () => false } },
@@ -633,6 +637,17 @@ describe("account-agent admission claim with host intrinsics", () => {
       ["cursor", (value) => value.acknowledged_external_sequence = 3],
       ["lease", (value) => value.lease_remaining_ms = 0],
       ["version", (value) => value.version = 2],
+      ["worker", (value) => value.generation.worker_id = ""],
+      ["oversized worker", (value) => value.generation.worker_id = "w".repeat(257)],
+      ["missing worker", (value) => Reflect.deleteProperty(value.generation, "worker_id")],
+      ["recovery attempt", (value) => value.generation.transport_recovery_attempt = -1],
+      [
+        "missing recovery attempt",
+        (value) => Reflect.deleteProperty(value.generation, "transport_recovery_attempt"),
+      ],
+      ["lease above the limit", (value) => value.lease_remaining_ms = 300_001],
+      ["extended", (value) => Object.assign(value, { extra: true })],
+      ["extended identity", (value) => Object.assign(value.identity, { extra: true })],
     ] as const satisfies readonly (readonly [string, (value: ReturnType<typeof receipt>) => void])[]
   ) {
     it(`refuses an unbound ${field} receipt`, async () => {
@@ -642,6 +657,16 @@ describe("account-agent admission claim with host intrinsics", () => {
       assertEquals(error.status, 403);
     });
   }
+
+  it("accepts the same project in another letter case", async () => {
+    const upper = "ABCDEF11-1111-4111-8111-111111111111";
+    const value = receipt();
+    value.identity.project_id = upper.toLowerCase();
+    await claimWithHostIntrinsics(
+      { ...claim(), projectId: upper },
+      () => Promise.resolve(Response.json(value)),
+    );
+  });
 
   it("refuses a receipt carried only by an inherited property", async () => {
     const { accepted: _accepted, ...rest } = receipt();

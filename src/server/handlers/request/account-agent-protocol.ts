@@ -6,7 +6,7 @@ import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { MultiProjectFSAdapter } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import {
-  reportsMultiProjectFilesystem,
+  reportsSourceContextFilesystem,
   requiresIsolatedProjectRuntime,
 } from "#veryfront/security/project-locality.ts";
 
@@ -26,6 +26,8 @@ const hostDateNow = Date.now;
 const hostDateParse = Date.parse;
 const hostIsFinite = Number.isFinite;
 const hostIsSafeInteger = Number.isSafeInteger;
+const hostMaxSafeInteger = Number.MAX_SAFE_INTEGER;
+const hostOwnKeys = Reflect.ownKeys;
 const hostPerformance = globalThis.performance;
 const hostPerformanceNow = globalThis.performance.now;
 const hostSetTimeout = globalThis.setTimeout;
@@ -71,6 +73,7 @@ const hostTypedArrayLength = hostGetter(hostGetPrototypeOf(Uint8Array.prototype)
 const MAX_WAKE_MS = 1_000;
 const MAX_RECEIPT_BYTES = 16 * 1024;
 const MAX_LEASE_MS = 300_000;
+const MAX_WORKER_ID_LENGTH = 256;
 const CLAIM_TIMEOUT_MS = 5_000;
 
 function wallNow(): number {
@@ -99,6 +102,10 @@ export function createForwardClock(
     return value;
   };
 }
+
+// One process-wide clock, based before any request or project code can run, so
+// a rollback before a claim cannot revive an expired deadline either.
+const hostNow = createForwardClock();
 
 /** Observe a native promise through host-side callbacks only. */
 function observe<T>(
@@ -150,7 +157,7 @@ function canEnterSourceContext(ctx: unknown): boolean {
     return hostApply(hostFSWrapperIsMultiProject, fs, []) === true;
   }
   return hostApply(hostIsPrototypeOf, hostMultiProjectPrototype, [fs]) as boolean ||
-    reportsMultiProjectFilesystem(ctx);
+    reportsSourceContextFilesystem(ctx);
 }
 
 /**
@@ -244,23 +251,60 @@ function readBoundedBody(
   step();
 }
 
-function assertReceipt(
-  receipt: unknown,
-  input: ClaimInput,
-  generation: string,
-): void {
+/** UUIDs name the same record in any letter case. */
+function sameUuid(received: unknown, expected: string): boolean {
+  return typeof received === "string" &&
+    hostApply(hostToLowerCase, received, []) === hostApply(hostToLowerCase, expected, []);
+}
+
+function isBoundedInteger(value: unknown, min: number, max: number): boolean {
+  return typeof value === "number" && hostIsSafeInteger(value) && value >= min && value <= max;
+}
+
+/** Whether a parsed JSON value is an object with exactly `keys` own fields. */
+function hasExactFields(value: unknown, keys: readonly string[]): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const owned = hostApply(hostOwnKeys, Reflect, [value]) as PropertyKey[];
+  if (owned.length !== keys.length) return false;
+  for (let index = 0; index < keys.length; index++) {
+    if (hostApply(hostGetOwnPropertyDescriptor, Object, [value, keys[index]!]) === undefined) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Accept only the complete, strict receipt for this exact run, cursor and generation. */
+function assertReceipt(receipt: unknown, input: ClaimInput, generation: string): void {
   const identity = ownValue(receipt, "identity");
   const dispatch = ownValue(receipt, "generation");
-  const lease = ownValue(receipt, "lease_remaining_ms");
+  const worker = ownValue(dispatch, "worker_id");
   if (
+    !hasExactFields(receipt, [
+      "version",
+      "accepted",
+      "identity",
+      "generation",
+      "lease_remaining_ms",
+      "acknowledged_event_id",
+      "acknowledged_external_sequence",
+    ]) ||
+    !hasExactFields(identity, ["project_id", "canonical_run_id", "public_run_id"]) ||
+    !hasExactFields(dispatch, ["worker_id", "dispatch_nonce", "transport_recovery_attempt"]) ||
+    typeof worker !== "string" || worker.length < 1 || worker.length > MAX_WORKER_ID_LENGTH ||
+    !isBoundedInteger(
+      ownValue(dispatch, "transport_recovery_attempt"),
+      0,
+      hostMaxSafeInteger,
+    ) ||
+    !isBoundedInteger(ownValue(receipt, "lease_remaining_ms"), 1, MAX_LEASE_MS) ||
     ownValue(receipt, "version") !== 1 || ownValue(receipt, "accepted") !== true ||
-    ownValue(identity, "project_id") !== input.projectId ||
-    ownValue(identity, "canonical_run_id") !== input.canonicalRunId ||
+    !sameUuid(ownValue(identity, "project_id"), input.projectId) ||
+    !sameUuid(ownValue(identity, "canonical_run_id"), input.canonicalRunId) ||
     ownValue(identity, "public_run_id") !== input.runId ||
-    ownValue(dispatch, "dispatch_nonce") !== generation ||
+    !sameUuid(ownValue(dispatch, "dispatch_nonce"), generation) ||
     ownValue(receipt, "acknowledged_event_id") !== input.latestEventId ||
-    ownValue(receipt, "acknowledged_external_sequence") !== input.latestExternalEventSequence ||
-    typeof lease !== "number" || !hostIsSafeInteger(lease) || lease < 1 || lease > MAX_LEASE_MS
+    ownValue(receipt, "acknowledged_external_sequence") !== input.latestExternalEventSequence
   ) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }
@@ -531,7 +575,7 @@ export async function claimAccountAgentDispatchAdmission(input: {
   /** Test seam, honoured only as an own property. */
   now?: () => number;
 }): Promise<AdmittedDispatch> {
-  const now = ownFunction<() => number>(input, "now") ?? createForwardClock();
+  const now = ownFunction<() => number>(input, "now") ?? hostNow;
   const claim = ownFunction<ClaimRunAdmission>(input, "claim") ?? claimWithHostIntrinsics;
   const deadlineAt = ownValue(input, "deadlineAt");
   const deadline = typeof deadlineAt === "string"

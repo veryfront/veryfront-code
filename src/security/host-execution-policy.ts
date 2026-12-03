@@ -18,7 +18,7 @@
  * for the process lifetime and visible in one place.
  */
 
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { getHostEnv, getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 
 export const HOST_PROJECT_EXECUTION_OVERRIDE_ENV = "VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION";
 
@@ -54,10 +54,10 @@ const dedicatedProjectIdExec = RegExp.prototype.exec;
  * pinned release (including another project's published agent), but it serves
  * one tenant: the API dispatches only that project's runs to it. Like the
  * execution override, it is host environment only and read once at startup.
- * Absent and malformed values fail closed.
+ * Values copied from a project env file are ignored. Absent and malformed values fail closed.
  */
 export function readHostDedicatedProjectId(
-  value: string | undefined = getHostEnv(HOST_DEDICATED_PROJECT_ENV),
+  value: string | undefined = getHostEnvExcludingEnvFile(HOST_DEDICATED_PROJECT_ENV),
 ): string | undefined {
   if (value === undefined) return undefined;
   const id = value.trim().toLowerCase();
