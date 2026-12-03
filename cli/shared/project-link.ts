@@ -150,20 +150,47 @@ export async function readProjectLinkForControlPlane(
   );
 }
 
+/**
+ * Whether the link already in `projectDir` carries the `requiresPush` mark for
+ * `projectId`. A file that is not a valid link carries nothing, because it is
+ * what the caller is about to replace.
+ */
+async function hasPushGuardFor(projectDir: string, projectId: string): Promise<boolean> {
+  let value: unknown;
+  try {
+    value = JSON.parse(await Deno.readTextFile(projectLinkPath(projectDir)));
+  } catch (error) {
+    if (isNotFoundError(error) || error instanceof SyntaxError) return false;
+    throw error;
+  }
+  return isProjectLink(value) && value.requiresPush === true && value.projectId === projectId;
+}
+
+/**
+ * Write `.veryfront/project.json`.
+ *
+ * A rewrite for the same project keeps an existing `requiresPush` mark, so no
+ * caller that refreshes the slug or control plane can drop the guard that
+ * stops `up` from publishing over a project linked with `veryfront link`.
+ */
 export async function writeProjectLink(
   projectDir: string,
   link: Omit<ProjectLink, "version">,
 ): Promise<ProjectLink> {
   const directory = join(projectDir, PROJECT_LINK_DIRECTORY);
-  const value: ProjectLink = {
-    version: PROJECT_LINK_VERSION,
-    ...link,
-    controlPlane: normalizeControlPlane(link.controlPlane),
-  };
+  const controlPlane = normalizeControlPlane(link.controlPlane);
 
   const before = await inspectProjectLinkPath(projectDir);
   if (!before.directoryExists) await Deno.mkdir(directory, { recursive: true });
   await inspectProjectLinkPath(projectDir);
+
+  const keepsPushGuard = before.linkExists && await hasPushGuardFor(projectDir, link.projectId);
+  const value: ProjectLink = {
+    version: PROJECT_LINK_VERSION,
+    ...link,
+    ...(keepsPushGuard ? { requiresPush: true as const } : {}),
+    controlPlane,
+  };
 
   const path = projectLinkPath(projectDir);
   const temporaryPath = join(

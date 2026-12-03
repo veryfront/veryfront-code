@@ -323,6 +323,27 @@ describe("project link push guard", () => {
     });
   });
 
+  it("keeps the mark when the same project's link is rewritten", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, requiresPush: true });
+      const renamed = await writeProjectLink(projectDir, {
+        ...LINK,
+        projectSlug: "renamed-agent",
+        previousProjectSlugs: [LINK.projectSlug],
+      });
+      assertEquals(renamed.requiresPush, true);
+      assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
+    });
+  });
+
+  it("drops the mark when the link moves to another project", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, requiresPush: true });
+      await writeProjectLink(projectDir, { ...LINK, projectId: "other-project" });
+      assertEquals((await readProjectLink(projectDir))?.requiresPush, undefined);
+    });
+  });
+
   it("compares control planes after normalization", () => {
     const link: ProjectLink = { version: 1, ...LINK };
     assertEquals(
