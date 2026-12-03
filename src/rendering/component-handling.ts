@@ -9,6 +9,7 @@ import { createError, getErrorMessage, RENDER_ERROR, toError } from "#veryfront/
 import type * as BundledReact from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { EntityInfo, PageBundle } from "#veryfront/types";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { getProjectReact } from "#veryfront/react";
 import { buildComponentCacheKey } from "#veryfront/cache/keys.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -153,28 +154,34 @@ export async function handleComponentPage(
     // Node positions are injected by the SSR module loader (for all files
     // including this entry point) when dev || environment === "preview", so
     // injecting here too would double-inject and shift positions.
-    const fileContent = await adapter.fs.readFile(pageInfo.entity.path);
+    const fileContent = await awaitAbortable(
+      adapter.fs.readFile(pageInfo.entity.path),
+      options?.signal,
+    );
     const dependencyPinningCacheKey = options?.dependencyPinningCacheKey ??
-      await getDependencyPinningCacheKey(projectDir);
+      await awaitAbortable(getDependencyPinningCacheKey(projectDir), options?.signal);
     const dev = options?.mode === "development";
 
     const clientModuleCode = options?.cachedClientModule ??
-      (await bundleComponentForClient(
-        fileContent,
-        pageInfo.entity.path,
-        projectDir,
-        adapter,
-        options?.moduleServerUrl,
-        options?.projectId,
-        options?.reactVersion,
-        undefined,
-        options?.moduleServerOrigin,
-        dependencyPinningCacheKey,
-        options?.dependencyPinningDependencies,
-        options?.dependencyPinningSource,
-        options?.serverExternalPackages,
-        dev,
-        options?.dependencyPinningConfiguredVersions,
+      (await awaitAbortable(
+        bundleComponentForClient(
+          fileContent,
+          pageInfo.entity.path,
+          projectDir,
+          adapter,
+          options?.moduleServerUrl,
+          options?.projectId,
+          options?.reactVersion,
+          undefined,
+          options?.moduleServerOrigin,
+          dependencyPinningCacheKey,
+          options?.dependencyPinningDependencies,
+          options?.dependencyPinningSource,
+          options?.serverExternalPackages,
+          dev,
+          options?.dependencyPinningConfiguredVersions,
+        ),
+        options?.signal,
       ));
 
     const { loadComponentFromSource } = await import("#veryfront/modules/react-loader/index.ts");
@@ -211,7 +218,10 @@ export async function handleComponentPage(
       );
     }
 
-    const React = await getProjectReact(options?.reactVersion, adapter, options?.reactPeers);
+    const React = await awaitAbortable(
+      getProjectReact(options?.reactVersion, adapter, options?.reactPeers),
+      options?.signal,
+    );
     const pageElement = React.createElement(
       PageComponent,
       options?.props ?? {},
@@ -230,6 +240,8 @@ export async function handleComponentPage(
     logger.debug(`Successfully loaded TSX/JSX component for ${slug}`);
     return { pageElement, pageBundle };
   } catch (error) {
+    // A cancelled render fails with its abort reason, not a render error.
+    throwIfAborted(options?.signal);
     logger.error(`Failed to import TSX/JSX file: ${pageInfo.entity.path}`, error);
     throw RENDER_ERROR.create({
       detail: `Failed to load TSX/JSX component: ${(error as Error).message}`,

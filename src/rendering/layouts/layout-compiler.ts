@@ -27,8 +27,8 @@ export class LayoutCompiler {
     this.compileMDX = options.compileMDX;
   }
 
-  async compileLayouts(layouts: LayoutItem[]): Promise<void> {
-    await compileMDXLayouts(layouts, this.compileMDX, this.adapter);
+  async compileLayouts(layouts: LayoutItem[], signal?: AbortSignal): Promise<void> {
+    await compileMDXLayouts(layouts, this.compileMDX, this.adapter, signal);
   }
 
   async computeDependencyHash(

@@ -921,7 +921,7 @@ export class RenderPipeline {
         () =>
           withSpan(
             "render.collect_layouts",
-            () => this.config.layoutOrchestrator.collectLayouts(pageInfo),
+            () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
             { "render.slug": slug },
           ),
       );
@@ -930,6 +930,8 @@ export class RenderPipeline {
       const layoutPreloadPromise = !skipLayouts && layoutResult.nestedLayouts.length > 0
         ? this.preloadRenderLayouts(layoutResult, options)
         : Promise.resolve();
+      // An earlier failure leaves this unawaited; a cancelled preload rejects.
+      layoutPreloadPromise.catch(() => {});
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params
@@ -1026,10 +1028,13 @@ export class RenderPipeline {
       }
 
       const { pageElement, pageBundle } = pageBundleResult;
-      const pageIslandPlan = await this.planClientPageIsland(
-        pageInfo,
-        layoutResult.nestedLayouts,
-        mergedOptions,
+      const pageIslandPlan = await awaitAbortable(
+        this.planClientPageIsland(
+          pageInfo,
+          layoutResult.nestedLayouts,
+          mergedOptions,
+        ),
+        options?.abortSignal,
       );
       const clientPageIsland = buildClientPageIslandOptions(pageIslandPlan);
       const serializedLayoutProps = serializeLayoutProps(
@@ -1050,7 +1055,7 @@ export class RenderPipeline {
 
       const headings = (pageBundle as PageBundle).headings || [];
 
-      await layoutPreloadPromise;
+      await awaitAbortable<unknown>(layoutPreloadPromise, options?.abortSignal);
 
       const layoutApplyStart = performance.now();
       const wrappedElement = await profilePhase(
@@ -1180,7 +1185,7 @@ export class RenderPipeline {
       ...options,
       reactPeers,
       reactRuntimeCacheScope: reactPeers
-        ? await getSSRReactRuntimeCacheScope(reactPeers)
+        ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
         : undefined,
     };
     const pipelineStartTime = performance.now();
@@ -1220,8 +1225,10 @@ export class RenderPipeline {
 
     if (shouldCache && !options?.skipCacheCheck) {
       const cacheCheckStart = performance.now();
-      cacheResult = await this.config.cacheCoordinator.checkCache(slug, cacheKey, options?.nonce);
-      throwIfAborted(options?.abortSignal);
+      cacheResult = await awaitAbortable(
+        this.config.cacheCoordinator.checkCache(slug, cacheKey, options?.nonce),
+        options?.abortSignal,
+      );
       timing.cacheCheck = Math.round(performance.now() - cacheCheckStart);
 
       if (cacheResult?.cachedResult) {
@@ -1276,6 +1283,7 @@ export class RenderPipeline {
           mode: this.config.mode,
         });
 
+        throwIfAborted(options?.abortSignal);
         if (recovered) {
           cacheResult = null;
           renderPipelineLog.warn("Retrying page render after stale MDX ESM cache recovery", {
@@ -1337,7 +1345,7 @@ export class RenderPipeline {
     });
     const layoutResult = skipLayouts ? EMPTY_LAYOUT_RESULT : await profilePhase(
       "page_data.collect_layouts",
-      () => this.config.layoutOrchestrator.collectLayouts(pageInfo),
+      () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
     );
 
     const pagePath = extractRelativePathShared(pageInfo.entity.path, this.config.projectDir);
@@ -1373,10 +1381,13 @@ export class RenderPipeline {
         ),
     );
 
-    const pageIslandPlan = await this.planClientPageIsland(
-      pageInfo,
-      layoutResult.nestedLayouts,
-      options,
+    const pageIslandPlan = await awaitAbortable(
+      this.planClientPageIsland(
+        pageInfo,
+        layoutResult.nestedLayouts,
+        options,
+      ),
+      options?.abortSignal,
     );
     const clientLayoutPaths = new Set(
       pageIslandPlan?.clientLayouts.map((layout) => layout.path) ?? [],
@@ -1392,9 +1403,10 @@ export class RenderPipeline {
 
     const projectUpdatedAt = this.resolveProjectUpdatedAt();
 
-    const appPath = pageIslandPlan
-      ? undefined
-      : await profilePhase("page_data.resolve_app_path", () => this.resolveAppPath());
+    const appPath = pageIslandPlan ? undefined : await awaitAbortable(
+      profilePhase("page_data.resolve_app_path", () => this.resolveAppPath()),
+      options?.abortSignal,
+    );
     const errorPath = await profilePhase(
       "page_data.resolve_error_path",
       async () => {
@@ -1604,6 +1616,7 @@ export class RenderPipeline {
         );
       }
 
+      throwIfAborted(options?.abortSignal);
       if (css) cachePageCss(cssCacheKey, css);
       return { css, cssAction, cssError: undefined };
     } catch (error) {

@@ -170,4 +170,71 @@ describe("RenderPipeline page data cancellation", () => {
     assertEquals(resolvedPage, false, "the page must not be resolved after the abort");
     assertEquals(reached.stages, []);
   });
+
+  for (const stage of ["cache check", "island plan", "layout preload"] as const) {
+    it(`stops waiting for a stalled ${stage} when the render is aborted`, async () => {
+      const owner = new AbortController();
+      const reason = new Error(`cancelled during the ${stage}`);
+      const started = Promise.withResolvers<void>();
+      const stalled = Promise.withResolvers<never>();
+      const stall = () => {
+        started.resolve();
+        return stalled.promise;
+      };
+      const pipeline = createPipeline(
+        "/project/pages/stalled.tsx",
+        { stages: [] },
+        async () => ({ pageElement: {}, pageBundle: {} }),
+      );
+      const config = (pipeline as any).config;
+      if (stage === "cache check") config.cacheCoordinator.checkCache = stall;
+      if (stage === "island plan") (pipeline as any).planClientPageIsland = stall;
+      if (stage === "layout preload") {
+        config.layoutOrchestrator.collectLayouts = async () => ({
+          layoutBundle: undefined,
+          nestedLayouts: [{ kind: "tsx", componentPath: "/project/layout.tsx" }],
+        });
+        config.layoutOrchestrator.preloadLayoutModules = stall;
+      }
+      const rendered = pipeline.renderPage("/stalled", {
+        abortSignal: owner.signal,
+        dependencyPinningCacheKey: "off",
+        cacheKey: "stalled-page",
+      });
+      await started.promise;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      owner.abort(reason);
+      const outcome = await Promise.race([
+        rendered.then(() => "resolved", (error: unknown) => error),
+        new Promise((resolve) => setTimeout(resolve, 200, "still waiting")),
+      ]);
+      assertStrictEquals(outcome, reason);
+      stalled.reject(new Error("late failure"));
+      await new Promise((resolve) => setTimeout(resolve, 210));
+    });
+  }
+
+  it("observes a layout preload that fails after the render already failed", async () => {
+    const preload = Promise.withResolvers<never>();
+    const pageError = new Error("page preparation failed");
+    const pipeline = createPipeline(
+      "/project/pages/failed.tsx",
+      { stages: [] },
+      () => Promise.reject(pageError),
+    );
+    const layouts = (pipeline as any).config.layoutOrchestrator;
+    layouts.collectLayouts = async () => ({
+      layoutBundle: undefined,
+      nestedLayouts: [{ kind: "tsx", componentPath: "/project/layout.tsx" }],
+    });
+    layouts.preloadLayoutModules = () => preload.promise;
+
+    const error = await assertRejects(() =>
+      pipeline.renderPage("/failed", { dependencyPinningCacheKey: "off" })
+    );
+    assertStrictEquals(error, pageError);
+    preload.reject(new Error("late preload failure"));
+    // An unhandled rejection here fails the test run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 });

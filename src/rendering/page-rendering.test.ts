@@ -259,6 +259,66 @@ describe("rendering/page-rendering", () => {
     }
   });
 
+  for (const stage of ["component snapshot", "project React"] as const) {
+    it(`stops waiting for a stalled ${stage} when the render is aborted`, async () => {
+      const originalLoadModuleESM = mdxRenderer.loadModuleESM;
+      const mutableRenderer = mdxRenderer as unknown as {
+        loadModuleESM: typeof mdxRenderer.loadModuleESM;
+      };
+      mutableRenderer.loadModuleESM = () => Promise.resolve({ default: () => null });
+      const owner = new AbortController();
+      const reason = new Error(`cancelled during the ${stage}`);
+      const started = Promise.withResolvers<void>();
+      const stalled = Promise.withResolvers<never>();
+      const adapter = { fs: {} } as unknown as RuntimeAdapter;
+      Object.defineProperty(adapter, "moduleLoader", {
+        value: {
+          importModule: () => {
+            started.resolve();
+            return stalled.promise;
+          },
+        },
+      });
+      const renderer = new PageRenderer({
+        projectDir: "/project",
+        mode: "production",
+        environment: "production",
+        config: { react: { version: "19.1.1" } },
+        adapter,
+        componentRegistry: {
+          prepareDependencySnapshot: () => {
+            if (stage !== "component snapshot") return Promise.resolve("off");
+            started.resolve();
+            return stalled.promise;
+          },
+          getAllAsComponents: () => ({}),
+        } as never,
+        compileMDX: () => Promise.resolve({ compiledCode: "", frontmatter: {}, headings: [] }),
+      });
+
+      try {
+        const rendered = renderer.preparePageBundles(
+          createMDXPageInfo("# Probe"),
+          "probe",
+          undefined,
+          { projectId: "project", contentSourceId: "release-1", abortSignal: owner.signal },
+        );
+        await started.promise;
+        owner.abort(reason);
+        const outcome = await Promise.race([
+          rendered.then(() => "resolved", (error: unknown) => error),
+          new Promise((resolve) => setTimeout(resolve, 200, "still waiting")),
+        ]);
+        assertEquals(outcome, reason);
+        // The abandoned shared wait may still fail; that must stay observed.
+        stalled.reject(new Error("late failure"));
+        await new Promise((resolve) => setTimeout(resolve, 210));
+      } finally {
+        mutableRenderer.loadModuleESM = originalLoadModuleESM;
+      }
+    });
+  }
+
   it("does not recover preview caches for an immutable release content source", async () => {
     const pageInfo = createMDXPageInfo("# MDX Probe");
     const originalLoadModuleESM = mdxRenderer.loadModuleESM;

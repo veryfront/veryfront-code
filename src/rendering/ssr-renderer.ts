@@ -170,26 +170,33 @@ export class SSRRenderer {
     dependencyPinningCacheKey?: string,
     dependencyPinningDependencies?: Readonly<Record<string, string>>,
     dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration,
+    signal?: AbortSignal,
   ): Promise<string> {
     if (
       dependencyPinningDependencies !== undefined ||
       dependencyPinningCacheKey?.startsWith("on:")
     ) {
-      return await resolveProjectReactVersion({
+      return await awaitAbortable(
+        resolveProjectReactVersion({
+          adapter: this.adapter,
+          projectDir: this.projectDir,
+          config: this.config,
+          dependencyPinningCacheKey,
+          dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions,
+        }),
+        signal,
+      );
+    }
+
+    this.resolvedReactVersion = await awaitAbortable(
+      resolveProjectReactVersion({
         adapter: this.adapter,
         projectDir: this.projectDir,
         config: this.config,
-        dependencyPinningCacheKey,
-        dependencyPinningDependencies,
-        dependencyPinningConfiguredVersions,
-      });
-    }
-
-    this.resolvedReactVersion = await resolveProjectReactVersion({
-      adapter: this.adapter,
-      projectDir: this.projectDir,
-      config: this.config,
-    });
+      }),
+      signal,
+    );
     return this.resolvedReactVersion;
   }
 
@@ -230,12 +237,10 @@ export class SSRRenderer {
       reactVersion = runtime.react.version;
       this.resolvedReactVersion = reactVersion;
     } else {
-      reactVersion = await awaitAbortable(
-        this.getReactVersion(
-          options.dependencyPinningCacheKey,
-          options.dependencyPinningDependencies,
-          options.dependencyPinningConfiguredVersions,
-        ),
+      reactVersion = await this.getReactVersion(
+        options.dependencyPinningCacheKey,
+        options.dependencyPinningDependencies,
+        options.dependencyPinningConfiguredVersions,
         signal,
       );
     }

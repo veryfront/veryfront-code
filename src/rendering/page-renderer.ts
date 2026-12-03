@@ -4,6 +4,7 @@ import * as React from "react";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { RENDER_ERROR } from "#veryfront/errors";
+import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { createDefaultMDXComponents } from "./utils/index.ts";
 import { extractRouteParams } from "#veryfront/utils/route-path-utils.ts";
 import type { ComponentProps, EntityInfo, MDXComponents, PageBundle } from "#veryfront/types";
@@ -227,11 +228,16 @@ export class PageRenderer {
           return { collectedMetadata: {}, scriptResult };
         }
 
-        const reactVersion = await this.getReactVersion(
-          options?.dependencyPinningCacheKey,
-          options?.dependencyPinningDependencies,
-          options?.dependencyPinningConfiguredVersions,
-          options?.reactPeers,
+        // These waits can be shared with other renders, so an aborted render
+        // stops waiting without cancelling them.
+        const reactVersion = await awaitAbortable(
+          this.getReactVersion(
+            options?.dependencyPinningCacheKey,
+            options?.dependencyPinningDependencies,
+            options?.dependencyPinningConfiguredVersions,
+            options?.reactPeers,
+          ),
+          options?.abortSignal,
         );
 
         if (pageType.type === "component") {
@@ -300,14 +306,17 @@ export class PageRenderer {
               pageInfo,
               slug,
               this.projectDir,
-              await this.getMergedComponents(
-                options?.dependencyPinningCacheKey,
-                options?.dependencyPinningDependencies,
-                options?.dependencyPinningSource,
-                options?.url?.origin,
-                options?.environment ?? this.environment,
-                options?.dependencyPinningConfiguredVersions,
-                options?.reactPeers,
+              await awaitAbortable(
+                this.getMergedComponents(
+                  options?.dependencyPinningCacheKey,
+                  options?.dependencyPinningDependencies,
+                  options?.dependencyPinningSource,
+                  options?.url?.origin,
+                  options?.environment ?? this.environment,
+                  options?.dependencyPinningConfiguredVersions,
+                  options?.reactPeers,
+                ),
+                options?.abortSignal,
               ),
               this.compileMDX,
               this.adapter,

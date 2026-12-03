@@ -274,20 +274,25 @@ export async function prepareMDXPageBundles(
   options?: {
     precompiledModule?: string;
     studioEmbed?: boolean;
+    /** Stops waiting between compile steps when the render is aborted. */
+    abortSignal?: AbortSignal;
   },
 ): Promise<PreparedMDXPageBundles> {
   const { frontmatter, content, path } = pageInfo.entity;
   const fmArg = frontmatter && Object.keys(frontmatter).length > 0 ? frontmatter : undefined;
 
-  const ssrBundle = await compileContent(
-    "development",
-    projectDir,
-    content,
-    fmArg,
-    path,
-    "server",
-    undefined,
-    options?.studioEmbed,
+  const ssrBundle = await awaitAbortable(
+    compileContent(
+      "development",
+      projectDir,
+      content,
+      fmArg,
+      path,
+      "server",
+      undefined,
+      options?.studioEmbed,
+    ),
+    options?.abortSignal,
   );
 
   const pageBundle = ssrBundle as PageBundle;
@@ -295,15 +300,18 @@ export async function prepareMDXPageBundles(
   if (options?.precompiledModule) {
     pageBundle.clientModuleCode = options.precompiledModule;
   } else {
-    const browserBundle = await compileContent(
-      "development",
-      projectDir,
-      content,
-      fmArg,
-      path,
-      "browser",
-      undefined,
-      options?.studioEmbed,
+    const browserBundle = await awaitAbortable(
+      compileContent(
+        "development",
+        projectDir,
+        content,
+        fmArg,
+        path,
+        "browser",
+        undefined,
+        options?.studioEmbed,
+      ),
+      options?.abortSignal,
     );
     pageBundle.clientModuleCode = browserBundle.compiledCode;
   }
@@ -371,6 +379,7 @@ export function handleMDXPage(
       const { pageBundle, serverModuleCode } = await prepareMDXPageBundles(pageInfo, projectDir, {
         precompiledModule: options?.precompiledModule,
         studioEmbed: options?.studioEmbed,
+        abortSignal: options?.abortSignal,
       });
 
       const loadPageElement = async (): Promise<MDXPageResult> => {
@@ -442,7 +451,10 @@ export function handleMDXPage(
         }
 
         // Get project's React for createElement to ensure element symbols match user components
-        const React = await getProjectReact(options?.reactVersion, adapter, options?.reactPeers);
+        const React = await awaitAbortable(
+          getProjectReact(options?.reactVersion, adapter, options?.reactPeers),
+          options?.abortSignal,
+        );
         const pageElement = React.createElement(
           MDXComp as BundledReact.ComponentType<{ components?: MDXComponents }>,
           { components: mergedComponents },
