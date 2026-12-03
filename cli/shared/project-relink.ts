@@ -49,6 +49,33 @@ const PROJECT_LINK_FILES: ProjectLinkFiles = {
 };
 
 /**
+ * Run the link change that goes with a veryfront.json change already made,
+ * and put veryfront.json back if it fails. The two files name the project
+ * together, and veryfront.json outranks the link, so one changed without the
+ * other would point commands at a project the link does not guard.
+ */
+async function withRollback(
+  restore: (() => Promise<void>) | null,
+  change: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await change();
+  } catch (error) {
+    if (!restore) throw error;
+    try {
+      await restore();
+    } catch (restoreError) {
+      throw new AggregateError(
+        [error, restoreError],
+        `Could not update ${PROJECT_LINK_RELATIVE_PATH} or restore veryfront.json.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+/**
  * What to run after linking a directory to an existing project.
  *
  * That project already has source of its own, so the first upload from this
@@ -116,17 +143,21 @@ export async function linkProjectDirectory(input: {
 
   const target = { id: project.id, slug: project.slug };
   const previous = await files.readLink(input.projectDir);
-  // veryfront.json first: if the link write then fails, the slug still names a
-  // project this account can see, rather than the old link's.
-  if (previous) {
-    await files.retargetSharedAssociation(input.projectDir, previous.projectSlug, target.slug);
-  }
-  await files.writeLink(input.projectDir, {
-    controlPlane: input.apiUrl,
-    projectId: target.id,
-    projectSlug: target.slug,
-    requiresPush: true,
-  });
+  const restore = previous
+    ? await files.retargetSharedAssociation(
+      input.projectDir,
+      previous.projectSlug,
+      target.slug,
+      input.apiUrl,
+    )
+    : null;
+  await withRollback(restore, () =>
+    files.writeLink(input.projectDir, {
+      controlPlane: input.apiUrl,
+      projectId: target.id,
+      projectSlug: target.slug,
+      requiresPush: true,
+    }));
   return target;
 }
 
@@ -140,10 +171,10 @@ export async function unlinkProjectDirectory(
   files: ProjectLinkFiles = PROJECT_LINK_FILES,
 ): Promise<void> {
   const previous = await files.readLink(projectDir);
-  // veryfront.json first: a slug left behind without its link would name the
-  // missing project with nothing to classify it as a stale link.
-  if (previous) await files.retargetSharedAssociation(projectDir, previous.projectSlug, null);
-  await files.clearLink(projectDir);
+  const restore = previous
+    ? await files.retargetSharedAssociation(projectDir, previous.projectSlug, null)
+    : null;
+  await withRollback(restore, () => files.clearLink(projectDir));
   // The receipt describes an upload to the project this link named, which a
   // new project never matches.
   await files.clearPushReceipt(projectDir);

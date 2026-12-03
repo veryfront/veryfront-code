@@ -20,21 +20,29 @@ const OLD_LINK: ProjectLink = {
 };
 
 /** Link files held in memory, recording every write in order. */
-function memoryFiles(link: ProjectLink | null) {
+function memoryFiles(
+  link: ProjectLink | null,
+  failures: { writeLink?: Error; clearLink?: Error; restore?: Error } = {},
+) {
   const calls: string[] = [];
   const files: ProjectLinkFiles = {
     readLink: () => Promise.resolve(link),
     writeLink: (_dir, value) => {
       calls.push(`write-link ${JSON.stringify(value)}`);
+      if (failures.writeLink) return Promise.reject(failures.writeLink);
       return Promise.resolve({ version: 1, ...value });
     },
     clearLink: () => {
       calls.push("clear-link");
+      if (failures.clearLink) return Promise.reject(failures.clearLink);
       return Promise.resolve();
     },
-    retargetSharedAssociation: (_dir, from, to) => {
-      calls.push(`retarget ${from} -> ${to}`);
-      return Promise.resolve();
+    retargetSharedAssociation: (_dir, from, to, apiUrl) => {
+      calls.push(`retarget ${from} -> ${to}${apiUrl ? ` at ${apiUrl}` : ""}`);
+      return Promise.resolve(() => {
+        calls.push("restore veryfront.json");
+        return failures.restore ? Promise.reject(failures.restore) : Promise.resolve();
+      });
     },
     clearPushReceipt: () => {
       calls.push("clear-receipt");
@@ -78,7 +86,7 @@ describe("linkProjectDirectory", () => {
     assertEquals(project, { id: "project-live", slug: "live-app" });
     assertEquals(api.paths, ["/projects/live-app"]);
     assertEquals(calls, [
-      "retarget gone-app -> live-app",
+      `retarget gone-app -> live-app at ${API_URL}`,
       `write-link ${
         JSON.stringify({
           controlPlane: API_URL,
@@ -187,6 +195,63 @@ describe("linkProjectDirectory", () => {
       );
       assertEquals(calls, []);
     }
+  });
+});
+
+describe("relink rollback", () => {
+  const lookup = () => client(() => Promise.resolve({ id: "project-live", slug: "live-app" }));
+
+  it("puts veryfront.json back when the link cannot be written", async () => {
+    const failure = new Error("read-only .veryfront");
+    const { files, calls } = memoryFiles(OLD_LINK, { writeLink: failure });
+
+    const error = await assertRejects(() =>
+      linkProjectDirectory({
+        projectDir: "/project",
+        apiUrl: API_URL,
+        client: lookup().client,
+        reference: "live-app",
+        files,
+      })
+    );
+
+    assertEquals(error, failure);
+    assertEquals(calls[0], `retarget gone-app -> live-app at ${API_URL}`);
+    assertEquals(calls.at(-1), "restore veryfront.json");
+  });
+
+  it("reports both failures when veryfront.json cannot be put back either", async () => {
+    const { files } = memoryFiles(OLD_LINK, {
+      writeLink: new Error("read-only .veryfront"),
+      restore: new Error("read-only veryfront.json"),
+    });
+
+    const error = await assertRejects(
+      () =>
+        linkProjectDirectory({
+          projectDir: "/project",
+          apiUrl: API_URL,
+          client: lookup().client,
+          reference: "live-app",
+          files,
+        }),
+      AggregateError,
+    ) as AggregateError;
+
+    assertEquals(error.errors.map((item: Error) => item.message), [
+      "read-only .veryfront",
+      "read-only veryfront.json",
+    ]);
+  });
+
+  it("puts veryfront.json back when the link cannot be removed", async () => {
+    const failure = new Error("read-only .veryfront");
+    const { files, calls } = memoryFiles(OLD_LINK, { clearLink: failure });
+
+    const error = await assertRejects(() => unlinkProjectDirectory("/project", files));
+
+    assertEquals(error, failure);
+    assertEquals(calls, ["retarget gone-app -> null", "clear-link", "restore veryfront.json"]);
   });
 });
 

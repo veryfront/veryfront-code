@@ -267,46 +267,65 @@ export async function saveSharedProjectAssociation(
 
 /**
  * Move veryfront.json's `projectSlug` from `fromSlug` to `toSlug`, or remove it
- * when `toSlug` is null, keeping every other key.
+ * when `toSlug` is null, keeping every other key. A moved slug takes `apiUrl`
+ * with it when the file records one, as `up` and `push` write both together.
  *
  * `up` and `push` write that slug together with the local link, and it takes
  * precedence over the link, so a link that is replaced or removed has to take
  * the slug with it. A slug that names another project was not written with the
  * link, so it stays.
+ *
+ * Returns a function that puts the original file back, for a caller whose
+ * matching link change fails afterwards.
  */
 export async function retargetSharedProjectAssociation(
   projectDir: string,
   fromSlug: string,
   toSlug: string | null,
-): Promise<void> {
+  apiUrl?: string,
+): Promise<() => Promise<void>> {
+  const unchanged = () => Promise.resolve();
   const path = join(projectDir, "veryfront.json");
   let info: Deno.FileInfo;
   try {
     info = await Deno.lstat(path);
   } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return;
+    if (error instanceof Deno.errors.NotFound) return unchanged;
     throw error;
   }
   if (info.isSymlink || !info.isFile) {
     throw new Error("veryfront.json must be a regular file to update the project association.");
   }
-  const existing: unknown = JSON.parse(await Deno.readTextFile(path));
+  const originalText = await Deno.readTextFile(path);
+  const existing: unknown = JSON.parse(originalText);
   if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
     throw new Error("veryfront.json must contain a JSON object.");
   }
   const record = existing as Record<string, unknown>;
   const { projectSlug, ...rest } = record;
-  if (projectSlug !== fromSlug || projectSlug === toSlug) return;
-  await replaceSharedAssociation(
-    projectDir,
-    toSlug === null ? rest : { ...record, projectSlug: toSlug },
-    info.mode === null ? undefined : info.mode & 0o777,
-  );
+  if (projectSlug !== fromSlug) return unchanged;
+  const next = toSlug === null ? rest : {
+    ...record,
+    projectSlug: toSlug,
+    ...(typeof record.apiUrl === "string" && apiUrl ? { apiUrl } : {}),
+  };
+  if (JSON.stringify(next) === JSON.stringify(record)) return unchanged;
+  const mode = info.mode === null ? undefined : info.mode & 0o777;
+  await writeSharedAssociation(projectDir, `${JSON.stringify(next, null, 2)}\n`, mode);
+  return () => writeSharedAssociation(projectDir, originalText, mode);
 }
 
-async function replaceSharedAssociation(
+function replaceSharedAssociation(
   projectDir: string,
   value: Record<string, unknown>,
+  existingMode: number | undefined,
+): Promise<void> {
+  return writeSharedAssociation(projectDir, `${JSON.stringify(value, null, 2)}\n`, existingMode);
+}
+
+async function writeSharedAssociation(
+  projectDir: string,
+  text: string,
   existingMode: number | undefined,
 ): Promise<void> {
   const path = join(projectDir, "veryfront.json");
@@ -314,7 +333,7 @@ async function replaceSharedAssociation(
   try {
     await Deno.writeTextFile(
       temporary,
-      `${JSON.stringify(value, null, 2)}\n`,
+      text,
       { createNew: true, mode: existingMode ?? 0o600 },
     );
     if (existingMode !== undefined) await Deno.chmod(temporary, existingMode);

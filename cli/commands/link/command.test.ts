@@ -30,7 +30,7 @@ function memoryFiles() {
       return Promise.resolve({ version: 1, ...value });
     },
     clearLink: () => Promise.resolve(),
-    retargetSharedAssociation: () => Promise.resolve(),
+    retargetSharedAssociation: () => Promise.resolve(() => Promise.resolve()),
     clearPushReceipt: () => Promise.resolve(),
   };
   return { files, writes };

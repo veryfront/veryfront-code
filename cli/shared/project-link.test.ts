@@ -376,6 +376,53 @@ describe("retargetSharedProjectAssociation", () => {
     });
   });
 
+  it("moves a recorded apiUrl to the new project's control plane", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, {
+        projectSlug: "gone-app",
+        apiUrl: "https://api.old.test",
+      });
+      await retargetSharedProjectAssociation(
+        projectDir,
+        "gone-app",
+        "live-app",
+        "https://api.new.test",
+      );
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), {
+        projectSlug: "live-app",
+        apiUrl: "https://api.new.test",
+      });
+    });
+  });
+
+  it("does not add an apiUrl the file never recorded", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, { projectSlug: "gone-app" });
+      await retargetSharedProjectAssociation(
+        projectDir,
+        "gone-app",
+        "live-app",
+        "https://api.new.test",
+      );
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), { projectSlug: "live-app" });
+    });
+  });
+
+  it("returns a restore that puts the original file back exactly", async () => {
+    await withTempProject(async (projectDir) => {
+      const original = '{\n  "projectSlug": "gone-app",\n  "apiUrl": "https://api.old.test"\n}\n';
+      const path = await writeAssociation(projectDir, original);
+      const restore = await retargetSharedProjectAssociation(
+        projectDir,
+        "gone-app",
+        "live-app",
+        "https://api.new.test",
+      );
+      await restore();
+      assertEquals(await Deno.readTextFile(path), original);
+    });
+  });
+
   it("removes the slug when there is no new project", async () => {
     await withTempProject(async (projectDir) => {
       const path = await writeAssociation(projectDir, {
