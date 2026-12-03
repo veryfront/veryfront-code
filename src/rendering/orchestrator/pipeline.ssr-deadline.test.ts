@@ -1,10 +1,20 @@
 import "#veryfront/schemas/_test-setup.ts";
 /** @module rendering/orchestrator/pipeline.ssr-deadline.test */
 
-import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import { RenderPipeline, type RenderPipelineConfig } from "./pipeline.ts";
+import * as React from "react";
+import { ElementValidator } from "../element-validator/index.ts";
+import { SSRRenderer } from "../ssr-renderer.ts";
+import { SSROrchestrator } from "./ssr-orchestrator.ts";
+import { createHTMLGenerator } from "./html.test-helpers.ts";
 import { SSR_RENDER_TIMEOUT_MS } from "./module-collection.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 
@@ -124,4 +134,58 @@ describe("RenderPipeline SSR deadline", () => {
     assertEquals(observed.signal?.aborted, true);
     assertEquals(observed.signal?.reason, reason);
   });
+
+  for (const delivery of ["string", "stream"] as const) {
+    it(`rejects a ${delivery} render with the abort reason while React is suspended`, async () => {
+      const pipeline = createPipeline({}, () => {});
+      const suspended = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let childRenders = 0;
+      function Child() {
+        childRenders += 1;
+        return React.createElement("p", null, "late");
+      }
+      async function Suspended() {
+        suspended.resolve();
+        await release.promise;
+        return React.createElement(Child);
+      }
+      const page = React.createElement(
+        React.Suspense,
+        { fallback: React.createElement("p", null, "loading") },
+        React.createElement(Suspended),
+      );
+      (pipeline as any).config.pageRenderer.preparePageBundles = async () => ({
+        pageElement: page,
+        pageBundle: {},
+      });
+      (pipeline as any).config.ssrOrchestrator = new SSROrchestrator({
+        mode: "production",
+        debugMode: false,
+        elementValidator: new ElementValidator(),
+        ssrRenderer: new SSRRenderer("production"),
+        htmlGenerator: createHTMLGenerator(),
+      });
+
+      const owner = new AbortController();
+      const reason = new Error("request cancelled during the React render");
+      const rendered = pipeline.renderPage("/suspended-ssr", {
+        abortSignal: owner.signal,
+        delivery,
+        request: new Request("http://localhost/suspended-ssr"),
+        url: new URL("http://localhost/suspended-ssr"),
+      });
+      const outcome = rendered.then(() => "resolved", (error: unknown) => error);
+      await suspended.promise;
+      // Let React finish the shell so the render is waiting on the buffered body.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      owner.abort(reason);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      release.resolve();
+
+      assertStrictEquals(await outcome, reason);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assertEquals(childRenders, 0, "React must not continue the cancelled tree");
+    });
+  }
 });

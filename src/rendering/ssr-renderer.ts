@@ -14,6 +14,7 @@ import { isCompiledBinary, rendererLogger as logger } from "#veryfront/utils";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type * as React from "react";
+import { awaitAbortable, createAbortError, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { streamToString } from "./utils/index.ts";
 import { setupSSRGlobals } from "./ssr-globals.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -130,6 +131,8 @@ export interface SSRRenderOptions {
   dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   /** Maximum UTF-8 bytes retained when the result must be buffered. */
   maxBufferedBytes?: number;
+  /** Stops the render and rejects it with the abort reason. */
+  signal?: AbortSignal;
 }
 
 export interface SSRRenderResult {
@@ -194,24 +197,32 @@ export class SSRRenderer {
     pageElement: React.ReactElement,
     options: SSRRenderOptions,
   ): Promise<SSRRenderResult> {
+    const { signal } = options;
+    throwIfAborted(signal);
     setupSSRGlobals();
 
     let reactVersion: string;
     let reactRuntime = options.reactRuntime;
     if (reactRuntime || options.reactPeers || getRuntimeModuleLoader(this.adapter)) {
-      const requestedVersion = await resolveProjectReactDeclaration({
-        projectDir: this.projectDir,
-        config: this.config,
-        dependencyPinningCacheKey: options.dependencyPinningCacheKey,
-        dependencyPinningDependencies: options.dependencyPinningDependencies,
-        dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
-      });
-      const runtime = await resolveSSRRuntime({
-        reactRuntime,
-        reactVersion: requestedVersion,
-        renderContext: options.renderContext,
-        reactPeers: options.reactPeers,
-      }, this.adapter);
+      const requestedVersion = await awaitAbortable(
+        resolveProjectReactDeclaration({
+          projectDir: this.projectDir,
+          config: this.config,
+          dependencyPinningCacheKey: options.dependencyPinningCacheKey,
+          dependencyPinningDependencies: options.dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
+        }),
+        signal,
+      );
+      const runtime = await awaitAbortable(
+        resolveSSRRuntime({
+          reactRuntime,
+          reactVersion: requestedVersion,
+          renderContext: options.renderContext,
+          reactPeers: options.reactPeers,
+        }, this.adapter),
+        signal,
+      );
       if (!runtime.react) {
         throw RENDER_ERROR.create({ detail: "Prepared React runtime is unavailable" });
       }
@@ -219,10 +230,13 @@ export class SSRRenderer {
       reactVersion = runtime.react.version;
       this.resolvedReactVersion = reactVersion;
     } else {
-      reactVersion = await this.getReactVersion(
-        options.dependencyPinningCacheKey,
-        options.dependencyPinningDependencies,
-        options.dependencyPinningConfiguredVersions,
+      reactVersion = await awaitAbortable(
+        this.getReactVersion(
+          options.dependencyPinningCacheKey,
+          options.dependencyPinningDependencies,
+          options.dependencyPinningConfiguredVersions,
+        ),
+        signal,
       );
     }
     const wantsStreamingMode = this.mode === "production" || options.wantsStream;
@@ -259,6 +273,7 @@ export class SSRRenderer {
             renderContext: options.renderContext,
             reactVersion,
             reactRuntime,
+            signal,
           }, this.adapter),
         {
           "ssr.method": "string",
@@ -266,6 +281,7 @@ export class SSRRenderer {
         },
       );
 
+      throwIfAborted(signal);
       return { html, stream: null };
     }
 
@@ -284,6 +300,7 @@ export class SSRRenderer {
           renderContext: options.renderContext,
           reactVersion,
           reactRuntime,
+          signal,
         }, this.adapter),
       {
         "ssr.method": "streaming",
@@ -294,6 +311,13 @@ export class SSRRenderer {
 
     if (renderResult.stream) {
       if (options.wantsStream) {
+        if (signal?.aborted) {
+          const reason = createAbortError(signal.reason);
+          renderResult.stream.cancel(reason).catch(() => {
+            /* expected: the stream may already be closed or errored */
+          });
+          throw reason;
+        }
         logger.debug("True streaming SSR - returning stream without buffering");
         return { html: "", stream: attachAllReady(renderResult.stream, renderResult.allReady) };
       }
@@ -302,6 +326,7 @@ export class SSRRenderer {
         renderResult.stream,
         SSR_TIMEOUT_MS,
         maxBufferedBytes,
+        signal,
       );
 
       if (options.debugMode) {
@@ -313,6 +338,10 @@ export class SSRRenderer {
 
     if (renderResult.pipe) {
       if (options.wantsStream) {
+        if (signal?.aborted) {
+          renderResult.abort?.();
+          throw createAbortError(signal.reason);
+        }
         logger.debug("Converting pipeable stream to ReadableStream for true streaming");
         const stream = pipeToReadableStream(renderResult.pipe, renderResult.abort);
         return { html: "", stream: attachAllReady(stream, renderResult.allReady) };
@@ -323,6 +352,7 @@ export class SSRRenderer {
         pipeToReadableStream(renderResult.pipe, renderResult.abort),
         SSR_TIMEOUT_MS,
         maxBufferedBytes,
+        signal,
       );
 
       if (options.debugMode) {
@@ -332,6 +362,7 @@ export class SSRRenderer {
       return { html, stream: null };
     }
 
+    throwIfAborted(signal);
     if (renderResult.html) return { html: renderResult.html, stream: null };
 
     throw RENDER_ERROR.create({

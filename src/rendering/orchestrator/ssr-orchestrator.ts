@@ -66,6 +66,7 @@ export class SSROrchestrator {
     const resolved = await this.config.htmlGenerator.resolveErrorComponentPath(
       { ...generationContext, html: "", ssrHash: "" } as HTMLGenerationContext,
     );
+    throwIfAborted(generationContext.options?.abortSignal);
     return resolved?.path ?? null;
   }
 
@@ -88,6 +89,8 @@ export class SSROrchestrator {
       validatedType: getElementTypeName(validatedElement),
     });
 
+    const abortSignal = options?.abortSignal ?? generationContext.options?.abortSignal;
+    throwIfAborted(abortSignal);
     const wantsStream = options?.delivery === "stream";
 
     // Use AsyncLocalStorage-based head collection for multi-tenant safety
@@ -108,6 +111,7 @@ export class SSROrchestrator {
                 renderContext,
                 reactPeers: options?.reactPeers,
                 debugMode: this.config.debugMode,
+                signal: abortSignal,
                 dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
                 dependencyPinningDependencies: options?.dependencyPinningDependencies,
                 dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
@@ -126,12 +130,16 @@ export class SSROrchestrator {
       // let it propagate to the SSR error handler (→ 404 / redirect).
       if (isSSRControlOutcome(renderError)) throw renderError;
       // A cancelled or timed-out render must stop, not render the error page.
-      throwIfAborted(options?.abortSignal);
+      throwIfAborted(abortSignal);
 
       // The page threw during SSR (React error boundaries don't catch SSR render
       // throws). Render the segment's app-router error.tsx instead, if present;
       // otherwise re-throw for the normal 500 / dev-overlay path.
-      const fallback = await this.renderErrorBoundaryFallback(generationContext, renderError);
+      const fallback = await this.renderErrorBoundaryFallback(
+        { ...generationContext, options: { ...generationContext.options, abortSignal } },
+        renderError,
+      );
+      throwIfAborted(abortSignal);
       if (!fallback) throw renderError;
       renderResult = fallback.result;
       collectedHead = fallback.head;
@@ -189,6 +197,7 @@ export class SSROrchestrator {
         }),
       { "ssr.hash": ssrHash },
     );
+    throwIfAborted(abortSignal);
 
     if (errorBoundaryPath) {
       // The page threw and its app-router error.tsx rendered as the response
@@ -230,6 +239,7 @@ export class SSROrchestrator {
       { ...generationContext, html: "", ssrHash: "" } as HTMLGenerationContext,
       err,
     );
+    throwIfAborted(generationContext.options?.abortSignal);
     if (!errorInfo) return null;
 
     const renderOptions = generationContext.options;
@@ -270,6 +280,7 @@ export class SSROrchestrator {
           nonce: renderOptions?.nonce,
           renderContext,
           debugMode: this.config.debugMode,
+          signal: renderOptions?.abortSignal,
           dependencyPinningCacheKey: renderOptions?.dependencyPinningCacheKey,
           dependencyPinningDependencies: renderOptions?.dependencyPinningDependencies,
           dependencyPinningConfiguredVersions: renderOptions?.dependencyPinningConfiguredVersions,

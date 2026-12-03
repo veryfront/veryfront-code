@@ -1013,6 +1013,7 @@ export class RenderPipeline {
       );
       timing.bundlePrep = Math.round(performance.now() - bundlePrepStart);
 
+      throwIfAborted(options?.abortSignal);
       if (pageBundleResult.scriptResult) {
         return mergeScriptRenderResponse(pageBundleResult, responseHeaders, responseCookies);
       }
@@ -1126,7 +1127,7 @@ export class RenderPipeline {
                   ),
                   SSR_RENDER_TIMEOUT_MS,
                   `SSR rendering for ${slug}`,
-                  { onTimeout: (error) => ssrAbort.abort(error) },
+                  { signal: ssrAbort.signal, onTimeout: (error) => ssrAbort.abort(error) },
                 ),
               { "render.slug": slug, "render.delivery": mergedOptions?.delivery || "full" },
             ),
@@ -1134,6 +1135,7 @@ export class RenderPipeline {
       } finally {
         requestSignal?.removeEventListener("abort", abortSSRWithRequest);
       }
+      throwIfAborted(requestSignal);
       timing.ssr = Math.round(performance.now() - ssrStart);
 
       if (collectedCSSImports.length > 0) {
@@ -1165,6 +1167,7 @@ export class RenderPipeline {
 
       return result;
     } catch (error) {
+      throwIfAborted(options?.abortSignal);
       throwRenderAttemptError(error, sourceFile, responseHeaders, responseCookies);
     }
   }
@@ -1218,6 +1221,7 @@ export class RenderPipeline {
     if (shouldCache && !options?.skipCacheCheck) {
       const cacheCheckStart = performance.now();
       cacheResult = await this.config.cacheCoordinator.checkCache(slug, cacheKey, options?.nonce);
+      throwIfAborted(options?.abortSignal);
       timing.cacheCheck = Math.round(performance.now() - cacheCheckStart);
 
       if (cacheResult?.cachedResult) {
@@ -1259,6 +1263,7 @@ export class RenderPipeline {
     try {
       return await renderOnce();
     } catch (error) {
+      throwIfAborted(options?.abortSignal);
       if (isMdxEsmExportMismatchError(error)) {
         const recovered = await recoverStaleMdxEsmPreviewCaches({
           adapter: this.config.adapter,
@@ -1427,6 +1432,7 @@ export class RenderPipeline {
       hasCssError: !!cssError,
     });
 
+    throwIfAborted(options?.abortSignal);
     return {
       slug,
       pagePath,

@@ -4,6 +4,7 @@ import { getReactVersionInfo } from "../version-detector/index.ts";
 import { type getReactDOMServer, resolveSSRRuntime } from "./server-loader.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { renderToStringAdapter } from "./string-renderer.ts";
+import { awaitAbortable, createAbortError, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { SSROptions, SSRResult } from "./types.ts";
 import { createError, ensureError, toError } from "#veryfront/errors";
 import { isDebugEnvEnabled } from "#veryfront/config/env.ts";
@@ -20,7 +21,6 @@ interface VeryfrontGlobal {
 
 interface AbsoluteSetupDeadline {
   readonly error: Error;
-  readonly expiresAt: number;
   readonly promise: Promise<never>;
   readonly expired: boolean;
   throwIfExpired(): void;
@@ -31,8 +31,9 @@ function createAbsoluteSetupDeadline(
   timeoutMs: number,
   message: string,
   onExpire: (error: Error) => void,
+  abortSignal?: AbortSignal,
 ): AbsoluteSetupDeadline {
-  const error = new Error(message);
+  let error = new Error(message);
   const expiresAt = performance.now() + timeoutMs;
   let expired = false;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -46,11 +47,20 @@ function createAbsoluteSetupDeadline(
     onExpire(error);
     rejectTimeout(error);
   };
+  // A caller's abort can land when nothing races this promise yet.
+  promise.catch(() => {});
+  const abort = () => {
+    if (expired) return;
+    error = createAbortError(abortSignal?.reason);
+    expire();
+  };
+  abortSignal?.addEventListener("abort", abort, { once: true });
   timeoutId = setTimeout(expire, timeoutMs);
 
   return {
-    error,
-    expiresAt,
+    get error() {
+      return error;
+    },
     promise,
     get expired() {
       return expired;
@@ -63,6 +73,7 @@ function createAbsoluteSetupDeadline(
     dispose() {
       if (timeoutId !== undefined) clearTimeout(timeoutId);
       timeoutId = undefined;
+      abortSignal?.removeEventListener("abort", abort);
     },
   };
 }
@@ -127,9 +138,12 @@ async function renderToReadableStreamImpl(
     timeoutMs,
     `SSR timeout: React render exceeded ${timeoutMs}ms`,
     (error) => {
-      logger.error("SSR_TIMEOUT aborting React render", { timeoutMs });
+      if (!options.signal?.aborted) {
+        logger.error("SSR_TIMEOUT aborting React render", { timeoutMs });
+      }
       if (!controller.signal.aborted) controller.abort(error);
     },
+    options.signal,
   );
   let cancelledStream: ReadableStream<Uint8Array> | undefined;
   const cancelTimedOutStream = (stream: ReadableStream<Uint8Array>) => {
@@ -155,7 +169,7 @@ async function renderToReadableStreamImpl(
       namespaceURI: options.namespaceURI,
       nonce: options.nonce,
       onError: (error: unknown) => {
-        if (deadline.expired) return;
+        if (deadline.expired || options.signal?.aborted) return;
         if (error instanceof Error && error.name === "AbortError") {
           logger.warn("SSR_ABORT React render aborted due to timeout");
           return;
@@ -197,6 +211,8 @@ async function renderToReadableStreamImpl(
       allReady: (stream as ReadableStream<Uint8Array> & { allReady?: Promise<unknown> }).allReady,
     };
   } catch (error) {
+    // A cancelled render is not an application failure.
+    throwIfAborted(options.signal);
     const durationMs = Math.round(performance.now() - start);
     // Detect abort via our own flag (most reliable) or the standard AbortError
     // name. Avoids brittle substring matching on error messages that could
@@ -268,11 +284,14 @@ function renderToPipeableStreamImpl(
     `SSR timeout: React render exceeded ${timeoutMs}ms - likely a hanging data fetch`,
     (error) => {
       settled = true;
-      logger.error("SSR_TIMEOUT aborting pipeable React render", { timeoutMs });
+      if (!options.signal?.aborted) {
+        logger.error("SSR_TIMEOUT aborting pipeable React render", { timeoutMs });
+      }
       abortOnce();
       rejectAllReady(error);
       rejectSetup?.(error);
     },
+    options.signal,
   );
 
   const promise = new Promise<SSRResult>((resolve, reject) => {
@@ -306,6 +325,10 @@ function renderToPipeableStreamImpl(
         nonce: options.nonce,
         onError: (error: unknown) => {
           if (deadline.expired) return;
+          if (options.signal?.aborted) {
+            rejectAllReady(error);
+            return;
+          }
           logger.error("SSR_ERROR pipeable stream error", error);
           rejectAllReady(error);
           reportError(error);
@@ -356,6 +379,7 @@ function renderToPipeableStreamImpl(
 
   return Promise.race([promise, deadline.promise])
     .catch((error) => {
+      throwIfAborted(options.signal);
       const durationMs = Math.round(performance.now() - start);
 
       if (!deadline.expired) {
@@ -373,7 +397,12 @@ export async function renderToStreamAdapter(
   adapter?: RuntimeAdapter,
 ): Promise<SSRResult> {
   const debug = isDebugMode();
-  const { server, react: projectReact } = await resolveSSRRuntime(options, adapter);
+  throwIfAborted(options.signal);
+  // Other renders can share the runtime load, so stop waiting without cancelling it.
+  const { server, react: projectReact } = await awaitAbortable(
+    resolveSSRRuntime(options, adapter),
+    options.signal,
+  );
   const renderElement = projectReact
     ? wrapWithServerRenderContext(element, options.renderContext, projectReact)
     : element;
@@ -400,6 +429,7 @@ export async function renderToStreamAdapter(
     });
     return { html };
   } catch (error) {
+    throwIfAborted(options.signal);
     logger.error("SSR_ERROR string rendering failed", error);
     throw error;
   }

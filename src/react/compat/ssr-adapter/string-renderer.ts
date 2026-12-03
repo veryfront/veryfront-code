@@ -9,24 +9,23 @@ import {
   getSSRAdapterTimeoutMs,
   getSSRBufferLimitBytes,
 } from "./timeout.ts";
+import { awaitAbortable, createAbortError, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { SSROptions } from "./types.ts";
 import { wrapWithServerRenderContext } from "../../server-render-context.ts";
 
 const STREAM_YIELD_INTERVAL_BYTES = 256 * 1024;
 
 interface RenderDeadline {
-  readonly error: Error;
-  readonly expiresAt: number;
   readonly promise: Promise<never>;
   readonly signal: AbortSignal;
   throwIfExpired(): void;
   dispose(): void;
 }
 
-function createRenderDeadline(timeoutMs: number): RenderDeadline {
+function createRenderDeadline(timeoutMs: number, abortSignal?: AbortSignal): RenderDeadline {
   const runtime = getSSRAdapterDeadlineRuntime();
   const controller = new AbortController();
-  const error = new Error(`SSR timeout: buffered React render exceeded ${timeoutMs}ms`);
+  let error = new Error(`SSR timeout: buffered React render exceeded ${timeoutMs}ms`);
   const expiresAt = runtime.now() + timeoutMs;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
@@ -42,11 +41,18 @@ function createRenderDeadline(timeoutMs: number): RenderDeadline {
     }
     rejectTimeout(error);
   };
+  // A caller's abort can land when nothing races this promise yet.
+  promise.catch(() => {});
+  const abort = () => {
+    if (expired) return;
+    error = createAbortError(abortSignal?.reason);
+    expire();
+  };
+  if (abortSignal?.aborted) abort();
+  else abortSignal?.addEventListener("abort", abort, { once: true });
   timeoutId = runtime.setTimer(expire, timeoutMs);
 
   return {
-    error,
-    expiresAt,
     promise,
     signal: controller.signal,
     throwIfExpired() {
@@ -57,6 +63,7 @@ function createRenderDeadline(timeoutMs: number): RenderDeadline {
     dispose() {
       if (timeoutId !== undefined) runtime.clearTimer(timeoutId);
       timeoutId = undefined;
+      abortSignal?.removeEventListener("abort", abort);
     },
   };
 }
@@ -151,7 +158,12 @@ export async function renderToStringAdapter(
   adapter?: RuntimeAdapter,
 ): Promise<string> {
   const maxBufferedBytes = getSSRBufferLimitBytes(options.maxBufferedBytes);
-  const { server, react: projectReact } = await resolveSSRRuntime(options, adapter);
+  throwIfAborted(options.signal);
+  // Other renders can share the runtime load, so stop waiting without cancelling it.
+  const { server, react: projectReact } = await awaitAbortable(
+    resolveSSRRuntime(options, adapter),
+    options.signal,
+  );
   const renderElement = projectReact
     ? wrapWithServerRenderContext(element, options.renderContext, projectReact)
     : element;
@@ -159,7 +171,7 @@ export async function renderToStringAdapter(
 
   if (canUseReadableStream) {
     const timeoutMs = getSSRAdapterTimeoutMs();
-    const deadline = createRenderDeadline(timeoutMs);
+    const deadline = createRenderDeadline(timeoutMs, options.signal);
     const reportedErrors = new Set<unknown>();
     try {
       const setupPromise = withSpan(
@@ -209,6 +221,8 @@ export async function renderToStringAdapter(
         deadline.promise,
       ]);
     } catch (error) {
+      // A cancelled render is not an application failure.
+      throwIfAborted(options.signal);
       logger.error("SSR renderToReadableStream failed", error);
       if (!reportedErrors.has(error)) notifyErrorObserver(options.onError, error);
       throw error;
@@ -228,9 +242,11 @@ export async function renderToStringAdapter(
         ),
       { "ssr.method": "renderToString" },
     )) as string;
+    throwIfAborted(options.signal);
     assertBufferedOutputWithinLimit(html, maxBufferedBytes);
     return html;
   } catch (error) {
+    throwIfAborted(options.signal);
     logger.error("SSR renderToString failed", error);
     notifyErrorObserver(options.onError, error);
     throw error;
