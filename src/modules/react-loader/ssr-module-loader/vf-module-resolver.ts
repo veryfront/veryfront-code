@@ -15,6 +15,7 @@ import { getMdxEsmSsrCacheDir } from "#veryfront/transforms/mdx/esm-module-loade
 import {
   createModuleFetcherContext,
   fetchAndCacheModule,
+  TransformTreeTimeoutError,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
 
 const logger = rendererLogger.component("ssr-module-loader");
@@ -126,8 +127,10 @@ export async function resolveVfModuleImports(
         const cachedFilePath = await fetchAndCacheModule(path, fetcherContext);
         return { specifier, path, cachedFilePath };
       } catch (error) {
-        // A cancelled transform must fail rather than emit unresolved imports.
+        // A cancelled transform, or one past its module resolution deadline,
+        // must fail rather than emit unresolved imports.
         options.signal?.throwIfAborted();
+        if (error instanceof TransformTreeTimeoutError) throw error;
         logger.warn("Failed to fetch _vf_modules import", {
           file: options.filePath.slice(-40),
           path,
