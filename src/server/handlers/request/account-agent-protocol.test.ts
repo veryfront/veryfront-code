@@ -15,6 +15,7 @@ import {
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
 import { createControlPlaneSignature } from "./internal-agent-run.test-helpers.ts";
+import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { readHostDedicatedProjectId } from "#veryfront/security/host-execution-policy.ts";
 import {
   createAgentStreamRequestBody,
@@ -54,36 +55,52 @@ function claimInput(overrides: Partial<Parameters<typeof claimAccountAgentDispat
 
 describe("account-agent protocol version 2", () => {
   it("is served only for the project an executing multi-project runtime is pinned to", () => {
-    const pinned = "10000000-1000-4000-8000-100000000005";
-    const multiProject = {
+    const pin = "10000000-1000-4000-8000-10000000000a";
+    const pinned = {
       adapter: { fs: { isMultiProjectMode: () => true } },
       allowHostProjectCodeExecution: true,
+      dedicatedProjectId: pin,
     };
-    assertEquals(servesAccountAgentProtocolV2(multiProject, pinned, pinned), true);
-    // Another project, no pin, or no execution authority keeps version 1.
-    assertEquals(
-      servesAccountAgentProtocolV2(multiProject, "20000000-1000-4000-8000-100000000005", pinned),
-      false,
-    );
-    assertEquals(servesAccountAgentProtocolV2(multiProject, undefined, pinned), false);
-    assertEquals(servesAccountAgentProtocolV2(multiProject, pinned, undefined), false);
-    assertEquals(
-      servesAccountAgentProtocolV2(
-        { adapter: { fs: { isMultiProjectMode: () => true } } },
-        pinned,
-        pinned,
-      ),
-      false,
-    );
-    // A single-project filesystem cannot load a published agent's pinned release.
-    assertEquals(
-      servesAccountAgentProtocolV2(
-        { adapter: { fs: {} }, allowHostProjectCodeExecution: true },
-        pinned,
-        pinned,
-      ),
-      false,
-    );
+    assertEquals(servesAccountAgentProtocolV2(pinned, pin), true);
+    // UUID spelling does not change which project is pinned.
+    assertEquals(servesAccountAgentProtocolV2(pinned, pin.toUpperCase()), true);
+    const { dedicatedProjectId: _pin, ...unpinned } = pinned;
+    for (
+      const [ctx, projectId] of [
+        [pinned, "20000000-1000-4000-8000-100000000005"],
+        [pinned, undefined],
+        [unpinned, pin],
+        // An inherited pin is not the operator's.
+        [Object.assign(Object.create({ dedicatedProjectId: pin }), unpinned), pin],
+        [{ ...pinned, allowHostProjectCodeExecution: false }, pin],
+        // A single-project filesystem cannot load a pinned release, even when
+        // the request also prepares hosted config.
+        [{ ...pinned, adapter: { fs: {} } }, pin],
+        [{
+          ...pinned,
+          adapter: { fs: { isMultiProjectMode: () => false } },
+          prepareHostedConfigContext: () => {},
+        }, pin],
+      ] as const
+    ) assertEquals(servesAccountAgentProtocolV2(ctx, projectId), false);
+  });
+
+  it("uses the host filesystem wrapper's own mode, not a replaced method", () => {
+    const pin = "10000000-1000-4000-8000-10000000000a";
+    const fs = Object.create(FSAdapterWrapper.prototype);
+    Object.defineProperty(fs, "isMultiProjectMode", { value: () => true });
+    let result: unknown;
+    try {
+      result = servesAccountAgentProtocolV2({
+        adapter: { fs },
+        allowHostProjectCodeExecution: true,
+        dedicatedProjectId: pin,
+      }, pin);
+    } catch (error) {
+      // The captured method rejects an object that is not a real wrapper.
+      result = error instanceof TypeError ? "refused" : error;
+    }
+    assertEquals(result, "refused");
   });
 
   it("reads the operator pin as a host-owned UUID only", () => {
@@ -425,7 +442,6 @@ describe("account-agent protocol version 2", () => {
       claimRunAdmission: async () => {
         claimCalls += 1;
       },
-      dedicatedProjectId: projectId,
     });
     const body = createAgentStreamRequestBody({
       agentEntrypoint: { path: "agents/assistant-1.ts" },
@@ -441,6 +457,7 @@ describe("account-agent protocol version 2", () => {
       projectId,
       projectSlug: "test-project",
       allowHostProjectCodeExecution: true,
+      dedicatedProjectId: projectId,
     };
     const result = await handler.handle(
       new Request("https://example.com/api/control-plane/runs/run_1/stream", {
@@ -490,21 +507,19 @@ describe("account-agent protocol version 2", () => {
     it(`refuses ${publication.name} published agent on a pinned runtime before discovery when it cannot claim`, async () => {
       let discoveryCalls = 0;
       let claimCalls = 0;
-      const handlerPinnedTo = (dedicatedProjectId?: string) =>
-        new AgentStreamHandler({
-          loadAgentSourceEnvironment: () => Promise.resolve({}),
-          ensureProjectDiscovery: async () => {
-            discoveryCalls += 1;
-            return createEmptyDiscoveryResult();
-          },
-          getAgent: () => undefined,
-          getAllAgentIds: () => [],
-          sessionManager: new AgentRunSessionManager(),
-          claimRunAdmission: async () => {
-            claimCalls += 1;
-          },
-          ...(dedicatedProjectId ? { dedicatedProjectId } : {}),
-        });
+      const handler = new AgentStreamHandler({
+        loadAgentSourceEnvironment: () => Promise.resolve({}),
+        ensureProjectDiscovery: async () => {
+          discoveryCalls += 1;
+          return createEmptyDiscoveryResult();
+        },
+        getAgent: () => undefined,
+        getAllAgentIds: () => [],
+        sessionManager: new AgentRunSessionManager(),
+        claimRunAdmission: async () => {
+          claimCalls += 1;
+        },
+      });
       const body = createAgentStreamRequestBody({
         agentSource: { type: "release", releaseId: "release-1" },
         ...publication.overrides,
@@ -529,13 +544,16 @@ describe("account-agent protocol version 2", () => {
       // Unpinned, or pinned to another project, the runtime serves version 1
       // and never claims.
       for (const pin of [undefined, "30000000-1000-4000-8000-100000000005"]) {
-        const v1 = await handlerPinnedTo(pin).handle(request(), ctx);
+        const v1 = await handler.handle(request(), { ...ctx, dedicatedProjectId: pin });
         assertEquals(v1.response?.status, 404);
         assertEquals(discoveryCalls, 1);
         discoveryCalls = 0;
       }
       // Pinned to the run's consuming project, the one that executes it.
-      const result = await handlerPinnedTo(consumingProjectId).handle(request(), ctx);
+      const result = await handler.handle(request(), {
+        ...ctx,
+        dedicatedProjectId: consumingProjectId,
+      });
       assertEquals(await result.response?.json(), { error: "BROKER_UNAVAILABLE" });
       assertEquals(result.response?.status, 503);
       assertEquals(claimCalls, 0);

@@ -21,11 +21,6 @@ export class RuntimeCapabilitiesHandler extends BaseHandler {
     patterns: [{ pattern: CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH, exact: true, method: "POST" }],
   };
 
-  /** `dedicatedProjectId` replaces the operator setting in tests. */
-  constructor(private readonly dedicatedProjectId?: string) {
-    super();
-  }
-
   async handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
     if (!this.shouldHandle(req, ctx)) return this.continue();
     return this.withProxyContext(ctx, async () => {
@@ -39,13 +34,7 @@ export class RuntimeCapabilitiesHandler extends BaseHandler {
           project_id: payload.projectId,
           capabilities: requiresIsolatedProjectRuntime(ctx) ? {} : {
             account_agent_publications: {
-              version: servesAccountAgentProtocolV2(
-                  ctx,
-                  payload.projectId,
-                  this.dedicatedProjectId,
-                )
-                ? 2
-                : 1,
+              version: servesAccountAgentProtocolV2(ctx, payload.projectId) ? 2 : 1,
             },
           },
         }, 200));

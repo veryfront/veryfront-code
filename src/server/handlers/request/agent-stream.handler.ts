@@ -214,13 +214,13 @@ import type {
 } from "#veryfront/platform/adapters/base.ts";
 import { createRunScopedProviderReplayCheckpointPersister } from "#veryfront/internal-agents/provider-replay-checkpoint-persister.ts";
 import { getAgentRuntimeMarkdownDiscoveryPaths } from "#veryfront/discovery/project-discovery-config.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import {
   type AdmittedDispatch,
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
   type DeadlineGuard,
-  ownDedicatedProjectId,
   ownFunction,
   requireAdmittedDispatch,
   servesAccountAgentProtocolV2,
@@ -238,8 +238,6 @@ export interface AgentStreamHandlerDeps
     input: { token: string; projectId: string; runId: string },
   ) => Promise<boolean>;
   claimRunAdmission?: ClaimRunAdmission;
-  /** Replaces the operator's dedicated-project setting in tests. */
-  dedicatedProjectId?: string;
 }
 
 type AgentSourceTargetIdentity = Pick<
@@ -1903,7 +1901,7 @@ export class AgentStreamHandler extends BaseHandler {
       let admittedDispatch: AdmittedDispatch | undefined;
       if (
         isPublicationDispatch && !payload.managedRecoveryAdmission &&
-        servesAccountAgentProtocolV2(ctx, terminalProjectId, ownDedicatedProjectId(this.deps))
+        servesAccountAgentProtocolV2(ctx, terminalProjectId)
       ) {
         admittedDispatch = requireAdmittedDispatch(
           await claimAccountAgentDispatchAdmission({
@@ -1933,7 +1931,7 @@ export class AgentStreamHandler extends BaseHandler {
         deadlineGuard = admittedDispatch.armDeadline(() => cancelRun(payload.runId), req.signal);
       }
       const preparationSignal = deadlineGuard
-        ? AbortSignal.any([req.signal, deadlineGuard.signal])
+        ? joinPrivateAbortSignals(req.signal, deadlineGuard.signal)
         : req.signal;
       const raceDeadline = <T>(work: Promise<T>): Promise<T> =>
         deadlineGuard ? deadlineGuard.race(work) : work;

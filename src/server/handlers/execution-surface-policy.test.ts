@@ -52,8 +52,6 @@ const CAPABILITY_GATED_SURFACES = [
 const NON_GATE_USES: Record<string, string> = {
   "response/cors.ts":
     "Avoids reloading request-scoped hosted config after its separate capability gate admits route inspection.",
-  "request/account-agent-protocol.ts":
-    "Requires a multi-project filesystem for version 2; requiresIsolatedProjectRuntime() gates execution in the same predicate.",
 };
 
 async function readHandlerSources(): Promise<Map<string, string>> {

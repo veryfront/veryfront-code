@@ -410,6 +410,8 @@ export function startProductionServerWithDependencies(
         const isolatedRuntimeGrant = bootstrap.config.fs?.veryfront?.proxyMode !== true &&
           !isSharedProjectRuntime({ adapter });
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
+        // Read before discovery can run project code, then fixed for the process.
+        const dedicatedProjectId = readHostDedicatedProjectId();
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
 
         // Run primitive discovery before serving (registries must be populated before first request)
@@ -452,7 +454,6 @@ export function startProductionServerWithDependencies(
           });
         }
 
-        const dedicatedProjectId = readHostDedicatedProjectId();
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,
@@ -471,6 +472,7 @@ export function startProductionServerWithDependencies(
           defaultEnvironment,
           localProjects,
           allowHostProjectCodeExecution,
+          dedicatedProjectId,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
           projectRuns: options.projectRuns,

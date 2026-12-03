@@ -3,9 +3,10 @@ import { runtimeAdmissionEndpoint } from "#veryfront/agent/service/runtime-admis
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { terminalRoute } from "#veryfront/agent/conversation/terminal-route.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
-import { readHostDedicatedProjectId } from "#veryfront/security/host-execution-policy.ts";
+import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { MultiProjectFSAdapter } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import {
-  isSharedProjectRuntime,
+  reportsMultiProjectFilesystem,
   requiresIsolatedProjectRuntime,
 } from "#veryfront/security/project-locality.ts";
 
@@ -32,6 +33,11 @@ const hostClearTimeout = globalThis.clearTimeout;
 const hostObjectCreate = Object.create;
 const hostGetPrototypeOf = Object.getPrototypeOf;
 const hostGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const hostIsPrototypeOf = Object.prototype.isPrototypeOf;
+const hostToLowerCase = String.prototype.toLowerCase;
+const hostFSWrapperPrototype = FSAdapterWrapper.prototype;
+const hostFSWrapperIsMultiProject = hostFSWrapperPrototype.isMultiProjectMode;
+const hostMultiProjectPrototype = MultiProjectFSAdapter.prototype;
 const hostJsonParse = JSON.parse;
 const hostJsonStringify = JSON.stringify;
 const HostWeakSet = WeakSet;
@@ -128,15 +134,6 @@ export function ownFunction<T extends (...args: never[]) => unknown>(
   return typeof value === "function" ? value as T : undefined;
 }
 
-/**
- * Read a dedicated-project test seam only from an own string data property;
- * undefined leaves the operator setting in force.
- */
-export function ownDedicatedProjectId(owner: unknown): string | undefined {
-  const value = ownValue(owner, "dedicatedProjectId");
-  return typeof value === "string" ? value : undefined;
-}
-
 function nullRecord(entries: readonly (readonly [string, unknown])[]): Record<string, unknown> {
   const record = hostApply(hostObjectCreate, Object, [null]) as Record<string, unknown>;
   for (let index = 0; index < entries.length; index++) {
@@ -146,31 +143,39 @@ function nullRecord(entries: readonly (readonly [string, unknown])[]): Record<st
   return record;
 }
 
-const hostDedicatedProjectId = readHostDedicatedProjectId();
+/** Whether a request's filesystem can enter another pinned source context. */
+function canEnterSourceContext(ctx: unknown): boolean {
+  const fs = ownValue(ownValue(ctx, "adapter"), "fs");
+  if (hostApply(hostIsPrototypeOf, hostFSWrapperPrototype, [fs])) {
+    return hostApply(hostFSWrapperIsMultiProject, fs, []) === true;
+  }
+  return hostApply(hostIsPrototypeOf, hostMultiProjectPrototype, [fs]) as boolean ||
+    reportsMultiProjectFilesystem(ctx);
+}
 
 /**
  * Account-agent publication protocol this runtime implements for a project.
  *
  * Version 2 adds single-use dispatch admission. It is served only by a runtime
  * an operator pinned to one tenant project, for that project: the runtime
- * claims the admission before running a published agent, and its
+ * claims the admission before running a published agent, and the request's
  * multi-project filesystem can load the agent's pinned release, including
  * another project's. It must also be allowed to execute project code. Every
  * other runtime and project keeps version 1, and runtimes that may not execute
  * project code report nothing (see the capabilities handler).
  *
  * The capabilities report and the stream handler's claim both use this
- * predicate, so a runtime never reports version 2 without claiming.
- *
- * `dedicatedProjectId` defaults to the operator setting read at startup.
+ * predicate, so a runtime never reports version 2 without claiming. The pin is
+ * the context's own `dedicatedProjectId`, fixed when the server starts.
  */
 export function servesAccountAgentProtocolV2(
   ctx: unknown,
   projectId: string | undefined,
-  dedicatedProjectId: string | undefined = hostDedicatedProjectId,
 ): boolean {
-  return typeof dedicatedProjectId === "string" && projectId === dedicatedProjectId &&
-    isSharedProjectRuntime(ctx) && !requiresIsolatedProjectRuntime(ctx);
+  const pin = ownValue(ctx, "dedicatedProjectId");
+  return typeof pin === "string" && typeof projectId === "string" &&
+    hostApply(hostToLowerCase, projectId, []) === pin &&
+    canEnterSourceContext(ctx) && !requiresIsolatedProjectRuntime(ctx);
 }
 
 export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;
