@@ -106,4 +106,26 @@ describe("prepared MDX modules", () => {
       renderer.clearCache();
     }
   });
+
+  it("stops waiting for a dependency snapshot when the render is aborted", async () => {
+    // A package metadata read or snapshot-store write that never settles.
+    let lookups = 0;
+    const renderer = new MDXRenderer(() => {
+      lookups++;
+      return new Promise<never>(() => {});
+    });
+    try {
+      const controller = new AbortController();
+      const reason = new Error("render cancelled");
+      const pending = renderer.loadModuleESM("export default 1;", {
+        projectDir: "/project",
+        signal: controller.signal,
+      });
+      controller.abort(reason);
+      assertStrictEquals(await pending.catch((error: unknown) => error), reason);
+      assertEquals(lookups, 1);
+    } finally {
+      renderer.clearCache();
+    }
+  });
 });

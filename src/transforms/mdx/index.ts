@@ -69,6 +69,11 @@ export class MDXRenderer {
     ttlMs: MDX_RENDERER_TTL_MS,
   });
 
+  constructor(
+    private readonly resolveDependencySnapshot: typeof resolveDependencyPinningSnapshot =
+      resolveDependencyPinningSnapshot,
+  ) {}
+
   clearCache(): void {
     this.moduleCache.destroy();
   }
@@ -157,12 +162,19 @@ export class MDXRenderer {
       signal,
     } = options;
     const resolvedDependencyPinningSource = dependencyPinningSource ?? projectDir;
-    const dependencySnapshot = await resolveDependencyPinningSnapshot(
-      resolvedDependencyPinningSource,
-      dependencyPinningCacheKey,
-      dependencyPinningDependencies,
-      dependencyPinningConfiguredVersions,
+    // Package metadata reads and snapshot-store writes may stall. Other renders
+    // can share that work, so an aborted render stops waiting without
+    // cancelling it.
+    const dependencySnapshot = await waitForSharedPromise(
+      this.resolveDependencySnapshot(
+        resolvedDependencyPinningSource,
+        dependencyPinningCacheKey,
+        dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions,
+      ),
+      signal,
     );
+    signal?.throwIfAborted();
     const context: ESMLoaderContext = {
       esmCacheDir: undefined,
       moduleCache: this.moduleCache,
