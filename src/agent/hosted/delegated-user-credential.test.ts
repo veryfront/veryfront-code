@@ -30,7 +30,14 @@ const projectId = "10000000-1000-4000-8000-100000000005";
 const branchId = "10000000-1000-4000-8000-100000000006";
 const runtimeSource = { type: "release", releaseId: "release-42" } as const;
 
-type Call = { url: string; method: string; headers: Headers; body: unknown; redirect: unknown };
+type Call = {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: unknown;
+  redirect: unknown;
+  signal: AbortSignal | undefined;
+};
 
 function recordingFetch(
   respond: (call: Call, index: number) => Response | Promise<Response>,
@@ -45,6 +52,7 @@ function recordingFetch(
         headers: new Headers(init?.headers),
         body: init?.body,
         redirect: init?.redirect,
+        signal: init?.signal ?? undefined,
       };
       calls.push(call);
       return Promise.resolve(respond(call, calls.length - 1));
@@ -498,6 +506,51 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     await assertRejects(() => client.request("/inbox"), TypeError, "no longer active");
     await assertRejects(() => client.renew(), TypeError, "no longer active");
     assertEquals(api.calls.length, 1);
+  });
+
+  it("cancels a call that brings its own signal when the run ends", async () => {
+    const api = recordingFetch(() => Response.json({}));
+    const run = new AbortController();
+    const call = new AbortController();
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      signal: run.signal,
+    })!;
+    await client.request("/inbox", { signal: call.signal });
+    const sent = api.calls[0]!.signal!;
+    assertEquals(sent.aborted, false);
+    run.abort();
+    assertEquals(sent.aborted, true);
+  });
+
+  it("does not renew again when another call already renewed the grant", async () => {
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => releaseFirst = resolve);
+    let renewals = 0;
+    const api = recordingFetch(async (call) => {
+      if (call.url.endsWith("/renew")) {
+        renewals += 1;
+        return Response.json({ token: `${RENEWED_TOKEN}-${renewals}` });
+      }
+      const auth = call.headers.get("authorization");
+      if (auth === `Bearer ${TOKEN}`) {
+        if (call.url.endsWith("/slow")) await firstHeld;
+        return Response.json({}, { status: 401 });
+      }
+      return Response.json({ ok: auth });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+
+    const slow = client.request("/slow");
+    const fast = await client.request("/fast");
+    assertEquals(await fast.json(), { ok: `Bearer ${RENEWED_TOKEN}-1` });
+    releaseFirst();
+    assertEquals(await (await slow).json(), { ok: `Bearer ${RENEWED_TOKEN}-1` });
+    assertEquals(renewals, 1);
   });
 
   it("binds nothing for a missing token or run id", () => {

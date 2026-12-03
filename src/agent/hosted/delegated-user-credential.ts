@@ -55,6 +55,7 @@ const AbortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.pro
 const ResponseStatusGetter = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const ResponseBodyGetter = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const ReadableStreamCancel = ReadableStream.prototype.cancel;
+const AbortSignalAny = AbortSignal.any;
 
 type DelegatedUserGrant = {
   token: string;
@@ -289,11 +290,19 @@ export function createHostedDelegatedUserApiClient(
         await renew();
         assertActive();
       }
-      const response = await send(url, init, init.signal ?? runSignal);
-      if (statusOf(response) !== 401 || (await renew()) !== "renewed") return response;
+      // Ending the run cancels the call even when the caller passed its own signal.
+      const signal = init.signal === undefined || runSignal === undefined
+        ? init.signal ?? runSignal
+        : apply(AbortSignalAny, AbortSignal, [[init.signal, runSignal]]) as AbortSignal;
+      const sentToken = grant.token;
+      const response = await send(url, init, signal);
+      if (statusOf(response) !== 401) return response;
+      // Another call may have renewed since this one was sent. Renewing again
+      // could invalidate the grant that call is now using.
+      if (grant.token === sentToken && (await renew()) !== "renewed") return response;
       assertActive();
       await discardBody(response);
-      return await send(url, init, init.signal ?? runSignal);
+      return await send(url, init, signal);
     },
     renew,
   });
