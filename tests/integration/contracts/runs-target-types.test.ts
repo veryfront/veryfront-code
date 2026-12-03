@@ -93,6 +93,21 @@ describe("Runs target contract types", () => {
     });
   });
 
+  it("keeps en and em dashes out of the vendored contract copy", async () => {
+    // Public API copy writes ranges in ASCII ("1 to 500"). Check the raw bytes so a
+    // JSON or TypeScript escape of either dash fails as well as the character itself.
+    const dash = /[–—]|\\u201[34]/i;
+    const offenders: string[] = [];
+    for await (const entry of Deno.readDir(contractDir)) {
+      if (!entry.isFile) continue;
+      const text = await Deno.readTextFile(new URL(entry.name, contractDir));
+      text.split("\n").forEach((line, index) => {
+        if (dash.test(line)) offenders.push(`${entry.name}:${index + 1}`);
+      });
+    }
+    assertEquals(offenders, []);
+  });
+
   it("are the pinned 0.8.9 base plus maintained task-input artifacts, byte for byte", async () => {
     const pin = JSON.parse(await Deno.readTextFile(new URL("pin.json", contractDir))) as {
       contract: string;

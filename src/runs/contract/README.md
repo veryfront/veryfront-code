@@ -7,6 +7,7 @@
 - `toolApproval` records [API #7291](https://github.com/veryfront/veryfront-api/pull/7291), which adds `kind`, `delivery`, `responder_rules` and `tool_call` to input requests so a tool approval is an ordinary form request.
 
 - `providerOptionsCapture` records the API source for the complete bounded JSON provider options record in exact model call requests, plus the matching canonical control resource hash.
+- `asciiRanges` records the API source whose descriptions write ranges in ASCII ("10 to 15", "1 to 500"). Contract copy contains no en or em dash, as a character or a JSON escape; `tests/integration/contracts/runs-target-types.test.ts` enforces this for every file in this directory.
 
 Each revision records its exact source commit and OpenAPI hash. The newer released base remains intact.
 
