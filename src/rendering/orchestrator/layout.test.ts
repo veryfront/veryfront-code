@@ -6,7 +6,7 @@ import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { LayoutOrchestrator } from "./layout.ts";
 import { createLayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
 import type { LayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
-import type { LayoutCollector, LayoutCompiler } from "#veryfront/rendering/layouts/index.ts";
+import { type LayoutCollector, LayoutCompiler } from "#veryfront/rendering/layouts/index.ts";
 import { mdxRenderer } from "#veryfront/transforms/mdx/index.ts";
 import { validateVeryfrontConfig } from "#veryfront/config";
 import {
@@ -161,6 +161,123 @@ describe("rendering/orchestrator/layout", () => {
       mutableRenderer.loadModuleESM = originalLoadModuleESM;
       clearImportMapCache();
     }
+  });
+
+  for (const stage of ["component snapshot", "project React"] as const) {
+    it(`stops waiting for a stalled ${stage} when the render is aborted`, async () => {
+      const owner = new AbortController();
+      const reason = new Error(`cancelled during the ${stage}`);
+      const started = Promise.withResolvers<void>();
+      const stalled = Promise.withResolvers<never>();
+      const adapter = createMockAdapter();
+      Object.defineProperty(adapter, "moduleLoader", {
+        value: {
+          importModule: () => {
+            started.resolve();
+            return stalled.promise;
+          },
+        },
+      });
+      const orchestrator = new LayoutOrchestrator({
+        projectDir: "/project",
+        projectId: "project",
+        projectSlug: "project",
+        contentSourceId: "release-1",
+        adapter,
+        config: validateVeryfrontConfig({ react: { version: "19.1.1" } }),
+        mode: "production",
+        environment: "production",
+        layoutCollector: {} as LayoutCollector,
+        layoutCompiler: {} as LayoutCompiler,
+        layoutCache: createLayoutComponentCache(),
+        componentRegistry: {
+          prepareDependencySnapshot: () => {
+            if (stage !== "component snapshot") return Promise.resolve("off");
+            started.resolve();
+            return stalled.promise;
+          },
+          getAllAsComponents: () => ({}),
+        } as never,
+      });
+      const rendered = orchestrator.applyLayoutsAndWrappers(
+        { type: "main", props: {} } as never,
+        { entity: { path: "/project/pages/index.tsx", slug: "", frontmatter: {} } } as never,
+        undefined,
+        [{ kind: "tsx", componentPath: "/project/layout.tsx" } as LayoutItem],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "off",
+        { react: "19.1.1" },
+        undefined,
+        owner.signal,
+      );
+      await started.promise;
+      owner.abort(reason);
+      const outcome = await Promise.race([
+        rendered.then(() => "resolved", (error: unknown) => error),
+        new Promise((resolve) => setTimeout(resolve, 200, "still waiting")),
+      ]);
+      assertStrictEquals(outcome, reason);
+      stalled.reject(new Error("late failure"));
+      await new Promise((resolve) => setTimeout(resolve, 210));
+    });
+  }
+
+  it("does not compile or change layouts after collection is aborted", async () => {
+    const owner = new AbortController();
+    const reason = new Error("cancelled during the layout read");
+    const started = Promise.withResolvers<void>();
+    const source = Promise.withResolvers<string>();
+    const layout = { kind: "mdx", path: "/project/layout.mdx" } as LayoutItem;
+    let compiles = 0;
+    const adapter = createMockAdapter();
+    adapter.fs.readFile = () => {
+      started.resolve();
+      return source.promise;
+    };
+    const orchestrator = new LayoutOrchestrator({
+      projectDir: "/project",
+      projectId: "project",
+      projectSlug: "project",
+      contentSourceId: "release-1",
+      adapter,
+      config: validateVeryfrontConfig({}),
+      mode: "production",
+      environment: "production",
+      layoutCollector: {
+        collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [layout] }),
+      } as unknown as LayoutCollector,
+      layoutCompiler: new LayoutCompiler({
+        adapter,
+        compileMDX: async () => {
+          compiles += 1;
+          return { compiledCode: "" } as MdxBundle;
+        },
+      }),
+      layoutCache: createLayoutComponentCache(),
+      componentRegistry: {},
+    });
+    const rendered = orchestrator.collectLayouts(
+      { entity: { path: "/project/pages/index.tsx" } } as never,
+      owner.signal,
+    );
+    await started.promise;
+    owner.abort(reason);
+    const outcome = await Promise.race([
+      rendered.then(() => "resolved", (error: unknown) => error),
+      new Promise((resolve) => setTimeout(resolve, 200, "still waiting")),
+    ]);
+    assertStrictEquals(outcome, reason);
+    source.resolve("# Layout");
+    await new Promise((resolve) => setTimeout(resolve, 210));
+    assertEquals(compiles, 0);
+    assertEquals(layout.bundle, undefined);
   });
 
   it("preloads the MDX import map under the exact request context", async () => {

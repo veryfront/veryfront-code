@@ -15,6 +15,8 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  */
 
 import { type Logger, rendererLogger as globalLogger } from "#veryfront/utils";
+import { unrefTimer } from "#veryfront/compat/process.ts";
+import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { defineError, VeryfrontError } from "#veryfront/errors";
 import { LOG_PREFIX_MDX_LOADER } from "../constants.ts";
@@ -206,6 +208,13 @@ function isRefusedTenantFrameworkModuleFetch(
  */
 const borrowedModulesByFetch = new WeakMap<Promise<string | null>, BorrowedModules>();
 
+/**
+ * The signal each request-local in-flight fetch runs under. A sibling that
+ * joins the fetch belongs to another resolution, which other requests may
+ * still be waiting on, so the owner's cancellation must not end it.
+ */
+const ownerSignalByFetch = new WeakMap<Promise<string | null>, AbortSignal>();
+
 /** Add modules resolved by a shared resolution to this request's graph. */
 function admitSharedModules(moduleGraph: Set<string>, modulePaths: ReadonlySet<string>): void {
   for (const modulePath of modulePaths) {
@@ -217,9 +226,17 @@ function admitSharedModules(moduleGraph: Set<string>, modulePaths: ReadonlySet<s
   }
 }
 
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+}
+
 /**
  * Fetch and cache a module.
  * This is the main entry point for module fetching operations.
+ *
+ * The call stops when `context.signal` aborts or the transform tree deadline
+ * passes, even while a module source read, transform or HTTP fetch is still
+ * running. The abandoned work stops at its next cancellation point.
  */
 export async function fetchAndCacheModule(
   modulePath: string,
@@ -227,6 +244,47 @@ export async function fetchAndCacheModule(
   parentModulePath?: string,
   lineage: Set<string> = new Set(),
 ): Promise<string | null> {
+  const callerSignal = context.signal;
+  if (callerSignal?.aborted) throw abortReasonOf(callerSignal);
+
+  const startedAt = Date.now();
+  const deadline = context.transformDeadline ??= startedAt + TRANSFORM_TREE_TIMEOUT_MS;
+  const run = new AbortController();
+  const abortRun = (): void => run.abort(abortReasonOf(callerSignal!));
+  callerSignal?.addEventListener("abort", abortRun, { once: true });
+  const deadlineTimer = setTimeout(() => {
+    const now = Date.now();
+    const elapsedMs = TRANSFORM_TREE_TIMEOUT_MS + (now - deadline);
+    getLog(context).error(`${LOG_PREFIX_MDX_LOADER} Transform tree timeout exceeded`, {
+      projectSlug: context.projectSlug || "unknown",
+      modulePath,
+      parentModulePath,
+      elapsedMs,
+      timeoutMs: TRANSFORM_TREE_TIMEOUT_MS,
+    });
+    run.abort(new TransformTreeTimeoutError(modulePath, elapsedMs));
+  }, Math.max(0, deadline - startedAt));
+  unrefTimer(deadlineTimer);
+
+  try {
+    return await waitForSharedPromise(
+      fetchModule(modulePath, context, parentModulePath, lineage, run.signal),
+      run.signal,
+    );
+  } finally {
+    clearTimeout(deadlineTimer);
+    callerSignal?.removeEventListener("abort", abortRun);
+  }
+}
+
+async function fetchModule(
+  modulePath: string,
+  context: ModuleFetcherContext,
+  parentModulePath: string | undefined,
+  lineage: Set<string>,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (signal.aborted) throw abortReasonOf(signal);
   const log = getLog(context);
   const expectedCacheKey = context.dependencyPinningCacheKey;
   const reference = context.sourceCapture
@@ -308,7 +366,17 @@ export async function fetchAndCacheModule(
     // A sibling entry fetch of this request started the module. Read its record
     // before awaiting, so it survives the owner clearing the in-flight entry.
     const borrowed = borrowedModulesByFetch.get(existingPromise);
-    const joined = await existingPromise;
+    let joined: string | null;
+    try {
+      joined = await waitForSharedPromise(existingPromise, signal);
+    } catch (error) {
+      // The sibling's resolution was cancelled while this one still runs: its
+      // failure belongs to the requests that gave it up, not to the requests
+      // waiting on this resolution. Resolve the module under this signal.
+      if (signal.aborted || !ownerSignalByFetch.get(existingPromise)?.aborted) throw error;
+      if (inFlight?.get(bindingKey) === existingPromise) inFlight.delete(bindingKey);
+      return await fetchModule(modulePath, context, parentModulePath, lineage, signal);
+    }
     // Modules resolved by the sibling still belong to this caller's shared
     // resolution, which replays them to the renders that join it.
     if (borrowed) replayBorrowedModules(borrowed);
@@ -325,16 +393,21 @@ export async function fetchAndCacheModule(
   const nextLineage = new Set(lineage);
   nextLineage.add(normalizedPath);
 
-  const fetchAndCacheModuleFn = (path: string, parent?: string): Promise<string | null> =>
-    fetchAndCacheModule(path, context, parent, nextLineage);
+  // Nested fetches carry the signal of the resolution that started them: this
+  // request's own signal, or the shared signal of a resolution other requests
+  // may still be waiting on.
+  const fetchNestedWith =
+    (resolutionSignal: AbortSignal) => (path: string, parent?: string): Promise<string | null> =>
+      fetchModule(path, context, parent, nextLineage, resolutionSignal);
 
   const isEntryFetch = parentModulePath === undefined && lineage.size === 0;
-  const resolveModule = (): Promise<string | null> =>
+  const resolveModule = (resolutionSignal: AbortSignal = signal): Promise<string | null> =>
     doFetchAndCacheModule(
       normalizedPath,
       context,
-      fetchAndCacheModuleFn,
+      fetchNestedWith(resolutionSignal),
       projectSlug,
+      resolutionSignal,
       parentModulePath,
     );
   const startFetch = async (): Promise<string | null> => {
@@ -342,9 +415,10 @@ export async function fetchAndCacheModule(
       return captureResolvedModule(
         normalizedPath,
         context,
-        fetchAndCacheModuleFn,
+        fetchNestedWith(signal),
         context.sourceCapture,
         reference.suffix,
+        signal,
       );
     }
     if (isEntryFetch) {
@@ -353,6 +427,9 @@ export async function fetchAndCacheModule(
         getSharedModuleFetchKey(context, bindingKey),
         resolveModule,
         {
+          // This request detaches on abort; the shared resolution stops only
+          // once no request is waiting for it.
+          signal,
           // Modules another request resolved still count toward this request's
           // graph limit.
           onResolved: (recordedModules) => admitSharedModules(moduleGraph, recordedModules),
@@ -370,6 +447,7 @@ export async function fetchAndCacheModule(
   // the same modules into its own shared resolution.
   const { borrowed, result: fetchPromise } = runCollectingBorrowedModules(startFetch);
   borrowedModulesByFetch.set(fetchPromise, borrowed);
+  ownerSignalByFetch.set(fetchPromise, signal);
 
   inFlight?.set(bindingKey, fetchPromise);
 
@@ -385,7 +463,8 @@ export async function fetchAndCacheModule(
     });
     return result;
   } finally {
-    inFlight?.delete(bindingKey);
+    // A sibling that gave up on this fetch may already run its own.
+    if (inFlight?.get(bindingKey) === fetchPromise) inFlight.delete(bindingKey);
   }
 }
 
@@ -407,8 +486,12 @@ async function doFetchAndCacheModule(
   context: ModuleFetcherContext,
   fetchAndCacheModuleFn: (path: string, parent?: string) => Promise<string | null>,
   projectSlug: string,
+  signal: AbortSignal,
   parentModulePath?: string,
 ): Promise<string | null> {
+  const throwIfAborted = (): void => {
+    if (signal.aborted) throw abortReasonOf(signal);
+  };
   const log = getLog(context);
   const { esmCacheDir, adapter, projectDir, projectId, contentSourceId } = context;
   const identity = getModuleFetcherReactRuntimeIdentity(context);
@@ -445,7 +528,9 @@ async function doFetchAndCacheModule(
   if (cachedPath) return cachedPath;
 
   try {
+    throwIfAborted();
     const resolved = await resolveModuleFile(normalizedPath, adapter, projectDir);
+    throwIfAborted();
 
     if (!resolved) {
       return await resolveUnresolvedModuleViaHttpFallback({
@@ -465,6 +550,10 @@ async function doFetchAndCacheModule(
         dev,
         runtimeScope,
         parentModulePath,
+        // The resolution signal carries every deadline that applies: this
+        // request's own, or, in a shared resolution, the point at which no
+        // waiting request has budget left.
+        signal,
       });
     }
 
@@ -516,6 +605,7 @@ async function doFetchAndCacheModule(
     if (distResult?.code) {
       moduleCode = distResult.code;
     }
+    throwIfAborted();
 
     if (!moduleCode) {
       moduleCode = await transformResolvedModuleSource({
@@ -541,6 +631,7 @@ async function doFetchAndCacheModule(
       // Mark for distributed cache write AFTER nested imports are resolved.
       // This ensures we don't cache code with unresolved /_vf_modules/ paths.
       needsDistributedCacheWrite = true;
+      throwIfAborted();
     }
 
     moduleCode = await resolveNestedModuleImports({
@@ -553,6 +644,7 @@ async function doFetchAndCacheModule(
       fetchAndCacheModule: fetchAndCacheModuleFn,
       log,
     });
+    throwIfAborted();
 
     return await persistResolvedModule({
       normalizedPath,
@@ -579,6 +671,9 @@ async function doFetchAndCacheModule(
           : undefined,
     });
   } catch (error) {
+    // A cancelled resolution must fail, never fall back to a stub module that a
+    // parent would then link and cache.
+    throwIfAborted();
     log.warn(`${LOG_PREFIX_MDX_LOADER} Failed to process ${normalizedPath}`, error);
     if ((context.strictMissingModules ?? true) || isFatalModuleFetchError(error)) {
       throw (error instanceof Error) ? error : new Error(String(error));
@@ -612,6 +707,7 @@ export function createModuleFetcherContext(
     serverExternalPackages?: readonly string[];
     logger?: Logger;
     strictMissingModules?: boolean;
+    signal?: AbortSignal;
   },
 ): ModuleFetcherContext {
   return {

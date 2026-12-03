@@ -9,6 +9,11 @@ export interface SSROptions {
    * The version cache remains the default when this field is omitted.
    */
   reactRuntime?: import("./server-loader.ts").ReactServerRuntime;
+  /**
+   * Cancels the render. A buffered render stops and rejects with the abort
+   * reason. A returned stream is owned by its consumer, which cancels it.
+   */
+  signal?: AbortSignal;
   onError?: (error: Error) => void;
   bootstrapScripts?: string[];
   bootstrapModules?: string[];

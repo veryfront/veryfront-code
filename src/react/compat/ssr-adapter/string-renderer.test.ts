@@ -3,6 +3,7 @@ import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/test
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import * as React from "react";
 import { resolveInstalledReactRange } from "#veryfront/platform/compat/react-paths.ts";
+import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ReactDOMServer } from "./server-loader.ts";
 import {
   __injectReactDOMServerForTests,
@@ -449,4 +450,56 @@ describe("react/compat/ssr-adapter/string-renderer", () => {
     );
     assertEquals(renderCalls, 0);
   });
+
+  it("stops waiting for a stalled runtime in static markup rendering when aborted", async () => {
+    const owner = new AbortController();
+    const reason = new Error("cancelled during the runtime load");
+    const stalled = Promise.withResolvers<never>();
+    const adapter = { fs: {} } as unknown as RuntimeAdapter;
+    Object.defineProperty(adapter, "moduleLoader", {
+      value: { importModule: () => stalled.promise },
+    });
+    const rendered = renderToStaticMarkupAdapter(
+      React.createElement("div"),
+      { signal: owner.signal },
+      adapter,
+    );
+    owner.abort(reason);
+    const outcome = await Promise.race([
+      rendered.then((html) => html, (error: unknown) => error),
+      new Promise((resolve) => setTimeout(resolve, 200, "still waiting")),
+    ]);
+    assertStrictEquals(outcome, reason);
+    stalled.reject(new Error("late failure"));
+    await new Promise((resolve) => setTimeout(resolve, 210));
+  });
+
+  for (const result of ["markup", "failure"] as const) {
+    it(`rejects static markup with the abort reason when aborted during ${result}`, async () => {
+      const owner = new AbortController();
+      const reason = new Error("cancelled during the static render");
+      let reported = 0;
+      let renders = 0;
+      __injectReactDOMServerForTests({
+        renderToString: () => "",
+        renderToStaticMarkup: () => {
+          renders += 1;
+          owner.abort(reason);
+          if (result === "failure") throw new Error("render failed");
+          return "<div></div>";
+        },
+        renderToReadableStream: undefined,
+        renderToPipeableStream: undefined,
+      });
+      const options = { signal: owner.signal, onError: () => reported += 1 };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const error = await assertRejects(
+          () => renderToStaticMarkupAdapter(React.createElement("div"), options),
+        );
+        assertStrictEquals(error, reason);
+      }
+      assertEquals(renders, 1, "an already aborted render must not start");
+      assertEquals(reported, 0, "a cancellation is not an application error");
+    });
+  }
 });

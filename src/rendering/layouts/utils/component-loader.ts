@@ -289,12 +289,15 @@ export async function loadTSXComponent(
     return extractComponent(module, componentPath);
   }
   const dev = modes.compileMode === "development";
-  const source = await adapter.fs.readFile(componentPath);
-  const dependencySnapshot = await resolveDependencyPinningSnapshot(
-    dependencyPinningSource ?? projectDir,
-    dependencyPinningCacheKey,
-    dependencyPinningDependencies,
-    dependencyPinningConfiguredVersions,
+  const source = await awaitAbortable(adapter.fs.readFile(componentPath), signal);
+  const dependencySnapshot = await awaitAbortable(
+    resolveDependencyPinningSnapshot(
+      dependencyPinningSource ?? projectDir,
+      dependencyPinningCacheKey,
+      dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions,
+    ),
+    signal,
   );
   const hash = await computeHash(source);
   const legacyCacheKey =
@@ -313,7 +316,8 @@ export async function loadTSXComponent(
   }
   // Layout exports retain their React imports; peer replacement must separate
   // both persistent entries and the single-flight work using this key.
-  cacheKey += `:react-runtime:${await getSSRReactRuntimeCacheScope(reactPeers)}`;
+  const runtimeScope = await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), signal);
+  cacheKey += `:react-runtime:${runtimeScope}`;
   // The transform output differs by mode, so the two modes must not share an
   // entry. Preview instruments the
   // output with node positions on top of a production compile, so it needs its
@@ -420,9 +424,9 @@ export interface MDXLayoutModuleOptions {
   config?: VeryfrontConfig;
   isLocalProject?: boolean;
   /**
-   * Request cancellation. The import-map preloader and ESM module loader do
-   * not take a signal themselves, so each stage is guarded and the module wait
-   * is raced against cancellation.
+   * Request cancellation. The ESM module loader stops its module resolution on
+   * it. The import-map preloader does not take a signal, so each stage is
+   * guarded and the module wait is raced against cancellation.
    */
   signal?: AbortSignal;
 }
@@ -514,6 +518,7 @@ export function loadMDXLayout(
           moduleServerOrigin,
           isLocalProject,
           serverExternalPackages: config?.build?.serverExternalPackages,
+          signal,
         }),
         signal,
       )) as MDXModule;
@@ -574,7 +579,7 @@ export async function applyTSXLayout(
     projectSlug,
   });
 
-  const React = await getProjectReact(reactVersion, adapter, reactPeers);
+  const React = await awaitAbortable(getProjectReact(reactVersion, adapter, reactPeers), signal);
 
   try {
     applyTsxLayoutLog.debug("loadTSXComponent START", { componentPath: item.componentPath });
@@ -634,7 +639,10 @@ export async function applyMDXLayout(
   options: ApplyMDXLayoutOptions,
 ): Promise<BundledReact.ReactElement> {
   const { element, mergedComponents, reactVersion } = options;
-  const React = await getProjectReact(reactVersion, options.adapter, options.reactPeers);
+  const React = await awaitAbortable(
+    getProjectReact(reactVersion, options.adapter, options.reactPeers),
+    options.signal,
+  );
   const LayoutFn = await loadMDXLayout(options);
 
   if (!LayoutFn) {

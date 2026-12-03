@@ -182,7 +182,7 @@ export class LayoutApplicator {
     return await withSpan(
       SpanNames.LAYOUT_APPLY,
       async () => {
-        const reactVersion = await this.getReactVersion();
+        const reactVersion = await awaitAbortable(this.getReactVersion(), this.signal);
         let wrappedElement: BundledReact.ReactElement;
         if (clientPageIsland) {
           const clientPaths = new Set(clientPageIsland.clientLayoutPaths);
@@ -199,7 +199,10 @@ export class LayoutApplicator {
             layoutDataMap,
             reactVersion,
           );
-          const React = await getProjectReact(reactVersion, this.adapter, this.reactPeers);
+          const React = await awaitAbortable(
+            getProjectReact(reactVersion, this.adapter, this.reactPeers),
+            this.signal,
+          );
           const island = React.createElement(
             "div",
             { id: CLIENT_PAGE_ISLAND_ID },
@@ -243,7 +246,10 @@ export class LayoutApplicator {
           wrappedElement = await this.wrapWithAppComponent(wrappedElement);
         }
 
-        const React = await getProjectReact(reactVersion, this.adapter, this.reactPeers);
+        const React = await awaitAbortable(
+          getProjectReact(reactVersion, this.adapter, this.reactPeers),
+          this.signal,
+        );
 
         const headingsArray = this.headings ?? [];
         const flatParams = flattenRouteParams(this.params);
@@ -362,7 +368,7 @@ export class LayoutApplicator {
       this.frameworkProviderModulesPromise = this.loadFrameworkProvidersInternal();
     }
 
-    return await this.frameworkProviderModulesPromise;
+    return await awaitAbortable(this.frameworkProviderModulesPromise, this.signal);
   }
 
   private async loadFrameworkProvidersInternal(): Promise<{
@@ -399,19 +405,25 @@ export class LayoutApplicator {
   > {
     const fs = createFileSystem();
     const decoder = new TextDecoder();
-    const [contextModuleInfo, routerModuleInfo] = await Promise.all([
-      resolveFrameworkSourcePath("react/context"),
-      resolveFrameworkSourcePath("react/router"),
-    ]);
+    const [contextModuleInfo, routerModuleInfo] = await awaitAbortable(
+      Promise.all([
+        resolveFrameworkSourcePath("react/context"),
+        resolveFrameworkSourcePath("react/router"),
+      ]),
+      this.signal,
+    );
 
     if (!contextModuleInfo?.path || !routerModuleInfo?.path) {
       throw new Error("Failed to resolve framework context or router source modules");
     }
 
-    const [contextSource, routerSource] = await Promise.all([
-      fs.readFile(contextModuleInfo.path),
-      fs.readFile(routerModuleInfo.path),
-    ]);
+    const [contextSource, routerSource] = await awaitAbortable(
+      Promise.all([
+        fs.readFile(contextModuleInfo.path),
+        fs.readFile(routerModuleInfo.path),
+      ]),
+      this.signal,
+    );
 
     const loadOptions = {
       projectId: this.projectId,
@@ -419,7 +431,7 @@ export class LayoutApplicator {
       contentSourceId: this.contentSourceId,
       dev: this.mode === "development",
       mode: this.environment,
-      reactVersion: await this.getReactVersion(),
+      reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
       dependencyPinningCacheKey: this.dependencyPinningCacheKey,
       dependencyPinningDependencies: this.dependencyPinningDependencies,
       dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
@@ -453,7 +465,10 @@ export class LayoutApplicator {
     return await withSpan(
       SpanNames.LAYOUT_WRAP_APP_COMPONENT,
       async () => {
-        const appPath = await resolveAppComponentPath(this.projectDir, this.adapter, this.config);
+        const appPath = await awaitAbortable(
+          resolveAppComponentPath(this.projectDir, this.adapter, this.config),
+          this.signal,
+        );
         if (!appPath) return pageElement;
 
         try {
@@ -470,7 +485,7 @@ export class LayoutApplicator {
             throwIfAborted(this.signal);
             App = extractComponent(module, appPath);
           } else {
-            const appSource = await this.adapter.fs.readFile(appPath);
+            const appSource = await awaitAbortable(this.adapter.fs.readFile(appPath), this.signal);
             const isMdx = appPath.endsWith(".mdx") || appPath.endsWith(".md");
             if (isMdx) {
               App = await this.loadMdxAppComponent(appSource, appPath);
@@ -489,7 +504,7 @@ export class LayoutApplicator {
                   moduleServerUrl: this.config?.dev?.moduleServerUrl,
                   moduleServerOrigin: this.requestUrl?.origin,
                   contentSourceId: this.contentSourceId,
-                  reactVersion: await this.getReactVersion(),
+                  reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
                   dependencyPinningCacheKey: this.dependencyPinningCacheKey,
                   dependencyPinningDependencies: this.dependencyPinningDependencies,
                   dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
@@ -504,10 +519,13 @@ export class LayoutApplicator {
 
           if (!App) return pageElement;
 
-          const React = await getProjectReact(
-            await this.getReactVersion(),
-            this.adapter,
-            this.reactPeers,
+          const React = await awaitAbortable(
+            getProjectReact(
+              await awaitAbortable(this.getReactVersion(), this.signal),
+              this.adapter,
+              this.reactPeers,
+            ),
+            this.signal,
           );
           logger.debug("Wrapped page with App component");
           return React.createElement(App, { children: pageElement }) as BundledReact.ReactElement;
@@ -531,13 +549,16 @@ export class LayoutApplicator {
       const body = source.trim().startsWith("---") ? extract(source).body : source;
 
       const processor = resolveContract<ContentProcessor>("ContentProcessor");
-      const compiled = await processor.compileMdx({
-        projectDir: this.projectDir,
-        content: body,
-        filePath: appPath,
-        mode: this.mode,
-        target: "server",
-      });
+      const compiled = await awaitAbortable(
+        processor.compileMdx({
+          projectDir: this.projectDir,
+          content: body,
+          filePath: appPath,
+          mode: this.mode,
+          target: "server",
+        }),
+        this.signal,
+      );
 
       const loadComponentFromSource = await this.getComponentSourceLoader();
 
@@ -554,7 +575,7 @@ export class LayoutApplicator {
           moduleServerUrl: this.config?.dev?.moduleServerUrl,
           moduleServerOrigin: this.requestUrl?.origin,
           contentSourceId: this.contentSourceId,
-          reactVersion: await this.getReactVersion(),
+          reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
           dependencyPinningCacheKey: this.dependencyPinningCacheKey,
           dependencyPinningDependencies: this.dependencyPinningDependencies,
           dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
@@ -578,8 +599,11 @@ export class LayoutApplicator {
     return await withSpan(
       SpanNames.LAYOUT_WRAP_RESERVED,
       async () => {
-        const reactVersion = await this.getReactVersion();
-        const React = await getProjectReact(reactVersion, this.adapter, this.reactPeers);
+        const reactVersion = await awaitAbortable(this.getReactVersion(), this.signal);
+        const React = await awaitAbortable(
+          getProjectReact(reactVersion, this.adapter, this.reactPeers),
+          this.signal,
+        );
 
         try {
           const segmentDir = dirname(pageFilePath);
