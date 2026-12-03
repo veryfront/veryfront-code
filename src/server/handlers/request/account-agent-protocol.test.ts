@@ -8,6 +8,7 @@ import { AgentStreamHandler } from "./agent-stream.handler.ts";
 import {
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
+  ownFunction,
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
 import { createControlPlaneSignature } from "./internal-agent-run.test-helpers.ts";
@@ -103,7 +104,7 @@ describe("account-agent protocol version 2", () => {
   it("returns a check that refuses the run once its deadline passes", async () => {
     let clock = Date.parse("2026-12-03T12:00:00.000Z");
     const { input } = claimInput({ deadlineAt: "2026-12-03T12:00:01.000Z", now: () => clock });
-    const assertBeforeDeadline = await claimAccountAgentDispatchAdmission(input);
+    const { assertBeforeDeadline } = await claimAccountAgentDispatchAdmission(input);
     assertBeforeDeadline();
     clock += 1_000;
     const error = (() => {
@@ -114,6 +115,74 @@ describe("account-agent protocol version 2", () => {
       }
     })();
     assertEquals(error instanceof BrokerIngressError && error.status, 409);
+  });
+
+  it("reads seams only from own data properties", () => {
+    const own = () => 1;
+    assertEquals(ownFunction({ now: own }, "now"), own);
+    assertEquals(ownFunction(Object.create({ now: own }), "now"), undefined);
+    assertEquals(
+      ownFunction(Object.defineProperty({}, "now", { get: () => own }), "now"),
+      undefined,
+    );
+    assertEquals(ownFunction({ now: 1 }, "now"), undefined);
+  });
+
+  it("ignores an inherited claim and clock", async () => {
+    const inheritedCalls: unknown[] = [];
+    const { calls, input } = claimInput({});
+    const base = Object.create({
+      claim: (claim: unknown) => {
+        inheritedCalls.push(claim);
+        return Promise.resolve();
+      },
+      now: () => 0,
+    });
+    const { claim, now: _now, ...rest } = input;
+    const inherited = Object.assign(base, rest, {
+      deadlineAt: "2000-01-01T00:00:00.000Z",
+    }) as typeof input;
+    // The inherited clock would make the expired deadline look live, and the
+    // inherited claim would receive the credentials.
+    await assertRejects(() => claimAccountAgentDispatchAdmission(inherited), BrokerIngressError);
+    assertEquals(inheritedCalls.length, 0);
+    assertEquals(calls.length, 0);
+    void claim;
+  });
+
+  it("cancels an admitted run at its signed deadline", async () => {
+    const start = Date.now();
+    const { input } = claimInput({
+      deadlineAt: new Date(start + 30).toISOString(),
+      now: () => Date.now(),
+    });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    const cancelled = Promise.withResolvers<void>();
+    admitted.cancelAtDeadline(() => cancelled.resolve());
+    await cancelled.promise;
+    let disarmedFired = false;
+    const second = await claimAccountAgentDispatchAdmission(
+      claimInput({ deadlineAt: new Date(Date.now() + 20).toISOString(), now: () => Date.now() })
+        .input,
+    );
+    const disarm = second.cancelAtDeadline(() => {
+      disarmedFired = true;
+    });
+    disarm();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assertEquals(disarmedFired, false);
+  });
+
+  it("cancels at once when the deadline has already passed", async () => {
+    let clock = Date.parse("2026-12-03T12:00:00.000Z");
+    const { input } = claimInput({ deadlineAt: "2026-12-03T12:00:01.000Z", now: () => clock });
+    const admitted = await claimAccountAgentDispatchAdmission(input);
+    clock += 2_000;
+    let cancelled = 0;
+    admitted.cancelAtDeadline(() => {
+      cancelled += 1;
+    });
+    assertEquals(cancelled, 1);
   });
 
   it("reports a claim cut off by the deadline as no longer active", async () => {

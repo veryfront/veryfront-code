@@ -215,8 +215,10 @@ import { createRunScopedProviderReplayCheckpointPersister } from "#veryfront/int
 import { getAgentRuntimeMarkdownDiscoveryPaths } from "#veryfront/discovery/project-discovery-config.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import {
+  type AdmittedDispatch,
   claimAccountAgentDispatchAdmission,
   type ClaimRunAdmission,
+  ownFunction,
   servesAccountAgentProtocolV2,
 } from "./account-agent-protocol.ts";
 
@@ -1868,12 +1870,12 @@ export class AgentStreamHandler extends BaseHandler {
       // Branch runs that select an exact entrypoint are not publications.
       const isPublicationDispatch = payload.sourceProject !== undefined ||
         (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
-      let assertAdmittedBeforeDeadline: (() => void) | undefined;
+      let admittedDispatch: AdmittedDispatch | undefined;
       if (
         isPublicationDispatch && !payload.managedRecoveryAdmission &&
         servesAccountAgentProtocolV2(ctx)
       ) {
-        assertAdmittedBeforeDeadline = await claimAccountAgentDispatchAdmission({
+        admittedDispatch = await claimAccountAgentDispatchAdmission({
           // The run's credentials go only to the host-owned API, never to an
           // address a project environment file supplied.
           apiUrl: resolveHostOwnedSourceApiBaseUrl(),
@@ -1888,7 +1890,7 @@ export class AgentStreamHandler extends BaseHandler {
           persistence: projectEventPersistence,
           deadlineAt: payload.effectiveDeadlineAt,
           signal: req.signal,
-          claim: this.deps.claimRunAdmission,
+          claim: ownFunction<ClaimRunAdmission>(this.deps, "claimRunAdmission"),
         });
       }
       // Shared execution receives the control plane's run-bound invocation
@@ -1941,7 +1943,7 @@ export class AgentStreamHandler extends BaseHandler {
       const assertRecoveryActive = async () => {
         // An admitted publication must still be inside its signed deadline
         // at every startup step until execution begins.
-        assertAdmittedBeforeDeadline?.();
+        admittedDispatch?.assertBeforeDeadline();
         reservedRecovery?.signal.throwIfAborted();
         await reservedRecovery?.lifetime.assertCurrent();
         reservedRecovery?.signal.throwIfAborted();
@@ -2195,6 +2197,13 @@ export class AgentStreamHandler extends BaseHandler {
           releasePlatformSources,
           req.signal,
         );
+        // An admitted publication stops at its signed deadline, even mid-stream.
+        if (admittedDispatch) {
+          const stopDeadline = admittedDispatch.cancelAtDeadline(() => {
+            this.deps.sessionManager.cancelRun(payload.runId);
+          });
+          response = withResponseCleanup(response, stopDeadline, req.signal);
+        }
         if (isSuccessfulAgentEventStream(response)) {
           response = setResponseHeaders(response, [
             [RUNTIME_ID_HEADER, runtimeIdentity.id],

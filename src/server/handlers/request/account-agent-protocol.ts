@@ -1,22 +1,38 @@
 import { claimManagedBrokerAdmission } from "#veryfront/agent/service/managed-broker-admission.ts";
+import { runtimeAdmissionEndpoint } from "#veryfront/agent/service/runtime-admission-transport.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 
 // Captured when the host loads this module, before any project code runs, so
-// project modules that replace these globals cannot see the run's credentials
-// or move its deadline.
+// project modules that replace these globals or plant inherited properties
+// cannot see the run's credentials, redirect them, or move its deadline.
 const hostApply = Reflect.apply;
 const hostFetch = globalThis.fetch;
 const hostDateNow = Date.now;
 const hostDateParse = Date.parse;
 const hostIsFinite = Number.isFinite;
-
-function hostTransport(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return hostApply(hostFetch, globalThis, [input, init]) as Promise<Response>;
-}
+const hostSetTimeout = globalThis.setTimeout;
+const hostClearTimeout = globalThis.clearTimeout;
+const hostGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const MAX_TIMER_MS = 2_147_483_647;
 
 function hostNow(): number {
   return hostApply(hostDateNow, Date, []) as number;
+}
+
+/**
+ * Read an optional function only from an own data property. An inherited or
+ * accessor value (for example one planted on Object.prototype) is ignored.
+ */
+export function ownFunction<T extends (...args: never[]) => unknown>(
+  owner: object,
+  key: PropertyKey,
+): T | undefined {
+  const descriptor = hostApply(hostGetOwnPropertyDescriptor, Object, [owner, key]) as
+    | PropertyDescriptor
+    | undefined;
+  if (!descriptor || !("value" in descriptor)) return undefined;
+  return typeof descriptor.value === "function" ? descriptor.value as T : undefined;
 }
 
 /**
@@ -36,12 +52,17 @@ export function servesAccountAgentProtocolV2(ctx: unknown): boolean {
 
 export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;
 
+/** The admitted dispatch's signed deadline, enforced until the run settles. */
+export interface AdmittedDispatch {
+  /** Refuse the run once its signed deadline has passed. */
+  assertBeforeDeadline(): void;
+  /** Call `cancel` at the signed deadline. Returns a function that disarms it. */
+  cancelAtDeadline(cancel: () => void): () => void;
+}
+
 /**
  * Consume the dispatch's single-use admission before discovery, tools or
  * inference run. Every missing input or failed claim refuses the run.
- *
- * Returns a check that refuses the run once its signed deadline has passed.
- * The caller runs it at each startup step until execution begins.
  */
 export async function claimAccountAgentDispatchAdmission(input: {
   apiUrl: string;
@@ -57,10 +78,13 @@ export async function claimAccountAgentDispatchAdmission(input: {
   /** The run's signed deadline. An expired dispatch never consumes its admission. */
   deadlineAt: string | undefined;
   signal: AbortSignal;
+  /** Test seam, honoured only as an own property. */
   claim?: ClaimRunAdmission;
+  /** Test seam, honoured only as an own property. */
   now?: () => number;
-}): Promise<() => void> {
-  const now = input.now ?? hostNow;
+}): Promise<AdmittedDispatch> {
+  const now = ownFunction<() => number>(input, "now") ?? hostNow;
+  const claim = ownFunction<ClaimRunAdmission>(input, "claim") ?? claimManagedBrokerAdmission;
   const deadline = input.deadlineAt === undefined
     ? undefined
     : hostApply(hostDateParse, Date, [input.deadlineAt]) as number;
@@ -83,9 +107,18 @@ export async function claimAccountAgentDispatchAdmission(input: {
   if (input.crossProjectWithoutInference) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }
+  // The transport is bound to this one endpoint string, so no URL object the
+  // claim builds from a replaceable global can redirect the credentials.
+  const endpoint = runtimeAdmissionEndpoint(
+    input.apiUrl,
+    input.persistence.canonicalRunId,
+    "admission",
+  );
+  const transport = (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+    hostApply(hostFetch, globalThis, [endpoint, init]) as Promise<Response>;
   const timeoutMs = remainingMs();
   try {
-    await (input.claim ?? claimManagedBrokerAdmission)({
+    await claim({
       apiUrl: input.apiUrl,
       authToken: input.authToken,
       terminalAuthToken: input.terminalToken,
@@ -96,7 +129,7 @@ export async function claimAccountAgentDispatchAdmission(input: {
       latestExternalEventSequence: input.persistence.latestExternalEventSequence,
       timeoutMs,
       signal: input.signal,
-      fetch: hostTransport,
+      fetch: transport,
     });
   } catch (error) {
     // A claim cut off by the deadline reports the run as no longer active.
@@ -105,5 +138,22 @@ export async function claimAccountAgentDispatchAdmission(input: {
   }
   // A claim that outlived the deadline must not start execution.
   assertBeforeDeadline();
-  return assertBeforeDeadline;
+  return {
+    assertBeforeDeadline,
+    cancelAtDeadline(cancel) {
+      if (deadline === undefined) return () => {};
+      const remaining = hostIsFinite(deadline) ? deadline - now() : 0;
+      if (remaining <= 0) {
+        cancel();
+        return () => {};
+      }
+      const timer = hostApply(hostSetTimeout, globalThis, [
+        cancel,
+        remaining > MAX_TIMER_MS ? MAX_TIMER_MS : remaining,
+      ]);
+      return () => {
+        hostApply(hostClearTimeout, globalThis, [timer]);
+      };
+    },
+  };
 }
