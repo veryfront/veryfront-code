@@ -1,5 +1,9 @@
 import { isLoadSkillToolName } from "#veryfront/agent/platform-tool-names.ts";
-import { getSkillActivationResult } from "#veryfront/skill/activation-result.ts";
+import {
+  getAlreadyLoadedSkillInstructions,
+  getSkillActivationResult,
+} from "#veryfront/skill/activation-result.ts";
+import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { stringifyChatJson } from "./json-value.ts";
 import { estimateTokens } from "./message-prep-budget.ts";
 import type { HistoricalToolOutputCompactionDiagnostic } from "./message-prep-types.ts";
@@ -12,12 +16,15 @@ type ActiveSkillResult = {
 };
 
 /**
- * @internal Find the latest successful skill activation in provider history.
+ * @internal Find the full instructions of the latest skill activated in provider history.
+ * A repeated load returns a short notice instead of the instructions. In that case,
+ * this finds the most recent full result for the same skill.
  * This selects text to keep. It never grants skill policy or file access.
  */
 export function findActiveSkillResult(
   messages: readonly ProviderModelMessage[],
 ): ActiveSkillResult | undefined {
+  let activeSkillId: unknown;
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
     const message = messages[messageIndex];
     if (message?.role !== "tool" || !Array.isArray(message.content)) continue;
@@ -26,7 +33,14 @@ export function findActiveSkillResult(
       if (part?.type !== "tool-result" || !isLoadSkillToolName(part.toolName)) continue;
       const { output } = part;
       if (output.type !== "json" && output.type !== "text") continue;
-      if (getSkillActivationResult(output.value)) return { messageIndex, part };
+      const activation = getSkillActivationResult(output.value);
+      if (!activation) continue;
+      const skillId = readToolResultOwnDataProperty(activation, "skillId") as string;
+      activeSkillId ??= skillId;
+      if (skillId !== activeSkillId) continue;
+      const instructions = readToolResultOwnDataProperty(activation, "instructions");
+      if (instructions === getAlreadyLoadedSkillInstructions(skillId)) continue;
+      return { messageIndex, part };
     }
   }
   return undefined;

@@ -53,3 +53,8 @@ export function getSkillActivationResult(result: unknown): Record<string, unknow
     isWellFormedUtf16(instructions);
   return isActivation ? normalized : undefined;
 }
+
+/** @internal Instructions that load_skill returns instead of the body when the body is already loaded. */
+export function getAlreadyLoadedSkillInstructions(skillId: string): string {
+  return `Skill "${skillId}" is already loaded in this turn.`;
+}

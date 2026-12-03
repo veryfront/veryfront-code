@@ -4141,8 +4141,27 @@ describe("hosted skill and tool discovery retention", () => {
   });
 
   it("does not make an obsolete discovered tool callable on the next turn", async () => {
-    for (const trustedHostedHistoryMessageIds of [undefined, ["assistant-1"]]) {
-      await prepareHostedChatRuntimeMessages(followUpHistory, { trustedHostedHistoryMessageIds });
+    for (
+      const { trustedIds, discovered, callable } of [
+        { trustedIds: undefined, discovered: [], callable: [] },
+        {
+          trustedIds: ["assistant-1"],
+          discovered: ["get_release", "removed_tool"],
+          callable: ["get_release"],
+        },
+      ]
+    ) {
+      const messages = await prepareHostedChatRuntimeMessages(followUpHistory, {
+        trustedHostedHistoryMessageIds: trustedIds,
+      });
+      const serialized = JSON.stringify(messages);
+      const loadedToolNames = ["get_release", "removed_tool"].filter((name) =>
+        serialized.includes(name)
+      );
+      assertEquals(loadedToolNames, discovered);
+
+      // Even if every tool named in the prepared history was loaded, only the
+      // tools that are still authorized become callable.
       const authorized = ["get_release", "list_projects"].map((name) => ({
         name,
         description: name,
@@ -4151,15 +4170,12 @@ describe("hosted skill and tool discovery retention", () => {
       const plan = createToolExposurePlan({
         authorized,
         mode: "deferred",
-        state: restoreToolExposureState(
-          { version: 2, loadedToolNames: ["get_release", "removed_tool"] },
-          authorized,
-        ),
+        state: restoreToolExposureState({ version: 2, loadedToolNames }, authorized),
       });
-      assertEquals(plan.visible.map((tool) => tool.name).sort(), [
-        "get_release",
-        TOOL_SEARCH_TOOL_NAME,
-      ]);
+      assertEquals(
+        plan.visible.map((tool) => tool.name).sort(),
+        [...callable, TOOL_SEARCH_TOOL_NAME],
+      );
     }
   });
 

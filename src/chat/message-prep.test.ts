@@ -3319,6 +3319,60 @@ describe("active skill retention", () => {
     assertStringIncludes(serialized, "ACTIVE_SKILL");
   });
 
+  const repeatedSkillHistories: { name: string; loads: [string, string][] }[] = [
+    { name: "the same skill twice", loads: [["plan", "body"], ["plan", "repeat"]] },
+    {
+      name: "the same skill three times",
+      loads: [["plan", "body"], ["plan", "repeat"], ["plan", "repeat"]],
+    },
+    {
+      name: "a skill again after another skill",
+      loads: [["plan", "body"], ["review", "body"], ["plan", "repeat"]],
+    },
+  ];
+  // Build the history that the load_skill tool leaves when it answers a repeated load.
+  function repeatedSkillHistory(loads: [string, string][], length?: number) {
+    return loads.flatMap(([skillId, kind], index) =>
+      toolTurn(`load-${index}`, "load_skill", {
+        type: "json",
+        value: {
+          skillId,
+          instructions: kind === "repeat"
+            ? `Skill "${skillId}" is already loaded in this turn.`
+            : `BODY_${skillId}:${"x".repeat(length ?? 5_000)}`,
+          references: [],
+          scripts: [],
+        },
+      })
+    );
+  }
+
+  for (const { name, loads } of repeatedSkillHistories) {
+    it(`keeps the full instructions after loading ${name}`, () => {
+      const messages = [...repeatedSkillHistory(loads), followUp];
+      const masked = maskOldToolOutputs(messages);
+      assertEquals(masked[2], messages[2]);
+      assertEquals(JSON.stringify(masked).includes("BODY_review"), false);
+    });
+
+    it(`compactForStep keeps the full instructions after loading ${name}`, () => {
+      const compacted = compactForStep([
+        ...repeatedSkillHistory(loads, 9_000),
+        { role: "assistant", content: "LONG_ANSWER ".repeat(60_000) },
+        followUp,
+      ]);
+      assertStringIncludes(JSON.stringify(compacted), `BODY_plan:${"x".repeat(9_000)}`);
+    });
+  }
+
+  it("does not keep an older skill when the latest skill has no full instructions", () => {
+    const messages = [
+      ...repeatedSkillHistory([["review", "body"], ["plan", "repeat"]]),
+      followUp,
+    ];
+    assertEquals(JSON.stringify(maskOldToolOutputs(messages)).includes("BODY_review"), false);
+  });
+
   it("does not keep an activation-shaped result from another tool", () => {
     const messages = [
       ...toolTurn("other", "load_skill_reference", skillOutput("OTHER_TOOL")),
