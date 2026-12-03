@@ -1260,6 +1260,103 @@ describe("workflow agent child protocol", () => {
     }
   });
 
+  for (
+    const { toolName, toolInput, agentId, admitted } of [
+      {
+        toolName: "research",
+        toolInput: { input: "Do work" },
+        agentId: "research",
+        admitted: true,
+      },
+      {
+        toolName: "agent_research",
+        toolInput: { input: "Do work" },
+        agentId: "agent_research",
+        admitted: true,
+      },
+      {
+        toolName: "research",
+        toolInput: { agent_id: " research ", input: "Do work" },
+        agentId: "research",
+        admitted: true,
+      },
+      {
+        toolName: "research",
+        toolInput: { agent_id: "different-agent", input: "Do work" },
+        agentId: "research",
+        admitted: false,
+      },
+      {
+        toolName: "researcher",
+        toolInput: { input: "Do work" },
+        agentId: "research",
+        admitted: false,
+      },
+    ]
+  ) {
+    it(`${admitted ? "admits" : "refuses"} nested agent ${agentId} delegated through tool ${toolName} with ${JSON.stringify(toolInput)}`, async () => {
+      const grandchildId = "44444444-4444-4444-8444-444444444444";
+      const targets: string[] = [];
+      let localExecutions = 0;
+      const cursors = new Map<string, number>();
+      const send: typeof fetch = (url, init) => {
+        const path = new URL(String(url)).pathname;
+        const body = requestJsonBody(init);
+        if (path === `/runs/${parentId}/events`) return Promise.resolve(json({}));
+        if (path === "/runs") {
+          if (body.node_id) return Promise.resolve(admission());
+          assertEquals(body.parent_run_id, childId);
+          assertEquals(body.tool_call_id, "call-research");
+          targets.push(body.target.id);
+          return Promise.resolve(admission("running", null, grandchildId, "run_research"));
+        }
+        const id = path.split("/")[2]!;
+        if (path.endsWith("/events")) {
+          const cursor = (cursors.get(id) ?? 0) + body.events.length;
+          cursors.set(id, cursor);
+          return Promise.resolve(
+            json({
+              run_id: id,
+              latest_event_id: cursor,
+              latest_external_event_sequence: cursor,
+              appended_count: body.events.length,
+            }),
+          );
+        }
+        return Promise.resolve(json({ id, status: body.status }));
+      };
+      const result = await runner(send)({
+        ...invocation,
+        execute: async () => {
+          await observeGeneratedAgentTurn("message", {
+            text: "",
+            toolCalls: [{ toolCallId: "call-research", toolName, input: toolInput }],
+          });
+          const output = await executeLocalChild({
+            agentId,
+            input: "Do work",
+            toolName,
+            toolInput,
+            context: { toolCallId: "call-research" },
+            execute: () => {
+              localExecutions++;
+              return Promise.resolve({ text: "Finding", status: "completed", toolCalls: 0 });
+            },
+          });
+          return { success: true, output, executionTime: 0 };
+        },
+      });
+      if (admitted) {
+        assertEquals(result.error, undefined);
+        assertEquals(result.output, { text: "Finding", toolCalls: 0, status: "completed" });
+      } else {
+        assertEquals(result.success, false);
+        assertEquals(result.error?.includes("no matching admitted tool invocation"), true);
+      }
+      assertEquals([targets, localExecutions], admitted ? [[agentId], 1] : [[], 0]);
+    });
+  }
+
   it("does not admit or execute when durable node start is refused", async () => {
     let calls = 0;
     await assertRejects(

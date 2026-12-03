@@ -501,7 +501,7 @@ function recordHostedChunkMirrorStopped(input: {
     return;
   }
 
-  // veryfront-issue-inbox#743: the run finished server-side before the mirror
+  // The run finished server-side before the mirror
   // drained. Nothing is lost that the runtime can still write, so this is a clean
   // stop, not a failure.
   if (input.flushAttempt.disableReason === "run_terminal") {

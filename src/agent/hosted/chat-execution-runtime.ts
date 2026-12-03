@@ -538,7 +538,7 @@ async function createBootstrappedHostedChatRuntime(
   } catch (error) {
     await dispatchConversationHostedStreamErrorState(lifecycleAdapter, error, {
       // A bootstrap failure can itself be the durable mirror going terminal, and
-      // completing an already-terminal run only 400s (veryfront-issue-inbox#743).
+      // completing an already-terminal run only 400s.
       skipDurableRunFinalization: isDurableRunKnownTerminal(lifecycleAdapter),
     }).catch(
       (terminalError) => {
@@ -758,7 +758,7 @@ async function finalizeExecutionFailure(input: {
   if (hasHostedAgentPauseStopped(input.lifecycleAdapter)) return;
   await dispatchConversationHostedStreamErrorState(input.lifecycleAdapter, input.error, {
     // The run is already terminal server-side; completing it here can only 400 and
-    // would turn a clean stop back into a Sentry error (veryfront-issue-inbox#743).
+    // would turn a clean stop back into a Sentry error.
     skipDurableRunFinalization: isDurableRunKnownTerminal(input.lifecycleAdapter),
   }).catch(
     (finalizeError) => {

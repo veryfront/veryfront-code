@@ -1,7 +1,7 @@
 /**
- * veryfront/veryfront-issue-inbox#2117: the hosted run stream reports a
- * schema-bound agent's parsed `outputSchema` value as `RunFinished.result`, so
- * the API can store the object as `run.output` instead of the agent's JSON text.
+ * The hosted run stream reports a schema-bound agent's parsed `outputSchema`
+ * value as `RunFinished.result`, so the API can store the object as
+ * `run.output` instead of the agent's JSON text.
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";

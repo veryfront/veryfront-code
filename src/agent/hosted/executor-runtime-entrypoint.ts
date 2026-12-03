@@ -73,7 +73,7 @@ async function readFixedArtifact() {
 export async function startExecutorRuntimeEntrypoint(
   options: Pick<ExecutorNodeBootstrapOptions, "environment" | "readKey" | "signal"> & {
     /** Trusted image profile, fixed before project discovery. */
-    mode?: "runtime" | "project-tools" | "http";
+    mode?: "runtime" | "project-tools" | "http" | "project-runs";
     /**
      * Optional image-owned replacement for the built-in application runtime.
      * The default loads matched configuration through the authenticated broker.
@@ -91,7 +91,10 @@ export async function startExecutorRuntimeEntrypoint(
   } = {},
 ) {
   const mode = options.mode;
-  if (mode !== undefined && mode !== "runtime" && mode !== "project-tools" && mode !== "http") {
+  if (
+    mode !== undefined && mode !== "runtime" && mode !== "project-tools" && mode !== "http" &&
+    mode !== "project-runs"
+  ) {
     throw new TypeError("Invalid executor installation profile");
   }
   const createHttpRuntime = options.createHttpRuntime;
@@ -169,6 +172,37 @@ export async function startExecutorRuntimeEntrypoint(
           close: runtime.close.bind(runtime),
           settled: runtime.settled,
         };
+      },
+    })
+    : mode === "project-runs"
+    ? createExecutorRuntimeInstallation({
+      mode: "project-runs",
+      binding,
+      artifact: artifact.manifest,
+      signal,
+      async install(input, runtimeSignal, context) {
+        const connected = await channel.promise;
+        runtimeSignal.throwIfAborted();
+        const remaining = context.deadline - Date.now();
+        if (remaining <= 0) throw new Error("Executor installation unavailable");
+        const { readExecutorProjectRunContext } = await import("./executor-project-run-context.ts");
+        const admitted = await readExecutorProjectRunContext(
+          connected,
+          input,
+          runtimeSignal,
+          remaining,
+        );
+        runtimeSignal.throwIfAborted();
+        const { createExecutorProjectRunApplicationRuntime } = await import(
+          "#veryfront/server/isolated-http/project-run-application-runtime.ts"
+        );
+        return createExecutorProjectRunApplicationRuntime({
+          installation: input,
+          configuration: admitted.configuration,
+          credentials: admitted.credentials,
+          projectDir: artifact.projectDir,
+          signal: runtimeSignal,
+        });
       },
     })
     : mode === "project-tools"

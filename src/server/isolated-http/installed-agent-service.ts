@@ -53,6 +53,10 @@ function validateFixedMcpEndpoint(endpoint: string): string {
 /** Deployment composition for signed canonical runs over immutable installed project sources. */
 export function createInstalledCanonicalAgentService(options: {
   source: InstalledProjectAgentSessionOptions;
+  /** Provided only by the separately installed task/workflow broker. */
+  confirmProjectRunExecution?: Parameters<
+    typeof createCanonicalCapabilitiesHandler
+  >[0]["confirmProjectRunExecution"];
   ingress: Pick<
     BrokerRuntimeAgentIngressOptions<Authorization>,
     "publicKeyPem" | "audience" | "projectId" | "expectedSurface" | "readTimeoutMs"
@@ -394,6 +398,7 @@ export function createInstalledCanonicalAgentService(options: {
   const capabilities = createCanonicalCapabilitiesHandler({
     projectExecutionConfigurationVersion: options.source.projectExecutionConfigurationVersion,
     confirmProjectExecutionConfiguration: resolveSession.confirmProjectExecutionConfiguration,
+    confirmProjectRunExecution: options.confirmProjectRunExecution,
     ...ingressOptions,
     signal: capabilitySignal,
   });

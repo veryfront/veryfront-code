@@ -1689,8 +1689,7 @@ describe("provider-http", () => {
       // A throw from streamWithCleanup (getReader() on an unreadable body)
       // used to skip deadline.dispose(): ownership had already transferred,
       // but no stream existed to exercise it, so the abort listener registered
-      // on the caller's signal stayed attached for the signal's lifetime
-      // (veryfront-issue-inbox#750).
+      // on the caller's signal stayed attached for the signal's lifetime.
       const caller = new AbortController();
       const signal = caller.signal;
       let abortListenersAdded = 0;

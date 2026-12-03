@@ -14,7 +14,7 @@
  *
  * They belong in the tool description rather than a prompt block: the
  * description is always sent, while a prompt block can be replaced by an agent
- * that authors its own. See veryfront/veryfront-issue-inbox#5.
+ * that authors its own.
  *
  * @module
  */

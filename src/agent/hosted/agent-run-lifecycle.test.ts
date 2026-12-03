@@ -223,7 +223,7 @@ describe("hosted-agent-run-lifecycle", () => {
     assertEquals(span.finished, 1);
   });
 
-  // veryfront/veryfront-issue-inbox#1500: the hosted run span reported token counts
+  // The hosted run span reported token counts
   // and no spend, on every status.
   //
   // Driven through the production entry point -- dispatchConversationHostedTerminalState

@@ -17,7 +17,7 @@ const URL_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
  * `deno compile` binary answers those only from the npm snapshot frozen into
  * it at build time, so a project's own dependency -- never part of the
  * framework's lock -- comes back as `Could not find constraint
- * '<pkg>@<version>' in the list of packages` (veryfront-issue-inbox#1440).
+ * '<pkg>@<version>' in the list of packages`.
  *
  * THE PRECEDENCE, in order. Every branch below is one of these:
  *

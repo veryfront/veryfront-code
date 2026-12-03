@@ -10,8 +10,8 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { installCredentialProbes } from "#veryfront/security/http/credential-probes.test-helpers.ts";
-import type { BootstrapResult } from "./bootstrap.ts";
-import { startProductionServerWithDependencies } from "./production-server.ts";
+import type { BootstrapResult } from "#veryfront/server/bootstrap.ts";
+import { startProductionServerWithDependencies } from "#veryfront/server/production-server.ts";
 
 const API_TOKEN = "vf-combined-proxy-token-5d02";
 const INFERENCE_TOKEN = "vf-combined-inference-token-e81c";
@@ -27,6 +27,102 @@ function createBootstrap(adapter: RuntimeAdapter): BootstrapResult {
 }
 
 describe("production server ingress", () => {
+  for (const scenario of ["bootstrap", "posture", "interceptor"] as const) {
+    it(`retires project broker when startup fails before handler ownership (${scenario})`, async () => {
+      const adapter = createMockAdapter();
+      let closes = 0;
+      const boot = createBootstrap(adapter);
+      boot.config = {};
+      const previousProxy = Deno.env.get("PROXY_MODE");
+      if (scenario === "interceptor") Deno.env.set("PROXY_MODE", "1");
+      try {
+        await assertRejects(() =>
+          startProductionServerWithDependencies({
+            projectDir: "/refused-project-broker",
+            port: 0,
+            adapter,
+            ...(scenario === "posture" ? { bootstrapResult: boot } : {}),
+            ...(scenario === "interceptor" ? { requestInterceptor: (req: Request) => req } : {}),
+            unhandledRejectionGuard: false,
+            projectRuns: {
+              handle: () => Promise.resolve(new Response()),
+              close: () => {
+                closes++;
+                return Promise.resolve();
+              },
+            },
+          }, { bootstrap: () => Promise.reject(new Error("synthetic bootstrap refusal")) })
+        );
+        assertEquals(closes, 1);
+      } finally {
+        if (previousProxy === undefined) Deno.env.delete("PROXY_MODE");
+        else Deno.env.set("PROXY_MODE", previousProxy);
+      }
+    });
+  }
+
+  it("forwards the host-owned project broker before source loading and retires it on stop", async () => {
+    const previous = Deno.env.get("VERYFRONT_TRUST_FORWARDED_HEADERS");
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const adapter = createMockAdapter();
+    let served: Parameters<RuntimeAdapter["serve"]>[0] | undefined;
+    let calls = 0, closes = 0;
+    adapter.serve = (handler, options) => {
+      served = handler;
+      options.onListen?.({ hostname: "127.0.0.1", port: 0 });
+      return Promise.resolve({
+        stop: () => Promise.resolve(),
+        addr: { hostname: "127.0.0.1", port: 0 },
+      });
+    };
+    const server = await startProductionServerWithDependencies({
+      projectDir: "/production-project-run-broker",
+      port: 0,
+      adapter,
+      bootstrapResult: createBootstrap(adapter),
+      unhandledRejectionGuard: false,
+      projectRuns: {
+        handle(_req, context) {
+          calls++;
+          assertEquals(context.projectId, "project-id");
+          return Promise.resolve(Response.json({ success: true }));
+        },
+        close() {
+          closes++;
+          return Promise.resolve();
+        },
+      },
+    }, { bootstrap: () => Promise.reject(new Error("Unexpected bootstrap")) });
+    try {
+      await server.ready;
+      if (!served) throw new Error("Listener missing");
+      adapter.fs.readFile = () => {
+        throw new Error("Project source must not load");
+      };
+      const response = await served(
+        new Request("https://project.example.test/api/control-plane/runs/run-test/execute", {
+          method: "POST",
+          headers: {
+            "x-project-id": "project-id",
+            "x-project-slug": "project",
+            "x-token": "synthetic-token",
+          },
+          body: "{}",
+        }),
+      );
+      if (!(response instanceof Response)) throw new Error("Expected response");
+      assertEquals(response.status, 200);
+      assertEquals(calls, 1);
+      await response.body?.cancel();
+      await server.stop();
+      assertEquals(closes, 1);
+    } finally {
+      await server.stop();
+      if (previous === undefined) Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+      else Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", previous);
+    }
+  });
+
   it("passes deployment-owned managed routes through the production listener", async () => {
     const signed = await signedRequest();
     const adapter = createMockAdapter();

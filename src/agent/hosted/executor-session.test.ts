@@ -383,6 +383,29 @@ describe("hosted executor session", () => {
     });
   }
 
+  it("retains the explicit project-run profile through allocation", async () => {
+    const f = fixture({ request: { ...request, executionProfile: "project-runs" } });
+    const session = f.start();
+    try {
+      await session.ready;
+      assertEquals(session.binding?.executionProfile, "project-runs");
+    } finally {
+      await session.close("completed");
+      await f.peerClosed();
+    }
+  });
+  for (const profile of [undefined, "project-tools", "http"] as const) {
+    it(`refuses project-run allocation substituted with ${profile ?? "missing"} before connecting`, async () => {
+      const f = fixture({ request: { ...request, executionProfile: "project-runs" } });
+      if (profile === undefined) delete f.returned.binding.executionProfile;
+      else f.returned.binding.executionProfile = profile;
+      const session = f.start();
+      await assertRejects(() => session.ready);
+      await session.close();
+      assertEquals(f.calls.includes("connect"), false);
+    });
+  }
+
   it("retains the requested HTTP profile through allocation and retirement", async () => {
     const f = fixture({ request: { ...request, executionProfile: "http" } });
     const session = f.start();

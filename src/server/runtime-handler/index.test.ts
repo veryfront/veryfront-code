@@ -503,6 +503,61 @@ describe("server/runtime-handler/index", () => {
     assertEquals(requestTracker.getInFlightCount(), baseline);
   });
 
+  it("keeps project broker execution and response bodies in the shutdown drain", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const baseline = requestTracker.getInFlightCount();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let failure: Error | undefined;
+    const handler = createVeryfrontHandler("/owned-project-broker", createMockAdapter(), {
+      projectDir: "/owned-project-broker",
+      config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
+      projectRuns: {
+        async handle() {
+          entered.resolve();
+          await release.promise;
+          if (failure) throw failure;
+          return new Response(new ReadableStream<Uint8Array>());
+        },
+        close: () => Promise.resolve(),
+      },
+    });
+    const request = () =>
+      new Request("https://renderer/api/control-plane/runs/run-1/execute", {
+        method: "POST",
+        headers: {
+          "x-project-slug": "project",
+          "x-project-id": "project-id",
+          "x-token": "synthetic-source",
+          "x-forwarded-host": "project.production.example.com",
+          "x-environment": "production",
+        },
+      });
+    const pending = handler(request());
+    try {
+      await entered.promise;
+      assertEquals(requestTracker.getInFlightCount(), baseline + 1);
+      release.resolve();
+      const response = await pending;
+      assertEquals(requestTracker.getInFlightCount(), baseline + 1);
+      await response.body!.cancel();
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+      failure = new Error("private broker failure");
+      const refused = await handler(request());
+      assertEquals(refused.status, 503);
+      await refused.arrayBuffer();
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+      failure = new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+      const terminal = await handler(request());
+      assertEquals(terminal.status, 409);
+      assertEquals(await terminal.json(), { errorCode: "BROKER_RUN_NOT_ACTIVE" });
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+    } finally {
+      release.resolve();
+      Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+    }
+  });
+
   it("retains separate profiling sessions across interleaved request phases", async () => {
     const previousTiming = Deno.env.get("VERYFRONT_ENABLE_SERVER_TIMING");
     const entered = Promise.withResolvers<void>();

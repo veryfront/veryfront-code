@@ -128,6 +128,12 @@ function invalidOpenAIResponsesStream(
   });
 }
 
+function isOpenAIResponsesTerminalEventType(type: string | undefined): boolean {
+  return type === "response.completed" ||
+    type === "response.failed" ||
+    type === "response.incomplete";
+}
+
 function mergeOpenAIResponsesUsage(
   current: RuntimeUsage | undefined,
   payload: unknown,
@@ -773,23 +779,31 @@ export async function* streamOpenAIResponsesParts(
     if (sawDone) {
       throw invalidOpenAIResponsesStream(context, "stream contained data after its done marker");
     }
-    if (sawTerminalEvent) {
-      throw invalidOpenAIResponsesStream(context, "stream contained data after its terminal event");
-    }
     const record = readRecord(event);
+    const type = record && typeof record.type === "string" && record.type.length > 0
+      ? record.type
+      : undefined;
+
+    if (type === "keepalive") {
+      // Azure OpenAI interleaves these during quiet reasoning spans; they carry
+      // no output, so one that trails the terminal event is ignored as well.
+      return;
+    }
+    if (sawTerminalEvent) {
+      // A repeated terminal is a replay; anything else is a trailing event.
+      // The two have different owners, so each keeps its own classification.
+      throw invalidOpenAIResponsesStream(
+        context,
+        isOpenAIResponsesTerminalEventType(type)
+          ? "stream contained multiple terminal events"
+          : "stream contained data after its terminal event",
+      );
+    }
     if (!record) {
       throw invalidOpenAIResponsesStream(context, "event was not an object");
     }
-    const type = typeof record.type === "string" && record.type.length > 0
-      ? record.type
-      : undefined;
     if (!type) {
       throw invalidOpenAIResponsesStream(context, "event type was missing");
-    }
-
-    if (type === "keepalive") {
-      // Azure OpenAI interleaves these during quiet reasoning spans; they carry no output.
-      return;
     }
 
     if (type === "error") {
@@ -1657,14 +1671,7 @@ export async function* streamOpenAIResponsesParts(
       return;
     }
 
-    if (
-      type === "response.completed" ||
-      type === "response.failed" ||
-      type === "response.incomplete"
-    ) {
-      if (sawTerminalEvent) {
-        throw invalidOpenAIResponsesStream(context, "stream contained multiple terminal events");
-      }
+    if (isOpenAIResponsesTerminalEventType(type)) {
       if (outputItems.size > 0) {
         throw invalidOpenAIResponsesStream(
           context,

@@ -414,7 +414,9 @@ export function getAgentsAsTools(descriptions?: Record<string, string>): Record<
   for (const id of getAllAgentIds()) {
     const agent = getAgent(id);
     if (!agent) continue;
-    tools[id] = agentAsTool(agent, descriptions?.[id] ?? `Call ${id} agent`);
+    // The tool is registered under the agent's id, so a host that runs delegates
+    // as child runs must see that name on the delegate call.
+    tools[id] = agentAsTool(agent, descriptions?.[id] ?? `Call ${id} agent`, { toolName: id });
   }
 
   return tools;

@@ -12,7 +12,7 @@ import type { DiscoveryRuntimeModuleName } from "./runtime-modules.ts";
  * The Record type keeps the table honest: a new registered module without a
  * signature export is a type error.
  *
- * veryfront-issue-inbox#217: API routes import the middleware pipeline from
+ * API routes import the middleware pipeline from
  * "veryfront/middleware"; a compiled binary must register the right namespace
  * so the generated subpath shim re-exports MiddlewarePipeline instead of 500ing.
  */

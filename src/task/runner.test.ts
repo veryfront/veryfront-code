@@ -223,7 +223,6 @@ describe("src/task/runner", () => {
       assertStrictEquals(receivedSignal, controller.signal);
     });
 
-    // veryfront/veryfront-issue-inbox#2100
     it("exposes the 1-based attempt number as ctx.attempt, defaulting to 1", async () => {
       const attempts: Array<number | undefined> = [];
       const task = makeTask({

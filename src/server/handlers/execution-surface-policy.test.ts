@@ -17,7 +17,7 @@ import { fromFileUrl } from "#veryfront/compat/path";
  * adapter Proxy fixed in #3378 made the predicate answer `false` for exactly
  * the remote-filesystem projects it governs, so the gate never fired anywhere
  * it was wrong. Once the Proxy was corrected, markdown preview started
- * returning 503 on staging (veryfront-issue-inbox#376, #366).
+ * returning 503 on staging.
  *
  * Per-handler tests cannot catch this, because each one is individually
  * consistent. Only an inventory across surfaces can, so this test is the

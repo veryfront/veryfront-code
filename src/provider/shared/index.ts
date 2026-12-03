@@ -54,11 +54,17 @@ export {
 
 // Inline file parts: data URL payloads and actionable unsupported-input errors.
 export {
+  assertProviderFetchableFileUrl,
+  assertProviderFetchablePayloadFileUrls,
   fileInputBaseName,
   isImageFileInput,
+  type PayloadFileUrlReader,
+  type PayloadRecord,
   promptHasDocumentInput,
   readInlineFileData,
   readRemoteFileUrl,
+  readRemoteFileUrlPolicy,
+  type RemoteFileUrlPolicy,
   routesOpenAIDocumentInputToResponses,
   unsupportedFileInputError,
 } from "../runtime-loader/inline-file.ts";

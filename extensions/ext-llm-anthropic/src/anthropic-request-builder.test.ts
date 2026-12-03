@@ -3195,7 +3195,7 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
   });
 
   it("replays checkpoint-shaped signed thinking blocks byte-exact on the resume turn", () => {
-    // Shape delivered by a provider replay checkpoint (veryfront-issue-inbox#522):
+    // Shape delivered by a provider replay checkpoint:
     // on Opus 4.7+/Sonnet 5/Fable 5 the thinking text comes back empty and the
     // signature is the only carrier, so the rebuilt turn must echo the raw
     // blocks unchanged beside the tool_use they accompanied.

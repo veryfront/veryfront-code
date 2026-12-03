@@ -1153,7 +1153,7 @@ describe("load_skill orchestration contract", () => {
     // its input unchanged for any tool other than invoke_agent.
     //
     // So the clause must be conditional: a no-op when invoke_agent is absent,
-    // accurate when it is present. veryfront/veryfront-issue-inbox#411.
+    // accurate when it is present.
     assertStringIncludes(LOAD_SKILL_OVERRIDE_FORWARDING, "If veryfront__invoke_agent is available");
     assertEquals(
       LOAD_SKILL_OVERRIDE_FORWARDING.includes("the available delegation tool"),

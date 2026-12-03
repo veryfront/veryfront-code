@@ -20,12 +20,39 @@ export interface ContentContextProvider {
       updated_at?: string;
     }> | undefined
   >;
+  /**
+   * When the API last confirmed the listing `getFileList` just returned, as an
+   * epoch millisecond timestamp. Matched by array identity, so a listing the
+   * provider cannot vouch for -- or one replaced since it was returned --
+   * answers `undefined` and earns no absence authority.
+   */
+  getFileListVerifiedAt?: (files: readonly unknown[]) => number | undefined;
+  /**
+   * Start a forced listing read under the current request credential. The
+   * returned ticket names the credential's listing key and the snapshot the
+   * read started from; `undefined` means the listing cannot be published.
+   */
+  beginVerifiedFileList?: (
+    contentContext: ResolvedContentContext | null | undefined,
+  ) => VerifiedFileListTicket | undefined;
+  /**
+   * Publish a listing fetched under `ticket` as that credential's listing.
+   * Resolves `false`, publishing nothing, unless the credential, listing key
+   * and snapshot are still the ones the read started from.
+   */
+  publishVerifiedFileList?: (
+    ticket: VerifiedFileListTicket,
+    files: ProjectFile[],
+  ) => Promise<boolean>;
   hasCachedFileList?: () => Promise<boolean>;
   getSourceSnapshotVersion?: () => number | undefined;
   getSourceSnapshotIdentity?: () => string | undefined;
   isPersistentCacheInvalidated?: (prefix: string) => boolean;
   isReleaseBeingInvalidated?: (releaseId: string) => boolean;
 }
+
+/** Opaque handle from `beginVerifiedFileList`; only its issuer can read it. */
+export type VerifiedFileListTicket = object;
 
 interface FileListLogger {
   debug(message: string, context?: Record<string, unknown>): void;
@@ -56,7 +83,23 @@ function getSnapshotIdentity(ctx: ResolvedContentContext | null | undefined): st
   return `release:${ctx.projectSlug}:${ctx.releaseId ?? ""}`;
 }
 
-export async function loadAllProjectFiles({
+export interface VerifiedProjectFiles {
+  files: ProjectFile[];
+  /**
+   * When the API last confirmed `files`, or 0 when that is unknown (a listing
+   * served from a cache that does not record it). Only a known time may open
+   * an absence-authority window.
+   */
+  verifiedAt: number;
+}
+
+export async function loadAllProjectFiles(
+  options: LoadAllProjectFilesOptions,
+): Promise<ProjectFile[]> {
+  return (await loadVerifiedProjectFiles(options)).files;
+}
+
+export async function loadVerifiedProjectFiles({
   client,
   cache,
   contextProvider,
@@ -65,7 +108,7 @@ export async function loadAllProjectFiles({
   contentContext,
   snapshotRetryCount = 0,
   forceRefresh = false,
-}: LoadAllProjectFilesOptions): Promise<ProjectFile[]> {
+}: LoadAllProjectFilesOptions): Promise<VerifiedProjectFiles> {
   const snapshotVersion = contextProvider?.getSourceSnapshotVersion?.();
   const cacheStart = performance.now();
   const ctx = contentContext === undefined ? contextProvider?.getContentContext() : contentContext;
@@ -88,7 +131,13 @@ export async function loadAllProjectFiles({
       cacheMs,
       fileCount: adapterFiles.length,
     });
-    return adapterFiles as ProjectFile[];
+    const verifiedAt = contextProvider?.getFileListVerifiedAt?.(adapterFiles);
+    return {
+      files: adapterFiles as ProjectFile[],
+      verifiedAt: typeof verifiedAt === "number" && Number.isFinite(verifiedAt)
+        ? Math.min(verifiedAt, Date.now())
+        : 0,
+    };
   }
 
   const cacheKey = buildFileListCacheKey(ctx);
@@ -109,7 +158,8 @@ export async function loadAllProjectFiles({
       cacheMs,
       fileCount: cached.length,
     });
-    return cached;
+    // The fallback cache does not record when its listing was fetched.
+    return { files: cached, verifiedAt: 0 };
   }
 
   logger.warn("getAllFilesRaw - cache MISS, fetching from API", {
@@ -123,6 +173,11 @@ export async function loadAllProjectFiles({
     cacheKey,
   });
 
+  // A forced read may become its own credential's listing once it is known
+  // to be current; the ticket pins the credential and snapshot it started at.
+  const publication = forceRefresh ? contextProvider?.beginVerifiedFileList?.(ctx) : undefined;
+  // Date the listing by when the request started, never by when it returned.
+  const fetchStartedAt = Date.now();
   const files = await withRetryOnTransient(
     () =>
       isPublished
@@ -154,7 +209,7 @@ export async function loadAllProjectFiles({
       invalidated,
     });
     if (snapshotRetryCount < MAX_SNAPSHOT_RETRIES) {
-      return await loadAllProjectFiles({
+      return await loadVerifiedProjectFiles({
         client,
         cache,
         contextProvider,
@@ -172,9 +227,14 @@ export async function loadAllProjectFiles({
       cacheKey,
       snapshotRetryCount,
     });
-    return files;
+    return { files, verifiedAt: 0 };
   }
 
   if (!skipPersistentCache) cache.set(cacheKey, files);
-  return files;
+  if (publication !== undefined) {
+    // Without this, the refreshing credential's reads and directory listings
+    // keep answering from the listing this refresh just superseded.
+    await contextProvider?.publishVerifiedFileList?.(publication, files);
+  }
+  return { files, verifiedAt: fetchStartedAt };
 }

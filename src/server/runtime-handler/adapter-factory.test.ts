@@ -872,8 +872,8 @@ describe("adapter-factory", () => {
       // ctx.environmentName. Loading config without it selects a SECOND concrete adapter
       // whose per-instance snapshot generation can never match the config-bound marker,
       // so every preview document request fails with
-      // "the mutable source snapshot ... changed after request configuration was derived"
-      // (veryfront-issue-inbox#861). The preview source context carries no environment
+      // "the mutable source snapshot ... changed after request configuration was derived".
+      // The preview source context carries no environment
       // name, so it must come from the resolution options.
       const { adapter, calls } = createExtendedMockAdapter();
       // A snapshot-capable adapter, so the strict preview config path runs to completion

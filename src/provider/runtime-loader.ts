@@ -29,6 +29,7 @@ import {
   isImageFileInput,
   readInlineFileData,
   readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
   unsupportedFileInputError,
 } from "./runtime-loader/inline-file.ts";
 
@@ -221,6 +222,7 @@ export function readTextParts(
 
 function toOpenAICompatibleUserContent(
   parts: RuntimePromptUserContent,
+  fileUrlPolicy?: RemoteFileUrlPolicy,
 ): OpenAICompatibleUserContent {
   for (const part of parts) {
     if (part.type !== "text" && !isImageFileInput(part)) {
@@ -246,7 +248,7 @@ function toOpenAICompatibleUserContent(
     }
     // Inline data is validated; any other image URL must be remote.
     const url = readInlineFileData(part) === undefined
-      ? readRemoteFileUrl("Chat Completions", part)
+      ? readRemoteFileUrl("Chat Completions", part, fileUrlPolicy)
       : part.url;
     content.push({ type: "image_url", image_url: { url } });
   }
@@ -273,7 +275,10 @@ function incompatibleProviderReplayError(subject: "calls" | "results"): TypeErro
  */
 export function toOpenAICompatibleMessages(
   prompt: readonly ModelRuntimePromptMessage[],
-  options: { readonly preserveSystemMessages?: boolean } = {},
+  options: {
+    readonly preserveSystemMessages?: boolean;
+    readonly fileUrlPolicy?: RemoteFileUrlPolicy;
+  } = {},
 ): OpenAICompatibleChatMessage[] {
   const messages: OpenAICompatibleChatMessage[] = [];
 
@@ -292,7 +297,10 @@ export function toOpenAICompatibleMessages(
         break;
       }
       case "user":
-        messages.push({ role: "user", content: toOpenAICompatibleUserContent(message.content) });
+        messages.push({
+          role: "user",
+          content: toOpenAICompatibleUserContent(message.content, options.fileUrlPolicy),
+        });
         break;
       case "assistant": {
         let text = "";

@@ -42,8 +42,8 @@ const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
 /**
  * How long a production release keeps a discovery result that has per-file
  * errors. A release cannot change, so the errors are either a defect in the
- * release, which must not cost a full rediscovery on every run and resume
- * (veryfront-issue-inbox#1620), or a transient read failure, which the next
+ * release, which must not cost a full rediscovery on every run and resume,
+ * or a transient read failure, which the next
  * discovery after this window retries.
  */
 export const PRODUCTION_DISCOVERY_ERROR_RETRY_MS = 60_000;
@@ -339,7 +339,8 @@ export async function ensureProjectDiscovery(
         const { agentRegistry } = await import(
           "#veryfront/agent/composition/composition.ts"
         );
-        const { toolRegistry } = await import("#veryfront/tool/registry.ts");
+        const { clearMCPRegistry } = await import("#veryfront/mcp/registry.ts");
+        const { workflowRegistry } = await import("#veryfront/workflow/registry.ts");
 
         // Clear stale entries in a transaction-local copy. Concurrent runs keep
         // using the prior live registry until discovery succeeds and the staged
@@ -349,7 +350,11 @@ export async function ensureProjectDiscovery(
         // temporary URLs that the runtime's ESM module map cannot unload.
         clearTrackedAgents();
         agentRegistry.clear();
-        toolRegistry.clear();
+        // Tools, resources and prompts deleted from a running preview must stop
+        // resolving (agent starters would otherwise keep showing a deleted prompt),
+        // and so must deleted workflows. Mirrors the one-shot runtime path.
+        clearMCPRegistry();
+        workflowRegistry.clear();
 
         // Adapter generations are process-local: a freshly authorized adapter
         // can read identical bytes under a new version. Reuse compiled modules
@@ -375,8 +380,8 @@ export async function ensureProjectDiscovery(
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
         // side effects, such as reading fixtures by a CWD-relative path, on
-        // every agent turn (veryfront-issue-inbox#1620). The configured
-        // evalDirs still mark those directories as server-only elsewhere.
+        // every agent turn. The configured evalDirs still mark those
+        // directories as server-only elsewhere.
         await assertCurrent?.();
         const result = await discoverAll({ ...discoveryOptions, assertCurrent, evalDirs: [] });
         await assertCurrent?.();

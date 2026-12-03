@@ -326,8 +326,7 @@ jobs:
   # Sandbox worker generation and prepared-module encoding on the minimum
   # supported Node. Only Node 22/24 lack the Uint8Array proposal methods
   # (toHex/toBase64) whose use shipped the #732 defect class; the full node
-  # suite above covers Node 24, this leg pins the floor
-  # (veryfront-issue-inbox#751).
+  # suite above covers Node 24, this leg pins the floor.
 
   tests-node-sandbox:
     name: "tests (node sandbox, minimum Node)"
@@ -564,12 +563,12 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: javascript-typescript
           queries: security-and-quality
       - id: analyze
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           output: dist/codeql-results
           upload: never

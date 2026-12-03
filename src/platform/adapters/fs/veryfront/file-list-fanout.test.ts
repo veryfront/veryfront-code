@@ -3,10 +3,14 @@ import { resetSourceContentStore } from "./source-content-store.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
-import { buildFileCacheKeyPrefix, buildFileListCacheKey } from "./cache-keys.ts";
+import {
+  buildFileCacheKeyPrefix,
+  buildFileListCacheKey,
+  buildStatCacheKeyPrefix,
+} from "./cache-keys.ts";
 import { addPendingInvalidation, removePendingInvalidation } from "./invalidation-state.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
-import { runWithRequestContext } from "./request-context.ts";
+import { getCurrentRequestContext, runWithRequestContext } from "./request-context.ts";
 
 interface StubFile {
   path: string;
@@ -188,7 +192,332 @@ async function pokeSourceSnapshot(
   }
 }
 
-describe("file list fan-out (issue inbox#32)", () => {
+/**
+ * A release adapter shared by several credentials, as a proxy adapter is.
+ * `listPublishedFiles` counts listings per request credential and can be held
+ * open, so a test can land an invalidation while a refresh is in flight.
+ */
+async function createPublishedAdapter(files: StubFile[]): Promise<{
+  adapter: VeryfrontFSAdapter;
+  listings: Map<string, number>;
+  holdNextListing: () => { started: Promise<void>; release: () => void };
+}> {
+  const adapter = createAdapter({
+    veryfront: {
+      apiBaseUrl: "https://api.example.com",
+      apiToken: "test-token",
+      projectSlug: "test-project",
+      cache: { enabled: true },
+    },
+  });
+  const listings = new Map<string, number>();
+  let held: { started: () => void; gate: Promise<void> } | null = null;
+  const client = adapter.getClient() as unknown as {
+    initialize: () => Promise<void>;
+    getProjectSlug: () => string;
+    getProjectId: () => string | undefined;
+    getCachedProject: () => { provider: string; layout: string };
+    listPublishedFiles: () => Promise<Array<{ path: string; content?: string }>>;
+    searchFiles: () => Promise<Array<{ path: string }>>;
+  };
+  client.initialize = () => Promise.resolve();
+  client.getProjectSlug = () => "test-project";
+  client.getProjectId = () => "project-123";
+  client.getCachedProject = () => ({ provider: "veryfront", layout: "default" });
+  client.searchFiles = () => Promise.reject(new Error("a listing must answer, not a search"));
+  client.listPublishedFiles = async () => {
+    const token = getCurrentRequestContext()?.token ?? "";
+    listings.set(token, (listings.get(token) ?? 0) + 1);
+    const snapshot = files.map((file) => ({ ...file }));
+    const hold = held;
+    held = null;
+    if (hold) {
+      hold.started();
+      await hold.gate;
+    }
+    return snapshot;
+  };
+  adapter.setContentContext({
+    sourceType: "release",
+    projectSlug: "test-project",
+    releaseId: "release-1",
+  });
+  await adapter.initialize();
+  const internals = adapter as unknown as {
+    clearMemoryCaches: () => void;
+    cache: { clear: () => void };
+  };
+  internals.clearMemoryCaches();
+  internals.cache.clear();
+  resetSourceContentStore();
+  listings.clear();
+  return {
+    adapter,
+    listings,
+    holdNextListing: () => {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      held = { started: started.resolve, gate: gate.promise };
+      return { started: started.promise, release: () => gate.resolve() };
+    },
+  };
+}
+
+function asCredential<T>(token: string, fn: () => Promise<T>): Promise<T> {
+  return runWithRequestContext(
+    { projectSlug: "test-project", projectId: "project-123", token, releaseId: "release-1" },
+    fn,
+  );
+}
+
+interface PublicationInternals {
+  getCurrentFileListCacheKey: () => string | undefined;
+  cache: {
+    getAsync: (key: string) => Promise<StubFile[] | undefined>;
+    setAsync: (key: string, value: unknown) => Promise<void>;
+  };
+  statOps: {
+    contextProvider: {
+      getContentContext: () => unknown;
+      beginVerifiedFileList: (context: unknown) => object | undefined;
+      publishVerifiedFileList: (ticket: object, files: StubFile[]) => Promise<boolean>;
+    };
+  };
+}
+
+async function readsAs(
+  adapter: VeryfrontFSAdapter,
+  token: string,
+  path: string,
+): Promise<string | undefined> {
+  try {
+    return await asCredential(token, () => adapter.readTextFile(path));
+  } catch {
+    return undefined;
+  }
+}
+
+async function listsAs(
+  adapter: VeryfrontFSAdapter,
+  token: string,
+  dir: string,
+): Promise<string[]> {
+  const entries = await asCredential(token, () => adapter.readdir(dir));
+  return entries.map((entry) => entry.name).sort();
+}
+
+describe("published listing refresh", () => {
+  it("serves a refreshed listing to its own credential's reads and directories, never to another's", async () => {
+    const files: StubFile[] = [
+      { path: "pages/index.tsx", content: "export default 'index';" },
+      { path: "components/Old.tsx", content: "export const Old = 1;" },
+    ];
+    const { adapter, listings } = await createPublishedAdapter(files);
+
+    // Both credentials list the release before the late file appears.
+    for (const token of ["credential-a", "credential-b"]) {
+      assertEquals(await asCredential(token, () => adapter.exists("pages/index.tsx")), true);
+      assertEquals(await listsAs(adapter, token, "components"), ["Old.tsx"]);
+    }
+    assertEquals(listings.get("credential-a"), 1);
+    assertEquals(listings.get("credential-b"), 1);
+
+    files.push({ path: "components/Late.tsx", content: "export const Late = 1;" });
+
+    // Credential A's index was rebuilt from its cached listing, which carries
+    // no verified time, so its first absent probe refreshes once.
+    assertEquals(
+      await asCredential("credential-a", () => adapter.exists("components/Late.tsx")),
+      true,
+    );
+    assertEquals(listings.get("credential-a"), 2, "one verified refresh for credential A");
+    assertEquals(
+      await asCredential("credential-a", () => adapter.resolveFile("components/Late")),
+      "components/Late.tsx",
+    );
+    assertEquals(
+      await readsAs(adapter, "credential-a", "components/Late.tsx"),
+      "export const Late = 1;",
+      "the refreshing credential's reads must see the file its refresh found",
+    );
+    assertEquals(
+      await listsAs(adapter, "credential-a", "components"),
+      ["Late.tsx", "Old.tsx"],
+      "the refreshing credential's directory listing must see the refreshed listing",
+    );
+
+    // Credential B has not refreshed: A's listing must not answer B's reads.
+    assertEquals(
+      await readsAs(adapter, "credential-b", "components/Late.tsx"),
+      undefined,
+      "another credential must not read from this credential's refresh",
+    );
+    assertEquals(await listsAs(adapter, "credential-b", "components"), ["Old.tsx"]);
+    assertEquals(listings.get("credential-b"), 1, "B has not listed again yet");
+
+    // B's own refresh makes it visible to B.
+    assertEquals(
+      await asCredential("credential-b", () => adapter.exists("components/Late.tsx")),
+      true,
+    );
+    assertEquals(listings.get("credential-b"), 2, "one verified refresh for credential B");
+    assertEquals(
+      await readsAs(adapter, "credential-b", "components/Late.tsx"),
+      "export const Late = 1;",
+    );
+    assertEquals(await listsAs(adapter, "credential-b", "components"), ["Late.tsx", "Old.tsx"]);
+
+    // Switching back to A must not restore A's pre-refresh listing anywhere.
+    assertEquals(
+      await asCredential("credential-a", () => adapter.exists("components/Late.tsx")),
+      true,
+    );
+    assertEquals(
+      await readsAs(adapter, "credential-a", "components/Late.tsx"),
+      "export const Late = 1;",
+    );
+    assertEquals(await listsAs(adapter, "credential-a", "components"), ["Late.tsx", "Old.tsx"]);
+    assertEquals(
+      await asCredential("credential-a", () => adapter.exists("components/Missing.tsx")),
+      false,
+    );
+    assertEquals(listings.get("credential-a"), 2, "still one listing per credential per window");
+    assertEquals(listings.get("credential-b"), 2);
+  });
+
+  for (
+    const [superseder, supersede] of [
+      ["a poke clears memory", (adapter: VeryfrontFSAdapter) => {
+        (adapter as unknown as { clearMemoryCaches: () => void }).clearMemoryCaches();
+      }],
+      ["the adapter token changes", (adapter: VeryfrontFSAdapter) => {
+        adapter.setRequestToken("rotated-token");
+      }],
+    ] as const
+  ) {
+    it(`does not publish a refreshed listing when ${superseder} during its cache write`, async () => {
+      const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 'v1';" }];
+      const { adapter } = await createPublishedAdapter(files);
+      assertEquals(
+        await asCredential("credential-a", () => adapter.exists("pages/index.tsx")),
+        true,
+      );
+      const internals = adapter as unknown as PublicationInternals;
+      const provider = internals.statOps.contextProvider;
+      const setAsync = internals.cache.setAsync.bind(internals.cache);
+      const writeStarted = Promise.withResolvers<void>();
+      const releaseWrite = Promise.withResolvers<void>();
+      internals.cache.setAsync = async (key, value) => {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        await setAsync(key, value);
+      };
+
+      const refreshed = [...files, {
+        path: "components/Late.tsx",
+        content: "export const Late = 1;",
+      }];
+      const published = asCredential("credential-a", () => {
+        const ticket = provider.beginVerifiedFileList(provider.getContentContext());
+        return provider.publishVerifiedFileList(ticket!, refreshed);
+      });
+      await writeStarted.promise;
+      files[0] = { path: "pages/index.tsx", content: "export default 'v2';" };
+      supersede(adapter);
+      releaseWrite.resolve();
+      assertEquals(await published, false, "a listing superseded during its write is withdrawn");
+      internals.cache.setAsync = setAsync;
+
+      const keyA = await asCredential(
+        "credential-a",
+        () => Promise.resolve(internals.getCurrentFileListCacheKey()!),
+      );
+      assertEquals(await internals.cache.getAsync(keyA), undefined, "the landed write is removed");
+      assertEquals(
+        await readsAs(adapter, "credential-a", "pages/index.tsx"),
+        "export default 'v2';",
+        "a listing superseded during its write must not answer later reads",
+      );
+    });
+  }
+
+  it("does not let an older listing read overwrite a published refresh", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter, holdNextListing } = await createPublishedAdapter(files);
+    assertEquals(await asCredential("credential-a", () => adapter.exists("pages/index.tsx")), true);
+    assertEquals(await asCredential("credential-b", () => adapter.exists("pages/index.tsx")), true);
+
+    // A source refresh for A lists the release before the late file exists...
+    const held = holdNextListing();
+    const olderRead = asCredential("credential-a", () => adapter.refreshSourceSnapshot("older"));
+    await held.started;
+    files.push({ path: "components/Late.tsx", content: "export const Late = 1;" });
+
+    // ...and A's stat refresh, started later, publishes the newer listing first.
+    assertEquals(
+      await asCredential("credential-a", () => adapter.exists("components/Late.tsx")),
+      true,
+    );
+    assertEquals(
+      await readsAs(adapter, "credential-a", "components/Late.tsx"),
+      "export const Late = 1;",
+    );
+
+    held.release();
+    await olderRead;
+    assertEquals(
+      await readsAs(adapter, "credential-a", "components/Late.tsx"),
+      "export const Late = 1;",
+      "the older listing must stand down rather than replace the published one",
+    );
+    assertEquals(await listsAs(adapter, "credential-a", "components"), ["Late.tsx"]);
+  });
+
+  it("publishes a forced listing only for the credential that read it, once", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter } = await createPublishedAdapter(files);
+    const internals = adapter as unknown as PublicationInternals;
+    const provider = internals.statOps.contextProvider;
+    const refreshed = [...files, {
+      path: "components/Late.tsx",
+      content: "export const Late = 1;",
+    }];
+    const ticket = await asCredential(
+      "credential-a",
+      () => Promise.resolve(provider.beginVerifiedFileList(provider.getContentContext())),
+    );
+    assertEquals(typeof ticket, "object");
+
+    assertEquals(
+      await asCredential(
+        "credential-b",
+        () => provider.publishVerifiedFileList(ticket!, refreshed),
+      ),
+      false,
+      "a listing read under credential A must never become credential B's",
+    );
+    const keyB = await asCredential(
+      "credential-b",
+      () => Promise.resolve(internals.getCurrentFileListCacheKey()!),
+    );
+    assertEquals(await internals.cache.getAsync(keyB), undefined);
+    assertEquals(
+      await asCredential(
+        "credential-a",
+        () => provider.publishVerifiedFileList(ticket!, refreshed),
+      ),
+      false,
+      "a ticket is spent by its first publish attempt",
+    );
+    assertEquals(
+      await asCredential("credential-a", () => provider.publishVerifiedFileList({}, refreshed)),
+      false,
+      "a ticket this adapter did not issue publishes nothing",
+    );
+  });
+});
+
+describe("file list fan-out", () => {
   it("reuses the listing fetched during initialization when cache storage retains nothing", async () => {
     const files: StubFile[] = [
       { path: "pages/index.tsx", content: "export default 'initialized';" },
@@ -1112,5 +1441,107 @@ describe("file list fan-out (issue inbox#32)", () => {
       1,
       "only poke ingestion lists; the read reuses that listing",
     );
+  });
+
+  it("keeps branch absence authority when the listing comes from the cache", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter, counts } = await createDraftAdapter(files);
+    const internals = adapter as unknown as {
+      cache: { set: (key: string, value: unknown) => void };
+      getCurrentFileListCacheKey: () => string | undefined;
+      statOps: { isIndexAuthoritative(): boolean };
+    };
+    // Written by another credential or another pod: cached, never retained here.
+    internals.cache.set(
+      internals.getCurrentFileListCacheKey()!,
+      files.map((file) => ({ ...file })),
+    );
+
+    assertEquals(await adapter.exists("components/Missing.tsx"), false);
+    assertEquals(await adapter.exists("components/Other.tsx"), false);
+    assertEquals(internals.statOps.isIndexAuthoritative(), true);
+    assertEquals(counts.listingRequests, 0, "absent branch probes must not search or relist");
+  });
+
+  it("dates only its own retained listing, from when the fetch started", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter } = await createDraftAdapter(files);
+    const client = adapter.getClient() as unknown as {
+      listAllFiles: () => Promise<Array<{ path: string; content?: string }>>;
+    };
+    const listAllFiles = client.listAllFiles;
+    let fetchCalledAt = 0;
+    client.listAllFiles = async () => {
+      fetchCalledAt = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return await listAllFiles();
+    };
+    const internals = adapter as unknown as {
+      clearRetainedFileList: () => void;
+      statOps: {
+        contextProvider: {
+          getFileList: () => Promise<Array<{ path: string }> | undefined>;
+          getFileListVerifiedAt: (files: readonly unknown[]) => number | undefined;
+        };
+      };
+    };
+    const provider = internals.statOps.contextProvider;
+
+    const warmed = await provider.getFileList();
+    assertEquals(Array.isArray(warmed), true, "the warmup must return a listing");
+    const verifiedAt = provider.getFileListVerifiedAt(warmed!);
+    assertEquals(typeof verifiedAt, "number", "the retained warmup listing is dated");
+    assertEquals(
+      verifiedAt! <= fetchCalledAt,
+      true,
+      "the listing is confirmed as of the fetch start, not when it was applied",
+    );
+    assertEquals(
+      provider.getFileListVerifiedAt(warmed!.map((file) => ({ ...file }))),
+      undefined,
+      "an equal listing the adapter did not retain is not vouched for",
+    );
+
+    internals.clearRetainedFileList();
+    const cached = await provider.getFileList();
+    assertEquals(Array.isArray(cached), true, "the listing is still cached");
+    assertEquals(
+      provider.getFileListVerifiedAt(cached!),
+      undefined,
+      "a listing read back from the cache has no verified time",
+    );
+  });
+
+  it("deletes the stat prefix inside a resolution drop on changed refreshes and warmups", async () => {
+    const files: StubFile[] = [{ path: "pages/index.tsx", content: "export default 1;" }];
+    const { adapter } = await createDraftAdapter(files);
+    const statPrefix = buildStatCacheKeyPrefix(adapter.getContentContext());
+    const internals = adapter as unknown as {
+      cache: { deleteByPrefixAsync: (prefix: string) => Promise<number>; clear: () => void };
+      clearRetainedFileList: () => void;
+      statOps: { resolveDropsInFlight: number };
+    };
+    const dropsInFlight: number[] = [];
+    const deleteByPrefixAsync = internals.cache.deleteByPrefixAsync.bind(internals.cache);
+    internals.cache.deleteByPrefixAsync = (prefix) => {
+      if (prefix.startsWith(statPrefix)) dropsInFlight.push(internals.statOps.resolveDropsInFlight);
+      return deleteByPrefixAsync(prefix);
+    };
+
+    // A warmup records the first snapshot; a refresh that finds an edit drops.
+    assertEquals(await adapter.readTextFile("pages/index.tsx"), "export default 1;");
+    files[0] = { path: "pages/index.tsx", content: "export default 2;" };
+    await adapter.refreshSourceSnapshot("changed-refresh");
+    assertEquals(dropsInFlight.length > 0, true, "a changed refresh deletes the stat prefix");
+    assertEquals(dropsInFlight.every((count) => count > 0), true, "inside dropCachedResolutions");
+
+    // A warmup that finds an edit after the listing expired drops as well.
+    dropsInFlight.length = 0;
+    internals.clearRetainedFileList();
+    internals.cache.clear();
+    files[0] = { path: "pages/index.tsx", content: "export default 3;" };
+    assertEquals(await adapter.readTextFile("pages/index.tsx"), "export default 3;");
+    assertEquals(dropsInFlight.length > 0, true, "a changed warmup deletes the stat prefix");
+    assertEquals(dropsInFlight.every((count) => count > 0), true, "inside dropCachedResolutions");
   });
 });

@@ -924,7 +924,7 @@ describe("agent/conversation-run-chunk-mirror", () => {
       globalThis.fetch = originalFetch;
     }
   });
-  // veryfront-issue-inbox#743: deleting a project cancels its in-flight runs, so
+  // Deleting a project cancels its in-flight runs, so
   // the next append is rejected with `Cannot append external events to a terminal
   // run`. That is a clean stop: warn once, record the reason finalization keys on,
   // and never log at error level.
@@ -1240,14 +1240,13 @@ describe("agent/conversation-run-chunk-mirror", () => {
     );
   });
 
-  // VERYFRONT-AGENT-3 (veryfront-issue-inbox#821): the threshold added for the
-  // first incident stopped the first four retries from paging, but every
-  // attempt at or past the threshold still logged at error level. Retry
-  // backoff caps at ~5s, so one persistent append outage resumes emitting a
-  // Sentry error every ~5s per active run once the streak reaches five.
-  // Escalation must fire once per failure streak; the remaining attempts in
-  // the same streak stay at warn. A successful flush ends the streak, so the
-  // next persistent outage must escalate again.
+  // The threshold added for the first incident stopped the first four retries
+  // from paging, but every attempt at or past the threshold still logged at
+  // error level. Retry backoff caps at ~5s, so one persistent append outage
+  // resumes emitting a Sentry error every ~5s per active run once the streak
+  // reaches five. Escalation must fire once per failure streak; the remaining
+  // attempts in the same streak stay at warn. A successful flush ends the
+  // streak, so the next persistent outage must escalate again.
   it("escalates a persistent retry streak to error once, not on every attempt", async () => {
     const logs: Array<{ level: "warn" | "error"; message: string; consecutiveFailures: unknown }> =
       [];

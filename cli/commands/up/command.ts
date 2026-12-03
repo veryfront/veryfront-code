@@ -22,6 +22,7 @@ import {
   inferProjectSlugFromDirectory,
   resolveOrCreateProject,
 } from "#cli/shared/project-resolution";
+import { offerStaleLinkRecovery } from "./stale-link-recovery.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
   createDeployProject,
@@ -114,6 +115,13 @@ async function analyzeDirectory(
 export interface UpDependencies {
   /** Deploy Execution override for tests; production uses createDeployProject(). */
   deployProject?: DeployProject;
+  /**
+   * Whether a person can answer a question right now. Production asks only in
+   * an interactive terminal; tests stand in for that terminal.
+   */
+  canPrompt?: () => boolean;
+  /** Reads one answer from that person; production uses promptUser(). */
+  prompt?: (question: string) => Promise<string>;
 }
 
 /**
@@ -418,6 +426,22 @@ export async function upCommand(
     });
   } catch (error) {
     deploySpinner.stop();
+    const recovery = await offerStaleLinkRecovery(error, {
+      projectDir,
+      config: context.type === "has-project" ? context.config : null,
+      sourceUploaded,
+      unattended: jsonOutput || dryRun || force,
+    }, {
+      canPrompt: dependencies.canPrompt ?? (() => isInteractive() && isTTY()),
+      prompt: dependencies.prompt ?? promptUser,
+    });
+    if (recovery === "linked") return;
+    if (recovery === "unlinked") {
+      console.log();
+      // The rerun creates a project for the unlinked folder. Recovery is
+      // offered once per invocation, so it never asks again.
+      return await upCommand(options, env, { ...dependencies, canPrompt: () => false });
+    }
     throw describeUpFailure(error, { projectSlug, projectCreated, sourceUploaded });
   }
   deploySpinner.stop();
@@ -472,9 +496,8 @@ export async function upCommand(
     return;
   }
 
-  // The probe cannot yet tell the pushed source from the previous one
-  // (veryfront/veryfront-issue-inbox#1457), so the output never claims the
-  // new code is live.
+  // The probe cannot yet tell the pushed source from the previous one, so the
+  // output never claims the new code is live.
   logSuccess(`Pushed ${result.projectSlug} to Preview`);
   console.log();
   console.log(`  Studio:  ${brand(studioUrl)}`);

@@ -1271,7 +1271,7 @@ jobs:
     );
     // Runner images route the archive through `mirror+file:` lists whose
     // first entry is the azure mirror; rewriting only the sources files left
-    // that mirror in charge when it throttled .deb downloads (inbox #2483).
+    // that mirror in charge when it throttled .deb downloads.
     assertStringIncludes(aptSetup, "mirror\\+file:");
     assertStringIncludes(
       aptSetup,

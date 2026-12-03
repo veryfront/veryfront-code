@@ -594,7 +594,7 @@ export async function resolveAdapter(
               // runInProjectFilesystemContext. The preview source context carries no
               // environment name, and reading only it selected a second concrete adapter
               // whose per-instance snapshot generation could never match the
-              // config-bound marker (veryfront-issue-inbox#861).
+              // config-bound marker.
               environmentName: hosted.sourceContext.environmentName ??
                 opts.environmentName ?? null,
             },

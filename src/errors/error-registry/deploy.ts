@@ -154,13 +154,13 @@ export const BRANCH_NOT_FOUND = defineError({
  * The local link in `.veryfront/project.json` names a project the control
  * plane will not hand back. The link records no owning account, so a deleted
  * project and one owned by a different account are indistinguishable here, so
- * the CLI's detail names both. Reserved for the local link: any other project
- * reference is misdirected by a suggestion to delete this file.
+ * the CLI's detail names both. Reserved for the local link, including a
+ * veryfront.json projectSlug that `up` or `push` wrote with it: any other
+ * project reference is misdirected by a suggestion to delete this file.
  *
- * This classifies the dead-end; it does not recover from it. Teaching
- * `veryfront up` to re-link or create a project for the signed-in account, and
- * adding `veryfront link <slug>` so the remedy is not "delete a dotfile", is
- * veryfront-issue-inbox#1551.
+ * In an interactive terminal `veryfront up` recovers by asking whether to link
+ * an existing project or create a new one. Everywhere else, including CI, the
+ * command fails with this error, and `veryfront link <slug>` is the remedy.
  */
 export const PROJECT_LINK_STALE = defineError({
   slug: "project-link-stale",
@@ -175,8 +175,12 @@ export const PROJECT_LINK_STALE = defineError({
   // so one static string serves every raise site; unlinking is what is true at
   // all of them, and `push` completes the remedy on its own
   // (createMissingReference: true, then shouldPersistProjectLink re-links).
+  // `veryfront link` only rewrites the link, so it is safe to name here too.
+  // Removing the link alone is not enough: `up` and `push` write the same slug
+  // to veryfront.json, which outranks the link, so the next push would look up
+  // the dead slug again. The remedy names both files.
   suggestion:
-    "Run veryfront whoami to check which account is signed in, or remove .veryfront/project.json to unlink this directory and let veryfront push create and link a project for the signed-in account",
+    "Run veryfront whoami to check which account is signed in, then run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, delete .veryfront/project.json and the matching projectSlug in veryfront.json, then run veryfront push",
   exitCode: 1,
 });
 

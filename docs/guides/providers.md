@@ -647,6 +647,16 @@ not add model capabilities. The check covers stored chat history too, so a
 conversation with a document attachment needs a document-capable model on every
 later turn.
 
+The provider fetches a file URL from its own network, so a document or image
+URL on a loopback or private-network host, such as `localhost`, `127.0.0.1`,
+`10.0.0.5`, or a `.internal` name, also fails before inference. This covers
+Anthropic `messages` and Google `contents` passed in `providerOptions`. Send
+such a file as inline data with `fileFromBytes`. When a provider runtime that you
+create calls an endpoint on the network that serves those URLs, set
+`allowPrivateNetworkFileUrls: true` in the provider config passed to
+`createModel`, `createResponses`, or `createDecisions`. Only the value `true`
+turns the check off.
+
 `maxBytes` limits one file before encoding. Hosted durable runs record each
 model call, and a record over 10 MiB refuses the call, so keep inline files well
 below that after base64 encoding. Use `planFileParts`

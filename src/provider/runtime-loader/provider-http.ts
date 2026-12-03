@@ -1628,7 +1628,7 @@ export async function requestStream(options: {
       // Ownership transfers only once the wrapped stream exists: a throw from
       // `streamWithCleanup` (getReader() on an unreadable body) leaves nothing
       // to call deadline.dispose(), so the finally below must still do it or
-      // the caller-signal abort listener leaks (veryfront-issue-inbox#750).
+      // the caller-signal abort listener leaks.
       streamOwnsDeadline = true;
       return stream;
     } catch (error) {
@@ -1649,8 +1649,8 @@ export async function requestStream(options: {
           // an internal clamp no configuration contains. Always report the
           // configured deadline (the first attempt runs on it unchanged), and
           // once a replay has happened report the whole wait. Reporting the
-          // clamp instead reintroduces the undiagnosable error that
-          // veryfront-issue-inbox#710 was filed to remove.
+          // clamp instead reintroduces the undiagnosable error this report
+          // exists to remove.
           timeoutMs: headersTimeoutMs,
           elapsedMs: retryCount === 0
             ? monotonicMilliseconds() - startedAt

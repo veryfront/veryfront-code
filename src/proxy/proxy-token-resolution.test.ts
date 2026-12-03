@@ -140,7 +140,7 @@ describe("proxy/proxy-token-resolution", () => {
     // `veryfront up` probes a protected Preview with a token the API minted for
     // the gate. The API refuses that token as a session, so forwarding it as the
     // preview's project credential failed the render with 401 after the gate
-    // had already let it through (veryfront/veryfront-issue-inbox#4301).
+    // had already let it through.
     const environmentAccessToken = fakeJwt({
       userId: "user-1",
       projectId: "project-1",

@@ -99,12 +99,12 @@ function throwDenoBindError(error: unknown, hostname: string, port: number): nev
   // `Deno.serve()` throws synchronously when the address cannot be bound, and
   // the raw `AddrInUse: Address already in use (os error 98)` carried no
   // hostname or port -- so an operator saw which process died but not which
-  // address collided (veryfront-issue-inbox#806).
+  // address collided.
   //
   // A bind hostname that fails DNS resolution throws the same way, and the
   // raw `failed to lookup address information: ...` reached Sentry as an
-  // unhandled error with no port and no classification
-  // (veryfront-issue-inbox#810). The message deliberately does not contain
+  // unhandled error with no port and no classification.
+  // The message deliberately does not contain
   // the canonical in-use phrase: retrying other ports cannot fix a
   // resolution fault, so the dev server's port fallback must not trigger.
   if (isAddressResolutionError(error)) {

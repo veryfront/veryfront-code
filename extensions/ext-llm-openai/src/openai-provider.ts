@@ -38,6 +38,7 @@ import {
   readGatewayBillingMode,
   readGatewayUsageCosts,
   readRecord,
+  readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
   routesOpenAIDocumentInputToResponses,
@@ -102,6 +103,12 @@ export interface OpenAIRuntimeConfig {
   /** Provider identity for OpenAI request defaults. Defaults to `name` in low-level factories. */
   providerName?: string;
   chatRequestCapabilities?: OpenAIChatRequestCapabilities;
+  /**
+   * Send document and image URLs on private-network or loopback hosts to the
+   * provider. Off by default; set `true` only when the provider endpoint runs
+   * on the network that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -1076,6 +1083,7 @@ export function createOpenAIModelRuntime(
         false,
         warnings,
         config.chatRequestCapabilities,
+        readRemoteFileUrlPolicy(config),
       );
       return requestJson({
         url,
@@ -1107,6 +1115,7 @@ export function createOpenAIModelRuntime(
         true,
         warnings,
         config.chatRequestCapabilities,
+        readRemoteFileUrlPolicy(config),
       );
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
       try {
@@ -1170,6 +1179,7 @@ export function createOpenAIResponsesRuntime(
         options,
         false,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const webSearchToolName = resolveOpenAIWebSearchDescriptor(options.tools)?.name;
       return requestJson({
@@ -1205,6 +1215,7 @@ export function createOpenAIResponsesRuntime(
         options,
         true,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const webSearchToolName = resolveOpenAIWebSearchDescriptor(options.tools)?.name;
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
@@ -1462,6 +1473,7 @@ export class OpenAIProvider implements LLMProvider {
           : {}),
         preserveSystemMessages: config.openAIChatPreserveSystemMessages === true,
       },
+      allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
       fetch: config.fetch,
     };
     const responsesRuntime = createOpenAIResponsesRuntime(
@@ -1513,6 +1525,7 @@ export class OpenAIProvider implements LLMProvider {
         baseURL: config.baseURL,
         name: getOpenAIProviderLabel(config),
         providerName: getLLMOpenAIProviderName(config),
+        allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },
       modelId,

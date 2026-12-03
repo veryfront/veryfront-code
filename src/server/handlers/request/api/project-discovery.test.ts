@@ -35,7 +35,11 @@ import {
   PRODUCTION_DISCOVERY_ERROR_RETRY_MS,
 } from "./project-discovery.ts";
 import { agentRegistry } from "#veryfront/agent/composition/composition.ts";
+import { getRuntimeAgentPublicMetadata } from "#veryfront/channels/control-plane.ts";
+import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
+import { resourceRegistry } from "#veryfront/resource/registry.ts";
+import { workflowRegistry, workflowRegistryInternal } from "#veryfront/workflow/registry.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import {
   __registerLogRecordEmitter,
@@ -234,7 +238,7 @@ describe(
     });
 
     it("discovers primitives in a shared runtime once the host grants execution", async () => {
-      // Regression for issue-inbox#356: agent chat 500'd on every hosted project
+      // Regression: agent chat 500'd on every hosted project
       // with agents/*.ts because this guard ignored the host-execution
       // capability that the rest of the execution surfaces already honor.
       const ctx = createHandlerContext("/granted-project", "granted", "preview");
@@ -309,6 +313,106 @@ describe(
       const updatedAgent = getAgent(agentId);
       assertExists(updatedAgent);
       assertEquals(updatedAgent.config.system, "SECOND");
+    });
+
+    it("drops prompts, resources and workflows deleted from a running preview on rediscovery", async () => {
+      agentRegistry.clearAll();
+      toolRegistryInternal.clearAll();
+      promptRegistryInternal.clearAll();
+      resourceRegistry.clearAll();
+      workflowRegistryInternal.clearAll();
+
+      try {
+        const ctx = createHandlerContext("/deleted-prompt", "deleted-prompt", "preview");
+        const agentPath = `${ctx.projectDir}/agents/starter-agent.ts`;
+        const promptPath = (id: string) => `${ctx.projectDir}/prompts/${id}.ts`;
+        const resourcePath = (id: string) => `${ctx.projectDir}/resources/${id}.ts`;
+        const workflowPath = (id: string) => `${ctx.projectDir}/workflows/${id}.ts`;
+        const promptSource = (suggestion: string) =>
+          [
+            'import { prompt } from "veryfront/prompt";',
+            "",
+            "export default prompt({",
+            '  description: "Starter",',
+            '  content: "Body",',
+            `  suggestion: "${suggestion}",`,
+            "});",
+            "",
+          ].join("\n");
+        const resourceSource = (pattern: string) =>
+          [
+            'import { defineSchema } from "veryfront/schemas";',
+            'import { resource } from "veryfront/resource";',
+            "",
+            "export default resource({",
+            `  pattern: "${pattern}",`,
+            '  description: "Doc",',
+            "  paramsSchema: defineSchema((v) => v.object({}))(),",
+            "  load: () => ({ ok: true }),",
+            "});",
+            "",
+          ].join("\n");
+        const workflowSource = (id: string) =>
+          [
+            'import { step, workflow } from "veryfront/workflow";',
+            "",
+            "export default workflow({",
+            `  id: "${id}",`,
+            '  steps: [step("a", { tool: "noop" })],',
+            "});",
+            "",
+          ].join("\n");
+        await ctx.adapter.fs.writeFile(
+          agentPath,
+          [
+            'import { agent } from "veryfront/agent";',
+            "",
+            "export default agent({",
+            '  id: "starter-agent",',
+            '  system: "Starters",',
+            '  suggestions: [{ type: "prompt", id: "kept" }, { type: "prompt", id: "removed" }],',
+            "});",
+            "",
+          ].join("\n"),
+        );
+        await ctx.adapter.fs.writeFile(promptPath("kept"), promptSource("Keep me"));
+        await ctx.adapter.fs.writeFile(promptPath("removed"), promptSource("Remove me"));
+        await ctx.adapter.fs.writeFile(resourcePath("kept"), resourceSource("/kept"));
+        await ctx.adapter.fs.writeFile(resourcePath("removed"), resourceSource("/removed"));
+        await ctx.adapter.fs.writeFile(workflowPath("kept"), workflowSource("kept-flow"));
+        await ctx.adapter.fs.writeFile(workflowPath("removed"), workflowSource("removed-flow"));
+
+        const starterIds = async () => {
+          const agent = getAgent("starter-agent");
+          assertExists(agent);
+          const metadata = await getRuntimeAgentPublicMetadata("starter-agent", agent);
+          return metadata.suggestions?.suggestions.map((suggestion) =>
+            "id" in suggestion ? suggestion.id : undefined
+          );
+        };
+
+        const discovered = await ensureProjectDiscovery(ctx);
+        assertEquals(discovered.errors, []);
+        assertEquals(promptRegistry.getAllIds().sort(), ["kept", "removed"]);
+        assertEquals(resourceRegistry.getAllIds().sort(), ["kept", "removed"]);
+        assertEquals(workflowRegistry.getAllIds().sort(), ["kept-flow", "removed-flow"]);
+        assertEquals(await starterIds(), ["kept", "removed"]);
+
+        await ctx.adapter.fs.remove(promptPath("removed"));
+        await ctx.adapter.fs.remove(resourcePath("removed"));
+        await ctx.adapter.fs.remove(workflowPath("removed"));
+        const rediscovered = await ensureProjectDiscovery(ctx);
+
+        assertEquals([...rediscovered.prompts.keys()], ["kept"]);
+        assertEquals(promptRegistry.getAllIds(), ["kept"]);
+        assertEquals(resourceRegistry.getAllIds(), ["kept"]);
+        assertEquals(workflowRegistry.getAllIds(), ["kept-flow"]);
+        assertEquals(await starterIds(), ["kept"]);
+      } finally {
+        promptRegistryInternal.clearAll();
+        resourceRegistry.clearAll();
+        workflowRegistryInternal.clearAll();
+      }
     });
 
     it("reuses unchanged preview primitive modules across requests", async () => {
@@ -1921,7 +2025,7 @@ describe(
       );
       await writeAgentFile(ctx, "run-path-agent", "RUN");
       // Evals may read project files at import time, which fails where the
-      // process CWD is not the project root (veryfront-issue-inbox#1620).
+      // process CWD is not the project root.
       await ctx.adapter.fs.writeFile(
         `${ctx.projectDir}/evals/reads-fixture.eval.ts`,
         "throw new Error(\"ENOENT: no such file or directory, open 'knowledge/x.md'\");\n",

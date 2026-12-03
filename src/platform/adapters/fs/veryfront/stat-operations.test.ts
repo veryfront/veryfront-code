@@ -6,10 +6,15 @@ import type { ProjectFile, VeryfrontApiClient } from "../../veryfront-api-client
 import { FileCache } from "../cache/file-cache.ts";
 import type { ContentContextProvider } from "./file-list-access.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
+import type { ResolvedContentContext } from "./types.ts";
 import { StatOperations } from "./stat-operations.ts";
 import { buildStatCacheKeyPrefix } from "./cache-keys.ts";
 import { getCurrentRequestContext, runWithRequestContext } from "./request-context.ts";
 import { scopeFileOperationCacheKeyPrefix } from "#veryfront/cache/keys/builders/file.ts";
+import {
+  getRequestCacheContext,
+  runWithCacheBatching,
+} from "#veryfront/cache/request-cache-batcher.ts";
 
 function createMockClient(overrides: Record<string, unknown> = {}): VeryfrontApiClient {
   return {
@@ -31,6 +36,93 @@ function makeFile(path: string, opts: Partial<ProjectFile> = {}): ProjectFile {
   } as ProjectFile;
 }
 
+/**
+ * Models a distributed cache's request-scoped tier: each request keeps what it
+ * read or wrote for its whole lifetime, and a prefix deletion clears only the
+ * deleting request's copy before it reaches the shared tier. A held deletion
+ * leaves the shared tier holding its old values, as an in-flight backend
+ * deletion would.
+ */
+class RequestHeldFileCache extends FileCache {
+  private readonly held = new WeakMap<object, Map<string, unknown>>();
+  private deletionGate: Promise<void> | null = null;
+  private markDeletionStarted: (() => void) | null = null;
+  deletionStarted: Promise<void> = Promise.resolve();
+
+  holdDeletions(): () => void {
+    let release: () => void = () => {};
+    this.deletionGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.deletionStarted = new Promise<void>((resolve) => {
+      this.markDeletionStarted = resolve;
+    });
+    return () => {
+      this.deletionGate = null;
+      release();
+    };
+  }
+
+  private view(): Map<string, unknown> | undefined {
+    const requestCache = getRequestCacheContext();
+    if (!requestCache) return undefined;
+    let view = this.held.get(requestCache);
+    if (!view) {
+      view = new Map();
+      this.held.set(requestCache, view);
+    }
+    return view;
+  }
+
+  override async getAsync<T>(key: string): Promise<T | undefined> {
+    const view = this.view();
+    if (view?.has(key)) return view.get(key) as T;
+    const value = await super.getAsync<T>(key);
+    if (value !== undefined) view?.set(key, value);
+    return value;
+  }
+
+  override set<T>(key: string, value: T): void {
+    super.set(key, value);
+    this.view()?.set(key, value);
+  }
+
+  override async deleteByPrefixAsync(prefix: string): Promise<number> {
+    const view = this.view();
+    for (const key of [...(view?.keys() ?? [])]) {
+      if (key.startsWith(prefix)) view?.delete(key);
+    }
+    const gate = this.deletionGate;
+    if (gate) {
+      this.markDeletionStarted?.();
+      await gate;
+    }
+    return await super.deleteByPrefixAsync(prefix);
+  }
+}
+
+const releaseContext: ResolvedContentContext = {
+  sourceType: "release",
+  projectSlug: "test",
+  releaseId: "release-1",
+};
+
+function createReleaseProviderWithLateFile(files: ProjectFile[]): ContentContextProvider {
+  return {
+    isProductionMode: () => true,
+    getReleaseId: () => "release-1",
+    getContentContext: () => ({
+      sourceType: "release",
+      projectSlug: "test",
+      releaseId: "release-1",
+    }),
+    getFileList: () => Promise.resolve(files),
+    getFileListVerifiedAt: () => Date.now(),
+    hasCachedFileList: () => Promise.resolve(true),
+    isPersistentCacheInvalidated: () => false,
+  };
+}
+
 function createBranchContextWithFiles(files: ProjectFile[]): ContentContextProvider {
   return {
     isProductionMode: () => false,
@@ -50,10 +142,11 @@ function createStatOps(
   client: VeryfrontApiClient = createMockClient(),
   pathNormalizer: PathNormalizer = new PathNormalizer(),
   contextProvider?: ContentContextProvider,
+  cacheTtlMs = 1000,
 ): StatOperations {
   return new StatOperations(
     client,
-    new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
+    new FileCache({ enabled: true, ttl: cacheTtlMs, maxSize: 100 }),
     pathNormalizer,
     contextProvider,
   );
@@ -89,6 +182,7 @@ describe("StatOperations", () => {
             }
             return Promise.resolve(files);
           },
+          getFileListVerifiedAt: () => Date.now(),
           isPersistentCacheInvalidated: () => false,
         },
       );
@@ -135,6 +229,7 @@ describe("StatOperations", () => {
               releaseId: "release-1",
             }),
             getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            getFileListVerifiedAt: () => Date.now(),
             isPersistentCacheInvalidated: () => false,
           },
         );
@@ -157,7 +252,13 @@ describe("StatOperations", () => {
         assertEquals(await request("token-b", "other.tsx").catch((error) => error), currentError);
         assertEquals(currentCalls, 1, "backoff retains the original scoped error");
         assertEquals((await request("token-c", "pages/index.tsx")).isFile, true);
-        assertEquals(statOps.isIndexAuthoritative(), true);
+        assertEquals(
+          await runWithRequestContext(
+            { projectSlug: "test", token: "token-c", releaseId: "release-1" },
+            () => Promise.resolve(statOps.isIndexAuthoritative()),
+          ),
+          true,
+        );
       } finally {
         oldRefresh.resolve([]);
         await pending;
@@ -367,6 +468,7 @@ describe("StatOperations", () => {
             }),
             getFileList: () =>
               Promise.resolve([makeFile(`${getCurrentRequestContext()?.token}.tsx`)]),
+            getFileListVerifiedAt: () => Date.now(),
             isPersistentCacheInvalidated: () => false,
           },
         );
@@ -392,6 +494,596 @@ describe("StatOperations", () => {
         Date.now = originalNow;
       }
     });
+
+    it("drops cached not-found resolutions when a refresh finds new files", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        let listings = 0;
+        let searches = 0;
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              listings++;
+              return Promise.resolve([...files, makeFile("components/Late.tsx")]);
+            },
+            searchFiles: () => {
+              searches++;
+              return Promise.resolve([]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            getFileList: () => Promise.resolve(files),
+            getFileListVerifiedAt: () => Date.now(),
+            hasCachedFileList: () => Promise.resolve(true),
+            isPersistentCacheInvalidated: () => false,
+          },
+          60 * 60_000,
+        );
+        assertEquals(await statOps.resolveFile("components/Late"), null);
+        assertEquals(await statOps.resolveFile("components/Gone"), null);
+        const searchesBeforeRefresh = searches;
+
+        now += 5 * 60_000 + 1;
+        assertEquals(await statOps.exists("components/Late.tsx"), true);
+        assertEquals(listings, 1);
+        assertEquals(
+          await statOps.resolveFile("components/Late"),
+          "components/Late.tsx",
+          "a refreshed listing must not be hidden by a pre-refresh not-found",
+        );
+        assertEquals(searches, searchesBeforeRefresh, "the refreshed index answers on its own");
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not answer from a resolution a request held before another request's refresh", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = new StatOperations(
+          createMockClient({
+            listPublishedFiles: () => Promise.resolve([...files, makeFile("components/Late.tsx")]),
+          }),
+          new RequestHeldFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 }),
+          new PathNormalizer(),
+          createReleaseProviderWithLateFile(files),
+        );
+
+        await runWithCacheBatching(async () => {
+          assertEquals(await statOps.resolveFile("components/Late"), null);
+
+          now += 5 * 60_000 + 1;
+          await runWithCacheBatching(async () => {
+            assertEquals(await statOps.exists("components/Late.tsx"), true);
+          });
+
+          assertEquals(
+            await statOps.resolveFile("components/Late"),
+            "components/Late.tsx",
+            "a not-found this request held from before the refresh must not hide the file",
+          );
+        });
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not answer from a resolution read while a refresh drops it", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const files = [makeFile("pages/index.tsx")];
+        const cache = new RequestHeldFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 });
+        // The late file is published when the refresh lists it.
+        let published = [...files];
+        const statOps = new StatOperations(
+          createMockClient({
+            listPublishedFiles: () => {
+              published = [...files, makeFile("components/Late.tsx")];
+              return Promise.resolve([...published]);
+            },
+            // A read that overlaps the refresh may still answer from the older
+            // index; the API search it then falls back to sees the new file.
+            searchFiles: (pattern: string) => {
+              const prefix = pattern.replace(/\*.*$/, "");
+              return Promise.resolve(published.filter((file) => file.path.startsWith(prefix)));
+            },
+          }),
+          cache,
+          new PathNormalizer(),
+          createReleaseProviderWithLateFile(files),
+        );
+        assertEquals(
+          await runWithCacheBatching(() => statOps.resolveFile("components/Late")),
+          null,
+        );
+
+        now += 5 * 60_000 + 1;
+        const releaseDeletions = cache.holdDeletions();
+        const refresh = runWithCacheBatching(() => statOps.exists("components/Late.tsx"));
+        await cache.deletionStarted;
+        const reader = runWithCacheBatching(() => statOps.resolveFile("components/Late"));
+        releaseDeletions();
+
+        assertEquals(await refresh, true);
+        assertEquals(
+          await reader,
+          "components/Late.tsx",
+          "a not-found read while the refresh was dropping it must not hide the file",
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("keeps cached resolutions when a refresh confirms the same listing", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        let searches = 0;
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => Promise.resolve([...files]),
+            searchFiles: () => {
+              searches++;
+              return Promise.resolve([]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            getFileList: () => Promise.resolve(files),
+            getFileListVerifiedAt: () => Date.now(),
+            hasCachedFileList: () => Promise.resolve(true),
+            isPersistentCacheInvalidated: () => false,
+          },
+          60 * 60_000,
+        );
+        assertEquals(await statOps.resolveFile("components/Gone"), null);
+        const searchesBeforeRefresh = searches;
+        now += 5 * 60_000 + 1;
+        assertEquals(await statOps.exists("components/Gone.tsx"), false);
+        assertEquals(await statOps.resolveFile("components/Gone"), null);
+        assertEquals(searches, searchesBeforeRefresh);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not open absence authority from a cached listing it cannot date", async () => {
+      let listings = 0;
+      const statOps = createStatOps(
+        createMockClient({
+          listPublishedFiles: () => {
+            listings++;
+            return Promise.resolve([makeFile("pages/index.tsx"), makeFile("components/Late.tsx")]);
+          },
+        }),
+        new PathNormalizer(),
+        {
+          isProductionMode: () => true,
+          getReleaseId: () => "release-1",
+          getContentContext: () => ({
+            sourceType: "release",
+            projectSlug: "test",
+            releaseId: "release-1",
+          }),
+          getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+          isPersistentCacheInvalidated: () => false,
+        },
+      );
+      assertEquals(await statOps.exists("pages/index.tsx"), true);
+      assertEquals(statOps.isIndexAuthoritative(), false);
+      assertEquals(await statOps.exists("components/Late.tsx"), true);
+      assertEquals(listings, 1);
+      assertEquals(statOps.isIndexAuthoritative(), true);
+    });
+
+    it("does not renew authority from a stale cached listing after a credential switch", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const listedAt = now;
+        const requestedTokens: Array<string | undefined> = [];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              requestedTokens.push(getCurrentRequestContext()?.token);
+              return Promise.resolve([
+                makeFile("pages/index.tsx"),
+                makeFile("components/Late.tsx"),
+              ]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            // Each credential's cached listing predates the late file.
+            getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            getFileListVerifiedAt: () => listedAt,
+            isPersistentCacheInvalidated: () => false,
+          },
+        );
+        const request = (token: string, path: string) =>
+          runWithRequestContext(
+            { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+            () => statOps.exists(path),
+          );
+        assertEquals(await request("token-a", "pages/index.tsx"), true);
+        now += 5 * 60_000 + 1;
+        assertEquals(await request("token-a", "components/Late.tsx"), true);
+        assertEquals(await request("token-b", "pages/index.tsx"), true);
+        assertEquals(
+          await request("token-a", "components/Late.tsx"),
+          true,
+          "a rebuild from the older cached listing must not answer absent",
+        );
+        assertEquals(await request("token-a", "components/Missing.tsx"), false);
+        assertEquals(requestedTokens, ["token-a"], "one listing per credential per expiry");
+        assertEquals(await request("token-b", "components/Late.tsx"), true);
+        assertEquals(requestedTokens, ["token-a", "token-b"]);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("keeps each scope's verified refresh while many credentials take turns", async () => {
+      const requestedTokens: Array<string | undefined> = [];
+      const statOps = createStatOps(
+        createMockClient({
+          listPublishedFiles: () => {
+            requestedTokens.push(getCurrentRequestContext()?.token);
+            return Promise.resolve([makeFile("pages/index.tsx")]);
+          },
+        }),
+        new PathNormalizer(),
+        {
+          isProductionMode: () => true,
+          getReleaseId: () => "release-1",
+          getContentContext: () => ({
+            sourceType: "release",
+            projectSlug: "test",
+            releaseId: "release-1",
+          }),
+          // A listing of unknown age: each scope verifies it once.
+          getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+          isPersistentCacheInvalidated: () => false,
+        },
+      );
+      const probe = (token: string) =>
+        runWithRequestContext(
+          { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+          () => statOps.exists("components/Missing.tsx"),
+        );
+      const tokens = Array.from({ length: 16 }, (_, index) => `token-${index}`);
+      for (const token of tokens) assertEquals(await probe(token), false);
+      assertEquals(requestedTokens, tokens, "one verified listing per scope");
+
+      // Using the oldest scope again keeps it ahead of the next eviction.
+      assertEquals(await probe("token-0"), false);
+      assertEquals(await probe("token-16"), false);
+      assertEquals(await probe("token-0"), false);
+      for (const token of tokens.slice(2)) assertEquals(await probe(token), false);
+      assertEquals(
+        requestedTokens,
+        [...tokens, "token-16"],
+        "scopes taking turns must not evict each other's verified refresh",
+      );
+    });
+
+    it("renews the scope's retained snapshot along with the index", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const requestedTokens: Array<string | undefined> = [];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              requestedTokens.push(getCurrentRequestContext()?.token);
+              return Promise.resolve([makeFile("pages/index.tsx")]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            // A listing of unknown age: each scope verifies it once.
+            getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            isPersistentCacheInvalidated: () => false,
+          },
+        );
+        const inScope = <T>(token: string, fn: () => Promise<T>) =>
+          runWithRequestContext(
+            { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+            fn,
+          );
+        const probe = (token: string) =>
+          inScope(token, () => statOps.exists("components/Missing.tsx"));
+
+        assertEquals(await probe("token-a"), false);
+        const authority = await inScope(
+          "token-a",
+          () => Promise.resolve(statOps.captureIndexAuthority()),
+        );
+        now += 5 * 60_000 + 1;
+        // An unchanged source refresh confirms token-a's listing again.
+        statOps.renewIndexAuthority(authority, now);
+        assertEquals(await probe("token-b"), false);
+        assertEquals(await probe("token-a"), false);
+        assertEquals(
+          requestedTokens,
+          ["token-a", "token-b"],
+          "a renewed scope must reuse its snapshot after another credential's turn",
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not renew another credential's index from a listing fetched under this one", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        const requestedTokens: Array<string | undefined> = [];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              requestedTokens.push(getCurrentRequestContext()?.token);
+              return Promise.resolve([makeFile("pages/index.tsx")]);
+            },
+          }),
+          new PathNormalizer(),
+          {
+            isProductionMode: () => true,
+            getReleaseId: () => "release-1",
+            getContentContext: () => ({
+              sourceType: "release",
+              projectSlug: "test",
+              releaseId: "release-1",
+            }),
+            getFileList: () => Promise.resolve([makeFile("pages/index.tsx")]),
+            isPersistentCacheInvalidated: () => false,
+          },
+        );
+        const inScope = <T>(token: string, fn: () => Promise<T>) =>
+          runWithRequestContext(
+            { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+            fn,
+          );
+        const probe = (token: string) =>
+          inScope(token, () => statOps.exists("components/Missing.tsx"));
+
+        assertEquals(await probe("token-a"), false);
+        // token-a's source refresh starts; token-b replaces the shared index
+        // while its listing is in flight.
+        const authority = await inScope(
+          "token-a",
+          () => Promise.resolve(statOps.captureIndexAuthority()),
+        );
+        assertEquals(await probe("token-b"), false);
+        now += 5 * 60_000 + 1;
+        statOps.renewIndexAuthority(authority, now);
+
+        assertEquals(
+          await inScope("token-b", () => Promise.resolve(statOps.isIndexAuthoritative())),
+          false,
+          "token-a's listing must not renew token-b's index",
+        );
+        assertEquals(await probe("token-b"), false);
+        assertEquals(
+          requestedTokens,
+          ["token-a", "token-b", "token-b"],
+          "token-b needs its own listing once its window expires",
+        );
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("dates a renewal by when its listing was fetched", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        let listings = 0;
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              listings++;
+              return Promise.resolve([makeFile("pages/index.tsx")]);
+            },
+          }),
+          new PathNormalizer(),
+          createReleaseProviderWithLateFile([makeFile("pages/index.tsx")]),
+        );
+        assertEquals(await statOps.exists("components/Missing.tsx"), false);
+        const authority = statOps.captureIndexAuthority();
+        const fetchStartedAt = now + 60_000;
+        now += 5 * 60_000 + 1;
+        statOps.renewIndexAuthority(authority, fetchStartedAt);
+        assertEquals(statOps.isIndexAuthoritative(), true);
+
+        now = fetchStartedAt + 5 * 60_000;
+        assertEquals(
+          statOps.isIndexAuthoritative(),
+          false,
+          "the renewed window runs from the fetch start, not from when it was applied",
+        );
+        assertEquals(await statOps.exists("components/Missing.tsx"), false);
+        assertEquals(listings, 1, "the expired window costs one verified listing");
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not renew an index cleared while its listing was in flight", async () => {
+      const statOps = createStatOps(
+        createMockClient(),
+        new PathNormalizer(),
+        createReleaseProviderWithLateFile([makeFile("pages/index.tsx")]),
+      );
+      assertEquals(await statOps.exists("pages/index.tsx"), true);
+      const authority = statOps.captureIndexAuthority();
+      statOps.clearIndex();
+      assertEquals(await statOps.exists("pages/index.tsx"), true);
+      const originalNow = Date.now;
+      const builtAt = Date.now();
+      Date.now = () => builtAt + 5 * 60_000 + 1;
+      try {
+        statOps.renewIndexAuthority(authority, Date.now());
+        assertEquals(statOps.isIndexAuthoritative(), false);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("does not answer from a resolution a request held before the index was cleared", async () => {
+      const files = [makeFile("pages/index.tsx")];
+      const cache = new RequestHeldFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 });
+      const statOps = new StatOperations(
+        createMockClient(),
+        cache,
+        new PathNormalizer(),
+        createReleaseProviderWithLateFile(files),
+      );
+
+      await runWithCacheBatching(async () => {
+        assertEquals(await statOps.resolveFile("components/Late"), null);
+
+        // A source change publishes the file; another request applies it,
+        // clearing the index and the shared stat entries.
+        files.push(makeFile("components/Late.tsx"));
+        await runWithCacheBatching(async () => {
+          statOps.clearIndex();
+          await cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(releaseContext));
+        });
+
+        assertEquals(
+          await statOps.resolveFile("components/Late"),
+          "components/Late.tsx",
+          "a not-found this request held from the cleared index must not hide the file",
+        );
+      });
+    });
+
+    it("does not trust a resolution read while a source change drops it", async () => {
+      const files = [makeFile("pages/index.tsx")];
+      const cache = new RequestHeldFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 });
+      const statOps = new StatOperations(
+        createMockClient(),
+        cache,
+        new PathNormalizer(),
+        createReleaseProviderWithLateFile(files),
+      );
+      assertEquals(
+        await runWithCacheBatching(() => statOps.resolveFile("components/Late")),
+        null,
+      );
+
+      files.push(makeFile("components/Late.tsx"));
+      const releaseDeletions = cache.holdDeletions();
+      const change = runWithCacheBatching(async () => {
+        statOps.clearIndex();
+        await statOps.dropCachedResolutions(() =>
+          cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(releaseContext))
+        );
+      });
+      await cache.deletionStarted;
+      const reader = runWithCacheBatching(() => statOps.resolveFile("components/Late"));
+      const readerResult = await reader;
+      releaseDeletions();
+      await change;
+
+      assertEquals(
+        readerResult,
+        "components/Late.tsx",
+        "a not-found read while its deletion was in flight must not hide the file",
+      );
+      assertEquals(
+        await runWithCacheBatching(() => statOps.resolveFile("components/Late")),
+        "components/Late.tsx",
+      );
+    });
+
+    it("answers index authority only for the credential the index was built for", async () => {
+      const statOps = createStatOps(
+        createMockClient(),
+        new PathNormalizer(),
+        createReleaseProviderWithLateFile([makeFile("pages/index.tsx")]),
+      );
+      const inScope = <T>(token: string, fn: () => Promise<T>) =>
+        runWithRequestContext(
+          { projectSlug: "test", token, productionMode: true, releaseId: "release-1" },
+          fn,
+        );
+      assertEquals(await inScope("token-a", () => statOps.exists("pages/index.tsx")), true);
+      assertEquals(
+        await inScope("token-a", () => Promise.resolve(statOps.isIndexAuthoritative())),
+        true,
+      );
+      assertEquals(
+        await inScope("token-b", () => Promise.resolve(statOps.isIndexAuthoritative())),
+        false,
+      );
+    });
+  });
+
+  it("keeps branch absence authority for a listing the provider cannot date", async () => {
+    // A branch has no verified refresh to renew authority, so a listing read
+    // back from the cache keeps answering "absent" from its build time.
+    let searches = 0;
+    const statOps = createStatOps(
+      createMockClient({
+        searchFiles: () => {
+          searches++;
+          return Promise.resolve([]);
+        },
+      }),
+      new PathNormalizer(),
+      createBranchContextWithFiles([makeFile("pages/index.tsx")]),
+    );
+    assertEquals(await statOps.exists("pages/index.tsx"), true);
+    assertEquals(statOps.isIndexAuthoritative(), true);
+    assertEquals(await statOps.exists("components/Missing.tsx"), false);
+    assertEquals(await statOps.exists("components/Other.tsx"), false);
+    assertEquals(searches, 0, "an authoritative branch index must not search per probe");
   });
   it("does not certify an invalidated branch snapshot with another credential's index", async () => {
     const searchedTokens: Array<string | undefined> = [];

@@ -1,5 +1,5 @@
 /**
- * Task business input contract (veryfront/veryfront-issue-inbox#2105).
+ * Task business input contract.
  *
  * A run's business input reaches the task as `ctx.input`, separate from the execution
  * settings in `ctx.config`. When no input was submitted, `ctx.input` falls back to
@@ -90,7 +90,7 @@ describe("src/task/runner io contract", () => {
 });
 
 /**
- * Declared task schemas, warning phase (veryfront/veryfront-issue-inbox#2108).
+ * Declared task schemas, warning phase.
  *
  * Only submitted `input` that violates `inputSchema` fails, before user code runs. A config-only
  * run whose config violates `inputSchema`, a return value that violates `outputSchema`, and a raw

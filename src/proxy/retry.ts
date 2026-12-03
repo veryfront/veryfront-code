@@ -5,6 +5,7 @@
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 
 const CONTROL_PLANE_RUN_STREAM_PATH = /^\/api\/control-plane\/runs\/[^/]+\/stream$/;
+const CONTROL_PLANE_RUN_EXECUTE_PATH = /^\/api\/control-plane\/runs\/[^/]+\/execute$/;
 const MAX_ERROR_CAUSE_DEPTH = 8;
 const MAX_UPSTREAM_RETRY_COUNT = 5;
 const RETRYABLE_CONNECTION_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT"]);
@@ -104,6 +105,26 @@ function isIdempotentMethod(method: string): boolean {
 export function isControlPlaneRunStreamPost(request: Request, pathname: string): boolean {
   return request.method.toUpperCase() === "POST" &&
     CONTROL_PLANE_RUN_STREAM_PATH.test(pathname);
+}
+
+export function isControlPlaneRunExecutePost(request: Request, pathname: string): boolean {
+  return request.method.toUpperCase() === "POST" &&
+    CONTROL_PLANE_RUN_EXECUTE_PATH.test(pathname);
+}
+
+/**
+ * A run execution dispatch refused at connect time never reached a runtime, so
+ * its caller may dispatch it again. Any other failure (reset, timeout, unknown)
+ * may have reached the runtime and stays a 502. Only the final error is judged,
+ * which is sound because run execute dispatches are single-shot
+ * (getUpstreamRetryCount returns 0 for them; retry.test.ts pins that).
+ */
+export function isRefusedRunExecuteDispatch(
+  request: Request,
+  pathname: string,
+  error: unknown,
+): boolean {
+  return isControlPlaneRunExecutePost(request, pathname) && isConnectionRefusedError(error);
 }
 
 function getRequestBodyReplayKind(request: Request): RequestBodyReplayKind {

@@ -23,7 +23,7 @@
     "npm:ajv@8.18.0": "8.18.0",
     "npm:jose@5.9.6": "5.9.6",
     "npm:redis@5.11.0": "5.11.0",
-    "npm:ws@8.21.1": "8.21.1",
+    "npm:ws@8.23.0": "8.23.0",
     "npm:zod@4.6.7": "4.6.7"
   },
   "npm": {
@@ -1423,8 +1423,8 @@
         "strip-ansi@7.2.0"
       ]
     },
-    "ws@8.21.1": {
-      "integrity": "sha512-+0NTnW77fFN/DjQi6k/Sq/Yvk4Sgajw7urW8V+asjXnRgDs9gyGkdb7EzgfhA4goXsRIZKE28fzIXBHEzhuiWw=="
+    "ws@8.23.0": {
+      "integrity": "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="
     },
     "xtend@4.0.2": {
       "integrity": "sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ=="
@@ -1656,7 +1656,7 @@
         "dependencies": [
           "jsr:@std/assert@1.0.19",
           "npm:@types/ws@8.18.1",
-          "npm:ws@8.21.1"
+          "npm:ws@8.23.0"
         ]
       },
       "extensions/ext-observability-opentelemetry": {

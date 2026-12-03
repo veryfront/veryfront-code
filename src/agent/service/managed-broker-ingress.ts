@@ -1,3 +1,4 @@
+import type { CanonicalCapabilitiesHandler } from "./canonical-capabilities.ts";
 import { resolveManagedAgentBrokerRoute } from "./managed-broker-route.ts";
 import type { ManagedNodeBrokerHandler } from "./managed-node-broker.ts";
 
@@ -9,7 +10,9 @@ export interface ManagedAgentBrokerIngressOptions {
     agUi: ManagedNodeBrokerHandler;
     cancel: ManagedNodeBrokerHandler;
     resume: ManagedNodeBrokerHandler;
-    capabilities?: ManagedNodeBrokerHandler;
+    capabilities?:
+      & ManagedNodeBrokerHandler
+      & Partial<Pick<CanonicalCapabilitiesHandler, "withProjectRunExecution">>;
   };
   readiness(): boolean | Promise<boolean>;
 }

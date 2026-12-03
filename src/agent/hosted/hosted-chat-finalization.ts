@@ -425,7 +425,7 @@ async function flushMirror(
 
 /**
  * True once the durable run mirror has been told by the API that the run is already
- * terminal (veryfront-issue-inbox#743). Deleting a project cancels its in-flight
+ * terminal. Deleting a project cancels its in-flight
  * runs before the cascade removes them, so the append that follows is rejected with
  * `Cannot append external events to a terminal run` and the row is gone moments
  * later. Completing such a run can only fail, so finalization is skipped.

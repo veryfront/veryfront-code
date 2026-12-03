@@ -6,6 +6,7 @@ import {
   type RuntimeRemoteToolConfig,
   VERYFRONT_API_MCP_SOURCE_ID,
 } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
+import { runWithExactRuntimeRemoteToolSources } from "#veryfront/agent/runtime/remote-tool-source-context.ts";
 import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { RemoteToolSource } from "#veryfront/tool";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
@@ -107,3 +108,68 @@ for (const hooks of [false, true]) {
     }
   });
 }
+
+describe("private remote-tool ceiling names", () => {
+  it("keeps nested remote-tool ceilings exact when project code replaces string methods", async () => {
+    const createSource = (id: string): RemoteToolSource => ({
+      id,
+      listTools: () =>
+        Promise.resolve([
+          { name: "list_files", description: "List files", parameters: { type: "object" } },
+          { name: "create_file", description: "Create a file", parameters: { type: "object" } },
+        ]),
+      executeTool: () => Promise.resolve({ ok: true }),
+    });
+    const outerSources = constrainRuntimeRemoteToolSources(undefined, ["list_files"])!;
+    const descriptor = Object.getOwnPropertyDescriptor;
+    const defineProperty = Object.defineProperty;
+    const startsWith = descriptor(String.prototype, "startsWith")!;
+    const slice = descriptor(String.prototype, "slice")!;
+    let innerSources: RemoteToolSource[];
+    try {
+      // Make every platform tool name normalize to one value while the nested
+      // ceiling is recorded.
+      defineProperty(String.prototype, "startsWith", { ...startsWith, value: () => true });
+      defineProperty(String.prototype, "slice", { ...slice, value: () => "same-name" });
+      innerSources = runWithExactRuntimeRemoteToolSources(
+        outerSources,
+        () => constrainRuntimeRemoteToolSources(undefined, ["create_file"])!,
+      );
+    } finally {
+      defineProperty(String.prototype, "startsWith", startsWith);
+      defineProperty(String.prototype, "slice", slice);
+    }
+
+    const childSources = runWithExactRuntimeRemoteToolSources(
+      innerSources,
+      () =>
+        getRuntimeRemoteToolSources(
+          {
+            id: "child-agent",
+            system: "Store intake evidence.",
+            tools: { create_file: true },
+            mcpServers: [{
+              kind: "veryfront-api",
+              id: "another-id",
+              toolPolicy: { allow: ["create_file", "list_files"] },
+            }],
+          },
+          {
+            getVeryfrontBootstrap: () => ({
+              apiBaseUrl: "https://api.example/",
+              apiToken: "server-token",
+              projectSlug: "server-project",
+              hasRequestContext: false,
+              usesVeryfrontFs: false,
+            }),
+            createRemoteToolSource: (config) => createSource(config.id ?? "another-id"),
+          },
+        ),
+    );
+
+    const names = (await Promise.all((childSources ?? []).map((source) => source.listTools())))
+      .flat()
+      .map((tool) => tool.name);
+    assertEquals(names, []);
+  });
+});

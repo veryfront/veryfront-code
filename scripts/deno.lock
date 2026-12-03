@@ -1945,7 +1945,7 @@
         "dependencies": [
           "jsr:@std/assert@1.0.19",
           "npm:@types/ws@8.18.1",
-          "npm:ws@8.21.1"
+          "npm:ws@8.23.0"
         ]
       },
       "jsr:@veryfront/ext-observability-opentelemetry@0.1.0": {

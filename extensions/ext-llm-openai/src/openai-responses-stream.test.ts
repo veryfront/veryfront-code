@@ -135,6 +135,73 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     assertEquals(finish?.finishReason, { unified: "stop", raw: "completed" });
   });
 
+  it("ignores a keepalive that trails the terminal event", async () => {
+    // veryfront-issue-inbox#4681: the terminal check ran before the keepalive
+    // skip, so the same no-output event failed the run once the response had
+    // completed. It is still refused after the done marker.
+    const keepalive = `event: keepalive\r\n${data({ type: "keepalive", sequence_number: 9 })}`;
+    const completed = data({
+      type: "response.completed",
+      response: {
+        status: "completed",
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      },
+    });
+    const created = data({ type: "response.created", response: { status: "in_progress" } });
+    for (const tail of [keepalive, `${keepalive}data: [DONE]\r\n\r\n`, keepalive + keepalive]) {
+      const parts = await collectParts(streamFromTexts([created, completed, tail]));
+      const finish = parts.at(-1) as { type?: string; finishReason?: unknown } | undefined;
+      assertEquals(finish?.type, "finish");
+      assertEquals(finish?.finishReason, { unified: "stop", raw: "completed" });
+    }
+    const error = await assertRejects(
+      () => collectParts(streamFromText(`${created}${completed}data: [DONE]\r\n\r\n${keepalive}`)),
+      ProviderStreamProtocolError,
+    );
+    assert(error instanceof ProviderStreamProtocolError);
+    assert(error.message.includes("(stream contained data after its done marker)"));
+  });
+
+  it("names what followed the terminal event: a second terminal, or other data", async () => {
+    // A replayed terminal and a trailing provider event have different owners,
+    // so they must not share one classification (veryfront-issue-inbox#4681).
+    const created = data({ type: "response.created", response: { status: "in_progress" } });
+    const terminal = (status: "completed" | "failed" | "incomplete") =>
+      data({ type: `response.${status}`, response: { status } });
+    for (
+      const [tail, issue] of [
+        [terminal("completed"), "stream contained multiple terminal events"],
+        [terminal("incomplete"), "stream contained multiple terminal events"],
+        [terminal("failed"), "stream contained multiple terminal events"],
+        [created, "stream contained data after its terminal event"],
+        [
+          data({ type: "response.output_text.delta", delta: "late" }),
+          "stream contained data after its terminal event",
+        ],
+        [data({ type: "response.unheard_of" }), "stream contained data after its terminal event"],
+        [
+          data({ type: "error", message: "late" }),
+          "stream contained data after its terminal event",
+        ],
+        [data({ sequence_number: 4 }), "stream contained data after its terminal event"],
+        [data(["keepalive"]), "stream contained data after its terminal event"],
+      ] as const
+    ) {
+      const error = await assertRejects(
+        () =>
+          collectParts(streamFromTexts([created, terminal("completed"), tail]), {
+            providerLabel: "veryfront-cloud",
+          }),
+        ProviderStreamProtocolError,
+      );
+      assert(error instanceof ProviderStreamProtocolError);
+      assertEquals(
+        error.message,
+        `veryfront-cloud request failed: invalid successful stream (${issue})`,
+      );
+    }
+  });
+
   it("still rejects an unknown event type", async () => {
     await assertRejects(
       () => collectParts(streamFromText(data({ type: "response.unheard_of" }))),

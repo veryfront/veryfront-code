@@ -34,6 +34,7 @@ import {
   getErrorStatus,
   type InferredProjectPolicy,
   inferredProjectQuestion,
+  isLocalLinkReference,
   projectApiReference,
   ProjectReferenceNotFoundError,
   type ProjectResolutionClient,
@@ -1642,7 +1643,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           // TENANT_PROJECT_ID also resolve by id, and PROJECT_LINK_STALE's
           // suggestion names `.veryfront/project.json`, which those references
           // do not come from. Only the local link gets the classified error.
-          if (error.source.kind === "local-link") {
+          if (isLocalLinkReference(error.source)) {
             throw PROJECT_LINK_STALE.create({
               detail: describeStaleProjectReference(error),
               context: staleProjectReferenceContext(error),

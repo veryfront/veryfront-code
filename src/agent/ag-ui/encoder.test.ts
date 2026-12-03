@@ -2478,7 +2478,7 @@ describe("agent/ag-ui-encoder tool-input lifecycle", () => {
 
   it("never carries reasoning signatures or redacted data into AG-UI payloads", () => {
     // Signed reasoning blocks are replayed through the private provider replay
-    // channel (veryfront-issue-inbox#522); the AG-UI transcript boundary must
+    // channel; the AG-UI transcript boundary must
     // stay signature-free so signed material cannot reach display text.
     const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
     const signature = "sig-secret-3c2b1a";

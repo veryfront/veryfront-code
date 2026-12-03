@@ -1,3 +1,11 @@
+import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
+import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
+import { createHash as hashCapturedTaskBody } from "node:crypto";
+import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
+import {
+  getExecutorProjectRunInstallSchema,
+  parseExecutorInstallation,
+} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import { createInMemoryHostRuntime } from "#veryfront/platform/compat/process.ts";
 import { getServiceRuntimeIdentity } from "#veryfront/agent/service/runtime-identity.ts";
@@ -2371,7 +2379,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
   }
 
-  // veryfront/veryfront-issue-inbox#2100: the API numbers attempts under backoff_limit.
+  // The API numbers attempts under backoff_limit.
   it("#2100 hands the invocation attempt to the task runner", async () => {
     let receivedAttempt: number | undefined;
     const handler = new ProjectRunExecuteHandler(createDeps({
@@ -2457,7 +2465,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
   }
 
-  // veryfront/veryfront-issue-inbox#2105: business input is any JSON value and reaches the
+  // Business input is any JSON value and reaches the
   // task separately from config.
   it("#2091 forwards non-object task input to the runner", async () => {
     let received: { input?: unknown; config?: unknown } = {};
@@ -2742,7 +2750,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(receivedEnvironmentId, "11111111-1111-4111-8111-111111111111");
   });
 
-  // veryfront/veryfront-issue-inbox#2113: an output over 1 MiB never crosses the wire.
+  // An output over 1 MiB never crosses the wire.
   it("fails a result larger than 1 MiB with OUTPUT_TOO_LARGE instead of sending it", async () => {
     const handler = new ProjectRunExecuteHandler(createDeps({
       runTask: () =>
@@ -9233,9 +9241,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(order, ["settled", "destroy"]);
   });
 
-  // veryfront-issue-inbox#2085, #2102, #2110: a durable pause is reported as
-  // `waiting` with what it waits on and its earliest deadline, and the pause
-  // payload is never sent as a result.
+  // A durable pause is reported as `waiting` with what it waits on and its
+  // earliest deadline, and the pause payload is never sent as a result.
   it("reports a durable approval pause as waiting with its pending nodes and deadline, never as a result", async () => {
     let destroyed = false;
     const handler = new ProjectRunExecuteHandler(createDeps({
@@ -9474,7 +9481,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(getRunCalls > 1, true, "the poll loop must re-check the run after sleeping");
   });
 
-  // veryfront-issue-inbox#2085: a durable pause is not a completed run. The
+  // A durable pause is not a completed run. The
   // response must carry the lifecycle outcome so the backend can keep the
   // canonical run `waiting` instead of mapping `success` to `completed`.
   for (
@@ -9676,8 +9683,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.waiting.pending_approvals, ["sign-off"]);
   });
 
-  // veryfront-issue-inbox#2102 and #2110: a waiting run the control plane
-  // dispatches again under the same run id is continued, never started anew.
+  // A waiting run the control plane dispatches again under the same run id is
+  // continued, never started anew.
   function resumableClient(initial: Record<string, unknown>) {
     const calls: Array<[string, ...unknown[]]> = [];
     let state: Record<string, unknown> = initial;
@@ -16262,7 +16269,7 @@ describe("project run inference credential header", () => {
   });
 });
 
-// veryfront-issue-inbox#2086: a cancelled project run must reach the running
+// A cancelled project run must reach the running
 // task or workflow, not only the control-plane row.
 describe("server/handlers/request/project-run-execute.handler cancellation", () => {
   it("does not start cancellation polling when execution setup rejects registration", async () => {
@@ -21662,7 +21669,22 @@ describe("project run required schema snapshot protocol", () => {
     assertEquals(order, ["ack", "client"]);
   });
 
-  for (const outcome of ["stored", "exact_replay", "mismatch_warning", "invalid", "refused"]) {
+  for (
+    const outcome of [
+      "stored",
+      "exact_replay",
+      "mismatch_warning",
+      "invalid",
+      400,
+      401,
+      403,
+      404,
+      409,
+      429,
+      500,
+      503,
+    ]
+  ) {
     it(`awaits schema capture before task callback, acknowledgment ${outcome}`, async () => {
       const runId = "run_schema_capture";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
@@ -21700,7 +21722,12 @@ describe("project run required schema snapshot protocol", () => {
           output: null,
         });
         order.push("ack");
-        if (outcome === "refused") return Response.json({}, { status: 403 });
+        if (typeof outcome === "number") {
+          return Response.json({ detail: "private-response-sentinel" }, {
+            status: outcome,
+            headers: { "x-private-diagnostic": "private-header-sentinel" },
+          });
+        }
         return Response.json({
           run_id: canonicalRunId,
           latest_event_id: 0,
@@ -21710,9 +21737,19 @@ describe("project run required schema snapshot protocol", () => {
       }, () => handler.handle(signed.request, createCtx(signed.publicKeyPem)));
       assertEquals(
         order,
-        outcome === "invalid" || outcome === "refused" ? ["ack"] : ["ack", "run"],
+        outcome === "invalid" || typeof outcome === "number" ? ["ack"] : ["ack", "run"],
       );
       assertExists(result.response);
+      const payload = await result.response.json();
+      if (typeof outcome === "number") {
+        assertEquals(payload.success, false);
+        assertEquals(payload.error, `Run schema snapshot acknowledgment failed (HTTP ${outcome})`);
+        assertEquals(order.filter((entry) => entry === "ack").length, 1);
+        assertEquals(JSON.stringify(payload).includes("private-response-sentinel"), false);
+        assertEquals(JSON.stringify(payload).includes("private-header-sentinel"), false);
+      } else if (outcome === "invalid") {
+        assertEquals(payload.error, "Run schema snapshot acknowledgment is invalid");
+      }
     });
   }
 });
@@ -22089,6 +22126,260 @@ describe("runtime API client binary writes", () => {
         "knowledge asset",
       );
       assertEquals(sent, []);
+    });
+  }
+});
+
+describe("captured project runs never downgrade to ambient host execution", () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const environmentId = "22222222-2222-4222-8222-222222222222";
+  for (const kind of ["task", "workflow"] as const) {
+    it(`refuses a signed captured ${kind} before discovery or authored execution`, async () => {
+      let executions = 0;
+      const fail = () => {
+        executions++;
+        throw new Error("Host execution must not be reached");
+      };
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          ensureProjectDiscovery: fail,
+          runTask: fail,
+          findWorkflowById: fail,
+          createWorkflowClient: fail,
+        }),
+      );
+      const runId = `run_captured_${kind}`;
+      const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+        runId,
+        canonicalRunId: "33333333-3333-4333-8333-333333333333",
+        executionAttemptId: "66666666-6666-4666-8666-666666666666",
+        kind,
+        target: `${kind}:test`,
+        projectId,
+        runtimeTargetKind: "environment",
+        runtimeTargetEnvironmentId: environmentId,
+        runtimeConfiguration: {
+          version: 1,
+          projectId,
+          environmentId,
+          releaseId: "44444444-4444-4444-8444-444444444444",
+          deploymentId: "55555555-5555-4555-8555-555555555555",
+          configurationId: `configuration-${"a".repeat(64)}`,
+        },
+      });
+      const result = await handler.handle(signed.request, {
+        ...createCtx(signed.publicKeyPem),
+        projectId,
+      });
+      assertExists(result.response);
+      assertEquals(result.response.status, 503);
+      assertEquals(executions, 0);
+    });
+  }
+});
+
+describe("installed captured framework task execution", () => {
+  for (
+    const scenario of [
+      "accepted",
+      "internal-task",
+      "schema-refused",
+      "missing-writer",
+      "wrong-writer",
+      "wrong-release",
+      "missing-schema",
+      "untrusted-environment",
+    ]
+  ) {
+    it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
+      const internal = scenario === "internal-task";
+      const accepted = scenario === "accepted" || internal;
+      const projectId = "10000000-1000-4000-8000-100000000001",
+        environmentId = "20000000-2000-4000-8000-200000000002",
+        releaseId = "30000000-3000-4000-8000-300000000003";
+      const canonicalRunId = "50000000-5000-4000-8000-500000000005",
+        attemptId = "60000000-6000-4000-8000-600000000006";
+      const reference = {
+        version: 1 as const,
+        projectId,
+        environmentId,
+        releaseId,
+        deploymentId: "40000000-4000-4000-8000-400000000004",
+        configurationId:
+          "configuration-8be713ba46cce2fad31ba40f40aec89aa5c975fa011edc4133e41a2edf0a111f",
+      };
+      const configuration = {
+        projectId,
+        projectSlug: "project",
+        environmentId,
+        environmentName: "production",
+        releaseId,
+        configurationId: reference.configurationId,
+        variables: { SETTING: "A" },
+      };
+      const runId = `run_captured_real_task_${scenario}`;
+      const body = {
+        runId,
+        canonicalRunId,
+        executionAttemptId: attemptId,
+        kind: "task",
+        target: internal ? "task:knowledge-ingest" : "task:captured-example",
+        projectId,
+        runtimeTargetKind: "environment",
+        runtimeTargetEnvironmentId: environmentId,
+        runtimeConfiguration: reference,
+        schema_snapshot_protocol: scenario === "missing-schema" || internal ? undefined : 1,
+      };
+      const rawBody = JSON.stringify(body),
+        binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
+      const installation = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
+        version: 1,
+        owner: { scopeKind: "project", projectId },
+        source: { type: "release", releaseId },
+        root: "project",
+        mode: "project-runs",
+        binding,
+        runId,
+        canonicalRunId,
+        attemptId,
+        kind: "task",
+        target: body.target,
+        runtimeConfiguration: reference,
+        requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
+      });
+      let executions = 0, schemaAcks = 0, cursor = 0;
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          executeKnowledgeIngest: async () => {
+            executions++;
+            assertEquals(schemaAcks, 0);
+            return { success: true, result: { internal: true } };
+          },
+          ensureProjectDiscovery: async () => {
+            const discovery = createEmptyDiscoveryResult();
+            discovery.tasks.set("captured-example", {
+              name: "Captured example",
+              run: (context) => {
+                executions++;
+                assertEquals(schemaAcks, 1);
+                assert(
+                  cursor > 0,
+                  "execution entry must be acknowledged before authored task code",
+                );
+                return { setting: context.env.SETTING, hostPathVisible: "PATH" in context.env };
+              },
+            });
+            return discovery;
+          },
+          runTask: (options, pair) => runTask(options, undefined, undefined, pair),
+        }),
+        undefined,
+        undefined,
+        installation,
+      );
+      const eventToken = createProjectRunEventToken({
+        runId,
+        canonicalRunId,
+        projectId,
+        attemptId: scenario === "wrong-writer" ? canonicalRunId : attemptId,
+      });
+      const path = `/api/control-plane/runs/${runId}/execute`;
+      const signature = await createControlPlaneSignature(rawBody, {
+        audience: "project",
+        requestId: runId,
+        projectId,
+        requestMethod: "POST",
+        requestPath: path,
+      });
+      const signed = {
+        publicKeyPem: signature.publicKeyPem,
+        request: new Request(`https://example.com${path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-veryfront-control-plane-jws": signature.jws,
+            ...(scenario === "missing-writer" ? {} : { "x-veryfront-run-event-token": eventToken }),
+          },
+          body: rawBody,
+        }),
+      };
+      if (internal) {
+        const selected = await prepareProjectRunBrokerIngress(signed.request.clone(), {
+          ...createCtx(signed.publicKeyPem),
+          projectId,
+          projectSlug: "project",
+        });
+        assertEquals(selected.target, "task:knowledge-ingest");
+        assertEquals(selected.schema_snapshot_protocol, undefined);
+      }
+      const runtime = createExecutorProjectRunRuntime({
+        input: installation,
+        configuration,
+        signal: new AbortController().signal,
+        execute: async (_request, _configuration, signal, admittedBody) => {
+          assertEquals(admittedBody, rawBody);
+          const ctx = {
+            ...createCtx(signed.publicKeyPem),
+            projectId,
+            projectSlug: "project",
+            releaseId: scenario === "wrong-release" ? canonicalRunId : releaseId,
+            environmentId,
+            allowHostProjectCodeExecution: true,
+          };
+          const invoke = () => handler.handle(new Request(signed.request, { signal }), ctx);
+          const result = await (scenario === "untrusted-environment"
+            ? runWithProjectEnv(configuration.variables, invoke)
+            : invoke());
+          assertExists(result.response);
+          return await result.response.json();
+        },
+      });
+      try {
+        const operation = runtime.operations.get("project.run.execute");
+        assert(operation?.mode === "stream");
+        const response = await withMockFetch(
+          async (url, init) => {
+            assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
+            const payload = requestJsonBody(init);
+            if (payload?.schema_snapshot) {
+              schemaAcks++;
+              if (!accepted) return Response.json({}, { status: 403 });
+              return Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: 0,
+                schema_snapshot_ack: { version: 1, outcome: "stored" },
+              });
+            }
+            const events = payload?.events;
+            assert(Array.isArray(events));
+            cursor += events.length;
+            return Response.json({
+              run_id: canonicalRunId,
+              latest_event_id: cursor,
+              appended_count: events.length,
+            });
+          },
+          async () =>
+            await decodeProjectRunOutput(operation.handle({ attemptId, rawBody }, {
+              binding,
+              signal: new AbortController().signal,
+              deadline: Date.now() + 10000,
+            })),
+        );
+        assertEquals(executions, accepted ? 1 : 0);
+        const output = response as { success: boolean; result?: unknown };
+        assertEquals(output.success === true, accepted);
+        if (accepted) {
+          assertEquals(
+            output.result,
+            internal ? { internal: true } : { setting: "A", hostPathVisible: false },
+          );
+        }
+      } finally {
+        await runtime.close();
+        await runtime.settled;
+      }
     });
   }
 });
