@@ -79,7 +79,25 @@ export type RegisterAgentPushRuntimeServiceRequest = {
   version?: string;
   runtime?: string;
   region?: string;
+  capabilities?: AgentServiceRegistrationCapabilities;
 };
+
+/**
+ * Registration capability a runtime advertises when it accepts the sealed
+ * `x-veryfront-delegated-user-token` ingress header and gives the grant only
+ * to its own API client. The control plane mints a delegated grant only for a
+ * runtime that advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY = "delegated-user-token";
+
+/** Capabilities this runtime advertises to the control plane at registration. */
+export type AgentServiceRegistrationCapabilities = {
+  [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true;
+};
+
+const AGENT_SERVICE_REGISTRATION_CAPABILITIES: AgentServiceRegistrationCapabilities = Object.freeze(
+  { [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true as const },
+);
 
 function agentServiceRegistrationMode(
   v: SchemaValidator,
@@ -179,6 +197,9 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       version: v.string().optional(),
       runtime: v.string().optional(),
       region: v.string().optional(),
+      capabilities: v.object({
+        [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
+      }).optional(),
     })
   ),
 );
@@ -435,6 +456,7 @@ function buildRegistrationRequest(
     version: input.version,
     runtime: input.runtime,
     region: input.region,
+    capabilities: AGENT_SERVICE_REGISTRATION_CAPABILITIES,
   });
 }
 

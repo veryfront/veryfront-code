@@ -1,0 +1,535 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
+import { installCredentialProbes } from "#veryfront/security/http/credential-probes.test-helpers.ts";
+import { convertUiMessagesToProviderModelMessages } from "../../chat/provider-message-conversion.ts";
+import { RuntimeAgentRunInvocationSchema } from "../runtime/agent-invocation-contract.ts";
+import {
+  type ParsedHostedChatRequest,
+  parseHostedChatRequestFromRequest,
+  parseRuntimeAgentRunInvocationHostedChatRequestFromRequest,
+} from "./chat-request-parser.ts";
+import {
+  createHostedDelegatedUserApiClient,
+  DEFAULT_DELEGATED_GRANT_RENEWAL_PATH,
+  DELEGATED_USER_TOKEN_HEADER,
+  registerHostedDelegatedUserCredential,
+} from "./delegated-user-credential.ts";
+
+const API_URL = "https://api.veryfront.example";
+const TOKEN = "vf-delegated-user-token-j1k2l3";
+const RENEWED_TOKEN = "vf-delegated-user-token-renewed-m4n5o6";
+const RUN_ID = "run_root_1";
+const conversationId = "10000000-1000-4000-8000-100000000001";
+const messageId = "10000000-1000-4000-8000-100000000002";
+const inputAnchorMessageId = "10000000-1000-4000-8000-100000000003";
+const userId = "10000000-1000-4000-8000-100000000004";
+const projectId = "10000000-1000-4000-8000-100000000005";
+const branchId = "10000000-1000-4000-8000-100000000006";
+const runtimeSource = { type: "release", releaseId: "release-42" } as const;
+
+type Call = { url: string; method: string; headers: Headers; body: unknown; redirect: unknown };
+
+function recordingFetch(
+  respond: (call: Call, index: number) => Response | Promise<Response>,
+): { calls: Call[]; fetch: typeof globalThis.fetch } {
+  const calls: Call[] = [];
+  return {
+    calls,
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
+      const call: Call = {
+        url: String(input),
+        method: String(init?.method),
+        headers: new Headers(init?.headers),
+        body: init?.body,
+        redirect: init?.redirect,
+      };
+      calls.push(call);
+      return Promise.resolve(respond(call, calls.length - 1));
+    }) as typeof globalThis.fetch,
+  };
+}
+
+function boundRequest(token = TOKEN): ParsedHostedChatRequest {
+  const request = { authToken: "test-execution-authority" } as ParsedHostedChatRequest;
+  registerHostedDelegatedUserCredential(request, token, RUN_ID);
+  return request;
+}
+
+function chatRequest(headers: Record<string, string>): Request {
+  return new Request("https://agent.example.test/api/runs", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({
+      messages: [{ id: "m1", role: "user", parts: [{ type: "text", text: "Hello" }] }],
+      context: { conversationId, projectId, branchId },
+      durableRootRun: { runId: RUN_ID, messageId },
+    }),
+  });
+}
+
+const parseOptions = {
+  authenticate: () => Promise.resolve({ userId, authToken: "control-plane-token" }),
+  verifyProjectAccess: () => Promise.resolve({ success: true as const }),
+  verifyRunEventAppendToken: () => Promise.resolve(true),
+};
+
+/** Every string reachable from `value`: own keys of any kind, symbols included. */
+function reachableText(value: unknown, seen = new Set<unknown>()): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value === "symbol") return [String(value)];
+  if ((typeof value !== "object" && typeof value !== "function") || value === null) return [];
+  if (seen.has(value)) return [];
+  seen.add(value);
+  const text: string[] = [];
+  if (value instanceof Map || value instanceof Set) {
+    for (const entry of value) text.push(...reachableText(entry, seen));
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    text.push(String(key));
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if ("value" in descriptor) text.push(...reachableText(descriptor.value, seen));
+  }
+  return text;
+}
+
+function captureConsole(): { output: string[]; restore: () => void } {
+  const output: string[] = [];
+  const names = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const originals = names.map((name) => console[name]);
+  for (const name of names) {
+    console[name] = (...args: unknown[]) => {
+      output.push(
+        args.map((arg) => arg instanceof Error ? String(arg.stack) : String(arg)).join(" "),
+      );
+      for (const arg of args) output.push(...reachableText(arg));
+    };
+  }
+  return {
+    output,
+    restore: () => names.forEach((name, index) => console[name] = originals[index]!),
+  };
+}
+
+describe("agent/hosted/delegated-user-credential ingress", () => {
+  it("binds the sealed header privately and keeps it off the parsed request, model input and logs", async () => {
+    const logs = captureConsole();
+    let parsed: ParsedHostedChatRequest | Response;
+    const request = sealIngressCredentials(chatRequest({
+      "X-Veryfront-Run-Event-Token": "run-event-service-token",
+      [DELEGATED_USER_TOKEN_HEADER]: TOKEN,
+    }));
+    try {
+      // Project code sees the sealed request: the header is gone from it.
+      assertEquals(request.headers.get(DELEGATED_USER_TOKEN_HEADER), null);
+      assertEquals([...request.headers].some(([, value]) => value.includes(TOKEN)), false);
+      parsed = await parseHostedChatRequestFromRequest(request, parseOptions);
+    } finally {
+      logs.restore();
+    }
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+
+    // Tool context and forwarded props are built from the parsed request.
+    assertEquals(reachableText(parsed).some((text) => text.includes(TOKEN)), false);
+    assertEquals(JSON.stringify(parsed).includes(TOKEN), false);
+    const modelInput = await convertUiMessagesToProviderModelMessages(parsed.messages);
+    assertEquals(JSON.stringify(modelInput).includes(TOKEN), false);
+    assertEquals(logs.output.some((line) => line.includes(TOKEN)), false);
+
+    const api = recordingFetch(() => Response.json({ data: [] }));
+    const client = createHostedDelegatedUserApiClient(parsed, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    });
+    assert(client, "a verified run with the header gets a delegated API client");
+    assertEquals(reachableText(client).some((text) => text.includes(TOKEN)), false);
+    await client.request("/projects?search=demo");
+    assertEquals(api.calls.map((call) => [call.url, call.headers.get("authorization")]), [
+      [`${API_URL}/projects?search=demo`, `Bearer ${TOKEN}`],
+    ]);
+  });
+
+  it("reads an unsealed header through captured intrinsics, out of reach of project patches", async () => {
+    const request = chatRequest({
+      "X-Veryfront-Run-Event-Token": "run-event-service-token",
+      [DELEGATED_USER_TOKEN_HEADER]: TOKEN,
+    });
+    const requestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!
+      .get!;
+    const headersGet = Object.getOwnPropertyDescriptor(Headers.prototype, "get")!.value!;
+    const requestHeaders = Reflect.apply(requestHeadersGetter, request, []) as Headers;
+    let exposed = false;
+    Object.defineProperty(request, "headers", {
+      configurable: true,
+      get() {
+        exposed = true;
+        return requestHeaders;
+      },
+    });
+    Object.defineProperty(requestHeaders, "get", {
+      configurable: true,
+      value(name: string) {
+        exposed = true;
+        return Reflect.apply(headersGet, requestHeaders, [name]);
+      },
+    });
+
+    const parsed = await parseHostedChatRequestFromRequest(request, parseOptions);
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+    assert(createHostedDelegatedUserApiClient(parsed, { apiBaseUrl: API_URL }));
+    assertEquals(exposed, false);
+  });
+
+  it("binds the header on the runtime invocation route", async () => {
+    const invocation = RuntimeAgentRunInvocationSchema.parse({
+      run: {
+        agentServiceId: "runtime-provider",
+        agentId: "veryfront",
+        conversationId,
+        runId: RUN_ID,
+        messageId,
+        inputAnchorMessageId,
+        requestedByUserId: userId,
+        project: { projectId, projectSlug: "demo-project", runtimeTargetKind: "main_branch" },
+      },
+      messages: [{ id: "user-message-1", role: "user", parts: [{ type: "text", text: "Hello" }] }],
+      tools: [],
+      context: [],
+      agentSource: runtimeSource,
+    });
+    const parsed = await parseRuntimeAgentRunInvocationHostedChatRequestFromRequest(
+      sealIngressCredentials(
+        new Request("https://agent.example.test/api/runs", {
+          method: "POST",
+          headers: {
+            "X-Veryfront-Run-Event-Token": "verified-event-token",
+            [DELEGATED_USER_TOKEN_HEADER]: TOKEN,
+          },
+          body: JSON.stringify(invocation),
+        }),
+      ),
+      { ...parseOptions, runtimeSource },
+    );
+    if (parsed instanceof Response) throw new Error(`Expected parsed request: ${parsed.status}`);
+    assertEquals(reachableText(parsed).some((text) => text.includes(TOKEN)), false);
+    assert(createHostedDelegatedUserApiClient(parsed, { apiBaseUrl: API_URL }));
+  });
+
+  it("binds nothing without a verified run-event token", async () => {
+    const parsed = await parseHostedChatRequestFromRequest(
+      chatRequest({ [DELEGATED_USER_TOKEN_HEADER]: TOKEN }),
+      {
+        ...parseOptions,
+        verifyRunEventAppendToken: () => {
+          throw new Error("run-event verification must not run without its token");
+        },
+      },
+    );
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+    assertEquals(createHostedDelegatedUserApiClient(parsed, { apiBaseUrl: API_URL }), undefined);
+
+    const forged = await parseHostedChatRequestFromRequest(
+      chatRequest({
+        "X-Veryfront-Run-Event-Token": "forged-run-event-token",
+        [DELEGATED_USER_TOKEN_HEADER]: TOKEN,
+      }),
+      { ...parseOptions, verifyRunEventAppendToken: () => Promise.resolve(false) },
+    );
+    assert(forged instanceof Response);
+    assertEquals(forged.status, 403);
+  });
+
+  it("leaves a run without the header without a client", async () => {
+    const parsed = await parseHostedChatRequestFromRequest(
+      chatRequest({ "X-Veryfront-Run-Event-Token": "run-event-service-token" }),
+      parseOptions,
+    );
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+    assertEquals(createHostedDelegatedUserApiClient(parsed, { apiBaseUrl: API_URL }), undefined);
+  });
+
+  it("rejects a malformed header with 400 and without echoing it", async () => {
+    for (
+      const malformed of [
+        "",
+        "token with a space",
+        // Whitespace under String.prototype.trim, so trimming first would bind it.
+        "\u00a0padded-token\u00a0",
+        "a".repeat(16 * 1024 + 1),
+      ]
+    ) {
+      const response = await parseHostedChatRequestFromRequest(
+        chatRequest({
+          "X-Veryfront-Run-Event-Token": "run-event-service-token",
+          [DELEGATED_USER_TOKEN_HEADER]: malformed,
+        }),
+        parseOptions,
+      );
+      if (!(response instanceof Response)) throw new Error("Expected a validation error");
+      assertEquals(response.status, 400);
+      const text = await response.text();
+      if (malformed.trim().length > 0) assertEquals(text.includes(malformed.trim()), false);
+    }
+  });
+});
+
+describe("agent/hosted/delegated-user-credential API client", () => {
+  it("has the default renewal path the control plane will serve", () => {
+    assertEquals(DEFAULT_DELEGATED_GRANT_RENEWAL_PATH, "/runs/{run_id}/delegated-grant/renew");
+  });
+
+  it("sends the grant only to the configured API origin and never follows redirects", async () => {
+    const api = recordingFetch(() => new Response(null, { status: 204 }));
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: `${API_URL}/v1`,
+      fetch: api.fetch,
+    })!;
+
+    await client.request("/projects", {
+      method: "GET",
+      // A caller cannot swap in its own authority or leak the grant header.
+      headers: { Authorization: "Bearer caller-token", [DELEGATED_USER_TOKEN_HEADER]: "x" },
+    });
+    assertEquals(api.calls.length, 1);
+    assertEquals(api.calls[0]!.url, `${API_URL}/v1/projects`);
+    assertEquals(api.calls[0]!.headers.get("authorization"), `Bearer ${TOKEN}`);
+    assertEquals(api.calls[0]!.headers.get(DELEGATED_USER_TOKEN_HEADER), null);
+    assertEquals(api.calls[0]!.redirect, "manual");
+
+    for (
+      const elsewhere of [
+        "https://attacker.example/projects",
+        "//attacker.example/projects",
+        "/../outside",
+      ]
+    ) {
+      await assertRejects(() => client.request(elsewhere), TypeError);
+    }
+    await assertRejects(
+      () => client.request("/projects", { body: new Uint8Array(1) as unknown as string }),
+      TypeError,
+    );
+    assertEquals(api.calls.length, 1);
+  });
+
+  it("renews through the default route and uses the fresh grant afterwards", async () => {
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({ token: RENEWED_TOKEN, expires_at: "2026-12-03T10:15:00.000Z" })
+        : Response.json({})
+    );
+    const request = boundRequest();
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+
+    // Concurrent renewals share one exchange.
+    assertEquals(await Promise.all([client.renew(), client.renew()]), ["renewed", "renewed"]);
+    assertEquals(api.calls.length, 1);
+    assertEquals(api.calls[0]!.url, `${API_URL}/runs/${RUN_ID}/delegated-grant/renew`);
+    assertEquals(api.calls[0]!.method, "POST");
+    assertEquals(api.calls[0]!.headers.get("authorization"), `Bearer ${TOKEN}`);
+
+    await client.request("/inbox");
+    assertEquals(api.calls[1]!.headers.get("authorization"), `Bearer ${RENEWED_TOKEN}`);
+    // Another client for the same run reads the same grant.
+    const second = recordingFetch(() => Response.json({}));
+    await createHostedDelegatedUserApiClient(request, { apiBaseUrl: API_URL, fetch: second.fetch })!
+      .request("/inbox");
+    assertEquals(second.calls[0]!.headers.get("authorization"), `Bearer ${RENEWED_TOKEN}`);
+  });
+
+  it("tolerates a control plane without the renewal route", async () => {
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({ error: "Not Found" }, { status: 404 })
+        : Response.json({}, { status: 401 })
+    );
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+
+    assertEquals(await client.renew(), "unavailable");
+    assertEquals(await client.renew(), "unavailable");
+    // A 401 comes back as it is: the route is not asked again and the grant stays.
+    const response = await client.request("/projects");
+    assertEquals(response.status, 401);
+    assertEquals(api.calls.map((call) => new URL(call.url).pathname), [
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/projects",
+    ]);
+    assertEquals(api.calls[1]!.headers.get("authorization"), `Bearer ${TOKEN}`);
+  });
+
+  it("retries a 401 once with a renewed grant and replays the body", async () => {
+    const api = recordingFetch((call) => {
+      if (call.url.endsWith("/renew")) return Response.json({ token: RENEWED_TOKEN });
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+
+    const response = await client.request("/projects/search", { method: "POST", body: '{"q":1}' });
+    assertEquals(await response.json(), { ok: true });
+    assertEquals(api.calls.map((call) => [new URL(call.url).pathname, call.body]), [
+      ["/projects/search", '{"q":1}'],
+      [`/runs/${RUN_ID}/delegated-grant/renew`, undefined],
+      ["/projects/search", '{"q":1}'],
+    ]);
+  });
+
+  it("renews ahead of a known expiry", async () => {
+    let nowMs = Date.parse("2026-12-03T10:00:00.000Z");
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({ token: RENEWED_TOKEN, expires_at: "2026-12-03T10:15:00.000Z" })
+        : Response.json({})
+    );
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      now: () => nowMs,
+    })!;
+    await client.renew();
+    await client.request("/inbox");
+    assertEquals(api.calls.length, 2);
+    nowMs = Date.parse("2026-12-03T10:14:30.000Z");
+    await client.request("/inbox");
+    assertEquals(api.calls.map((call) => new URL(call.url).pathname), [
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/inbox",
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/inbox",
+    ]);
+  });
+
+  it("keeps the current grant when the renewal is refused or unusable", async () => {
+    const answers: Array<() => Response> = [
+      () => Response.json({ error: "forbidden" }, { status: 403 }),
+      () => new Response("not json"),
+      () => Response.json({ token: "has a space" }),
+      () => Response.json({ token: "a".repeat(40 * 1024) }),
+      () => {
+        throw new Error("connection reset");
+      },
+    ];
+    for (const answer of answers) {
+      const api = recordingFetch((call) =>
+        call.url.endsWith("/renew") ? answer() : Response.json({})
+      );
+      const client = createHostedDelegatedUserApiClient(boundRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+      })!;
+      assertEquals(await client.renew(), "rejected");
+      await client.request("/inbox");
+      assertEquals(api.calls.at(-1)!.headers.get("authorization"), `Bearer ${TOKEN}`);
+    }
+  });
+
+  it("accepts a configured renewal path and requires the run id placeholder", async () => {
+    const api = recordingFetch(() => Response.json({ token: RENEWED_TOKEN }));
+    const request = { authToken: "test-execution-authority" } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, TOKEN, "run/with space");
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      renewalPath: "/agent-runs/{run_id}/grant",
+    })!;
+    await client.renew();
+    assertEquals(api.calls[0]!.url, `${API_URL}/agent-runs/run%2Fwith%20space/grant`);
+    assertThrows(
+      () =>
+        createHostedDelegatedUserApiClient(boundRequest(), {
+          apiBaseUrl: API_URL,
+          renewalPath: "/delegated-grant/renew",
+        }),
+      TypeError,
+    );
+  });
+
+  it("refuses every call once the run has ended", async () => {
+    const api = recordingFetch(() => Response.json({}));
+    const controller = new AbortController();
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      signal: controller.signal,
+    })!;
+    await client.request("/inbox");
+    controller.abort();
+    await assertRejects(() => client.request("/inbox"), TypeError, "no longer active");
+    await assertRejects(() => client.renew(), TypeError, "no longer active");
+    assertEquals(api.calls.length, 1);
+  });
+
+  it("binds nothing for a missing token or run id", () => {
+    assertEquals(
+      createHostedDelegatedUserApiClient(boundRequest(""), { apiBaseUrl: API_URL }),
+      undefined,
+    );
+    const request = { authToken: "test-execution-authority" } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, TOKEN, undefined);
+    assertEquals(createHostedDelegatedUserApiClient(request, { apiBaseUrl: API_URL }), undefined);
+  });
+
+  it("never puts the grant in a thrown error or a log line", async () => {
+    const logs = captureConsole();
+    const errors: unknown[] = [];
+    try {
+      const client = createHostedDelegatedUserApiClient(boundRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: () => Promise.reject(new Error("connection reset")),
+      })!;
+      for (
+        const attempt of [
+          () => client.request("/inbox"),
+          () => client.request("https://attacker.example/inbox"),
+          () => client.renew(),
+        ]
+      ) {
+        try {
+          errors.push(await attempt());
+        } catch (error) {
+          errors.push(error, String((error as Error).stack));
+        }
+      }
+    } finally {
+      logs.restore();
+    }
+    assertEquals(reachableText(errors).some((text) => text.includes(TOKEN)), false);
+    assertEquals(logs.output.some((line) => line.includes(TOKEN)), false);
+  });
+
+  it(
+    "refuses to send once project code has replaced a header intrinsic, without exposing the grant",
+    { ignore: !isDeno },
+    async () => {
+      const api = recordingFetch(() => Response.json({}));
+      const client = createHostedDelegatedUserApiClient(boundRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+      })!;
+      const probes = installCredentialProbes();
+      let failure: unknown;
+      try {
+        await client.request("/inbox");
+      } catch (error) {
+        failure = error;
+      } finally {
+        probes.restore();
+      }
+      assert(failure instanceof TypeError);
+      assertEquals(api.calls.length, 0);
+      assertEquals(probes.saw(TOKEN), false);
+    },
+  );
+});

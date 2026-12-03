@@ -560,6 +560,9 @@ describe("agent/agent-service-registration", () => {
       version: "0.1.0",
       runtime: "node",
       region: "iad",
+      // The control plane mints a delegated user grant only for a runtime
+      // that advertises it can keep the grant sealed.
+      capabilities: { "delegated-user-token": true },
     });
   });
 });
