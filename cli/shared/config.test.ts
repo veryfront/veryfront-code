@@ -17,6 +17,7 @@ import {
   readConfigFile,
   resolveApiCredentialCandidatesForAuth,
   resolveConfig,
+  resolveConfigForProjectRelink,
   resolveConfigWithAuth,
   resolveConfigWithAuthDetails,
   resolveConfigWithAuthNoModule,
@@ -2371,6 +2372,69 @@ describe("resolveLinkedProjectConfigWithAuth", () => {
         Error,
       ) as Error;
       assertEquals(error.message === NO_LINKED_PROJECT_MESSAGE, false);
+    });
+  });
+});
+
+describe("project link references", () => {
+  const env = () => createMockEnv({ apiToken: "env-token", projectSlug: undefined });
+
+  it("marks a veryfront.json slug that repeats the local link's as the link's", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "linked-project" }),
+      );
+      await writeRawProjectLink(tempDir);
+
+      const details = await resolveConfigWithAuthDetails(tempDir, env());
+
+      assertEquals(projectIdOf(details.config), "linked-project-id");
+      assertEquals(details.projectReferenceSource, {
+        kind: "json-config",
+        name: "veryfront.json",
+        mirrorsLocalLink: true,
+      });
+    });
+  });
+
+  it("reads a link for another control plane when the link is being replaced", async () => {
+    await withTempDir(async (tempDir) => {
+      await writeRawProjectLink(tempDir, { controlPlane: "https://api.other.veryfront.com" });
+
+      await assertRejects(
+        () => resolveConfigWithAuthDetails(tempDir, env()),
+        Error,
+        "targets control plane",
+      );
+      const details = await resolveConfigForProjectRelink(tempDir, env());
+
+      assertEquals(details.config.projectSlug, "linked-project");
+      // The id belongs to the other control plane.
+      assertEquals(projectIdOf(details.config), undefined);
+      assertEquals(details.projectReferenceSource, {
+        kind: "local-link",
+        name: ".veryfront/project.json",
+      });
+    });
+  });
+
+  it("keeps the mirror mark but not the id for a link on another control plane", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "linked-project" }),
+      );
+      await writeRawProjectLink(tempDir, { controlPlane: "https://api.other.veryfront.com" });
+
+      const details = await resolveConfigForProjectRelink(tempDir, env());
+
+      assertEquals(projectIdOf(details.config), undefined);
+      assertEquals(details.projectReferenceSource, {
+        kind: "json-config",
+        name: "veryfront.json",
+        mirrorsLocalLink: true,
+      });
     });
   });
 });

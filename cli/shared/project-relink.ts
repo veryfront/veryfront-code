@@ -29,6 +29,26 @@ function isNonEmptyTrimmedString(value: unknown): value is string {
 }
 
 /**
+ * The files a relink reads and writes in the project directory. Production
+ * uses the real `.veryfront/project.json`, veryfront.json and push receipt.
+ */
+export interface ProjectLinkFiles {
+  readLink: typeof readProjectLink;
+  writeLink: typeof writeProjectLink;
+  clearLink: typeof clearProjectLink;
+  retargetSharedAssociation: typeof retargetSharedProjectAssociation;
+  clearPushReceipt: typeof clearPushReceipt;
+}
+
+const PROJECT_LINK_FILES: ProjectLinkFiles = {
+  readLink: readProjectLink,
+  writeLink: writeProjectLink,
+  clearLink: clearProjectLink,
+  retargetSharedAssociation: retargetSharedProjectAssociation,
+  clearPushReceipt,
+};
+
+/**
  * What to run after linking a directory to an existing project.
  *
  * That project already has source of its own, so the first upload from this
@@ -60,7 +80,9 @@ export async function linkProjectDirectory(input: {
   apiUrl: string;
   client: Pick<ApiClient, "get">;
   reference: string;
+  files?: ProjectLinkFiles;
 }): Promise<ProjectTargetRef> {
+  const files = input.files ?? PROJECT_LINK_FILES;
   const reference = input.reference.trim();
   if (!PROJECT_REFERENCE_PATTERN.test(reference)) {
     throw INVALID_ARGUMENT.create({
@@ -93,13 +115,13 @@ export async function linkProjectDirectory(input: {
   }
 
   const target = { id: project.id, slug: project.slug };
-  const previous = await readProjectLink(input.projectDir);
+  const previous = await files.readLink(input.projectDir);
   // veryfront.json first: if the link write then fails, the slug still names a
   // project this account can see, rather than the old link's.
   if (previous) {
-    await retargetSharedProjectAssociation(input.projectDir, previous.projectSlug, target.slug);
+    await files.retargetSharedAssociation(input.projectDir, previous.projectSlug, target.slug);
   }
-  await writeProjectLink(input.projectDir, {
+  await files.writeLink(input.projectDir, {
     controlPlane: input.apiUrl,
     projectId: target.id,
     projectSlug: target.slug,
@@ -113,13 +135,16 @@ export async function linkProjectDirectory(input: {
  * it, and any push receipt for that project, so the next `veryfront up`
  * creates a project for the signed-in account.
  */
-export async function unlinkProjectDirectory(projectDir: string): Promise<void> {
-  const previous = await readProjectLink(projectDir);
+export async function unlinkProjectDirectory(
+  projectDir: string,
+  files: ProjectLinkFiles = PROJECT_LINK_FILES,
+): Promise<void> {
+  const previous = await files.readLink(projectDir);
   // veryfront.json first: a slug left behind without its link would name the
   // missing project with nothing to classify it as a stale link.
-  if (previous) await retargetSharedProjectAssociation(projectDir, previous.projectSlug, null);
-  await clearProjectLink(projectDir);
+  if (previous) await files.retargetSharedAssociation(projectDir, previous.projectSlug, null);
+  await files.clearLink(projectDir);
   // The receipt describes an upload to the project this link named, which a
   // new project never matches.
-  await clearPushReceipt(projectDir);
+  await files.clearPushReceipt(projectDir);
 }

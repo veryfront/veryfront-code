@@ -23,9 +23,10 @@ import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl, relative } from "veryfront/platform/path";
 import { createApiClient } from "../config.ts";
-import { writeProjectLink } from "../project-link.ts";
+import { readProjectLink, writeProjectLink } from "../project-link.ts";
 import { unlinkedProjectMessage } from "../project-resolution.ts";
 import {
+  clearPushReceipt,
   computeSourceDigest,
   resolveGitSource,
   writePushReceipt,
@@ -895,6 +896,42 @@ describe("DeployProject", () => {
         assertInstanceOf(error, VeryfrontError);
         assertEquals(error.slug, "project-link-stale");
         assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
+  it("refuses the first push to a project the directory was relinked to", async () => {
+    // With no receipt the first push writes the branch outright. A link that
+    // veryfront link marked requiresPush names a project with source of its
+    // own, so that push must go through veryfront push instead.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await clearPushReceipt(projectDir);
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: PROJECT_ID,
+        projectSlug: PROJECT_SLUG,
+        requiresPush: true,
+      });
+      const controlPlane = new InMemoryDeployControlPlane();
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "apply",
+            source: { kind: "ensure-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, DEPLOYMENT_ERROR.slug);
+        assertStringIncludes(error.detail ?? "", "veryfront push");
+        assertEquals(error.context, { projectId: PROJECT_ID, projectSlug: PROJECT_SLUG });
+        // Resolving the project rewrote the link and kept the mark.
+        assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
       } finally {
         await Deno.remove(projectDir, { recursive: true });
       }

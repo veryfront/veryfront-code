@@ -11,7 +11,7 @@ import {
   type ProjectTargetRef,
   shouldPersistProjectLink,
 } from "../../shared/project-resolution.ts";
-import { linkProjectDirectory } from "../../shared/project-relink.ts";
+import { linkProjectDirectory, type ProjectLinkFiles } from "../../shared/project-relink.ts";
 
 export const getLinkArgsSchema = defineSchema((v) =>
   v.object({
@@ -28,6 +28,14 @@ export const parseLinkArgs = createArgParser(LinkArgsSchema, {
   projectSlug: { ...CommonArgs.projectSlug, positional: 0 },
   projectDir: CommonArgs.projectDir,
 }, { rejectUnknown: true });
+
+/** What `linkCommand` reads and writes; production uses the real config, API and files. */
+export interface LinkDependencies {
+  /** Resolves credentials and the current project reference. */
+  resolveConfig?: typeof resolveConfigForProjectRelink;
+  /** The link files in the project directory. */
+  files?: ProjectLinkFiles;
+}
 
 export interface LinkResult {
   projectId: string;
@@ -50,7 +58,9 @@ export async function linkCommand(
   options: Partial<LinkOptions> = {},
   env: EnvironmentConfig = getEnvironmentConfig(),
   transport: typeof fetch = fetch,
+  dependencies: LinkDependencies = {},
 ): Promise<LinkResult> {
+  const { resolveConfig = resolveConfigForProjectRelink, files } = dependencies;
   const { projectDir = cwd() } = options;
   const reference = options.projectSlug?.trim();
   if (!reference) {
@@ -62,7 +72,7 @@ export async function linkCommand(
 
   // A link recorded for another control plane is read rather than refused:
   // replacing it is what that refusal tells the user to do.
-  const { config, projectReferenceSource } = await resolveConfigForProjectRelink(
+  const { config, projectReferenceSource } = await resolveConfig(
     projectDir,
     env,
     { transport },
@@ -84,6 +94,7 @@ export async function linkCommand(
     apiUrl: config.apiUrl,
     client: createApiClient(config, transport),
     reference,
+    ...(files ? { files } : {}),
   });
   return { projectId: project.id, projectSlug: project.slug, linkFile: PROJECT_LINK_RELATIVE_PATH };
 }
