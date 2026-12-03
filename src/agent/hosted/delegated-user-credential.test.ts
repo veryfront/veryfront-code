@@ -591,6 +591,36 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     assertEquals(api.calls.filter((c) => c.url.endsWith("/renew")).length, renewals);
   });
 
+  it("stops waiting for a renewal shared with another run when this run ends", async () => {
+    let releaseRenewal!: () => void;
+    const renewalHeld = new Promise<void>((resolve) => releaseRenewal = resolve);
+    const api = recordingFetch(async (call) => {
+      if (!call.url.endsWith("/renew")) return Response.json({}, { status: 401 });
+      await renewalHeld;
+      return Response.json({ token: RENEWED_TOKEN });
+    });
+    const request = boundRequest();
+    const other = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    const run = new AbortController();
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      signal: run.signal,
+    })!;
+
+    const shared = other.renew();
+    const pending = client.request("/inbox");
+    while (api.calls.length < 2) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    run.abort(new Error("run ended"));
+    await assertRejects(() => pending, Error, "run ended");
+    releaseRenewal();
+    assertEquals(await shared, "renewed");
+  });
+
   it("does not wait for a response body that never finishes cancelling", async () => {
     const stuckBody = () =>
       new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => {}) });

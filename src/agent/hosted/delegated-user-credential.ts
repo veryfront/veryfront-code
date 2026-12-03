@@ -244,6 +244,8 @@ export function createHostedDelegatedUserApiClient(
     signal: AbortSignal | undefined,
   ): Promise<Response> => {
     const headers = copyNativeHeaders(init.headers);
+    // Copying runs caller code. Recheck before the grant enters the headers.
+    assertNativeRequestProcessing();
     // The grant is the only authority on this request, whatever the caller set.
     apply(HeadersDelete, headers, [DELEGATED_USER_TOKEN_HEADER]);
     apply(HeadersSet, headers, ["Authorization", `Bearer ${grant.token}`]);
@@ -325,12 +327,14 @@ export function createHostedDelegatedUserApiClient(
         ? init.signal ?? runSignal
         : apply(AbortSignalAny, AbortSignal, [[init.signal, runSignal]]) as AbortSignal;
       // A cancelled call neither starts a renewal nor waits for one.
+      // A renewal may be shared with clients of other runs, so this one stops
+      // waiting when its own run ends too.
       const renewForCall = (): Promise<HostedDelegatedGrantRenewalResult> => {
-        if (init.signal === undefined) return renew();
-        if (isAborted(init.signal)) {
-          return PromiseReject(apply(AbortSignalReasonGetter, init.signal, []));
+        if (signal === undefined) return renew();
+        if (isAborted(signal)) {
+          return PromiseReject(apply(AbortSignalReasonGetter, signal, []));
         }
-        return awaitUnlessAborted(renew(), init.signal);
+        return awaitUnlessAborted(renew(), signal);
       };
       if (grant.expiresAtMs !== undefined && now() >= grant.expiresAtMs - RENEWAL_LEEWAY_MS) {
         await renewForCall();
