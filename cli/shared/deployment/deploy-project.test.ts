@@ -23,9 +23,10 @@ import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl, relative } from "veryfront/platform/path";
 import { createApiClient } from "../config.ts";
-import { writeProjectLink } from "../project-link.ts";
+import { readProjectLink, writeProjectLink } from "../project-link.ts";
 import { unlinkedProjectMessage } from "../project-resolution.ts";
 import {
+  clearPushReceipt,
   computeSourceDigest,
   resolveGitSource,
   writePushReceipt,
@@ -856,6 +857,81 @@ describe("DeployProject", () => {
             "The reference came from .veryfront/project.json; the project may have been deleted, " +
             "or it may belong to an account other than the one you are logged in as.",
         );
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
+  it("classifies a veryfront.json slug written with the local link as project-link-stale", async () => {
+    // up and push write veryfront.json's projectSlug together with the link.
+    // The lookup still uses the link's id, so its 404 is the stale link's.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: "11111111-2222-4333-8444-555555555555",
+        projectSlug: "other-account-project",
+      });
+      await Deno.writeTextFile(
+        `${projectDir}/veryfront.json`,
+        JSON.stringify({ apiUrl: CONTROL_PLANE, projectSlug: "other-account-project" }),
+      );
+      const controlPlane = new InMemoryDeployControlPlane();
+      const notFound = new Error("API request failed: 404 Not Found") as Error & {
+        status: number;
+      };
+      notFound.status = 404;
+      controlPlane.getProjectError = notFound;
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "dry-run",
+            source: { kind: "already-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-link-stale");
+        assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
+  it("refuses the first push to a project the directory was relinked to", async () => {
+    // With no receipt the first push writes the branch outright. A link that
+    // veryfront link marked requiresPush names a project with source of its
+    // own, so that push must go through veryfront push instead.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await clearPushReceipt(projectDir);
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: PROJECT_ID,
+        projectSlug: PROJECT_SLUG,
+        requiresPush: true,
+      });
+      const controlPlane = new InMemoryDeployControlPlane();
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "apply",
+            source: { kind: "ensure-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, DEPLOYMENT_ERROR.slug);
+        assertStringIncludes(error.detail ?? "", "veryfront push");
+        assertEquals(error.context, { projectId: PROJECT_ID, projectSlug: PROJECT_SLUG });
+        // Resolving the project rewrote the link and kept the mark.
+        assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
       } finally {
         await Deno.remove(projectDir, { recursive: true });
       }

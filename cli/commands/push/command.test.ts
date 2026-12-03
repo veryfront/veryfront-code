@@ -1847,14 +1847,72 @@ describe("push receipt source snapshot", () => {
         // The registry suggestion is one static string, and this raise site is
         // `push`. `veryfront up` creates the project *and* publishes a live
         // Preview deployment, so a remedy that names it hands a push or CI
-        // user a deploy they never asked for. Unlinking is the whole remedy:
-        // push resolves the inferred slug and re-links on the next run.
+        // user a deploy they never asked for. Once unlinked, push resolves the
+        // inferred slug and re-links on the next run.
         assertStringIncludes(rendered, "veryfront push");
         assertEquals(
           rendered.includes("veryfront up"),
           false,
           "the remedy must not send a push user through a deployment",
         );
+        // veryfront.json's projectSlug outranks the link, so deleting only the
+        // link leaves push looking up the same missing project.
+        assertStringIncludes(
+          error.suggestion ?? "",
+          "delete .veryfront/project.json and the matching projectSlug in veryfront.json",
+        );
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  });
+
+  it("classifies a veryfront.json slug written with the local link as project-link-stale", async () => {
+    // push and up write veryfront.json's projectSlug with the link, and the
+    // lookup uses the link's id, so its 404 is the stale link's.
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+
+    try {
+      await withGitProject(async ({ projectDir }) => {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        for (const key of envKeys.slice(2)) Deno.env.delete(key);
+        _resetEnvironmentConfig();
+
+        await writeProjectLink(projectDir, {
+          controlPlane: "https://control.example.test",
+          projectId: "11111111-2222-4333-8444-555555555555",
+          projectSlug: "other-account-project",
+        });
+        await Deno.writeTextFile(
+          `${projectDir}/veryfront.json`,
+          JSON.stringify({ projectSlug: "other-account-project" }),
+        );
+
+        const error = await withMockFetch(
+          () => Promise.resolve(Response.json({ error: "not found" }, { status: 404 })),
+          async () => {
+            try {
+              await pushCommand({ projectDir, quiet: true });
+            } catch (thrown) {
+              return thrown;
+            }
+            throw new Error("Expected push to reject");
+          },
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-link-stale");
+        assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
       });
     } finally {
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));

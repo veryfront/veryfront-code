@@ -206,6 +206,16 @@ export function shouldPersistProjectLink(source: ProjectReferenceSource): boolea
   return source.kind === "inferred" || source.kind === "local-link";
 }
 
+/**
+ * Whether `source` is the local link: the link itself, or the veryfront.json
+ * slug that `up` and `push` write with it. A project such a reference cannot
+ * find is a stale link, which `veryfront link` replaces.
+ */
+export function isLocalLinkReference(source: ProjectReferenceSource): boolean {
+  return source.kind === "local-link" ||
+    (source.kind === "json-config" && source.mirrorsLocalLink === true);
+}
+
 /** Only an inferred slug may be silently replaced by an available alternative. */
 export function canPersistAlternativeSlug(source: ProjectReferenceSource): boolean {
   return source.kind === "inferred";
@@ -217,7 +227,10 @@ export function getErrorStatus(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
-/** Write `.veryfront/project.json` and fold the resolved identity into config. */
+/**
+ * Write `.veryfront/project.json` and fold the resolved identity into config.
+ * A `requiresPush` mark for the same project survives the rewrite.
+ */
 export async function persistProjectLink<T extends { apiUrl: string }>(
   projectDir: string,
   config: T,

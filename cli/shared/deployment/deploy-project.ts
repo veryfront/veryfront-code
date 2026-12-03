@@ -50,11 +50,14 @@ import {
 } from "../deployment-provenance.ts";
 import { normalizeProjectSlug } from "../slug.ts";
 import { ProjectSlugConflictError, reserveProjectSlug } from "../reserve-slug.ts";
+import { readProjectLink } from "../project-link.ts";
+import { describeRelinkNextStep } from "../project-relink.ts";
 import {
   describeStaleProjectReference,
   getErrorStatus,
   inferProjectSlugFromDirectory,
   type InferredProjectPolicy,
+  isLocalLinkReference,
   projectApiReference,
   ProjectReferenceNotFoundError,
   type ProjectResolutionClient,
@@ -417,7 +420,7 @@ async function ensureProjectLinkedForDeploy(
       // and a fresh clone with no link at all would be pointed at a file that
       // does not exist.
       // Those sources keep the generic, source-neutral message instead.
-      if (error.source.kind === "local-link") {
+      if (isLocalLinkReference(error.source)) {
         throw PROJECT_LINK_STALE.create({
           detail: describeStaleProjectReference(error),
           context: staleProjectReferenceContext(error),
@@ -600,6 +603,29 @@ function resolveStaleSourceRefresh(
   }
   if (!receipt.clean) return "refresh";
   return gitSource.clean ? "none" : "refresh";
+}
+
+/**
+ * Refuse the receipt-less first push when the local link was pointed at an
+ * existing project by `veryfront link` or the stale-link recovery in `up`.
+ *
+ * That push writes the branch outright, which is right only for a project this
+ * directory created. A linked project has source of its own, so the first
+ * upload has to go through `veryfront push` and its remote-conflict checks.
+ */
+async function refuseBootstrapPushToRelinkedProject(
+  projectDir: string,
+  project: { id: string; slug: string },
+): Promise<void> {
+  const link = await readProjectLink(projectDir);
+  if (link?.requiresPush !== true || link.projectId !== project.id) return;
+  throw DEPLOYMENT_ERROR.create({
+    detail: `This directory was linked to ${project.slug}, which already has source of its ` +
+      `own, and nothing has been pushed to it from here yet. ${
+        describeRelinkNextStep(project.slug)
+      }`,
+    context: { projectId: project.id, projectSlug: project.slug },
+  });
 }
 
 export function resolveBootstrapPush(
@@ -2062,6 +2088,9 @@ export function createDeployProject(options: {
           projectSlug: project?.slug ?? null,
         },
       );
+      if (bootstrapPushKind === "bootstrap" && project) {
+        await refuseBootstrapPushToRelinkedProject(request.projectDir, project);
+      }
       const bootstrapPush = bootstrapPushKind !== "none";
 
       if (request.mode === "dry-run" && !project) {

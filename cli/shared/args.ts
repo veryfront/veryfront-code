@@ -354,6 +354,10 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "desc",
     "slug",
   ],
+  link: [
+    ...CommonArgs.projectSlug.keys,
+    ...CommonArgs.projectDir.keys,
+  ],
   lock: ["project"],
   mcp: ["port"],
   merge: CommonArgs.into.keys,
