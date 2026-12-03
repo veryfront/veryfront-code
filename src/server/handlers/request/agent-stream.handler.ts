@@ -1865,11 +1865,15 @@ export class AgentStreamHandler extends BaseHandler {
       // discovery, tool or model call.
       // A same-project publication carries only its exact entrypoint. Managed
       // recovery is admitted by its own recovery claim, not this one.
+      // Branch runs that select an exact entrypoint are not publications.
+      const isPublicationDispatch = payload.sourceProject !== undefined ||
+        (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
+      let assertAdmittedBeforeDeadline: (() => void) | undefined;
       if (
-        (payload.sourceProject || payload.agentEntrypoint) && !payload.managedRecoveryAdmission &&
+        isPublicationDispatch && !payload.managedRecoveryAdmission &&
         servesAccountAgentProtocolV2(ctx)
       ) {
-        await claimAccountAgentDispatchAdmission({
+        assertAdmittedBeforeDeadline = await claimAccountAgentDispatchAdmission({
           // The run's credentials go only to the host-owned API, never to an
           // address a project environment file supplied.
           apiUrl: resolveHostOwnedSourceApiBaseUrl(),
@@ -1935,6 +1939,9 @@ export class AgentStreamHandler extends BaseHandler {
         pendingRecovery = { runId: payload.runId, session: reservedRecovery };
       }
       const assertRecoveryActive = async () => {
+        // An admitted publication must still be inside its signed deadline
+        // at every startup step until execution begins.
+        assertAdmittedBeforeDeadline?.();
         reservedRecovery?.signal.throwIfAborted();
         await reservedRecovery?.lifetime.assertCurrent();
         reservedRecovery?.signal.throwIfAborted();

@@ -66,7 +66,9 @@ describe("account-agent protocol version 2", () => {
     const { calls, input } = claimInput({});
     await claimAccountAgentDispatchAdmission(input);
     assertEquals(calls.length, 1);
-    assertEquals(calls[0], {
+    const { fetch: transport, ...call } = calls[0]!;
+    assertEquals(typeof transport, "function");
+    assertEquals(call, {
       apiUrl: "https://api.example.com",
       authToken: "invocation-token",
       terminalAuthToken: "terminal-token",
@@ -97,6 +99,35 @@ describe("account-agent protocol version 2", () => {
       assertEquals(calls.length, 0);
     });
   }
+
+  it("sends the claim through the host transport, not a replaced global fetch", async () => {
+    const original = globalThis.fetch;
+    const replaced: typeof fetch = () => Promise.reject(new Error("project fetch"));
+    globalThis.fetch = replaced;
+    try {
+      const { calls, input } = claimInput({});
+      await claimAccountAgentDispatchAdmission(input);
+      assertEquals(calls[0]?.fetch === replaced, false);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("returns a check that refuses the run once its deadline passes", async () => {
+    let clock = Date.parse("2026-12-03T12:00:00.000Z");
+    const { input } = claimInput({ deadlineAt: "2026-12-03T12:00:01.000Z", now: () => clock });
+    const assertBeforeDeadline = await claimAccountAgentDispatchAdmission(input);
+    assertBeforeDeadline();
+    clock += 1_000;
+    const error = (() => {
+      try {
+        assertBeforeDeadline();
+      } catch (caught) {
+        return caught;
+      }
+    })();
+    assertEquals(error instanceof BrokerIngressError && error.status, 409);
+  });
 
   it("reports a claim cut off by the deadline as no longer active", async () => {
     let clock = Date.parse("2026-12-03T12:00:00.000Z");
@@ -164,6 +195,56 @@ describe("account-agent protocol version 2", () => {
       BrokerIngressError,
     ) as BrokerIngressError;
     assertEquals(error.status, 409);
+  });
+
+  it("runs a branch dispatch that selects an exact entrypoint without claiming", async () => {
+    const projectId = "10000000-1000-4000-8000-100000000005";
+    let discoveryCalls = 0;
+    let claimCalls = 0;
+    const handler = new AgentStreamHandler({
+      loadAgentSourceEnvironment: () => Promise.resolve({}),
+      ensureProjectDiscovery: async () => {
+        discoveryCalls += 1;
+        return createEmptyDiscoveryResult();
+      },
+      getAgent: () => undefined,
+      getAllAgentIds: () => [],
+      sessionManager: new AgentRunSessionManager(),
+      claimRunAdmission: async () => {
+        claimCalls += 1;
+      },
+    });
+    const body = createAgentStreamRequestBody({
+      agentEntrypoint: { path: "agents/assistant-1.ts" },
+      credentials: { authToken: "execution-token" },
+    });
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+      requestId: "run_1",
+      projectId,
+      audience: "test-project",
+    });
+    const shared = { ...createCtx(publicKeyPem), projectId, projectSlug: "test-project" };
+    const dedicated = {
+      ...shared,
+      adapter: {
+        ...shared.adapter,
+        fs: { ...shared.adapter.fs, isMultiProjectMode: () => false },
+      },
+    } as typeof shared;
+    const result = await handler.handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+        method: "POST",
+        headers: { "x-veryfront-control-plane-jws": jws },
+        body,
+      }),
+      dedicated,
+    );
+    // It passes the admission point and fails later only because this fake
+    // filesystem cannot open a source context.
+    const failure = await result.response?.json();
+    assertEquals(failure.detail, "Alternate agent source requires a multi-project runtime context");
+    assertEquals(claimCalls, 0);
+    assertEquals(discoveryCalls, 0);
   });
 
   const publications = [

@@ -2,6 +2,23 @@ import { claimManagedBrokerAdmission } from "#veryfront/agent/service/managed-br
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 
+// Captured when the host loads this module, before any project code runs, so
+// project modules that replace these globals cannot see the run's credentials
+// or move its deadline.
+const hostApply = Reflect.apply;
+const hostFetch = globalThis.fetch;
+const hostDateNow = Date.now;
+const hostDateParse = Date.parse;
+const hostIsFinite = Number.isFinite;
+
+function hostTransport(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  return hostApply(hostFetch, globalThis, [input, init]) as Promise<Response>;
+}
+
+function hostNow(): number {
+  return hostApply(hostDateNow, Date, []) as number;
+}
+
 /**
  * Account-agent publication protocol this runtime implements.
  *
@@ -22,6 +39,9 @@ export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;
 /**
  * Consume the dispatch's single-use admission before discovery, tools or
  * inference run. Every missing input or failed claim refuses the run.
+ *
+ * Returns a check that refuses the run once its signed deadline has passed.
+ * The caller runs it at each startup step until execution begins.
  */
 export async function claimAccountAgentDispatchAdmission(input: {
   apiUrl: string;
@@ -39,14 +59,19 @@ export async function claimAccountAgentDispatchAdmission(input: {
   signal: AbortSignal;
   claim?: ClaimRunAdmission;
   now?: () => number;
-}): Promise<void> {
-  const now = input.now ?? Date.now;
+}): Promise<() => void> {
+  const now = input.now ?? hostNow;
+  const deadline = input.deadlineAt === undefined
+    ? undefined
+    : hostApply(hostDateParse, Date, [input.deadlineAt]) as number;
   const remainingMs = () => {
-    if (input.deadlineAt === undefined) return undefined;
-    const deadline = Date.parse(input.deadlineAt);
-    const remaining = Number.isFinite(deadline) ? deadline - now() : 0;
+    if (deadline === undefined) return undefined;
+    const remaining = hostIsFinite(deadline) ? deadline - now() : 0;
     if (remaining <= 0) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
     return remaining;
+  };
+  const assertBeforeDeadline = () => {
+    remainingMs();
   };
   if (
     !input.persistence || !input.terminalToken || !input.authToken || !input.projectId ||
@@ -71,12 +96,14 @@ export async function claimAccountAgentDispatchAdmission(input: {
       latestExternalEventSequence: input.persistence.latestExternalEventSequence,
       timeoutMs,
       signal: input.signal,
+      fetch: hostTransport,
     });
   } catch (error) {
     // A claim cut off by the deadline reports the run as no longer active.
-    remainingMs();
+    assertBeforeDeadline();
     throw error;
   }
   // A claim that outlived the deadline must not start execution.
-  remainingMs();
+  assertBeforeDeadline();
+  return assertBeforeDeadline;
 }
