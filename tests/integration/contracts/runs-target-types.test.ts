@@ -98,13 +98,24 @@ describe("Runs target contract types", () => {
     // JSON or TypeScript escape of either dash fails as well as the character itself.
     const dash = /[–—]|\\u201[34]/i;
     const offenders: string[] = [];
-    for await (const entry of Deno.readDir(contractDir)) {
-      if (!entry.isFile) continue;
-      const text = await Deno.readTextFile(new URL(entry.name, contractDir));
-      text.split("\n").forEach((line, index) => {
-        if (dash.test(line)) offenders.push(`${entry.name}:${index + 1}`);
-      });
+    const scanned: string[] = [];
+    async function scan(directory: URL, prefix: string): Promise<void> {
+      for await (const entry of Deno.readDir(directory)) {
+        const name = `${prefix}${entry.name}`;
+        if (entry.isDirectory) {
+          await scan(new URL(`${entry.name}/`, directory), `${name}/`);
+          continue;
+        }
+        if (!entry.isFile) continue;
+        scanned.push(name);
+        const text = await Deno.readTextFile(new URL(entry.name, directory));
+        text.split("\n").forEach((line, index) => {
+          if (dash.test(line)) offenders.push(`${name}:${index + 1}`);
+        });
+      }
     }
+    await scan(contractDir, "");
+    assertEquals(scanned.includes("openapi.target.json"), true);
     assertEquals(offenders, []);
   });
 
