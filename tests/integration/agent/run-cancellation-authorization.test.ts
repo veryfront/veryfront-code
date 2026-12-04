@@ -9,7 +9,7 @@ import apiRunCancellationContract from "../../fixtures/contracts/api-run-cancell
   type: "json",
 };
 
-it("accepts both API-minted cancellation contracts under real RS256 verification", async () => {
+it("accepts every API-minted cancellation contract under real RS256 verification", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -19,7 +19,7 @@ it("accepts both API-minted cancellation contracts under real RS256 verification
     return `${body}.${sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}`;
   };
 
-  for (const shape of ["projectScoped", "projectless"] as const) {
+  for (const shape of ["projectScoped", "projectless", "projectlessCancellationOnly"] as const) {
     const { payload } = apiRunCancellationContract[shape];
     const auth = createHostedServiceAuth({
       getConfig: () => ({
@@ -62,6 +62,34 @@ it("accepts both API-minted cancellation contracts under real RS256 verification
     streamExecutionToAgUiResponse: () => new Response(),
     startDetachedExecution: () => Promise.reject(new Error("Unexpected execution")),
   });
+  // The projectless cancellation-only bearer through the same route: the base
+  // authenticator must admit it before the cancellation verifier sees it.
+  const narrowRunId = apiRunCancellationContract.projectlessCancellationOnly.payload.runId;
+  const narrowToken = signContract(apiRunCancellationContract.projectlessCancellationOnly.payload);
+  const narrowRunning = bundle.tracker.sessionManager.startRun({
+    runId: narrowRunId,
+    threadId: "narrow-thread",
+  });
+  const otherRunning = bundle.tracker.sessionManager.startRun({
+    runId: "run_other",
+    threadId: "other-thread",
+  });
+  try {
+    const denied = await bundle.runtime.request("/api/runs/run_other", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${narrowToken}` },
+    });
+    assertEquals(denied.status, 403);
+    assertEquals(otherRunning.aborted, false);
+    const accepted = await bundle.runtime.request(`/api/runs/${narrowRunId}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${narrowToken}` },
+    });
+    assertEquals(accepted.status, 202);
+    assertEquals(narrowRunning.aborted, true);
+  } finally {
+    bundle.tracker.reset();
+  }
   const projectRunId = apiRunCancellationContract.projectScoped.payload.runId;
   const running = bundle.tracker.sessionManager.startRun({
     runId: projectRunId,

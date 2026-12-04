@@ -369,6 +369,14 @@ const PROJECT_CANCELLATION_SCOPES = ["projects:read"] as const;
 // deployment unit with no shared package; the contract fixture is what forces
 // the two to stay equal.
 const AUTHENTICATED_USER_CANCELLATION_SCOPES = ["read", "write", "delete"] as const;
+// The narrow projectless bearer (veryfront-issue-inbox#4914), minted by
+// veryfront-api `mintProjectlessRunCancellationToken` when the producer's
+// `PROJECTLESS_RUN_CANCELLATION_TOKEN_MODE` is `cancellation_only`. It names
+// the run and its requester and carries no scope, so it is authority to stop
+// that one run here and nothing else: the API refuses the use on every surface.
+// The session shape above stays accepted until every producer has switched.
+const PROJECTLESS_RUN_CANCELLATION_TOKEN_USE = "projectless_run_cancellation";
+const PROJECTLESS_RUN_CANCELLATION_SCOPES = [] as const;
 
 // Cross-repo claim contract for the resume bearer `resumeRuntimeAgentRun`
 // signs (veryfront-api `src/usecases/agents/runtime-agent-run-client.ts`),
@@ -968,7 +976,7 @@ export function createHostedServiceAuth(
       if (!verified) return false;
       const { serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId } =
         verified;
-      // Match the two existing mintRuntimeCancellationAuthToken contracts. The
+      // Match the mintRuntimeCancellationAuthToken contracts. The
       // API authorizes the actor before minting this exact-run server authority.
       if (actorType === "service_account") {
         // The project-bound bearer always carries the project service-account
@@ -979,10 +987,19 @@ export function createHostedServiceAuth(
           userId === serviceAccountId && typeof projectId === "string" && projectId.length > 0 &&
           hasExactCancellationScopes(scope, PROJECT_CANCELLATION_SCOPES);
       }
-      // The projectless bearer is a plain user session, which carries no
-      // `tokenUse` at all.
-      return tokenUse === undefined && actorType === undefined &&
-        serviceAccountId === undefined && projectId === undefined &&
+      // A projectless bearer never names a service account or a project.
+      if (
+        actorType !== undefined || serviceAccountId !== undefined || projectId !== undefined
+      ) return false;
+      // The cancellation-only bearer: its own use and an empty scope. Session
+      // scopes under this use, or this use's empty scope without it, are not
+      // a shape the API mints.
+      if (tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE) {
+        return hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES);
+      }
+      // The legacy projectless bearer is a plain user session, which carries
+      // no `tokenUse` at all.
+      return tokenUse === undefined &&
         hasExactCancellationScopes(scope, AUTHENTICATED_USER_CANCELLATION_SCOPES);
     } catch {
       return false;
