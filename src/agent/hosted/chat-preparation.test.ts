@@ -3475,10 +3475,17 @@ Deno.test("prepareHostedChatRuntimeMessages marks an uploaded file unavailable i
       },
     });
 
+    const apiOrigin = new URL("https://api.example.com").origin;
+    const parsedRequests = requestedUrls.map((url) => new URL(url));
     assertEquals(
-      requestedUrls.filter((url) => url.startsWith("https://api.example.com")),
+      parsedRequests.filter((url) => url.origin === apiOrigin).map((url) => url.pathname),
       [],
       "a projectless chat must not ask the API for a signed upload URL",
+    );
+    assertEquals(
+      parsedRequests.filter((url) => url.pathname === "/uploads/upload-1/url"),
+      [],
+      "the projectless /uploads/{id}/url route does not exist and must not be called",
     );
     assertEquals(unresolvable, [{ uploadId: "upload-1", errorKind: "invalid-argument" }]);
     assertEquals(
