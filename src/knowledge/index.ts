@@ -21,6 +21,7 @@ export {
   type OkfDocumentInspection,
 } from "./okf-document.ts";
 
+import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
@@ -244,6 +245,41 @@ interface HostedKnowledgeContext {
   branch?: string | null;
   environmentName?: string | null;
 }
+
+// Framework knowledge:true does not offer model-controlled retargeting. The
+// same immutable contract also fits legacy hosted and local search execution.
+const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
+  type: "object",
+  properties: {
+    query: { type: "string", maxLength: 500, description: "Query against knowledge frontmatter." },
+    cursor: {
+      type: "string",
+      minLength: 1,
+      maxLength: 13_334,
+      description: "Opaque cursor from the preceding response.",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 12,
+      default: 8,
+      description: "Maximum entries to return; defaults to 8.",
+    },
+    shard_count: {
+      type: "integer",
+      minimum: 1,
+      maximum: 8,
+      description: "Number of search shards.",
+    },
+    shard_index: {
+      type: "integer",
+      minimum: 0,
+      maximum: 7,
+      description: "Zero-based index below shard_count.",
+    },
+  },
+  additionalProperties: false,
+};
 
 const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
   type: "object",
@@ -1367,19 +1403,30 @@ export function createSearchKnowledgeTool(
 ): SearchKnowledgeTool {
   const frameworkOwned = isFrameworkKnowledgeOptions(options);
   const { id = "search_knowledge", description, ...config } = options;
+  const frameworkSearch = frameworkOwned && config.scope === true;
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
     description: description ??
-      "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.",
-    inputSchema: SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+      (frameworkSearch
+        ? "Search a compact, cursor-based slice of authorized knowledge frontmatter. Use the opaque next cursor to continue."
+        : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
+    inputSchema: frameworkSearch
+      ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
+      : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
     execute: (input, context) => {
       const lookup = coerceSearchKnowledgeInput(input);
       // Only the framework's own tool may read a shared agent's source release.
       const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
-      return source
-        ? searchSourceReleaseKnowledge(lookup, config, source)
-        : searchProjectKnowledge(lookup, config, context);
+      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
+      if (frameworkOwned && !config.projectDir && config.scope === true) {
+        const hosted = getHostedKnowledgeLookupScope();
+        if (hosted) return hosted(lookup, config.scope, context?.abortSignal);
+        if (hosted === null) {
+          throw new Error("Verified hosted knowledge binding is required");
+        }
+      }
+      return searchProjectKnowledge(lookup, config, context);
     },
   });
 }
