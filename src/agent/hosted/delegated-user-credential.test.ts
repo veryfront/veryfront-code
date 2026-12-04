@@ -1039,6 +1039,42 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
     assertEquals(api.calls.length, 0);
   });
 
+  it("sends an idempotency key on every attempt and refuses an unusable one", async () => {
+    const api = recordingFetch((call) => {
+      if (call.url.endsWith("/renew")) return Response.json({ token: RENEWED_TOKEN });
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    await client.sendJson("/input-requests/r/responses", {
+      method: "POST",
+      body: { values: {} },
+      idempotencyKey: "answer-1",
+    });
+    assertEquals(
+      api.calls.filter((call) => !call.url.endsWith("/renew")).map((call) =>
+        call.headers.get("idempotency-key")
+      ),
+      ["answer-1", "answer-1"],
+    );
+    for (const key of ["", "has space", "x".repeat(256), 7]) {
+      await assertRejects(
+        () =>
+          client.sendJson("/input-requests/r/responses", {
+            method: "POST",
+            body: {},
+            idempotencyKey: key as string,
+          }),
+        TypeError,
+        "idempotency key",
+      );
+    }
+  });
+
   it("reads the capabilities from the grant's authorization details, unverified", async () => {
     const grant = (actions: unknown, type = "veryfront_delegated_actions") =>
       jwtGrant({

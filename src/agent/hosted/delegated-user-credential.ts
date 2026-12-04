@@ -69,6 +69,9 @@ const NativeAtob = globalThis.atob;
 const MathCeil = Math.ceil;
 const ArrayJoin = Array.prototype.join;
 const ArrayIncludes = Array.prototype.includes;
+const RegExpTest = RegExp.prototype.test;
+const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
+const MAX_IDEMPOTENCY_KEY_CHARS = 255;
 /** The only methods the JSON write helper sends. */
 const JSON_WRITE_METHODS: readonly string[] = ObjectFreeze(["POST", "PATCH"]);
 const AbortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!
@@ -235,6 +238,11 @@ export type HostedDelegatedUserApiJsonWrite = {
   method: "POST" | "PATCH";
   /** Serialized once, before the grant enters any request. */
   body: unknown;
+  /**
+   * Sent as `Idempotency-Key` on every attempt, the 401 retry included. Use
+   * one per change for routes whose contract requires it.
+   */
+  idempotencyKey?: string;
   signal?: AbortSignal;
 };
 
@@ -332,6 +340,16 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 
 function statusOf(response: Response): number {
   return apply(ResponseStatusGetter, response, []) as number;
+}
+
+/**
+ * @internal The status of a response from the delegated API client, read
+ * through the native getter captured at load. A replaced
+ * `Response.prototype.status` cannot make a refused change look applied, or
+ * an applied one look refused.
+ */
+export function delegatedResponseStatus(response: Response): number {
+  return statusOf(response);
 }
 
 /**
@@ -578,7 +596,18 @@ export function createHostedDelegatedUserApiClient(
     // Each field is read exactly once, before the grant enters any headers.
     const method: unknown = write.method;
     const value: unknown = write.body;
+    const idempotencyKey: unknown = write.idempotencyKey;
     const signal = write.signal;
+    if (
+      idempotencyKey !== undefined &&
+      (typeof idempotencyKey !== "string" || idempotencyKey.length === 0 ||
+        idempotencyKey.length > MAX_IDEMPOTENCY_KEY_CHARS ||
+        !apply(RegExpTest, VISIBLE_ASCII, [idempotencyKey]))
+    ) {
+      return PromiseReject(
+        new NativeTypeError("Delegated API idempotency key must be short visible ASCII"),
+      );
+    }
     if (typeof method !== "string" || !apply(ArrayIncludes, JSON_WRITE_METHODS, [method])) {
       return PromiseReject(
         new NativeTypeError("Delegated API JSON write method must be POST or PATCH"),
@@ -596,7 +625,11 @@ export function createHostedDelegatedUserApiClient(
     }
     return requestAsPerson(path, {
       method,
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...(idempotencyKey === undefined ? {} : { "Idempotency-Key": idempotencyKey }),
+      },
       body,
       ...(signal === undefined ? {} : { signal }),
     });

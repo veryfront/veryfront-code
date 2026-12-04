@@ -29,7 +29,10 @@ import {
   normalizeAgentProjectIdentity,
   normalizeAgentProjectReference,
 } from "../project/context.ts";
-import type { HostedDelegatedUserApiClient } from "./delegated-user-credential.ts";
+import {
+  delegatedResponseStatus,
+  type HostedDelegatedUserApiClient,
+} from "./delegated-user-credential.ts";
 
 /** The part of the delegated API client the tools use. */
 export type HostedDelegatedUserApi = Pick<
@@ -151,7 +154,7 @@ async function getJson(
     headers: { Accept: "application/json" },
     ...(abortSignal ? { signal: abortSignal } : {}),
   });
-  const status = response.status;
+  const status = delegatedResponseStatus(response);
   if (status < 200 || status > 299) {
     cancelWithoutWaiting(response);
     return { status, body: undefined };
@@ -224,7 +227,7 @@ async function writeFailure(
   response: Response,
   abortSignal: AbortSignal | undefined,
 ): Promise<Error> {
-  const status = response.status;
+  const status = delegatedResponseStatus(response);
   if (status === 403) {
     const detail = await readRefusalDetail(response, abortSignal);
     const known = detail === undefined
@@ -266,14 +269,17 @@ async function writeJson(
   method: "POST" | "PATCH",
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
+  idempotencyKey?: string,
 ): Promise<unknown> {
   const abortSignal = context?.abortSignal;
   const response = await api.sendJson(path, {
     method,
     body,
+    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     ...(abortSignal ? { signal: abortSignal } : {}),
   });
-  if (response.status < 200 || response.status > 299) {
+  const status = delegatedResponseStatus(response);
+  if (status < 200 || status > 299) {
     throw await writeFailure(response, abortSignal);
   }
   // The change happened. A body that cannot be returned does not undo it.
@@ -447,8 +453,12 @@ const getInputRequestAnswerSchema = defineSchema((v) =>
   v.object({
     input_request_id: v.string().min(1).max(MAX_REFERENCE_CHARS)
       .describe("Input request id from user_inbox_read."),
-    values: v.record(v.string(), v.unknown())
-      .describe("The answer: one value per field the request asks for."),
+    values: v.record(
+      v.string(),
+      v.union([v.string(), v.number(), v.boolean(), v.null()]),
+    ).describe(
+      "The answer: one string, number, boolean or null per field the request asks for.",
+    ),
   }).strict()
 );
 
@@ -470,7 +480,10 @@ type ScheduleSetStatusInput = {
   schedule_id: string;
   status: ScheduleStatus;
 };
-type InputRequestAnswerInput = { input_request_id: string; values: Record<string, unknown> };
+type InputRequestAnswerInput = {
+  input_request_id: string;
+  values: Record<string, string | number | boolean | null>;
+};
 type ProjectsSearchInput = PageInput & {
   search?: string;
   account_id?: string;
@@ -550,6 +563,18 @@ function inboxPath(input: InboxReadInput): string {
 function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
   const granted = new Set(api.capabilities());
   const tools: HostToolSet = {};
+  /**
+   * The tool set is built once per run. A renewed grant that no longer names
+   * a capability stops its tool here, before any call. A capability that only
+   * a renewed grant names is not offered until the next run.
+   */
+  const requireStillGranted = (capability: string) => {
+    if (!api.capabilities().includes(capability)) {
+      throw new Error(
+        "The agent is no longer given this action in this chat. Nothing changed. The person can make it themselves in Studio.",
+      );
+    }
+  };
 
   if (granted.has("schedules.list")) {
     tools.user_schedules_list = tool<SchedulesListInput, unknown>({
@@ -557,8 +582,9 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
       description:
         "List the schedules of one of the person's projects, with each schedule's id and status. Read only.",
       inputSchema: getSchedulesListSchema(),
-      execute: (input, context) =>
-        readJson(
+      execute: (input, context) => {
+        requireStillGranted("schedules.list");
+        return readJson(
           api,
           buildPath(
             `/projects/${
@@ -573,7 +599,8 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
             },
           ),
           context,
-        ),
+        );
+      },
     });
   }
 
@@ -584,6 +611,7 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
         "Create a project for the person in one of their accounts. Use it only when the person asked for a new project in this chat. The change is made at once.",
       inputSchema: getProjectCreateSchema(),
       execute: async (input, context) => {
+        requireStillGranted("projects.create");
         // The keys of the projects.create guard, account_id always included.
         const body: Record<string, unknown> = { account_id: input.account_id, name: input.name };
         if (input.slug !== undefined) body.slug = input.slug;
@@ -617,6 +645,7 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
             detail: `status must be ${statuses.join(" or ")}`,
           });
         }
+        requireStillGranted(SCHEDULE_STATUS_CAPABILITY[input.status]);
         const project = requirePathSegment(input.project_reference, "project_reference");
         const scheduleId = requirePathSegment(input.schedule_id, "schedule_id");
         // Exactly { status }: the schedules.activate and schedules.pause guards admit nothing else.
@@ -647,14 +676,17 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
         "Answer an open input request in the person's inbox, as the person. Use it only when the person told you the answer in this chat. Veryfront refuses requests that only certain people may answer and requests of this run.",
       inputSchema: getInputRequestAnswerSchema(),
       execute: async (input, context) => {
+        requireStillGranted("input_requests.answer");
         const requestId = requirePathSegment(input.input_request_id, "input_request_id");
         // Exactly { values }: the input_requests.answer guard admits nothing else.
+        // The route requires an Idempotency-Key: one per answer, kept across the 401 retry.
         const response = await writeJson(
           api,
           `/input-requests/${requestId}/responses`,
           "POST",
           { values: input.values },
           context,
+          crypto.randomUUID(),
         );
         return {
           changed: `Answered the input request ${input.input_request_id}.`,

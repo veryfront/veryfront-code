@@ -826,6 +826,108 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     }
   });
 
+  it("sends one Idempotency-Key per answer and keeps it across the 401 retry", async () => {
+    let refused = false;
+    const { calls, client } = grantedApi(grantWith(PHASE_2), (call) => {
+      if (call.url.pathname.endsWith("/renew")) return Response.json({ token: grantWith(PHASE_2) });
+      if (!refused) {
+        refused = true;
+        return Response.json({}, { status: 401 });
+      }
+      return Response.json({ ok: true });
+    });
+    const tools = createHostedDelegatedUserTools(client);
+    const answer = { input_request_id: REQUEST_ID, values: { approve: true } };
+    await execute(tools, "user_input_request_answer", answer);
+    await execute(tools, "user_input_request_answer", answer);
+    const keys = calls
+      .filter((call) => call.url.pathname.endsWith("/responses"))
+      .map((call) => call.headers.get("idempotency-key"));
+    assertEquals(keys.length, 3);
+    assert(keys.every((key) => typeof key === "string" && key.length > 0));
+    // The retry of the first answer replays its key; the second answer has its own.
+    assertEquals(keys[0], keys[1]);
+    assert(keys[2] !== keys[0]);
+  });
+
+  it("accepts only the scalar answer values the input contract allows", () => {
+    const { client } = grantedApi(grantWith(PHASE_2), () => Response.json({}));
+    const tools = createHostedDelegatedUserTools(client);
+    const answer = (values: unknown) => ({ input_request_id: "r", values });
+    assert(accepts(tools, "user_input_request_answer", answer({ a: "x", b: 1, c: true, d: null })));
+    assert(!accepts(tools, "user_input_request_answer", answer({ a: ["x"] })));
+    assert(!accepts(tools, "user_input_request_answer", answer({ a: { b: 1 } })));
+  });
+
+  it("stops a tool whose capability a renewed grant no longer names", async () => {
+    const { calls, client } = grantedApi(
+      grantWith(PHASE_2),
+      (call) =>
+        call.url.pathname.endsWith("/renew")
+          ? Response.json({ token: grantWith(["schedules.pause"]) })
+          : Response.json({}),
+    );
+    const tools = createHostedDelegatedUserTools(client);
+    assertEquals(await client.renew(), "renewed");
+    const inputs: Array<[HostedDelegatedUserToolName, unknown]> = [
+      ["user_schedules_list", { project_reference: "p" }],
+      ["user_project_create", { account_id: ACCOUNT_ID, name: "Bright" }],
+      ["user_schedule_set_status", { project_reference: "p", schedule_id: "s", status: "active" }],
+      ["user_input_request_answer", { input_request_id: "r", values: {} }],
+    ];
+    for (const [name, input] of inputs) {
+      const error = await assertRejects(() => execute(tools, name, input));
+      assert((error as Error).message.includes("no longer given this action"), name);
+    }
+    await execute(tools, "user_schedule_set_status", {
+      project_reference: "p",
+      schedule_id: "s",
+      status: "paused",
+    });
+    assertEquals(
+      calls.filter((call) => !call.url.pathname.endsWith("/renew")).map((call) => call.method),
+      ["PATCH"],
+    );
+  });
+
+  it("reads a write's status through the native getter, whatever project code patched", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Response.prototype, "status")!;
+    const { client } = grantedApi(
+      grantWith(PHASE_2),
+      (call) =>
+        call.url.pathname === "/projects"
+          ? Response.json({ id: PROJECT_ID })
+          : problem(403, "This route is not available to a delegated grant"),
+    );
+    const tools = createHostedDelegatedUserTools(client);
+    let patched = 0;
+    Object.defineProperty(Response.prototype, "status", {
+      configurable: true,
+      get() {
+        patched++;
+        return 200;
+      },
+    });
+    try {
+      const created = await execute(tools, "user_project_create", {
+        account_id: ACCOUNT_ID,
+        name: "Bright",
+      }) as Record<string, unknown>;
+      assertEquals(created.project, { id: PROJECT_ID });
+      const error = await assertRejects(() =>
+        execute(tools, "user_schedule_set_status", {
+          project_reference: "p",
+          schedule_id: "s",
+          status: "paused",
+        })
+      );
+      assert((error as Error).message.includes("(403)"));
+    } finally {
+      Object.defineProperty(Response.prototype, "status", descriptor);
+    }
+    assertEquals(patched, 0);
+  });
+
   it("explains a refused change to the model without echoing the API body", async () => {
     const cases: Array<[Response, string]> = [
       [
