@@ -576,7 +576,13 @@ async function withVerifiedRunEventAppendToken(
     },
   );
   registerHostedInferenceCredential(verifiedRequest, inferenceAuthToken);
-  registerHostedDelegatedUserCredential(verifiedRequest, delegatedUserToken, runId);
+  registerHostedDelegatedUserCredential(
+    verifiedRequest,
+    delegatedUserToken,
+    runId,
+    // The run invocation token: the renewal route accepts it while the run is live.
+    parsedRequest.authToken,
+  );
   registerHostedTerminalCredential(
     verifiedRequest,
     readRequestHeader(request, RUN_TERMINAL_TOKEN_HEADER),

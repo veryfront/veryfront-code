@@ -23,6 +23,14 @@ const API_URL = "https://api.veryfront.example";
 const TOKEN = "vf-delegated-user-token-j1k2l3";
 const RENEWED_TOKEN = "vf-delegated-user-token-renewed-m4n5o6";
 const RUN_ID = "run_root_1";
+const RUN_TOKEN = "vf-run-invocation-token-p7q8r9";
+
+/** A grant shaped like the control plane's: a compact JWT whose payload names `exp`. */
+function jwtGrant(claims: Record<string, unknown>): string {
+  const encode = (value: unknown) =>
+    btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  return `${encode({ alg: "EdDSA", typ: "JWT" })}.${encode(claims)}.c2lnbmF0dXJl`;
+}
 const conversationId = "10000000-1000-4000-8000-100000000001";
 const messageId = "10000000-1000-4000-8000-100000000002";
 const inputAnchorMessageId = "10000000-1000-4000-8000-100000000003";
@@ -755,6 +763,150 @@ describe("agent/hosted/delegated-user-credential API client", () => {
         ["POST", "create", '{"op":"create"}'],
       ],
     );
+  });
+
+  it("renews about 2 minutes before the expiry the grant itself names, with the run token", async () => {
+    const expiresAt = Date.parse("2026-12-03T10:15:00.000Z");
+    const renewedExpiresAt = Date.parse("2026-12-03T10:28:00.000Z");
+    const grant = jwtGrant({ exp: expiresAt / 1000, sub: "user-1" });
+    const renewedGrant = jwtGrant({ exp: renewedExpiresAt / 1000, sub: "user-1", n: 2 });
+    let nowMs = Date.parse("2026-12-03T10:00:00.000Z");
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        // No `expires_at`: the next expiry is read from the renewed grant.
+        ? Response.json({ token: renewedGrant })
+        : Response.json({})
+    );
+    const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      now: () => nowMs,
+    })!;
+    const paths = () => api.calls.map((call) => new URL(call.url).pathname);
+    const renewal = `/runs/${RUN_ID}/delegated-grant/renew`;
+
+    // Well before the expiry, and one second before the renewal window opens.
+    await client.request("/inbox");
+    nowMs = expiresAt - 121_000;
+    await client.request("/inbox");
+    assertEquals(paths(), ["/inbox", "/inbox"]);
+    assertEquals(api.calls[1]!.headers.get("authorization"), `Bearer ${grant}`);
+
+    // Two minutes before the expiry: the grant is still live and is exchanged first.
+    nowMs = expiresAt - 120_000;
+    await client.request("/inbox");
+    assertEquals(paths(), ["/inbox", "/inbox", renewal, "/inbox"]);
+    // The exchange carries the run invocation token, never the grant.
+    assertEquals(api.calls[2]!.method, "POST");
+    assertEquals(api.calls[2]!.headers.get("authorization"), `Bearer ${RUN_TOKEN}`);
+    assertEquals(api.calls[3]!.headers.get("authorization"), `Bearer ${renewedGrant}`);
+
+    // The renewed grant is used until its own window opens.
+    nowMs = renewedExpiresAt - 121_000;
+    await client.request("/inbox");
+    assertEquals(paths().length, 5);
+    nowMs = renewedExpiresAt - 60_000;
+    await client.request("/inbox");
+    assertEquals(paths().slice(5), [renewal, "/inbox"]);
+
+    // The run token goes to the renewal route only.
+    for (const call of api.calls) {
+      assertEquals(
+        call.headers.get("authorization") === `Bearer ${RUN_TOKEN}`,
+        call.url.endsWith("/renew"),
+      );
+    }
+  });
+
+  it("renews before the first call of a run that sat idle past the expiry", async () => {
+    const expiresAt = Date.parse("2026-12-03T10:15:00.000Z");
+    const grant = jwtGrant({ exp: expiresAt / 1000 });
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({ token: RENEWED_TOKEN, expires_at: expiresAt / 1000 + 900 })
+        : Response.json({})
+    );
+    const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      now: () => expiresAt + 10 * 60_000,
+    })!;
+    await client.request("/inbox");
+    // The expired grant is never sent: the run token renews it first.
+    assertEquals(api.calls.map((call) => call.headers.get("authorization")), [
+      `Bearer ${RUN_TOKEN}`,
+      `Bearer ${RENEWED_TOKEN}`,
+    ]);
+  });
+
+  it("asks once when the API refuses the renewal ahead of a call", async () => {
+    const expiresAt = Date.parse("2026-12-03T10:15:00.000Z");
+    const grant = jwtGrant({ exp: expiresAt / 1000 });
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({}, { status: 403 })
+        : Response.json({}, { status: 401 })
+    );
+    const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+      now: () => expiresAt - 30_000,
+    })!;
+    assertEquals((await client.request("/inbox")).status, 401);
+    assertEquals(api.calls.map((call) => new URL(call.url).pathname), [
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/inbox",
+    ]);
+  });
+
+  it("reads no expiry from a grant that is not a JWT with a numeric exp", async () => {
+    const encode = (value: string) =>
+      btoa(value).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    const grants = [
+      TOKEN,
+      `${encode("{}")}.${encode('{"exp":"1764756900"}')}.signature`,
+      `${encode("{}")}.${encode('{"exp":-1}')}.signature`,
+      `${encode("{}")}.${encode("[1764756900]")}.signature`,
+      `${encode("{}")}.not-base64-json.signature`,
+      `${encode("{}")}.${encode('{"exp":1764756900}')}`,
+    ];
+    for (const grant of grants) {
+      const api = recordingFetch(() => Response.json({}));
+      const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+      registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
+      const client = createHostedDelegatedUserApiClient(request, {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+        now: () => Number.MAX_SAFE_INTEGER,
+      })!;
+      await client.request("/inbox");
+      assertEquals(api.calls.map((call) => new URL(call.url).pathname), ["/inbox"], grant);
+    }
+  });
+
+  it("binds the run invocation token of the verified request for renewal", async () => {
+    const parsed = await parseHostedChatRequestFromRequest(
+      sealIngressCredentials(chatRequest({
+        "X-Veryfront-Run-Event-Token": "run-event-service-token",
+        [DELEGATED_USER_TOKEN_HEADER]: TOKEN,
+      })),
+      parseOptions,
+    );
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+    const api = recordingFetch(() => Response.json({ token: RENEWED_TOKEN }));
+    const client = createHostedDelegatedUserApiClient(parsed, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    assertEquals(await client.renew(), "renewed");
+    assertEquals(api.calls[0]!.headers.get("authorization"), `Bearer ${parsed.authToken}`);
+    assertEquals(reachableText(client).some((text) => text.includes(parsed.authToken)), false);
   });
 
   it("binds nothing for a missing token or run id", () => {
