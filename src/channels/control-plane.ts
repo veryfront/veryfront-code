@@ -372,6 +372,10 @@ export const getRuntimeAgentSchema = defineSchema((v) =>
     name: v.string().min(1),
     description: v.string().nullable().optional(),
     avatar_url: v.string().url().nullable().optional(),
+    /** Authored `visibility`; absent means the `"account"` default. */
+    visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
+    /** Authored `listed`; absent means `true`. `false` marks a sub-agent. */
+    listed: v.boolean().optional(),
     model: v.string().nullable().optional(),
     version: v.string().nullable().optional(),
     skills: v.array(getRuntimeAgentSkillSchema()).optional(),
@@ -1119,6 +1123,8 @@ async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<Runtim
   const outputSchema = outputPair.state === "captured" ? outputPair.output?.schema : undefined;
   return RuntimeAgentSchema.parse({
     ...publicMetadata,
+    ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
+    ...(config.listed === undefined ? {} : { listed: config.listed }),
     model: config.model ?? null,
     version: typeof rawConfig.version === "string" ? rawConfig.version : null,
     skills: resolveAgentSkills(agent),

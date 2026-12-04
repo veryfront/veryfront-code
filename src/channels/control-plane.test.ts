@@ -49,6 +49,8 @@ function createAgent(overrides: {
   skills?: true | string[];
   suggestions?: SuggestionsConfig;
   outputSchema?: unknown;
+  visibility?: "account" | "project";
+  listed?: boolean;
 } = {}): Agent {
   return {
     id: overrides.id ?? "agent-1",
@@ -63,6 +65,8 @@ function createAgent(overrides: {
       skills: overrides.skills,
       suggestions: overrides.suggestions,
       outputSchema: overrides.outputSchema,
+      ...(overrides.visibility === undefined ? {} : { visibility: overrides.visibility }),
+      ...(overrides.listed === undefined ? {} : { listed: overrides.listed }),
     } as unknown as Agent["config"],
     generate: async () => ({}) as never,
     stream: async () => ({ toDataStreamResponse: () => new Response() } as never),
@@ -150,6 +154,22 @@ describe("channels/control-plane", () => {
           assertEquals(entry.schema_snapshot, undefined);
         }
       }
+    });
+
+    it("lists an authored visibility and listed value and omits them when unset", async () => {
+      const response = await listRuntimeAgents(createHandlerContext(), {
+        ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+        getAgent: (id) =>
+          id === "sub-agent"
+            ? createAgent({ id, name: "Sub", visibility: "project", listed: false })
+            : createAgent({ id, name: "Default" }),
+        getAllAgentIds: () => ["sub-agent", "default-agent"],
+      });
+      const [defaultEntry, subEntry] = response.agents;
+      assertEquals(subEntry?.visibility, "project");
+      assertEquals(subEntry?.listed, false);
+      assertEquals(defaultEntry !== undefined && "visibility" in defaultEntry, false);
+      assertEquals(defaultEntry !== undefined && "listed" in defaultEntry, false);
     });
 
     it("returns canonical runtime agents sorted by name", async () => {
