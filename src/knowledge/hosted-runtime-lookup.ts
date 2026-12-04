@@ -32,7 +32,17 @@ const safeInteger = Number.isSafeInteger;
 const subtle = crypto.subtle;
 const importPublicKey = subtle.importKey;
 const verifySignature = subtle.verify;
-const keyAlgorithm = Object.getOwnPropertyDescriptor(CryptoKey.prototype, "algorithm")!.get!;
+// Read the host constructor directly: DNT's crypto shim supplies crypto but not CryptoKey.
+const hostCryptoKey: unknown = Reflect.get(globalThis, "CryptoKey");
+if (typeof hostCryptoKey !== "function") {
+  throw new Error("Host Web Crypto key metadata is unavailable");
+}
+const hostCryptoKeyPrototype: unknown = Reflect.get(hostCryptoKey, "prototype");
+if (typeof hostCryptoKeyPrototype !== "object" || hostCryptoKeyPrototype === null) {
+  throw new Error("Host Web Crypto key metadata is unavailable");
+}
+const keyAlgorithm = Object.getOwnPropertyDescriptor(hostCryptoKeyPrototype, "algorithm")?.get;
+if (!keyAlgorithm) throw new Error("Host Web Crypto key metadata is unavailable");
 const abortTimeout = AbortSignal.timeout;
 const abortAny = AbortSignal.any;
 const throwIfAborted = AbortSignal.prototype.throwIfAborted;
