@@ -56,7 +56,7 @@ surfaces as `agents/support.ts`.
 
 ### Visibility and sub-agents
 
-`visibility` says where the agent is offered once Production holds it.
+`visibility` says where the agent is offered once it is deployed to production.
 `"account"` (the default) makes it available in the account; `"project"` keeps it
 in its source project. Who gets an account agent is still set by sharing.
 
@@ -919,7 +919,7 @@ The agent's other starters still show.
 | `id`                     | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                    |
 | `name`                   | `string`                                                                                               | Human-readable display name for listings                                                                                                    |
 | `description`            | `string`                                                                                               | Optional summary for listings                                                                                                               |
-| `visibility`             | `"account" \| "project"`                                                                               | Where Production offers the agent: the account (default) or only its source project                                                         |
+| `visibility`             | `"account" \| "project"`                                                                               | Where production offers the agent: the account (default) or only its source project                                                         |
 | `listed`                 | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                  |
 | `model`                  | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                |
 | `system`                 | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                      |

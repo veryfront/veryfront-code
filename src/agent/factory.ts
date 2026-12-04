@@ -592,8 +592,9 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
-  parseAgentVisibility(config.visibility, config.id);
-  parseAgentListed(config.listed, config.id);
+  // Validation gate only: the config keeps the authored values as they are.
+  parseAgentVisibility(config.visibility, id);
+  parseAgentListed(config.listed, id);
   const delegates = config.tools === false
     ? undefined
     : normalizeAgentDelegateIds(id, config.delegates);

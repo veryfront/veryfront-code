@@ -2,7 +2,7 @@ import { CONFIG_INVALID } from "#veryfront/errors";
 import type { AgentConfig } from "./types.ts";
 
 /**
- * Where an agent is offered once Production holds it.
+ * Where an agent is offered once it is deployed to production.
  *
  * - `"account"` (the default): every member the agent is shared with can pick it.
  * - `"project"`: only the source project offers it.

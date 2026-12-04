@@ -91,6 +91,32 @@ describe("server/handlers/request/public-agent-metadata.handler", () => {
     });
   });
 
+  it("still serves a sub-agent marked listed: false by id", async () => {
+    const handler = new PublicAgentMetadataHandler({
+      ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+      getAgent: (id) =>
+        id === "case-ingest"
+          ? createAgentWithConfig("case-ingest", {
+            name: "Case Ingest",
+            description: null,
+            listed: false,
+          })
+          : undefined,
+      getAllAgentIds: () => ["case-ingest"],
+    });
+
+    const result = await handler.handle(
+      new Request("https://example.com/api/agents/case-ingest", { method: "GET" }),
+      createCtx(),
+    );
+
+    assertExists(result.response);
+    assertEquals(result.response.status, 200);
+    assertEquals(await result.response.json(), {
+      agent: { id: "case-ingest", name: "Case Ingest", description: null },
+    });
+  });
+
   it("returns 404 when the source-defined agent does not exist", async () => {
     const handler = new PublicAgentMetadataHandler({
       ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
