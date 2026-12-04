@@ -43,6 +43,11 @@ export type CreateAgentServiceRemoteMcpConfigInput = {
   getProjectId?: () => string | null | undefined;
   conversationId?: string;
   defaultSourceId?: string;
+  /**
+   * The host resolves the project references of Studio navigation calls
+   * itself (a run with a delegated user grant). Studio MCP only.
+   */
+  studioProjectReferencesResolved?: boolean;
 };
 
 export function defaultAgentServiceMcpServers(): AgentServiceMcpServerConfig[] {
@@ -81,7 +86,12 @@ function createVeryfrontApiRemoteMcpConfig(
 function createVeryfrontStudioRemoteMcpConfig(
   input: Pick<
     CreateAgentServiceRemoteMcpConfigInput,
-    "authToken" | "clientProfile" | "conversationId" | "getProjectId" | "studioMcpUrl"
+    | "authToken"
+    | "clientProfile"
+    | "conversationId"
+    | "getProjectId"
+    | "studioMcpUrl"
+    | "studioProjectReferencesResolved"
   >,
   server: AgentServiceVeryfrontStudioMcpServerConfig,
 ): RemoteMCPToolSourceConfig | null {
@@ -97,6 +107,7 @@ function createVeryfrontStudioRemoteMcpConfig(
         input.authToken,
         input.getProjectId?.() ?? null,
         input.conversationId,
+        { projectReferencesResolved: input.studioProjectReferencesResolved === true },
       ),
   };
 }

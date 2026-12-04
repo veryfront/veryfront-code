@@ -4,8 +4,10 @@
   "serviceIdentity": "veryfront-server",
   "notes": [
     "Payloads captured by running mintRuntimeCancellationAuthToken against the real signer and decoding the JWT; the volatile iat/exp claims are stripped.",
-    "A run with a projectId gets the projectScoped shape via mintProjectScopedServiceToken, whose tokenUse claim defaults to project_scoped_service_account. A projectless run gets the projectless shape via mintAuthenticatedUserToken, a plain user session with no tokenUse.",
-    "projectless.payload.email comes from the run requester's user record and jti is freshly generated per mint, so only their presence and type are contractual."
+    "A run with a projectId gets the projectScoped shape via mintProjectScopedServiceToken, whose tokenUse claim defaults to project_scoped_service_account.",
+    "A projectless run gets one of two shapes, chosen by the producer's PROJECTLESS_RUN_CANCELLATION_TOKEN_MODE. session (the rollout default) is the projectless shape via mintAuthenticatedUserToken, a plain user session with no tokenUse. cancellation_only is the projectlessCancellationOnly shape via mintProjectlessRunCancellationToken: it names the run and its requester, carries the projectless_run_cancellation tokenUse and an empty scope, and no email or jti. Consumers accept both until the session shape is retired.",
+    "projectless.payload.email comes from the run requester's user record and jti is freshly generated per mint, so only their presence and type are contractual. Every projectlessCancellationOnly claim is contractual.",
+    "Lifetime is not part of the payload digests. The projectScoped and projectless shapes live for the run tree's remaining timeout plus five minutes, bounded to 30 to 60 minutes. The projectlessCancellationOnly shape lives for at most five minutes: it is minted for one DELETE and used at once."
   ],
   "projectScoped": {
     "payloadSha256": "3c7a72b84951623b3453ae0f55cefc3b54b49e60bf5b26815997bb3d2682915b",
@@ -35,6 +37,16 @@
       "runId": "run_1",
       "agentId": "agent-1",
       "jti": "e878573d-34de-4b47-b715-cd9128c09da2"
+    }
+  },
+  "projectlessCancellationOnly": {
+    "payloadSha256": "26d51aacbba24ede3aa6cf7e04c9acc2da41d7db9fbdb071f4848aaa306af0e0",
+    "payload": {
+      "userId": "22222222-2222-4222-8222-222222222222",
+      "tokenUse": "projectless_run_cancellation",
+      "scope": [],
+      "runId": "run_1",
+      "agentId": "agent-1"
     }
   }
 }

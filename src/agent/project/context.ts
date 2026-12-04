@@ -254,6 +254,40 @@ export function isClaimedSuccessfulProjectContextSwitchResult(result: unknown): 
   return resultSuccess === true || contentSuccess === true;
 }
 
+/**
+ * Confirm a navigation result against an identity the host already resolved.
+ *
+ * The result must claim success and must not name another project: an id or
+ * slug it carries has to equal the resolved one. A result that names no
+ * identity is confirmed, because the host resolved the project itself and the
+ * navigation tool only had to open it.
+ */
+export function getProjectContextSwitchConfirmedByResolution(
+  result: unknown,
+  resolved: Readonly<ConfirmedAgentProjectContextSwitch>,
+): ConfirmedAgentProjectContextSwitch | null {
+  if (!isClaimedSuccessfulProjectContextSwitchResult(result)) {
+    return null;
+  }
+  const content = getProjectContextSwitchContent(result);
+  const projectId = content === null
+    ? MISSING_OWN_DATA_PROPERTY
+    : readOwnDataProperty(content, "project_id");
+  if (projectId !== MISSING_OWN_DATA_PROPERTY && projectId !== resolved.projectId) {
+    return null;
+  }
+  const slug = content === null ? undefined : readOptionalOwnDataProperty(content, "slug");
+  if (slug !== undefined && slug !== null) {
+    if (typeof slug !== "string" || normalizeProjectSlug(slug) !== resolved.projectSlug) {
+      return null;
+    }
+  }
+  return {
+    projectId: resolved.projectId,
+    ...(resolved.projectSlug === undefined ? {} : { projectSlug: resolved.projectSlug }),
+  };
+}
+
 /** Return only the confirmed project id for legacy callers. */
 export function getConfirmedProjectContextSwitchId(
   result: unknown,

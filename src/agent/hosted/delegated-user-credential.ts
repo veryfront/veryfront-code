@@ -33,8 +33,13 @@ export const DEFAULT_DELEGATED_GRANT_RENEWAL_PATH = "/runs/{run_id}/delegated-gr
 
 const RUN_ID_PLACEHOLDER = "{run_id}";
 const MAX_RENEWAL_RESPONSE_BYTES = 32 * 1024;
-/** Renew this long before a known expiry, so a call in flight stays valid. */
-const RENEWAL_LEEWAY_MS = 60_000;
+/**
+ * Renew this long before the expiry. The API refuses to exchange an expired
+ * grant, so the exchange must happen while the grant is still live.
+ */
+const RENEWAL_LEEWAY_MS = 120_000;
+/** A grant is a compact JWT; anything longer than this is not decoded for its expiry. */
+const MAX_GRANT_PAYLOAD_CHARS = 16 * 1024;
 /** A renewal is shared by every client of the run, so it has its own deadline. */
 const RENEWAL_TIMEOUT_MS = 30_000;
 
@@ -52,6 +57,10 @@ const HeadersSet = Headers.prototype.set;
 const HeadersDelete = Headers.prototype.delete;
 const StringIncludes = String.prototype.includes;
 const StringSplit = String.prototype.split;
+const StringReplaceAll = String.prototype.replaceAll;
+const StringPadEnd = String.prototype.padEnd;
+const NativeAtob = globalThis.atob;
+const MathCeil = Math.ceil;
 const ArrayJoin = Array.prototype.join;
 const AbortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!
   .get!;
@@ -69,7 +78,13 @@ const PromiseThen = Promise.prototype.then;
 type DelegatedUserGrant = {
   token: string;
   readonly runId: string;
-  /** Known only after a renewal that reported it. */
+  /**
+   * The run invocation token. The API accepts it for the renewal exchange for
+   * as long as the run is live, so a renewal never depends on the grant it
+   * replaces. Undefined when the caller bound none: the grant renews itself.
+   */
+  readonly renewalCredential: string | undefined;
+  /** Read from the grant's own `exp` claim, then from each renewal. */
   expiresAtMs: number | undefined;
   /** False once the API answered that it has no renewal route. */
   renewalAvailable: boolean;
@@ -87,17 +102,60 @@ export function requireDelegatedUserToken(value: unknown): string {
   return requireInferenceProviderCredential(value, "Delegated user token header");
 }
 
-/** @internal Bind a control-plane delegated user grant without exposing it on the request. */
+/**
+ * Read `exp` from a grant's JWT payload. The signature is not checked: the
+ * value only times the next renewal, and the API verifies the grant on every
+ * call. A grant that is not a JWT, or has no usable `exp`, has no known expiry.
+ */
+function readGrantExpiryMs(token: string): number | undefined {
+  try {
+    const segments = apply(StringSplit, token, ["."]) as string[];
+    if (segments.length !== 3) return undefined;
+    const payload = segments[1]!;
+    if (payload.length === 0 || payload.length > MAX_GRANT_PAYLOAD_CHARS) return undefined;
+    const base64 = apply(StringReplaceAll, apply(StringReplaceAll, payload, ["-", "+"]), [
+      "_",
+      "/",
+    ]) as string;
+    const padded = apply(StringPadEnd, base64, [MathCeil(base64.length / 4) * 4, "="]) as string;
+    const claims: unknown = privateJsonParse(NativeAtob(padded));
+    if (typeof claims !== "object" || claims === null) return undefined;
+    if (!apply(ObjectHasOwn, undefined, [claims, "exp"])) return undefined;
+    const exp = (claims as { exp: unknown }).exp;
+    // `exp` is unix seconds.
+    return typeof exp === "number" && NumberIsFinite(exp) && exp > 0 ? exp * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readRenewalCredential(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  try {
+    return requireInferenceProviderCredential(value, "Run invocation token");
+  } catch {
+    // An unusable run token is not sent. The grant renews itself instead.
+    return undefined;
+  }
+}
+
+/**
+ * @internal Bind a control-plane delegated user grant without exposing it on
+ * the request. `renewalCredential` is the run invocation token, which the
+ * renewal route accepts while the run is live.
+ */
 export function registerHostedDelegatedUserCredential(
   request: ParsedHostedChatRequest,
   credential: string | undefined,
   runId: string | undefined,
+  renewalCredential?: string,
 ): void {
   if (!credential || !runId) return;
   delegatedUserGrants.set(request, {
     token: credential,
     runId,
-    expiresAtMs: undefined,
+    renewalCredential: readRenewalCredential(renewalCredential),
+    expiresAtMs: readGrantExpiryMs(credential),
     renewalAvailable: true,
     renewing: undefined,
   });
@@ -125,7 +183,8 @@ export type HostedDelegatedUserApiClient = Readonly<{
   /**
    * Call the Veryfront API as the person the run acts for. `path` is resolved
    * against the configured API base URL; another origin is refused. A 401 is
-   * retried once after a successful renewal.
+   * retried once after a successful renewal. A grant that names its expiry
+   * is renewed about 2 minutes before it, ahead of the call.
    */
   request(path: string, init?: HostedDelegatedUserApiRequestInit): Promise<Response>;
   /** Exchange the grant for a fresh one. Concurrent calls share one exchange. */
@@ -300,6 +359,7 @@ export function createHostedDelegatedUserApiClient(
     url: string,
     snapshot: DelegatedRequestSnapshot,
     signal: AbortSignal | undefined,
+    bearer: string = grant.token,
   ): Promise<Response> => {
     // The snapshot is native Headers, copied through captured intrinsics: no
     // caller code runs from here until fetch.
@@ -309,7 +369,7 @@ export function createHostedDelegatedUserApiClient(
     assertNativeRequestProcessing();
     // The grant is the only authority on this request, whatever the caller set.
     apply(HeadersDelete, headers, [DELEGATED_USER_TOKEN_HEADER]);
-    apply(HeadersSet, headers, ["Authorization", `Bearer ${grant.token}`]);
+    apply(HeadersSet, headers, ["Authorization", `Bearer ${bearer}`]);
     apply(HeadersSet, headers, ["Cache-Control", "no-store"]);
     const requestInit = createNativeRequestInit(undefined, {
       method: snapshot.method,
@@ -331,7 +391,15 @@ export function createHostedDelegatedUserApiClient(
     const deadline = apply(AbortSignalTimeout, AbortSignal, [RENEWAL_TIMEOUT_MS]) as AbortSignal;
     let response: Response;
     try {
-      response = await send(renewalUrl, renewalRequest, deadline);
+      // The run invocation token stays valid for the whole run, so the
+      // exchange does not depend on the grant it replaces. `renewalUrl` is on
+      // the API origin, the only place either credential goes.
+      response = await send(
+        renewalUrl,
+        renewalRequest,
+        deadline,
+        grant.renewalCredential ?? grant.token,
+      );
     } catch {
       return "rejected";
     }
@@ -359,7 +427,7 @@ export function createHostedDelegatedUserApiClient(
     }
     if (renewed === undefined) return "rejected";
     grant.token = renewed.token;
-    grant.expiresAtMs = renewed.expiresAtMs;
+    grant.expiresAtMs = renewed.expiresAtMs ?? readGrantExpiryMs(renewed.token);
     return "renewed";
   };
 
@@ -405,13 +473,18 @@ export function createHostedDelegatedUserApiClient(
         }
         return awaitUnlessAborted(renew(), signal);
       };
+      // Renew before the grant expires, never after: the API refuses to
+      // exchange an expired grant, and a 401 is too late to learn the expiry.
+      let renewalRefusedForCall = false;
       if (grant.expiresAtMs !== undefined && now() >= grant.expiresAtMs - RENEWAL_LEEWAY_MS) {
-        await renewForCall();
+        renewalRefusedForCall = await renewForCall() === "rejected";
         assertActive();
       }
       const sentToken = grant.token;
       const response = await send(url, snapshot, signal);
       if (statusOf(response) !== 401) return response;
+      // The API just refused to renew for this call. Asking again cannot help.
+      if (renewalRefusedForCall && grant.token === sentToken) return response;
       // Another call may have renewed since this one was sent. Renewing again
       // could invalidate the grant that call is now using.
       if (grant.token === sentToken) {
