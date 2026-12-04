@@ -2245,11 +2245,18 @@ const PINNED_BOT_THREAD_AUTHOR = {
   databaseId: 199175422,
 };
 
+let reviewThreadNodeId = 0;
+
 function reviewThreadNode(
   isResolved: boolean,
   author: unknown = PINNED_BOT_THREAD_AUTHOR,
 ) {
-  return { isResolved, comments: { nodes: [{ author }] } };
+  reviewThreadNodeId += 1;
+  return {
+    id: `PRRT_test_${reviewThreadNodeId}`,
+    isResolved,
+    comments: { nodes: [{ author }] },
+  };
 }
 
 describe("automated review publication", () => {
@@ -9619,20 +9626,14 @@ describe("review thread evidence", () => {
     });
     const result = await publish(fixture);
     assertEquals(result.state, "success");
-    assertEquals(fixture.reviewThreadReads, [
-      {
-        owner: "veryfront",
-        repo: "veryfront-code",
-        number: 1,
-        cursor: undefined,
-      },
-      {
-        owner: "veryfront",
-        repo: "veryfront-code",
-        number: 1,
-        cursor: "cursor-1",
-      },
-    ]);
+    // One full read, then a confirming read after the summary re-check.
+    const pass = [undefined, "cursor-1"].map((cursor) => ({
+      owner: "veryfront",
+      repo: "veryfront-code",
+      number: 1,
+      cursor,
+    }));
+    assertEquals(fixture.reviewThreadReads, [...pass, ...pass]);
   });
 
   it("does not publish success while a bot thread is unresolved", async () => {
@@ -9707,6 +9708,7 @@ describe("review thread evidence", () => {
       }],
       ["several root comments", {
         reviewThreadPages: [reviewThreadsPage([{
+          id: "PRRT_test_roots",
           isResolved: true,
           comments: {
             nodes: [
@@ -9800,7 +9802,11 @@ describe("review thread evidence", () => {
       afterReviewThreadRead: race.afterReviewThreadRead,
     });
     const result = await publish(fixture);
-    assertEquals(result.state, "pending");
+    assertEquals(result.state, "failure");
+    assertEquals(
+      fixture.published.at(-1)?.description,
+      "PR#1 review status unavailable",
+    );
   });
 
   it("does not excuse a summary in the merge-group re-check when threads raced it", async () => {
@@ -9851,8 +9857,163 @@ describe("review thread evidence", () => {
         },
       });
       const result = await publish(fixture);
-      assertEquals(result.state, "pending", label);
+      assertEquals(result.state, "failure", label);
+      assertEquals(
+        fixture.published.at(-1)?.description,
+        "PR#1 review status unavailable",
+        label,
+      );
     }
+  });
+
+  // A person opens a thread after the first thread read; no summary changes.
+  const humanThreadOpenedAfterThreadRead = () => {
+    const reviewThreadPages: unknown[] = [
+      reviewThreadsPage([reviewThreadNode(true)]),
+    ];
+    let opened = false;
+    return {
+      reviewThreadPages,
+      afterReviewThreadRead: () => {
+        if (opened) return;
+        opened = true;
+        reviewThreadPages[0] = reviewThreadsPage([
+          reviewThreadNode(true),
+          reviewThreadNode(false, { __typename: "User", login: "maintainer" }),
+        ]);
+      },
+    };
+  };
+  // The snapshot holds a receipt newer than the sticky summary; the bot
+  // rewrites the summary while the evidence is being read.
+  const summaryRewrittenDuringRead = () => {
+    const summary = stickySummary();
+    const comments: Record<string, unknown>[] = [
+      codexComment(undefined, { created_at: "2026-09-06T14:35:00Z" }),
+      summary,
+    ];
+    return {
+      comments,
+      reviewThreadPages: [reviewThreadsPage([reviewThreadNode(true)])],
+      afterReviewThreadRead: () => {
+        comments[1] = { ...summary, updated_at: "2026-09-06T14:40:00Z" };
+      },
+    };
+  };
+
+  it("fails the evidence read when a thread opens between the thread reads", async () => {
+    const race = humanThreadOpenedAfterThreadRead();
+    const fixture = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt(), stickySummary()]] },
+      ...race,
+    });
+    const result = await publish(fixture);
+    assertEquals(result.state, "failure");
+    assertEquals(
+      fixture.published.at(-1)?.description,
+      "PR#1 review status unavailable",
+    );
+  });
+
+  it("fails the merge-group re-check when a thread opens between the thread reads", async () => {
+    const race = humanThreadOpenedAfterThreadRead();
+    const fixture = githubFixture({
+      pages: {
+        comments: [[receipt(), stickySummary()]],
+        statuses: [[automatedReviewStatus()]],
+      },
+      commit: HEAD,
+      headResponses: [HEAD, HEAD],
+      ...race,
+    });
+    const result = await publishMergeGroupReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      sourceHeadSha: HEAD,
+      baseHeadSha: BASE_HEAD,
+      mergeGroupSha: OTHER_HEAD,
+    });
+    assertEquals(result.state, "failure");
+    assertEquals(
+      fixture.published.some((status) => status.state === "success"),
+      false,
+    );
+  });
+
+  it("fails the evidence read instead of using stale comments after a summary changes", async () => {
+    const race = summaryRewrittenDuringRead();
+    const fixture = githubFixture({
+      commit: HEAD,
+      pages: { comments: [race.comments] },
+      reviewThreadPages: race.reviewThreadPages,
+      afterReviewThreadRead: race.afterReviewThreadRead,
+    });
+    const result = await publish(fixture);
+    assertEquals(result.state, "failure");
+    assertEquals(
+      fixture.published.at(-1)?.description,
+      "PR#1 review status unavailable",
+    );
+  });
+
+  it("fails the merge-group re-check instead of using stale comments after a summary changes", async () => {
+    const race = summaryRewrittenDuringRead();
+    const fixture = githubFixture({
+      pages: {
+        comments: [race.comments],
+        statuses: [[automatedReviewStatus()]],
+      },
+      commit: HEAD,
+      headResponses: [HEAD, HEAD],
+      reviewThreadPages: race.reviewThreadPages,
+      afterReviewThreadRead: race.afterReviewThreadRead,
+    });
+    const result = await publishMergeGroupReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      sourceHeadSha: HEAD,
+      baseHeadSha: BASE_HEAD,
+      mergeGroupSha: OTHER_HEAD,
+    });
+    assertEquals(result.state, "failure");
+    assertEquals(
+      fixture.published.some((status) => status.state === "success"),
+      false,
+    );
+  });
+
+  it("reads threads twice only when a code-only summary needs them", async () => {
+    const plain = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt()]] },
+      reviewThreadPages: resolvedPages,
+    });
+    assertEquals((await publish(plain)).state, "success");
+    assertEquals(plain.reviewThreadReads, []);
+
+    const sticky = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt(), stickySummary()]] },
+      reviewThreadPages: resolvedPages,
+    });
+    assertEquals((await publish(sticky)).state, "success");
+    assertEquals(sticky.reviewThreadReads.length, 4);
+
+    const summaries = Array.from(
+      { length: 6 },
+      (_, index) => ({ ...stickySummary(), id: 7000 + index }),
+    );
+    const tooMany = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt(), ...summaries]] },
+      reviewThreadPages: resolvedPages,
+    });
+    assertEquals((await publish(tooMany)).state, "failure");
   });
 
   const humanThreadOpenPages = [

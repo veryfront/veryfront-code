@@ -1486,6 +1486,7 @@ const PULL_REQUEST_REVIEW_THREADS_QUERY = `
         reviewThreads(first: 100, after: $cursor) {
           totalCount
           nodes {
+            id
             isResolved
             comments(first: 1) {
               nodes {
@@ -1509,6 +1510,7 @@ const PULL_REQUEST_REVIEW_THREADS_QUERY = `
   }
 `;
 const MAX_REVIEW_THREAD_PAGES = MAX_ITEMS_PER_SOURCE / 100;
+const MAX_REVIEW_SUMMARY_REREADS = 5;
 
 // Read every review thread with its resolution and root-comment author. Any
 // truncated, inconsistent or malformed page fails the whole evidence read.
@@ -1544,6 +1546,8 @@ async function collectReviewThreads(github, common, pullNumber, source) {
       const roots = node?.comments?.nodes;
       const author = Array.isArray(roots) ? roots[0]?.author : undefined;
       if (
+        typeof node?.id !== "string" || node.id.length === 0 ||
+        node.id.length > 256 ||
         typeof node?.isResolved !== "boolean" || !Array.isArray(roots) ||
         roots.length > 1 ||
         (roots.length === 1 &&
@@ -1552,7 +1556,11 @@ async function collectReviewThreads(github, common, pullNumber, source) {
       ) {
         throw new Error(`${source} pagination returned malformed data`);
       }
-      threads.push({ isResolved: node.isResolved, author: author ?? null });
+      threads.push({
+        id: node.id,
+        isResolved: node.isResolved,
+        author: author ?? null,
+      });
     }
     if (threads.length > MAX_ITEMS_PER_SOURCE) {
       throw new Error(`${source} exceeded ${MAX_ITEMS_PER_SOURCE} items`);
@@ -1616,40 +1624,64 @@ async function collectAutomatedReviewEvidence(
         MAX_TIMELINE_ITEMS,
       ),
     ]);
-  // Review threads can only excuse a summary in this comment snapshot. Read
-  // them after the comments, then confirm every summary is unchanged, so the
-  // thread snapshot is never older than the summary it excuses.
+  const evidence = { reviews, comments, reactions, events, statuses, timeline };
+  // Review threads only matter when they could excuse a current-head summary
+  // whose findings come from the code review alone.
+  if (!comments.some((comment) => isCodeOnlyFindingSummary(comment, headSha))) {
+    return { ...evidence, reviewThreads: undefined };
+  }
+  // Threads must be no older than the comments, and nothing they depend on may
+  // change while they are read: comments, then threads, then every review
+  // summary again, then threads again. Any change fails the whole evidence
+  // read instead of evaluating a mixed snapshot.
   const threads = await collectReviewThreads(
     github,
     common,
     pullNumber,
     source("review threads"),
   );
-  const summariesUnchanged = await reviewSummariesUnchanged(
+  await requireReviewSummariesUnchanged(
     github,
     common,
     comments,
+    source("review summaries"),
   );
-  return {
-    reviews,
-    comments,
-    reactions,
-    events,
-    statuses,
-    timeline,
-    // Without a consistent snapshot, summary findings stay blocking.
-    reviewThreads: summariesUnchanged ? threads : undefined,
-  };
+  const confirmed = await collectReviewThreads(
+    github,
+    common,
+    pullNumber,
+    source("review threads"),
+  );
+  if (!sameReviewThreads(threads, confirmed)) {
+    throw new Error(`${source("review threads")} changed during the read`);
+  }
+  return { ...evidence, reviewThreads: threads };
 }
 
-async function reviewSummariesUnchanged(github, common, comments) {
-  for (const comment of comments) {
-    if (
-      !isPinnedBot(comment?.user, CODEX_LOGIN) ||
-      typeof comment?.body !== "string" ||
-      !comment.body.includes(CODEX_REVIEW_SUMMARY_MARKER)
-    ) continue;
-    if (!Number.isSafeInteger(comment?.id) || comment.id < 1) return false;
+function isCodeOnlyFindingSummary(comment, headSha) {
+  const metadata = parseCompletedCodexSummary(comment)?.stateMetadata;
+  return metadata?.codeFindings === true && !metadata.securityFindings &&
+    metadata.head.toLowerCase() === headSha.toLowerCase();
+}
+
+async function requireReviewSummariesUnchanged(
+  github,
+  common,
+  comments,
+  source,
+) {
+  const summaries = comments.filter((comment) =>
+    isPinnedBot(comment?.user, CODEX_LOGIN) &&
+    typeof comment?.body === "string" &&
+    comment.body.includes(CODEX_REVIEW_SUMMARY_MARKER)
+  );
+  if (summaries.length > MAX_REVIEW_SUMMARY_REREADS) {
+    throw new Error(`${source} exceeded ${MAX_REVIEW_SUMMARY_REREADS} items`);
+  }
+  for (const comment of summaries) {
+    if (!Number.isSafeInteger(comment?.id) || comment.id < 1) {
+      throw new Error(`${source} returned malformed data`);
+    }
     const current = await github.rest.issues.getComment({
       ...common,
       comment_id: comment.id,
@@ -1658,9 +1690,20 @@ async function reviewSummariesUnchanged(github, common, comments) {
       current?.data?.id !== comment.id ||
       current?.data?.updated_at !== comment.updated_at ||
       current?.data?.body !== comment.body
-    ) return false;
+    ) throw new Error(`${source} changed during the read`);
   }
-  return true;
+}
+
+function sameReviewThreads(left, right) {
+  return left.length === right.length &&
+    left.every((thread, index) => {
+      const other = right[index];
+      return thread.id === other.id &&
+        thread.isResolved === other.isResolved &&
+        thread.author?.__typename === other.author?.__typename &&
+        thread.author?.login === other.author?.login &&
+        thread.author?.databaseId === other.author?.databaseId;
+    });
 }
 
 async function resolveCommitRef(github, common, ref) {
