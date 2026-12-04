@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import type { RemoteToolSource, Tool } from "#veryfront/tool";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import type { DefaultHostedChatRuntimeSystemRefreshInput } from "./default-chat-runtime.ts";
 import {
   createDefaultHostedProjectSteeringRefresh,
@@ -328,6 +329,59 @@ describe("agent/default-hosted-project-steering-refresh", () => {
     assertEquals(input.toolAssembly.compatibleRemoteToolNames, [
       "confluence__search_content",
     ]);
+  });
+
+  it("keeps deferred startup knowledge search only while the refreshed catalog lists it", async () => {
+    for (const stillListed of [true, false]) {
+      const remoteToolSource: RemoteToolSource = markTrustedPlatformSource({
+        id: "framework-knowledge",
+        listTools: () =>
+          Promise.resolve([
+            ...(stillListed
+              ? [{
+                name: "veryfront__search_knowledge",
+                description: "Search knowledge",
+                parameters: { type: "object", properties: {} },
+              }]
+              : []),
+            {
+              name: "veryfront__create_file",
+              description: "Create a file",
+              parameters: { type: "object", properties: {} },
+            },
+          ]),
+        executeTool: () => Promise.resolve({ ok: true }),
+      });
+      const refresh = createDefaultHostedProjectSteeringRefresh({
+        fetchProjectInstructions: () => Promise.resolve("Fresh instructions"),
+        fetchSkills: () => Promise.resolve([]),
+        buildInstructions: (input) => input.instructions,
+      });
+      const input = createRefreshInput({
+        toolAssembly: {
+          sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
+          runtimeTools: {},
+          remoteToolSources: [remoteToolSource],
+          localToolNames: [],
+          remoteToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
+          providerToolNames: [],
+          availableToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
+          modelVisibleToolNames: ["veryfront__search_knowledge", "veryfront__tool_search"],
+          toolLoadingMode: "deferred",
+          compatibleRemoteToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
+          systemInstructions: "",
+        },
+      });
+
+      await refresh(input);
+
+      assertEquals(
+        input.taskContext.availableToolNames,
+        stillListed
+          ? ["veryfront__search_knowledge", "veryfront__tool_search"]
+          : ["veryfront__tool_search"],
+      );
+    }
   });
 
   it("applies the source integration policy to the eager model-visible inventory", async () => {

@@ -1210,10 +1210,20 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // the model, so the provider schema limit must not truncate its searchable or
   // executable authorization catalog. Eager mode still needs an up-front cap.
   const configuredBootstrapNames = snapshotConfiguredToolBootstrapNames(input.bootstrapTools);
-  const optionalBootstrapNames = snapshotConfiguredToolBootstrapNames(
+  const configuredOptionalBootstrapNames = snapshotConfiguredToolBootstrapNames(
     input.optionalBootstrapTools,
     "optionalBootstrapTools",
   );
+  // An agent with a knowledge scope answers from that knowledge, so deferred
+  // mode shows its knowledge search from the first step instead of behind
+  // tool search. The name comes only from the knowledge source listing, which
+  // already applied the allow and deny selectors, and the optional bootstrap
+  // path below still requires it to be in the authorized catalog.
+  const optionalBootstrapNames = toolLoadingMode === "deferred" &&
+      includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME) &&
+      !includesValue(configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)
+    ? [...configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME]
+    : configuredOptionalBootstrapNames;
   const availableToolNames = toolLoadingMode === "deferred"
     ? authorizedToolNames
     : selectProviderCompatibleToolNames(providerVisibleAuthorizedToolNames, {

@@ -292,8 +292,16 @@ export function createDefaultHostedProjectSteeringRefresh(
       reservedToolSlots: input.toolAssembly.reservedToolSlots,
       requiredToolNames: providerVisibleLocalToolNames,
     });
-    const bootstrapToolNames = (input.toolAssembly.modelVisibleToolNames ?? toolNames).filter(
-      isLoadSkillToolName,
+    const previousModelVisibleToolNames = input.toolAssembly.modelVisibleToolNames;
+    const refreshedToolNames = new Set(toolNames);
+    // Startup schemas the assembly already showed (such as knowledge search)
+    // stay listed while the refreshed catalog still authorizes them.
+    const bootstrapToolNames = (previousModelVisibleToolNames ?? toolNames).filter(
+      (toolName) =>
+        isLoadSkillToolName(toolName) ||
+        (previousModelVisibleToolNames !== undefined &&
+          toolName !== TOOL_SEARCH_TOOL_NAME &&
+          refreshedToolNames.has(toolName)),
     );
     const selectedBootstrapToolNames = new Set(bootstrapToolNames);
     const hasDeferredTools = toolNames.some((toolName) => {

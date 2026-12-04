@@ -28,7 +28,6 @@ export default agent({
   system: "Use knowledge as evidence when answering support questions.",
   skills: { "support-*": true, "support-internal": false },
   knowledge: { "knowledge/support/**": true, "knowledge/support/private/**": false },
-  toolLoading: "deferred",
   toolResultContext: true,
 });
 ```
@@ -39,6 +38,8 @@ and subtracts exclusions. Omission, `false`, empty selections, and exclusion-onl
 maps disable the framework capability. A selection limits browsing, search,
 counts, and exact document reads; guessing an excluded path does not grant access.
 Broad filesystem tools remain separate capabilities.
+With deferred tool loading, `veryfront__search_knowledge` is visible from the
+first step, so the agent can search knowledge without a tool search first.
 
 The initial prompt does not include document bodies or the full file catalog.
 Search returns compact metadata pages, and an exact lookup retrieves content.
