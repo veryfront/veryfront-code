@@ -230,17 +230,8 @@ describe("agent factory", () => {
     assertEquals(names.filter((name) => name === "veryfront__search_knowledge").length, 1);
   });
 
-  it("loads one deferred framework knowledge schema for tools true agents", async () => {
-    const model = scriptedModel([
-      {
-        toolCalls: [{
-          id: "load-knowledge",
-          name: "veryfront__tool_search",
-          input: { query: "veryfront__search_knowledge" },
-        }],
-      },
-      { text: "done" },
-    ], {
+  it("bootstraps one framework knowledge schema for tools true deferred agents", async () => {
+    const model = scriptedModel([{ text: "done" }], {
       modelId: "hosted/deferred-knowledge-catalog",
       only: "generate",
     });
@@ -256,16 +247,10 @@ describe("agent factory", () => {
       resolveModelTransport: async () => ({ model }),
     });
 
-    await assistant.generate({ input: "Load the knowledge tool" });
+    await assistant.generate({ input: "Search the knowledge" });
 
-    assertEquals(
-      model.toolNames(0).filter((name) => name === "veryfront__search_knowledge").length,
-      0,
-    );
-    assertEquals(
-      model.toolNames(1).filter((name) => name === "veryfront__search_knowledge").length,
-      1,
-    );
+    const names = model.toolNames(0);
+    assertEquals(names.filter((name) => name === "veryfront__search_knowledge").length, 1);
   });
 
   it("keeps tools true knowledge scoped when veryfront__search_knowledge registers later", async () => {
@@ -323,7 +308,8 @@ describe("agent factory", () => {
 
     const response = await assistant.generate({ input: "Search support knowledge" });
 
-    assertEquals(response.toolCalls[0]?.status, "error");
+    assertEquals(response.toolCalls[0]?.name, "veryfront__search_knowledge");
+    assertEquals(response.toolCalls[0]?.status, "completed");
     assertEquals(unscopedCalls, 0);
     assertEquals(JSON.stringify(response.toolCalls).includes("unscoped"), false);
   });
