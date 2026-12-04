@@ -293,7 +293,9 @@ export function createDefaultHostedProjectSteeringRefresh(
       requiredToolNames: providerVisibleLocalToolNames,
     });
     const previousModelVisibleToolNames = input.toolAssembly.modelVisibleToolNames;
-    const refreshedToolNames = new Set(toolNames);
+    // Deferred mode authorizes the whole catalog, so check membership before
+    // the provider schema cap, as the assembly does.
+    const refreshedToolNames = new Set(allToolNames);
     // Startup schemas the assembly already showed (such as knowledge search)
     // stay listed while the refreshed catalog still authorizes them.
     const bootstrapToolNames = (previousModelVisibleToolNames ?? toolNames).filter(

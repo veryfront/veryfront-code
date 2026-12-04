@@ -332,7 +332,15 @@ describe("agent/default-hosted-project-steering-refresh", () => {
   });
 
   it("keeps deferred startup knowledge search only while the refreshed catalog lists it", async () => {
-    for (const stillListed of [true, false]) {
+    // The third case leaves one provider schema slot: deferred mode authorizes
+    // the whole catalog, so that cap must not drop a listed startup tool.
+    for (
+      const { stillListed, reservedToolSlots } of [
+        { stillListed: true, reservedToolSlots: undefined },
+        { stillListed: false, reservedToolSlots: undefined },
+        { stillListed: true, reservedToolSlots: 127 },
+      ]
+    ) {
       const remoteToolSource: RemoteToolSource = markTrustedPlatformSource({
         id: "framework-knowledge",
         listTools: () =>
@@ -370,6 +378,7 @@ describe("agent/default-hosted-project-steering-refresh", () => {
           toolLoadingMode: "deferred",
           compatibleRemoteToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
           systemInstructions: "",
+          ...(reservedToolSlots === undefined ? {} : { reservedToolSlots }),
         },
       });
 
