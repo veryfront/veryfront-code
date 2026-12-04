@@ -3849,10 +3849,12 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       // the provider call is in flight; the retry decision must not depend on it.
       { inferenceAvailable: true, providerStatus: 503, projectError: "replaced" },
       { inferenceAvailable: true, providerStatus: 503, projectError: "has-instance" },
+      { inferenceAvailable: true, providerStatus: 503, projectError: "not-callable" },
+      { inferenceAvailable: true, providerStatus: 503, projectError: "throwing-has-instance" },
     ] as ReadonlyArray<{
       inferenceAvailable: boolean;
       providerStatus: number;
-      projectError?: "replaced" | "has-instance";
+      projectError?: "replaced" | "has-instance" | "not-callable" | "throwing-has-instance";
     }>
   ) {
     it(`fails default knowledge indexing visibly when ${inferenceAvailable ? `the provider rejects with ${providerStatus}` : "managed inference authority is absent"}${projectError ? ` after project code changes Error (${projectError})` : ""}`, async () => {
@@ -3934,6 +3936,15 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               Object.defineProperty(nativeError, Symbol.hasInstance, {
                 configurable: true,
                 value: () => false,
+              });
+            } else if (projectError === "not-callable") {
+              Object.defineProperty(globalThis, "Error", { ...nativeErrorDescriptor, value: {} });
+            } else if (projectError === "throwing-has-instance") {
+              Object.defineProperty(nativeError, Symbol.hasInstance, {
+                configurable: true,
+                value: () => {
+                  throw new TypeError("project hasInstance");
+                },
               });
             }
             return response;

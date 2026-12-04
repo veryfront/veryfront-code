@@ -59,6 +59,7 @@ import {
 } from "#veryfront/server/handlers/request/task-deadline-clock.ts";
 import {
   API_CLIENT_ERROR,
+  getErrorMessage,
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
   NOT_SUPPORTED,
@@ -1124,8 +1125,9 @@ function stripTargetPrefix(target: string, prefix: "task:" | "workflow:"): strin
   return target.slice(prefix.length);
 }
 
+/** A failure's message, read without the live global Error; never throws. */
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return getErrorMessage(error);
 }
 
 /**
@@ -5094,7 +5096,7 @@ function validateCanonicalKnowledgeChecksum(
     !legacyChecksum &&
     (selectedChecksum !== checksum || computedChecksum !== checksum)
   ) {
-    throw new Error("File read does not match the admitted canonical version.");
+    throw new TaskError("File read does not match the admitted canonical version.");
   }
   return legacyChecksum;
 }
@@ -5106,7 +5108,7 @@ function readCanonicalKnowledgeSelection(
   path: string,
 ) {
   if (!isRecord(selected)) {
-    throw new Error("File read does not match the admitted canonical version.");
+    throw new TaskError("File read does not match the admitted canonical version.");
   }
   const content = getOwnDataProperty(selected, "content");
   if (
@@ -5115,7 +5117,7 @@ function readCanonicalKnowledgeSelection(
     getOwnDataProperty(selected, "path") !== path ||
     typeof content !== "string"
   ) {
-    throw new Error("File read does not match the admitted canonical version.");
+    throw new TaskError("File read does not match the admitted canonical version.");
   }
   const selectedChecksum = getOwnDataProperty(selected, "checksum");
   return { content, selectedChecksum };
@@ -5202,7 +5204,7 @@ async function executeKnowledgeIngestRun(input: {
         const modelId = getDefaultVeryfrontCloudEmbeddingModel();
         const model = createProjectRunInferenceEmbeddingModel(modelId);
         if (!model) {
-          throw new Error("Knowledge indexing requires a managed run inference credential.");
+          throw new TaskError("Knowledge indexing requires a managed run inference credential.");
         }
         return indexKnowledgeDocument({
           ...indexInput,
@@ -6829,7 +6831,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                     const modelId = "veryfront-cloud/google/gemini-embedding-001";
                     const model = createProjectRunInferenceEmbeddingModel(modelId);
                     if (!model) {
-                      throw new Error(
+                      throw new TaskError(
                         "Runtime ownership indexing requires actual managed inference authority",
                       );
                     }
@@ -6891,7 +6893,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
         let settledStop: ReturnType<RunStopRegistry["register"]>;
         try {
           settledStop = this.stopRegistry.register(request.runId, () => {
-            ReflectApply(TaskAbort, stopController, [new Error("Run cancelled")]);
+            ReflectApply(TaskAbort, stopController, [new TaskError("Run cancelled")]);
           });
         } catch (error) {
           stopCallbacks?.disposeObserver();
@@ -6977,7 +6979,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   ),
               );
               const response = limited.response;
-              if (!response.success) setActiveSpanErrorStatus(new Error("Project run failed"));
+              if (!response.success) setActiveSpanErrorStatus(new TaskError("Project run failed"));
               else if (completed && !executionSignal.aborted) markSpanCompleted(span);
               return this.respond(
                 withRuntimeIdentity(
@@ -6987,7 +6989,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
               );
             } catch (error) {
               if (!executionOwned) releaseStop();
-              setActiveSpanErrorStatus(new Error(telemetryErrorType(error)));
+              setActiveSpanErrorStatus(new TaskError(telemetryErrorType(error)));
               return this.respond(
                 withRuntimeIdentity(
                   builder.json(
