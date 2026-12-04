@@ -8,6 +8,10 @@ import {
   retryWithBackoff,
 } from "#veryfront/errors";
 import { computeHash } from "#veryfront/utils";
+import {
+  type AgentServiceClientCredentials,
+  createClientCredentialsFetch,
+} from "./registration-credentials.ts";
 
 /** Public API contract for agent service registration mode. */
 export type AgentServiceRegistrationMode = "auto" | "enabled" | "disabled";
@@ -20,6 +24,9 @@ export type AgentServiceRegistrationConfig = {
   VERYFRONT_PROJECT_ID?: string;
   VERYFRONT_AGENT_SERVICE_URL?: string;
   VERYFRONT_AGENT_SERVICE_KEY?: string;
+  /** With the secret: the service obtains and renews its own registration token. */
+  VERYFRONT_AGENT_SERVICE_CLIENT_ID?: string;
+  VERYFRONT_AGENT_SERVICE_CLIENT_SECRET?: string;
   VERYFRONT_AGENT_SERVICE_REGISTRATION: AgentServiceRegistrationMode;
   VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS: number;
   VERYFRONT_AGENT_SERVICE_REGION?: string;
@@ -30,7 +37,10 @@ export type AgentServiceRegistrationConfig = {
 /** Input payload for resolved agent service registration. */
 export type ResolvedAgentServiceRegistrationInput = {
   apiUrl: string;
-  authToken: string;
+  /** Fixed bearer token. Set unless `clientCredentials` is. */
+  authToken?: string;
+  /** Credentials for a token the service renews itself. They win over `authToken`. */
+  clientCredentials?: AgentServiceClientCredentials;
   serviceName: string;
   serviceKey: string;
   scopeKind: "global" | "project";
@@ -119,6 +129,8 @@ export const agentServiceRegistrationConfigSchema = lazySchema(
       VERYFRONT_PROJECT_ID: v.string().min(1).optional(),
       VERYFRONT_AGENT_SERVICE_URL: v.string().url().optional(),
       VERYFRONT_AGENT_SERVICE_KEY: v.string().min(1).max(128).optional(),
+      VERYFRONT_AGENT_SERVICE_CLIENT_ID: v.string().min(1).optional(),
+      VERYFRONT_AGENT_SERVICE_CLIENT_SECRET: v.string().min(1).optional(),
       VERYFRONT_AGENT_SERVICE_REGISTRATION: agentServiceRegistrationMode(v),
       VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS: v.number().positive(),
       VERYFRONT_AGENT_SERVICE_REGION: v.string().min(1).max(128).optional(),
@@ -134,7 +146,11 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
   defineSchema<ResolvedAgentServiceRegistrationInput>((v) =>
     v.object({
       apiUrl: v.string().url(),
-      authToken: v.string().min(1),
+      authToken: v.string().min(1).optional(),
+      clientCredentials: v.object({
+        clientId: v.string().min(1),
+        clientSecret: v.string().min(1),
+      }).optional(),
       serviceName: v.string().min(1).max(128),
       serviceKey: v.string().min(1).max(128),
       scopeKind: v.enum(["global", "project"] as const),
@@ -344,13 +360,31 @@ function missingRegistrationCredential(config: AgentServiceRegistrationConfig): 
     : `${lead}VERYFRONT_API_TOKEN_FILE is set, so VERYFRONT_API_KEY is not read. Unset VERYFRONT_API_TOKEN_FILE and set VERYFRONT_API_KEY to an API key.`;
 }
 
+function resolveClientCredentials(
+  config: AgentServiceRegistrationConfig,
+): AgentServiceClientCredentials | undefined {
+  const clientId = config.VERYFRONT_AGENT_SERVICE_CLIENT_ID;
+  const clientSecret = config.VERYFRONT_AGENT_SERVICE_CLIENT_SECRET;
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) {
+    throw CONFIG_INVALID.create({
+      detail:
+        "VERYFRONT_AGENT_SERVICE_CLIENT_ID and VERYFRONT_AGENT_SERVICE_CLIENT_SECRET must be set together",
+    });
+  }
+  return { clientId, clientSecret };
+}
+
 /** Input payload for resolve agent service registration. */
 export async function resolveAgentServiceRegistrationInput(
   options: ResolveAgentServiceRegistrationInputOptions,
 ): Promise<ResolvedAgentServiceRegistrationInput | null> {
   const config = agentServiceRegistrationConfigSchema.parse(options.config);
   const enabled = config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "enabled";
-  const token = enabled
+  const clientCredentials = config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "disabled"
+    ? undefined
+    : resolveClientCredentials(config);
+  const token = enabled && !clientCredentials
     ? requireExplicitRegistrationValue(
       config.VERYFRONT_API_TOKEN,
       missingRegistrationCredential(config),
@@ -366,7 +400,7 @@ export async function resolveAgentServiceRegistrationInput(
   if (config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "disabled") {
     return null;
   }
-  if (!token || !serviceUrl) {
+  if ((!token && !clientCredentials) || !serviceUrl) {
     return null;
   }
 
@@ -384,7 +418,7 @@ export async function resolveAgentServiceRegistrationInput(
 
   return resolvedAgentServiceRegistrationInputSchema.parse({
     apiUrl: config.VERYFRONT_API_URL,
-    authToken: token,
+    ...(clientCredentials ? { clientCredentials } : { authToken: token }),
     serviceName: options.serviceName,
     serviceKey,
     scopeKind,
@@ -428,10 +462,11 @@ async function readAgentPushRuntimeServiceResponse(
   return parsed.service;
 }
 
-function createHeaders(authToken: string): Headers {
+function createHeaders(authToken: string | undefined): Headers {
   const headers = new Headers();
   try {
-    headers.set("Authorization", `Bearer ${authToken}`);
+    // Absent with client credentials: their fetch sets the header.
+    if (authToken !== undefined) headers.set("Authorization", `Bearer ${authToken}`);
   } catch {
     // Header implementations may include the rejected credential in their error.
     throw CONFIG_INVALID.create({
@@ -485,7 +520,7 @@ async function registerAgentPushRuntimeService(
 
 type HeartbeatRequest = {
   apiUrl: string;
-  authToken: string;
+  authToken?: string;
   serviceId: string;
   heartbeatIntervalMs: number;
 };
@@ -597,8 +632,18 @@ async function heartbeatAgentPushRuntimeService(
 export async function createAgentServiceRegistrationLifecycle(
   options: CreateAgentServiceRegistrationLifecycleOptions,
 ): Promise<AgentServiceRegistrationLifecycle> {
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   const input = resolvedAgentServiceRegistrationInputSchema.parse(options);
+  const baseFetch = options.fetch ?? globalThis.fetch;
+  if (!input.authToken && !input.clientCredentials) {
+    throw CONFIG_INVALID.create({ detail: "Agent service registration needs a credential" });
+  }
+  const fetchImpl = input.clientCredentials
+    ? createClientCredentialsFetch({
+      apiUrl: input.apiUrl,
+      credentials: input.clientCredentials,
+      fetch: baseFetch,
+    })
+    : baseFetch;
   // Registration upserts the same scoped service key and immutable source binding.
   let service = await retryWithBackoff(
     (signal) => registerAgentPushRuntimeService(input, fetchImpl, signal),

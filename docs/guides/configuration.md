@@ -276,7 +276,9 @@ Common groups:
 - **Agent services**: `VERYFRONT_AGENT_SERVICE_NAME`,
   `VERYFRONT_AGENT_SERVICE_URL`, `VERYFRONT_AGENT_SERVICE_KEY`,
   `VERYFRONT_AGENT_SERVICE_REGISTRATION`, and
-  `VERYFRONT_AGENT_SERVICE_REGION`.
+  `VERYFRONT_AGENT_SERVICE_REGION`. Set `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+  `VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` together to let the service obtain and
+  renew its own registration token.
 - **Provider keys**: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
   and provider-specific base URLs.
 - **Runtime**: `PORT`, `NODE_ENV`, `REDIS_URL` (backs the SSR transform cache,
