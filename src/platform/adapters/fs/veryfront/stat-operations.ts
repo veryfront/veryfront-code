@@ -21,12 +21,23 @@ import type { ResolvedContentContext } from "./types.ts";
 import { toClientContext } from "./adapter-content-context.ts";
 import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
+import {
+  containsInvalidatedFile,
+  namesInvalidatedFile,
+  retryAcrossInvalidations,
+} from "./invalidation-state.ts";
+import { isCacheKeyPassThroughSafe } from "#veryfront/cache/keys/api-policy.ts";
 import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 
 const logger = baseLogger.component("stat-operations");
 
 const NOT_FOUND_SENTINEL = "__NOT_FOUND__";
 const ORIGINAL_API_PATH_CACHE_PREFIX = "__vf_original_api_path__:";
+
+/** A cached resolution that a reserved data file may answer. */
+const RESERVED_RESOLUTION_KEY = /:resolve:(?:knowledge|evals\/reports)/;
+/** Leaves room for the prefix a cache backend puts before the key. */
+const BACKEND_PREFIX_MARGIN = "-".repeat(64);
 
 const API_SEARCH_CIRCUIT_BREAKER_THRESHOLD = 5;
 const API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
@@ -182,6 +193,12 @@ export class StatOperations extends VeryfrontOperationsBase {
     scopeKey: string,
     resolveEpoch: number,
   ): void {
+    // Deletion patterns cannot reach a key the shared cache has to rewrite, so
+    // an answer that a data poke must delete is not stored under one.
+    if (
+      RESERVED_RESOLUTION_KEY.test(cacheKey) &&
+      !isCacheKeyPassThroughSafe(`${cacheKey}${BACKEND_PREFIX_MARGIN}`)
+    ) return;
     const currentScopeKey = scopeFileOperationToRequestAuthority(
       buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
     );
@@ -203,11 +220,43 @@ export class StatOperations extends VeryfrontOperationsBase {
   private async statWithoutSpan(path: string): Promise<FileInfo> {
     const normalizedPath = this.normalizer.normalize(path);
     const ctx = this.contextProvider?.getContentContext();
+    return await retryAcrossInvalidations(
+      () =>
+        this.contextProvider?.getPathInvalidationGeneration?.(
+          ctx,
+          (invalidated) =>
+            invalidated === normalizedPath ||
+            containsInvalidatedFile([invalidated], normalizedPath),
+        ) ?? 0,
+      () => this.statOnce(path, normalizedPath, ctx),
+    );
+  }
+
+  private async statOnce(
+    path: string,
+    normalizedPath: string,
+    ctx: ResolvedContentContext | null | undefined,
+  ): Promise<FileInfo> {
     const cacheKey = `${buildStatCacheKeyPrefix(ctx)}:${normalizedPath}`;
 
     logger.debug("stat called", { path, normalizedPath, cacheKey });
 
-    let snapshot = await this.ensureIndexBuilt(ctx);
+    const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(ctx));
+    // Folders are inferred from files, so a write can also add or remove any
+    // folder above the file it names.
+    const isPathInvalidated = () => {
+      const invalidatedPaths = this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [];
+      return invalidatedPaths.includes(normalizedPath) ||
+        containsInvalidatedFile(invalidatedPaths, normalizedPath);
+    };
+    const unshared = isPathInvalidated();
+    let snapshot = unshared
+      ? await this.buildUnsharedIndex(ctx, scopeKey)
+      : await this.ensureIndexBuilt(ctx);
+    // The write may have arrived while the index was awaited.
+    if (!unshared && isPathInvalidated()) {
+      snapshot = await this.buildUnsharedIndex(ctx, scopeKey);
+    }
     if (
       hasVerifiedListingRefresh(ctx) &&
       !snapshot.fileIndex.has(normalizedPath) && !snapshot.directoryIndex.has(normalizedPath) &&
@@ -442,6 +491,55 @@ export class StatOperations extends VeryfrontOperationsBase {
     return snapshot;
   }
 
+  private indexFiles(allFiles: readonly ProjectFile[]): {
+    fileIdx: Map<string, ProjectFile>;
+    dirIdx: Set<string>;
+    pathMap: Map<string, string>;
+  } {
+    const fileIdx = new Map<string, ProjectFile>();
+    const dirIdx = new Set<string>();
+    const pathMap = new Map<string, string>();
+
+    for (const file of allFiles) {
+      const { normalizedPath, originalPath } = normalizeIndexedFilePath(file);
+      if (originalPath) {
+        pathMap.set(normalizedPath, originalPath);
+        logger.debug("Normalized trailing slash path", {
+          original: originalPath,
+          normalized: normalizedPath,
+        });
+      }
+
+      fileIdx.set(normalizedPath, file);
+
+      for (const dir of collectParentDirectories(normalizedPath)) {
+        dirIdx.add(dir);
+      }
+    }
+    return { fileIdx, dirIdx, pathMap };
+  }
+
+  /**
+   * Index the API's current listing for one lookup whose file is being
+   * invalidated. Other lookups keep the shared index, and share nothing here.
+   */
+  private async buildUnsharedIndex(
+    contentContext: ResolvedContentContext | null | undefined,
+    scopeKey: string,
+  ): Promise<StatIndexSnapshot> {
+    const generation = this.indexGeneration;
+    const { files, verifiedAt } = await this.getAllFilesRaw(contentContext, false, true);
+    const { fileIdx, dirIdx, pathMap } = this.indexFiles(files);
+    return {
+      scopeKey,
+      generation,
+      fileIndex: fileIdx,
+      directoryIndex: dirIdx,
+      pathMapping: pathMap,
+      builtAt: verifiedAt,
+    };
+  }
+
   private async buildIndex(
     generation: number,
     contentContext: ResolvedContentContext | null | undefined,
@@ -463,26 +561,7 @@ export class StatOperations extends VeryfrontOperationsBase {
     });
 
     const indexStart = performance.now();
-    const fileIdx = new Map<string, ProjectFile>();
-    const dirIdx = new Set<string>();
-    const pathMap = new Map<string, string>();
-
-    for (const file of allFiles) {
-      const { normalizedPath, originalPath } = normalizeIndexedFilePath(file);
-      if (originalPath) {
-        pathMap.set(normalizedPath, originalPath);
-        logger.debug("Normalized trailing slash path", {
-          original: originalPath,
-          normalized: normalizedPath,
-        });
-      }
-
-      fileIdx.set(normalizedPath, file);
-
-      for (const dir of collectParentDirectories(normalizedPath)) {
-        dirIdx.add(dir);
-      }
-    }
+    const { fileIdx, dirIdx, pathMap } = this.indexFiles(allFiles);
 
     // Absence authority runs from when the API last confirmed this listing,
     // not from when this index was assembled. A listing served from a cache
@@ -755,6 +834,7 @@ export class StatOperations extends VeryfrontOperationsBase {
   private async getAllFilesRaw(
     contentContext: ResolvedContentContext | null | undefined,
     forceRefresh = false,
+    bypassCaches = false,
   ): Promise<VerifiedProjectFiles> {
     return await loadVerifiedProjectFiles({
       client: this.client,
@@ -764,6 +844,7 @@ export class StatOperations extends VeryfrontOperationsBase {
       operationLabel: "stat",
       contentContext,
       forceRefresh,
+      bypassCaches,
     });
   }
 
@@ -996,9 +1077,32 @@ export class StatOperations extends VeryfrontOperationsBase {
   }
 
   async resolveFile(basePath: string, options?: ResolveFileOptions): Promise<string | null> {
-    const resolveStart = performance.now();
     const normalizedPath = this.normalizer.normalize(basePath);
     const ctx = this.contextProvider?.getContentContext();
+    const pathWithoutExt = stripKnownExtension(normalizedPath, EXTENSION_PRIORITY);
+    const mayResolveTo = (invalidated: string) =>
+      namesInvalidatedFile([invalidated], normalizedPath) ||
+      namesInvalidatedFile([invalidated], pathWithoutExt) ||
+      namesInvalidatedFile([invalidated], `${pathWithoutExt}/index`);
+    const getGeneration = () =>
+      this.contextProvider?.getPathInvalidationGeneration?.(ctx, mayResolveTo) ?? 0;
+    return await retryAcrossInvalidations(
+      getGeneration,
+      () =>
+        this.resolveFileOnce(basePath, normalizedPath, ctx, mayResolveTo, getGeneration, options),
+    );
+  }
+
+  private async resolveFileOnce(
+    basePath: string,
+    normalizedPath: string,
+    ctx: ResolvedContentContext | null | undefined,
+    mayResolveTo: (invalidatedPath: string) => boolean,
+    getGeneration: () => number,
+    options?: ResolveFileOptions,
+  ): Promise<string | null> {
+    const resolveStart = performance.now();
+    const pathGeneration = getGeneration();
     const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(ctx));
     const cacheKey = `${scopeKey}:resolve:${normalizedPath}`;
     const generation = this.indexGeneration;
@@ -1010,8 +1114,19 @@ export class StatOperations extends VeryfrontOperationsBase {
       cacheKey,
     });
 
+    const isPathInvalidated = () =>
+      (this.contextProvider?.getInvalidatedPaths?.(ctx) ?? []).some(mayResolveTo);
+    const pathInvalidatedAtStart = isPathInvalidated();
     const isScopeInvalidated = () =>
-      this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false;
+      isPathInvalidated() ||
+      (this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false);
+    const cacheResolution = (value: string) => {
+      // An answer that overlapped the invalidation may predate the write.
+      if (
+        pathInvalidatedAtStart || isPathInvalidated() || getGeneration() !== pathGeneration
+      ) return;
+      this.cacheResolutionIfCurrent(cacheKey, value, generation, scopeKey, resolveEpoch);
+    };
     const cachedCandidate = isScopeInvalidated()
       ? undefined
       : await this.cache.getAsync<string>(cacheKey);
@@ -1037,18 +1152,12 @@ export class StatOperations extends VeryfrontOperationsBase {
 
     const cacheApiResolution = (apiResolved: string | null | undefined) => {
       if (typeof apiResolved === "string") {
-        this.cacheResolutionIfCurrent(cacheKey, apiResolved, generation, scopeKey, resolveEpoch);
+        cacheResolution(apiResolved);
         return apiResolved;
       }
 
       if (apiResolved === null) {
-        this.cacheResolutionIfCurrent(
-          cacheKey,
-          NOT_FOUND_SENTINEL,
-          generation,
-          scopeKey,
-          resolveEpoch,
-        );
+        cacheResolution(NOT_FOUND_SENTINEL);
         return null;
       }
       return undefined;
@@ -1061,7 +1170,13 @@ export class StatOperations extends VeryfrontOperationsBase {
     }
 
     const indexStart = performance.now();
-    const snapshot = await this.ensureIndexBuilt(ctx);
+    const unshared = isPathInvalidated();
+    let snapshot = unshared
+      ? await this.buildUnsharedIndex(ctx, scopeKey)
+      : await this.ensureIndexBuilt(ctx);
+    if (!unshared && isPathInvalidated()) {
+      snapshot = await this.buildUnsharedIndex(ctx, scopeKey);
+    }
     const indexMs = Math.round(performance.now() - indexStart);
 
     const fileIdx = snapshot.fileIndex;
@@ -1088,13 +1203,7 @@ export class StatOperations extends VeryfrontOperationsBase {
         normalizedPath,
         indexMs,
       });
-      this.cacheResolutionIfCurrent(
-        cacheKey,
-        NOT_FOUND_SENTINEL,
-        generation,
-        scopeKey,
-        resolveEpoch,
-      );
+      cacheResolution(NOT_FOUND_SENTINEL);
       return null;
     }
 
@@ -1103,13 +1212,7 @@ export class StatOperations extends VeryfrontOperationsBase {
         normalizedPath,
         indexMs,
       });
-      this.cacheResolutionIfCurrent(
-        cacheKey,
-        NOT_FOUND_SENTINEL,
-        generation,
-        scopeKey,
-        resolveEpoch,
-      );
+      cacheResolution(NOT_FOUND_SENTINEL);
       return null;
     }
 
@@ -1128,17 +1231,11 @@ export class StatOperations extends VeryfrontOperationsBase {
       "wildcard",
     );
     if (typeof apiResolved === "string") {
-      this.cacheResolutionIfCurrent(cacheKey, apiResolved, generation, scopeKey, resolveEpoch);
+      cacheResolution(apiResolved);
       return apiResolved;
     }
     if (apiResolved === null) {
-      this.cacheResolutionIfCurrent(
-        cacheKey,
-        NOT_FOUND_SENTINEL,
-        generation,
-        scopeKey,
-        resolveEpoch,
-      );
+      cacheResolution(NOT_FOUND_SENTINEL);
     }
     return null;
   }

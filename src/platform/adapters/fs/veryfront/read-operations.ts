@@ -4,6 +4,7 @@ import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import { FileCache } from "../cache/file-cache.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
+import { namesInvalidatedFile } from "./invalidation-state.ts";
 import { InFlightRequestDeduper } from "./in-flight-dedupe.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
@@ -15,6 +16,7 @@ import {
   createNotFoundLikeError,
   getResolvedCacheKey,
   isNotFoundLikeError,
+  isReadPathInvalidated,
   READ_OPERATION_EXTENSION_PRIORITY as EXTENSION_PRIORITY,
   requiresExactPublishedPath,
   splitKnownFileExtension,
@@ -98,11 +100,12 @@ export class ReadOperations {
     cacheKey: string,
     snapshotVersion: number | undefined,
     invalidated: boolean,
+    pathGeneration: number,
   ): string {
     const token = currentRequestContext()?.token;
     const authority = token ? requestAuthorityFingerprint(token) : "adapter";
     return `${cacheKey}:authority:${authority}:snapshot:${snapshotVersion ?? "unknown"}:` +
-      `invalidated:${invalidated ? "yes" : "no"}`;
+      `invalidated:${invalidated ? "yes" : "no"}:path:${pathGeneration}`;
   }
 
   private syncRequestBranchScope(): string | null | undefined {
@@ -370,6 +373,9 @@ export class ReadOperations {
     }
 
     const match = await this.fileListIndex.match(normalizedPath, fileListCacheKey, ctx);
+    if (isReadPathInvalidated(this.contextProvider, ctx, normalizedPath)) {
+      return { status: "unavailable", fresh: false };
+    }
     if (match.status === "hit" && match.content !== undefined) {
       logContentMetric("FILE_LIST_HIT", {
         path: normalizedPath,
@@ -409,8 +415,18 @@ export class ReadOperations {
     const fileCachePrefix = ctx ? buildFileCacheKeyPrefix(ctx) : undefined;
     const isInvalidated = () =>
       fileCachePrefix !== undefined &&
-      (this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false);
-    const inFlightKey = this.getInFlightKey(cacheKey, snapshotVersion, isInvalidated());
+      ((this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false) ||
+        isReadPathInvalidated(this.contextProvider, ctx, normalizedPath));
+    // A file poke keeps the snapshot version, so each one needs its own key.
+    const inFlightKey = this.getInFlightKey(
+      cacheKey,
+      snapshotVersion,
+      isInvalidated(),
+      this.contextProvider?.getPathInvalidationGeneration?.(
+        ctx,
+        (path) => namesInvalidatedFile([path], normalizedPath),
+      ) ?? 0,
+    );
     if (signal === undefined) {
       const existingEntry = this.inFlightRequests.get(inFlightKey);
       if (existingEntry) {
@@ -570,6 +586,9 @@ export class ReadOperations {
       fileListCacheKey,
       ctx,
     );
+    if (isReadPathInvalidated(this.contextProvider, ctx, normalizedPath)) {
+      return { status: "unavailable", fresh: false };
+    }
     if (resolved.status !== "hit" || !resolved.path || resolved.content === undefined) {
       return resolved;
     }
@@ -869,7 +888,8 @@ export class ReadOperations {
         scopedCacheKeyPrefix,
         cacheKey,
         isProduction,
-        skipPersistentCaches,
+        skipPersistentCaches ||
+          isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath),
         effectiveContentContext,
         signal,
       );

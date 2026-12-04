@@ -753,6 +753,31 @@ export class FileCache {
     );
   }
 
+  /** Delete the keys that start with `prefix` and later contain `infix`. */
+  async deleteByPrefixAndInfixAsync(prefix: string, infix: string): Promise<number> {
+    const dropViews = () => {
+      immutableL1?.dropPrefix(prefix);
+      // Coarser than the deletion; it fails toward extra backend reads.
+      invalidateRequestCacheByPrefix(prefix);
+    };
+    dropViews();
+    let count = 0;
+    for (const [key, entry] of this.fallbackCache) {
+      if (!key.startsWith(prefix) || !key.includes(infix, prefix.length)) continue;
+      this.fallbackMemoryUsed -= entry.size;
+      this.fallbackCache.delete(key);
+      count++;
+    }
+    if (cacheBackend?.delByPattern) {
+      try {
+        await cacheBackend.delByPattern(`${prefix}*${infix}*`);
+      } finally {
+        dropViews();
+      }
+    }
+    return count;
+  }
+
   clear(): void {
     // Coarser than the instance it is called on: this drops every scope's
     // entries. It fails toward extra backend reads, never toward stale content.

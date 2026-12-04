@@ -48,7 +48,13 @@ import {
   buildFileListCacheKey,
   buildStatCacheKeyPrefix,
 } from "./cache-keys.ts";
-import { isPrefixBeingInvalidated } from "./invalidation-state.ts";
+import {
+  containsInvalidatedFile,
+  getPathInvalidationGeneration,
+  getPendingPathInvalidations,
+  isPrefixBeingInvalidated,
+  namesInvalidatedFile,
+} from "./invalidation-state.ts";
 import { WebSocketManager } from "./websocket-manager.ts";
 import { admitVerifiedSourceContents } from "./source-content-store.ts";
 import {
@@ -523,6 +529,83 @@ function isSafeDiscoverySegment(value: string): boolean {
   return true;
 }
 
+interface ReportedDiscoveryRoots {
+  configKey: string;
+  paths: SourceSnapshotMarkdownPaths;
+}
+
+const MAX_REPORTED_DISCOVERY_SOURCES = 256;
+
+/**
+ * The discovery roots runs reported, by source, with the configuration files
+ * they were read from. Shared by the adapters of a source, because an adapter
+ * that serves no agent run never learns them itself.
+ */
+const reportedDiscoveryRoots = new IntrinsicMap<string, ReportedDiscoveryRoots>();
+
+/**
+ * Identifies the configuration files that decide the discovery roots: empty
+ * when there are none, undefined when a listing does not say which one it has.
+ */
+function captureDiscoveryConfigKey(files: readonly SourceSnapshotFile[]): string | undefined {
+  let key = "";
+  for (let candidate = 0; candidate < VERYFRONT_CONFIG_FILES.length; candidate++) {
+    const configPath = VERYFRONT_CONFIG_FILES[candidate]!;
+    for (let index = 0; index < files.length; index++) {
+      if (toSnapshotProjectPath(files[index]!) !== configPath) continue;
+      const content = getOwnSourceSnapshotValue(files[index]!, "content");
+      const identity = typeof content === "string"
+        ? content
+        : getOwnSourceSnapshotValue(files[index]!, "version_id");
+      if (typeof identity !== "string") return undefined;
+      const kind = typeof content === "string" ? "content" : "version";
+      key += `${configPath}:${kind}:${identity.length}:${identity};`;
+    }
+  }
+  return key;
+}
+
+function mergeDiscoveryRoots(
+  known: readonly string[],
+  reported: readonly string[],
+): readonly string[] {
+  const merged: string[] = [];
+  const seen = new IntrinsicMap<string, true>();
+  const add = (roots: readonly string[]) => {
+    for (let index = 0; index < roots.length; index++) {
+      const root = roots[index]!;
+      if (IntrinsicReflectApply(MapPrototypeGet, seen, [root]) === true) continue;
+      IntrinsicReflectApply(MapPrototypeSet, seen, [root, true]);
+      merged[merged.length] = root;
+    }
+  };
+  add(known);
+  add(reported);
+  return merged;
+}
+
+function rememberDiscoveryRoots(
+  source: string,
+  configKey: string,
+  paths: SourceSnapshotMarkdownPaths,
+): void {
+  const known = reportedDiscoveryRoots.get(source);
+  reportedDiscoveryRoots.delete(source);
+  // The same configuration can name other roots under another environment.
+  reportedDiscoveryRoots.set(source, {
+    configKey,
+    paths: known?.configKey === configKey
+      ? {
+        agent: mergeDiscoveryRoots(known.paths.agent, paths.agent),
+        skill: mergeDiscoveryRoots(known.paths.skill, paths.skill),
+      }
+      : paths,
+  });
+  if (reportedDiscoveryRoots.size <= MAX_REPORTED_DISCOVERY_SOURCES) return;
+  const oldest = reportedDiscoveryRoots.keys().next().value;
+  if (oldest !== undefined) reportedDiscoveryRoots.delete(oldest);
+}
+
 function relativeDiscoveryPath(projectPath: string, root: string): string | undefined {
   if (root === "") return projectPath;
   if (projectPath === root) return "";
@@ -947,7 +1030,12 @@ async function computeSourceSnapshotFingerprint(
   return IntrinsicReflectApply(HashPrototypeDigest, fingerprintHash, ["hex"]) as string;
 }
 
+/** Which lookups an operation that fails with not-found answers from the API. */
+type BranchLookupKind = "read" | "stat";
+
 interface BranchSnapshotRecoveryOptions<T> {
+  /** Defaults to "read". */
+  lookup?: BranchLookupKind;
   isRecoverableMissResult?: (result: T) => boolean;
   requirePendingSourceInvalidation?: boolean;
   signal?: AbortSignal;
@@ -1400,6 +1488,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
       getSourceSnapshotVersion: () => this.#sourceSnapshotVersion,
       getSourceSnapshotIdentity: () => this.#getCurrentSourceSnapshotIdentity(),
       isPersistentCacheInvalidated: (prefix: string) => this.#isPersistentCacheInvalidated(prefix),
+      getInvalidatedPaths: (context: ResolvedContentContext | null | undefined) =>
+        this.#getInvalidatedPaths(context),
+      getPathInvalidationGeneration: (
+        context: ResolvedContentContext | null | undefined,
+        matches: (invalidatedPath: string) => boolean,
+      ) =>
+        context?.sourceType === "branch"
+          ? getPathInvalidationGeneration(buildFileCacheKeyPrefix(context), matches)
+          : 0,
       isReleaseBeingInvalidated: (releaseId: string) =>
         this.#isPersistentCacheInvalidated(
           buildFileCacheKeyPrefix({
@@ -1460,7 +1557,11 @@ export class VeryfrontFSAdapter implements FSAdapter {
       replaceSourceSnapshot: (cacheKey, files, expectedSnapshotVersion, listingStart) =>
         this.#replaceSourceSnapshot(cacheKey, files, expectedSnapshotVersion, listingStart),
       beginSourceListing: () => this.#beginSourceListing(),
-      canPatchReservedDataPaths: (changedPaths) => this.canPatchReservedDataPaths(changedPaths),
+      canPatchReservedDataPaths: (changedPaths) =>
+        this.canPatchReservedDataPaths(changedPaths) &&
+        !this.#mayChangeDefinitions(changedPaths),
+      dropCachedResolutions: (contentContext, folders) =>
+        this.#dropCachedResolutions(contentContext, folders),
       refreshReservedDataPaths: (changedPaths) => this.refreshReservedDataPaths(changedPaths),
       pregenerateStyles: (files) => this.triggerCSSPregeneration(files),
     });
@@ -1734,6 +1835,26 @@ export class VeryfrontFSAdapter implements FSAdapter {
     return isPrefixBeingInvalidated(prefix);
   }
 
+  #getInvalidatedPaths(context: ResolvedContentContext | null | undefined): string[] {
+    return context?.sourceType === "branch"
+      ? getPendingPathInvalidations(buildFileCacheKeyPrefix(context))
+      : [];
+  }
+
+  /**
+   * Whether `operation` on this path bypasses every cached listing because the
+   * file it names, or one below it, is being invalidated on its own.
+   */
+  #isPathLookupCurrent(path: string, operation: BranchLookupKind): boolean {
+    const invalidatedPaths = this.#getInvalidatedPaths(this.getEffectiveContentContext());
+    if (invalidatedPaths.length === 0) return false;
+    const normalizedPath = this.normalizer.normalize(path);
+    return operation === "stat"
+      ? invalidatedPaths.includes(normalizedPath) ||
+        containsInvalidatedFile(invalidatedPaths, normalizedPath)
+      : namesInvalidatedFile(invalidatedPaths, normalizedPath);
+  }
+
   private shouldBackgroundPregenerateStyles(): boolean {
     // Branch previews should recover the last registered stylesheet artifact on
     // cold starts before rebuilding CSS locally. Live edit pokes still
@@ -1893,6 +2014,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
     operation: () => Promise<T>,
     options?: BranchSnapshotRecoveryOptions<T>,
   ): Promise<T> {
+    // Checked first: a mark added later may not have reached the lookup.
+    const lookedUpCurrent = this.#isPathLookupCurrent(path, options?.lookup ?? "read");
     try {
       const result = await operation();
       if (!this.#shouldRecoverBranchMissResult(path, result, options)) return result;
@@ -1923,6 +2046,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // listing for other root spellings while invalidation keeps the index bypassed.
       if (isNotFoundLikeError(error) && this.#canReuseConfigAbsenceProof(normalizedPath)) {
         throw createNotFoundLikeError(normalizedPath);
+      }
+      // The API just answered for this path, so listing again adds nothing.
+      if (
+        lookedUpCurrent &&
+        !this.#isPersistentCacheInvalidated(
+          buildFileCacheKeyPrefix(this.getEffectiveContentContext()),
+        )
+      ) {
+        throw error;
       }
       if (!this.#shouldRecoverBranchMiss(path, error)) throw error;
 
@@ -2447,6 +2579,57 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   /**
+   * Whether a reserved data path may be an agent or skill definition, or a file
+   * an existing skill reads. A listing in flight must not install its old
+   * content, so a poke that names one invalidates the whole snapshot.
+   */
+  #mayChangeDefinitions(projectPaths: readonly string[]): boolean {
+    const endsWith = (path: string, suffix: string) =>
+      IntrinsicReflectApply(StringPrototypeEndsWith, path, [suffix]) === true;
+    const context = this.getEffectiveContentContext();
+    const reported = context
+      ? reportedDiscoveryRoots.get(buildFileCacheKeyPrefix(context))
+      : undefined;
+    const configKey = this.#sourceSnapshotFiles
+      ? captureDiscoveryConfigKey(this.#sourceSnapshotFiles)
+      : undefined;
+    // Without a configuration file the default roots apply, and those hold no
+    // reserved data. Otherwise a run must have reported this configuration.
+    const rootsKnown = configKey === "" ||
+      configKey !== undefined && reported?.configKey === configKey;
+    const skillDirectories = new IntrinsicMap<string, true>();
+    const files = this.#sourceSnapshotFiles ?? [];
+    for (let index = 0; index < files.length; index++) {
+      const projectPath = toSnapshotProjectPath(files[index]!);
+      if (projectPath !== undefined && endsWith(projectPath, "/SKILL.md")) {
+        addActiveSkillDirectory(
+          skillDirectories,
+          IntrinsicReflectApply(StringPrototypeSlice, projectPath, [0, -9]) as string,
+        );
+      }
+    }
+    for (let index = 0; index < projectPaths.length; index++) {
+      const projectPath = projectPaths[index]!;
+      if (endsWith(projectPath, "/SKILL.md") || endsWith(projectPath, "/AGENT.md")) return true;
+      if (reported && isRetainedMarkdownDefinition(projectPath, reported.paths)) return true;
+      if (!rootsKnown && isKnowledgeMarkdownPath(projectPath)) {
+        const segments = IntrinsicReflectApply(StringPrototypeSplit, projectPath, [
+          "/",
+        ]) as string[];
+        // Its folder may be an agent root.
+        if (isAgentMarkdownDefinition(segments[segments.length - 1]!)) {
+          logger.info("Invalidating the whole source while its discovery roots are unknown", {
+            projectSlug: this.projectSlug,
+          });
+          return true;
+        }
+      }
+      if (isRuntimeReadableSkillFile(projectPath, skillDirectories)) return true;
+    }
+    return false;
+  }
+
+  /**
    * Fetch the changed reserved data files and patch them into the snapshot:
    * content replaced, deleted files removed, new files added. The snapshot
    * version and identity stay, so refreshes in flight still apply. Returns
@@ -2567,6 +2750,26 @@ export class VeryfrontFSAdapter implements FSAdapter {
       sourceSnapshotVersion: this.#sourceSnapshotVersion,
     });
     return await this.#classifyReservedDataPaths(projectPaths);
+  }
+
+  /**
+   * Drop the cached `resolve` answers of a source under every credential, or
+   * only those for paths below `folders`.
+   */
+  async #dropCachedResolutions(
+    contentContext: ResolvedContentContext,
+    folders: readonly string[] | undefined,
+  ): Promise<void> {
+    const prefix = `${buildStatCacheKeyPrefix(contentContext)}:`;
+    await this.statOps.dropCachedResolutions(async () => {
+      if (!folders) {
+        await this.cache.deleteByPrefixAsync(prefix);
+        return;
+      }
+      for (let index = 0; index < folders.length; index++) {
+        await this.cache.deleteByPrefixAndInfixAsync(prefix, `:resolve:${folders[index]!}`);
+      }
+    });
   }
 
   async #fetchReservedDataPatch(
@@ -2915,6 +3118,19 @@ export class VeryfrontFSAdapter implements FSAdapter {
       : undefined;
     if (hasMarkdownPaths) this.#agentMarkdownDiscoveryPaths = markdownPaths;
     const files = this.#sourceSnapshotFiles;
+    const context = this.getEffectiveContentContext();
+    if (
+      files && context?.sourceType === "branch" && purpose === "agent-config" &&
+      IntrinsicReflectApply(IntrinsicObjectGetOwnPropertyDescriptor, Object, [
+          options,
+          "agentMarkdownPaths",
+        ]) !== undefined
+    ) {
+      const configKey = captureDiscoveryConfigKey(files);
+      if (configKey !== undefined) {
+        rememberDiscoveryRoots(buildFileCacheKeyPrefix(context), configKey, markdownPaths);
+      }
+    }
     if (!files) {
       return IntrinsicReflectApply(PromiseResolve, IntrinsicPromise, [undefined]) as Promise<
         undefined
@@ -3040,13 +3256,17 @@ export class VeryfrontFSAdapter implements FSAdapter {
 
   async stat(path: string): Promise<FileInfo> {
     await this.#ensureInitialized();
-    return this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path));
+    return this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path), {
+      lookup: "stat",
+    });
   }
 
   async exists(path: string): Promise<boolean> {
     await this.#ensureInitialized();
     try {
-      await this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path));
+      await this.#withBranchSnapshotRecovery(path, () => this.statOps.stat(path), {
+        lookup: "stat",
+      });
       return true;
     } catch {
       // Existence probes report any failed lookup as absent, preserving their boolean contract.
