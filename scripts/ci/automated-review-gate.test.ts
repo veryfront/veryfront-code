@@ -2051,6 +2051,8 @@ function githubFixture(options: {
   commentError?: Error;
   reviewThreadPages?: unknown[];
   reviewThreadError?: Error;
+  commentsReadDelay?: boolean;
+  afterReviewThreadRead?: () => void;
 } = {}) {
   const endpoints = {
     reviews: () => undefined,
@@ -2085,6 +2087,7 @@ function githubFixture(options: {
         ];
         const page = pages[reviewThreadReads.length % pages.length];
         reviewThreadReads.push(variables);
+        options.afterReviewThreadRead?.();
         return Promise.resolve(page);
       }
       graphqlReads.push({ query, variables });
@@ -2103,6 +2106,9 @@ function githubFixture(options: {
           value === endpoint
         )?.[0];
         if (!name) throw new Error("unknown endpoint");
+        if (name === "comments" && options.commentsReadDelay) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
         const pageRead = pageReads.get(name) ?? 0;
         pageReads.set(name, pageRead + 1);
         const pages = options.pageResponses?.[name]?.[pageRead] ??
@@ -2141,6 +2147,14 @@ function githubFixture(options: {
         listComments: endpoints.comments,
         listEvents: endpoints.events,
         listEventsForTimeline: endpoints.timeline,
+        getComment: ({ comment_id }: { comment_id: unknown }) => {
+          const current = (options.pages?.comments ?? []).flat().find((
+            comment,
+          ) => (comment as Record<string, unknown>)?.id === comment_id);
+          return current === undefined
+            ? Promise.reject(new Error("comment not found"))
+            : Promise.resolve({ data: current });
+        },
         createComment: (comment: Record<string, unknown>) => {
           if (options.commentError) return Promise.reject(options.commentError);
           commentsPosted.push(comment);
@@ -6827,6 +6841,14 @@ function requestFixture(options: {
         listComments,
         listEvents,
         listEventsForTimeline: listTimeline,
+        getComment: ({ comment_id }: { comment_id: unknown }) => {
+          const current = state.comments.find((comment) =>
+            comment?.id === comment_id
+          );
+          return current === undefined
+            ? Promise.reject(new Error("comment not found"))
+            : Promise.resolve({ data: current });
+        },
         createComment: (comment: Record<string, unknown>) => {
           posted.push(comment);
           return Promise.resolve();
@@ -9738,6 +9760,96 @@ describe("review thread evidence", () => {
         mergeGroupSha: OTHER_HEAD,
       });
       assertEquals(result.state, expected, label);
+    }
+  });
+
+  // The bot opens a new finding thread and rewrites its summary while the
+  // evidence is being read, after the thread list was served.
+  const threadOpenedDuringRead = () => {
+    const summary = stickySummary();
+    const comments = [receipt(), summary];
+    const reviewThreadPages: unknown[] = [
+      reviewThreadsPage([reviewThreadNode(true)]),
+    ];
+    let opened = false;
+    return {
+      comments,
+      reviewThreadPages,
+      commentsReadDelay: true,
+      afterReviewThreadRead: () => {
+        if (opened) return;
+        opened = true;
+        reviewThreadPages[0] = reviewThreadsPage([
+          reviewThreadNode(true),
+          reviewThreadNode(false),
+        ]);
+        comments[1] = { ...summary, updated_at: "2026-09-06T14:40:00Z" };
+      },
+    };
+  };
+
+  it("does not excuse a summary with threads read before it changed", async () => {
+    const race = threadOpenedDuringRead();
+    const fixture = githubFixture({
+      commit: HEAD,
+      pages: { comments: [race.comments] },
+      reviewThreadPages: race.reviewThreadPages,
+      commentsReadDelay: race.commentsReadDelay,
+      afterReviewThreadRead: race.afterReviewThreadRead,
+    });
+    const result = await publish(fixture);
+    assertEquals(result.state, "pending");
+  });
+
+  it("does not excuse a summary in the merge-group re-check when threads raced it", async () => {
+    const race = threadOpenedDuringRead();
+    const fixture = githubFixture({
+      pages: {
+        comments: [race.comments],
+        statuses: [[automatedReviewStatus()]],
+      },
+      commit: HEAD,
+      headResponses: [HEAD, HEAD],
+      reviewThreadPages: race.reviewThreadPages,
+      commentsReadDelay: race.commentsReadDelay,
+      afterReviewThreadRead: race.afterReviewThreadRead,
+    });
+    const result = await publishMergeGroupReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      sourceHeadSha: HEAD,
+      baseHeadSha: BASE_HEAD,
+      mergeGroupSha: OTHER_HEAD,
+    });
+    assertEquals(result.state, "failure");
+    assertEquals(
+      fixture.published.some((status) => status.state === "success"),
+      false,
+    );
+  });
+
+  it("does not excuse a summary that cannot be re-read unchanged", async () => {
+    for (
+      const [label, summary] of [
+        ["missing id", { ...stickySummary(), id: undefined }],
+        ["edited body", stickySummary()],
+      ] as const
+    ) {
+      const comments: Record<string, unknown>[] = [receipt(), summary];
+      const fixture = githubFixture({
+        commit: HEAD,
+        pages: { comments: [comments] },
+        reviewThreadPages: resolvedPages,
+        afterReviewThreadRead: () => {
+          if (label === "edited body") {
+            comments[1] = { ...summary, body: `${summary.body}\n` };
+          }
+        },
+      });
+      const result = await publish(fixture);
+      assertEquals(result.state, "pending", label);
     }
   });
 

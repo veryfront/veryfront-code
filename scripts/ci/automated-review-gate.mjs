@@ -1584,7 +1584,7 @@ async function collectAutomatedReviewEvidence(
   sourcePrefix = "",
 ) {
   const source = (name) => `${sourcePrefix}${name}`;
-  const [reviews, comments, reactions, events, statuses, timeline, threads] =
+  const [reviews, comments, reactions, events, statuses, timeline] =
     await Promise.all([
       collectAll(
         github,
@@ -1623,13 +1623,21 @@ async function collectAutomatedReviewEvidence(
         source("pull request timeline"),
         MAX_TIMELINE_ITEMS,
       ),
-      collectReviewThreads(
-        github,
-        common,
-        pullNumber,
-        source("review threads"),
-      ),
     ]);
+  // Review threads can only excuse a summary in this comment snapshot. Read
+  // them after the comments, then confirm every summary is unchanged, so the
+  // thread snapshot is never older than the summary it excuses.
+  const threads = await collectReviewThreads(
+    github,
+    common,
+    pullNumber,
+    source("review threads"),
+  );
+  const summariesUnchanged = await reviewSummariesUnchanged(
+    github,
+    common,
+    comments,
+  );
   return {
     reviews,
     comments,
@@ -1637,8 +1645,30 @@ async function collectAutomatedReviewEvidence(
     events,
     statuses,
     timeline,
-    reviewThreads: threads,
+    // Without a consistent snapshot, summary findings stay blocking.
+    reviewThreads: summariesUnchanged ? threads : undefined,
   };
+}
+
+async function reviewSummariesUnchanged(github, common, comments) {
+  for (const comment of comments) {
+    if (
+      !isPinnedBot(comment?.user, CODEX_LOGIN) ||
+      typeof comment?.body !== "string" ||
+      !comment.body.includes(CODEX_REVIEW_SUMMARY_MARKER)
+    ) continue;
+    if (!Number.isSafeInteger(comment?.id) || comment.id < 1) return false;
+    const current = await github.rest.issues.getComment({
+      ...common,
+      comment_id: comment.id,
+    });
+    if (
+      current?.data?.id !== comment.id ||
+      current?.data?.updated_at !== comment.updated_at ||
+      current?.data?.body !== comment.body
+    ) return false;
+  }
+  return true;
 }
 
 async function resolveCommitRef(github, common, ref) {
