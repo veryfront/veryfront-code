@@ -41,8 +41,9 @@ const hostCryptoKeyPrototype: unknown = Reflect.get(hostCryptoKey, "prototype");
 if (typeof hostCryptoKeyPrototype !== "object" || hostCryptoKeyPrototype === null) {
   throw new Error("Host Web Crypto key metadata is unavailable");
 }
-const keyAlgorithm = Object.getOwnPropertyDescriptor(hostCryptoKeyPrototype, "algorithm")?.get;
-if (!keyAlgorithm) throw new Error("Host Web Crypto key metadata is unavailable");
+const hostKeyAlgorithm = Object.getOwnPropertyDescriptor(hostCryptoKeyPrototype, "algorithm")?.get;
+if (!hostKeyAlgorithm) throw new Error("Host Web Crypto key metadata is unavailable");
+const keyAlgorithm = hostKeyAlgorithm;
 const abortTimeout = AbortSignal.timeout;
 const abortAny = AbortSignal.any;
 const throwIfAborted = AbortSignal.prototype.throwIfAborted;
