@@ -474,6 +474,65 @@ describe("agent/runtime-step", () => {
     assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
   });
 
+  function knowledgeStepInput(
+    knowledge: AgentConfig["knowledge"],
+    catalog: ToolDefinition[],
+  ): Parameters<typeof prepareAgentRuntimeStep>[0] {
+    return {
+      agentId: "agent_1",
+      activeSkillToolAvailability: undefined,
+      allowedRemoteToolNames: undefined,
+      config: {
+        model: "auto",
+        system: "Base",
+        toolLoading: "deferred",
+        knowledge,
+        tools: {},
+      } as unknown as AgentConfig,
+      forwardedRemoteToolDefinitions: undefined,
+      getAvailableTools: async () => catalog,
+      supportsToolCalling: true,
+      messages: [],
+      mode: "generate",
+      remoteToolSources: undefined,
+      resolveRuntimeState: async () => ({ systemPrompt: "Base" }),
+      runtimeContext: undefined,
+      step: 1,
+      systemPrompt: "Base",
+      toolContextBase: undefined,
+      toolExposureState: createToolExposureState(),
+    };
+  }
+
+  it("bootstraps the knowledge tool for an agent with knowledge in deferred mode", async () => {
+    const prepared = await prepareAgentRuntimeStep(
+      knowledgeStepInput("knowledge/**/*.md", [toolDefinition("veryfront__search_knowledge")]),
+    );
+
+    assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__search_knowledge"]);
+    assertEquals(prepared.toolExposurePlan.deferred.map((tool) => tool.name), []);
+  });
+
+  it("does not bootstrap a knowledge-named tool for an agent without knowledge", async () => {
+    const prepared = await prepareAgentRuntimeStep(
+      knowledgeStepInput(undefined, [toolDefinition("veryfront__search_knowledge")]),
+    );
+
+    assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
+    assertEquals(
+      prepared.toolExposurePlan.deferred.map((tool) => tool.name),
+      ["veryfront__search_knowledge"],
+    );
+  });
+
+  it("does not bootstrap the knowledge tool when the step catalog excludes it", async () => {
+    const prepared = await prepareAgentRuntimeStep(
+      knowledgeStepInput("knowledge/**/*.md", [toolDefinition("get_release")]),
+    );
+
+    assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
+  });
+
   it("bootstraps the host-selected loader instead of the provenance default", async () => {
     const prepared = await prepareAgentRuntimeStep({
       agentId: "agent_1",

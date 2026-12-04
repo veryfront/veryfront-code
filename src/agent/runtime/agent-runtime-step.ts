@@ -54,8 +54,10 @@ import {
 import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
+import { isKnowledgeEnabled } from "./knowledge-tools.ts";
 
 const ArrayIsArray = Array.isArray;
+const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "veryfront__search_knowledge";
 const ObjectHasOwn = Object.hasOwn;
 const IntrinsicSet = Set;
 const IntrinsicReflectApply = Reflect.apply;
@@ -415,6 +417,16 @@ export async function prepareAgentRuntimeStep(
     if (trustedSkillLoaderToolName !== undefined) {
       IntrinsicReflectApply(IntrinsicSetAdd, provenanceBootstrapToolNames, [
         trustedSkillLoaderToolName,
+      ]);
+    }
+    // An agent with knowledge answers from it on most turns, so load the
+    // knowledge tool up front when this step authorizes it.
+    if (
+      isKnowledgeEnabled(input.config.knowledge) &&
+      setHas(existingToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)
+    ) {
+      IntrinsicReflectApply(IntrinsicSetAdd, provenanceBootstrapToolNames, [
+        FRAMEWORK_KNOWLEDGE_TOOL_NAME,
       ]);
     }
     bootstrapToolNames = provenanceBootstrapToolNames;

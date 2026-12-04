@@ -1376,6 +1376,66 @@ Deno.test("prepareHostedChatRuntimeToolAssembly supplies authored framework know
   assertEquals(toolAssembly.toolLoadingMode, "deferred");
   assertEquals(toolAssembly.remoteToolNames.includes("veryfront__search_knowledge"), true);
   assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), true);
+  assertEquals(taskContext.availableToolNames, [
+    "veryfront__search_knowledge",
+    "veryfront__tool_search",
+  ]);
+});
+
+Deno.test("prepareHostedChatRuntimeToolAssembly bootstraps knowledge search when it is the only deferred tool", async () => {
+  const taskContext: HostedChatRuntimeToolAssemblyContext = {
+    authToken: "token",
+    projectId: "project-1",
+    model: "anthropic/claude-sonnet-4-6",
+  };
+
+  const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+    taskContext,
+    instructions: "Base instructions",
+    localTools: {},
+    apiUrl: "https://api.example.com",
+    apiMcpUrl: "https://api.example.com/mcp",
+    allowedToolNames: null,
+    toolLoading: "deferred",
+    knowledge: "knowledge/**/*.md",
+    createRemoteToolSource: (config) => ({
+      id: config.id ?? "source",
+      listTools: () => Promise.resolve([]),
+      executeTool: () => Promise.resolve({ ok: true }),
+    }),
+    preloadLatestConversationUserText: false,
+  });
+
+  assertEquals(toolAssembly.toolLoadingMode, "deferred");
+  assertEquals(toolAssembly.modelVisibleToolNames, ["veryfront__search_knowledge"]);
+  assertEquals(taskContext.availableToolNames, ["veryfront__search_knowledge"]);
+});
+
+Deno.test("prepareHostedChatRuntimeToolAssembly does not bootstrap denied knowledge search", async () => {
+  const taskContext: HostedChatRuntimeToolAssemblyContext = {
+    authToken: "token",
+    projectId: "project-1",
+    model: "anthropic/claude-sonnet-4-6",
+  };
+
+  const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+    taskContext,
+    instructions: "Base instructions",
+    localTools: {},
+    apiUrl: "https://api.example.com",
+    apiMcpUrl: "https://api.example.com/mcp",
+    allowedToolNames: null,
+    deniedToolNames: ["veryfront__search_knowledge"],
+    toolLoading: "deferred",
+    knowledge: "knowledge/**/*.md",
+    createRemoteToolSource: remoteSourceFromConfig,
+    preloadLatestConversationUserText: false,
+  });
+
+  assertEquals(toolAssembly.toolLoadingMode, "deferred");
+  assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), false);
   assertEquals(taskContext.availableToolNames, ["veryfront__tool_search"]);
 });
 

@@ -1233,6 +1233,16 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     runtimeTools: localRuntimeTools,
     explicitAllowedToolNames: bootstrapAllowedToolNames,
   });
+  // An agent with knowledge answers from it on most turns, so a deferred run
+  // loads the authorized knowledge tool up front instead of searching for it.
+  if (
+    toolLoadingMode === "deferred" &&
+    includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME) &&
+    includesValue(availableToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)
+  ) {
+    bootstrapToolNames[bootstrapToolNames.length] = FRAMEWORK_KNOWLEDGE_TOOL_NAME;
+    sortValues(bootstrapToolNames, compareStrings);
+  }
   if (configuredBootstrapNames.length > 0) {
     for (let index = 0; index < configuredBootstrapNames.length; index++) {
       const name = configuredBootstrapNames[index]!;
