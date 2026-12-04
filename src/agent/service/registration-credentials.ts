@@ -1,5 +1,6 @@
 import { CONFIG_INVALID, isVeryfrontError, NETWORK_ERROR } from "#veryfront/errors";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
+import { readProxyResponseJson, settleProxyResponseBody } from "#veryfront/proxy/response-body.ts";
 
 /** Client credentials with which a service obtains its own registration token. */
 export type AgentServiceClientCredentials = { clientId: string; clientSecret: string };
@@ -10,6 +11,9 @@ const RENEWAL_MARGIN_MS = 60_000;
 const DEFAULT_LIFETIME_MS = 5 * 60_000;
 const MAX_LIFETIME_MS = 60 * 60_000;
 const TOKEN_REQUEST_TIMEOUT_MS = 5_000;
+/** Same limits as the OAuth client: a broken API cannot make the service buffer without bound. */
+const MAX_TOKEN_RESPONSE_BYTES = 128 * 1024;
+const MAX_ACCESS_TOKEN_LENGTH = 64 * 1024;
 
 function readExpiryMs(token: string): number | undefined {
   try {
@@ -56,6 +60,8 @@ export function createClientCredentialsFetch(input: {
   async function requestToken(): Promise<string> {
     let response: Response;
     let payload: unknown;
+    // Shared by every waiting request, so no single caller's signal may cancel it.
+    const signal = AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS);
     try {
       response = await input.fetch(endpoint, {
         method: "POST",
@@ -67,13 +73,12 @@ export function createClientCredentialsFetch(input: {
         }),
         // The secret goes to the configured API only.
         redirect: "error",
-        // Shared by every waiting request, so no single caller's signal may cancel it.
-        signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
+        signal,
       });
       if (response.ok) {
-        payload = await response.json();
+        payload = await readProxyResponseJson(response, MAX_TOKEN_RESPONSE_BYTES, signal);
       } else {
-        await response.body?.cancel();
+        await settleProxyResponseBody(response);
       }
     } catch (cause) {
       if (cause instanceof SyntaxError || isVeryfrontError(cause)) throw cause;
@@ -89,7 +94,10 @@ export function createClientCredentialsFetch(input: {
       ? payload as { access_token?: unknown; expires_in?: unknown }
       : {};
     const token = body.access_token;
-    if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
+    if (
+      typeof token !== "string" || token.length > MAX_ACCESS_TOKEN_LENGTH ||
+      !/^[\x21-\x7e]+$/.test(token)
+    ) {
       throw CONFIG_INVALID.create({ detail: "Agent service token response has no usable token" });
     }
     current = { token, renewAtMs: renewAtMs(token, body.expires_in, Date.now()) };

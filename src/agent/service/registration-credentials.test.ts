@@ -110,6 +110,27 @@ describe("agent/service/registration-credentials", () => {
     assertEquals((await client(`${API}/b`)).status, 200);
   });
 
+  it("refuses an oversized token response or token", async () => {
+    for (
+      const body of [
+        JSON.stringify({ access_token: "a", pad: "x".repeat(200 * 1024) }),
+        JSON.stringify({ access_token: "a".repeat(70 * 1024) }),
+      ]
+    ) {
+      const client = createClientCredentialsFetch({
+        apiUrl: API,
+        credentials,
+        fetch: (input) =>
+          Promise.resolve(
+            input.toString().endsWith("/auth/token")
+              ? new Response(body, { headers: { "content-type": "application/json" } })
+              : new Response("{}"),
+          ),
+      });
+      await assertRejects(() => client(`${API}/a`));
+    }
+  });
+
   it("renews once when the API refuses the token", async () => {
     let first: string | undefined;
     const { state, client } = fakeApi({ refuse: (token) => token === (first ??= token) });
