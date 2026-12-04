@@ -254,6 +254,12 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
   apiUrl: string;
   apiMcpUrl: string;
   studioMcpUrl?: string | null;
+  /**
+   * Set for a run that resolves Studio project references itself (one with a
+   * delegated user grant): Studio MCP requests then tell Studio to skip its
+   * own lookup with the run token.
+   */
+  studioProjectReferencesResolved?: boolean;
   mcpServers?: readonly AgentServiceMcpServerConfig[];
   /**
    * Integration tools the control plane resolved for this run, already verified
@@ -343,6 +349,7 @@ export type PrepareFacadedHostedChatRuntimeToolAssemblyInput<
     | "apiUrl"
     | "apiMcpUrl"
     | "studioMcpUrl"
+    | "studioProjectReferencesResolved"
     | "mcpServers"
     | "createRemoteToolSource"
     | "preloadLatestConversationUserText"
@@ -1012,6 +1019,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       authToken: input.taskContext.authToken,
       apiMcpUrl: input.apiMcpUrl,
       studioMcpUrl: input.studioMcpUrl,
+      studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
       mcpServers: augmentVeryfrontApiMcpServerPolicy(
         input.mcpServers,
         input.serverResolvedIntegrationToolNames,

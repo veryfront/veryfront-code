@@ -54,11 +54,29 @@ function createStudioMcpIdentityContext(
   };
 }
 
+/**
+ * Tells Studio that the runtime already resolved the project references of
+ * `studio_open_project` and `studio_navigate`, so Studio skips its own lookup
+ * with the run token. A header, not a tool argument, so the model cannot claim it.
+ */
+export const STUDIO_PROJECT_REFERENCES_HEADER = "x-veryfront-project-references";
+const STUDIO_PROJECT_REFERENCES_RESOLVED = "resolved";
+
+/** Options for {@link buildStudioMcpHeaders}. */
+export type StudioMcpHeaderOptions = {
+  /**
+   * True only for a run whose host resolves Studio project references itself,
+   * which is a run that holds a delegated user grant.
+   */
+  projectReferencesResolved?: boolean;
+};
+
 /** Builds studio MCP headers. */
 export function buildStudioMcpHeaders(
   authToken: string,
   projectId: string | null,
   conversationId?: string,
+  options?: StudioMcpHeaderOptions,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${authToken}`,
@@ -68,6 +86,9 @@ export function buildStudioMcpHeaders(
   }
   if (conversationId) {
     headers["x-conversation-id"] = conversationId;
+  }
+  if (options?.projectReferencesResolved === true) {
+    headers[STUDIO_PROJECT_REFERENCES_HEADER] = STUDIO_PROJECT_REFERENCES_RESOLVED;
   }
   return headers;
 }

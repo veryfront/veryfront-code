@@ -42,7 +42,7 @@ The control plane refuses to exchange an expired grant, so the client renews bef
 
 A run that carries a grant gets seven read tools built on the client: `user_projects_search`, `user_project_get`, `user_runs_list`, `user_conversations_list`, `user_inbox_read`, `user_billing_read` and `user_account_members_list`. Each tool builds a fixed API path from validated input and returns the JSON body. A run without a grant has none of these tools.
 
-The same run resolves the project that a `studio_open_project` or `studio_navigate` call names, as the person, before it forwards the call. Studio receives the project's slug, or its id when it has no slug. A confirmed switch to another project ends the turn and does not re-scope the run. A run without a grant forwards the reference unchanged and continues in the new project.
+The same run resolves the project that a `studio_open_project` or `studio_navigate` call names, as the person, before it forwards the call. Studio receives the project's slug, or its id when it has no slug. A confirmed switch to another project ends the turn and does not re-scope the run. A run without a grant forwards the reference unchanged and continues in the new project. Only a run with a grant sends `x-veryfront-project-references: resolved` on its Studio MCP requests, so Studio skips its own lookup with the run token; the grant itself never goes to Studio.
 
 A runtime that handles the header this way registers with `capabilities: { "delegated_user_token": true }`.
 

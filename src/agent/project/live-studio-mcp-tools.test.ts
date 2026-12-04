@@ -5,7 +5,11 @@ import type {
   RemoteToolSource,
   ToolExecutionContext,
 } from "#veryfront/tool";
-import { buildStudioMcpHeaders, createLiveStudioMcpTools } from "./live-studio-mcp-tools.ts";
+import {
+  buildStudioMcpHeaders,
+  createLiveStudioMcpTools,
+  STUDIO_PROJECT_REFERENCES_HEADER,
+} from "./live-studio-mcp-tools.ts";
 import type { RuntimeClientProfile } from "../runtime/client-profile.ts";
 
 const trustedStudioProfile: RuntimeClientProfile = {
@@ -78,6 +82,27 @@ Deno.test("buildStudioMcpHeaders includes auth and optional context headers", ()
   assertEquals(buildStudioMcpHeaders("token", null), {
     Authorization: "Bearer token",
   });
+});
+
+Deno.test("buildStudioMcpHeaders marks project references resolved only when asked", () => {
+  assertEquals(
+    buildStudioMcpHeaders("token", "project-1", undefined, { projectReferencesResolved: true }),
+    {
+      Authorization: "Bearer token",
+      "x-project-id": "project-1",
+      "x-veryfront-project-references": "resolved",
+    },
+  );
+  for (
+    const options of [undefined, {}, { projectReferencesResolved: false }]
+  ) {
+    assertEquals(
+      buildStudioMcpHeaders("token", "project-1", undefined, options)[
+        STUDIO_PROJECT_REFERENCES_HEADER
+      ],
+      undefined,
+    );
+  }
 });
 
 Deno.test("createLiveStudioMcpTools reconnects studio tools when the active project changes", async () => {

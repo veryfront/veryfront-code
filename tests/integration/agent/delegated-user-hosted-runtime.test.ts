@@ -21,6 +21,7 @@ import { createAgentRuntime } from "#veryfront/agent/hosted/cloud-agent-chat-exe
 import type { ParsedHostedChatRequest } from "#veryfront/agent/hosted/chat-request-parser.ts";
 import { registerHostedDelegatedUserCredential } from "#veryfront/agent/hosted/delegated-user-credential.ts";
 import { HOSTED_DELEGATED_USER_TOOL_NAMES } from "#veryfront/agent/hosted/delegated-user-tools.ts";
+import { STUDIO_PROJECT_REFERENCES_HEADER } from "#veryfront/agent/project/live-studio-mcp-tools.ts";
 
 const API_URL = "https://93.184.216.34";
 const RUN_ID = "run_root_1";
@@ -140,6 +141,8 @@ type RunResult = {
   apiCalls: Array<{ path: string; authorization: string | null }>;
   refreshedProjectIds: string[];
   apiMcpEndpoint: string;
+  /** The headers of the run's Studio MCP requests. */
+  studioHeaders: Record<string, string>;
   streamed: string;
 };
 
@@ -260,6 +263,11 @@ async function runProjectSwitchTurn(input: {
     clearModelProviders();
   }
   const apiConfig = createdConfigs.find((config) => config.id === "veryfront-mcp");
+  const studioConfig = createdConfigs.find((config) => config.id === "studio-mcp");
+  assert(studioConfig, "the run has a Studio MCP source");
+  const studioHeaders = typeof studioConfig.headers === "function"
+    ? await studioConfig.headers()
+    : studioConfig.headers ?? {};
   return {
     modelPrompts,
     modelToolNames,
@@ -269,6 +277,7 @@ async function runProjectSwitchTurn(input: {
     apiMcpEndpoint: typeof apiConfig?.endpoint === "function"
       ? await apiConfig.endpoint()
       : String(apiConfig?.endpoint),
+    studioHeaders: { ...studioHeaders },
     streamed,
   };
 }
@@ -297,6 +306,8 @@ describe("hosted chat runtime with a delegated user grant", () => {
       assertEquals(result.modelPrompts.length, 2);
       assertEquals(result.refreshedProjectIds, ["project-2"]);
       assertEquals(result.apiMcpEndpoint, `${API_URL}/projects/project-2/mcp`);
+      // Studio is not told the references are resolved, so it resolves them.
+      assertEquals(result.studioHeaders[STUDIO_PROJECT_REFERENCES_HEADER], undefined);
     }
   });
 
@@ -339,6 +350,22 @@ describe("hosted chat runtime with a delegated user grant", () => {
     const visible = JSON.stringify([result.modelPrompts, result.modelToolNames, result.streamed]);
     assertEquals(visible.includes(GRANT), false);
     assertEquals(visible.includes(RUN_TOKEN), false);
+  });
+
+  it("tells Studio the project references are resolved, and never sends it the grant", async () => {
+    const result = await runProjectSwitchTurn({
+      projectReference: "Project Two",
+      request: grantedRequest(),
+    });
+    // veryfront-studio server/mcp/context.ts reads exactly this header and value.
+    assertEquals(STUDIO_PROJECT_REFERENCES_HEADER, "x-veryfront-project-references");
+    assertEquals(result.studioHeaders, {
+      Authorization: "Bearer token-1",
+      "x-project-id": "project-1",
+      [STUDIO_PROJECT_REFERENCES_HEADER]: "resolved",
+    });
+    assertEquals(JSON.stringify(result.studioHeaders).includes(GRANT), false);
+    assertEquals(JSON.stringify(result.studioHeaders).includes(RUN_TOKEN), false);
   });
 
   it("does not end the turn when the open project is opened again", async () => {
