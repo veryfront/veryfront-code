@@ -746,7 +746,8 @@ async function normalizeNeutralGatewayRefusal(response: Response): Promise<Respo
   }
   if (!refusal) return passThrough();
 
-  IntrinsicReflectApply(
+  // Cancelling the unread copy is best effort; its rejection is handled below.
+  void IntrinsicReflectApply(
     PromisePrototypeThen,
     IntrinsicReflectApply(ReadableStreamCancel, live, []),
     [
