@@ -73,6 +73,7 @@ const KEPT = [
   "registry-validation-rc",
   "quality-gate-registry",
   "publish-current-release",
+  "dispatch-framework-pins",
   "update-homebrew",
   // Runs only on pull requests and the merge queue.
   "queue-tree-observation",
