@@ -1114,38 +1114,36 @@ for (
       runId: "runtime-run-id",
       canonicalRunId,
       conversationId,
-      latestEventId: 1,
-      latestExternalEventSequence: 4,
+      latestEventId: 91,
+      latestExternalEventSequence: 1,
       maxEventsPerBatch: 100,
       fetch: () =>
-        Promise.resolve(Response.json(appendResponse({
-          modelCallCaptures: [
-            ++calls === 1
-              ? {
-                ...wireReceipt(),
-                kind: "embedding",
-                request_sha256: embeddingDescriptor.requestSha256,
-              }
-              : replacement,
-          ],
-        }))),
+        Promise.resolve(Response.json({
+          ...appendResponse({
+            latestEventId: calls === 0 ? 92 : 93,
+            modelCallCaptures: [
+              ++calls === 1
+                ? {
+                  ...wireReceipt(),
+                  kind: "embedding",
+                  request_sha256: embeddingDescriptor.requestSha256,
+                }
+                : replacement,
+            ],
+          }),
+          latest_external_event_sequence: 1,
+        })),
     });
     queue.enqueue([embeddingCaptureEvent()]);
     assertEquals((await queue.flush()).outcome, "flushed");
     queue.enqueue([embeddingCaptureEvent()]);
     const result = await queue.flush();
-    if ("kind" in replacement) {
-      assertEquals(result.outcome, "retry_scheduled");
-      assertEquals(
-        "errorMessage" in result && result.errorMessage.includes("Conflicting model call"),
-        true,
-      );
-    } else {
-      assertEquals(result.outcome, "stopped");
-      assertEquals("disableReason" in result && result.disableReason, "invalid_acknowledgement");
-      await queue.flush();
-      assertEquals(calls, 2);
-    }
+    assertEquals(result.outcome, "stopped");
+    assertEquals("disableReason" in result && result.disableReason, "invalid_acknowledgement");
+    assertEquals(queue.getSnapshot().latestEventId, 92);
+    assertEquals(queue.getSnapshot().latestExternalEventSequence, 1);
+    await queue.flush();
+    assertEquals(calls, 2);
   });
 }
 

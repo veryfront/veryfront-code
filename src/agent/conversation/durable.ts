@@ -1,4 +1,7 @@
-import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
+import {
+  readEmbeddingCallDescriptor,
+  selectRunEventAppendEndpoint,
+} from "#veryfront/runtime/embedding-model-call-context.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
@@ -2109,6 +2112,31 @@ export async function appendConversationRunEvents(input: {
         throw new DurableRunEventPersistenceError(
           "Append receipt capture kind differs from its endpoint",
         );
+      }
+    }
+    if (appendEndpoint === "embedding-contexts") {
+      const captures = createPrivateMap<string, AgentRunModelCallCaptureReceipt>();
+      for (const capture of parsed.modelCallCaptures ?? []) {
+        captures.set(normalizeReceiptId(capture.modelCallId), capture);
+      }
+      for (const event of normalizedEvents) {
+        if (
+          !event || typeof event !== "object" || !("modelCallId" in event) ||
+          typeof event.modelCallId !== "string" || !("embedding" in event)
+        ) {
+          throw new DurableRunEventPersistenceError("Submitted embedding capture is invalid");
+        }
+        const descriptor = readEmbeddingCallDescriptor(event.embedding);
+        const modelCallId = normalizeReceiptId(event.modelCallId);
+        const capture = captures.get(modelCallId);
+        if (
+          !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
+          !("requestSha256" in capture) || capture.requestSha256 !== descriptor.requestSha256
+        ) {
+          throw new DurableRunEventPersistenceError(
+            "Embedding append receipt hash differs from its submitted request",
+          );
+        }
       }
     }
     validateAppendModelCallCaptureReceipts({

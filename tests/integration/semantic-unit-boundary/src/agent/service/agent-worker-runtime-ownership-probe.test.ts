@@ -2980,9 +2980,21 @@ it("invalidates retained probe inference authority on inference-only renewal and
 });
 
 it("native probe capture persists before provider dispatch and carries its cursor after provider failure", async () => {
-  for (const variant of ["success", "provider-failure", "wrong-hash", "extra-field"]) {
+  for (
+    const variant of [
+      "success",
+      "provider-failure",
+      "wrong-hash",
+      "extra-field",
+      "missing-kind",
+      "foreign-project",
+      "foreign-run",
+      "foreign-call",
+      "external-advanced",
+    ]
+  ) {
     const failProvider = variant === "provider-failure";
-    const invalidCapture = variant === "wrong-hash" || variant === "extra-field";
+    const invalidCapture = variant !== "success" && variant !== "provider-failure";
     const receipts: AgentWorkerRuntimeOwnershipProbeReceipt[] = [];
     const calls: Request[] = [];
     const sourceFetch = claimProofFetch({ calls });
@@ -2992,7 +3004,7 @@ it("native probe capture persists before provider dispatch and carries its curso
       (value) => receipts.push(value),
     );
     let gatewayCalls = 0;
-    const result = await withMockFetch(
+    const pending = withMockFetch(
       async (input, init) => {
         gatewayCalls++;
         const request = new Request(input, init);
@@ -3035,16 +3047,38 @@ it("native probe capture persists before provider dispatch and carries its curso
               const acknowledgement = await response.json();
               if (variant === "wrong-hash") {
                 acknowledgement.model_call_captures[0].request_sha256 = "f".repeat(64);
-              } else acknowledgement.model_call_captures[0].authority = true;
+              } else if (variant === "extra-field") {
+                acknowledgement.model_call_captures[0].authority = true;
+              } else if (variant === "missing-kind") {
+                delete acknowledgement.model_call_captures[0].kind;
+                delete acknowledgement.model_call_captures[0].request_sha256;
+              } else if (variant === "foreign-project") {
+                acknowledgement.model_call_captures[0].project_id =
+                  "99999999-9999-4999-8999-999999999999";
+              } else if (variant === "foreign-run") {
+                acknowledgement.model_call_captures[0].run_id =
+                  "99999999-9999-4999-8999-999999999999";
+              } else if (variant === "foreign-call") {
+                acknowledgement.model_call_captures[0].model_call_id =
+                  "99999999-9999-4999-8999-999999999999";
+              } else if (variant === "external-advanced") {
+                acknowledgement
+                  .latest_external_event_sequence = 99;
+              }
               return Response.json(acknowledgement);
             }
             return response;
           },
         }),
     );
+    if (invalidCapture) await assertRejects(() => pending, Error, "Probe embedding append");
+    const result = invalidCapture ? undefined : await pending;
     assertEquals(gatewayCalls, invalidCapture ? 0 : 1);
-    assertEquals(result?.latestExternalEventSequence, failProvider || invalidCapture ? 1 : 2);
-    assertEquals(receipts[0]?.status, failProvider || invalidCapture ? "error" : "ok");
+    assertEquals(
+      result?.latestExternalEventSequence,
+      invalidCapture ? undefined : failProvider ? 1 : 2,
+    );
+    assertEquals(receipts[0]?.status, invalidCapture ? undefined : failProvider ? "error" : "ok");
     assertEquals(captureEvents.length, 1);
   }
 });

@@ -1057,7 +1057,8 @@ it("recovery HTTP acknowledgements preserve exact embedding capture through the 
             return Response.json({
               run_id: identity.canonicalRunId,
               latest_event_id: 92,
-              latest_external_event_sequence: 1,
+              latest_external_event_sequence:
+                variant === "generation" || variant === "generation-with-embedding" ? 1 : 0,
               appended_count: 1,
               acknowledged_event_ids: [92],
               model_call_captures: [wire],
@@ -1094,6 +1095,116 @@ it("recovery HTTP acknowledgements preserve exact embedding capture through the 
         } else await assertRejects(() => writer.persistRunEvent(event));
       } finally {
         await Deno.remove(directory, { recursive: true });
+      }
+    }
+  } finally {
+    if (previous === undefined) Deno.env.delete(envKey);
+    else Deno.env.set(envKey, previous);
+  }
+});
+
+it("recovery embedding acknowledgement binds all capture facts before adopting a cursor or allowing another append", async () => {
+  const previous = Deno.env.get(envKey);
+  const { buildEmbeddingCallDescriptor } = await import(
+    "#veryfront/runtime/embedding-model-call-context.ts"
+  );
+  const descriptor = buildEmbeddingCallDescriptor(
+    "google",
+    "gemini-embedding-001",
+    JSON.stringify({ content: { parts: [{ text: "Synthetic exact receipt" }] } }),
+  );
+  const modelCallId = "99999999-9999-4999-8999-999999999999";
+  const event = {
+    type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" as const,
+    kind: "embedding" as const,
+    modelCallId,
+    model: { id: descriptor.model, modelProvider: descriptor.provider },
+    embedding: descriptor,
+  };
+  try {
+    for (
+      const variant of [
+        "valid",
+        "replay",
+        "wrong-hash",
+        "foreign-project",
+        "foreign-run",
+        "foreign-call",
+        "foreign-row",
+        "cross-kind",
+        "external-advanced",
+      ]
+    ) {
+      const value = admission();
+      const claims = await signed(value);
+      bindManagedRecoveryCredentials(claims, {
+        authToken: "original-invocation",
+        terminalToken: "original-terminal",
+        writerToken: "original-writer",
+      });
+      let calls = 0;
+      const submittedCursors: number[] = [];
+      const transport = createManagedRecoveryHttpTransport(
+        "https://trusted.test",
+        async (url, init) => {
+          if (String(url).endsWith("/runtime/recovery-ownership")) {
+            return Response.json({
+              ...receipt(value),
+              acknowledgedEventId: 91,
+              acknowledgedExternalSequence: 17,
+            });
+          }
+          calls++;
+          assertEquals(
+            String(url),
+            `https://trusted.test/runs/${identity.canonicalRunId}/embedding-contexts`,
+          );
+          const body = JSON.parse(String(init?.body));
+          submittedCursors.push(body.expected_previous_event_id);
+          assertEquals(body.expected_previous_external_event_sequence, undefined);
+          return Response.json({
+            run_id: identity.canonicalRunId,
+            latest_event_id: variant === "replay" ? 92 : 91 + calls,
+            latest_external_event_sequence: variant === "external-advanced" ? 18 : 17,
+            appended_count: 1,
+            acknowledged_event_ids: [variant === "replay" ? 92 : 91 + calls],
+            model_call_captures: [{
+              event_id: variant === "foreign-row"
+                ? "999"
+                : String(variant === "replay" ? 92 : 91 + calls),
+              project_id: variant === "foreign-project" ? identity.threadId : identity.projectId,
+              run_id: variant === "foreign-run" ? identity.threadId : identity.canonicalRunId,
+              model_call_id: variant === "foreign-call"
+                ? identity.threadId
+                : body.events[0].modelCallId,
+              ...(variant === "cross-kind" ? {} : {
+                kind: "embedding",
+                request_sha256: variant === "wrong-hash"
+                  ? "f".repeat(64)
+                  : descriptor.requestSha256,
+              }),
+            }],
+          });
+        },
+      );
+      const append = await transport.createEventAppender(claims);
+      if (variant === "valid" || variant === "replay") {
+        await append(event);
+        await append(
+          variant === "replay"
+            ? event
+            : { ...event, modelCallId: "88888888-8888-4888-8888-888888888888" },
+        );
+        assertEquals(submittedCursors, [91, 92]);
+      } else {
+        await assertRejects(() => append(event));
+        await assertRejects(() => append(event), Error, "outcome is unknown");
+        assertEquals(
+          submittedCursors,
+          [91],
+          "Unknown accepted outcome must preserve the original cursor and prohibit another HTTP request",
+        );
+        assertEquals(calls, 1);
       }
     }
   } finally {

@@ -1,3 +1,4 @@
+import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
 import {
   type AgentRunModelCallCaptureReceipt,
@@ -3123,6 +3124,7 @@ function createProjectRunObservationMirror(input: {
     executionEntryOccurrenceId?: string,
     stepObservation?: { kind: "step_started" | "step_ended"; step_id: string; event_index: number },
     advisory?: { rejectedStatus?: number },
+    callerSignal?: AbortSignal,
   ) => {
     if (disabled || events.length === 0) return;
     // An advisory batch may be lost without losing the lane, unless the rejection
@@ -3189,7 +3191,12 @@ function createProjectRunObservationMirror(input: {
         `${scopeHash}:${payloadHash}`,
       )}`;
       ({ body } = await withProjectRunObservationDeadline({
-        abortSignal: input.abortSignal,
+        abortSignal: callerSignal
+          ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[
+            input.abortSignal,
+            callerSignal,
+          ]]) as AbortSignal
+          : input.abortSignal,
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
         operation: async (signal) => {
           const response = await input.fetch(
@@ -3232,6 +3239,35 @@ function createProjectRunObservationMirror(input: {
           "Project run observation append identified a different run",
         );
       }
+      storeProjectRunModelCaptureReceipts(
+        endpoint,
+        receipt.model_call_captures,
+        modelCallCaptureReceipts,
+      );
+      if (endpoint === "embedding-contexts") {
+        for (const event of primordialArrayValues(events)) {
+          const descriptor = readEmbeddingCallDescriptor(event.embedding);
+          const key = typeof event.modelCallId === "string"
+            ? IntrinsicReflectApply(StringToLowerCase, event.modelCallId, []) as string
+            : undefined;
+          const capture = key === undefined ? undefined : modelCallCaptureReceipts.get(key);
+          if (
+            !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
+            !("requestSha256" in capture) ||
+            capture.requestSha256 !== descriptor.requestSha256
+          ) {
+            throw new DurableRunEventPersistenceError(
+              "Durable model capture receipt is missing or invalid",
+            );
+          }
+        }
+      }
+      if (isAbortSignalAborted(input.abortSignal)) {
+        throw getProjectRunObservationAbortReason(input.abortSignal);
+      }
+      if (callerSignal && isAbortSignalAborted(callerSignal)) {
+        throw getProjectRunObservationAbortReason(callerSignal);
+      }
       if (isPositiveSafeInteger(receipt.latest_event_id)) {
         latestEventId = receipt.latest_event_id;
       } else if (requiresCursor) {
@@ -3239,11 +3275,6 @@ function createProjectRunObservationMirror(input: {
           "Project run observation append receipt cursor is invalid",
         );
       }
-      storeProjectRunModelCaptureReceipts(
-        endpoint,
-        receipt.model_call_captures,
-        modelCallCaptureReceipts,
-      );
     } catch (error) {
       if (fatal || isAbortSignalAborted(input.abortSignal)) disabled = true;
       throw error;
@@ -3270,7 +3301,7 @@ function createProjectRunObservationMirror(input: {
       );
     }
   };
-  const scheduleAppend = (events: Record<string, unknown>[]) => {
+  const scheduleAppend = (events: Record<string, unknown>[], callerSignal?: AbortSignal) => {
     if (disabled || events.length === 0) return;
     clearFlushTimer();
     scheduledAppendCount++;
@@ -3279,7 +3310,7 @@ function createProjectRunObservationMirror(input: {
       appendQueue,
       async () => {
         try {
-          await append(events);
+          await append(events, undefined, undefined, undefined, callerSignal);
         } finally {
           scheduledAppendCount--;
           queuedEventCount -= events.length;
@@ -3333,12 +3364,29 @@ function createProjectRunObservationMirror(input: {
     if (!flushAll) startFlushTimer();
   };
   return {
-    appendEvents: async (events) => {
+    appendEvents: async (events, options) => {
+      if (options?.abortSignal && isAbortSignalAborted(options.abortSignal)) {
+        throw getProjectRunObservationAbortReason(options.abortSignal);
+      }
       if (appendFailure !== undefined) throw appendFailure;
       if (disabled || events.length === 0) return;
       const snapshots: Record<string, unknown>[] = [];
       for (const event of primordialArrayValues(events)) {
         primordialArrayPush(snapshots, snapshotProjectRunObservationEvent(event));
+      }
+      if (selectRunEventAppendEndpoint(snapshots) === "embedding-contexts") {
+        // Reserve the private batch synchronously, before another producer can
+        // add public observations. It never shares the pending public buffer.
+        schedulePendingBatches(true);
+        for (
+          const batch of primordialArrayValues(buildConversationRunEventBatches({
+            events: snapshots,
+            maxEventsPerBatch: PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT,
+          }))
+        ) scheduleAppend(batch, options?.abortSignal);
+        await appendQueue;
+        if (appendFailure !== undefined) throw appendFailure;
+        return;
       }
       for (
         const batch of primordialArrayValues(

@@ -26,12 +26,13 @@ function embeddingEvent(text = "Synthetic document"): AgentRunEmbeddingCallConte
   };
 }
 
-function fixture(receipt?: Record<string, unknown>) {
+function fixture(receipt?: Record<string, unknown>, beforeAck?: () => Promise<void>) {
   const requests: unknown[] = [];
   const urls: string[] = [];
   const appendFetch: typeof fetch = async (input, init) => {
     urls.push(String(input));
     requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+    await beforeAck?.();
     return Response.json({
       run_id: runId,
       latest_event_id: 11,
@@ -114,6 +115,97 @@ describe("hosted embedding model call persistence", () => {
     }
   });
 
+  it("serializes private captures with concurrent direct and chunk producers", async () => {
+    const event = embeddingEvent();
+    const urls: string[] = [];
+    let durableCursor = 10;
+    let externalCursor = 20;
+    const mirror = createHostedConversationRunChunkMirror({
+      authToken: "synthetic-token",
+      apiUrl: "https://api.example.test",
+      conversationId: "11111111-1111-4111-8111-111111111111",
+      runId,
+      latestEventId: durableCursor,
+      latestExternalEventSequence: externalCursor,
+      fetch: async (input, init) => {
+        const url = String(input);
+        urls.push(url);
+        const body = JSON.parse(String(init?.body));
+        const embedding = url.endsWith("/embedding-contexts");
+        if (embedding) assertEquals(body.expected_previous_event_id, durableCursor);
+        else assertEquals(body.expected_previous_external_event_sequence, externalCursor);
+        assertEquals(
+          body.events.every((value: { kind?: string }) => value.kind === "embedding"),
+          embedding,
+        );
+        durableCursor += body.events.length;
+        if (!embedding) externalCursor += body.events.length;
+        return Response.json({
+          run_id: runId,
+          latest_event_id: durableCursor,
+          latest_external_event_sequence: externalCursor,
+          appended_count: body.events.length,
+          ...(embedding ? { model_call_captures: [receiptFor(event)] } : {}),
+        });
+      },
+    });
+    const sink = createDurableRunEventSink({ mirror });
+    try {
+      const outcomes = await Promise.allSettled([
+        sink(event),
+        mirror.appendEvents([{
+          type: "RUNTIME_EVENT_RECORDED",
+          runtime: "test",
+          kind: "public",
+          value: {},
+        }]),
+        mirror.handleChunk({ type: "text-delta", id: "text-1", delta: "Concurrent text" }),
+      ]);
+      assertEquals(outcomes.map((outcome) => outcome.status), [
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
+      await mirror.flush();
+      assertEquals(urls.filter((url) => url.endsWith("/embedding-contexts")).length, 1);
+      assertEquals(mirror.getSnapshot().disabled, false);
+      assertEquals(mirror.getSnapshot().latestEventId, 13);
+      assertEquals(mirror.getSnapshot().latestExternalEventSequence, 22);
+    } finally {
+      mirror.dispose();
+    }
+  });
+
+  it("refuses queued public transport after a malformed private acknowledgement", async () => {
+    const event = embeddingEvent();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { mirror, sink, urls } = fixture(
+      { ...receiptFor(event), request_sha256: "f".repeat(64) },
+      async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    );
+    try {
+      const capture = sink(event);
+      await entered.promise;
+      const publicAppend = mirror.appendEvents([{
+        type: "RUNTIME_EVENT_RECORDED",
+        runtime: "test",
+        kind: "public",
+        value: {},
+      }]);
+      release.resolve();
+      const outcomes = await Promise.allSettled([capture, publicAppend]);
+      assertEquals(outcomes.map((outcome) => outcome.status), ["rejected", "fulfilled"]);
+      await mirror.flush();
+      assertEquals(urls, [`https://api.example.test/runs/${runId}/embedding-contexts`]);
+    } finally {
+      mirror.dispose();
+    }
+  });
+
   it("refuses generation and mismatched hash receipts for embedding input", async () => {
     const event = embeddingEvent();
     const { kind: _kind, request_sha256: _hash, ...generation } = receiptFor(event);
@@ -125,16 +217,13 @@ describe("hosted embedding model call persistence", () => {
             await sink(event);
           },
           Error,
-          receipt === generation
-            ? "Required durable run event mirror is disabled: invalid_acknowledgement"
-            : "Durable model capture receipt is missing or invalid",
+          "Required durable run event mirror is disabled: invalid_acknowledgement",
         );
         assertEquals(requests.length, 1);
-        if (receipt === generation) {
-          assertEquals(mirror.getSnapshot().latestEventId, 10);
-          await mirror.flush();
-          assertEquals(requests.length, 1);
-        }
+        assertEquals(mirror.getSnapshot().latestEventId, 10);
+        assertEquals(mirror.getSnapshot().latestExternalEventSequence, 20);
+        await mirror.flush();
+        assertEquals(requests.length, 1);
       } finally {
         mirror.dispose();
       }

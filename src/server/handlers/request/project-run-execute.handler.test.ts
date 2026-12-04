@@ -1,3 +1,4 @@
+import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createHash as hashCapturedTaskBody } from "node:crypto";
@@ -22625,6 +22626,125 @@ describe("native ownership probe embedding capture", () => {
           ? [1, 1]
           : [1],
       );
+    });
+  }
+});
+
+describe("project observation private embedding batch isolation", () => {
+  for (const invalidHash of [false, true]) {
+    it(`orders buffered and concurrent public events around a private ACK (invalid hash: ${invalidHash})`, async () => {
+      const runId = "run_embedding_observation_isolation";
+      const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+      const projectId = "22222222-2222-4222-8222-222222222222";
+      const modelCallId = "33333333-3333-4333-8333-333333333333";
+      const eventToken = createProjectRunEventToken({ runId, canonicalRunId, projectId });
+      const embedding = buildEmbeddingCallDescriptor(
+        "google",
+        "gemini-embedding-001",
+        JSON.stringify({ content: { parts: [{ text: "Synthetic isolation" }] } }),
+      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const seen: Array<{ endpoint: string; events: Array<Record<string, unknown>> }> = [];
+      let cursor = 0;
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          await executeLocalChild({
+            agentId: "observed-embedding-isolation",
+            input: "test",
+            toolName: "invoke_agent",
+            toolInput: {},
+            execute: async (control) => {
+              assertExists(control?.onEvent);
+              await control.onEvent({ type: "text-delta", id: "message", delta: "early" });
+              const sink = getActiveRunEventSink();
+              assertExists(sink);
+              const capture = Promise.resolve(sink({
+                type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+                kind: "embedding",
+                modelCallId,
+                model: { id: embedding.model, modelProvider: embedding.provider },
+                embedding,
+              }));
+              void capture.catch(() => entered.resolve());
+              await entered.promise;
+              await control.onEvent({ type: "text-delta", id: "message", delta: "late" });
+              release.resolve();
+              await capture;
+              return { text: "done", toolCalls: 0, status: "completed" };
+            },
+          });
+          return { success: true, result: "done", durationMs: 0 };
+        },
+      }));
+      const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
+        kind: "task",
+        target: "task:sync-calendar-events",
+        runId,
+        canonicalRunId,
+        projectId,
+      }, {
+        "X-Veryfront-Inference-Token": "synthetic-inference",
+        "x-veryfront-run-event-token": eventToken,
+      });
+      const ctx = createCtx(signed.publicKeyPem);
+      ctx.projectId = projectId;
+      const result = await withEnv(
+        { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+        () =>
+          withMockFetch(async (input, init) => {
+            const endpoint = new URL(String(input)).pathname.split("/").at(-1)!;
+            const payload = requestJsonBody(init);
+            assertExists(payload);
+            const events = payload.events as Array<Record<string, unknown>>;
+            assert(Array.isArray(events));
+            seen.push({ endpoint, events });
+            const privateBatch = endpoint === "embedding-contexts";
+            assertEquals(
+              events.every((event) =>
+                event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" && event.kind === "embedding"
+              ),
+              privateBatch,
+            );
+            if (privateBatch) {
+              assertEquals(payload.expected_previous_event_id, cursor);
+              entered.resolve();
+              await release.promise;
+            }
+            cursor += events.length;
+            return Response.json({
+              run_id: canonicalRunId,
+              latest_event_id: cursor,
+              appended_count: events.length,
+              ...(privateBatch
+                ? {
+                  model_call_captures: [{
+                    event_id: "private-isolation",
+                    project_id: projectId,
+                    run_id: canonicalRunId,
+                    model_call_id: modelCallId,
+                    kind: "embedding",
+                    request_sha256: invalidHash ? "f".repeat(64) : embedding.requestSha256,
+                  }],
+                }
+                : {}),
+            });
+          }, () => handler.handle(signed.request, ctx)),
+      );
+      assertExists(result.response);
+      assertEquals((await result.response.json()).success, !invalidHash);
+      const privateIndex = seen.findIndex((request) => request.endpoint === "embedding-contexts");
+      assert(privateIndex > 0);
+      const deltas = seen.flatMap((request, index) =>
+        request.events.filter((event) => event.type === "TEXT_MESSAGE_CONTENT").map((event) => ({
+          index,
+          delta: event.delta,
+        }))
+      );
+      assertEquals(deltas.map((value) => value.delta), invalidHash ? ["early"] : ["early", "late"]);
+      assert(deltas[0]!.index < privateIndex);
+      if (!invalidHash) assert(deltas[1]!.index > privateIndex);
+      else assertEquals(seen.length, privateIndex + 1);
     });
   }
 });

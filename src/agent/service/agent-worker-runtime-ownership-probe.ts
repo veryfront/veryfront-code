@@ -800,7 +800,11 @@ async function withProbeEmbeddingCapture(
   let eventCursor: number | undefined;
   let appended = false;
   let initialized = false;
+  let captureOutcomeUnknown = false;
   const assertActive = () => {
+    if (captureOutcomeUnknown) {
+      throw fatalCursorError("Probe embedding append outcome is ambiguous");
+    }
     input.credentials.assertInferenceCredentialActive?.();
     if (pastProbeDeadline(instrumented)) {
       throw new DOMException("Probe operation deadline exceeded", "TimeoutError");
@@ -851,6 +855,7 @@ async function withProbeEmbeddingCapture(
       assertActive();
     }
     let acknowledged;
+    captureOutcomeUnknown = true;
     try {
       acknowledged = await requestJsonWire(
         instrumented,
@@ -873,14 +878,11 @@ async function withProbeEmbeddingCapture(
     const next = readLatestExternalEventSequence(acknowledged.body);
     const nextEvent = ownValue(acknowledged.body, "latest_event_id");
     if (
-      next === undefined || next < cursor || typeof nextEvent !== "number" ||
+      next === undefined || next !== cursor || typeof nextEvent !== "number" ||
       !RuntimeNumberIsSafeInteger(nextEvent) || nextEvent <= eventCursor
     ) {
       throw fatalCursorError("Probe embedding append cursor is unavailable");
     }
-    cursor = next;
-    eventCursor = nextEvent;
-    appended = true;
     const captures = ownValue(acknowledged.body, "model_call_captures");
     const capture = RuntimeArrayIsArray(captures) && captures.length === 1
       ? readModelCallCaptureWireReceipt(captures[0])
@@ -892,9 +894,15 @@ async function withProbeEmbeddingCapture(
       capture.runId !== input.run.canonicalRunId || capture.modelCallId !== event.modelCallId ||
       capture.requestSha256 !== event.embedding.requestSha256
     ) {
-      throw new Error("Probe embedding capture acknowledgement differs");
+      throw fatalCursorError(
+        "Probe embedding append outcome is ambiguous: capture acknowledgement differs",
+      );
     }
+    captureOutcomeUnknown = false;
     assertActive();
+    cursor = next;
+    eventCursor = nextEvent;
+    appended = true;
     return capture;
   };
   bindRuntimeObservationWriterCapability(captureSink, capability);

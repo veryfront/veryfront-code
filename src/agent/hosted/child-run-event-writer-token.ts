@@ -700,8 +700,8 @@ export function createHostedConversationRunChunkMirrorFromCapability(
         await confirm(chunk.toolCallId);
       }
     },
-    async appendEvents(events) {
-      await mirror.appendEvents(events);
+    async appendEvents(events, options) {
+      await mirror.appendEvents(events, options);
       for (const event of events) {
         if (event.type === "TOOL_CALL_START" && typeof event.toolCallId === "string") {
           pendingStarts.set(event.toolCallId, true);

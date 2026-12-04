@@ -479,16 +479,20 @@ export function createDurableRunEventSink(input: {
                 }),
               );
             }
-            await input.mirror.appendEvents([{ ...persistableEvent }]);
+            const privateEmbedding = event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" &&
+              "kind" in event && event.kind === "embedding";
+            await input.mirror.appendEvents([{ ...persistableEvent }], { abortSignal });
             throwIfAbortSignalAborted(abortSignal);
-            assertDrained(
-              await input.mirror.flush({
-                abortSignal,
-                throwOnTimeoutRetry: true,
-                waitForRetries: true,
-              }),
-            );
-            assertDrained(input.mirror.getSnapshot());
+            if (!privateEmbedding) {
+              assertDrained(
+                await input.mirror.flush({
+                  abortSignal,
+                  throwOnTimeoutRetry: true,
+                  waitForRetries: true,
+                }),
+              );
+              assertDrained(input.mirror.getSnapshot());
+            }
             if (
               oversize || event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" ||
               event.modelCallId === undefined
