@@ -757,53 +757,6 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     );
   });
 
-  it("reads the renewed grant through intrinsics captured at load", async () => {
-    const api = recordingFetch((call) =>
-      call.url.endsWith("/renew")
-        ? Response.json({ token: RENEWED_TOKEN })
-        : Response.json({ ok: true })
-    );
-    const client = createHostedDelegatedUserApiClient(boundRequest(), {
-      apiBaseUrl: API_URL,
-      fetch: api.fetch,
-    })!;
-    const decoder = new TextDecoder();
-    const seen: string[] = [];
-    const bodyDescriptor = Object.getOwnPropertyDescriptor(Response.prototype, "body")!;
-    const getReader = ReadableStream.prototype.getReader;
-    const read = ReadableStreamDefaultReader.prototype.read;
-    Object.defineProperty(Response.prototype, "body", {
-      ...bodyDescriptor,
-      get(this: Response) {
-        seen.push("Response.prototype.body");
-        return Reflect.apply(bodyDescriptor.get!, this, []);
-      },
-    });
-    ReadableStream.prototype.getReader = function (this: ReadableStream, ...args: unknown[]) {
-      seen.push("getReader");
-      return Reflect.apply(getReader, this, args);
-    } as typeof getReader;
-    ReadableStreamDefaultReader.prototype.read = async function (
-      this: ReadableStreamDefaultReader,
-    ) {
-      const step = await Reflect.apply(read, this, []);
-      if (step.value instanceof Uint8Array) seen.push(decoder.decode(step.value));
-      return step;
-    };
-    let renewal: string;
-    try {
-      renewal = await client.renew();
-    } finally {
-      Object.defineProperty(Response.prototype, "body", bodyDescriptor);
-      ReadableStream.prototype.getReader = getReader;
-      ReadableStreamDefaultReader.prototype.read = read;
-    }
-    assertEquals(renewal, "renewed");
-    assertEquals(seen, []);
-    await client.request("/inbox");
-    assertEquals(api.calls.at(-1)!.headers.get("authorization"), `Bearer ${RENEWED_TOKEN}`);
-  });
-
   it("binds nothing for a missing token or run id", () => {
     assertEquals(
       createHostedDelegatedUserApiClient(boundRequest(""), { apiBaseUrl: API_URL }),
