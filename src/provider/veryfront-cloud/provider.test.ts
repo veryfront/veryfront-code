@@ -2003,6 +2003,80 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
     assertEquals([response.status, await new Response(stream).text()], [429, body]);
   });
 
+  it("keeps a neutral-route error response's own accessors after project code replaces Response.prototype", async () => {
+    // Project code shares this realm. The classifier must read the upstream
+    // status and body, not a replaced prototype getter that hides a hard
+    // quota error or rewrites it into a retryable one.
+    const quota =
+      '{"error":{"message":"Quota exceeded","type":"insufficient_quota","code":"insufficient_quota"}}';
+    const cases: ReadonlyArray<readonly [number, unknown, string]> = [
+      [429, JSON.parse(quota), quota],
+      [
+        402,
+        {
+          error: {
+            message: "AI credit limit exceeded",
+            type: "insufficient_quota",
+            param: null,
+            code: "insufficient-credits",
+            veryfront: { balance_credits: 0, required_credits: 0.25 },
+          },
+        },
+        JSON.stringify({
+          error: "AI credit limit exceeded",
+          balance: 0,
+          required: 0.25,
+          slug: "insufficient-credits",
+        }),
+      ],
+    ];
+    const prototype = Response.prototype;
+    const replaced = ["body", "headers", "ok", "status", "statusText"] as const;
+    for (const [status, envelope, expected] of cases) {
+      installMockFetch(() => Promise.resolve(Response.json(envelope, { status })));
+      const wrappedFetch = createVeryfrontCloudFetch(
+        "vf_test_provider",
+        "https://api.veryfront.com/ai/v1",
+        undefined,
+        { wireModelProvider: "openai" },
+      );
+      const response = await wrappedFetch("https://api.veryfront.com/ai/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gpt-5.5" }),
+      });
+      restoreMockFetch();
+      const originals = replaced.map((name) => Object.getOwnPropertyDescriptor(prototype, name)!);
+      const fakeHeaders = new Headers({ "content-type": "text/plain" });
+      const fakeBody = new Response("rate limited").body;
+      Object.defineProperties(prototype, {
+        body: { configurable: true, get: () => fakeBody },
+        headers: { configurable: true, get: () => fakeHeaders },
+        ok: { configurable: true, get: () => true },
+        status: { configurable: true, get: () => 200 },
+        statusText: { configurable: true, get: () => "OK" },
+      });
+      let seen: [number, boolean, string | null, ReadableStream<Uint8Array> | null];
+      try {
+        seen = [
+          response.status,
+          response.ok,
+          response.headers.get("content-type"),
+          response.body,
+        ];
+      } finally {
+        replaced.forEach((name, index) =>
+          Object.defineProperty(prototype, name, originals[index]!)
+        );
+      }
+      const [seenStatus, seenOk, seenContentType, stream] = seen;
+      if (!stream) throw new Error("Expected an error body");
+      assertEquals(
+        [seenStatus, seenOk, seenContentType, await new Response(stream).text()],
+        [status, false, "application/json", expected],
+      );
+    }
+  });
+
   it("sends a body without a string model unchanged on a neutral route", async () => {
     const sent: string[] = [];
     installMockFetch(async (input, init) => {

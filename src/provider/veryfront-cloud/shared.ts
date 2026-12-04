@@ -6,6 +6,7 @@ import {
 } from "#veryfront/platform/cloud/resolver.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import {
+  bindHostResponseAccessors,
   createVeryfrontApiOriginBoundOutboundFetch,
   HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV,
   isHostAllowedInternalProviderOrigin,
@@ -65,7 +66,9 @@ const RequestPrototypeText = NativeRequest.prototype.text;
 const SetPrototypeHas = Set.prototype.has;
 const ResponseBodyGet = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
 const ResponseHeadersGet = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get;
-const ResponsePrototypeClone = Response.prototype.clone;
+const ReadableStreamCancel = ReadableStream.prototype.cancel;
+const ReadableStreamGetReader = ReadableStream.prototype.getReader;
+const ReadableStreamTee = ReadableStream.prototype.tee;
 const ResponseStatusGet = Object.getOwnPropertyDescriptor(Response.prototype, "status")?.get;
 const ResponseStatusTextGet = Object.getOwnPropertyDescriptor(Response.prototype, "statusText")
   ?.get;
@@ -694,30 +697,48 @@ async function normalizeNeutralGatewayRefusal(response: Response): Promise<Respo
     return response;
   }
 
-  let copy: Response;
+  const body = IntrinsicReflectApply(ResponseBodyGet, response, []) as
+    | ReadableStream<Uint8Array>
+    | null;
+  if (body === null) return response;
+  // Split the body rather than clone the response: Bun's clone leaves an
+  // already-read body getter on an empty stream.
+  let probe: ReadableStream<Uint8Array>;
+  let live: ReadableStream<Uint8Array>;
   try {
-    copy = IntrinsicReflectApply(ResponsePrototypeClone, response, []) as Response;
+    [probe, live] = IntrinsicReflectApply(ReadableStreamTee, body, []) as [
+      ReadableStream<Uint8Array>,
+      ReadableStream<Uint8Array>,
+    ];
   } catch {
     return response;
   }
   const statusText = ResponseStatusTextGet
     ? IntrinsicReflectApply(ResponseStatusTextGet, response, []) as string
     : "";
-  // Cloning moves the original onto a new body stream. A body reference taken
-  // before the clone, which a sealed host response keeps as an own property,
-  // is left locked, so an upstream error passes through on the live stream.
+  // Every response returned here is sealed like the transport's own, so the
+  // provider classifier reads the upstream status and body even after project
+  // code replaces the Response.prototype getters.
   const passThrough = (): Response =>
-    new NativeResponse(
-      IntrinsicReflectApply(ResponseBodyGet, response, []) as ReadableStream<Uint8Array> | null,
-      { status, statusText, headers: responseHeaders },
+    bindHostResponseAccessors(
+      new NativeResponse(live, { status, statusText, headers: responseHeaders }),
     );
 
   let refusal: Record<string, unknown> | undefined;
   try {
-    // A Veryfront refusal is small. Read a bounded prefix of a copy and cancel
-    // the rest, so a large upstream error is never buffered here; anything that
-    // does not fit is not a refusal and passes through untouched.
-    const { text, truncated } = await readResponseTextPrefix(copy, NEUTRAL_REFUSAL_MAX_BYTES);
+    // A Veryfront refusal is small. Read a bounded prefix of one branch and
+    // cancel the rest, so a large upstream error is never buffered here;
+    // anything that does not fit is not a refusal and passes through untouched.
+    const reader = {
+      getReader: (): ReadableStreamDefaultReader<Uint8Array> =>
+        IntrinsicReflectApply(ReadableStreamGetReader, probe, []) as ReadableStreamDefaultReader<
+          Uint8Array
+        >,
+    };
+    const { text, truncated } = await readResponseTextPrefix(
+      { body: reader },
+      NEUTRAL_REFUSAL_MAX_BYTES,
+    );
     if (truncated) return passThrough();
     refusal = toVendorRouteRefusal(JSONParse(text));
   } catch {
@@ -725,10 +746,20 @@ async function normalizeNeutralGatewayRefusal(response: Response): Promise<Respo
   }
   if (!refusal) return passThrough();
 
+  IntrinsicReflectApply(
+    PromisePrototypeThen,
+    IntrinsicReflectApply(ReadableStreamCancel, live, []),
+    [
+      undefined,
+      () => undefined,
+    ],
+  );
   const headers = new NativeHeaders(responseHeaders);
   IntrinsicReflectApply(HeadersDelete, headers, ["content-length"]);
   IntrinsicReflectApply(HeadersSet, headers, ["content-type", "application/json"]);
-  return new NativeResponse(JSONStringify(refusal) as string, { status, statusText, headers });
+  return bindHostResponseAccessors(
+    new NativeResponse(JSONStringify(refusal) as string, { status, statusText, headers }),
+  );
 }
 
 /**
