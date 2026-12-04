@@ -330,16 +330,15 @@ export async function prepareHostedKnowledgeLookup(
       ) {
         throw new Error("Invalid bounded hosted knowledge cursor query");
       }
-      // The API restores these fields from its sealed cursor, even when repeated input differs.
+      // The API restores paging from its sealed cursor even when repeated input differs.
+      // An unknown/evicted opaque cursor cannot provide a locally trusted paging tuple.
       const expected = {
         query: parsed.data.query === undefined
           ? known?.query ?? (parsed.data.cursor ? undefined : "")
           : privateTextTrim(parsed.data.query),
-        limit: known?.limit ?? parsed.data.limit ?? (parsed.data.cursor ? undefined : 8),
-        shard_count: known?.shard_count ?? parsed.data.shard_count ??
-          (parsed.data.cursor ? undefined : 1),
-        shard_index: known?.shard_index ?? parsed.data.shard_index ??
-          (parsed.data.cursor ? undefined : 0),
+        limit: parsed.data.cursor ? known?.limit : parsed.data.limit ?? 8,
+        shard_count: parsed.data.cursor ? known?.shard_count : parsed.data.shard_count ?? 1,
+        shard_index: parsed.data.cursor ? known?.shard_index : parsed.data.shard_index ?? 0,
       };
       const request = {
         ...parsed.data,
