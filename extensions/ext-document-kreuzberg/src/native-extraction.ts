@@ -17,7 +17,11 @@ import type {
   DocumentExtractionProgressEvent,
   KreuzbergExtractor,
 } from "veryfront/extensions/compat";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import {
+  extractionConfigForMimeType,
+  PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
+  pdfPageMarker,
+} from "./extraction-config.ts";
 import { loadKreuzbergNative } from "./kreuzberg.ts";
 
 /** How a native extraction request should be executed. */
@@ -300,7 +304,6 @@ async function extractPdfByPage(
   const source = await PDFDocument.load(buffer, { ignoreEncryption: true });
   const total = source.getPageCount();
   const pages: string[] = [];
-  const pdfConfig = extractionConfigForMimeType("application/pdf");
 
   for (let index = 0; index < total; index += 1) {
     const singlePage = await PDFDocument.create();
@@ -310,10 +313,11 @@ async function extractPdfByPage(
     const result = await extractBytes(
       new Uint8Array(bytes),
       "application/pdf",
-      pdfConfig,
+      PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
     );
     const content = result.content.trim();
-    pages.push(content);
+    // Keep the marker for blank pages so N always matches the page's position.
+    pages.push(content ? `${pdfPageMarker(index + 1)}\n\n${content}` : pdfPageMarker(index + 1));
     emitProgress({
       unit: "page",
       current: index + 1,
@@ -322,7 +326,7 @@ async function extractPdfByPage(
     });
   }
 
-  return pages.filter(Boolean).join("\n\n");
+  return pages.join("\n\n");
 }
 
 async function extractPptxBySlide(

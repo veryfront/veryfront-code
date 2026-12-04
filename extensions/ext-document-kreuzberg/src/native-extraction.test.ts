@@ -12,6 +12,7 @@ import { describe, it } from "@std/testing/bdd";
 import { PDFDocument } from "pdf-lib";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { extractNativeDocument } from "./native-extraction.ts";
+import { assertPageMarkers, buildThreePagePdfWithBlankMiddle } from "./test-utils.ts";
 
 async function buildTwoPagePdf(): Promise<ArrayBuffer> {
   const doc = await PDFDocument.create();
@@ -65,7 +66,7 @@ describe("native-extraction", () => {
       loadNative: stubNativeLoader(calls),
     });
 
-    assertEquals(content, "parsed 1\n\nparsed 2");
+    assertEquals(content, "<!-- page 1 -->\n\nparsed 1\n\n<!-- page 2 -->\n\nparsed 2");
     assertEquals(calls.length, 2);
     assertEquals(
       events.map((event) => ({ unit: event.unit, current: event.current, total: event.total })),
@@ -74,5 +75,30 @@ describe("native-extraction", () => {
         { unit: "page", current: 2, total: 2 },
       ],
     );
+  });
+
+  it("progress mode marks every PDF page with its position, including blank pages", async () => {
+    const buffer = await buildThreePagePdfWithBlankMiddle();
+    const pageTexts = ["Alpha first page", "", "Gamma third page"];
+    const configs: unknown[] = [];
+    let call = 0;
+
+    const content = await extractNativeDocument(buffer, "application/pdf", {
+      mode: "progress",
+      emitProgress: () => {},
+      loadNative: () =>
+        Promise.resolve({
+          extractBytes: (_bytes: Uint8Array, _mimeType: string, config: unknown) => {
+            configs.push(config);
+            return Promise.resolve({ content: pageTexts[call++] ?? "" });
+          },
+          // deno-lint-ignore no-explicit-any
+        } as any),
+    });
+
+    assertPageMarkers(content);
+    for (const config of configs) {
+      assertEquals((config as Record<string, unknown>).pages, undefined);
+    }
   });
 });

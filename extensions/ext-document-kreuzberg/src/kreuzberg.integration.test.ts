@@ -20,7 +20,10 @@ import {
   createLLMProviderRegistry,
   LLMProviderRegistryName,
 } from "../../../src/extensions/llm/index.ts";
+import { extractionConfigForMimeType } from "./extraction-config.ts";
 import { KreuzbergDocumentExtractor } from "./index.ts";
+import { extractNativeDocument } from "./native-extraction.ts";
+import { assertPageMarkers, buildThreePagePdfWithBlankMiddle } from "./test-utils.ts";
 
 function toBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -94,4 +97,27 @@ describe("ext-document-kreuzberg integration", () => {
       await loader.teardownAll();
     }
   });
+
+  it("marks every PDF page in a whole-file WASM parse", opts, async () => {
+    const impl = new KreuzbergDocumentExtractor();
+    const { extractBytes } = await impl.importKreuzberg();
+    const buffer = await buildThreePagePdfWithBlankMiddle();
+    const result = await extractBytes(
+      new Uint8Array(buffer),
+      "application/pdf",
+      extractionConfigForMimeType("application/pdf"),
+    );
+    assertPageMarkers(result.content);
+  });
+
+  for (const mode of ["whole-file", "progress"] as const) {
+    it(`marks every PDF page in a native ${mode} parse`, opts, async () => {
+      const buffer = await buildThreePagePdfWithBlankMiddle();
+      const content = await extractNativeDocument(buffer, "application/pdf", {
+        mode,
+        emitProgress: () => {},
+      });
+      assertPageMarkers(content);
+    });
+  }
 });

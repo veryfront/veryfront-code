@@ -382,6 +382,7 @@ describe("ext-document-kreuzberg extension", () => {
         extractAnnotations: false,
         hierarchy: { enabled: false, includeBbox: false },
       },
+      pages: { insertPageMarkers: true, markerFormat: "\n\n<!-- page {page_num} -->\n\n" },
     });
   });
 
