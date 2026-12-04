@@ -6,8 +6,8 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
-import { createSearchKnowledgeTool } from "./index.ts";
-import { prepareHostedKnowledgeLookup } from "./hosted-runtime-lookup.ts";
+import { createSearchKnowledgeTool } from "#veryfront/knowledge/index.ts";
+import { prepareHostedKnowledgeLookup } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import { verifyControlPlaneRequest } from "#veryfront/internal-agents/control-plane-auth.ts";
 import {
@@ -25,7 +25,7 @@ import {
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
-import { runWithVerifiedHostedKnowledge } from "./verified-hosted-knowledge-context.ts";
+import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const publicKey = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
