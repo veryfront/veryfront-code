@@ -325,14 +325,30 @@ source:
 Naming the default `https://api.veryfront.com` needs no confirmation, in any
 equivalent spelling.
 
-Veryfront blocks private network destinations by default. CLI API transports
-permit the exact API origin configured by the operator. Hosted runtimes and
+Veryfront blocks private network destinations by default. The interactive
+shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
+commands permit the exact API origin set through `VERYFRONT_API_URL` or
+`VERYFRONT_API_BASE_URL` in your shell. The `task`, `workflow`, and
+`knowledge ingest` commands do not, because hosted runs execute them too. Hosted runtimes and
 `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
 cannot authorize HTTP origins. Canonical file mutation tools use the same
 host-configured origin policy and require the exact API `/mcp` endpoint.
 Origin-bound API transports reject redirects; other outbound requests keep their existing policies. Use HTTPS unless the API
 is on a private network you control.
+
+#### Reach a private-network API (staging, VPN, self-hosted)
+
+If the API host resolves to a private address, `task`, `workflow`, and
+`knowledge ingest` stop with an outbound egress error. Trust the exact API
+origin in your shell or CI job environment:
+
+```bash
+export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
+```
+
+Use the exact origin: scheme, host, and port, with no path. Separate several
+origins with commas. A project `.env` file cannot set this variable.
 
 In CI, set the API URL variable used by the command next to
 `VERYFRONT_API_KEY` in the job environment whenever the project uses a

@@ -594,6 +594,24 @@ describe("guide content contracts", () => {
     assertEquals(guide.includes(".knowledgeFiles"), false);
   });
 
+  it("tells private-network API users which commands need the origin allowlist", async () => {
+    const configuration = await Deno.readTextFile("docs/guides/configuration.md");
+    const section = configuration.slice(
+      configuration.indexOf("### Credentials and the API host"),
+      configuration.indexOf("### Provider stream idle deadline"),
+    );
+    for (const command of ["`task`", "`workflow`", "`knowledge ingest`"]) {
+      assertStringIncludes(section, command);
+    }
+    assertStringIncludes(section, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
+    assertEquals(section.includes("CLI API transports permit the exact API origin"), false);
+
+    const ingestion = await Deno.readTextFile("docs/guides/cli-knowledge-ingestion.md");
+    const troubleshooting = ingestion.slice(ingestion.indexOf("## Troubleshooting"));
+    assertStringIncludes(troubleshooting, "### Outbound network egress blocked");
+    assertStringIncludes(troubleshooting, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
+  });
+
   it("uses the public TokenStore method in OAuth verification", async () => {
     const guide = await Deno.readTextFile("docs/guides/oauth.md");
 
