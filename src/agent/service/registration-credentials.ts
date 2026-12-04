@@ -25,10 +25,38 @@ function readExpiryMs(token: string): number | undefined {
   }
 }
 
-/** When to renew a token received now. */
-function renewAtMs(token: string, nowMs: number): number {
-  const expiresAt = readExpiryMs(token) ?? nowMs + DEFAULT_LIFETIME_MS + RENEWAL_MARGIN_MS;
-  return Math.min(expiresAt - RENEWAL_MARGIN_MS, nowMs + MAX_LIFETIME_MS);
+/** When to renew a token received now. `expiresIn` is the response's `expires_in`, in seconds. */
+function renewAtMs(token: string, expiresIn: unknown, nowMs: number): number {
+  const stated = typeof expiresIn === "number" && Number.isFinite(expiresIn) && expiresIn > 0
+    ? nowMs + expiresIn * 1000
+    : undefined;
+  const claimed = readExpiryMs(token);
+  const expiresAt = stated !== undefined && claimed !== undefined
+    ? Math.min(stated, claimed)
+    : stated ?? claimed ?? nowMs + DEFAULT_LIFETIME_MS + RENEWAL_MARGIN_MS;
+  // A short-lived token is still reused for half of its life.
+  const margin = Math.min(RENEWAL_MARGIN_MS, (expiresAt - nowMs) / 2);
+  return Math.min(expiresAt - margin, nowMs + MAX_LIFETIME_MS);
+}
+
+/** Wait for `promise`, but stop waiting when the caller's request is aborted. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -76,13 +104,14 @@ export function createClientCredentialsFetch(input: {
         context: { httpStatus: response.status },
       });
     }
-    const token = typeof payload === "object" && payload !== null
-      ? (payload as { access_token?: unknown }).access_token
-      : undefined;
+    const body = typeof payload === "object" && payload !== null
+      ? payload as { access_token?: unknown; expires_in?: unknown }
+      : {};
+    const token = body.access_token;
     if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
       throw CONFIG_INVALID.create({ detail: "Agent service token response has no usable token" });
     }
-    current = { token, renewAtMs: renewAtMs(token, Date.now()) };
+    current = { token, renewAtMs: renewAtMs(token, body.expires_in, Date.now()) };
     return token;
   }
 
@@ -102,10 +131,12 @@ export function createClientCredentialsFetch(input: {
       headers.set("Authorization", `Bearer ${token}`);
       return input.fetch(request, { ...init, headers });
     };
-    const token = await getToken();
+    // The token request is shared, so a caller that gives up stops waiting without cancelling it.
+    const signal = init?.signal ?? (request instanceof Request ? request.signal : undefined);
+    const token = await untilAborted(getToken(), signal);
     const response = await send(token);
     if (response.status !== 401) return response;
     await response.body?.cancel();
-    return await send(await getToken(token));
+    return await send(await untilAborted(getToken(token), signal));
   };
 }

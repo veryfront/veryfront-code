@@ -68,6 +68,48 @@ describe("agent/service/registration-credentials", () => {
     assertEquals(state.issued.length, 2);
   });
 
+  it("renews an opaque token before the lifetime the API states", async () => {
+    using time = new FakeTime();
+    let issued = 0;
+    const client = createClientCredentialsFetch({
+      apiUrl: API,
+      credentials,
+      fetch: (input) =>
+        Promise.resolve(
+          input.toString().endsWith("/auth/token")
+            ? Response.json({ access_token: `opaque-${++issued}`, expires_in: 120 })
+            : new Response("{}"),
+        ),
+    });
+    await client(`${API}/a`);
+    await time.tickAsync(59_000);
+    await client(`${API}/a`);
+    assertEquals(issued, 1);
+    await time.tickAsync(2_000);
+    await client(`${API}/a`);
+    assertEquals(issued, 2);
+  });
+
+  it("stops waiting for a token when the caller aborts", async () => {
+    let answer: ((response: Response) => void) | undefined;
+    const client = createClientCredentialsFetch({
+      apiUrl: API,
+      credentials,
+      fetch: (input) =>
+        input.toString().endsWith("/auth/token")
+          ? new Promise((resolve) => (answer = resolve))
+          : Promise.resolve(new Response("{}")),
+    });
+    const controller = new AbortController();
+    const waiting = client(`${API}/a`, { signal: controller.signal });
+    controller.abort(new Error("stopped"));
+    const error = await assertRejects(() => waiting);
+    assertEquals((error as Error).message, "stopped");
+    // The shared request still completes and serves the next caller.
+    answer!(Response.json({ access_token: "late" }));
+    assertEquals((await client(`${API}/b`)).status, 200);
+  });
+
   it("renews once when the API refuses the token", async () => {
     let first: string | undefined;
     const { state, client } = fakeApi({ refuse: (token) => token === (first ??= token) });
