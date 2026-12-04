@@ -2032,6 +2032,15 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
     ];
     const prototype = Response.prototype;
     const replaced = ["body", "headers", "ok", "status", "statusText"] as const;
+    // Some runtimes (Bun) make these accessors non-configurable, so project
+    // code cannot replace them there and there is nothing to protect against.
+    if (
+      replaced.some((name) =>
+        Object.getOwnPropertyDescriptor(prototype, name)?.configurable !== true
+      )
+    ) {
+      return;
+    }
     for (const [status, envelope, expected] of cases) {
       installMockFetch(() => Promise.resolve(Response.json(envelope, { status })));
       const wrappedFetch = createVeryfrontCloudFetch(
