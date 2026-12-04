@@ -332,32 +332,50 @@ describe("agent/default-hosted-project-steering-refresh", () => {
   });
 
   it("keeps deferred startup knowledge search only while the refreshed catalog lists it", async () => {
-    // The third case leaves one provider schema slot: deferred mode authorizes
-    // the whole catalog, so that cap must not drop a listed startup tool.
+    // Deferred mode authorizes the whole catalog, so the provider schema cap
+    // must not drop a listed startup tool that sorts after it (third case), but
+    // tool search keeps priority for the slots (fourth case).
+    const filler = (name: string) => ({
+      name,
+      description: name,
+      parameters: { type: "object" as const, properties: {} },
+    });
     for (
-      const { stillListed, reservedToolSlots } of [
-        { stillListed: true, reservedToolSlots: undefined },
-        { stillListed: false, reservedToolSlots: undefined },
-        { stillListed: true, reservedToolSlots: 127 },
+      const { stillListed, reservedToolSlots, extraToolNames, expected } of [
+        {
+          stillListed: true,
+          reservedToolSlots: undefined,
+          extraToolNames: [],
+          expected: ["veryfront__search_knowledge", "veryfront__tool_search"],
+        },
+        {
+          stillListed: false,
+          reservedToolSlots: undefined,
+          extraToolNames: [],
+          expected: ["veryfront__tool_search"],
+        },
+        {
+          stillListed: true,
+          reservedToolSlots: 125,
+          extraToolNames: ["veryfront__a_tool", "veryfront__b_tool"],
+          expected: ["veryfront__search_knowledge", "veryfront__tool_search"],
+        },
+        {
+          stillListed: true,
+          reservedToolSlots: 127,
+          extraToolNames: [],
+          expected: ["veryfront__tool_search"],
+        },
       ]
     ) {
+      const catalogToolNames = [
+        "veryfront__create_file",
+        ...extraToolNames,
+        ...(stillListed ? ["veryfront__search_knowledge"] : []),
+      ].sort();
       const remoteToolSource: RemoteToolSource = markTrustedPlatformSource({
         id: "framework-knowledge",
-        listTools: () =>
-          Promise.resolve([
-            ...(stillListed
-              ? [{
-                name: "veryfront__search_knowledge",
-                description: "Search knowledge",
-                parameters: { type: "object" as const, properties: {} },
-              }]
-              : []),
-            {
-              name: "veryfront__create_file",
-              description: "Create a file",
-              parameters: { type: "object" as const, properties: {} },
-            },
-          ]),
+        listTools: () => Promise.resolve(catalogToolNames.map(filler)),
         executeTool: () => Promise.resolve({ ok: true }),
       });
       const refresh = createDefaultHostedProjectSteeringRefresh({
@@ -365,18 +383,23 @@ describe("agent/default-hosted-project-steering-refresh", () => {
         fetchSkills: () => Promise.resolve([]),
         buildInstructions: (input) => input.instructions,
       });
+      const startupToolNames = [
+        "veryfront__create_file",
+        ...extraToolNames,
+        "veryfront__search_knowledge",
+      ].sort();
       const input = createRefreshInput({
         toolAssembly: {
           sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
           runtimeTools: {},
           remoteToolSources: [remoteToolSource],
           localToolNames: [],
-          remoteToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
+          remoteToolNames: startupToolNames,
           providerToolNames: [],
-          availableToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
+          availableToolNames: startupToolNames,
           modelVisibleToolNames: ["veryfront__search_knowledge", "veryfront__tool_search"],
           toolLoadingMode: "deferred",
-          compatibleRemoteToolNames: ["veryfront__create_file", "veryfront__search_knowledge"],
+          compatibleRemoteToolNames: startupToolNames,
           systemInstructions: "",
           ...(reservedToolSlots === undefined ? {} : { reservedToolSlots }),
         },
@@ -384,13 +407,55 @@ describe("agent/default-hosted-project-steering-refresh", () => {
 
       await refresh(input);
 
-      assertEquals(
-        input.taskContext.availableToolNames,
-        stillListed
-          ? ["veryfront__search_knowledge", "veryfront__tool_search"]
-          : ["veryfront__tool_search"],
-      );
+      assertEquals(input.taskContext.availableToolNames, expected);
     }
+  });
+
+  it("keeps tool search when one slot remains and an authorized tool sorts after knowledge search", async () => {
+    const remoteToolSource: RemoteToolSource = markTrustedPlatformSource({
+      id: "framework-knowledge",
+      listTools: () =>
+        Promise.resolve([
+          {
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            parameters: { type: "object" as const, properties: {} },
+          },
+          {
+            name: "veryfront__write_file",
+            description: "Write a file",
+            parameters: { type: "object" as const, properties: {} },
+          },
+        ]),
+      executeTool: () => Promise.resolve({ ok: true }),
+    });
+    const refresh = createDefaultHostedProjectSteeringRefresh({
+      fetchProjectInstructions: () => Promise.resolve("Fresh instructions"),
+      fetchSkills: () => Promise.resolve([]),
+      buildInstructions: (input) => input.instructions,
+    });
+    const input = createRefreshInput({
+      toolAssembly: {
+        sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
+        runtimeTools: {},
+        remoteToolSources: [remoteToolSource],
+        localToolNames: [],
+        remoteToolNames: ["veryfront__search_knowledge", "veryfront__write_file"],
+        providerToolNames: [],
+        availableToolNames: ["veryfront__search_knowledge", "veryfront__write_file"],
+        modelVisibleToolNames: ["veryfront__search_knowledge", "veryfront__tool_search"],
+        toolLoadingMode: "deferred",
+        compatibleRemoteToolNames: ["veryfront__search_knowledge", "veryfront__write_file"],
+        systemInstructions: "",
+        reservedToolSlots: 127,
+      },
+    });
+
+    await refresh(input);
+
+    // The single slot goes to tool search: veryfront__write_file stays
+    // reachable, and knowledge search remains loadable through search.
+    assertEquals(input.taskContext.availableToolNames, ["veryfront__tool_search"]);
   });
 
   it("applies the source integration policy to the eager model-visible inventory", async () => {

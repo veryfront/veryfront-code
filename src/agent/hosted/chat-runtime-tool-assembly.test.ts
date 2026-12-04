@@ -1453,6 +1453,32 @@ Deno.test("prepareHostedChatRuntimeToolAssembly shows authorized knowledge searc
   }
 });
 
+Deno.test("prepareHostedChatRuntimeToolAssembly gives the last provider slot to tool search over knowledge search", async () => {
+  const taskContext: HostedChatRuntimeToolAssemblyContext = {
+    authToken: "token",
+    projectId: "project-1",
+    model: "openai/gpt-test",
+  };
+  const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+    taskContext,
+    instructions: "Base instructions",
+    localTools: {},
+    apiUrl: "https://api.example.com",
+    apiMcpUrl: "https://api.example.com/mcp",
+    allowedToolNames: null,
+    toolLoading: "deferred",
+    knowledge: "knowledge/**/*.md",
+    reservedToolSlots: 127,
+    createRemoteToolSource: remoteSourceFromConfig,
+    preloadLatestConversationUserText: false,
+  });
+
+  // Knowledge search stays authorized and loadable through tool search.
+  assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), true);
+  assertEquals(taskContext.availableToolNames, ["veryfront__tool_search"]);
+});
+
 Deno.test("prepareHostedChatRuntimeToolAssembly rejects remote veryfront__search_knowledge when authored knowledge is enabled", async () => {
   await assertRejects(
     () =>

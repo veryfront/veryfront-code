@@ -293,23 +293,50 @@ export function createDefaultHostedProjectSteeringRefresh(
       requiredToolNames: providerVisibleLocalToolNames,
     });
     const previousModelVisibleToolNames = input.toolAssembly.modelVisibleToolNames;
-    // Deferred mode authorizes the whole catalog, so check membership before
-    // the provider schema cap, as the assembly does.
+    const requiredBootstrapToolNames = (previousModelVisibleToolNames ?? toolNames).filter(
+      isLoadSkillToolName,
+    );
+    // Deferred mode authorizes the whole catalog, so check membership and
+    // deferred availability before the provider schema cap, as the assembly does.
     const refreshedToolNames = new Set(allToolNames);
     // Startup schemas the assembly already showed (such as knowledge search)
     // stay listed while the refreshed catalog still authorizes them.
-    const bootstrapToolNames = (previousModelVisibleToolNames ?? toolNames).filter(
-      (toolName) =>
-        isLoadSkillToolName(toolName) ||
-        (previousModelVisibleToolNames !== undefined &&
-          toolName !== TOOL_SEARCH_TOOL_NAME &&
-          refreshedToolNames.has(toolName)),
-    );
-    const selectedBootstrapToolNames = new Set(bootstrapToolNames);
-    const hasDeferredTools = toolNames.some((toolName) => {
-      if (selectedBootstrapToolNames.has(toolName)) return false;
-      return !isRuntimeProviderSchemaHiddenTool(input.toolAssembly.runtimeTools[toolName]);
-    });
+    const retainedStartupToolNames = previousModelVisibleToolNames === undefined
+      ? []
+      : previousModelVisibleToolNames.filter((toolName) =>
+        !isLoadSkillToolName(toolName) &&
+        toolName !== TOOL_SEARCH_TOOL_NAME &&
+        refreshedToolNames.has(toolName)
+      );
+    const hasDeferredToolsBeyond = (bootstrap: ReadonlySet<string>) =>
+      allToolNames.some((toolName) => {
+        if (bootstrap.has(toolName)) return false;
+        return !isRuntimeProviderSchemaHiddenTool(input.toolAssembly.runtimeTools[toolName]);
+      });
+    const startupCandidateToolNames = [
+      ...new Set([...requiredBootstrapToolNames, ...retainedStartupToolNames]),
+    ];
+    const selectBootstrapToolNames = (reserveDiscoverySlots: boolean) => [
+      ...new Set([
+        ...requiredBootstrapToolNames,
+        ...selectProviderCompatibleToolNames(startupCandidateToolNames, {
+          ...(input.toolAssembly.toolSchemaTarget ?? { model: input.taskContext.model }),
+          requiredToolNames: requiredBootstrapToolNames,
+          // Retained startup schemas are best effort: like the assembly, keep
+          // slots for tool search and one discovered schema so every authorized
+          // deferred tool stays reachable. Tool search wins when both cannot fit.
+          reservedToolSlots: (input.toolAssembly.reservedToolSlots ?? 0) +
+            (reserveDiscoverySlots ? 2 : 0),
+        }),
+      ]),
+    ];
+    const reserveDiscoverySlots = hasDeferredToolsBeyond(new Set(startupCandidateToolNames));
+    let bootstrapToolNames = selectBootstrapToolNames(reserveDiscoverySlots);
+    if (!reserveDiscoverySlots && bootstrapToolNames.length < startupCandidateToolNames.length) {
+      // A dropped startup schema is itself deferred now, so tool search needs room.
+      bootstrapToolNames = selectBootstrapToolNames(true);
+    }
+    const hasDeferredTools = hasDeferredToolsBeyond(new Set(bootstrapToolNames));
     const modelVisibleToolNames = input.toolAssembly.toolLoadingMode === "deferred"
       ? [
         ...bootstrapToolNames,
