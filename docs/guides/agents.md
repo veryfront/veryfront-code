@@ -60,8 +60,9 @@ surfaces as `agents/support.ts`.
 `"account"` (the default) makes it available in the account; `"project"` keeps it
 in its source project. Who gets an account agent is still set by sharing.
 
-`listed: false` marks a sub-agent that people do not pick directly. It stays
-callable as a delegate. The default is `true`.
+`listed: false` marks a sub-agent that people do not pick directly: `GET /api/agents`
+and the chat agent picker leave it out. It stays callable as a delegate. The
+default is `true`.
 
 ```md
 ---
