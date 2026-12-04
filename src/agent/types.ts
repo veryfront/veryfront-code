@@ -39,6 +39,7 @@ import type {
 } from "./schemas/index.ts";
 import type { RuntimeAgentThinkingConfig } from "./runtime/agent-definition.ts";
 import type { SkillSelector } from "#veryfront/skill/selector.ts";
+import type { AgentVisibility } from "./visibility.ts";
 import type { ToolResultContextLimits } from "#veryfront/agent/runtime/tool-result-context.ts";
 
 /**
@@ -200,6 +201,19 @@ export interface AgentConfig<TOutput = any> {
   avatar_url?: string;
   /** Optional summary shown in registry and control-plane listings. */
   description?: string;
+  /**
+   * Whether a Production deploy publishes this agent to the account
+   * (`"account"`, the default) or keeps it in its project (`"project"`).
+   * Turning an agent to `"project"` withdraws it on the next Production deploy
+   * and keeps the people it is shared with.
+   */
+  visibility?: AgentVisibility;
+  /**
+   * Set `false` for a sub-agent that other agents delegate to. An unlisted
+   * agent is not listed or shared in the account and is never published,
+   * whatever `visibility` says. Defaults to `true`.
+   */
+  listed?: boolean;
   /**
    * Optional model string in "provider/model" format.
    *

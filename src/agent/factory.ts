@@ -74,6 +74,7 @@ import {
   INVOKE_AGENT_TOOL_ID,
 } from "./runtime/agent-delegation.ts";
 import { normalizeAgentDelegateIds } from "./runtime/agent-delegation-names.ts";
+import { parseAgentListed, parseAgentVisibility } from "./visibility.ts";
 import { readEvalEnvironmentContext } from "./runtime/eval-environment-context-scope.ts";
 import {
   buildAgentCallContext,
@@ -591,6 +592,8 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
+  parseAgentVisibility(config.visibility, id);
+  parseAgentListed(config.listed, id);
   const delegates = config.tools === false
     ? undefined
     : normalizeAgentDelegateIds(id, config.delegates);

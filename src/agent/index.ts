@@ -171,6 +171,16 @@ export type {
 export type { AgentMiddleware } from "./types.ts";
 
 export {
+  AGENT_VISIBILITY_VALUES,
+  type AgentVisibility,
+  DEFAULT_AGENT_VISIBILITY,
+  isAgentListed,
+  parseAgentListed,
+  parseAgentVisibility,
+  resolveAgentVisibility,
+} from "./visibility.ts";
+
+export {
   type HostedChildProjectSwitchHandler,
   type HostedChildSteeringMutationHandler,
   wrapHostedChildProjectSwitchTool,

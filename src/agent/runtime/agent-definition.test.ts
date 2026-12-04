@@ -592,3 +592,52 @@ it("applyClosedRuntimeToolSelector strips every helper source for tools false", 
   const open = { ...definition, tools: ["lookup"] };
   assertEquals(applyClosedRuntimeToolSelector(open), open);
 });
+
+describe("parseRuntimeAgentMarkdownDefinition visibility and listed", () => {
+  const parse = (frontmatter: string) =>
+    parseRuntimeAgentMarkdownDefinition({
+      id: "support",
+      content: `---\nname: Support\n${frontmatter}---\nHelp.\n`,
+    });
+
+  it("omits both fields when the frontmatter does not set them", () => {
+    const result = parse("");
+    assertEquals("visibility" in result, false);
+    assertEquals("listed" in result, false);
+  });
+
+  it("reads visibility account and project", () => {
+    assertEquals(parse("visibility: account\n").visibility, "account");
+    assertEquals(parse("visibility: project\n").visibility, "project");
+  });
+
+  it("reads listed false for a sub-agent", () => {
+    const result = parse("listed: false\nvisibility: account\n");
+    assertEquals(result.listed, false);
+    assertEquals(result.visibility, "account");
+  });
+
+  it("rejects an unknown visibility with a clear error", () => {
+    const error = assertThrows(() => parse("visibility: hidden\n"));
+    assertStringIncludes(
+      (error as Error).message,
+      'Agent "support" "visibility" must be "account" or "project", got "hidden".',
+    );
+  });
+
+  it("rejects a non-boolean listed with a clear error", () => {
+    const error = assertThrows(() => parse('listed: "no"\n'));
+    assertStringIncludes(
+      (error as Error).message,
+      'Agent "support" "listed" must be true or false',
+    );
+  });
+
+  it("validates both fields in the serialized definition schema", () => {
+    const schema = getRuntimeAgentMarkdownDefinitionSchema();
+    const base = { id: "a", name: "A", description: "", instructions: "x" };
+    assertEquals(schema.safeParse({ ...base, visibility: "project", listed: false }).success, true);
+    assertEquals(schema.safeParse({ ...base, visibility: "hidden" }).success, false);
+    assertEquals(schema.safeParse({ ...base, listed: "false" }).success, false);
+  });
+});

@@ -9,6 +9,7 @@ import type { RuntimeSkillLoaderToolName } from "./skill-prompt.ts";
 import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-tool-names.ts";
 import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
+import { parseAgentListed, parseAgentVisibility } from "../visibility.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 
@@ -77,6 +78,8 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     name: v.string().min(1),
     description: v.string(),
     avatarUrl: v.string().url().optional(),
+    visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
+    listed: v.boolean().optional(),
     instructions: v.string(),
     system: v.array(getRuntimeAgentSystemMessageSchema()).optional(),
     thinking: getRuntimeAgentThinkingConfigSchema().optional(),
@@ -264,6 +267,8 @@ export function parseRuntimeAgentMarkdownDefinition(
     : typeof attrs.avatar_url === "string" && attrs.avatar_url.trim()
     ? attrs.avatar_url
     : undefined;
+  const visibility = parseAgentVisibility(attrs.visibility, parsedInput.id);
+  const listed = parseAgentListed(attrs.listed, parsedInput.id);
   const model = typeof attrs.model === "string" && attrs.model.trim() ? attrs.model : undefined;
   const thinking = parseThinking(attrs.thinking);
   const temperature = typeof attrs.temperature === "number" ? attrs.temperature : undefined;
@@ -327,6 +332,8 @@ export function parseRuntimeAgentMarkdownDefinition(
     name,
     description,
     ...(avatarUrl ? { avatarUrl } : {}),
+    ...(visibility === undefined ? {} : { visibility }),
+    ...(listed === undefined ? {} : { listed }),
     instructions: body.trim(),
     ...(model ? { model } : {}),
     ...(thinking ? { thinking } : {}),
