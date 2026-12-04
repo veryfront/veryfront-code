@@ -5059,7 +5059,7 @@ function isRetryableProviderFailure(error: unknown): boolean {
   for (let depth = 0; depth < MAX_PROVIDER_FAILURE_CAUSE_DEPTH; depth++) {
     if (!(current instanceof Error)) return false;
     if (current instanceof ProviderError) return current.retryable === true;
-    current = getOwnDataProperty(current as unknown as Record<string, unknown>, "cause");
+    current = readOwnRecordProperty(current, "cause");
   }
   return false;
 }
