@@ -1908,13 +1908,16 @@ export class AgentStreamHandler extends BaseHandler {
       // A same-project publication carries only its exact entrypoint. Managed
       // recovery is admitted by its own recovery claim, not this one.
       // Branch runs that select an exact entrypoint are not publications.
+      // The protocol is decided for the project this dispatch was authenticated
+      // for, the one the capabilities report answered: a shared agent's source,
+      // not the consuming project that executes the run.
       const isPublicationDispatch = payload.sourceProject !== undefined ||
         (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
       const cancelStartedRun = this.#cancelRun;
       let admittedDispatch: AdmittedDispatch | undefined;
       if (
         isPublicationDispatch && !payload.managedRecoveryAdmission &&
-        servesAccountAgentProtocolV2(ctx, terminalProjectId)
+        servesAccountAgentProtocolV2(ctx, ctx.projectId)
       ) {
         admittedDispatch = requireAdmittedDispatch(
           await claimAccountAgentDispatchAdmission({

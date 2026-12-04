@@ -585,18 +585,24 @@ describe("account-agent protocol version 2", () => {
         projectSlug: publication.projectSlug,
         allowHostProjectCodeExecution: true,
       };
-      // Unpinned, or pinned to another project, the runtime serves version 1
-      // and never claims.
-      for (const pin of [undefined, "30000000-1000-4000-8000-100000000005"]) {
+      // Unpinned, or pinned to a project other than the one this dispatch was
+      // authenticated for, the runtime serves version 1 and never claims. That
+      // includes a pin to the consuming project of another project's agent:
+      // the capabilities report answers for the authenticated project, so the
+      // claim must too.
+      const otherPins = [undefined, "30000000-1000-4000-8000-100000000005"];
+      if (publication.projectId !== consumingProjectId) otherPins.push(consumingProjectId);
+      for (const pin of otherPins) {
         const v1 = await handler.handle(request(), { ...ctx, dedicatedProjectId: pin });
         assertEquals(v1.response?.status, 404);
         assertEquals(discoveryCalls, 1);
         discoveryCalls = 0;
       }
-      // Pinned to the run's consuming project, the one that executes it.
+      // Pinned to the project the dispatch was authenticated for, which is the
+      // project the API probed and routed to: the source of a shared agent.
       const result = await handler.handle(request(), {
         ...ctx,
-        dedicatedProjectId: consumingProjectId,
+        dedicatedProjectId: publication.projectId,
       });
       assertEquals(await result.response?.json(), { error: "BROKER_UNAVAILABLE" });
       assertEquals(result.response?.status, 503);
