@@ -17,6 +17,7 @@ import {
 import { createToolExposureState, searchToolExposure } from "./tool-exposure.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { flattenSystemInstructions } from "./tool-inventory.ts";
+import { createAgentKnowledgeSource, createAgentKnowledgeTool } from "./knowledge-tools.ts";
 
 function systemText(system: AgentSystem): string {
   return typeof system === "string" ? system : flattenSystemInstructions(system);
@@ -514,6 +515,134 @@ describe("agent/runtime-step", () => {
       prepared.toolExposurePlan.deferred.map((tool) => tool.name),
       ["veryfront__load_skill"],
     );
+  });
+
+  describe("direct-run knowledge search in deferred mode", () => {
+    const knowledgeConfig = { knowledge: "knowledge/**" } as AgentConfig;
+
+    function knowledgeStepInput(
+      config: Record<string, unknown>,
+      overrides: Partial<Parameters<typeof prepareAgentRuntimeStep>[0]> = {},
+    ): Parameters<typeof prepareAgentRuntimeStep>[0] {
+      return {
+        agentId: "agent_1",
+        activeSkillToolAvailability: undefined,
+        allowedRemoteToolNames: undefined,
+        config: {
+          model: "auto",
+          system: "Base",
+          toolLoading: "deferred",
+          ...config,
+        } as unknown as AgentConfig,
+        forwardedRemoteToolDefinitions: undefined,
+        getAvailableTools: async () => [
+          toolDefinition("create_file"),
+          toolDefinition("load_skill"),
+          toolDefinition("veryfront__search_knowledge"),
+        ],
+        supportsToolCalling: true,
+        messages: [],
+        mode: "generate",
+        remoteToolSources: undefined,
+        resolveRuntimeState: async () => ({ systemPrompt: "Base" }),
+        runtimeContext: undefined,
+        step: 1,
+        systemPrompt: "Base",
+        toolContextBase: undefined,
+        toolExposureState: createToolExposureState(),
+        ...overrides,
+      };
+    }
+
+    function trustedLoader() {
+      return markTrustedHostToolProvenance({ id: "load_skill", description: "Loader" });
+    }
+
+    it("shows the agent's own knowledge tool on the first step", async () => {
+      const prepared = await prepareAgentRuntimeStep(knowledgeStepInput({
+        tools: {
+          load_skill: trustedLoader(),
+          veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+        },
+      }));
+
+      assertEquals(
+        prepared.tools.map((tool) => tool.name),
+        ["load_skill", "veryfront__search_knowledge", "veryfront__tool_search"],
+      );
+      assertEquals(prepared.toolExposurePlan.deferred.map((tool) => tool.name), ["create_file"]);
+    });
+
+    it("shows knowledge search from the framework knowledge source behind tools: true", async () => {
+      const source = createAgentKnowledgeSource({ ...knowledgeConfig, tools: true });
+      if (source === undefined) throw new Error("expected a knowledge source");
+      const prepared = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools: true, skills: false },
+        { remoteToolSources: [source] },
+      ));
+
+      assertEquals(
+        prepared.tools.map((tool) => tool.name),
+        ["veryfront__search_knowledge", "veryfront__tool_search"],
+      );
+      assertEquals(
+        prepared.toolExposurePlan.deferred.map((tool) => tool.name),
+        ["create_file", "load_skill"],
+      );
+    });
+
+    it("keeps a project tool or source with the knowledge name behind tool search", async () => {
+      const projectTool = await prepareAgentRuntimeStep(knowledgeStepInput({
+        tools: {
+          load_skill: trustedLoader(),
+          veryfront__search_knowledge: {
+            id: "veryfront__search_knowledge",
+            description: "Project tool",
+          },
+        },
+      }));
+      const projectSource = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools: true, skills: false },
+        { remoteToolSources: [remoteToolSource("framework-knowledge")] },
+      ));
+
+      for (const prepared of [projectTool, projectSource]) {
+        assertEquals(
+          prepared.tools.some((tool) => tool.name === "veryfront__search_knowledge"),
+          false,
+        );
+        assertEquals(
+          prepared.toolExposurePlan.deferred.some((tool) =>
+            tool.name === "veryfront__search_knowledge"
+          ),
+          true,
+        );
+      }
+    });
+
+    it("does not show knowledge search the step excludes, and keeps host-supplied names", async () => {
+      const tools = {
+        load_skill: trustedLoader(),
+        veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+      };
+      const excluded = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools },
+        { excludedToolNames: new Set(["veryfront__search_knowledge"]) },
+      ));
+      const hostSelected = await prepareAgentRuntimeStep(knowledgeStepInput({
+        tools,
+        __vfToolBootstrapNames: ["load_skill"],
+      }));
+
+      assertEquals(excluded.tools.map((tool) => tool.name), [
+        "load_skill",
+        "veryfront__tool_search",
+      ]);
+      assertEquals(
+        hostSelected.tools.map((tool) => tool.name),
+        ["load_skill", "veryfront__tool_search"],
+      );
+    });
   });
 
   it("keeps provider-native tools authorized but deferred until veryfront__tool_search loads them", async () => {
