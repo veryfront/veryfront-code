@@ -23,7 +23,10 @@ import {
   relative,
   resolve,
 } from "veryfront/platform/path";
-import { importFirstPartyExtensionModule } from "veryfront/extensions/first-party-import";
+import {
+  importFirstPartyExtensionModule,
+  isMissingFirstPartyExtensionModule,
+} from "veryfront/extensions/first-party-import";
 import type {
   DocumentExtractionOptions,
   DocumentExtractionProgress,
@@ -101,10 +104,14 @@ type DocumentKreuzbergExtensionModule = {
   };
 };
 
+export type LoadDocumentExtractor = () => Promise<DocumentKreuzbergExtensionModule>;
+
 export interface RunKnowledgeParsersDeps {
   allocationSession?: KnowledgeAllocationSession;
   signal?: AbortSignal;
   extractDocumentText?: ExtractDocumentText;
+  /** Loads the optional Kreuzberg package used by the default document extractor. */
+  loadDocumentExtractor?: LoadDocumentExtractor;
   onProgress?: (event: DocumentExtractionProgressEvent) => void | Promise<void>;
 }
 
@@ -2818,6 +2825,31 @@ function buildSummary(sourceType: string, stats: Record<string, unknown>): strin
   return `Converted document to markdown (${stats.characters ?? 0} chars).`;
 }
 
+const KREUZBERG_PACKAGE = "@veryfront/ext-document-kreuzberg";
+
+function loadKreuzbergExtension(): Promise<DocumentKreuzbergExtensionModule> {
+  return importFirstPartyExtensionModule<DocumentKreuzbergExtensionModule>(
+    "ext-document-kreuzberg",
+    KREUZBERG_PACKAGE,
+  );
+}
+
+async function loadDocumentExtractorWithInstallHint(
+  load: LoadDocumentExtractor,
+): Promise<DocumentKreuzbergExtensionModule> {
+  try {
+    return await load();
+  } catch (error) {
+    if (!isMissingFirstPartyExtensionModule(error, [KREUZBERG_PACKAGE])) throw error;
+    throw new Error(
+      `PDF, Office, EPUB, HTML and RTF parsing needs the optional package ${KREUZBERG_PACKAGE}. ` +
+        `Install it next to veryfront: npm install ${KREUZBERG_PACKAGE} ` +
+        `(with npx: npx -p veryfront -p ${KREUZBERG_PACKAGE} veryfront knowledge ingest ...).`,
+      { cause: error },
+    );
+  }
+}
+
 async function defaultExtractDocumentText(
   input: {
     filePath: string;
@@ -2825,16 +2857,12 @@ async function defaultExtractDocumentText(
     onProgress?: DocumentExtractionProgress;
     signal?: AbortSignal;
   },
+  load: LoadDocumentExtractor,
 ): Promise<string> {
   input.signal?.throwIfAborted();
   const bytes = await Deno.readFile(input.filePath);
   input.signal?.throwIfAborted();
-  const { KreuzbergDocumentExtractor } = await importFirstPartyExtensionModule<
-    DocumentKreuzbergExtensionModule
-  >(
-    "ext-document-kreuzberg",
-    "@veryfront/ext-document-kreuzberg",
-  );
+  const { KreuzbergDocumentExtractor } = await loadDocumentExtractorWithInstallHint(load);
   input.signal?.throwIfAborted();
   const extractor = new KreuzbergDocumentExtractor();
   return await extractor.extractInWorker(
@@ -2871,7 +2899,12 @@ export async function runKnowledgeParsers(input: {
   }
 
   const parserDeps: ResolvedRunKnowledgeParsersDeps = {
-    extractDocumentText: deps.extractDocumentText ?? defaultExtractDocumentText,
+    extractDocumentText: deps.extractDocumentText ??
+      ((extractInput) =>
+        defaultExtractDocumentText(
+          extractInput,
+          deps.loadDocumentExtractor ?? loadKreuzbergExtension,
+        )),
     onProgress: deps.onProgress,
     signal: deps.signal,
   };

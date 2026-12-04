@@ -73,8 +73,21 @@ veryfront login
 ```
 
 `veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources
-through the built-in Kreuzberg document extension. Plain text, Markdown, JSON,
-CSV, TSV, and common code files are converted directly by the CLI.
+through the optional `@veryfront/ext-document-kreuzberg` package. The
+`veryfront` npm package does not include it. Install it next to veryfront:
+
+```bash
+npm install veryfront @veryfront/ext-document-kreuzberg
+```
+
+With npx, add both packages:
+
+```bash
+npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest ./book.pdf --json
+```
+
+Plain text, Markdown, JSON, CSV, TSV, and common code files are converted
+directly by the CLI and need no extra package.
 
 ## Import an OKF bundle
 
@@ -353,8 +366,10 @@ veryfront knowledge ingest uploads/contracts/q1.pdf --project my-project --json
 ### Document extraction errors
 
 Use a supported document type and ensure the source file is readable. Rich
-document formats use the built-in Kreuzberg extension, while text-like formats
-are converted directly by the CLI.
+document formats need the optional `@veryfront/ext-document-kreuzberg` package.
+If the error says that package is missing, install it with
+`npm install @veryfront/ext-document-kreuzberg`. Text-like formats are converted
+directly by the CLI.
 
 ## Verify it worked
 
