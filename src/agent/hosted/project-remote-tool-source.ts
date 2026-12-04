@@ -485,6 +485,8 @@ export type CreateHostedProjectRemoteToolSourcesInput =
     clientProfile?: RuntimeClientProfile | null;
     getProjectId: () => string | null | undefined;
     conversationId?: string;
+    /** Studio may skip its own project lookup: the host resolves references. */
+    studioProjectReferencesResolved?: boolean;
     createRemoteToolSource?: (
       config: RemoteMCPToolSourceConfig,
       server?: AgentServiceMcpServerConfig,
@@ -643,6 +645,7 @@ export function createHostedProjectRemoteToolSources(
       clientProfile: input.clientProfile,
       getProjectId: input.getProjectId,
       conversationId: input.conversationId,
+      studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
     });
     if (!remoteConfig) {
       if (
