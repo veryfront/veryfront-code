@@ -2276,7 +2276,7 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        const started = !payload.sourceProject && runtimeBaseAgent.config.knowledge !== undefined
+        const started = runtimeBaseAgent.config.knowledge !== undefined
           ? await runWithVerifiedHostedKnowledge(
             verifiedClaims,
             executeStream,

@@ -1,4 +1,4 @@
-/** Host-only bounded retrieval for an authenticated native project invocation. @internal */
+/** Host-only bounded retrieval for authenticated native project and shared-source invocations. @internal */
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-extensions.ts";
 import {
@@ -201,10 +201,18 @@ const documentOutputSchema = defineSchema((z) => {
     }).strict(),
   }).strict();
 });
+function normalizeHostedDocumentPath(path: string): string {
+  const trimmed = privateTextTrim(path);
+  return privateTextIndexOf(trimmed, "./") === 0 ? privateTextSlice(trimmed, 2) : trimmed;
+}
 const documentInputSchema = defineSchema((z) =>
   z.object({
     path: z.string().min(1).max(4096).refine((path) => {
-      if (path.startsWith("/") || path.includes("\\") || path.split("/").includes("..")) {
+      const normalized = normalizeHostedDocumentPath(path);
+      if (
+        !normalized || normalized.startsWith("/") || normalized.includes("\\") ||
+        normalized.split("/").includes("..")
+      ) {
         return false;
       }
       for (let i = 0; i < path.length; i++) {
@@ -285,13 +293,8 @@ export type HostedKnowledgeLookup = (
   signal?: AbortSignal,
 ) => Promise<ProjectKnowledgeLookupOutput>;
 
-/** This verifies the actual native token, not authority inferred from caller context. */
-async function invocationExpiry(
-  token: string,
-  projectId: string,
-  runId: string,
-  agentId: string,
-): Promise<number | undefined> {
+/** Verify the original compact JWT without exposing it to authored hooks. */
+async function verifiedTokenPayload(token: string): Promise<unknown> {
   try {
     const publicKey = getHostBootEnv("OAUTH_PUBLIC_KEY");
     if (!publicKey || token.length > 65_536) return undefined;
@@ -336,6 +339,91 @@ async function invocationExpiry(
     ) return undefined;
     const payload = privateJsonParse(tokenDecoder.decode(payloadBytes));
     if (!payload || typeof payload !== "object" || arrayIsArray(payload)) return undefined;
+    return payload;
+  } catch {
+    return undefined;
+  }
+}
+
+interface InvocationBinding {
+  readonly expiresAt: number;
+  readonly canonicalRunId?: string;
+}
+const generationSchema = defineSchema((z) =>
+  z.object({
+    runId: z.string().min(1),
+    canonicalRunId: z.string().uuid(),
+    projectId: z.string().uuid(),
+    dispatchNonce: z.string().uuid(),
+    workerId: z.string().min(1),
+    transportRecoveryAttempt: z.number().int().min(0),
+  }).strict()
+);
+const sourceClaimsSchema = defineSchema((z) => {
+  const common = {
+    userId: z.string().uuid(),
+    serviceAccountId: z.string().uuid(),
+    actorType: z.literal("service_account"),
+    projectId: z.string().uuid(),
+    sourceReleaseId: z.string().uuid(),
+    scope: z.array(z.string()).min(2).max(2),
+    iat: z.number().int().min(0),
+    exp: z.number().int().min(1),
+  };
+  return z.discriminatedUnion("tokenUse", [
+    z.object({ ...common, tokenUse: z.literal("managed_source_read") }).strict(),
+    z.object({
+      ...common,
+      tokenUse: z.literal("published_source_read"),
+      runId: z.string().min(1).max(128).refine((value) => {
+        for (let index = 0; index < value.length; index++) {
+          const code = privateTextCharCodeAt(value, index);
+          if (
+            !(code >= 48 && code <= 57) && !(code >= 65 && code <= 90) &&
+            !(code >= 97 && code <= 122) && code !== 45 && code !== 95
+          ) return false;
+        }
+        return true;
+      }),
+      agentId: z.string().min(1).max(200),
+    }).strict(),
+  ]);
+});
+async function sourceExpiry(
+  token: string,
+  projectId: string,
+  releaseId: string,
+  runId: string,
+  agentId: string,
+): Promise<number | undefined> {
+  // The actual API header bound includes the "Bearer " prefix.
+  if (token.length + 7 > 16_384) return undefined;
+  const parsed = sourceClaimsSchema().safeParse(await verifiedTokenPayload(token));
+  if (!parsed.success) return undefined;
+  const claims = parsed.data;
+  if (
+    claims.projectId !== projectId || claims.sourceReleaseId !== releaseId ||
+    claims.userId !== getHostBootEnv("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID") ||
+    claims.serviceAccountId !== claims.userId || claims.exp <= dateNow() / 1000 ||
+    claims.exp <= claims.iat || claims.exp - claims.iat > 3600 ||
+    !((claims.scope[0] === "projects:read" && claims.scope[1] === "files:read") ||
+      (claims.scope[1] === "projects:read" && claims.scope[0] === "files:read")) ||
+    (claims.tokenUse === "published_source_read" &&
+      (claims.runId !== runId || claims.agentId !== agentId))
+  ) return undefined;
+  return claims.exp;
+}
+/** Signature binding only: actual lease, ROOT and source association are enforced by the API. */
+async function invocationBinding(
+  token: string,
+  projectId: string,
+  runId: string,
+  agentId: string,
+  shared: boolean,
+): Promise<InvocationBinding | undefined> {
+  try {
+    const payload = await verifiedTokenPayload(token);
+    if (!payload) return undefined;
     const claims = {
       actorType: read(payload, "actorType"),
       runtimeInvocationPurpose: read(payload, "runtimeInvocationPurpose"),
@@ -368,7 +456,13 @@ async function invocationExpiry(
       claims.tokenUse !== "run_scoped_service_account" || typeof claims.grantId !== "string" ||
       !claims.grantId
     ) return undefined;
-    return claims.exp;
+    if (!shared) return { expiresAt: claims.exp };
+    const generation = generationSchema().safeParse(read(payload, "workerGeneration"));
+    if (
+      !generation.success || generation.data.runId !== runId ||
+      generation.data.projectId !== projectId
+    ) return undefined;
+    return { expiresAt: claims.exp, canonicalRunId: generation.data.canonicalRunId };
   } catch {
     return undefined;
   }
@@ -379,33 +473,73 @@ export async function prepareHostedKnowledgeLookup(
   rawBody: string,
   identity: { projectId: string; projectReference: string; runId: string },
   ingressApiToken: string | null,
+  ingressSourceToken: string | null = null,
 ): Promise<HostedKnowledgeLookup | null> {
   try {
     const body = privateJsonParse(rawBody);
     const run = read(body, "run");
     const project = read(run, "project");
     const agentId = read(run, "agentId");
+    const sourceProject = read(body, "sourceProject");
+    const shared = sourceProject !== undefined;
+    const executionProject = shared ? read(body, "executionProject") : project;
+    const projectId = read(project, "projectId");
     if (
-      read(body, "sourceProject") !== undefined || read(run, "runId") !== identity.runId ||
-      typeof agentId !== "string" || !agentId || read(project, "projectId") !== identity.projectId
+      read(run, "runId") !== identity.runId || typeof agentId !== "string" || !agentId ||
+      typeof projectId !== "string" || read(executionProject, "projectId") !== projectId ||
+      (shared ? read(sourceProject, "projectId") : projectId) !== identity.projectId ||
+      (shared && read(sourceProject, "projectSlug") !== identity.projectReference)
     ) return null;
     const credentials = read(body, "credentials");
     const token = ingressApiToken ??
       (credentials === undefined ? undefined : read(credentials, "authToken"));
     if (typeof token !== "string") return null;
-    const exp = await invocationExpiry(token, identity.projectId, identity.runId, agentId);
-    if (exp === undefined) return null;
+    const binding = await invocationBinding(token, projectId, identity.runId, agentId, shared);
+    if (!binding) return null;
+    let sourceToken: string | undefined, sourceExpiresAt = binding.expiresAt;
+    if (shared) {
+      const bodySourceToken = read(credentials, "sourceAuthToken");
+      if (
+        ingressSourceToken !== null && bodySourceToken !== undefined &&
+        ingressSourceToken !== bodySourceToken
+      ) return null;
+      const originalSourceToken = ingressSourceToken ?? bodySourceToken;
+      const source = read(body, "agentSource"),
+        type = read(source, "type"),
+        releaseId = read(source, "releaseId");
+      if (
+        (type !== "release" && type !== "environment") || typeof releaseId !== "string" ||
+        typeof originalSourceToken !== "string"
+      ) return null;
+      const exp = await sourceExpiry(
+        originalSourceToken,
+        identity.projectId,
+        releaseId,
+        identity.runId,
+        agentId,
+      );
+      if (exp === undefined) return null;
+      sourceToken = originalSourceToken;
+      sourceExpiresAt = exp;
+      const eventCursor = read(run, "eventCursor");
+      if (
+        eventCursor !== undefined && read(eventCursor, "canonicalRunId") !== binding.canonicalRunId
+      ) return null;
+    }
     const config = read(body, "agentConfig");
     const knowledge = config === undefined ? undefined : read(config, "knowledge");
     if (knowledge !== undefined && !callerSelectorSchema().safeParse(knowledge).success) {
       return null;
     }
-    const endpoint = `${resolveVeryfrontInferenceApiBaseUrlFromHostEnv()}/projects/${
-      encodeComponent(identity.projectReference)
-    }/knowledge/search`;
+    if (shared && binding.canonicalRunId === undefined) return null;
+    const route = shared
+      ? `runs/${encodeComponent(binding.canonicalRunId ?? "")}`
+      : `projects/${encodeComponent(identity.projectReference)}`;
+    const endpoint =
+      `${resolveVeryfrontInferenceApiBaseUrlFromHostEnv()}/${route}/knowledge/search`;
     const outbound = createVeryfrontApiOriginBoundOutboundFetch(endpoint);
     // The short control-plane signature admits the run; the native bearer bounds subsequent reads.
-    const expiresAt = exp;
+    const expiresAt = Math.min(binding.expiresAt, sourceExpiresAt);
     const requestSchema = inputSchema();
     const searchOutput = outputSchema();
     const documentOutput = documentOutputSchema();
@@ -434,21 +568,25 @@ export async function prepareHostedKnowledgeLookup(
         exactDocument
           ? {
             path,
-            query: hostedInput.query === undefined ? undefined : privateTextTrim(hostedInput.query),
+            query: hostedInput.query,
             shard_count: hostedInput.shard_count,
             shard_index: hostedInput.shard_index,
           }
           : {
             ...hostedInput,
-            query: hostedInput.query === undefined ? undefined : privateTextTrim(hostedInput.query),
+            query: hostedInput.query,
           },
       );
       if (!parsed.success) throw new Error("Invalid bounded hosted knowledge input");
       const request = exactDocument ? parsed.data : { ...parsed.data, limit: input.limit ?? 8 };
-      if (request.shard_index !== undefined && request.shard_index >= (request.shard_count ?? 1)) {
+      if (
+        request.shard_index !== undefined &&
+        (exactDocument || input.cursor === undefined || request.shard_count !== undefined) &&
+        request.shard_index >= (request.shard_count ?? 1)
+      ) {
         throw new Error("Invalid bounded hosted knowledge shard");
       }
-      const body = scope === true ? request : { ...request, caller_selector: scope };
+      const body = !shared && scope === true ? request : { ...request, caller_selector: scope };
       const targetEndpoint = exactDocument ? endpoint.slice(0, -6) + "document" : endpoint;
       const output = exactDocument ? documentOutput : searchOutput;
       const timeout = abortTimeout(15_000);
@@ -463,6 +601,9 @@ export async function prepareHostedKnowledgeLookup(
           signal: abort,
           headers: {
             authorization: `Bearer ${token}`,
+            ...(sourceToken === undefined
+              ? {}
+              : { "x-veryfront-source-authorization": `Bearer ${sourceToken}` }),
             "content-type": "application/json",
             accept: "application/json",
           },
@@ -511,6 +652,7 @@ export async function prepareHostedKnowledgeLookup(
           setPrivateBytes(bytes, chunk, offset);
           offset += privateByteLength(chunk);
         }
+        if (expiresAt <= dateNow() / 1000) throw new Error("Hosted knowledge credentials expired");
         phase = "schema";
         const parsedOutput = output.safeParse(privateJsonParse(decoder.decode(bytes)));
         if (!parsedOutput.success) throw new Error("Invalid hosted knowledge response");
@@ -528,9 +670,9 @@ export async function prepareHostedKnowledgeLookup(
         if (
           exactDocument &&
           (result.total_matches !== result.returned ||
-            result.query !== (input.query?.trim() || path) || result.data.some((row) =>
-              row.path !== path
-            ) || result.shard.shard_count !== (request.shard_count ?? 1) ||
+            result.query !== (input.query?.trim() || normalizeHostedDocumentPath(String(path))) ||
+            result.data.some((row) => row.path !== normalizeHostedDocumentPath(String(path))) ||
+            result.shard.shard_count !== (request.shard_count ?? 1) ||
             result.shard.shard_index !== (request.shard_index ?? 0))
         ) throw new Error("Invalid hosted document association");
         return result;

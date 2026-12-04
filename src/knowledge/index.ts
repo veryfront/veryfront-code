@@ -903,9 +903,13 @@ function toSearchableEntry(
   };
 }
 
-function getLookupTargetPath(lookupTarget: unknown): string | null {
+function getLookupTargetPath(lookupTarget: unknown, preserveRaw = false): string | null {
+  const targetPath = (path: string) => {
+    const normalized = validateKnowledgeLookupTargetPath(path);
+    return preserveRaw ? path : normalized;
+  };
   if (typeof lookupTarget === "string" && trimString(lookupTarget)) {
-    return validateKnowledgeLookupTargetPath(lookupTarget);
+    return targetPath(lookupTarget);
   }
   if (!lookupTarget || typeof lookupTarget !== "object" || arrayIsArray(lookupTarget)) {
     return null;
@@ -915,7 +919,7 @@ function getLookupTargetPath(lookupTarget: unknown): string | null {
   for (const key of ["path", "source", "id", "documentCode", "document_code"]) {
     const value = record[key];
     if (typeof value === "string" && trimString(value)) {
-      return validateKnowledgeLookupTargetPath(value);
+      return targetPath(value);
     }
   }
 
@@ -1442,12 +1446,10 @@ export function createSearchKnowledgeTool(
     execute: (input, context) => {
       const lookup = coerceSearchKnowledgeInput(input);
       // Only the framework's own tool may read a shared agent's source release.
-      const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
-      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
       if (frameworkOwned && !config.projectDir) {
         const hosted = getHostedKnowledgeLookupScope();
         if (hosted) {
-          const path = lookup.cursor ? null : getLookupTargetPath(lookup.lookup_target);
+          const path = lookup.cursor ? null : getLookupTargetPath(lookup.lookup_target, true);
           return hosted(
             {
               ...lookup,
@@ -1465,6 +1467,8 @@ export function createSearchKnowledgeTool(
           throw new Error("Verified hosted knowledge binding is required");
         }
       }
+      const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
+      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
       return searchProjectKnowledge(lookup, config, context);
     },
   });
