@@ -272,12 +272,23 @@ async function writeJson(
   idempotencyKey?: string,
 ): Promise<unknown> {
   const abortSignal = context?.abortSignal;
-  const response = await api.sendJson(path, {
-    method,
-    body,
-    ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    ...(abortSignal ? { signal: abortSignal } : {}),
-  });
+  let response: Response;
+  try {
+    response = await api.sendJson(path, {
+      method,
+      body,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      ...(abortSignal ? { signal: abortSignal } : {}),
+    });
+  } catch (error) {
+    // A cancelled call keeps its own reason.
+    if (abortSignal?.aborted) throw error;
+    // The request may have reached the API before the connection failed, so
+    // the model must not assume nothing changed. The raw error is not echoed.
+    throw new Error(
+      "The Veryfront API did not answer this change. The change may or may not have been applied: read it back before you try again.",
+    );
+  }
   const status = delegatedResponseStatus(response);
   if (status < 200 || status > 299) {
     throw await writeFailure(response, abortSignal);

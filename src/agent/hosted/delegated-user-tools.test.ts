@@ -968,4 +968,39 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       assertEquals(message.includes("This route is not available"), false);
     }
   });
+
+  it("says a change may have been applied when the connection fails before the answer", async () => {
+    const { calls, client } = grantedApi(
+      grantWith(PHASE_2),
+      () => Promise.reject(new TypeError("fetch failed: socket hang up at secret-host")),
+    );
+    const tools = createHostedDelegatedUserTools(client);
+    const error = await assertRejects(() =>
+      execute(tools, "user_project_create", { account_id: ACCOUNT_ID, name: "Bright" })
+    );
+    const message = (error as Error).message;
+    assert(message.includes("may or may not have been applied"), message);
+    assert(message.includes("read it back before you try again"), message);
+    assertEquals(message.includes("secret-host"), false);
+    assertEquals(calls.length, 1);
+  });
+
+  it("keeps the cancellation reason when the call was cancelled", async () => {
+    const abort = new AbortController();
+    const reason = new DOMException("stopped by the person", "AbortError");
+    const { client } = grantedApi(grantWith(PHASE_2), () => {
+      abort.abort(reason);
+      return Promise.reject(reason);
+    });
+    const tools = createHostedDelegatedUserTools(client);
+    const error = await assertRejects(() =>
+      execute(
+        tools,
+        "user_project_create",
+        { account_id: ACCOUNT_ID, name: "Bright" },
+        { abortSignal: abort.signal },
+      )
+    );
+    assertEquals(error, reason);
+  });
 });
