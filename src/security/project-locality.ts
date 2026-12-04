@@ -162,3 +162,22 @@ export function isSharedProjectRuntime(value: unknown): boolean {
     return true;
   }
 }
+
+/**
+ * Whether the request's own filesystem explicitly reports multi-project mode
+ * and can enter another source context. Unlike `isSharedProjectRuntime`,
+ * hosted-config preparation alone does not count, and every ambiguous value
+ * reports false.
+ */
+export function reportsSourceContextFilesystem(value: unknown): boolean {
+  const fs = readOwnDataProperty(readOwnDataProperty(value, "adapter"), "fs");
+  const lookup = findDataMethod(fs, "isMultiProjectMode");
+  if (lookup.kind !== "method" || findDataMethod(fs, "runWithContext").kind !== "method") {
+    return false;
+  }
+  try {
+    return apply(lookup.method, fs, []) === true;
+  } catch {
+    return false;
+  }
+}

@@ -1496,6 +1496,7 @@ describe("resolveProjectRuntimeContext", () => {
 
     const standaloneProduction = await resolveProjectRuntimeContext(makeRuntimeContextInput({
       isProxyMode: false,
+      dedicatedProjectId: "10000000-1000-4000-8000-10000000000a",
       allowHostProjectCodeExecution: true,
       defaultEnvironment: "production",
       projectIdentity: {
@@ -1513,6 +1514,10 @@ describe("resolveProjectRuntimeContext", () => {
     assertEquals(standaloneProduction.environment.releaseId, "standalone-dev");
     assertExists(standaloneProduction.handlerContext);
     assertEquals(standaloneProduction.handlerContext.releaseId, "standalone-dev");
+    assertEquals(
+      standaloneProduction.handlerContext.dedicatedProjectId,
+      "10000000-1000-4000-8000-10000000000a",
+    );
     assertEquals(
       standaloneProduction.handlerContext.allowHostProjectCodeExecution,
       true,

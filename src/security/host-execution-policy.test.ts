@@ -4,8 +4,14 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import {
+  clearEnvFileValueSources,
+  markEnvFileValue,
+} from "#veryfront/platform/compat/process/env.ts";
+import {
+  HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   isHostProjectExecutionOverrideEnabled,
+  readHostDedicatedProjectId,
 } from "./host-execution-policy.ts";
 
 describe("security/host-execution-policy operator override", () => {
@@ -91,6 +97,22 @@ describe("security/host-execution-policy operator override", () => {
           "the host grant must still win while a project overlay is active",
         );
       });
+      return Promise.resolve();
+    });
+  });
+});
+
+describe("security/host-execution-policy tenant pin", () => {
+  it("reads the host environment but ignores values copied from a project env file", async () => {
+    const projectId = "10000000-1000-4000-8000-10000000000a";
+    await withEnv({ [HOST_DEDICATED_PROJECT_ENV]: projectId }, () => {
+      assertEquals(readHostDedicatedProjectId(), projectId);
+      markEnvFileValue(HOST_DEDICATED_PROJECT_ENV);
+      try {
+        assertEquals(readHostDedicatedProjectId(), undefined);
+      } finally {
+        clearEnvFileValueSources();
+      }
       return Promise.resolve();
     });
   });

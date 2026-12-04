@@ -62,6 +62,8 @@ export interface HandlerContextOptions {
   isLocalProject: boolean;
   /** Narrow host-owned capability for project-code execution. */
   allowHostProjectCodeExecution?: boolean;
+  /** Project the operator pinned this runtime to, fixed when the server starts. */
+  dedicatedProjectId?: string;
   /** Whether this request is executing in the shared multi-project proxy runtime. */
   isProxyMode: boolean;
   /** Module server URL */
@@ -146,6 +148,7 @@ export function buildHandlerContext(opts: HandlerContextOptions): HandlerContext
     routeRegistry: opts.routeRegistry,
     isLocalProject: opts.isLocalProject,
     allowHostProjectCodeExecution: opts.allowHostProjectCodeExecution,
+    dedicatedProjectId: opts.dedicatedProjectId,
     isProxyMode: opts.isProxyMode,
     environmentId: opts.environmentId,
     applicationIdentity: opts.applicationIdentity ?? null,

@@ -18,7 +18,7 @@
  * for the process lifetime and visible in one place.
  */
 
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { getHostEnv, getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 
 export const HOST_PROJECT_EXECUTION_OVERRIDE_ENV = "VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION";
 
@@ -40,4 +40,28 @@ export function isHostProjectExecutionOverrideEnabled(
     default:
       return false;
   }
+}
+
+export const HOST_DEDICATED_PROJECT_ENV = "VERYFRONT_HOST_DEDICATED_PROJECT_ID";
+
+const DEDICATED_PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const dedicatedProjectIdExec = RegExp.prototype.exec;
+
+/**
+ * Read the project an operator pinned this runtime to.
+ *
+ * A pinned runtime uses the multi-project filesystem, so it can load any
+ * pinned release (including another project's published agent), but it serves
+ * one tenant: the API dispatches only that project's runs to it. Like the
+ * execution override, it is host environment only and read once at startup.
+ * Values copied from a project env file are ignored. Absent and malformed values fail closed.
+ */
+export function readHostDedicatedProjectId(
+  value: string | undefined = getHostEnvExcludingEnvFile(HOST_DEDICATED_PROJECT_ENV),
+): string | undefined {
+  if (value === undefined) return undefined;
+  const id = value.trim().toLowerCase();
+  return Reflect.apply(dedicatedProjectIdExec, DEDICATED_PROJECT_ID, [id]) === null
+    ? undefined
+    : id;
 }

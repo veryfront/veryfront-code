@@ -908,6 +908,39 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertEquals((await result.response.json()).status, 503);
   });
 
+  it("stops a started run when setup fails before its response is returned", async () => {
+    const sessionManager = new TrackingSessionManager();
+    let ownerCalls = 0;
+    const handler = createTestAgentStreamHandler({
+      ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+      getAgent: (id) => id === "assistant-1" ? createAgent("assistant-1") : undefined,
+      getAllAgentIds: () => ["assistant-1"],
+      sessionManager,
+      resolveRuntimeOwnerInvokeUrl: () => {
+        ownerCalls += 1;
+        assertEquals(sessionManager.getRunStatus("run_1") === null, false);
+        return Promise.reject(new Error("Owner lookup failed"));
+      },
+      createRuntime: () => ({
+        stream: () => Promise.resolve(new ReadableStream<Uint8Array>()),
+      }),
+    });
+    const body = createAgentStreamRequestBody();
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
+    const result = await handler.handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/stream", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-veryfront-control-plane-jws": jws },
+        body,
+      }),
+      createCtx(publicKeyPem),
+    );
+    assertEquals(result.response?.status, 500);
+    assertEquals(ownerCalls, 1);
+    assertEquals(sessionManager.stats.cancelCalls >= 1, true);
+    assertEquals(sessionManager.getRunStatus("run_1"), null);
+  });
+
   it("streams AG-UI events for a valid signed request", async () => {
     let discoveryCalls = 0;
     let streamContext: Record<string, unknown> | undefined;

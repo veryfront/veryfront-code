@@ -46,8 +46,10 @@ import {
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
+  HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   isHostProjectExecutionOverrideEnabled,
+  readHostDedicatedProjectId,
 } from "#veryfront/security/host-execution-policy.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -408,6 +410,8 @@ export function startProductionServerWithDependencies(
         const isolatedRuntimeGrant = bootstrap.config.fs?.veryfront?.proxyMode !== true &&
           !isSharedProjectRuntime({ adapter });
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
+        // Read before discovery can run project code, then fixed for the process.
+        const dedicatedProjectId = readHostDedicatedProjectId();
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
 
         // Run primitive discovery before serving (registries must be populated before first request)
@@ -450,6 +454,14 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (dedicatedProjectId) {
+          logger.info("Runtime is pinned to one tenant project", {
+            dedicatedProjectId,
+            dedicatedProjectEnv: HOST_DEDICATED_PROJECT_ENV,
+            proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        }
+
         const baseHandler = createVeryfrontHandler(projectDir, adapter, {
           projectDir,
           debug,
@@ -460,6 +472,7 @@ export function startProductionServerWithDependencies(
           defaultEnvironment,
           localProjects,
           allowHostProjectCodeExecution,
+          dedicatedProjectId,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
           projectRuns: options.projectRuns,

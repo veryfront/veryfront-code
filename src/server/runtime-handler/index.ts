@@ -645,6 +645,8 @@ export interface RuntimeHandlerOptions {
   defaultEnvironment?: "preview" | "production";
   /** Host-owned capability for dedicated single-project runtime execution. */
   allowHostProjectCodeExecution?: boolean;
+  /** Project the operator pinned this runtime to, fixed when the server starts. */
+  dedicatedProjectId?: string;
 }
 
 export function createVeryfrontHandler(
@@ -652,6 +654,7 @@ export function createVeryfrontHandler(
   adapter: RuntimeAdapter,
   opts: RuntimeHandlerOptions = { projectDir },
 ): ((req: Request) => Promise<Response>) & { ready?: Promise<void>; close(): Promise<void> } {
+  const dedicatedProjectId = opts.dedicatedProjectId;
   const installedProjectRun = opts.installedProjectRun === undefined
     ? undefined
     : parseExecutorInstallation(getExecutorProjectRunInstallSchema(), opts.installedProjectRun);
@@ -1241,6 +1244,7 @@ export function createVeryfrontHandler(
             requestContext: reqCtx,
             isProxyMode,
             allowHostProjectCodeExecution: opts.allowHostProjectCodeExecution,
+            dedicatedProjectId,
             proxyTrust: { proxyTrusted },
             securityConfig: securityLoader.getSecurityConfig(),
             debug: isDebugEnabled(),

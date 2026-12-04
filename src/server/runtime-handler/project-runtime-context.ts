@@ -119,6 +119,8 @@ export interface ResolveProjectRuntimeContextInput {
   isProxyMode: boolean;
   /** Host-owned capability for dedicated single-project runtime execution. */
   allowHostProjectCodeExecution?: boolean;
+  /** Project the operator pinned this runtime to, fixed when the server starts. */
+  dedicatedProjectId?: string;
   proxyTrust: {
     proxyTrusted: boolean | undefined;
   };
@@ -536,6 +538,7 @@ export async function resolveProjectRuntimeContext(
     routeRegistry: input.routeRegistry,
     isLocalProject: adapterRes.isLocalProject,
     allowHostProjectCodeExecution: input.allowHostProjectCodeExecution,
+    dedicatedProjectId: input.dedicatedProjectId,
     isProxyMode: input.isProxyMode,
     moduleServerUrl: input.moduleServerUrl,
     environmentId: input.environmentId ?? input.headers.environmentId,

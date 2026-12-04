@@ -118,6 +118,7 @@ import {
 } from "#veryfront/internal-agents/request-body.ts";
 import {
   AgentRunAlreadyExistsError,
+  AgentRunSessionManager,
   agentRunSessionManager,
 } from "#veryfront/internal-agents/session-manager.ts";
 import {
@@ -213,6 +214,19 @@ import type {
 } from "#veryfront/platform/adapters/base.ts";
 import { createRunScopedProviderReplayCheckpointPersister } from "#veryfront/internal-agents/provider-replay-checkpoint-persister.ts";
 import { getAgentRuntimeMarkdownDiscoveryPaths } from "#veryfront/discovery/project-discovery-config.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
+import {
+  type AdmittedDispatch,
+  cancelBody,
+  claimAccountAgentDispatchAdmission,
+  type ClaimRunAdmission,
+  type DeadlineGuard,
+  ownFunction,
+  requireAdmittedDispatch,
+  sameProjectId,
+  servesAccountAgentProtocolV2,
+} from "./account-agent-protocol.ts";
 
 export interface AgentStreamHandlerDeps
   extends RuntimeAgentDiscoveryDeps, RuntimeAgentStreamExecutionDeps {
@@ -225,6 +239,7 @@ export interface AgentStreamHandlerDeps
   verifyRunTerminalToken?: (
     input: { token: string; projectId: string; runId: string },
   ) => Promise<boolean>;
+  claimRunAdmission?: ClaimRunAdmission;
 }
 
 type AgentSourceTargetIdentity = Pick<
@@ -275,6 +290,32 @@ const FSAdapterWrapperPrototype = FSAdapterWrapper.prototype;
 const FSAdapterWrapperRunWithContext = FSAdapterWrapperPrototype.runWithContext;
 const MultiProjectFSAdapterPrototype = MultiProjectFSAdapter.prototype;
 const MultiProjectFSAdapterRunWithContext = MultiProjectFSAdapterPrototype.runWithContext;
+const SessionManagerPrototype = AgentRunSessionManager.prototype;
+const SessionManagerCancelRun = SessionManagerPrototype.cancelRun;
+
+/**
+ * Bind run cancellation before project code runs. The host session manager
+ * uses its class method captured at load, so a project that replaces
+ * `cancelRun` on the shared instance cannot keep a run alive past its deadline.
+ */
+export function captureRunCanceller(
+  sessionManager: AgentStreamHandlerDeps["sessionManager"],
+): (runId: string) => void {
+  if (
+    IntrinsicReflectApply(ObjectPrototypeIsPrototypeOf, SessionManagerPrototype, [sessionManager])
+  ) {
+    return (runId) => {
+      IntrinsicReflectApply(SessionManagerCancelRun, sessionManager, [runId]);
+    };
+  }
+  const cancelRun = sessionManager.cancelRun;
+  return (runId) => {
+    IntrinsicReflectApply(cancelRun, sessionManager, [runId]);
+  };
+}
+
+/** The shared manager's canceller, bound at load before any project code runs. */
+const cancelSharedManagerRun = captureRunCanceller(agentRunSessionManager);
 
 /** VeryfrontError.cause is `unknown` and is often a plain string. */
 function describeErrorCause(cause: unknown): string | undefined {
@@ -1158,6 +1199,10 @@ function knownAgentStreamFailureResponse(
     return builder.json({ error: error.message }, 409);
   }
 
+  if (error instanceof BrokerIngressError) {
+    return builder.json({ error: error.errorCode }, error.status);
+  }
+
   if (
     (error instanceof Error && error.name === "ZodError") ||
     error instanceof RuntimeAgentIngressCredentialConflictError
@@ -1719,8 +1764,13 @@ export class AgentStreamHandler extends BaseHandler {
     ],
   };
 
+  readonly #cancelRun: (runId: string) => void;
+
   constructor(private readonly deps: AgentStreamHandlerDeps = defaultDeps) {
     super();
+    this.#cancelRun = deps.sessionManager === agentRunSessionManager
+      ? cancelSharedManagerRun
+      : captureRunCanceller(deps.sessionManager);
   }
 
   private withAgentSourceContext<T>(
@@ -1765,6 +1815,9 @@ export class AgentStreamHandler extends BaseHandler {
     // released when its response ends, or here if no response takes them over.
     const platformSources = createRemoteToolSourceOwner();
     let platformSourcesReleaseDeferred = false;
+    // Work the deadline cut off keeps its sources until it settles.
+    let racedWorkPending = false;
+    let deadlineGuard: DeadlineGuard | undefined;
     const releasePlatformSources = () => {
       platformSources.dispose().catch((cleanupError: unknown) => {
         logger.warn("Platform MCP session cleanup failed", {
@@ -1849,6 +1902,76 @@ export class AgentStreamHandler extends BaseHandler {
         })()
         : undefined;
       assertNamedSourceCredential(payload, apiAuthToken);
+      // Protocol version 2: consume the single-use dispatch admission while the
+      // event cursor still equals the API's acknowledged position, before any
+      // discovery, tool or model call.
+      // A same-project publication carries only its exact entrypoint. Managed
+      // recovery is admitted by its own recovery claim, not this one.
+      // Branch runs that select an exact entrypoint are not publications.
+      const isPublicationDispatch = payload.sourceProject !== undefined ||
+        (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
+      const cancelStartedRun = this.#cancelRun;
+      let admittedDispatch: AdmittedDispatch | undefined;
+      if (
+        isPublicationDispatch && !payload.managedRecoveryAdmission &&
+        servesAccountAgentProtocolV2(ctx, terminalProjectId)
+      ) {
+        admittedDispatch = requireAdmittedDispatch(
+          await claimAccountAgentDispatchAdmission({
+            // The run's credentials go only to the host-owned API, never to an
+            // address a project environment file supplied.
+            apiUrl: resolveHostOwnedSourceApiBaseUrl(),
+            authToken: payload.credentials?.authToken ?? "",
+            terminalToken,
+            projectId: terminalProjectId,
+            runId: payload.runId,
+            sourceIsBranch: payload.agentSource.type === "branch",
+            crossProjectWithoutInference: payload.sourceProject !== undefined &&
+              !sameProjectId(terminalProjectId, payload.sourceProject.projectId) &&
+              !payload.credentials?.inferenceAuthToken,
+            crossProjectWithoutSource: payload.sourceProject !== undefined &&
+              !sameProjectId(terminalProjectId, payload.sourceProject.projectId) &&
+              !sourceAuthToken,
+            persistence: projectEventPersistence,
+            deadlineAt: payload.effectiveDeadlineAt,
+            signal: req.signal,
+            claim: ownFunction<ClaimRunAdmission>(this.deps, "claimRunAdmission"),
+          }),
+        );
+        // From admission on, the signed deadline cancels the run and aborts
+        // preparation, even while config or discovery never settles.
+        // The control-plane request ending stops preparation the same way.
+        deadlineGuard = admittedDispatch.armDeadline(
+          () => cancelStartedRun(payload.runId),
+          req.signal,
+        );
+      }
+      const preparationSignal = deadlineGuard
+        ? joinPrivateAbortSignals(req.signal, deadlineGuard.signal)
+        : req.signal;
+      // A module already evaluating cannot be interrupted. Every later import,
+      // registry commit and execution step asserts the guard, and the abandoned
+      // work keeps its resources until it settles.
+      const discardResponse = (response: Response) => {
+        try {
+          cancelBody(response);
+        } catch (error) {
+          logger.warn("Unused agent stream response could not be cancelled", {
+            runId: payload.runId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      };
+      const raceDeadline = (work: Promise<HandlerResult>): Promise<HandlerResult> => {
+        if (!deadlineGuard) return work;
+        racedWorkPending = true;
+        return deadlineGuard.race(work, (result, dropped) => {
+          racedWorkPending = false;
+          if (!dropped) return;
+          if (result?.response) discardResponse(result.response);
+          releasePlatformSources();
+        });
+      };
       // Shared execution receives the control plane's run-bound invocation
       // credential for the consuming project. The source credential only reads
       // its pinned release: agent source, and the framework knowledge tool's
@@ -1897,6 +2020,10 @@ export class AgentStreamHandler extends BaseHandler {
         pendingRecovery = { runId: payload.runId, session: reservedRecovery };
       }
       const assertRecoveryActive = async () => {
+        // An admitted publication must still be inside its signed deadline
+        // at every startup step until execution begins.
+        admittedDispatch?.assertBeforeDeadline();
+        deadlineGuard?.assertActive();
         reservedRecovery?.signal.throwIfAborted();
         await reservedRecovery?.lifetime.assertCurrent();
         reservedRecovery?.signal.throwIfAborted();
@@ -2145,38 +2272,50 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        let response = withResponseCleanup(
-          await executeStream(),
-          releasePlatformSources,
-          req.signal,
-        );
-        if (isSuccessfulAgentEventStream(response)) {
-          response = setResponseHeaders(response, [
-            [RUNTIME_ID_HEADER, runtimeIdentity.id],
-            [RUNTIME_NAME_HEADER, runtimeNameHeader],
-            [RUNTIME_MODE_HEADER, runtimeIdentity.mode],
-          ]);
+        const started = await executeStream();
+        let response = started;
+        try {
+          // A deadline cancellation that landed before the run was registered
+          // is repeated once the run exists; the guard then lives with the body.
+          deadlineGuard?.repeatCancellation();
+          response = withResponseCleanup(started, releasePlatformSources, req.signal);
+          if (deadlineGuard) {
+            const guard = deadlineGuard;
+            response = withResponseCleanup(response, () => guard.stop(), req.signal);
+          }
+          if (isSuccessfulAgentEventStream(response)) {
+            response = setResponseHeaders(response, [
+              [RUNTIME_ID_HEADER, runtimeIdentity.id],
+              [RUNTIME_NAME_HEADER, runtimeNameHeader],
+              [RUNTIME_MODE_HEADER, runtimeIdentity.mode],
+            ]);
+          }
+          logger.info("Internal agent stream response created", {
+            runId: payload.runId,
+            threadId: payload.threadId,
+            agentId: payload.agentId,
+            projectId: projectScopedContext.projectId,
+            projectSlug: projectScopedContext.projectSlug,
+          });
+          const runtimeOwnerInvokeUrl = await this.deps.resolveRuntimeOwnerInvokeUrl?.(req) ??
+            null;
+          const responseWithOwner = runtimeOwnerInvokeUrl
+            ? setResponseHeaders(response, [[
+              RUNTIME_OWNER_INVOKE_URL_HEADER,
+              runtimeOwnerInvokeUrl,
+            ]])
+            : response;
+          // The response body now owns the release and the deadline guard.
+          platformSourcesReleaseDeferred = true;
+          return this.respond(
+            applyBuilderHeaders(responseWithOwner, builder.headers),
+          );
+        } catch (error) {
+          // No caller receives this run's response, so stop what was started.
+          if (isSuccessfulAgentEventStream(started)) cancelStartedRun(payload.runId);
+          discardResponse(response);
+          throw error;
         }
-        logger.info("Internal agent stream response created", {
-          runId: payload.runId,
-          threadId: payload.threadId,
-          agentId: payload.agentId,
-          projectId: projectScopedContext.projectId,
-          projectSlug: projectScopedContext.projectSlug,
-        });
-        const runtimeOwnerInvokeUrl = await this.deps.resolveRuntimeOwnerInvokeUrl?.(req) ??
-          null;
-        const responseWithOwner = runtimeOwnerInvokeUrl
-          ? setResponseHeaders(response, [[
-            RUNTIME_OWNER_INVOKE_URL_HEADER,
-            runtimeOwnerInvokeUrl,
-          ]])
-          : response;
-        // The response body now owns the release.
-        platformSourcesReleaseDeferred = true;
-        return this.respond(
-          applyBuilderHeaders(responseWithOwner, builder.headers),
-        );
       };
 
       let sharedRegistryScope: string | null = null;
@@ -2210,7 +2349,7 @@ export class AgentStreamHandler extends BaseHandler {
                     : {}),
                 },
                 sourceAuthToken,
-                req.signal,
+                preparationSignal,
               );
               await assertRecoveryActive();
               const guardedSourceConfig = payload.agentSource.type === "branch"
@@ -2332,12 +2471,14 @@ export class AgentStreamHandler extends BaseHandler {
         }
       };
       if (!payload.sourceProject || !executionProject) {
-        return payload.agentEntrypoint
-          ? await runWithRegistryScopeNamespace(
-            createInvocationNamespace(),
-            runWithInvocationCleanup,
-          )
-          : await runWithAgentSourceContext();
+        return await raceDeadline(
+          payload.agentEntrypoint
+            ? runWithRegistryScopeNamespace(
+              createInvocationNamespace(),
+              runWithInvocationCleanup,
+            )
+            : runWithAgentSourceContext(),
+        );
       }
       // Evaluated modules may capture credentials or environment values. Never
       // reuse ordinary source-project closures or another invocation's closures.
@@ -2351,17 +2492,20 @@ export class AgentStreamHandler extends BaseHandler {
           environmentName: executionProject.runtimeTargetEnvironmentName ?? null,
         }, () => runWithProjectEnv({}, runWithInvocationCleanup));
       const knowledgeSource = sharedAgentKnowledgeSource(payload, sourceAuthToken);
-      return await runWithRegistryScopeNamespace(
+      return await raceDeadline(runWithRegistryScopeNamespace(
         createInvocationNamespace(),
         () =>
           knowledgeSource
             ? runWithHostedKnowledgeSource(knowledgeSource, runInExecutionProject)
             : runInExecutionProject(),
-      );
+      ));
     } catch (error_) {
       return this.respondToStreamFailure(error_, req, ctx, builder);
     } finally {
-      if (!platformSourcesReleaseDeferred) releasePlatformSources();
+      if (!platformSourcesReleaseDeferred) {
+        if (!racedWorkPending) releasePlatformSources();
+        deadlineGuard?.stop();
+      }
       if (pendingRecovery) {
         const { runId, session } = pendingRecovery;
         this.deps.sessionManager.cancelRun(runId, session.signal);
