@@ -239,7 +239,12 @@ export function __bindHostResponseAccessorsForTests(response: Response): Respons
   return bindHostResponseAccessors(response);
 }
 
-function bindHostResponseAccessors(response: Response): Response {
+/**
+ * Pin a host-owned response's body, headers, ok, status and statusText as own
+ * properties read through the native getters now, so later changes project
+ * code makes to Response.prototype cannot hide or rewrite them.
+ */
+export function bindHostResponseAccessors(response: Response): Response {
   // Promise resolution reads then before returning the authenticated response.
   IntrinsicReflectApply(ObjectDefineProperty, Object, [
     response,
