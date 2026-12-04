@@ -1,3 +1,4 @@
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
 /** Host-only bounded retrieval for authenticated native project and shared-source invocations. @internal */
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-extensions.ts";
@@ -546,6 +547,10 @@ export async function prepareHostedKnowledgeLookup(
     const documentInput = documentInputSchema();
     const selectorInput = callerSelectorSchema();
     const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
+    const cursors = createPrivateMap<
+      string,
+      { query: string; limit: number; shard_count: number; shard_index: number }
+    >();
     return async (input, scope, signal) => {
       if (expiresAt <= dateNow() / 1000 || !selectorInput.safeParse(scope).success) {
         throw new Error("Hosted knowledge binding does not support this selector");
@@ -578,11 +583,36 @@ export async function prepareHostedKnowledgeLookup(
           },
       );
       if (!parsed.success) throw new Error("Invalid bounded hosted knowledge input");
-      const request = exactDocument ? parsed.data : { ...parsed.data, limit: input.limit ?? 8 };
+      const cursor = "cursor" in parsed.data ? parsed.data.cursor : undefined;
+      const known = cursor ? cursors.get(cursor) : undefined;
       if (
-        request.shard_index !== undefined &&
-        (exactDocument || input.cursor === undefined || request.shard_count !== undefined) &&
-        request.shard_index >= (request.shard_count ?? 1)
+        known && parsed.data.query !== undefined &&
+        privateTextTrim(parsed.data.query) !== known.query
+      ) {
+        throw new Error("Invalid bounded hosted knowledge cursor query");
+      }
+      // The API restores these fields from its sealed cursor, even when repeated input differs.
+      const expected = {
+        query: exactDocument
+          ? privateTextTrim(parsed.data.query ?? "") || normalizeHostedDocumentPath(String(path))
+          : parsed.data.query === undefined
+          ? known?.query ?? (cursor ? undefined : "")
+          : privateTextTrim(parsed.data.query),
+        limit: exactDocument
+          ? undefined
+          : cursor
+          ? known?.limit
+          : ("limit" in parsed.data ? parsed.data.limit : undefined) ?? 8,
+        shard_count: cursor ? known?.shard_count : parsed.data.shard_count ?? 1,
+        shard_index: cursor ? known?.shard_index : parsed.data.shard_index ?? 0,
+      };
+      const request = exactDocument ? parsed.data : {
+        ...parsed.data,
+        query: parsed.data.query === undefined ? undefined : privateTextTrim(parsed.data.query),
+        limit: ("limit" in parsed.data ? parsed.data.limit : undefined) ?? (cursor ? undefined : 8),
+      };
+      if (
+        expected.shard_index !== undefined && expected.shard_index >= (expected.shard_count ?? 8)
       ) {
         throw new Error("Invalid bounded hosted knowledge shard");
       }
@@ -659,8 +689,14 @@ export async function prepareHostedKnowledgeLookup(
         phase = "pagination";
         const result = parsedOutput.data;
         if (
+          (expected.query !== undefined && result.query !== expected.query) ||
+          (expected.limit !== undefined && "limit" in result && result.limit !== expected.limit) ||
+          (expected.shard_count !== undefined &&
+            result.shard.shard_count !== expected.shard_count) ||
+          (expected.shard_index !== undefined &&
+            result.shard.shard_index !== expected.shard_index) ||
           result.returned !== result.data.length ||
-          (!exactDocument && "limit" in result && result.returned > result.limit) ||
+          ("limit" in result && result.returned > result.limit) ||
           result.total_matches < result.returned ||
           result.page_info.self !== (input.cursor ?? null) ||
           result.page_info.next === input.cursor ||
@@ -675,6 +711,19 @@ export async function prepareHostedKnowledgeLookup(
             result.shard.shard_count !== (request.shard_count ?? 1) ||
             result.shard.shard_index !== (request.shard_index ?? 0))
         ) throw new Error("Invalid hosted document association");
+        if (!exactDocument && "limit" in result && result.page_info.next) {
+          // Opaque cursors are not decoded as authority. Retain only validated native echoes.
+          if (cursors.size >= 128) {
+            const oldest = cursors.keys().next();
+            if (!oldest.done) cursors.delete(oldest.value);
+          }
+          cursors.set(result.page_info.next, {
+            query: result.query,
+            limit: result.limit,
+            shard_count: result.shard.shard_count,
+            shard_index: result.shard.shard_index,
+          });
+        }
         return result;
       } catch {
         throw new Error(`Bounded hosted knowledge request failed (${phase})`);

@@ -54,7 +54,11 @@ Ordinary requests use projects/{signed-public-reference}/knowledge/search or
 or /document. Shared bodies always include the bound caller_selector; source,
 project and release locators never enter the body. Search keeps default limit8,
 maximum12, query<=500 and bounded opaque cursors/shards. Cursor continuations omit
-unspecified shard defaults so the API restores their sealed scope. Exact requests
+unspecified limit and shard defaults so the API restores their sealed scope. A private
+bounded cache of validated issued cursors checks native query and paging echoes;
+sealed paging values take precedence over repeated input, matching the API. Unknown
+cursors remain opaque and receive no inferred authority; their paging echoes are
+not inferred from ignored repeated fields, including after cache eviction. Exact requests
 carry the original safe relative path and optional <=4096-character display query;
 the API normalizes once. The SDK independently checks the once-normalized response
 association, preserves genuine empty noncanonical targets and actual scoped counts,
@@ -63,7 +67,10 @@ and never fabricates shard totals or postfilters a broader result.
 Only the boot-owned API origin receives credentials. Redirects fail closed through
 the origin-bound transport. Responses require JSON, exact success schemas and
 pagination association, with <=262144 decoded bytes and cancellation-aware reads.
-No response/error body is logged on refusal.
+No response/error body is logged on refusal. The bound selector and both credential
+expiries remain subordinate to the private run lifetime: settlement revokes inherited
+callbacks and aborts in-flight lookups. Native response bodies retain their legitimate
+callback scope until completion/cancellation; native run-stream terminal paths retire it.
 
 ## Evidence and remaining work
 
@@ -72,7 +79,8 @@ verifier, framework tools and managed/published stream handlers, with dedicated
 mock origin and exact request counts. They cover separate headers, strict source
 claims, both families, generation/source mismatches, header conflicts, one-use
 consumption, selector mutation, no legacy fallback, sealed cursor passthrough,
-raw exact-path normalization parity and either credential expiring during delivery.
+raw exact-path normalization parity, either credential expiring during delivery,
+combined shared cursor precedence and callback retirement.
 Current-source CI coverage includes this genuine integration suite.
 
 The API still builds eligible manifests internally. This change bounds SDK transfer;

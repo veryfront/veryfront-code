@@ -418,7 +418,6 @@ describe("verified hosted framework knowledge", () => {
       assertEquals(JSON.parse(String(init?.body)), {
         query: "returns",
         cursor: "opaque-signed-cursor",
-        limit: 8,
       });
       return Response.json({
         ...response,
@@ -641,6 +640,9 @@ describe("verified hosted framework knowledge", () => {
         ) {
           let calls = 0;
           let executed = false;
+          let releaseLate!: () => void;
+          const lateGate = new Promise<void>((resolve) => releaseLate = resolve);
+          let lateRead: Promise<unknown> | undefined;
           await withMockFetch(async (input, init) => {
             calls++;
             const request = new Request(input, init);
@@ -691,6 +693,7 @@ describe("verified hosted framework knowledge", () => {
                         "selector does not match",
                       );
                     }
+                    lateRead = lateGate.then(() => actual.execute({ query: "returns" }));
                     assertEquals(await actual.execute({ query: "returns" }), response);
                   } else {
                     await assertRejects(
@@ -739,7 +742,12 @@ describe("verified hosted framework knowledge", () => {
               context,
             );
             assertEquals(result.response?.status, 200);
-            await result.response?.text();
+            const streamedText = await result.response?.text();
+            if (!shared && credential === nativeToken) {
+              assertEquals(streamedText?.includes("Retrieved."), true);
+            }
+            releaseLate();
+            if (lateRead) await assertRejects(() => lateRead!, Error, "settled");
             assertEquals(executed, true);
             assertEquals(calls, !shared && credential === nativeToken ? 1 : 0);
           });
@@ -908,7 +916,6 @@ describe("bounded native custom knowledge", () => {
     assertEquals(requests, [{ query: "returns", limit: 8, caller_selector: selector }, {
       query: "returns",
       cursor: "sealed-native-cursor",
-      limit: 8,
       caller_selector: selector,
     }]);
   });
@@ -1483,7 +1490,6 @@ describe("shared credential and source boundaries", () => {
             query: "returns",
             cursor: "sealed-native-source-cursor",
             ...shard,
-            limit: 8,
             caller_selector: true,
           });
           return Response.json({
@@ -1828,6 +1834,389 @@ describe("shared child and cancellation isolation", () => {
         );
       });
       assertEquals(calls, 0);
+    });
+  });
+});
+
+describe("bounded framework review regressions", () => {
+  it("rejects response echoes that disagree with explicit request fields", async () => {
+    for (
+      const change of [
+        { query: "different" },
+        { limit: 8 },
+        { shard: { shard_index: 0, shard_count: 4, total_items: 1 } },
+        { shard: { shard_index: 2, shard_count: 3, total_items: 1 } },
+      ]
+    ) {
+      await withMockFetch(async () =>
+        new Response(
+          JSON.stringify({
+            ...response,
+            limit: 1,
+            shard: { shard_index: 2, shard_count: 4, total_items: 1 },
+            ...change,
+          }),
+          { headers: { "content-type": "application/json" } },
+        ), async () => {
+        const claims = await verified();
+        await assertRejects(() =>
+          runWithVerifiedHostedKnowledge(claims, () =>
+            tool().execute!({
+              query: "returns",
+              limit: 1,
+              shard_count: 4,
+              shard_index: 2,
+            }, {}))
+        );
+      });
+    }
+  });
+
+  it("retires an inherited callback when its native scope has settled", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    let inherited!: Promise<unknown>;
+    let sends = 0;
+    await withMockFetch(async () => {
+      sends++;
+      return new Response(JSON.stringify(response), {
+        headers: { "content-type": "application/json" },
+      });
+    }, async () => {
+      const claims = await verified();
+      runWithVerifiedHostedKnowledge(claims, () => {
+        inherited = gate.then(() => tool().execute!({ query: "returns" }, {}));
+      });
+      release();
+      await assertRejects(() => inherited);
+      assertEquals(sends, 0);
+    });
+  });
+
+  it("validates raw framework inputs before local or hosted dispatch", async () => {
+    for (
+      const input of [
+        { limit: 13 },
+        { shard_count: 9 },
+        { cursor: "x".repeat(13335) },
+        { query: " ".repeat(501) },
+        { query: 1 },
+        { unknown: true },
+      ]
+    ) {
+      const invalid = { query: "returns", ...input };
+      await assertRejects(async () => await tool().execute!(invalid, {}), Error, "Invalid bounded");
+      let sourceReads = 0;
+      await runWithHostedKnowledgeSource({
+        releaseId: "source-1",
+        knowledge: true,
+        listKnowledgeFiles: () => {
+          sourceReads++;
+          return Promise.resolve([]);
+        },
+      }, async () => {
+        await assertRejects(() => tool().execute(invalid), Error, "Invalid bounded");
+      });
+      assertEquals(sourceReads, 0);
+      let sends = 0;
+      await withMockFetch(() => {
+        sends++;
+        return Promise.resolve(Response.json(response));
+      }, async () => {
+        const claims = await verified();
+        await runWithVerifiedHostedKnowledge(claims, async () => {
+          await assertRejects(() => tool().execute(invalid), Error, "Invalid bounded");
+        });
+      });
+      assertEquals(sends, 0);
+    }
+  });
+});
+
+describe("bounded framework lifecycle and continuation", () => {
+  it("preserves opaque continuation defaults and binds locally issued cursor echoes", async () => {
+    let calls = 0;
+    await withMockFetch(async (_input, init) => {
+      const request = JSON.parse(String(init?.body));
+      calls++;
+      if (calls === 1) {
+        assertEquals(request, { query: "returns", limit: 1, shard_count: 4, shard_index: 2 });
+      } else assertEquals(request, { cursor: "issued", shard_index: 2 });
+      return Response.json({
+        ...response,
+        limit: 1,
+        shard: { shard_index: 2, shard_count: 4, total_items: 1 },
+        page_info: {
+          ...response.page_info,
+          self: calls === 1 ? null : "issued",
+          next: calls === 1 ? "issued" : null,
+        },
+        ...(calls === 3 ? { query: "changed" } : {}),
+      });
+    }, async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        const actual = tool();
+        await actual.execute({ query: "returns", limit: 1, shard_count: 4, shard_index: 2 });
+        await actual.execute({ cursor: "issued", shard_index: 2 });
+        await assertRejects(
+          () => actual.execute({ cursor: "issued", shard_index: 2 }),
+          Error,
+          "pagination",
+        );
+      });
+    });
+    assertEquals(calls, 3);
+  });
+
+  it("keeps body callbacks alive then retires callbacks after response completion", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    let late!: Promise<unknown>;
+    let sends = 0;
+    await withMockFetch(async () => {
+      sends++;
+      return Response.json(response);
+    }, async () => {
+      const claims = await verified();
+      const streamed = await runWithVerifiedHostedKnowledge(claims, async () => {
+        late = gate.then(() => tool().execute({ query: "returns" }));
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await tool().execute({ query: "returns" });
+              controller.enqueue(new TextEncoder().encode("done"));
+              controller.close();
+            },
+          }, { highWaterMark: 0 }),
+        );
+      });
+      assertEquals(sends, 0);
+      assertEquals(await streamed.text(), "done");
+      assertEquals(sends, 1);
+      release();
+      await assertRejects(() => late, Error, "settled");
+      assertEquals(sends, 1);
+    });
+  });
+
+  it("retires an in-flight inherited request when the owner settles", async () => {
+    let started!: () => void;
+    const began = new Promise<void>((resolve) => started = resolve);
+    let pending!: Promise<unknown>;
+    await withMockFetch((_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        started();
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }), async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        pending = tool().execute({ query: "returns" });
+        // Observe the rejection before settlement aborts the private request.
+        void pending.catch(() => {});
+        await began;
+      });
+      await assertRejects(() => pending, Error, "transport");
+    });
+  });
+});
+
+describe("bounded response retirement", () => {
+  it("retires capability after cancellation, body failure and an empty native response", async () => {
+    for (const ending of ["cancel", "failure", "empty"] as const) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => release = resolve);
+      let late!: Promise<unknown>;
+      let sends = 0;
+      await withMockFetch(() => {
+        sends++;
+        return Promise.resolve(Response.json(response));
+      }, async () => {
+        const claims = await verified();
+        const result = runWithVerifiedHostedKnowledge(claims, () => {
+          late = gate.then(() => tool().execute({ query: "returns" }));
+          return ending === "empty" ? new Response(null) : new Response(
+            new ReadableStream({
+              pull() {
+                if (ending === "failure") throw new Error("synthetic body failure");
+              },
+            }, { highWaterMark: 0 }),
+          );
+        });
+        if (ending === "cancel") await result.body!.cancel();
+        if (ending === "failure") {
+          await assertRejects(() => result.text(), Error, "synthetic body failure");
+        }
+        release();
+        await assertRejects(() => late, Error, "settled");
+        assertEquals(sends, 0);
+      });
+    }
+  });
+});
+
+describe("source-backed cursor precedence", () => {
+  it("retains the issued query/limit/shard when continuation repeats ignored paging fields", async () => {
+    let calls = 0;
+    await withMockFetch(async () => {
+      calls++;
+      return Response.json({
+        ...response,
+        limit: 1,
+        shard: { shard_index: 2, shard_count: 4, total_items: 1 },
+        page_info: {
+          ...response.page_info,
+          self: calls === 1 ? null : "sealed-continuation",
+          next: calls === 1 ? "sealed-continuation" : null,
+        },
+      });
+    }, async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        const actual = tool();
+        await actual.execute({ query: "returns", limit: 1, shard_count: 4, shard_index: 2 });
+        const continued = await actual.execute({
+          cursor: "sealed-continuation",
+          query: "returns",
+          limit: 12,
+          shard_count: 1,
+          shard_index: 7,
+        });
+        assertEquals(continued.limit, 1);
+        assertEquals(continued.shard.shard_index, 2);
+        assertEquals(continued.shard.shard_count, 4);
+        await assertRejects(
+          () => actual.execute({ cursor: "sealed-continuation", query: "different" }),
+          Error,
+        );
+      });
+    });
+  });
+});
+
+describe("combined shared capability lifecycle and cursor binding", () => {
+  it("preserves source credentials, selector and native paging precedence then revokes inherited callbacks", async () => {
+    await withSharedHost(async () => {
+      let calls = 0;
+      const selector = { "knowledge/allowed/**": true };
+      const execution = sharedExecutionToken();
+      const source = sharedSourceToken();
+      await withMockFetch(async (input, init) => {
+        calls++;
+        const request = new Request(input, init);
+        assertEquals(
+          new URL(request.url).pathname,
+          `/runs/${sharedIds.canonical}/knowledge/search`,
+        );
+        assertEquals(request.headers.get("authorization"), `Bearer ${execution}`);
+        assertEquals(request.headers.get("x-veryfront-source-authorization"), `Bearer ${source}`);
+        const body = await request.json();
+        assertEquals(body.caller_selector, selector);
+        if (calls === 2) {
+          assertEquals(body.limit, 12);
+          assertEquals(body.shard_count, 1);
+          assertEquals(body.shard_index, 7);
+        }
+        return Response.json({
+          ...response,
+          limit: 1,
+          shard: { shard_index: 2, shard_count: 4, total_items: 180 },
+          page_info: {
+            self: body.cursor ?? null,
+            first: null,
+            next: calls === 1 ? "shared-issued" : null,
+            prev: null,
+          },
+        });
+      }, async () => {
+        const claims = await verifyShared(sharedBody(execution, source, selector));
+        let late: (() => Promise<unknown>) | undefined;
+        await runWithVerifiedHostedKnowledge(claims, async () => {
+          const actual = createAgentKnowledgeTool({
+            id: "agent-1",
+            system: "Test",
+            knowledge: selector,
+          });
+          if (!actual) throw new Error("Missing shared tool");
+          await actual.execute({ query: "returns", limit: 1, shard_count: 4, shard_index: 2 });
+          const continued = await actual.execute({
+            cursor: "shared-issued",
+            limit: 12,
+            shard_count: 1,
+            shard_index: 7,
+          });
+          assertEquals(continued.limit, 1);
+          assertEquals(continued.shard.shard_index, 2);
+          await assertRejects(
+            () => actual.execute({ cursor: "shared-issued", query: "different" }),
+            Error,
+          );
+          // Preserve the actual inherited ALS context, rather than calling from an unrelated scope.
+          let release!: () => void;
+          const gate = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          const delayed = gate.then(() => actual.execute({ query: "returns" }));
+          late = () => {
+            release();
+            return delayed;
+          };
+        }, selector);
+        if (!late) throw new Error("Missing inherited callback");
+        await assertRejects(late, Error, "settled");
+      });
+      assertEquals(calls, 2);
+    });
+  });
+});
+
+describe("unknown and evicted sealed cursor precedence", () => {
+  it("leaves paging echoes to the API for uncached project and shared continuations", async () => {
+    await withSharedHost(async () => {
+      for (const shared of [false, true]) {
+        let calls = 0;
+        await withMockFetch(async (_input, init) => {
+          calls++;
+          const body = JSON.parse(String(init?.body));
+          return Response.json({
+            ...response,
+            limit: 1,
+            shard: { shard_index: 2, shard_count: 4, total_items: 180 },
+            page_info: {
+              self: body.cursor ?? null,
+              first: null,
+              next: body.cursor ? null : `issued-${calls}`,
+              prev: null,
+            },
+          });
+        }, async () => {
+          const claims = shared ? await verifyShared(sharedBody()) : await verified();
+          await runWithVerifiedHostedKnowledge(claims, async () => {
+            const actual = tool();
+            const continuation = {
+              query: "returns",
+              cursor: "unknown-sealed",
+              limit: 12,
+              shard_count: 1,
+              shard_index: 7,
+            };
+            const unknown = await actual.execute(continuation);
+            assertEquals(unknown.limit, 1);
+            for (let i = 0; i < 129; i++) {
+              await actual.execute({ query: "returns", limit: 1, shard_count: 4, shard_index: 2 });
+            }
+            // issued-2 has been evicted from the bounded 128-entry cache.
+            const evicted = await actual.execute({ ...continuation, cursor: "issued-2" });
+            assertEquals(evicted.shard.shard_index, 2);
+            await assertRejects(
+              () => actual.execute({ ...continuation, query: "different" }),
+              Error,
+              "pagination",
+            );
+          });
+        });
+        assertEquals(calls, 132);
+      }
     });
   });
 });
