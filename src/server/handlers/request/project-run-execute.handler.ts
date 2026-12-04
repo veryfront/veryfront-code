@@ -203,6 +203,7 @@ import {
   runWithProjectRunInferenceCredential,
 } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
+import { ProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import type { ConversationRunChunkMirror } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
 import {
   createDurableRunEventSink,
@@ -503,7 +504,10 @@ export interface ProjectRunExecuteResponse {
    * `{ size_bytes, limit_bytes }` for `OUTPUT_TOO_LARGE`.
    */
   error_detail?: unknown;
-  /** The task threw a RetryableError; the API may start another attempt. */
+  /**
+   * The task threw a RetryableError, or a knowledge ingest failed only on a
+   * transient provider error; the API may start another attempt.
+   */
   retryable?: true;
   duration_ms?: number;
   artifacts?: unknown[];
@@ -5043,6 +5047,23 @@ function resolveRuntimeOwnershipCanonicalBranchId(
   return null;
 }
 
+const MAX_PROVIDER_FAILURE_CAUSE_DEPTH = 8;
+
+/**
+ * True only when the nearest provider error in the cause chain is one the
+ * provider classified as transient (rate limit, overload, timeout). Policy
+ * refusals, 4xx rejections and every non-provider failure stay terminal.
+ */
+function isRetryableProviderFailure(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < MAX_PROVIDER_FAILURE_CAUSE_DEPTH; depth++) {
+    if (!(current instanceof Error)) return false;
+    if (current instanceof ProviderError) return current.retryable === true;
+    current = getOwnDataProperty(current as unknown as Record<string, unknown>, "cause");
+  }
+  return false;
+}
+
 function knowledgeIngestFailureMessage(failedCount: number, ingestedCount: number): string | null {
   if (failedCount > 0) {
     return `${failedCount} knowledge source${failedCount === 1 ? "" : "s"} failed`;
@@ -5297,6 +5318,17 @@ async function executeKnowledgeIngestRun(input: {
     input.signal.throwIfAborted();
     input.onExecutionOwned?.();
     const progressBridge = createKnowledgeRuntimeProgressBridge();
+    // Each source indexes at most once, so this counts sources that failed on
+    // a transient provider error while embedding.
+    let retryableIndexFailures = 0;
+    const indexSource: typeof indexKnowledgeDocument = async (indexInput) => {
+      try {
+        return await indexCanonical(indexInput);
+      } catch (error) {
+        if (isRetryableProviderFailure(error)) retryableIndexFailures++;
+        throw error;
+      }
+    };
     const results = await (async () => {
       try {
         return await ingestResolvedSources(collection.sources, options, {
@@ -5334,7 +5366,7 @@ async function executeKnowledgeIngestRun(input: {
               outputDestination,
               input.signal,
             ),
-          indexKnowledgeDocument: indexCanonical,
+          indexKnowledgeDocument: indexSource,
           uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
             storageKind === "binary"
               ? putBinaryKnowledgeAsset({
@@ -5374,6 +5406,10 @@ async function executeKnowledgeIngestRun(input: {
     });
     const failedCount = result.summary.failed_count;
     const ingestedCount = result.summary.ingested_count;
+    // Retry only when every failed source failed on a transient provider error.
+    // A retry finds each published document by its source and republishes it
+    // against its current version, so attempts converge on one document.
+    const retryable = failedCount > 0 && retryableIndexFailures === failedCount;
 
     return {
       success: failedCount === 0 && ingestedCount > 0,
@@ -5381,6 +5417,7 @@ async function executeKnowledgeIngestRun(input: {
       error: knowledgeIngestFailureMessage(failedCount, ingestedCount),
       logs: logLines.length > 0 ? logLines.join("\n") : null,
       duration_ms: Date.now() - startedAt,
+      ...(retryable ? { retryable: true as const } : {}),
     };
   } catch (error) {
     input.signal.throwIfAborted();
@@ -5389,6 +5426,7 @@ async function executeKnowledgeIngestRun(input: {
       error: errorMessage(error),
       logs: logLines.length > 0 ? logLines.join("\n") : null,
       duration_ms: Date.now() - startedAt,
+      ...(isRetryableProviderFailure(error) ? { retryable: true as const } : {}),
     };
   } finally {
     await Deno.remove(outputDir, { recursive: true }).catch(() => undefined);

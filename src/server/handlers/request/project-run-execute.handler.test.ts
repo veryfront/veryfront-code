@@ -3726,7 +3726,14 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
   }
 
-  for (const failure of ["authority", "provider", "version_conflict"] as const) {
+  for (
+    const failure of [
+      "authority",
+      "provider",
+      "provider_overloaded",
+      "version_conflict",
+    ] as const
+  ) {
     it(`fails existing canonical indexing visibly on ${failure}`, async () => {
       const content = "---\ntype: knowledge\n---\nSearchable topic";
       const checksum = await computeHash(content);
@@ -3780,10 +3787,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             (url.endsWith("/embeddings") || url.endsWith(":embedContent") ||
               url.endsWith(":batchEmbedContents"))
           ) {
-            if (failure === "provider") {
+            if (failure === "provider" || failure === "provider_overloaded") {
               return Response.json({
                 error: { message: "Provider unavailable", type: "provider_error" },
-              }, { status: 401 });
+              }, { status: failure === "provider" ? 401 : 503 });
             }
             return canonicalKnowledgeIndexResponse(url, init)!;
           }
@@ -3815,14 +3822,24 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           ? "managed run inference credential"
           : failure === "provider"
           ? "status 401"
+          : failure === "provider_overloaded"
+          ? "status 503"
           : "409",
       );
       assertEquals(commits, failure === "version_conflict" ? 1 : 0);
+      // Only a transient provider failure lets the control plane start another attempt.
+      assertEquals(payload.retryable, failure === "provider_overloaded" ? true : undefined);
     });
   }
 
-  for (const inferenceAvailable of [false, true]) {
-    it(`fails default knowledge indexing visibly when ${inferenceAvailable ? "the provider rejects" : "managed inference authority is absent"}`, async () => {
+  for (
+    const { inferenceAvailable, providerStatus } of [
+      { inferenceAvailable: false, providerStatus: 401 },
+      { inferenceAvailable: true, providerStatus: 401 },
+      { inferenceAvailable: true, providerStatus: 503 },
+    ]
+  ) {
+    it(`fails default knowledge indexing visibly when ${inferenceAvailable ? `the provider rejects with ${providerStatus}` : "managed inference authority is absent"}`, async () => {
       const body = {
         runId: "run_index_unavailable",
         kind: "task",
@@ -3844,6 +3861,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         },
       );
       let publications = 0;
+      let publishedContent = "";
       let indexCommits = 0;
       let cursor = 0;
       const publishedChecksums = new Map<string, string>();
@@ -3888,13 +3906,14 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             );
             return Response.json({
               error: { message: "Embedding provider unavailable", type: "provider_error" },
-            }, { status: 401 });
+            }, { status: providerStatus });
           }
           if (url.endsWith("/index")) {
             indexCommits++;
             throw new Error("Unavailable index must not commit");
           }
           publications++;
+          publishedContent = String(requestJsonBody(init)?.content);
           return await canonicalKnowledgePublicationResponse(
             "knowledge/topic.md",
             init,
@@ -3919,10 +3938,16 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       );
       assertStringIncludes(
         payload.result.failed[0].message,
-        inferenceAvailable ? "status 401" : "managed run inference credential",
+        inferenceAvailable ? `status ${providerStatus}` : "managed run inference credential",
       );
       assertEquals(publications, 1);
       assertEquals(indexCommits, 0);
+      // Only a transient provider failure lets the control plane start another attempt.
+      assertEquals(payload.retryable, providerStatus === 503 ? true : undefined);
+      // The generated document points at the project upload, not the runtime's download copy.
+      assertStringIncludes(publishedContent, '\nresource: "uploads/topic.txt"\n');
+      assertStringIncludes(publishedContent, '\nsource: "topic.txt"\n');
+      assertEquals(publishedContent.includes("veryfront-knowledge-run-"), false);
     });
   }
 
