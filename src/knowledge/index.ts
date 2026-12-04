@@ -1,4 +1,3 @@
-import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 /**
  * Project knowledge retrieval helpers.
  *
@@ -22,6 +21,7 @@ export {
   type OkfDocumentInspection,
 } from "./okf-document.ts";
 
+import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
