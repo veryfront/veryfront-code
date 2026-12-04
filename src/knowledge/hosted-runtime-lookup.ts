@@ -591,7 +591,8 @@ export async function prepareHostedKnowledgeLookup(
       ) {
         throw new Error("Invalid bounded hosted knowledge cursor query");
       }
-      // The API restores these fields from its sealed cursor, even when repeated input differs.
+      // The API restores paging from its sealed cursor even when repeated input differs.
+      // An unknown/evicted opaque cursor cannot provide a locally trusted paging tuple.
       const expected = {
         query: exactDocument
           ? privateTextTrim(parsed.data.query ?? "") || normalizeHostedDocumentPath(String(path))

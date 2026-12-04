@@ -2220,3 +2220,91 @@ describe("unknown and evicted sealed cursor precedence", () => {
     });
   });
 });
+
+describe("uncached sealed cursor precedence", () => {
+  it("leaves unknown cursor paging resolution to the native API", async () => {
+    let sends = 0;
+    await withMockFetch(async (_input, init) => {
+      sends++;
+      const request = JSON.parse(String(init?.body));
+      return Response.json({
+        ...response,
+        limit: 1,
+        shard: { shard_index: 2, shard_count: 4, total_items: 1 },
+        page_info: { ...response.page_info, self: request.cursor },
+      });
+    }, async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        const actual = tool();
+        const continued = await actual.execute({
+          cursor: "unknown-sealed",
+          query: "returns",
+          limit: 12,
+          shard_count: 1,
+          shard_index: 7,
+        });
+        assertEquals(continued.limit, 1);
+        assertEquals(continued.shard, { shard_index: 2, shard_count: 4, total_items: 1 });
+        await assertRejects(
+          () => actual.execute({ cursor: "unknown-sealed", query: "different" }),
+          Error,
+          "pagination",
+        );
+        await assertRejects(
+          () => actual.execute({ cursor: "unknown-sealed", limit: 13 }),
+          Error,
+          "Invalid bounded",
+        );
+      });
+    });
+    assertEquals(sends, 2);
+  });
+
+  it("preserves native paging resolution after a locally issued cursor is evicted", async () => {
+    let sends = 0;
+    let finishing = false;
+    await withMockFetch(async (_input, init) => {
+      sends++;
+      const request = JSON.parse(String(init?.body));
+      return Response.json({
+        ...response,
+        limit: 1,
+        shard: { shard_index: 2, shard_count: 4, total_items: 1 },
+        page_info: {
+          ...response.page_info,
+          self: request.cursor ?? null,
+          next: finishing ? null : sends === 1 ? "first-evicted" : `issued-${sends}`,
+        },
+      });
+    }, async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        const actual = tool();
+        let page = await actual.execute({
+          query: "returns",
+          limit: 1,
+          shard_count: 4,
+          shard_index: 2,
+        });
+        for (let i = 0; i < 129; i++) page = await actual.execute({ cursor: page.page_info.next! });
+        finishing = true;
+        const continued = await actual.execute({
+          cursor: "first-evicted",
+          query: "returns",
+          limit: 12,
+          shard_count: 1,
+          shard_index: 7,
+        });
+        assertEquals(continued.limit, 1);
+        assertEquals(continued.shard, { shard_index: 2, shard_count: 4, total_items: 1 });
+        await assertRejects(
+          () => actual.execute({ cursor: "first-evicted", query: "different" }),
+          Error,
+          "pagination",
+        );
+      });
+    });
+    assertEquals(sends, 132);
+  });
+});

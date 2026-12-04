@@ -25,7 +25,7 @@ function verifyProjectAccess() {
 
 describe("managed agent ingress", () => {
   for (const kind of ["durable", "ag-ui"] as const) {
-    for (const credential of ["run-event-secret", "inference-secret"]) {
+    for (const credential of ["run-event-secret", "inference-secret", "delegated-user-secret"]) {
       it(`refuses reflected sealed ${credential} in ${kind} executor data`, async () => {
         const messages = kind === "durable"
           ? [{ id: "m1", role: "user", parts: [{ type: "text", text: credential }] }]
@@ -51,6 +51,7 @@ describe("managed agent ingress", () => {
               authorization: "Bearer request-auth-secret",
               "X-Veryfront-Run-Event-Token": "run-event-secret",
               "X-Veryfront-Inference-Token": "inference-secret",
+              "X-Veryfront-Delegated-User-Token": "delegated-user-secret",
             },
             body: JSON.stringify(payload),
           }),
