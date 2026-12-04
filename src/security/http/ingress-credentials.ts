@@ -1,8 +1,8 @@
 /**
  * Run credentials taken off an inbound request before framework code reads it.
  *
- * The proxy's `x-token` and the control plane's inference, source, run-event and
- * stop-acknowledgement tokens arrive as request headers. Project code shares the isolate with the request pipeline
+ * The proxy's `x-token` and the control plane's inference, source, run-event,
+ * stop-acknowledgement and delegated-user tokens arrive as request headers. Project code shares the isolate with the request pipeline
  * and can replace `Headers.prototype` methods, so any framework header read on
  * a request that still carries them (`get("origin")` in a CORS builder, say)
  * would hand the whole header list to that replacement. The runtime handler
@@ -64,6 +64,11 @@ export const INGRESS_RUN_STOP_TOKEN_HEADER = "x-veryfront-run-stop-token";
 /** The control plane's exact-run, generation-fenced finalize credential. */
 export const INGRESS_RUN_TERMINAL_TOKEN_HEADER = "x-veryfront-run-terminal-token";
 /**
+ * The control plane's short-lived grant to act as the person who started an
+ * interactive run. Only the hosted delegated API client reads it.
+ */
+export const INGRESS_DELEGATED_USER_TOKEN_HEADER = "x-veryfront-delegated-user-token";
+/**
  * `Authorization`, taken off only on control-plane run routes, where the
  * control plane sends the same service-account token as in `x-token`.
  * Application routes keep it: tenant apps authenticate their own users with it.
@@ -83,6 +88,7 @@ export type IngressCredentialHeader =
   | typeof INGRESS_RUN_EVENT_TOKEN_HEADER
   | typeof INGRESS_RUN_STOP_TOKEN_HEADER
   | typeof INGRESS_RUN_TERMINAL_TOKEN_HEADER
+  | typeof INGRESS_DELEGATED_USER_TOKEN_HEADER
   | typeof INGRESS_AUTHORIZATION_HEADER;
 
 type IngressCredentials = { readonly [name in IngressCredentialHeader]: string | null };
@@ -173,6 +179,7 @@ function toHeaderRecordWithoutCredentials(
       name === INGRESS_SOURCE_TOKEN_HEADER || name === INGRESS_RUN_EVENT_TOKEN_HEADER ||
       name === INGRESS_RUN_STOP_TOKEN_HEADER ||
       name === INGRESS_RUN_TERMINAL_TOKEN_HEADER ||
+      name === INGRESS_DELEGATED_USER_TOKEN_HEADER ||
       (withoutAuthorization && name === INGRESS_AUTHORIZATION_HEADER)
     ) continue;
     if (name === "set-cookie") {
@@ -222,6 +229,10 @@ function readCredentialHeaders(request: Request): IngressCredentials {
       request,
       INGRESS_RUN_TERMINAL_TOKEN_HEADER,
     ),
+    [INGRESS_DELEGATED_USER_TOKEN_HEADER]: readNativeHeader(
+      request,
+      INGRESS_DELEGATED_USER_TOKEN_HEADER,
+    ),
   } as IngressCredentials);
 }
 
@@ -232,6 +243,7 @@ function hasAnyCredential(credentials: IngressCredentials): boolean {
     credentials[INGRESS_RUN_EVENT_TOKEN_HEADER] !== null ||
     credentials[INGRESS_RUN_STOP_TOKEN_HEADER] !== null ||
     credentials[INGRESS_RUN_TERMINAL_TOKEN_HEADER] !== null ||
+    credentials[INGRESS_DELEGATED_USER_TOKEN_HEADER] !== null ||
     credentials[INGRESS_AUTHORIZATION_HEADER] !== null;
 }
 
@@ -242,6 +254,7 @@ function deleteCredentialHeaders(headers: Headers, withoutAuthorization: boolean
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_RUN_STOP_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_RUN_TERMINAL_TOKEN_HEADER]);
+  IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_DELEGATED_USER_TOKEN_HEADER]);
   if (withoutAuthorization) {
     IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_AUTHORIZATION_HEADER]);
   }
@@ -371,6 +384,8 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
         before[INGRESS_RUN_STOP_TOKEN_HEADER],
       [INGRESS_RUN_TERMINAL_TOKEN_HEADER]: after[INGRESS_RUN_TERMINAL_TOKEN_HEADER] ??
         before[INGRESS_RUN_TERMINAL_TOKEN_HEADER],
+      [INGRESS_DELEGATED_USER_TOKEN_HEADER]: after[INGRESS_DELEGATED_USER_TOKEN_HEADER] ??
+        before[INGRESS_DELEGATED_USER_TOKEN_HEADER],
       [INGRESS_AUTHORIZATION_HEADER]: after[INGRESS_AUTHORIZATION_HEADER] ??
         before[INGRESS_AUTHORIZATION_HEADER],
     } as IngressCredentials),

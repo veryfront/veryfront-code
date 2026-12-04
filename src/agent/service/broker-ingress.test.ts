@@ -61,6 +61,20 @@ describe("managed broker ingress", () => {
     });
   }
 
+  for (const token of ["delegated-user-token-1", "delegated%2Duser%2Dtoken%2D1"]) {
+    it(`rejects reflected delegated user grant in executor data: ${token}`, async () => {
+      const signed = await signedRequest(invocation({
+        forwardedProps: { attachments: [{ url: `https://files.test/document?token=${token}` }] },
+      }));
+      signed.request.headers.set("x-veryfront-delegated-user-token", "delegated-user-token-1");
+      await assertIngressError(
+        () => parseBrokerRuntimeAgentIngress(signed.request, options(signed.publicKeyPem)),
+        403,
+        "BROKER_INGRESS_SCOPE_DENIED",
+      );
+    });
+  }
+
   it("preserves selected shared source independently of execution and keeps its credential private", async () => {
     const base = invocation();
     const eventCursor = {
