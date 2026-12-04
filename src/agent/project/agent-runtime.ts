@@ -340,6 +340,8 @@ export async function createRuntimeAgentDefinitionFromAgent(
     id: runtimeAgent.id,
     name: config.name ?? runtimeAgent.id,
     description: config.description ?? "",
+    ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
+    ...(config.listed === undefined ? {} : { listed: config.listed }),
     ...(config.avatarUrl ?? config.avatar_url
       ? { avatarUrl: config.avatarUrl ?? config.avatar_url }
       : {}),

@@ -1,0 +1,45 @@
+import { CONFIG_INVALID } from "#veryfront/errors";
+import type { AgentConfig } from "./types.ts";
+
+/**
+ * Where an agent is offered once Production holds it.
+ *
+ * - `"account"` (the default): every member the agent is shared with can pick it.
+ * - `"project"`: only the source project offers it.
+ */
+export type AgentVisibility = NonNullable<AgentConfig["visibility"]>;
+
+/** The visibility an agent has when its definition does not set one. */
+export const DEFAULT_AGENT_VISIBILITY: AgentVisibility = "account";
+
+/**
+ * Validate an authored `visibility` value. `undefined` stays unset, so the
+ * definition keeps the difference between an omitted and an explicit value.
+ */
+export function parseAgentVisibility(
+  value: unknown,
+  agentId: string | undefined,
+): AgentVisibility | undefined {
+  if (value === undefined || value === "account" || value === "project") return value;
+  throw CONFIG_INVALID.create({
+    detail: `Agent${agentId ? ` "${agentId}"` : ""} "visibility" must be "account" or "project".`,
+  });
+}
+
+/** Validate an authored `listed` value. `undefined` stays unset. */
+export function parseAgentListed(value: unknown, agentId: string | undefined): boolean | undefined {
+  if (value === undefined || typeof value === "boolean") return value;
+  throw CONFIG_INVALID.create({
+    detail: `Agent${agentId ? ` "${agentId}"` : ""} "listed" must be true or false.`,
+  });
+}
+
+/** Resolve an agent's visibility, applying the `"account"` default. */
+export function resolveAgentVisibility(config: { visibility?: AgentVisibility }): AgentVisibility {
+  return config.visibility ?? DEFAULT_AGENT_VISIBILITY;
+}
+
+/** Resolve whether people can pick the agent directly; sub-agents set `listed: false`. */
+export function resolveAgentListed(config: { listed?: boolean }): boolean {
+  return config.listed ?? true;
+}

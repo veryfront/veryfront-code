@@ -201,6 +201,17 @@ export interface AgentConfig<TOutput = any> {
   /** Optional summary shown in registry and control-plane listings. */
   description?: string;
   /**
+   * Where the agent is offered once Production holds it. `"account"` (the
+   * default) makes it available in the account; `"project"` keeps it in its
+   * source project. Who gets an account agent is set by sharing, not here.
+   */
+  visibility?: "account" | "project";
+  /**
+   * Set `false` for a sub-agent that people do not pick directly. It stays
+   * callable as a delegate. Defaults to `true`.
+   */
+  listed?: boolean;
+  /**
    * Optional model string in "provider/model" format.
    *
    * When omitted, Veryfront uses the Cloud default with hosted context, or

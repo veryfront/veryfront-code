@@ -1,4 +1,5 @@
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
+import { parseAgentListed, parseAgentVisibility } from "./agent-visibility.ts";
 import type {
   Agent,
   AgentConfig,
@@ -591,6 +592,8 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
+  parseAgentVisibility(config.visibility, config.id);
+  parseAgentListed(config.listed, config.id);
   const delegates = config.tools === false
     ? undefined
     : normalizeAgentDelegateIds(id, config.delegates);

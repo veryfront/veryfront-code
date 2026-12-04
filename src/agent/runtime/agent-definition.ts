@@ -9,6 +9,7 @@ import type { RuntimeSkillLoaderToolName } from "./skill-prompt.ts";
 import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-tool-names.ts";
 import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
+import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 
@@ -76,6 +77,8 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     id: v.string().min(1),
     name: v.string().min(1),
     description: v.string(),
+    visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
+    listed: v.boolean().optional(),
     avatarUrl: v.string().url().optional(),
     instructions: v.string(),
     system: v.array(getRuntimeAgentSystemMessageSchema()).optional(),
@@ -257,6 +260,8 @@ export function parseRuntimeAgentMarkdownDefinition(
   const { attrs, body } = extract<Record<string, unknown>>(parsedInput.content);
   const name = typeof attrs.name === "string" && attrs.name.trim() ? attrs.name : parsedInput.id;
   const description = typeof attrs.description === "string" ? attrs.description : "";
+  const visibility = parseAgentVisibility(attrs.visibility, parsedInput.id);
+  const listed = parseAgentListed(attrs.listed, parsedInput.id);
   const avatarUrl = typeof attrs["avatar-url"] === "string" && attrs["avatar-url"].trim()
     ? attrs["avatar-url"]
     : typeof attrs.avatarUrl === "string" && attrs.avatarUrl.trim()
@@ -326,6 +331,8 @@ export function parseRuntimeAgentMarkdownDefinition(
     id: parsedInput.id,
     name,
     description,
+    ...(visibility === undefined ? {} : { visibility }),
+    ...(listed === undefined ? {} : { listed }),
     ...(avatarUrl ? { avatarUrl } : {}),
     instructions: body.trim(),
     ...(model ? { model } : {}),
