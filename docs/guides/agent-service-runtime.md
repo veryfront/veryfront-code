@@ -149,11 +149,13 @@ For non-standard project layouts, configure discovery paths in
 ## Configure registration
 
 Control-plane registration is convention-first. In `auto` mode, the service
-registers only when `VERYFRONT_AGENT_SERVICE_URL` and a credential are
-present: `VERYFRONT_API_KEY`, or both `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
-`VERYFRONT_AGENT_SERVICE_CLIENT_SECRET`. With the client ID and secret, the
-service gets its own token from `/auth/token`, renews it before it expires, and
-ignores `VERYFRONT_API_KEY`. Setting only one of the two is a startup error. Leave `VERYFRONT_API_TOKEN_FILE`
+registers only when `VERYFRONT_API_KEY` and
+`VERYFRONT_AGENT_SERVICE_URL` are present, or when `VERYFRONT_AGENT_SERVICE_URL`
+and both `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+`VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` are present. With the client ID and
+secret, the service gets its own token from `/auth/token`, renews it before it
+expires, and ignores `VERYFRONT_API_KEY`. Setting only one of the two is a
+startup error. Leave `VERYFRONT_API_TOKEN_FILE`
 unset: when it is set, even to an empty value, the service does not read
 `VERYFRONT_API_KEY`, so `auto` mode skips registration and `enabled` mode fails
 at startup. Registration also requires the immutable `runtimeSource` binding
