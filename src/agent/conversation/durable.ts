@@ -802,7 +802,16 @@ type ConversationRunAppendDisableReason =
   | "run_terminal"
   | "payload_too_large"
   | "auth_rejected"
-  | "invalid_acknowledgement";
+  | "invalid_acknowledgement"
+  | "invalid_event_batch";
+
+/** A known local route-contract violation occurred before any append HTTP request. */
+class InvalidConversationRunEventBatchError extends Error {
+  constructor(cause: unknown) {
+    super("Run event batch violates its append endpoint contract", { cause });
+    this.name = "InvalidConversationRunEventBatchError";
+  }
+}
 
 /** Accepted transport bytes cannot safely be retried after their acknowledgement fails validation. */
 class InvalidConversationRunAppendAcknowledgementError extends Error {
@@ -817,6 +826,7 @@ class InvalidConversationRunAppendAcknowledgementError extends Error {
 function stoppedAppendFailureReason(
   input: { error: unknown },
 ): ConversationRunAppendDisableReason | undefined {
+  if (input.error instanceof InvalidConversationRunEventBatchError) return "invalid_event_batch";
   if (input.error instanceof InvalidConversationRunAppendAcknowledgementError) {
     return "invalid_acknowledgement";
   }
@@ -2010,12 +2020,19 @@ export async function appendConversationRunEvents(input: {
     submittedToolCallAdmissionStarts,
     submittedRuntimeObservations,
   );
-  const appendEndpoint = selectRunEventAppendEndpoint(normalizedEvents);
+  let appendEndpoint: "events" | "embedding-contexts";
+  try {
+    appendEndpoint = selectRunEventAppendEndpoint(normalizedEvents);
+  } catch (error) {
+    throw new InvalidConversationRunEventBatchError(error);
+  }
   if (
     appendEndpoint === "embedding-contexts" &&
     (submittedToolCallAdmissionStarts.length > 0 || submittedRuntimeObservations.length > 0)
   ) {
-    throw new DurableRunEventPersistenceError("Embedding context append cannot include sidecars");
+    throw new InvalidConversationRunEventBatchError(
+      new Error("Embedding context append cannot include sidecars"),
+    );
   }
   const submittedModelCallCaptureIds = readSubmittedModelCallCaptureIds(normalizedEvents);
   requireUniqueSubmittedModelCallCaptureIds(submittedModelCallCaptureIds);

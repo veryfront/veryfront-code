@@ -1267,3 +1267,29 @@ it("stops accepted malformed append acknowledgements without replaying or adopti
     assertEquals(requests, 1);
   }
 });
+
+it("stops a mixed local embedding batch before HTTP without scheduling a network retry", async () => {
+  let requests = 0;
+  const queue = createConversationRunEventQueueController({
+    authToken: "writer",
+    apiUrl: "https://api.example.test",
+    conversationId,
+    runId: canonicalRunId,
+    canonicalRunId,
+    latestEventId: 1,
+    latestExternalEventSequence: 4,
+    maxEventsPerBatch: 100,
+    fetch: () => {
+      requests++;
+      throw new Error("Mixed batch must not dispatch");
+    },
+  });
+  queue.enqueue([embeddingCaptureEvent(), modelCallCaptureEvent(otherModelCallId)]);
+  const stopped = await queue.flush();
+  assertEquals(stopped.outcome, "stopped");
+  assertEquals("disableReason" in stopped && stopped.disableReason, "invalid_event_batch");
+  assertEquals(stopped.latestEventId, 1);
+  assertEquals(stopped.latestExternalEventSequence, 4);
+  await queue.flush();
+  assertEquals(requests, 0);
+});

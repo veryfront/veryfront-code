@@ -474,6 +474,17 @@ function recordHostedChunkMirrorStopped(input: {
     return;
   }
 
+  if (input.flushAttempt.disableReason === "invalid_event_batch") {
+    input.instrumentation?.error?.(
+      "Stopping durable run mirroring after a local append batch contract violation; no request was sent",
+      {
+        conversationId: input.conversationId,
+        runId: input.runId,
+      },
+    );
+    return;
+  }
+
   if (input.flushAttempt.disableReason === "invalid_acknowledgement") {
     input.instrumentation?.error?.(
       "Stopping durable run mirroring after an invalid accepted append acknowledgement; outcome is unknown",

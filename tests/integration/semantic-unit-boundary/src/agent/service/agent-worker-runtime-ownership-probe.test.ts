@@ -2998,6 +2998,7 @@ it("native probe capture persists before provider dispatch and carries its curso
         const request = new Request(input, init);
         assertEquals(captureEvents.length, 1);
         const capture = captureEvents[0];
+        assert(capture);
         const descriptor = capture.embedding as { body: string };
         assertEquals(await request.text(), descriptor.body);
         assertEquals(request.headers.get("x-veryfront-model-call-id"), capture.modelCallId);
