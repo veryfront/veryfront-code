@@ -324,14 +324,21 @@ export async function prepareHostedKnowledgeLookup(
       >;
       if (!parsed.success) throw new Error("Invalid bounded hosted knowledge input");
       const known = parsed.data.cursor ? cursors.get(parsed.data.cursor) : undefined;
+      if (
+        known && parsed.data.query !== undefined &&
+        privateTextTrim(parsed.data.query) !== known.query
+      ) {
+        throw new Error("Invalid bounded hosted knowledge cursor query");
+      }
+      // The API restores these fields from its sealed cursor, even when repeated input differs.
       const expected = {
         query: parsed.data.query === undefined
           ? known?.query ?? (parsed.data.cursor ? undefined : "")
           : privateTextTrim(parsed.data.query),
-        limit: parsed.data.limit ?? known?.limit ?? (parsed.data.cursor ? undefined : 8),
-        shard_count: parsed.data.shard_count ?? known?.shard_count ??
+        limit: known?.limit ?? parsed.data.limit ?? (parsed.data.cursor ? undefined : 8),
+        shard_count: known?.shard_count ?? parsed.data.shard_count ??
           (parsed.data.cursor ? undefined : 1),
-        shard_index: parsed.data.shard_index ?? known?.shard_index ??
+        shard_index: known?.shard_index ?? parsed.data.shard_index ??
           (parsed.data.cursor ? undefined : 0),
       };
       const request = {
@@ -340,7 +347,7 @@ export async function prepareHostedKnowledgeLookup(
         limit: parsed.data.limit ?? (parsed.data.cursor ? undefined : 8),
       };
       if (
-        request.shard_index !== undefined && request.shard_index >= (expected.shard_count ?? 8)
+        expected.shard_index !== undefined && expected.shard_index >= (expected.shard_count ?? 8)
       ) {
         throw new Error("Invalid bounded hosted knowledge shard");
       }

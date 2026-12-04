@@ -1082,3 +1082,42 @@ describe("bounded response retirement", () => {
     }
   });
 });
+
+describe("source-backed cursor precedence", () => {
+  it("retains the issued query/limit/shard when continuation repeats ignored paging fields", async () => {
+    let calls = 0;
+    await withMockFetch(async () => {
+      calls++;
+      return Response.json({
+        ...response,
+        limit: 1,
+        shard: { shard_index: 2, shard_count: 4, total_items: 1 },
+        page_info: {
+          ...response.page_info,
+          self: calls === 1 ? null : "sealed-continuation",
+          next: calls === 1 ? "sealed-continuation" : null,
+        },
+      });
+    }, async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        const actual = tool();
+        await actual.execute({ query: "returns", limit: 1, shard_count: 4, shard_index: 2 });
+        const continued = await actual.execute({
+          cursor: "sealed-continuation",
+          query: "returns",
+          limit: 12,
+          shard_count: 1,
+          shard_index: 7,
+        });
+        assertEquals(continued.limit, 1);
+        assertEquals(continued.shard.shard_index, 2);
+        assertEquals(continued.shard.shard_count, 4);
+        await assertRejects(
+          () => actual.execute({ cursor: "sealed-continuation", query: "different" }),
+          Error,
+        );
+      });
+    });
+  });
+});
