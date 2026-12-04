@@ -1530,6 +1530,129 @@ describe("reserved data pokes", () => {
     }
   });
 
+  it("retries a batch that failed after a later one had already finished", async () => {
+    let evictions = 0;
+    const harness = await createHarness({ onEvict: () => evictions++ });
+    try {
+      const patches = holdPatches(harness);
+      harness.poke(["knowledge/churn/first.md"]);
+      await patches.started(1);
+      const listing = harness.blockNextListing();
+      harness.poke([AGENT_SOURCE.path]);
+      await listing.started;
+      listing.release([AGENT_SOURCE, note("1")]);
+      // The later source poke finishes before the first batch fails.
+      await waitFor(() => Promise.resolve(evictions === 1), 2_000);
+
+      const cache = (harness.adapter as unknown as {
+        cache: { deleteByPrefixAsync: (prefix: string) => Promise<number> };
+      }).cache;
+      const deleteByPrefixAsync = cache.deleteByPrefixAsync.bind(cache);
+      let failures = 0;
+      cache.deleteByPrefixAsync = (prefix) =>
+        prefix === "files:branch:" && failures++ === 0
+          ? Promise.reject(new Error("cache unavailable"))
+          : deleteByPrefixAsync(prefix);
+      for (const { reply } of patches.held) reply.reject(new Error("upstream unavailable"));
+      await waitFor(() => Promise.resolve(failures > 0), 2_000);
+
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+      assertEquals(failures, 2, "the failed batch must run again without another poke");
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  /** Make the next deletion of the harness source's cached files fail once. */
+  function failNextSourceDeletion(harness: AdapterHarness): () => number {
+    const cache = (harness.adapter as unknown as {
+      cache: {
+        deleteByPrefixAsync: (prefix: string) => Promise<number>;
+        deleteByPrefixAndSuffixAsync: (prefix: string, suffix: string) => Promise<number>;
+      };
+    }).cache;
+    const deleteByPrefixAsync = cache.deleteByPrefixAsync.bind(cache);
+    const deleteByPrefixAndSuffixAsync = cache.deleteByPrefixAndSuffixAsync.bind(cache);
+    const source = buildFileCacheKeyPrefix(MAIN_CONTEXT);
+    let failures = 0;
+    const failOnce = (prefix: string) => {
+      if (failures > 0 || !prefix.startsWith(source)) return false;
+      failures++;
+      return true;
+    };
+    const unavailable = () => Promise.reject(new Error("cache unavailable"));
+    cache.deleteByPrefixAsync = (prefix) =>
+      failOnce(prefix) ? unavailable() : deleteByPrefixAsync(prefix);
+    cache.deleteByPrefixAndSuffixAsync = (prefix, suffix) =>
+      failOnce(prefix) ? unavailable() : deleteByPrefixAndSuffixAsync(prefix, suffix);
+    return () => failures;
+  }
+
+  it("lets a later data poke recover a failed full invalidation", async () => {
+    const harness = await createHarness();
+    try {
+      const failures = failNextSourceDeletion(harness);
+      harness.poke([]);
+      await waitFor(() => Promise.resolve(failures() > 0), 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assertEquals(wholeSourceBlocked(), true, "a failed full invalidation must stay marked");
+
+      // A request lists the source again, so the data poke can be patched in.
+      await harness.adapter.refreshSourceSnapshot("request");
+      const clears = harness.internals.clearMemoryCalls;
+      harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+      harness.poke([NOTE_PATH]);
+      assertEquals(harness.internals.clearMemoryCalls, clears, "the data poke must be patchable");
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+      assertEquals(failures(), 1);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("lets a later data poke recover a failed source poke", async () => {
+    const harness = await createHarness();
+    try {
+      const failures = failNextSourceDeletion(harness);
+      harness.poke([AGENT_SOURCE.path]);
+      await waitFor(() => Promise.resolve(failures() > 0), 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assertEquals(wholeSourceBlocked(), true, "a failed source poke must stay marked");
+
+      // A request lists the source again, so the data poke can be patched in.
+      await harness.adapter.refreshSourceSnapshot("request");
+      const clears = harness.internals.clearMemoryCalls;
+      harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+      harness.poke([NOTE_PATH]);
+      assertEquals(harness.internals.clearMemoryCalls, clears, "the data poke must be patchable");
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("marks the source again after the stale cleanup dropped a failed poke's mark", async () => {
+    const harness = await createHarness();
+    try {
+      const failures = failNextSourceDeletion(harness);
+      harness.poke([]);
+      await waitFor(() => Promise.resolve(failures() > 0), 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // What the stale cleanup does to a mark older than its threshold.
+      clearAllPendingInvalidations();
+      assertEquals(wholeSourceBlocked(), false);
+
+      const listing = harness.blockNextListing();
+      harness.poke([AGENT_SOURCE.path]);
+      assertEquals(wholeSourceBlocked(), true, "a new source poke must mark the source");
+      await listing.started;
+      listing.release([AGENT_SOURCE, note("0")]);
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it("never releases a newer mark after the stale cleanup dropped its own", () => {
     const prefix = "file:branch:owned-mark:main:";
     const release = addOwnedPendingInvalidation(prefix);
