@@ -4,7 +4,11 @@ import {
   consumeVerifiedControlPlaneKnowledgeLookup,
   type VerifiedControlPlaneRequestClaims,
 } from "#veryfront/internal-agents/control-plane-auth.ts";
-import type { HostedKnowledgeLookup } from "./hosted-runtime-lookup.ts";
+import {
+  bindHostedKnowledgeSelector,
+  type HostedKnowledgeLookup,
+} from "./hosted-runtime-lookup.ts";
+import type { ProjectKnowledgeScopeSelector } from "./index.ts";
 
 const storage = new AsyncLocalStorage<HostedKnowledgeLookup | null>();
 const apply = Reflect.apply;
@@ -20,8 +24,11 @@ for (const name of ["disable", "enterWith", "getStore", "run"] as const) {
 export function runWithVerifiedHostedKnowledge<T>(
   claims: VerifiedControlPlaneRequestClaims,
   fn: () => T,
+  hostSelector: ProjectKnowledgeScopeSelector | undefined,
 ): T {
-  return apply(run, storage, [consumeVerifiedControlPlaneKnowledgeLookup(claims), fn]) as T;
+  const lookup = consumeVerifiedControlPlaneKnowledgeLookup(claims);
+  const bound = lookup ? bindHostedKnowledgeSelector(lookup, hostSelector) : null;
+  return apply(run, storage, [bound, fn]) as T;
 }
 
 /** Only framework-marked knowledge tools consult this private host scope. */

@@ -174,6 +174,111 @@ const inputSchema = defineSchema((z) =>
   }).strict()
 );
 
+// Exact-document output preserves the SDK path lookup envelope. This requires
+// the separately reviewed authorized API companion; a missing endpoint fails closed.
+const documentOutputSchema = defineSchema((z) => {
+  const integer = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+  return z.object({
+    query: z.string().min(1).max(4096),
+    mode: z.literal("search"),
+    data: z.array(
+      z.object({
+        path: z.string().min(1).max(4096),
+        matched_fields: z.array(z.literal("path")).min(1).max(1),
+        frontmatter: z.array(z.object({ key: z.string(), value: z.string().max(160) }).strict())
+          .max(6),
+        content: z.string().optional(),
+      }).strict(),
+    ).max(1),
+    returned: integer.max(1),
+    total_matches: integer.max(1),
+    page_info: z.object({ self: z.null(), first: z.null(), next: z.null(), prev: z.null() })
+      .strict(),
+    shard: z.object({
+      shard_index: integer,
+      shard_count: integer.min(1).max(8),
+      total_items: integer,
+    }).strict(),
+  }).strict();
+});
+const documentInputSchema = defineSchema((z) =>
+  z.object({
+    path: z.string().min(1).max(4096).refine((path) => {
+      if (path.startsWith("/") || path.includes("\\") || path.split("/").includes("..")) {
+        return false;
+      }
+      for (let i = 0; i < path.length; i++) {
+        const code = privateTextCharCodeAt(path, i);
+        if (code <= 31 || (code >= 127 && code <= 159)) return false;
+      }
+      return true;
+    }),
+    query: z.string().max(4096).optional(),
+    shard_count: z.number().int().min(1).max(8).optional(),
+    shard_index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  }).strict()
+);
+const callerSelectorSchema = defineSchema((z) => {
+  const path = z.string().min(1).max(4096).refine((value) =>
+    !value.startsWith("/") && !value.startsWith("!") && !value.startsWith("collection:") &&
+    !value.includes("\\") && !/^[A-Za-z]:/.test(value) && !value.split("/").includes("..")
+  );
+  return z.union([
+    z.boolean(),
+    path,
+    z.array(path).max(1024),
+    z.record(path, z.boolean()).refine((value) => Object.keys(value).length <= 1024),
+  ])
+    .refine((value) => privateJsonStringify(value).length <= 65536);
+});
+
+/** Snapshot host-resolved selectors without retaining authored mutable objects. */
+export function snapshotHostedKnowledgeSelector(
+  scope: ProjectKnowledgeScopeSelector | undefined,
+): ProjectKnowledgeScopeSelector {
+  // API bounds belong to native grant activation, not legacy local/shared tool creation.
+  const snapshot = privateJsonParse(privateJsonStringify(scope)) as ProjectKnowledgeScopeSelector;
+  selectorFreeze(snapshot);
+  return snapshot;
+}
+const selectorSort = Array.prototype.sort;
+const selectorFreeze = Object.freeze;
+const selectorKeys = Object.keys;
+function selectorIdentity(scope: ProjectKnowledgeScopeSelector): string {
+  if (typeof scope === "boolean" || typeof scope === "string") return privateJsonStringify(scope);
+  if (arrayIsArray(scope)) {
+    const values: string[] = [];
+    for (let i = 0; i < scope.length; i++) values[i] = scope[i]!;
+    apply(selectorSort, values, []);
+    const unique: string[] = [];
+    for (let i = 0; i < values.length; i++) {
+      if (i === 0 || values[i] !== values[i - 1]) unique[unique.length] = values[i]!;
+    }
+    return privateJsonStringify(unique);
+  }
+  const keys = selectorKeys(scope);
+  apply(selectorSort, keys, []);
+  const entries: [string, boolean][] = [];
+  for (let i = 0; i < keys.length; i++) entries[i] = [keys[i]!, scope[keys[i]!]!];
+  return privateJsonStringify(entries);
+}
+/** Only the genuine single-use host grant reaches this binding in the private ALS. */
+export function bindHostedKnowledgeSelector(
+  lookup: HostedKnowledgeLookup,
+  scope: ProjectKnowledgeScopeSelector | undefined,
+): HostedKnowledgeLookup {
+  const parsed = callerSelectorSchema().safeParse(snapshotHostedKnowledgeSelector(scope));
+  if (!parsed.success) throw new Error("Invalid host-resolved knowledge selector");
+  const bound = snapshotHostedKnowledgeSelector(parsed.data), identity = selectorIdentity(bound);
+  return (input, toolScope, signal) => {
+    const selected = snapshotHostedKnowledgeSelector(toolScope);
+    if (selectorIdentity(selected) !== identity) {
+      throw new Error("Framework knowledge selector does not match the host binding");
+    }
+    return lookup(input, bound, signal);
+  };
+}
+
 export type HostedKnowledgeLookup = (
   input: ProjectKnowledgeLookupInput,
   scope: ProjectKnowledgeScopeSelector | undefined,
@@ -292,9 +397,9 @@ export async function prepareHostedKnowledgeLookup(
     if (exp === undefined) return null;
     const config = read(body, "agentConfig");
     const knowledge = config === undefined ? undefined : read(config, "knowledge");
-    // Custom selectors keep their existing manifest semantics until the API can
-    // bind their intersection and counts to the persisted native ROOT selector.
-    if (knowledge !== undefined && knowledge !== true) return null;
+    if (knowledge !== undefined && !callerSelectorSchema().safeParse(knowledge).success) {
+      return null;
+    }
     const endpoint = `${resolveVeryfrontInferenceApiBaseUrlFromHostEnv()}/projects/${
       encodeComponent(identity.projectReference)
     }/knowledge/search`;
@@ -302,34 +407,57 @@ export async function prepareHostedKnowledgeLookup(
     // The short control-plane signature admits the run; the native bearer bounds subsequent reads.
     const expiresAt = exp;
     const requestSchema = inputSchema();
-    const output = outputSchema();
-    const parseInput = requestSchema.safeParse;
-    const parseOutput = output.safeParse;
+    const searchOutput = outputSchema();
+    const documentOutput = documentOutputSchema();
+    const documentInput = documentInputSchema();
+    const selectorInput = callerSelectorSchema();
     const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
     return async (input, scope, signal) => {
-      if (expiresAt <= dateNow() / 1000 || scope !== true) {
+      if (expiresAt <= dateNow() / 1000 || !selectorInput.safeParse(scope).success) {
         throw new Error("Hosted knowledge binding does not support this selector");
       }
-      if (input.project_reference !== undefined || input.lookup_target !== undefined) {
-        throw new Error("Hosted knowledge binding does not accept caller targets");
+      if (input.project_reference !== undefined) {
+        throw new Error("Hosted knowledge binding does not accept caller projects");
+      }
+      const target = input.lookup_target;
+      if (target !== undefined && (scope === true || input.cursor !== undefined)) {
+        throw new Error("Invalid bounded hosted document input");
+      }
+      const path = target === undefined ? undefined : read(target, "path");
+      const exactDocument = path !== undefined;
+      if (target !== undefined && !exactDocument) {
+        throw new Error("Invalid bounded hosted document target");
       }
       const { project_reference: _project, lookup_target: _target, ...hostedInput } = input;
-      const parsed = apply(parseInput, requestSchema, [{
-        ...hostedInput,
-        query: hostedInput.query === undefined ? undefined : privateTextTrim(hostedInput.query),
-      }]) as ReturnType<typeof parseInput>;
+      const schema = exactDocument ? documentInput : requestSchema;
+      const parsed = schema.safeParse(
+        exactDocument
+          ? {
+            path,
+            query: hostedInput.query === undefined ? undefined : privateTextTrim(hostedInput.query),
+            shard_count: hostedInput.shard_count,
+            shard_index: hostedInput.shard_index,
+          }
+          : {
+            ...hostedInput,
+            query: hostedInput.query === undefined ? undefined : privateTextTrim(hostedInput.query),
+          },
+      );
       if (!parsed.success) throw new Error("Invalid bounded hosted knowledge input");
-      const request = { ...parsed.data, limit: parsed.data.limit ?? 8 };
-      if (
-        request.shard_index !== undefined && request.shard_index >= (request.shard_count ?? 1)
-      ) {
+      const request = exactDocument ? parsed.data : { ...parsed.data, limit: input.limit ?? 8 };
+      if (request.shard_index !== undefined && request.shard_index >= (request.shard_count ?? 1)) {
         throw new Error("Invalid bounded hosted knowledge shard");
       }
+      const body = scope === true ? request : { ...request, caller_selector: scope };
+      const targetEndpoint = exactDocument ? endpoint.slice(0, -6) + "document" : endpoint;
+      const output = exactDocument ? documentOutput : searchOutput;
       const timeout = abortTimeout(15_000);
       const abort = signal ? abortAny([signal, timeout]) : timeout;
-      let phase = "transport";
+      let phase = "serialization";
       try {
-        const response = await outbound(endpoint, {
+        const serialized = privateJsonStringify(body);
+        phase = "transport";
+        const response = await outbound(targetEndpoint, {
           method: "POST",
           redirect: "error",
           signal: abort,
@@ -338,7 +466,7 @@ export async function prepareHostedKnowledgeLookup(
             "content-type": "application/json",
             accept: "application/json",
           },
-          body: privateJsonStringify(request),
+          body: serialized,
         });
         phase = "response";
         if (
@@ -384,20 +512,27 @@ export async function prepareHostedKnowledgeLookup(
           offset += privateByteLength(chunk);
         }
         phase = "schema";
-        const parsedOutput = apply(parseOutput, output, [
-          privateJsonParse(decoder.decode(bytes)),
-        ]) as ReturnType<typeof parseOutput>;
+        const parsedOutput = output.safeParse(privateJsonParse(decoder.decode(bytes)));
         if (!parsedOutput.success) throw new Error("Invalid hosted knowledge response");
         phase = "pagination";
         const result = parsedOutput.data;
         if (
-          result.returned !== result.data.length || result.returned > result.limit ||
+          result.returned !== result.data.length ||
+          (!exactDocument && "limit" in result && result.returned > result.limit) ||
           result.total_matches < result.returned ||
-          result.page_info.self !== (request.cursor ?? null) ||
-          result.page_info.next === request.cursor ||
+          result.page_info.self !== (input.cursor ?? null) ||
+          result.page_info.next === input.cursor ||
           result.shard.shard_index >= result.shard.shard_count ||
           result.shard.total_items < result.returned
         ) throw new Error("Invalid hosted knowledge pagination");
+        if (
+          exactDocument &&
+          (result.total_matches !== result.returned ||
+            result.query !== (input.query?.trim() || path) || result.data.some((row) =>
+              row.path !== path
+            ) || result.shard.shard_count !== (request.shard_count ?? 1) ||
+            result.shard.shard_index !== (request.shard_index ?? 0))
+        ) throw new Error("Invalid hosted document association");
         return result;
       } catch {
         throw new Error(`Bounded hosted knowledge request failed (${phase})`);

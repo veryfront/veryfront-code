@@ -49,8 +49,10 @@ reads.
 Ordinary native hosted agent streams use a scoped search request bound to the
 verified run and its persisted knowledge scope. Each decoded response is limited
 to 256 KiB; authentication, schema, size, and cancellation errors fail the lookup
-without downloading a manifest. Custom selectors, shared-source agents, and
-other hosted ingress paths retain their existing manifest lookup behavior. Those
+without downloading a manifest. The unpublished native custom-selector adapter
+also requires the scoped search API and a separate authorized exact-document
+companion to preserve document lookup. A missing companion fails closed. Shared-source
+agents and other hosted ingress paths retain their existing manifest lookup behavior. Those
 paths do not yet have the same bounded hosted transfer.
 
 The initial prompt does not include document bodies or the full file catalog.

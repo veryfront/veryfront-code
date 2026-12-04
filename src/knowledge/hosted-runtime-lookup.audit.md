@@ -17,3 +17,39 @@ JWT parsing uses captured string indexing/slicing and private byte decoding. It 
 Focused tests use locally generated RSA and Ed25519 signatures, the actual stream handler and framework tool, and mocked outbound HTTP. They cover nested producer envelopes and native header precedence, exact request mapping, root/child isolation, clone/replay refusal, unsupported families and targets, cursor/schema inconsistency, redirects, cancellation, exact decoded byte limits and custom selector preservation. RED evidence includes the real handler failing when its capability wiring is removed. No model calls, hosted requests, indexing admissions or credential exports are part of these tests.
 
 This is source and local execution evidence only. It does not publish an SDK, replace installed SDK 26646, establish actual deployed ROOT/lease/current-invocation authority, close shared/custom retrieval, or prove staging acceptance and the full retrieval matrix.
+
+## Unpublished custom-selector companion integration
+
+The next uncommitted custom-selector batch expands only ordinary native framework
+execution. Actual host-resolved `runtimeBaseAgent.config.knowledge` is validated
+and snapshotted when the one-use verified native grant enters its private async
+context, before agent execution or hooks can mutate configuration. Framework tool
+selectors are separately snapshotted at tool creation; a different nested selector
+(including `true` beneath a custom binding) refuses. Every request uses the host
+snapshot as `caller_selector`, including bounded search continuations. It is an
+intersection input to API7943, never persisted ROOT authority. True mode retains
+its existing request contract. Public/local and unrelated hosted helpers retain
+their behavior. Shared source variants still use the existing release binding and
+remain open work for the separate dual-authority API endpoint.
+
+Custom exact `lookup_target` retains the SDK relative document-path namespace and
+existing normalizer/aliases. Safe targets outside the canonical Markdown catalog
+retain an empty result with the actual scoped count; no body read is required.
+Exact-document queries permit 4096 characters; search queries remain limited to500. It is mapped to a distinct proposed POST
+`/projects/{signed-reference}/knowledge/document` with `path`, the framework
+`caller_selector`, optional query and shard fields. The companion must authorize
+native persisted source and selector intersection before reading any document or
+computing counts. Its exact old SDK envelope has no required `limit`; its query is
+the provided query or requested path, `matched_fields` is `["path"]`, content is
+preserved when supplied, returned/total_matches are0 or1, page cursors are null,
+and `shard.total_items` is independently computed over the complete effective
+scoped Markdown catalog. Denied and nonexistent paths use the same empty envelope.
+The SDK never substitutes file existence for that count or postfilters a broader
+response. Wrong path/query/shards, malformed schemas, missing companion, body size,
+expiry, abort and transport failures refuse without falling back to manifests.
+
+API7943 alone does not provide this document companion. Paired API implementation,
+contract review, deployment and immutable qualification are prerequisites before
+publication/activation claims. Local mocked HTTP establishes only request mapping
+and refusal behavior. Shared sources, internal API eligible-manifest work, installed
+SDK delivery and hosted/staging acceptance remain unproven.

@@ -25,7 +25,15 @@ import {
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
-import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import { runWithVerifiedHostedKnowledge as runWithVerifiedHostedKnowledgeContext } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import type { ProjectKnowledgeScopeSelector } from "#veryfront/knowledge/index.ts";
+function runWithVerifiedHostedKnowledge<T>(
+  claims: Parameters<typeof runWithVerifiedHostedKnowledgeContext>[0],
+  fn: () => T,
+  selector: ProjectKnowledgeScopeSelector = true,
+): T {
+  return runWithVerifiedHostedKnowledgeContext(claims, fn, selector);
+}
 
 const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const publicKey = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
@@ -549,7 +557,16 @@ describe("verified hosted framework knowledge", () => {
     });
   });
   it("retains the real nested stream ingress native header through actual framework execution", async () => {
-    for (const shared of [false, "managed", "authored"] as const) {
+    for (
+      const { knowledge, shared } of [
+        { knowledge: true, shared: false },
+        { knowledge: true, shared: "managed" },
+        { knowledge: true, shared: "authored" },
+        { knowledge: { "knowledge/allowed/**": true }, shared: false },
+        { knowledge: { "knowledge/allowed/**": true }, shared: "managed" },
+        { knowledge: { "knowledge/allowed/**": true }, shared: "authored" },
+      ] as const
+    ) {
       const projectId = "10000000-1000-4000-8000-100000000005";
       const nativeToken = token({ projectId });
       const body = createAgentStreamRequestBody({
@@ -581,7 +598,7 @@ describe("verified hosted framework knowledge", () => {
           name: "Bounded",
           description: "Bounded retrieval test",
           instructions: "Test",
-          knowledge: true,
+          knowledge,
           tools: [],
         },
       });
@@ -592,10 +609,14 @@ describe("verified hosted framework knowledge", () => {
         OAUTH_PUBLIC_KEY: publicKey,
         SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: "server-1",
       };
-      const previous = Object.fromEntries(Object.keys(env).map((key) => [key, Deno.env.get(key)]));
+      const previous = Object.fromEntries(
+        Object.keys(env).map((key) => [key, Deno.env.get(key)]),
+      );
       for (const [key, value] of Object.entries(env)) Deno.env.set(key, value);
       try {
-        for (const credential of (shared ? [nativeToken] : [nativeToken, "malformed", undefined])) {
+        for (
+          const credential of (shared ? [nativeToken] : [nativeToken, "malformed", undefined])
+        ) {
           let calls = 0;
           let executed = false;
           await withMockFetch(async (input, init) => {
@@ -629,9 +650,16 @@ describe("verified hosted framework knowledge", () => {
                 page_info: { self: null, first: null, next: null, prev: null },
               });
             }
-            assertEquals(new URL(request.url).pathname, "/projects/demo-project/knowledge/search");
+            assertEquals(
+              new URL(request.url).pathname,
+              "/projects/demo-project/knowledge/search",
+            );
             assertEquals(request.headers.get("authorization"), `Bearer ${nativeToken}`);
-            assertEquals(await request.json(), { query: "returns", limit: 8 });
+            assertEquals(await request.json(), {
+              query: "returns",
+              limit: 8,
+              ...(knowledge === true ? {} : { caller_selector: knowledge }),
+            });
             return Response.json(response);
           }, async () => {
             const handler = new AgentStreamHandler({
@@ -640,13 +668,13 @@ describe("verified hosted framework knowledge", () => {
                 if (shared === "authored") {
                   discovery.agents.set(
                     "agent-1",
-                    createAgentWithConfig("agent-1", { knowledge: true }),
+                    createAgentWithConfig("agent-1", { knowledge }),
                   );
                 }
                 return Promise.resolve(discovery);
               },
               loadAgentSourceEnvironment: () => Promise.resolve({}),
-              getAgent: () => createAgentWithConfig("agent-1", { knowledge: true }),
+              getAgent: () => createAgentWithConfig("agent-1", { knowledge }),
               getAllAgentIds: () => ["agent-1"],
               sessionManager: new AgentRunSessionManager(),
               createRuntime: (agent) => ({
@@ -661,6 +689,14 @@ describe("verified hosted framework knowledge", () => {
                     assertEquals(result.total_matches, 1);
                     assertEquals(result.data[0].path, "knowledge/allowed/policy.md");
                   } else if (credential === nativeToken) {
+                    if (knowledge !== true) {
+                      const nested = tool();
+                      await assertRejects(
+                        () => nested.execute({ query: "returns" }),
+                        Error,
+                        "selector does not match",
+                      );
+                    }
                     assertEquals(await actual.execute({ query: "returns" }), response);
                   } else {
                     await assertRejects(
@@ -682,7 +718,9 @@ describe("verified hosted framework knowledge", () => {
                           delta: "Retrieved.",
                         }),
                       );
-                      controller.enqueue(encodeDataStreamEvent({ type: "text-end", id: "answer" }));
+                      controller.enqueue(
+                        encodeDataStreamEvent({ type: "text-end", id: "answer" }),
+                      );
                       controller.close();
                     },
                   });
@@ -804,55 +842,312 @@ describe("verified hosted framework knowledge", () => {
     });
   });
 
-  it("preserves signed and source-defined custom selector manifest semantics without widening counts", async () => {
+  it("preserves signed and source-defined custom narrowing before server counts", async () => {
     for (const signed of [true, false]) {
       const knowledge = ["knowledge/allowed/**"];
       const actual = createAgentKnowledgeTool({ id: "agent-1", system: "Test", knowledge });
       if (!actual) throw new Error("Missing custom tool");
-      const claims = await verified(token(), { agentConfig: signed ? { knowledge } : undefined });
       let calls = 0;
-      await withMockFetch((input, init) => {
+      const requests: unknown[] = [];
+      await withMockFetch(async (input, init) => {
         calls++;
-        assertEquals(new URL(String(input)).pathname.endsWith("/files"), true);
-        assertEquals(init?.method ?? "GET", "GET");
-        return Promise.resolve(Response.json({
-          data: [
-            {
-              id: "allowed",
-              version_id: "va",
-              path: "knowledge/allowed/policy.md",
-              content: "---\ntitle: Returns\n---\nAllowed",
-              type: "file",
-              size: 40,
-              updated_at: "2026-06-26T00:00:00.000Z",
-            },
-            {
-              id: "denied",
-              version_id: "vd",
-              path: "knowledge/denied/policy.md",
-              content: "---\ntitle: Returns\n---\nDenied",
-              type: "file",
-              size: 40,
-              updated_at: "2026-06-26T00:00:00.000Z",
-            },
-          ],
-          page_info: { self: null, first: null, next: null, prev: null },
-        }));
+        const request = new Request(input, init);
+        requests.push({ path: new URL(request.url).pathname, body: await request.json() });
+        return Response.json(response);
       }, async () => {
+        const claims = await verified(token(), { agentConfig: signed ? { knowledge } : undefined });
         const result = await runWithVerifiedHostedKnowledge(
           claims,
           () =>
             actual.execute({ query: "returns" }, {
               authToken: "legacy-user-token",
-              projectSlug: "demo-project",
+              projectSlug: "foreign",
             }),
+          knowledge,
         );
         assertEquals(result.total_matches, 1);
-        assertEquals(result.data.map((item: { path: string }) => item.path), [
-          "knowledge/allowed/policy.md",
-        ]);
+        assertEquals(result.data.map((item) => item.path), ["knowledge/allowed/policy.md"]);
         assertEquals(calls, 1);
+        assertEquals(requests, [{
+          path: "/projects/demo-project/knowledge/search",
+          body: { query: "returns", limit: 8, caller_selector: knowledge },
+        }]);
       });
     }
+  });
+});
+
+describe("bounded native custom knowledge", () => {
+  const selector = { "knowledge/allowed/**": true, "knowledge/allowed/private.md": false };
+  const runWithVerifiedHostedKnowledge = <T>(
+    claims: Parameters<typeof runWithVerifiedHostedKnowledgeContext>[0],
+    fn: () => T,
+  ) => runWithVerifiedHostedKnowledgeContext(claims, fn, selector);
+  const customTool = () => {
+    const result = createAgentKnowledgeTool({ id: "agent-1", system: "Test", knowledge: selector });
+    if (!result) throw new Error("Missing custom framework tool");
+    return result;
+  };
+  it("sends the authored selector on search and continuation without downloading a manifest", async () => {
+    const requests: Record<string, unknown>[] = [];
+    await withMockFetch(async (input, init) => {
+      assertEquals(new URL(String(input)).pathname, "/projects/demo-project/knowledge/search");
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      return Response.json({
+        ...response,
+        page_info: {
+          ...response.page_info,
+          self: body.cursor ?? null,
+          next: body.cursor ? null : "sealed-native-cursor",
+        },
+      });
+    }, async () => {
+      const claims = await verified(token(), { agentConfig: { knowledge: selector } });
+      await runWithVerifiedHostedKnowledge(claims, async () => {
+        const first = await customTool().execute({ query: "returns" });
+        await customTool().execute({ query: "returns", cursor: first.page_info.next! });
+      });
+    });
+    assertEquals(requests, [{ query: "returns", limit: 8, caller_selector: selector }, {
+      query: "returns",
+      cursor: "sealed-native-cursor",
+      limit: 8,
+      caller_selector: selector,
+    }]);
+  });
+  it("preserves exact-document content and shard semantics through a distinct bounded operation", async () => {
+    const path = "knowledge/allowed/policy.md";
+    const document = {
+      query: path,
+      mode: "search",
+      data: [{ ...response.data[0], matched_fields: ["path"], content: "# Exact document" }],
+      returned: 1,
+      total_matches: 1,
+      page_info: response.page_info,
+      shard: { shard_index: 1, shard_count: 2, total_items: 180 },
+    };
+    await withMockFetch(async (input, init) => {
+      assertEquals(new URL(String(input)).pathname, "/projects/demo-project/knowledge/document");
+      assertEquals(JSON.parse(String(init?.body)), {
+        path,
+        caller_selector: selector,
+        shard_count: 2,
+        shard_index: 1,
+      });
+      return Response.json(document);
+    }, async () => {
+      const claims = await verified(token(), { agentConfig: { knowledge: selector } });
+      const result = await runWithVerifiedHostedKnowledge(
+        claims,
+        () => customTool().execute({ lookup_target: { path }, shard_count: 2, shard_index: 1 }),
+      );
+      assertEquals(result, document);
+    });
+  });
+});
+
+describe("native custom document refusal and compatibility", () => {
+  const path = "knowledge/allowed/policy.md";
+  const selector = { "knowledge/allowed/**": true, "knowledge/allowed/private.md": false };
+  const runWithVerifiedHostedKnowledge = <T>(
+    claims: Parameters<typeof runWithVerifiedHostedKnowledgeContext>[0],
+    fn: () => T,
+  ) => runWithVerifiedHostedKnowledgeContext(claims, fn, selector);
+  const document = {
+    query: path,
+    mode: "search",
+    data: [{ ...response.data[0], matched_fields: ["path"], content: "# Exact document" }],
+    returned: 1,
+    total_matches: 1,
+    page_info: response.page_info,
+    shard: { shard_index: 0, shard_count: 1, total_items: 180 },
+  };
+  const custom = (knowledge = selector) => {
+    const result = createAgentKnowledgeTool({ id: "agent-1", system: "Test", knowledge });
+    if (!result) throw new Error("Missing custom framework tool");
+    return result;
+  };
+  it("preserves missing and denied empty envelopes with an independently supplied scoped count", async () => {
+    const empty = { ...document, data: [], returned: 0, total_matches: 0 };
+    await withMockFetch(() => Promise.resolve(Response.json(empty)), async () => {
+      const claims = await verified();
+      assertEquals(
+        await runWithVerifiedHostedKnowledge(
+          claims,
+          () => custom().execute({ lookup_target: { path } }),
+        ),
+        empty,
+      );
+    });
+  });
+  it("preserves safe noncatalog targets and exact-document queries beyond the search limit", async () => {
+    const query = "q".repeat(4096);
+    for (const target of ["README.md", "knowledge/asset.png", "knowledge/allowed/policy.md"]) {
+      let requests = 0;
+      const empty = { ...document, query, data: [], returned: 0, total_matches: 0 };
+      await withMockFetch(async (input, init) => {
+        requests++;
+        assertEquals(new URL(String(input)).pathname, "/projects/demo-project/knowledge/document");
+        assertEquals(JSON.parse(String(init?.body)), {
+          path: target,
+          query,
+          caller_selector: selector,
+        });
+        return Response.json(empty);
+      }, async () => {
+        const claims = await verified();
+        assertEquals(
+          await runWithVerifiedHostedKnowledge(
+            claims,
+            () => custom().execute({ lookup_target: { path: target }, query }),
+          ),
+          empty,
+        );
+      });
+      assertEquals(requests, 1);
+    }
+  });
+  it("keeps search queries bounded independently of the exact-document query allowance", async () => {
+    let requests = 0;
+    await withMockFetch(() => {
+      requests++;
+      return Promise.resolve(Response.json(response));
+    }, async () => {
+      const claims = await verified();
+      await assertRejects(() =>
+        runWithVerifiedHostedKnowledge(claims, () => custom().execute({ query: "q".repeat(501) }))
+      );
+    });
+    assertEquals(requests, 0);
+  });
+  it("snapshots authored includes and excludes before later configuration mutation", async () => {
+    const mutable = { ...selector }, actual = custom(mutable);
+    mutable["knowledge/allowed/private.md"] = true;
+    await withMockFetch(async (_input, init) => {
+      assertEquals(JSON.parse(String(init?.body)).caller_selector, selector);
+      return Response.json(response);
+    }, async () => {
+      const claims = await verified();
+      await runWithVerifiedHostedKnowledge(claims, () => actual.execute({ query: "returns" }));
+    });
+  });
+  it("rejects missing native credentials and invalid targets without any manifest fallback", async () => {
+    let requests = 0;
+    await withMockFetch(() => {
+      requests++;
+      return Promise.resolve(Response.json(document));
+    }, async () => {
+      for (const nativeToken of ["", "malformed"]) {
+        const claims = await verified(nativeToken, { agentConfig: { knowledge: selector } });
+        await assertRejects(
+          () =>
+            runWithVerifiedHostedKnowledge(
+              claims,
+              () => custom().execute({ lookup_target: { path } }),
+            ),
+          Error,
+          "binding",
+        );
+      }
+      for (const target of [{ path: "../private.md" }, { kind: "release", release_id: "caller" }]) {
+        const claims = await verified();
+        await assertRejects(() =>
+          runWithVerifiedHostedKnowledge(claims, () => custom().execute({ lookup_target: target }))
+        );
+      }
+    });
+    assertEquals(requests, 0);
+  });
+  it("refuses unavailable companion, malformed association and oversized documents with one request only", async () => {
+    const cases = [
+      () => new Response("companion unavailable", { status: 404 }),
+      () => Response.json({ ...document, query: "wrong" }),
+      () =>
+        Response.json({ ...document, data: [{ ...document.data[0], path: "knowledge/other.md" }] }),
+      () => Response.json({ ...document, total_matches: 0 }),
+      () => Response.json({ ...document, shard: { ...document.shard, shard_count: 2 } }),
+      () =>
+        Response.json({
+          ...document,
+          data: [{ ...document.data[0], content: "x".repeat(262144) }],
+        }),
+    ];
+    for (const make of cases) {
+      let requests = 0;
+      await withMockFetch((input) => {
+        requests++;
+        assertEquals(new URL(String(input)).pathname, "/projects/demo-project/knowledge/document");
+        return Promise.resolve(make());
+      }, async () => {
+        const claims = await verified();
+        await assertRejects(
+          () =>
+            runWithVerifiedHostedKnowledge(
+              claims,
+              () => custom().execute({ lookup_target: { path } }),
+            ),
+          Error,
+          "request failed",
+        );
+      });
+      assertEquals(requests, 1);
+    }
+  });
+});
+
+describe("private host selector binding", () => {
+  it("preserves existing non-native framework selector construction beyond API request bounds", () => {
+    const selector = Array.from(
+      { length: 1024 },
+      (_, i) => `knowledge/allowed/${"a".repeat(80)}/${i}.md`,
+    );
+    const actual = createAgentKnowledgeTool({
+      id: "legacy-agent",
+      system: "Test",
+      knowledge: selector,
+    });
+    assertEquals(typeof actual?.execute, "function");
+  });
+  it("captures host configuration before source mutation and refuses a nested broader tool", async () => {
+    const sourceSelector = { "knowledge/allowed/**": true, "knowledge/allowed/private.md": false };
+    const actual = createAgentKnowledgeTool({
+      id: "agent-1",
+      system: "Test",
+      knowledge: sourceSelector,
+    });
+    if (!actual) throw new Error("Missing custom framework tool");
+    let requests = 0;
+    await withMockFetch(async (_input, init) => {
+      requests++;
+      assertEquals(JSON.parse(String(init?.body)).caller_selector, {
+        "knowledge/allowed/**": true,
+        "knowledge/allowed/private.md": false,
+      });
+      return Response.json(response);
+    }, async () => {
+      const claims = await verified(token(), { agentConfig: undefined });
+      await runWithVerifiedHostedKnowledgeContext(claims, async () => {
+        sourceSelector["knowledge/allowed/private.md"] = true;
+        await assertRejects(
+          () => tool().execute({ query: "returns" }),
+          Error,
+          "selector does not match",
+        );
+        const mutated = createAgentKnowledgeTool({
+          id: "agent-1",
+          system: "Test",
+          knowledge: sourceSelector,
+        });
+        if (!mutated) throw new Error("Missing mutated tool");
+        await assertRejects(
+          () => mutated.execute({ query: "returns" }),
+          Error,
+          "selector does not match",
+        );
+        assertEquals(await actual.execute({ query: "returns" }), response);
+      }, sourceSelector);
+    });
+    assertEquals(requests, 1);
   });
 });
