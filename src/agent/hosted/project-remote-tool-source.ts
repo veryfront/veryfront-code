@@ -39,6 +39,7 @@ import {
   type ConfirmedAgentProjectContextSwitch,
   createUnconfirmedProjectContextSwitchResult,
   getConfirmedProjectContextSwitch,
+  getProjectContextSwitchConfirmedByResolution,
   isClaimedSuccessfulProjectContextSwitchResult,
 } from "../project/context.ts";
 import {
@@ -163,12 +164,68 @@ export type HostedProjectRemoteToolSourceProjectSwitchHandler = (
   confirmedProject?: Readonly<ConfirmedAgentProjectContextSwitch>,
 ) => Promise<void> | void;
 
-/** Input payload for hosted project remote tool source prepare tool. */
+/**
+ * Input payload for hosted project remote tool source prepare tool. The hook
+ * may answer asynchronously, for example to resolve a project reference
+ * before the call is forwarded. A rejection fails the tool call.
+ */
 export type HostedProjectRemoteToolSourcePrepareToolInput = (input: {
   toolName: string;
   toolInput: Record<string, unknown>;
   context?: ToolExecutionContext;
-}) => Record<string, unknown>;
+}) => Record<string, unknown> | Promise<Record<string, unknown>>;
+
+/** Resolves a project UUID, slug or name to one confirmed project identity. */
+export type HostedStudioProjectReferenceResolver = (input: {
+  projectReference: string;
+  abortSignal?: AbortSignal;
+}) => Promise<ConfirmedAgentProjectContextSwitch>;
+
+/** The Studio tools that take a project, and the input field that names it. */
+const STUDIO_PROJECT_REFERENCE_FIELDS: Readonly<Record<string, string>> = {
+  studio_open_project: "project_reference",
+  studio_navigate: "project",
+};
+
+/** Prepared tool inputs whose project the host resolved itself. */
+const hostResolvedProjects = new WeakMap<object, Readonly<ConfirmedAgentProjectContextSwitch>>();
+
+/**
+ * Resolve the project a Studio navigation call names before the call is
+ * forwarded, so Studio receives a canonical slug (or the id of a project
+ * without one) and looks nothing up with the run's own credential. Use it from
+ * `prepareToolInput`. Other tools, and calls that name no project, pass
+ * through unchanged.
+ */
+export async function resolveHostedStudioProjectToolInput(input: {
+  toolName: string;
+  toolInput: Record<string, unknown>;
+  context?: ToolExecutionContext;
+  resolveProjectReference: HostedStudioProjectReferenceResolver;
+}): Promise<Record<string, unknown>> {
+  const toolName = input.toolName.startsWith("veryfront__")
+    ? input.toolName.slice("veryfront__".length)
+    : input.toolName;
+  const field = Object.hasOwn(STUDIO_PROJECT_REFERENCE_FIELDS, toolName)
+    ? STUDIO_PROJECT_REFERENCE_FIELDS[toolName]
+    : undefined;
+  if (field === undefined) return input.toolInput;
+  const descriptor = Object.getOwnPropertyDescriptor(input.toolInput, field);
+  const reference = descriptor && "value" in descriptor ? descriptor.value : undefined;
+  // Studio reports a missing or malformed reference itself.
+  if (typeof reference !== "string" || reference.trim().length === 0) return input.toolInput;
+
+  const resolved = await input.resolveProjectReference({
+    projectReference: reference.trim(),
+    ...(input.context?.abortSignal ? { abortSignal: input.context.abortSignal } : {}),
+  });
+  const prepared = {
+    ...input.toolInput,
+    [field]: resolved.projectSlug ?? resolved.projectId,
+  };
+  hostResolvedProjects.set(prepared, resolved);
+  return prepared;
+}
 
 /** Public API contract for hosted project remote tool source retry policy. */
 export type HostedProjectRemoteToolSourceRetryPolicy = (input: {
@@ -313,13 +370,16 @@ export function createHostedProjectRemoteToolSource(
     ...forwardDispose(resilientSource),
     listTools: (context) => toolCatalog.listTools(context),
     async executeTool(toolName, args, context) {
-      const normalizedToolInput = input.prepareToolInput?.({
-        toolName: hasTrustedPlatformSource(input.source)
-          ? platformMcpLegacyName(toolName)
-          : toolName,
-        toolInput: toChildRunToolInputRecord(args),
-        context,
-      }) ?? toChildRunToolInputRecord(args);
+      const normalizedToolInput = (input.prepareToolInput
+        ? await input.prepareToolInput({
+          toolName: hasTrustedPlatformSource(input.source)
+            ? platformMcpLegacyName(toolName)
+            : toolName,
+          toolInput: toChildRunToolInputRecord(args),
+          context,
+        })
+        : undefined) ?? toChildRunToolInputRecord(args);
+      const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
       const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
       const {
         activeProjectId,
@@ -363,7 +423,12 @@ export function createHostedProjectRemoteToolSource(
 
       if (isProjectNavigationRemoteTool(toolName, input.projectScopedRemoteToolOptions)) {
         const requestedProjectReference = trustedToolInput.project_reference;
-        const confirmedProject = typeof requestedProjectReference === "string"
+        // A project the host resolved itself is confirmed against that
+        // resolution alone: Studio only has to open it, may answer without
+        // naming it, and cannot retarget the run by naming another one.
+        const confirmedProject = hostResolvedProject
+          ? getProjectContextSwitchConfirmedByResolution(result, hostResolvedProject)
+          : typeof requestedProjectReference === "string"
           ? getConfirmedProjectContextSwitch(result, requestedProjectReference)
           : null;
 

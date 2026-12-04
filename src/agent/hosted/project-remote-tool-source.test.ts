@@ -16,6 +16,8 @@ import type {
 import {
   createHostedProjectRemoteToolSource,
   createHostedProjectRemoteToolSources,
+  type HostedStudioProjectReferenceResolver,
+  resolveHostedStudioProjectToolInput,
 } from "./project-remote-tool-source.ts";
 import { NETWORK_ERROR, PERMISSION_DENIED, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import { FakeTime } from "#std/testing/time";
@@ -1665,4 +1667,232 @@ Deno.test("createHostedProjectRemoteToolSources forwards disposal through every 
     await sources[0]!.dispose?.({ runId: "run-one" });
     assertEquals(disposed, ["run-one"], server.kind);
   }
+});
+
+describe("host-resolved Studio project references", () => {
+  const resolved = { projectId: "project-2", projectSlug: "project-two" };
+  const studioTools = [
+    navigationTool("studio_open_project"),
+    {
+      name: "studio_navigate",
+      description: "Navigate Studio",
+      parameters: {
+        type: "object",
+        properties: { target: { type: "object" }, project: { type: "string" } },
+        required: ["target"],
+      },
+    } satisfies ToolDefinition,
+    simpleTool("studio_todo_write"),
+  ];
+
+  function studioSource(input: {
+    resolveProjectReference?: HostedStudioProjectReferenceResolver;
+    execute?: (toolName: string, args: unknown) => unknown;
+    onProjectSwitch?: (projectId: string, slug: string | undefined) => void;
+  }) {
+    const forwarded: Array<{ toolName: string; args: unknown }> = [];
+    const resolveProjectReference = input.resolveProjectReference;
+    const source = createHostedProjectRemoteToolSource({
+      source: createRemoteSource({
+        id: "studio-mcp",
+        tools: studioTools,
+        execute: (toolName, args) => {
+          forwarded.push({ toolName, args });
+          return input.execute?.(toolName, args) ??
+            { success: true, project_id: "project-2", slug: "project-two" };
+        },
+      }),
+      defaultProjectId: () => "project-1",
+      projectScopedRemoteToolOptions: { projectNavigationToolNames: ["studio_open_project"] },
+      ...(resolveProjectReference
+        ? {
+          prepareToolInput: ({ toolName, toolInput, context }) =>
+            resolveHostedStudioProjectToolInput({
+              toolName,
+              toolInput,
+              context,
+              resolveProjectReference,
+            }),
+        }
+        : {}),
+      onProjectSwitch: (projectId, confirmed) =>
+        input.onProjectSwitch?.(projectId, confirmed?.projectSlug),
+    });
+    return { source, forwarded };
+  }
+
+  it("forwards the resolved slug to studio_open_project and studio_navigate", async () => {
+    const lookups: Array<{ projectReference: string; aborted: boolean | undefined }> = [];
+    const switches: Array<[string, string | undefined]> = [];
+    const abort = new AbortController();
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: ({ projectReference, abortSignal }) => {
+        lookups.push({ projectReference, aborted: abortSignal?.aborted });
+        return Promise.resolve(resolved);
+      },
+      onProjectSwitch: (projectId, slug) => switches.push([projectId, slug]),
+    });
+
+    await source.executeTool("studio_open_project", { project_reference: " Project Two " }, {
+      abortSignal: abort.signal,
+    });
+    await source.executeTool("studio_navigate", {
+      target: { type: "project" },
+      project: "Project Two",
+    });
+
+    assertEquals(lookups, [
+      { projectReference: "Project Two", aborted: false },
+      { projectReference: "Project Two", aborted: undefined },
+    ]);
+    assertEquals(forwarded, [
+      { toolName: "studio_open_project", args: { project_reference: "project-two" } },
+      {
+        toolName: "studio_navigate",
+        args: { target: { type: "project" }, project: "project-two" },
+      },
+    ]);
+    assertEquals(switches, [["project-2", "project-two"]]);
+  });
+
+  it("forwards the project id when the project has no slug", async () => {
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: () => Promise.resolve({ projectId: "project-2" }),
+      execute: () => ({ success: true, project_id: "project-2" }),
+    });
+    await source.executeTool("studio_open_project", { project_reference: "Two" });
+    assertEquals(forwarded[0]!.args, { project_reference: "project-2" });
+    // The canonical platform names resolve the same way.
+    for (
+      const [toolName, toolInput, expected] of [
+        ["veryfront__studio_open_project", { project_reference: "Two" }, {
+          project_reference: "project-2",
+        }],
+        ["veryfront__studio_navigate", { project: "Two" }, { project: "project-2" }],
+      ] as const
+    ) {
+      assertEquals(
+        await resolveHostedStudioProjectToolInput({
+          toolName,
+          toolInput,
+          resolveProjectReference: () => Promise.resolve({ projectId: "project-2" }),
+        }),
+        expected,
+      );
+    }
+  });
+
+  it("keeps today's behaviour without a resolver", async () => {
+    const switches: string[] = [];
+    const { source, forwarded } = studioSource({
+      onProjectSwitch: (projectId) => switches.push(projectId),
+    });
+    await source.executeTool("studio_open_project", { project_reference: "project-two" });
+    await source.executeTool("studio_navigate", { target: { type: "project" }, project: "Two" });
+    assertEquals(forwarded.map(({ args }) => args), [
+      { project_reference: "project-two" },
+      { target: { type: "project" }, project: "Two" },
+    ]);
+    assertEquals(switches, ["project-2"]);
+  });
+
+  it("resolves nothing for other tools or a call that names no project", async () => {
+    let lookups = 0;
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: () => {
+        lookups += 1;
+        return Promise.resolve(resolved);
+      },
+    });
+    await source.executeTool("studio_navigate", { target: { type: "inbox" } });
+    await source.executeTool("studio_navigate", { target: { type: "inbox" }, project: "  " });
+    await source.executeTool("studio_todo_write", { project: "Project Two" });
+    assertEquals(lookups, 0);
+    assertEquals(forwarded.map(({ args }) => args), [
+      { target: { type: "inbox" } },
+      { target: { type: "inbox" }, project: "  " },
+      { project: "Project Two" },
+    ]);
+  });
+
+  it("fails the call without reaching Studio when the project cannot be resolved", async () => {
+    let switched = false;
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: () =>
+        Promise.reject(new Error('No project "Nowhere" was found among the person\'s projects.')),
+      onProjectSwitch: () => {
+        switched = true;
+      },
+    });
+    await assertRejects(
+      () => source.executeTool("studio_open_project", { project_reference: "Nowhere" }),
+      Error,
+      'No project "Nowhere" was found',
+    );
+    assertEquals(forwarded, []);
+    assertEquals(switched, false);
+  });
+
+  it("confirms a switch Studio reports without an identity by the host's own resolution", async () => {
+    const switches: Array<[string, string | undefined]> = [];
+    const { source } = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      execute: () => ({ structuredContent: { success: true, action: "open_project" } }),
+      onProjectSwitch: (projectId, slug) => switches.push([projectId, slug]),
+    });
+    assertEquals(
+      await source.executeTool("studio_open_project", { project_reference: "Project Two" }),
+      { structuredContent: { success: true, action: "open_project" } },
+    );
+    assertEquals(switches, [["project-2", "project-two"]]);
+
+    // Without a host resolution the same answer stays unconfirmed, as before.
+    const unresolved = studioSource({
+      execute: () => ({ structuredContent: { success: true, action: "open_project" } }),
+      onProjectSwitch: () => {
+        throw new Error("unexpected project switch");
+      },
+    });
+    assertEquals(
+      await unresolved.source.executeTool("studio_open_project", {
+        project_reference: "project-two",
+      }),
+      createUnconfirmedProjectContextSwitchResult(),
+    );
+  });
+
+  it("does not confirm a switch when Studio names another project or reports failure", async () => {
+    for (
+      const result of [
+        { success: true, project_id: "project-3", slug: "project-two" },
+        { success: true, project_id: "project-2", slug: "project-three" },
+        { success: true, slug: 7 },
+      ]
+    ) {
+      const { source } = studioSource({
+        resolveProjectReference: () => Promise.resolve(resolved),
+        execute: () => result,
+        onProjectSwitch: () => {
+          throw new Error("unexpected project switch");
+        },
+      });
+      assertEquals(
+        await source.executeTool("studio_open_project", { project_reference: "Project Two" }),
+        createUnconfirmedProjectContextSwitchResult(),
+      );
+    }
+
+    const failure = { structuredContent: { success: false, message: "navigation refused" } };
+    const failed = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      execute: () => failure,
+      onProjectSwitch: () => {
+        throw new Error("unexpected project switch");
+      },
+    });
+    assertEquals(
+      await failed.source.executeTool("studio_open_project", { project_reference: "Two" }),
+      failure,
+    );
+  });
 });

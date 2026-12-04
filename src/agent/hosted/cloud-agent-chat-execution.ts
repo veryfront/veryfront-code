@@ -5,6 +5,12 @@ import {
   hostedPlatformDependencyCredential,
 } from "./platform-dependency-credential.ts";
 import { createHostedProjectRemoteToolSources } from "./project-remote-tool-source.ts";
+import { createHostedDelegatedUserApiClient } from "./delegated-user-credential.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  createHostedDelegatedProjectReferenceResolver,
+  createHostedDelegatedUserTools,
+} from "./delegated-user-tools.ts";
 import { inheritHostedAgentPauseCapability } from "./manual-pause-credential.ts";
 import { hostedTerminalToolSourceFactory } from "./terminal-credential.ts";
 /** Chat execution preparation and runtime wiring for the cloud agent service. */
@@ -158,6 +164,8 @@ export function buildLocalTools(
   options: DefaultHostedChatRuntimeCreationOptions,
   taskContext: DefaultHostedChatRuntimeTaskContext,
   request?: Pick<ParsedHostedChatRequest, "forwardedProps">,
+  /** The delegated read tools of a run that carries a delegated user grant. */
+  delegatedUserTools?: HostToolSet,
 ): HostToolSet {
   const config = context.infrastructure.getConfig();
   const projectTools = getDiscoveredHostTools({ agentId: taskContext.agentId });
@@ -178,6 +186,9 @@ export function buildLocalTools(
     // call, it parks the run on the call and applies its checks. The host
     // offers the definition and waits for that; it must never fetch itself.
     web_fetch: apiOwnsWebFetch ? createApiOwnedHostedWebFetchTool() : createHostedWebFetchTool(),
+    // Present only for a run that acts for a person: without a grant these
+    // tools do not exist, so nothing can call them.
+    ...delegatedUserTools,
   });
   const tools = withPlatformHostToolAliases(platformTools, projectTools);
   if (apiOwnsWebFetch && platformTools.web_fetch !== undefined) {
@@ -302,18 +313,38 @@ export async function createAgentRuntime(
   }
   const projectRuntime = getProjectAgentRuntime(context);
   const refreshSystem = createProjectSteeringRefresh(context);
+  // The delegated user grant of this run, if the control plane sent one. The
+  // client is the grant's only reader and stops with the run: cleanup aborts
+  // it, and each tool call also follows the run's own abort signal.
+  const delegatedRunEnd = new AbortController();
+  const delegatedUserApi = terminalRequest
+    ? createHostedDelegatedUserApiClient(terminalRequest, {
+      apiBaseUrl: config.VERYFRONT_API_URL,
+      // The host transport bound to the API origin: it refuses every other
+      // destination and every redirect, so the grant cannot leave the API.
+      fetch: createVeryfrontApiOriginBoundOutboundFetch(config.VERYFRONT_API_URL),
+      signal: delegatedRunEnd.signal,
+    })
+    : undefined;
+  const delegatedUserTools = delegatedUserApi
+    ? createHostedDelegatedUserTools(delegatedUserApi)
+    : undefined;
+  let turnEndRequested = false;
   const localToolRuntime = createHostedRootLocalToolRuntime({
     allowedToolNames: options.allowedTools,
     apiUrl: config.VERYFRONT_API_URL,
     authToken: options.authToken,
     createBashTool: context.options.createBashTool,
     buildBaseTools: (taskContext) =>
-      buildLocalTools(context, options, taskContext, terminalRequest),
+      buildLocalTools(context, options, taskContext, terminalRequest, delegatedUserTools),
   });
 
   let cleanupPromise: Promise<void> | undefined;
   const cleanup = () => {
-    if (!cleanupPromise) cleanupPromise = localToolRuntime.cleanup();
+    if (!cleanupPromise) {
+      delegatedRunEnd.abort(new Error("Hosted run ended"));
+      cleanupPromise = localToolRuntime.cleanup();
+    }
     return cleanupPromise;
   };
   try {
@@ -322,61 +353,80 @@ export async function createAgentRuntime(
       terminalRequest,
       { apiBaseUrl: resolveAgentServiceInferenceApiBaseUrl(config) },
       () =>
-        createDefaultHostedChatRuntime({
-          options,
-          hostToolPolicy: context.options.hostToolPolicy,
-          projectDefinitionBootstrap: context.options.projectDefinitionBootstrap,
-          projectDefinitionBootstrapEnabled: context.projectDefinitionBootstrapEnabled,
-          projectDefinitionBootstrapSignal: resolveHostedRequestPreparationSignal(),
-          sourceIntegrationPolicy: projectRuntime.sourceIntegrationPolicy,
-          config: {
-            apiUrl: config.VERYFRONT_API_URL,
-            apiMcpUrl: config.VERYFRONT_MCP_URL,
-            studioMcpUrl: config.VERYFRONT_STUDIO_MCP_URL,
-            mcpServers: resolveMcpServers(
-              context.options,
-              options.liveProjectSteering?.agent,
-            ),
-          },
-          buildLocalTools: localToolRuntime.buildLocalTools,
-          cleanup,
-          refreshSystem,
-          onSteeringMutation: async ({ mutation, taskContext }) => {
-            if (mutation.skillsChanged) {
-              // Pass the live task context (not a spread copy) so the refreshed
-              // owner-scoped skill ids and source paths actually land on the run.
-              await refreshProjectSkillIds(context, taskContext);
-            }
-          },
-          onStudioProjectSwitch: async ({ projectId, projectSlug, taskContext }) => {
-            if (!applyAgentProjectContextChange(taskContext, projectId, projectSlug)) {
-              return false;
-            }
+        createDefaultHostedChatRuntime(
+          {
+            options,
+            hostToolPolicy: context.options.hostToolPolicy,
+            projectDefinitionBootstrap: context.options.projectDefinitionBootstrap,
+            projectDefinitionBootstrapEnabled: context.projectDefinitionBootstrapEnabled,
+            projectDefinitionBootstrapSignal: resolveHostedRequestPreparationSignal(),
+            sourceIntegrationPolicy: projectRuntime.sourceIntegrationPolicy,
+            config: {
+              apiUrl: config.VERYFRONT_API_URL,
+              apiMcpUrl: config.VERYFRONT_MCP_URL,
+              studioMcpUrl: config.VERYFRONT_STUDIO_MCP_URL,
+              mcpServers: resolveMcpServers(
+                context.options,
+                options.liveProjectSteering?.agent,
+              ),
+            },
+            buildLocalTools: localToolRuntime.buildLocalTools,
+            cleanup,
+            refreshSystem,
+            onSteeringMutation: async ({ mutation, taskContext }) => {
+              if (mutation.skillsChanged) {
+                // Pass the live task context (not a spread copy) so the refreshed
+                // owner-scoped skill ids and source paths actually land on the run.
+                await refreshProjectSkillIds(context, taskContext);
+              }
+            },
+            onStudioProjectSwitch: async ({ projectId, projectSlug, taskContext }) => {
+              if (!applyAgentProjectContextChange(taskContext, projectId, projectSlug)) {
+                return false;
+              }
 
-            await refreshProjectSkillIds(context, taskContext);
-            return true;
+              await refreshProjectSkillIds(context, taskContext);
+              return true;
+            },
+            ...(delegatedUserApi
+              ? {
+                delegatedProjectSwitch: {
+                  resolveProjectReference: createHostedDelegatedProjectReferenceResolver(
+                    delegatedUserApi,
+                  ),
+                  endTurn: () => {
+                    turnEndRequested = true;
+                  },
+                },
+              }
+              : {}),
+            projectScopedRemoteToolOptions: {
+              projectNavigationToolNames: DEFAULT_PROJECT_NAVIGATION_TOOL_NAMES,
+            },
+            createRemoteToolSource: hostedTerminalToolSourceFactory(
+              terminalRequest,
+              config.VERYFRONT_MCP_URL,
+              getRemoteToolSourceFactory(context),
+              terminalRequest
+                ? () => hostedPlatformDependencyCredential(terminalRequest)
+                : undefined,
+            ),
+            traceLocalTools: {
+              trace: (spanName, operation) =>
+                context.infrastructure.tracer.trace(spanName, operation),
+              buildAttributes: ({ toolName, toolCallId }) =>
+                buildExecuteToolTraceAttributes({
+                  toolName,
+                  toolCallId,
+                }),
+              setAttributes: (attributes) => setFilteredTraceAttributes(context, attributes),
+            },
+            logger: context.infrastructure.logger,
           },
-          projectScopedRemoteToolOptions: {
-            projectNavigationToolNames: DEFAULT_PROJECT_NAVIGATION_TOOL_NAMES,
-          },
-          createRemoteToolSource: hostedTerminalToolSourceFactory(
-            terminalRequest,
-            config.VERYFRONT_MCP_URL,
-            getRemoteToolSourceFactory(context),
-            terminalRequest ? () => hostedPlatformDependencyCredential(terminalRequest) : undefined,
-          ),
-          traceLocalTools: {
-            trace: (spanName, operation) =>
-              context.infrastructure.tracer.trace(spanName, operation),
-            buildAttributes: ({ toolName, toolCallId }) =>
-              buildExecuteToolTraceAttributes({
-                toolName,
-                toolCallId,
-              }),
-            setAttributes: (attributes) => setFilteredTraceAttributes(context, attributes),
-          },
-          logger: context.infrastructure.logger,
-        }, hostedRuntimeOptions),
+          delegatedUserApi
+            ? { ...hostedRuntimeOptions, shouldEndTurn: () => turnEndRequested }
+            : hostedRuntimeOptions,
+        ),
     );
   } catch (error) {
     await cleanup().catch(() => {});
