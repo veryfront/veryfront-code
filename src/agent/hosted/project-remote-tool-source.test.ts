@@ -1752,7 +1752,35 @@ describe("host-resolved Studio project references", () => {
         args: { target: { type: "project" }, project: "project-two" },
       },
     ]);
+    // studio_navigate reports the host's resolution once Studio succeeds.
+    assertEquals(switches, [["project-2", "project-two"], ["project-2", "project-two"]]);
+  });
+
+  it("reports a studio_navigate project only after Studio succeeds", async () => {
+    const switches: Array<[string, string | undefined]> = [];
+    const { source } = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      // Studio's answer need not name the project: the resolution does.
+      execute: () => ({ structuredContent: { success: true, action: "navigate" } }),
+      onProjectSwitch: (projectId, slug) => switches.push([projectId, slug]),
+    });
+    await source.executeTool("studio_navigate", {
+      target: { type: "project" },
+      project: "Project Two",
+    });
     assertEquals(switches, [["project-2", "project-two"]]);
+
+    const failed = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      execute: () => ({ structuredContent: { success: false, message: "navigation refused" } }),
+      onProjectSwitch: () => {
+        throw new Error("unexpected project switch");
+      },
+    });
+    await failed.source.executeTool("studio_navigate", {
+      target: { type: "project" },
+      project: "Project Two",
+    });
   });
 
   it("forwards the project id when the project has no slug", async () => {

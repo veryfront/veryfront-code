@@ -442,6 +442,16 @@ export function createHostedProjectRemoteToolSource(
           : result;
       }
 
+      if (hostResolvedProject) {
+        // Any other Studio call whose project the host resolved, such as
+        // studio_navigate, moved Studio to that project once it succeeded.
+        // Only a run with a delegated grant resolves projects, and its handler
+        // compares the target to the run's project and ends the turn when
+        // they differ. The resolution, not Studio's answer, names the target.
+        await input.onProjectSwitch?.(hostResolvedProject.projectId, hostResolvedProject);
+        return result;
+      }
+
       const mutation = getProjectSteeringMutation({
         toolName: hasTrustedPlatformSource(input.source)
           ? platformMcpLegacyName(toolName)

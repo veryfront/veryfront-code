@@ -412,8 +412,8 @@ async function buildToolAssembly(
     },
     onStudioProjectSwitch: async (projectId, confirmedProject) => {
       if (delegatedProjectSwitch) {
-        // The run stays in the project it started in. Opening that same
-        // project again is not a switch.
+        // The run stays in the project it started in. Opening or navigating
+        // within that same project again is not a switch.
         if (projectId !== input.taskContext.projectId) delegatedProjectSwitch.endTurn();
         return;
       }

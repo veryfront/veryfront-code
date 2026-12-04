@@ -4,7 +4,12 @@ import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import type { CreateSandboxBashTool } from "#veryfront/sandbox";
-import { type RemoteMCPToolSourceConfig, type RemoteToolSource, tool } from "#veryfront/tool";
+import {
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  tool,
+  type ToolDefinition,
+} from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { RuntimeClientProfile } from "#veryfront/agent/runtime/client-profile.ts";
@@ -52,7 +57,7 @@ function createContext(input: {
     return {
       id: config.id ?? "injected",
       listTools: () =>
-        Promise.resolve(
+        Promise.resolve<ToolDefinition[]>(
           config.id === "studio-mcp"
             ? [{
               name: "studio_open_project",
@@ -61,6 +66,14 @@ function createContext(input: {
                 type: "object",
                 properties: { project_reference: { type: "string" } },
                 required: ["project_reference"],
+              },
+            }, {
+              name: "studio_navigate",
+              description: "Navigate Studio.",
+              parameters: {
+                type: "object",
+                properties: { target: { type: "object" }, project: { type: "string" } },
+                required: ["target"],
               },
             }]
             : [],
@@ -135,7 +148,10 @@ async function runProjectSwitchTurn(input: {
   projectReference: string;
   request?: ParsedHostedChatRequest;
   projectId?: string;
+  /** The Studio tool the model calls; studio_open_project by default. */
+  via?: "studio_open_project" | "studio_navigate";
 }): Promise<RunResult> {
+  const via = input.via ?? "studio_open_project";
   using _catalog = useServedCatalogForTests();
   const studioCalls: StudioCall[] = [];
   const createdConfigs: RemoteMCPToolSourceConfig[] = [];
@@ -166,8 +182,10 @@ async function runProjectSwitchTurn(input: {
               controller.enqueue({
                 type: "tool-call",
                 toolCallId: "open-project-1",
-                toolName: "veryfront__studio_open_project",
-                input: { project_reference: input.projectReference },
+                toolName: `veryfront__${via}`,
+                input: via === "studio_navigate"
+                  ? { target: { type: "project" }, project: input.projectReference }
+                  : { project_reference: input.projectReference },
               });
               controller.enqueue({ type: "finish", finishReason: "tool-calls", usage: {} });
             } else {
@@ -216,7 +234,11 @@ async function runProjectSwitchTurn(input: {
             instructions: "Use the available tools.",
             agentId: "root-agent",
             model: "test/delegated-project-switch",
-            allowedTools: ["veryfront__studio_open_project", ...DELEGATED_TOOL_NAMES],
+            allowedTools: [
+              "veryfront__studio_open_project",
+              "veryfront__studio_navigate",
+              ...DELEGATED_TOOL_NAMES,
+            ],
             allowDelegation: false,
             clientProfile,
           },
@@ -324,6 +346,34 @@ describe("hosted chat runtime with a delegated user grant", () => {
       projectReference: "Project Two",
       request: grantedRequest(),
       projectId: "project-2",
+    });
+    assertEquals(result.studioCalls.length, 1);
+    assertEquals(result.modelPrompts.length, 2);
+    assertEquals(result.refreshedProjectIds, []);
+  });
+
+  it("ends the turn after studio_navigate moves Studio to another project", async () => {
+    const result = await runProjectSwitchTurn({
+      projectReference: "Project Two",
+      request: grantedRequest(),
+      via: "studio_navigate",
+    });
+    assertEquals(result.studioCalls, [{
+      toolName: "studio_navigate",
+      args: { target: { type: "project" }, project: "project-two" },
+    }]);
+    assertEquals(result.modelPrompts.length, 1);
+    assertEquals(result.refreshedProjectIds, []);
+    assertEquals(result.apiMcpEndpoint, `${API_URL}/projects/project-1/mcp`);
+    assert(result.streamed.includes('{"type":"finish","finishReason":"stop"}'));
+  });
+
+  it("does not end the turn when studio_navigate stays in the run's project", async () => {
+    const result = await runProjectSwitchTurn({
+      projectReference: "Project Two",
+      request: grantedRequest(),
+      projectId: "project-2",
+      via: "studio_navigate",
     });
     assertEquals(result.studioCalls.length, 1);
     assertEquals(result.modelPrompts.length, 2);
