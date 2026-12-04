@@ -917,10 +917,19 @@ it("provider-executed current calls persist replay without waiting for local adm
       result: [],
       providerExecuted: true,
     } as const;
-    const timer = setTimeout(
-      () => controller.abort(new Error("Provider call waited for local admission")),
-      200,
-    );
+    // Every wait for local admission, announcement or result registers an abort
+    // listener on the bound signal. Record any such wait and abort it at once, so
+    // a regression fails immediately instead of hanging or racing a wall clock.
+    const waits: string[] = [];
+    const addEventListener = controller.signal.addEventListener;
+    controller.signal.addEventListener = function (
+      this: AbortSignal,
+      ...args: Parameters<AbortSignal["addEventListener"]>
+    ) {
+      addEventListener.apply(this, args);
+      waits.push(String(args[0]));
+      controller.abort(new Error("Provider call waited for local admission"));
+    } as AbortSignal["addEventListener"];
     try {
       await writer.persistBoundary({
         messages: [...initialBoundary.messages, {
@@ -961,8 +970,9 @@ it("provider-executed current calls persist replay without waiting for local adm
         }],
       });
     } finally {
-      clearTimeout(timer);
+      controller.signal.addEventListener = addEventListener;
     }
+    assertEquals(waits, []);
     const home = await DurableRunHome.open({
       directory: `${directory}/${identity.canonicalRunId}.snapshot`,
       identity,
