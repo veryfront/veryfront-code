@@ -985,3 +985,119 @@ it("transport preserves the producer-admitted 96 MiB JSON boundary for v1 and na
     }
   }
 });
+
+it("recovery HTTP acknowledgements preserve exact embedding capture through the real writer", async () => {
+  const previous = Deno.env.get(envKey);
+  const { RecoverySessionOwner } = await import(
+    "#veryfront/internal-agents/recovery-session-owner.ts"
+  );
+  const { createManagedRecoveryWriter } = await import(
+    "#veryfront/internal-agents/managed-recovery-writer.ts"
+  );
+  const { buildEmbeddingCallDescriptor } = await import(
+    "#veryfront/runtime/embedding-model-call-context.ts"
+  );
+  const descriptor = buildEmbeddingCallDescriptor(
+    "google",
+    "gemini-embedding-001",
+    JSON.stringify({ content: { parts: [{ text: "Synthetic recovery input" }] } }),
+  );
+  try {
+    for (
+      const variant of [
+        "embedding",
+        "generation",
+        "wrong-hash",
+        "missing-kind",
+        "extra-field",
+        "generation-with-embedding",
+      ]
+    ) {
+      const directory = await makeTempDir();
+      try {
+        const value = admission();
+        const claims = await signed(value);
+        bindManagedRecoveryCredentials(claims, {
+          authToken: "original-invocation",
+          terminalToken: "original-terminal",
+          writerToken: "original-writer",
+        });
+        const owner = await RecoverySessionOwner.acquire({
+          claims,
+          directory: `${directory}/owner`,
+          validateCurrentOwnership: async () => receipt(value),
+          awaitRetiredPreviousOwner: async () => {},
+        });
+        const modelCallId = "99999999-9999-4999-8999-999999999999";
+        const wire = {
+          event_id: "92",
+          project_id: identity.projectId,
+          run_id: identity.canonicalRunId,
+          model_call_id: modelCallId,
+          ...(variant === "generation" || variant === "missing-kind" ? {} : {
+            kind: "embedding",
+            request_sha256: variant === "wrong-hash" ? "f".repeat(64) : descriptor.requestSha256,
+          }),
+          ...(variant === "extra-field" ? { authority: true } : {}),
+        };
+        const transport = createManagedRecoveryHttpTransport(
+          "https://trusted.test",
+          async (url) => {
+            if (String(url).endsWith("/runtime/recovery-ownership")) {
+              return Response.json(receipt(value));
+            }
+            assertEquals(
+              String(url),
+              `https://trusted.test/runs/${identity.canonicalRunId}/${
+                variant === "generation" || variant === "generation-with-embedding"
+                  ? "events"
+                  : "embedding-contexts"
+              }`,
+            );
+            return Response.json({
+              run_id: identity.canonicalRunId,
+              latest_event_id: 92,
+              latest_external_event_sequence: 1,
+              appended_count: 1,
+              acknowledged_event_ids: [92],
+              model_call_captures: [wire],
+            });
+          },
+        );
+        const writer = await createManagedRecoveryWriter({
+          claims,
+          owner,
+          directory,
+          bindAdmissionWriter: () => {},
+          append: await transport.createEventAppender(claims),
+        });
+        writer.bindSignal(new AbortController().signal);
+        const event = variant === "generation" || variant === "generation-with-embedding"
+          ? { type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" as const, modelCallId, messages: [] }
+          : {
+            type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" as const,
+            kind: "embedding" as const,
+            modelCallId,
+            model: { id: descriptor.model, modelProvider: descriptor.provider },
+            embedding: descriptor,
+          };
+        if (variant === "embedding" || variant === "generation") {
+          assertEquals(await writer.persistRunEvent(event), {
+            eventId: "92",
+            projectId: identity.projectId,
+            runId: identity.canonicalRunId,
+            modelCallId,
+            ...(variant === "embedding"
+              ? { kind: "embedding", requestSha256: descriptor.requestSha256 }
+              : {}),
+          });
+        } else await assertRejects(() => writer.persistRunEvent(event));
+      } finally {
+        await Deno.remove(directory, { recursive: true });
+      }
+    }
+  } finally {
+    if (previous === undefined) Deno.env.delete(envKey);
+    else Deno.env.set(envKey, previous);
+  }
+});

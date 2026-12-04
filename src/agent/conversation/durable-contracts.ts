@@ -3,6 +3,7 @@ import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
 import {
   type AgentRunModelCallCaptureReceipt,
   getModelCallCaptureReceiptSchema,
+  getModelCallCaptureWireReceiptSchema,
 } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import {
   type AgentRunToolCallAdmissionReceipt,
@@ -281,7 +282,8 @@ export interface ConversationRunEventQueueController {
         | "ignorable_append_rejection"
         | "run_terminal"
         | "payload_too_large"
-        | "auth_rejected";
+        | "auth_rejected"
+        | "invalid_acknowledgement";
     }
     | {
       outcome: "retry_scheduled";
@@ -308,7 +310,8 @@ export interface ConversationRunEventQueueController {
       | "ignorable_append_rejection"
       | "run_terminal"
       | "payload_too_large"
-      | "auth_rejected";
+      | "auth_rejected"
+      | "invalid_acknowledgement";
   };
   dispose?(): void;
 }
@@ -412,14 +415,7 @@ export const getAppendConversationRunEventsResponseSchema = defineSchema((v) =>
       appended_count: v.number().int().nonnegative(),
       acknowledged_event_ids: v.array(v.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).max(100)
         .optional(),
-      model_call_captures: v.array(
-        v.object({
-          event_id: v.string().min(1),
-          project_id: v.string().uuid(),
-          run_id: v.string().uuid(),
-          model_call_id: v.string().uuid(),
-        }).strict(),
-      ).optional(),
+      model_call_captures: v.array(getModelCallCaptureWireReceiptSchema()).optional(),
       tool_call_admissions: v.array(
         getToolCallAdmissionWireReceiptSchema(),
       ).optional(),
@@ -441,15 +437,7 @@ export const getAppendConversationRunEventsResponseSchema = defineSchema((v) =>
           : { acknowledgedEventIds: d.acknowledged_event_ids as number[] }),
         ...("model_call_captures" in d
           ? {
-            modelCallCaptures: (d.model_call_captures as Array<Record<string, unknown>>).map(
-              (receipt) =>
-                getModelCallCaptureReceiptSchema().parse({
-                  eventId: receipt.event_id,
-                  projectId: receipt.project_id,
-                  runId: receipt.run_id,
-                  modelCallId: receipt.model_call_id,
-                }),
-            ),
+            modelCallCaptures: d.model_call_captures as AgentRunModelCallCaptureReceipt[],
           }
           : {}),
         ...("tool_call_admissions" in d

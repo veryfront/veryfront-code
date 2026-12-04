@@ -29,7 +29,7 @@ function terminalToken(runId = publicRunId, canonicalId = canonicalRunId): strin
       canonicalRunId: canonicalId,
       tokenUse: "run_event_writer",
       writerPurpose: "current_run_terminal",
-      dispatchNonce: "generation_~",
+      dispatchNonce: "66666666-6666-4666-8666-666666666666",
     })).replaceAll("+", "-").replaceAll("/", "_")
   }.signature`;
 }
@@ -147,6 +147,7 @@ function claimProofFetch(options: ClaimFetchOptions = {}): typeof fetch {
   const completedEventAppends = new Set<string>();
   let sourceContent = "";
   let postedEvent = false;
+  let captureCursor = 91;
   let eventReadCount = 0;
   let eventAppendFailures = 0;
   return (input, init) => {
@@ -157,6 +158,54 @@ function claimProofFetch(options: ClaimFetchOptions = {}): typeof fetch {
     const authorization = request.headers.get("Authorization") ?? "";
     const replayCredential = authorization.includes("old") || authorization.includes("expired");
     const replaySourceOrIndex = url.pathname.includes("/files/");
+    if (request.method === "GET" && url.pathname.endsWith("/runtime/recovery-ownership")) {
+      assertEquals(request.headers.get("X-Veryfront-Run-Terminal-Token"), terminalToken());
+      return Promise.resolve(Response.json({
+        version: 1,
+        identity: {
+          projectId: uuid,
+          canonicalRunId,
+          publicRunId,
+          agentId: "agent-main",
+          threadId: uuid,
+        },
+        generation: {
+          workerId,
+          dispatchNonce: "66666666-6666-4666-8666-666666666666",
+          transportRecoveryAttempt: 0,
+        },
+        acknowledgedEventId: captureCursor,
+        acknowledgedExternalSequence: 1,
+        leaseRemainingMs: 10000,
+      }));
+    }
+    if (request.method === "POST" && url.pathname.endsWith("/embedding-contexts")) {
+      return request.json().then((body) => {
+        assertEquals(body.expected_previous_event_id, captureCursor);
+        assertEquals("expected_previous_external_event_sequence" in body, false);
+        assertEquals(body.events.length, 1);
+        const event = body.events[0];
+        assertEquals(event.kind, "embedding");
+        assertEquals("messages" in event, false);
+        captureCursor++;
+        postedEvent = true;
+        indexedEvents.push(event);
+        return Response.json({
+          run_id: canonicalRunId,
+          latest_event_id: captureCursor,
+          latest_external_event_sequence: 1,
+          model_call_captures: [{
+            event_id: String(captureCursor),
+            project_id: uuid,
+            run_id: canonicalRunId,
+            model_call_id: event.modelCallId,
+            kind: "embedding",
+            request_sha256: event.embedding.requestSha256,
+          }],
+        });
+      });
+    }
+
     if (
       options.denyReplayCredentials && replayCredential && request.method !== "GET" &&
       replaySourceOrIndex
@@ -412,8 +461,11 @@ function claimProofFetch(options: ClaimFetchOptions = {}): typeof fetch {
         });
       }
       return request.json().then((body) => {
-        indexedEvents.push(...((body as { events?: unknown[] }).events ?? []));
+        const events = (body as { events?: Array<Record<string, unknown>> }).events ?? [];
+        indexedEvents.push(...events);
         if (eventIdempotencyKey !== undefined) completedEventAppends.add(eventIdempotencyKey);
+        const event = events[0];
+        assertEquals(event?.kind === "embedding", false);
         return Response.json({ latest_external_event_sequence: 2 });
       });
     }
@@ -1326,7 +1378,9 @@ it("proves replaced generation denial with unchanged before and after hashes", a
   assertEquals(receipts[0]?.beforeHash, receipts[0]?.afterHash);
   assert(calls.some((call) => call.headers.get("Authorization") === "Bearer old"));
   assert(
-    calls.some((call) => call.headers.get("X-Veryfront-Worker-Generation") === "generation_~"),
+    calls.some((call) =>
+      call.headers.get("X-Veryfront-Worker-Generation") === "66666666-6666-4666-8666-666666666666"
+    ),
   );
   assertEquals(JSON.stringify(receipts).includes("old"), false);
 });
@@ -2923,4 +2977,204 @@ it("invalidates retained probe inference authority on inference-only renewal and
     Error,
     "inference authority",
   );
+});
+
+it("native probe capture persists before provider dispatch and carries its cursor after provider failure", async () => {
+  for (const variant of ["success", "provider-failure", "wrong-hash", "extra-field"]) {
+    const failProvider = variant === "provider-failure";
+    const invalidCapture = variant === "wrong-hash" || variant === "extra-field";
+    const receipts: AgentWorkerRuntimeOwnershipProbeReceipt[] = [];
+    const calls: Request[] = [];
+    const sourceFetch = claimProofFetch({ calls });
+    const captureEvents: Array<Record<string, unknown>> = [];
+    const probe = createAgentWorkerRuntimeOwnershipProbe(
+      activation,
+      (value) => receipts.push(value),
+    );
+    let gatewayCalls = 0;
+    const result = await withMockFetch(
+      async (input, init) => {
+        gatewayCalls++;
+        const request = new Request(input, init);
+        assertEquals(captureEvents.length, 1);
+        const capture = captureEvents[0];
+        const descriptor = capture.embedding as { body: string };
+        assertEquals(await request.text(), descriptor.body);
+        assertEquals(request.headers.get("x-veryfront-model-call-id"), capture.modelCallId);
+        assertEquals(request.headers.get("x-veryfront-model-call-capture-event-id"), "92");
+        if (failProvider) {
+          return Response.json({ error: "Synthetic provider refusal" }, { status: 400 });
+        }
+        return Response.json({ embedding: { values: Array.from({ length: 3072 }, () => 0.001) } });
+      },
+      () =>
+        probe.afterClaim({
+          apiUrl: "https://api.example.test",
+          workerId,
+          run: probeRun(),
+          credentials: { ...credentials(), inferenceToken: "signed-private-inference" },
+          fetch: async (input, init) => {
+            const request = new Request(input, init);
+            if (
+              request.method === "POST" &&
+              new URL(request.url).pathname.endsWith("/embedding-contexts")
+            ) {
+              const body = await request.clone().json();
+              for (const event of body.events) {
+                if (event.kind === "embedding") {
+                  captureEvents.push(event);
+                }
+              }
+            }
+            const response = await sourceFetch(input, init);
+            if (
+              invalidCapture && captureEvents.length === 1 && request.method === "POST" &&
+              new URL(request.url).pathname.endsWith("/embedding-contexts")
+            ) {
+              const acknowledgement = await response.json();
+              if (variant === "wrong-hash") {
+                acknowledgement.model_call_captures[0].request_sha256 = "f".repeat(64);
+              } else acknowledgement.model_call_captures[0].authority = true;
+              return Response.json(acknowledgement);
+            }
+            return response;
+          },
+        }),
+    );
+    assertEquals(gatewayCalls, invalidCapture ? 0 : 1);
+    assertEquals(result?.latestExternalEventSequence, failProvider || invalidCapture ? 1 : 2);
+    assertEquals(receipts[0]?.status, failProvider || invalidCapture ? "error" : "ok");
+    assertEquals(captureEvents.length, 1);
+  }
+});
+
+it("native probe capture refuses an unknown append outcome without provider dispatch or retry", async () => {
+  for (const variant of ["unavailable", "wrong-run"]) {
+    const sourceFetch = claimProofFetch();
+    const probe = createAgentWorkerRuntimeOwnershipProbe(activation, () => {});
+    let appendCalls = 0;
+    let gatewayCalls = 0;
+    await withMockFetch(() => {
+      gatewayCalls++;
+      throw new Error("Provider must not run after an unknown capture outcome");
+    }, () =>
+      assertRejects(
+        () =>
+          probe.afterClaim({
+            apiUrl: "https://api.example.test",
+            workerId,
+            run: probeRun(),
+            credentials: { ...credentials(), inferenceToken: "signed-private-inference" },
+            fetch: async (input, init) => {
+              const request = new Request(input, init);
+              if (
+                request.method === "POST" &&
+                new URL(request.url).pathname.endsWith("/embedding-contexts")
+              ) {
+                appendCalls++;
+                return variant === "wrong-run"
+                  ? Response.json({
+                    run_id: uuid,
+                    latest_external_event_sequence: 2,
+                    model_call_captures: [],
+                  })
+                  : Response.json({ error: "Synthetic unknown append outcome" }, { status: 503 });
+              }
+              return sourceFetch(input, init);
+            },
+          }),
+        Error,
+        "append outcome is ambiguous",
+      ));
+    assertEquals(appendCalls, 1);
+    assertEquals(gatewayCalls, 0);
+  }
+});
+
+it("native renewal compares events after legitimate capture and before every stale write", async () => {
+  for (const mutateStaleEvents of [false, true]) {
+    const receipts: AgentWorkerRuntimeOwnershipProbeReceipt[] = [];
+    const probe = createAgentWorkerRuntimeOwnershipProbe(
+      activation,
+      (value) => receipts.push(value),
+    );
+    const sourceFetch = claimProofFetch({ denyReplayCredentials: true, denyReplayEvent: true });
+    let staleSourceAttempted = false;
+    let gatewayCalls = 0;
+    const result = await withMockFetch(() => {
+      gatewayCalls++;
+      return Promise.resolve(
+        Response.json({ embedding: { values: Array.from({ length: 3072 }, () => 0.001) } }),
+      );
+    }, () =>
+      probe.afterRenew({
+        apiUrl: "https://api.example.test",
+        workerId,
+        run: probeRun(),
+        credentials: { ...credentials("-new"), inferenceToken: "signed-private-inference" },
+        previousCredentials: {
+          authToken: "old-auth",
+          runEventToken: "old",
+          runTerminalToken: terminalToken(),
+        },
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          const pathname = new URL(request.url).pathname;
+          if (
+            request.method === "PUT" && request.headers.get("authorization") === "Bearer old-auth"
+          ) staleSourceAttempted = true;
+          const response = await sourceFetch(input, init);
+          if (
+            mutateStaleEvents && staleSourceAttempted && request.method === "GET" &&
+            pathname.endsWith("/events")
+          ) {
+            const body = await response.json();
+            body.data.push({
+              type: "RUNTIME_EVENT_RECORDED",
+              runtime: "veryfront",
+              kind: "unexpected-stale-source-effect",
+            });
+            return Response.json(body);
+          }
+          return response;
+        },
+      }));
+    assertEquals(gatewayCalls, 1);
+    assertEquals(result?.latestExternalEventSequence, 1);
+    assertEquals(receipts[0]?.status, mutateStaleEvents ? "error" : "ok");
+    assertEquals(receipts[0]?.deniedStatus, 409);
+    assertEquals(receipts[0]?.beforeHash, receipts[0]?.afterHash);
+    assertEquals(receipts[0]?.eventBeforeHash === receipts[0]?.eventAfterHash, !mutateStaleEvents);
+  }
+});
+
+it("native probe refuses foreign ownership before capture append or inference", async () => {
+  const sourceFetch = claimProofFetch();
+  const receipts: AgentWorkerRuntimeOwnershipProbeReceipt[] = [];
+  const probe = createAgentWorkerRuntimeOwnershipProbe(activation, (value) => receipts.push(value));
+  let captureCalls = 0, providerCalls = 0;
+  await withMockFetch(() => {
+    providerCalls++;
+    throw new Error("Foreign ownership must not infer");
+  }, () =>
+    probe.afterClaim({
+      apiUrl: "https://api.example.test",
+      workerId,
+      run: probeRun(),
+      credentials: { ...credentials(), inferenceToken: "signed-private-inference" },
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        if (new URL(request.url).pathname.endsWith("/embedding-contexts")) captureCalls++;
+        const response = await sourceFetch(input, init);
+        if (new URL(request.url).pathname.endsWith("/runtime/recovery-ownership")) {
+          const body = await response.json();
+          body.identity.canonicalRunId = uuid;
+          return Response.json(body);
+        }
+        return response;
+      },
+    }));
+  assertEquals(captureCalls, 0);
+  assertEquals(providerCalls, 0);
+  assertEquals(receipts[0]?.status, "error");
 });

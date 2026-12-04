@@ -1,3 +1,4 @@
+import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 import {
   bindHostedToolCallAdmissionWriter,
@@ -317,6 +318,7 @@ export function createManagedRecoveryHttpTransport(
       let eventCursor = initial.acknowledgedEventId;
       let externalCursor = initial.acknowledgedExternalSequence;
       return async (event, occurrenceId, recoveryCheckpoint) => {
+        const appendEndpoint = selectRunEventAppendEndpoint([event]);
         const isPrivate = isPrivateConversationRunEvent(event);
         if (occurrenceId && event.type !== "TOOL_CALL_START") {
           throw new Error("Recovery occurrence lacks its original tool start");
@@ -350,7 +352,7 @@ export function createManagedRecoveryHttpTransport(
         });
         assertNativeRequestProcessing();
         const response = await fetchCaptured(
-          new NativeURL(`/runs/${canonicalRunId}/events`, origin),
+          new NativeURL(`/runs/${canonicalRunId}/${appendEndpoint}`, origin),
           init,
         );
         const acknowledgement = await readRecoveryAppendAcknowledgement(
@@ -358,6 +360,11 @@ export function createManagedRecoveryHttpTransport(
           canonicalRunId,
           isPrivate ? externalCursor : undefined,
         );
+        for (const capture of acknowledgement.model_call_captures ?? []) {
+          if ((appendEndpoint === "embedding-contexts") !== ("kind" in capture)) {
+            throw new Error("Recovery capture kind differs from its append endpoint");
+          }
+        }
         if (acknowledgement.acknowledged_event_ids?.length !== 1) {
           throw new Error("Recovery append lacks the exact accepted event row");
         }
@@ -382,6 +389,9 @@ export function createManagedRecoveryHttpTransport(
               projectId: capture.project_id,
               runId: capture.run_id,
               modelCallId: capture.model_call_id,
+              ...("kind" in capture
+                ? { kind: capture.kind, requestSha256: capture.request_sha256 }
+                : {}),
             }))
             : undefined,
         };

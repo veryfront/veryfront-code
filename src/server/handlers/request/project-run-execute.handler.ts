@@ -1,3 +1,8 @@
+import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
+import {
+  type AgentRunModelCallCaptureReceipt,
+  readModelCallCaptureWireReceipt,
+} from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { requiresProjectRunSchemaCapture } from "#veryfront/agent/runtime/project-run-schema-capture.ts";
 import {
   getProjectEnv,
@@ -797,6 +802,7 @@ function parseCanonicalProjectRunId(canonicalRunId: unknown): string | undefined
 }
 
 function storeProjectRunModelCaptureReceipts(
+  endpoint: "events" | "embedding-contexts",
   captures: unknown,
   receipts: ReturnType<
     typeof createPrivateMap<string, ReturnType<typeof freezeProjectModelCallCaptureReceipt>>
@@ -809,28 +815,15 @@ function storeProjectRunModelCaptureReceipts(
       );
     }
     for (const capture of primordialArrayValues(captures)) {
-      if (!capture || typeof capture !== "object" || ArrayIsArray(capture)) {
-        throw new DurableRunEventPersistenceError(
-          "Project run observation model-call receipt is invalid",
-        );
-      }
-      const value = capture as Record<string, unknown>;
-      if (
-        typeof value.event_id !== "string" || typeof value.project_id !== "string" ||
-        typeof value.run_id !== "string" || typeof value.model_call_id !== "string"
-      ) {
+      const receipt = readModelCallCaptureWireReceipt(capture);
+      if (receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt)) {
         throw new DurableRunEventPersistenceError(
           "Project run observation model-call receipt is invalid",
         );
       }
       receipts.set(
-        IntrinsicReflectApply(StringToLowerCase, value.model_call_id, []) as string,
-        freezeProjectModelCallCaptureReceipt({
-          eventId: value.event_id,
-          projectId: value.project_id,
-          runId: value.run_id,
-          modelCallId: value.model_call_id,
-        }),
+        IntrinsicReflectApply(StringToLowerCase, receipt.modelCallId, []) as string,
+        freezeProjectModelCallCaptureReceipt(receipt),
       );
     }
   }
@@ -3085,18 +3078,16 @@ function snapshotProjectRunObservationEvent(
   return { ...snapshot, type: snapshot.type };
 }
 
-function freezeProjectModelCallCaptureReceipt(receipt: {
-  eventId: string;
-  projectId: string;
-  runId: string;
-  modelCallId: string;
-}): { eventId: string; projectId: string; runId: string; modelCallId: string } {
+function freezeProjectModelCallCaptureReceipt(
+  receipt: AgentRunModelCallCaptureReceipt,
+): AgentRunModelCallCaptureReceipt {
   return IntrinsicReflectApply(ObjectFreeze, Object, [{
     eventId: receipt.eventId,
     projectId: receipt.projectId,
     runId: receipt.runId,
     modelCallId: receipt.modelCallId,
-  }]) as { eventId: string; projectId: string; runId: string; modelCallId: string };
+    ...("kind" in receipt ? { kind: receipt.kind, requestSha256: receipt.requestSha256 } : {}),
+  }]) as AgentRunModelCallCaptureReceipt;
 }
 
 function createProjectRunObservationMirror(input: {
@@ -3125,7 +3116,7 @@ function createProjectRunObservationMirror(input: {
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   const modelCallCaptureReceipts = createPrivateMap<
     string,
-    { eventId: string; projectId: string; runId: string; modelCallId: string }
+    AgentRunModelCallCaptureReceipt
   >();
   const append = async (
     events: Record<string, unknown>[],
@@ -3147,6 +3138,7 @@ function createProjectRunObservationMirror(input: {
     }
     let body: unknown;
     try {
+      const endpoint = selectRunEventAppendEndpoint(events);
       const logicalPayload = {
         events,
         ...(executionEntryOccurrenceId || stepObservation
@@ -3201,7 +3193,7 @@ function createProjectRunObservationMirror(input: {
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
         operation: async (signal) => {
           const response = await input.fetch(
-            `${input.apiUrl}/runs/${input.canonicalRunId}/events`,
+            `${input.apiUrl}/runs/${input.canonicalRunId}/${endpoint}`,
             {
               method: "POST",
               headers: {
@@ -3247,7 +3239,11 @@ function createProjectRunObservationMirror(input: {
           "Project run observation append receipt cursor is invalid",
         );
       }
-      storeProjectRunModelCaptureReceipts(receipt.model_call_captures, modelCallCaptureReceipts);
+      storeProjectRunModelCaptureReceipts(
+        endpoint,
+        receipt.model_call_captures,
+        modelCallCaptureReceipts,
+      );
     } catch (error) {
       if (fatal || isAbortSignalAborted(input.abortSignal)) disabled = true;
       throw error;
@@ -3571,6 +3567,7 @@ async function withProjectRunRuntimeObservations<T>(
     apiUrl: string;
     eventToken: string | undefined;
     fetch: typeof globalThis.fetch;
+    entry?: "runtime_ownership_index_probe";
     operation: (lifecycle?: TaskExecutionLifecycle) => Promise<T>;
   },
 ): Promise<T> {
@@ -3655,7 +3652,18 @@ async function withProjectRunRuntimeObservations<T>(
   try {
     // This host boundary observes entry into the runtime, before project code runs.
     // The API binds the accepted source occurrence to the current signed attempt.
-    await mirror.appendExecutionEntry();
+    if (input.entry === "runtime_ownership_index_probe") {
+      // Establish the signed attempt's cursor without claiming project execution.
+      await mirror.appendEvents([{
+        type: "RUNTIME_EVENT_RECORDED",
+        runtime: "veryfront",
+        kind: "runtime_ownership_index_probe_started",
+        value: { runId: input.request.runId },
+      }]);
+      await mirror.flush({ abortSignal: input.abortSignal, throwOnTimeoutRetry: true });
+    } else {
+      await mirror.appendExecutionEntry();
+    }
     const executeChild: Parameters<typeof withLocalChildExecution>[0] = (invocation) =>
       withLocalChildExecution(
         executeChild,
@@ -6774,20 +6782,35 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                     ),
                   createReader: (signal) => createRuntimeApiClient(req, ctx, signal, true),
                   embed: async (text, signal) => {
-                    const { createEmbeddingFacade } = await import(
-                      "#veryfront/embedding/embedding.ts"
-                    );
-                    const modelId = "veryfront-cloud/google/gemini-embedding-001";
-                    const model = createProjectRunInferenceEmbeddingModel(modelId);
-                    if (!model) {
-                      throw new Error(
-                        "Runtime ownership indexing requires actual managed inference authority",
-                      );
-                    }
-                    return await runWithVeryfrontCloudContextAsync({
-                      projectSlug: ctx.projectSlug ?? request.projectId,
-                      serviceLayer: "cloud",
-                    }, () => createEmbeddingFacade({}, modelId, model).embed(text, { signal }));
+                    const probeSignal = TaskAbortSignalAny([signal, executionSignal]);
+                    const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+                    return await withProjectRunRuntimeObservations({
+                      request,
+                      abortSignal: probeSignal,
+                      apiUrl,
+                      eventToken,
+                      fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+                      entry: "runtime_ownership_index_probe",
+                      operation: async () => {
+                        const { createEmbeddingFacade } = await import(
+                          "#veryfront/embedding/embedding.ts"
+                        );
+                        const modelId = "veryfront-cloud/google/gemini-embedding-001";
+                        const model = createProjectRunInferenceEmbeddingModel(modelId);
+                        if (!model) {
+                          throw new Error(
+                            "Runtime ownership indexing requires actual managed inference authority",
+                          );
+                        }
+                        return await runWithVeryfrontCloudContextAsync({
+                          projectSlug: ctx.projectSlug ?? request.projectId,
+                          serviceLayer: "cloud",
+                        }, () =>
+                          createEmbeddingFacade({}, modelId, model).embed(text, {
+                            signal: probeSignal,
+                          }));
+                      },
+                    });
                   },
                 }),
               }),

@@ -46,6 +46,7 @@ import { schemaIdentitySha256 } from "#veryfront/schemas/schema-identity.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import type { RuntimeStreamPart } from "#veryfront/agent/runtime/runtime-tool-types.ts";
 import type { AgentRunModelCallContextEvent } from "#veryfront/runtime/model-call-context.ts";
+import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import type { Message } from "#veryfront/agent/types.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import {
@@ -428,9 +429,23 @@ function createKnowledgeObservationResponder(
 ) {
   const canonicalRunId = body.canonicalRunId ?? "12121212-1212-4121-8121-121212121212";
   let cursor = 0;
+  const acknowledgedEmbeddings = new Map<string, string>();
   return (url: string, init?: RequestInit): Response | undefined => {
-    if (new URL(url).pathname !== `/runs/${canonicalRunId}/events`) return undefined;
     const observed = observeFetchRequestInit(init);
+    if (url.endsWith(":embedContent") || url.endsWith("/embeddings")) {
+      const headers = new Headers(observed.headers);
+      const modelCallId = headers.get("x-veryfront-model-call-id");
+      assertExists(modelCallId, "Embedding dispatch must carry its acknowledged capture identity");
+      const captured = acknowledgedEmbeddings.get(modelCallId);
+      assertExists(captured, "Embedding capture must be appended before provider dispatch");
+      assertEquals(headers.get("x-veryfront-model-call-capture-event-id"), captured);
+      return undefined;
+    }
+    const endpoint = new URL(url).pathname;
+    if (
+      endpoint !== `/runs/${canonicalRunId}/events` &&
+      endpoint !== `/runs/${canonicalRunId}/embedding-contexts`
+    ) return undefined;
     assertEquals(observed.method, "POST");
     assertEquals(
       new Headers(observed.headers).get("authorization"),
@@ -438,11 +453,43 @@ function createKnowledgeObservationResponder(
     );
     const events = requestJsonBody(init)?.events;
     if (!Array.isArray(events)) throw new Error("Expected event batch");
+    const embeddingBatch = events.some((event: Record<string, unknown>) =>
+      event.kind === "embedding"
+    );
+    assertEquals(
+      endpoint,
+      `/runs/${canonicalRunId}/${embeddingBatch ? "embedding-contexts" : "events"}`,
+    );
     cursor += events.length;
+    const captures = events.flatMap((event: Record<string, unknown>, index: number) => {
+      if (event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || event.kind !== "embedding") {
+        return [];
+      }
+      const descriptor = readEmbeddingCallDescriptor(event.embedding);
+      assertExists(descriptor, "Knowledge capture must bind the exact native embedding request");
+      assertEquals(
+        Object.hasOwn(event, "messages"),
+        false,
+        "Embedding input must not use chat messages",
+      );
+      assertEquals(event.model, { id: descriptor.model, modelProvider: descriptor.provider });
+      assert(typeof event.modelCallId === "string");
+      const eventId = String(cursor - events.length + index + 1);
+      acknowledgedEmbeddings.set(event.modelCallId, eventId);
+      return [{
+        event_id: eventId,
+        project_id: body.projectId,
+        run_id: canonicalRunId,
+        model_call_id: event.modelCallId,
+        kind: "embedding",
+        request_sha256: descriptor.requestSha256,
+      }];
+    });
     return Response.json({
       run_id: canonicalRunId,
       latest_event_id: cursor,
       appended_count: events.length,
+      ...(captures.length ? { model_call_captures: captures } : {}),
     });
   };
 }
@@ -3561,23 +3608,13 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         );
         const sealed = sealIngressCredentials(signed.request);
         sealed.headers.set("X-Veryfront-Run-Event-Token", "mutable-substitute");
+        const respondObservation = createKnowledgeObservationResponder(body);
         const result = await withMockFetch(
           async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
             const observed = observeFetchRequestInit(init);
-            if (url.pathname === `/runs/${body.canonicalRunId}/events`) {
-              assertEquals(
-                new Headers(observed.headers).get("authorization"),
-                `Bearer ${createKnowledgeIngestEventToken(body)}`,
-              );
-              const events = requestJsonBody(init)?.events;
-              if (!Array.isArray(events)) throw new Error("Expected event batch");
-              return Response.json({
-                run_id: body.canonicalRunId,
-                latest_event_id: events.length,
-                appended_count: events.length,
-              });
-            }
+            const observation = respondObservation(String(url), init);
+            if (observation) return observation;
 
             assertEquals(
               new Headers(observed.headers).get("X-Veryfront-Run-Event-Token"),
@@ -3682,25 +3719,13 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           "X-Veryfront-Run-Event-Token": createKnowledgeIngestEventToken(body),
         },
       );
-      let cursor = 0;
       let calls = 0;
+      const respondObservation = createKnowledgeObservationResponder(body);
       const result = await withMockFetch(
         async (input, init) => {
           const url = new URL(input instanceof Request ? input.url : String(input));
-          if (url.pathname === `/runs/${body.canonicalRunId}/events`) {
-            assertEquals(
-              new Headers(observeFetchRequestInit(init).headers).get("authorization"),
-              `Bearer ${createKnowledgeIngestEventToken(body)}`,
-            );
-            const events = requestJsonBody(init)?.events;
-            if (!Array.isArray(events)) throw new Error("Expected event batch");
-            cursor += events.length;
-            return Response.json({
-              run_id: body.canonicalRunId,
-              latest_event_id: cursor,
-              appended_count: events.length,
-            });
-          }
+          const observation = respondObservation(String(url), init);
+          if (observation) return observation;
           calls++;
           assertEquals(observeFetchRequestInit(init).method, "GET");
           return Response.json({
@@ -3758,24 +3783,12 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         },
       );
       let commits = 0;
-      let cursor = 0;
+      const respondObservation = createKnowledgeObservationResponder(body);
       const result = await withMockFetch(
         async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
-          if (new URL(url).pathname === `/runs/${body.canonicalRunId}/events`) {
-            assertEquals(
-              new Headers(observeFetchRequestInit(init).headers).get("authorization"),
-              `Bearer ${createKnowledgeIngestEventToken(body)}`,
-            );
-            const events = requestJsonBody(init)?.events;
-            if (!Array.isArray(events)) throw new Error("Expected event batch");
-            cursor += events.length;
-            return Response.json({
-              run_id: body.canonicalRunId,
-              latest_event_id: cursor,
-              appended_count: events.length,
-            });
-          }
+          const observation = respondObservation(String(url), init);
+          if (observation) return observation;
           if (
             (url.endsWith("/embeddings") || url.endsWith(":embedContent") ||
               url.endsWith(":batchEmbedContents"))
@@ -3845,8 +3858,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       );
       let publications = 0;
       let indexCommits = 0;
-      let cursor = 0;
       const publishedChecksums = new Map<string, string>();
+      const respondObservation = createKnowledgeObservationResponder(body);
       const result = await withMockFetch(
         async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
@@ -3859,20 +3872,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           }
           const targetRead = knowledgeTargetReadResponse(url);
           if (targetRead) return targetRead;
-          if (new URL(url).pathname === `/runs/${body.canonicalRunId}/events`) {
-            assertEquals(
-              new Headers(observeFetchRequestInit(init).headers).get("authorization"),
-              `Bearer ${createKnowledgeIngestEventToken(body)}`,
-            );
-            const events = requestJsonBody(init)?.events;
-            if (!Array.isArray(events)) throw new Error("Expected event batch");
-            cursor += events.length;
-            return Response.json({
-              run_id: body.canonicalRunId,
-              latest_event_id: cursor,
-              appended_count: events.length,
-            });
-          }
+          const observation = respondObservation(String(url), init);
+          if (observation) return observation;
           if (url.endsWith("/uploads/uploads%2Ftopic.txt")) {
             return new Response("Searchable topic", {
               headers: { "Content-Type": "application/octet-stream" },
@@ -22380,6 +22381,250 @@ describe("installed captured framework task execution", () => {
         await runtime.close();
         await runtime.settled;
       }
+    });
+  }
+});
+
+describe("native ownership probe embedding capture", () => {
+  for (
+    const outcome of [
+      "success",
+      "seed-refused",
+      "capture-refused",
+      "repeated-probe",
+      "legacy-capture-receipt",
+      "embedding-receipt-on-events",
+    ] as const
+  ) {
+    it(`captures native ownership probe embedding before execution: ${outcome}`, async () => {
+      const projectId = "44444444-4444-4444-8444-444444444444";
+      const canonicalRunId = "55555555-5555-4555-8555-555555555555";
+      const branchId = "33333333-3333-4333-8333-333333333333";
+      const runId = "run_ownership_embedding_capture";
+      const sourcePath = "knowledge/owned/runtime-proof.md";
+      const content =
+        "---\ntype: concept\ntitle: Runtime proof\n---\nComplete current canonical body.\n";
+      const checksum = await computeHash(content);
+      let providerCalls = 0;
+      let projectCalls = 0;
+      let cursor = 0;
+      let captureCalls = 0;
+      let seedCalls = 0;
+      let indexCalls = 0;
+      const acknowledged = new Map<string, string>();
+      const seedReceipts = new Map<string, number>();
+      const expectedCursors: number[] = [];
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        createRuntimeOwnershipProbe: () => ({
+          createSession(input) {
+            return {
+              beforeExecute: async () => {
+                assertExists(input.indexProbe);
+                for (let i = 0; i < (outcome === "repeated-probe" ? 2 : 1); i++) {
+                  await input.indexProbe({
+                    sourcePath,
+                    content,
+                    stale: false,
+                    signal: new AbortController().signal,
+                  });
+                }
+              },
+              afterStopAcknowledged: () => Promise.resolve(),
+            };
+          },
+        }),
+        executeKnowledgeIngest: () => {
+          projectCalls++;
+          assertEquals(indexCalls, 1);
+          return Promise.resolve({ success: true, duration_ms: 1 });
+        },
+      }));
+      const body = {
+        runId,
+        canonicalRunId,
+        kind: "task",
+        target: "task:knowledge-ingest",
+        projectId,
+        runtimeTargetKind: "preview_branch",
+        runtimeTargetBranchId: branchId,
+      };
+      const token = createProjectRunEventToken({ runId, canonicalRunId, projectId });
+      const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, body, {
+        "x-token": "runtime-token",
+        "x-veryfront-inference-token": "ownership-managed-inference",
+        "x-veryfront-run-event-token": token,
+      });
+      await withEnv(
+        { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+        () =>
+          withMockFetch(async (url, init) => {
+            const observed = observeFetchRequestInit(init);
+            const parsed = new URL(String(url));
+            const payload = requestJsonBody(init);
+            if (
+              parsed.pathname === `/runs/${canonicalRunId}/events` ||
+              parsed.pathname === `/runs/${canonicalRunId}/embedding-contexts`
+            ) {
+              assertEquals(new Headers(observed.headers).get("authorization"), `Bearer ${token}`);
+              const events = payload?.events as Array<Record<string, unknown>>;
+              assert(Array.isArray(events));
+              const event = events[0]!;
+              assertEquals(
+                parsed.pathname,
+                `/runs/${canonicalRunId}/${
+                  event.kind === "embedding" ? "embedding-contexts" : "events"
+                }`,
+              );
+              if (event.kind === "runtime_ownership_index_probe_started") {
+                seedCalls++;
+                assertEquals(payload?.runtime_observations, undefined);
+                assertEquals(event, {
+                  type: "RUNTIME_EVENT_RECORDED",
+                  runtime: "veryfront",
+                  kind: "runtime_ownership_index_probe_started",
+                  value: { runId },
+                });
+                if (outcome === "seed-refused") {
+                  return Response.json({ error: "denied" }, { status: 403 });
+                }
+                const key = new Headers(observed.headers).get("idempotency-key")!;
+                const previous = seedReceipts.get(key);
+                if (previous !== undefined) {
+                  return Response.json({
+                    run_id: canonicalRunId,
+                    latest_event_id: previous,
+                    appended_count: 1,
+                  });
+                }
+                cursor++;
+                seedReceipts.set(key, cursor);
+                if (outcome === "embedding-receipt-on-events") {
+                  return Response.json({
+                    run_id: canonicalRunId,
+                    latest_event_id: cursor,
+                    appended_count: 1,
+                    model_call_captures: [{
+                      event_id: "1",
+                      project_id: projectId,
+                      run_id: canonicalRunId,
+                      model_call_id: "66666666-6666-4666-8666-666666666666",
+                      kind: "embedding",
+                      request_sha256: "a".repeat(64),
+                    }],
+                  });
+                }
+              } else if (event.kind === "embedding") {
+                captureCalls++;
+                expectedCursors.push(payload?.expected_previous_event_id as number);
+                if (
+                  outcome === "capture-refused" || payload?.expected_previous_event_id !== cursor
+                ) return Response.json({ error: "cursor conflict" }, { status: 409 });
+                const descriptor = readEmbeddingCallDescriptor(event.embedding);
+                assertExists(descriptor);
+                assertEquals(
+                  descriptor.body,
+                  JSON.stringify({
+                    content: { parts: [{ text: "Complete current canonical body.\n" }] },
+                  }),
+                );
+                cursor++;
+                acknowledged.set(event.modelCallId as string, String(cursor));
+                return Response.json({
+                  run_id: canonicalRunId,
+                  latest_event_id: cursor,
+                  appended_count: 1,
+                  model_call_captures: [{
+                    event_id: String(cursor),
+                    project_id: projectId,
+                    run_id: canonicalRunId,
+                    model_call_id: event.modelCallId,
+                    ...(outcome === "legacy-capture-receipt"
+                      ? {}
+                      : { kind: "embedding", request_sha256: descriptor.requestSha256 }),
+                  }],
+                });
+              } else {
+                assertEquals(
+                  indexCalls,
+                  1,
+                  "Execution entry must follow the completed ownership probe",
+                );
+                cursor += events.length;
+              }
+              return Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: events.length,
+              });
+            }
+            if (String(url).endsWith(":embedContent")) {
+              providerCalls++;
+              const headers = new Headers(observed.headers);
+              assertEquals(
+                headers.get("x-veryfront-model-call-capture-event-id"),
+                acknowledged.get(headers.get("x-veryfront-model-call-id")!),
+              );
+              assertEquals(acknowledged.size, 1);
+              return Response.json({ embedding: { values: Array(3072).fill(0.25) } });
+            }
+            if (observed.method === "GET") {
+              return Response.json({
+                id: canonicalKnowledgeFixtureReceipt.file_id,
+                version_id: canonicalKnowledgeFixtureReceipt.version_id,
+                path: sourcePath,
+                content,
+                checksum,
+              });
+            }
+            if (parsed.pathname.endsWith("/index")) {
+              indexCalls++;
+              return Response.json({
+                ...canonicalKnowledgeFixtureReceipt,
+                path: sourcePath,
+                checksum,
+                indexed_chunk_count: 1,
+                model: payload?.model,
+              });
+            }
+            if (parsed.pathname.endsWith("/knowledge/index-status")) {
+              return Response.json({
+                data: [{
+                  path: sourcePath,
+                  file_id: canonicalKnowledgeFixtureReceipt.file_id,
+                  file_version_id: canonicalKnowledgeFixtureReceipt.version_id,
+                  index_ready: true,
+                }],
+              });
+            }
+            throw new Error(`Unexpected ownership probe transport: ${url}`);
+          }, async () => {
+            const ctx = createCtx(signed.publicKeyPem);
+            ctx.projectId = projectId;
+            const result = await handler.handle(signed.request, ctx);
+            assertExists(result.response);
+            const response = await result.response.json();
+            assertEquals(response.success, outcome === "success");
+          }),
+      );
+      assertEquals(projectCalls, outcome === "success" ? 1 : 0);
+      assertEquals(providerCalls, outcome === "success" || outcome === "repeated-probe" ? 1 : 0);
+      assertEquals(seedCalls, outcome === "repeated-probe" ? 2 : 1);
+      assertEquals(
+        captureCalls,
+        outcome === "seed-refused" || outcome === "embedding-receipt-on-events"
+          ? 0
+          : outcome === "repeated-probe"
+          ? 2
+          : 1,
+      );
+      assertEquals(
+        expectedCursors,
+        outcome === "seed-refused" || outcome === "embedding-receipt-on-events"
+          ? []
+          : outcome === "repeated-probe"
+          ? [1, 1]
+          : [1],
+      );
     });
   }
 });

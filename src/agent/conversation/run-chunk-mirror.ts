@@ -474,6 +474,19 @@ function recordHostedChunkMirrorStopped(input: {
     return;
   }
 
+  if (input.flushAttempt.disableReason === "invalid_acknowledgement") {
+    input.instrumentation?.error?.(
+      "Stopping durable run mirroring after an invalid accepted append acknowledgement; outcome is unknown",
+      {
+        conversationId: input.conversationId,
+        runId: input.runId,
+        latestEventId: input.flushAttempt.latestEventId,
+        latestExternalEventSequence: input.flushAttempt.latestExternalEventSequence,
+      },
+    );
+    return;
+  }
+
   if (input.flushAttempt.disableReason === "payload_too_large") {
     input.instrumentation?.error?.(
       "Disabling durable run mirroring after an oversized event was rejected; " +

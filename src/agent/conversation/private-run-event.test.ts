@@ -1,3 +1,5 @@
+import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { MAX_CONVERSATION_RUN_EVENT_PAYLOAD_BYTES } from "./run-event-limits.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { assertEquals, assertInstanceOf } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -103,6 +105,71 @@ describe("agent/conversation/private-run-event", () => {
     });
     assertEquals(isPrivateConversationRunEvent(withGetter), false);
     assertEquals(reads, 0);
+  });
+
+  it("validates exact embedding captures without generation messages or metadata", () => {
+    const embedding = buildEmbeddingCallDescriptor(
+      "google",
+      "gemini-embedding-001",
+      JSON.stringify({ content: { parts: [{ text: "Synthetic document" }] } }),
+    );
+    const event = {
+      type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+      kind: "embedding",
+      modelCallId: "11111111-1111-4111-8111-111111111111",
+      model: { id: embedding.model, modelProvider: embedding.provider },
+      embedding,
+      elapsedMs: 42,
+      emittedAt: 1_786_866_357_364,
+    };
+    assertEquals(isPrivateConversationRunEvent(event), true);
+    for (
+      const invalid of [
+        { ...event, modelCallId: "caller-selected" },
+        { ...event, kind: "generation" },
+        { ...event, messages: [] },
+        { ...event, tools: [] },
+        { ...event, request: {} },
+        { ...event, model: { ...event.model, id: "other" } },
+        { ...event, model: { ...event.model, modelProvider: "openai" } },
+        { ...event, model: { ...event.model, extra: true } },
+        { ...event, embedding: { ...embedding, requestSha256: "f".repeat(64) } },
+        { ...event, embedding: { ...embedding, extra: true } },
+        { ...event, type: "AGENT_RUN_MODEL_CALL_CONTEXT" },
+        { ...event, extra: true },
+        { ...event, [Symbol("hidden")]: true },
+        { ...event, elapsedMs: -1 },
+      ]
+    ) assertEquals(isPrivateConversationRunEvent(invalid), false);
+    let reads = 0;
+    const accessor = Object.defineProperty({ ...event }, "embedding", {
+      enumerable: true,
+      get() {
+        reads++;
+        return embedding;
+      },
+    });
+    assertEquals(isPrivateConversationRunEvent(accessor), false);
+    assertEquals(reads, 0);
+  });
+
+  it("refuses an oversized embedding capture without changing its body", () => {
+    const embedding = buildEmbeddingCallDescriptor(
+      "google",
+      "gemini-embedding-001",
+      JSON.stringify({
+        content: { parts: [{ text: "x".repeat(MAX_CONVERSATION_RUN_EVENT_PAYLOAD_BYTES) }] },
+      }),
+    );
+    const event = {
+      type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+      kind: "embedding",
+      modelCallId: "11111111-1111-4111-8111-111111111111",
+      model: { id: embedding.model, modelProvider: embedding.provider },
+      embedding,
+    };
+    assertEquals(isPrivateConversationRunEvent(event), false);
+    assertEquals(event.embedding, embedding);
   });
 
   it("recognizes only well-shaped private model-call context events", () => {

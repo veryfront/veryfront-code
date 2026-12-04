@@ -1,3 +1,4 @@
+import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
@@ -25,7 +26,10 @@ import type {
   FinalizeConversationAgentRunInput,
   TerminalConversationRunStatus,
 } from "./durable-contracts.ts";
-import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
+import {
+  type AgentRunModelCallCaptureReceipt,
+  getModelCallCaptureWireReceiptSchema,
+} from "#veryfront/runtime/model-call-capture-receipt.ts";
 import {
   type AgentRunToolCallAdmissionReceipt,
   getToolCallAdmissionWireReceiptSchema,
@@ -797,11 +801,25 @@ type ConversationRunAppendDisableReason =
   | "ignorable_append_rejection"
   | "run_terminal"
   | "payload_too_large"
-  | "auth_rejected";
+  | "auth_rejected"
+  | "invalid_acknowledgement";
+
+/** Accepted transport bytes cannot safely be retried after their acknowledgement fails validation. */
+class InvalidConversationRunAppendAcknowledgementError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Accepted append acknowledgement is invalid", {
+      cause,
+    });
+    this.name = "InvalidConversationRunAppendAcknowledgementError";
+  }
+}
 
 function stoppedAppendFailureReason(
   input: { error: unknown },
 ): ConversationRunAppendDisableReason | undefined {
+  if (input.error instanceof InvalidConversationRunAppendAcknowledgementError) {
+    return "invalid_acknowledgement";
+  }
   // Terminal runs cannot be finalized, whereas other
   // ignorable rejections retain the generic stop reason.
   if (isTerminalRunConversationRunAppendError(input.error)) return "run_terminal";
@@ -1389,7 +1407,10 @@ export function createConversationRunEventQueueController(input: {
         if (
           existing.eventId === receipt.eventId &&
           normalizeReceiptId(existing.projectId) === normalizeReceiptId(receipt.projectId) &&
-          normalizeReceiptId(existing.runId) === normalizeReceiptId(receipt.runId)
+          normalizeReceiptId(existing.runId) === normalizeReceiptId(receipt.runId) &&
+          ((!("kind" in existing) && !("kind" in receipt)) ||
+            ("kind" in existing && "kind" in receipt &&
+              existing.kind === receipt.kind && existing.requestSha256 === receipt.requestSha256))
         ) {
           continue;
         }
@@ -1817,16 +1838,7 @@ export async function monitorConversationRunStatus(input: {
 }
 
 function normalizeModelCallCaptureWireReceipt(receipt: unknown): unknown {
-  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
-    return receipt;
-  }
-  const rawReceipt = receipt as Record<string, unknown>;
-  return {
-    eventId: rawReceipt.event_id,
-    projectId: rawReceipt.project_id,
-    runId: rawReceipt.run_id,
-    modelCallId: rawReceipt.model_call_id,
-  };
+  return getModelCallCaptureWireReceiptSchema().parse(receipt);
 }
 
 function normalizeModelCallCaptureWireReceipts(receipts: unknown): unknown {
@@ -1998,6 +2010,13 @@ export async function appendConversationRunEvents(input: {
     submittedToolCallAdmissionStarts,
     submittedRuntimeObservations,
   );
+  const appendEndpoint = selectRunEventAppendEndpoint(normalizedEvents);
+  if (
+    appendEndpoint === "embedding-contexts" &&
+    (submittedToolCallAdmissionStarts.length > 0 || submittedRuntimeObservations.length > 0)
+  ) {
+    throw new DurableRunEventPersistenceError("Embedding context append cannot include sidecars");
+  }
   const submittedModelCallCaptureIds = readSubmittedModelCallCaptureIds(normalizedEvents);
   requireUniqueSubmittedModelCallCaptureIds(submittedModelCallCaptureIds);
   const requiresDurableCursor = normalizedEvents.some(isPrivateConversationRunEvent);
@@ -2018,6 +2037,7 @@ export async function appendConversationRunEvents(input: {
   }
 
   const timedAbort = createTimedAbortSignal(AGENT_RUN_API_TIMEOUT_MS, input.abortSignal);
+  let accepted = false;
 
   // The timed abort must stay armed while the body is read: a server that
   // stalls mid-body would otherwise hang past the timeout.
@@ -2030,7 +2050,7 @@ export async function appendConversationRunEvents(input: {
       normalizedEvents,
     );
     const response = await resolveConversationRunFetch(input.fetch)(
-      `${input.apiUrl}/runs/${canonicalRunId}/events`,
+      `${input.apiUrl}/runs/${canonicalRunId}/${appendEndpoint}`,
       {
         method: "POST",
         headers: {
@@ -2054,6 +2074,7 @@ export async function appendConversationRunEvents(input: {
       });
     }
 
+    accepted = true;
     let responseBody = await response.json();
     responseBody = normalizeAppendWireResponse(responseBody, canonicalRunId, input);
     // Pure private-event appends do not advance the external cursor and the API
@@ -2066,6 +2087,13 @@ export async function appendConversationRunEvents(input: {
       );
     }
     const parsed = getAppendConversationRunEventsResponseSchema().parse(responseBody);
+    for (const receipt of parsed.modelCallCaptures ?? []) {
+      if ((appendEndpoint === "embedding-contexts") !== ("kind" in receipt)) {
+        throw new DurableRunEventPersistenceError(
+          "Append receipt capture kind differs from its endpoint",
+        );
+      }
+    }
     validateAppendModelCallCaptureReceipts({
       response: parsed,
       submittedModelCallIds: submittedModelCallCaptureIds,
@@ -2078,6 +2106,7 @@ export async function appendConversationRunEvents(input: {
     });
     return parsed;
   } catch (error) {
+    if (accepted) throw new InvalidConversationRunAppendAcknowledgementError(error);
     if (
       timedAbort.signal.aborted &&
       !timedAbort.wasAbortedByCaller()

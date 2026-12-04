@@ -8,6 +8,7 @@ import {
   flushConversationRunEventQueue,
 } from "./durable.ts";
 import { prepareConversationRunExternalEvents } from "./run-event-preparation.ts";
+import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 
 const canonicalRunId = "11111111-1111-4111-8111-111111111111";
 const conversationId = "22222222-2222-4222-8222-222222222222";
@@ -1054,4 +1055,215 @@ it("rejects capture receipts for legacy appends without submitted captures", asy
         Promise.resolve(Response.json(appendResponse({ modelCallCaptures: [wireReceipt()] }))),
     })
   );
+});
+
+const embeddingDescriptor = buildEmbeddingCallDescriptor(
+  "google",
+  "gemini-embedding-001",
+  JSON.stringify({ content: { parts: [{ text: "Synthetic embedding input" }] } }),
+);
+function embeddingCaptureEvent() {
+  return {
+    type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+    kind: "embedding",
+    modelCallId,
+    model: { id: embeddingDescriptor.model, modelProvider: embeddingDescriptor.provider },
+    embedding: embeddingDescriptor,
+  };
+}
+
+it("preserves embedding capture kind and request hash in canonical queue receipts", async () => {
+  const requestSha256 = embeddingDescriptor.requestSha256;
+  const queue = createConversationRunEventQueueController({
+    authToken: "writer",
+    apiUrl: "https://api.example.test",
+    runId: "runtime-run-id",
+    canonicalRunId,
+    conversationId,
+    latestEventId: 1,
+    latestExternalEventSequence: 4,
+    maxEventsPerBatch: 100,
+    fetch: () =>
+      Promise.resolve(Response.json(appendResponse({
+        modelCallCaptures: [{ ...wireReceipt(), kind: "embedding", request_sha256: requestSha256 }],
+      }))),
+  });
+  queue.enqueue([embeddingCaptureEvent()]);
+  assertEquals((await queue.flush()).outcome, "flushed");
+  assertEquals(queue.takeModelCallCaptureReceipt?.(modelCallId), {
+    eventId: exactReceiptEventId,
+    projectId,
+    runId: canonicalRunId,
+    modelCallId,
+    kind: "embedding",
+    requestSha256,
+  });
+});
+
+for (
+  const replacement of [
+    wireReceipt(),
+    { ...wireReceipt(), kind: "embedding", request_sha256: "b".repeat(64) },
+  ]
+) {
+  it("refuses changed embedding kind or request hash for an acknowledged identity", async () => {
+    let calls = 0;
+    const queue = createConversationRunEventQueueController({
+      authToken: "writer",
+      apiUrl: "https://api.example.test",
+      runId: "runtime-run-id",
+      canonicalRunId,
+      conversationId,
+      latestEventId: 1,
+      latestExternalEventSequence: 4,
+      maxEventsPerBatch: 100,
+      fetch: () =>
+        Promise.resolve(Response.json(appendResponse({
+          modelCallCaptures: [
+            ++calls === 1
+              ? {
+                ...wireReceipt(),
+                kind: "embedding",
+                request_sha256: embeddingDescriptor.requestSha256,
+              }
+              : replacement,
+          ],
+        }))),
+    });
+    queue.enqueue([embeddingCaptureEvent()]);
+    assertEquals((await queue.flush()).outcome, "flushed");
+    queue.enqueue([embeddingCaptureEvent()]);
+    const result = await queue.flush();
+    if ("kind" in replacement) {
+      assertEquals(result.outcome, "retry_scheduled");
+      assertEquals(
+        "errorMessage" in result && result.errorMessage.includes("Conflicting model call"),
+        true,
+      );
+    } else {
+      assertEquals(result.outcome, "stopped");
+      assertEquals("disableReason" in result && result.disableReason, "invalid_acknowledgement");
+      await queue.flush();
+      assertEquals(calls, 2);
+    }
+  });
+}
+
+it("routes only pure embedding contexts to their dedicated endpoint and rejects cross-kind receipts", async () => {
+  for (const embedding of [false, true]) {
+    let target: string | undefined;
+    await appendConversationRunEvents({
+      authToken: "writer",
+      apiUrl: "https://api.example.test",
+      conversationId,
+      runId: canonicalRunId,
+      canonicalRunId,
+      expectedPreviousEventId: 1,
+      expectedPreviousExternalEventSequence: 4,
+      events: [embedding ? embeddingCaptureEvent() : modelCallCaptureEvent()],
+      fetch: (url) => {
+        target = String(url);
+        return Promise.resolve(
+          Response.json(appendResponse({
+            modelCallCaptures: [{
+              ...wireReceipt(),
+              ...(embedding
+                ? { kind: "embedding", request_sha256: embeddingDescriptor.requestSha256 }
+                : {}),
+            }],
+          })),
+        );
+      },
+    });
+    assertEquals(
+      target,
+      `https://api.example.test/runs/${canonicalRunId}/${
+        embedding ? "embedding-contexts" : "events"
+      }`,
+    );
+    await assertRejects(
+      () =>
+        appendConversationRunEvents({
+          authToken: "writer",
+          apiUrl: "https://api.example.test",
+          conversationId,
+          runId: canonicalRunId,
+          canonicalRunId,
+          expectedPreviousEventId: 1,
+          expectedPreviousExternalEventSequence: 4,
+          events: [embedding ? embeddingCaptureEvent() : modelCallCaptureEvent()],
+          fetch: () =>
+            Promise.resolve(
+              Response.json(appendResponse({
+                modelCallCaptures: [{
+                  ...wireReceipt(),
+                  ...(!embedding
+                    ? { kind: "embedding", request_sha256: embeddingDescriptor.requestSha256 }
+                    : {}),
+                }],
+              })),
+            ),
+        }),
+      Error,
+      "capture kind differs",
+    );
+  }
+  let requests = 0;
+  await assertRejects(() =>
+    appendConversationRunEvents({
+      authToken: "writer",
+      apiUrl: "https://api.example.test",
+      conversationId,
+      runId: canonicalRunId,
+      canonicalRunId,
+      expectedPreviousEventId: 1,
+      expectedPreviousExternalEventSequence: 4,
+      events: [embeddingCaptureEvent(), modelCallCaptureEvent(otherModelCallId)],
+      fetch: () => {
+        requests++;
+        throw new Error("Mixed batch must not dispatch");
+      },
+    })
+  );
+  assertEquals(requests, 0);
+});
+
+it("stops accepted malformed append acknowledgements without replaying or adopting their cursors", async () => {
+  for (const acknowledgement of ["invalid-json", "invalid-schema", "missing-capture"]) {
+    let requests = 0;
+    const queue = createConversationRunEventQueueController({
+      authToken: "writer",
+      apiUrl: "https://api.example.test",
+      conversationId,
+      runId: canonicalRunId,
+      canonicalRunId,
+      latestEventId: 1,
+      latestExternalEventSequence: 4,
+      maxEventsPerBatch: 100,
+      fetch: () => {
+        requests++;
+        return Promise.resolve(
+          acknowledgement === "invalid-json"
+            ? new Response("broken", { status: 200 })
+            : Response.json(
+              acknowledgement === "invalid-schema"
+                ? {
+                  run_id: canonicalRunId,
+                  latest_event_id: 999,
+                  latest_external_event_sequence: 999,
+                }
+                : appendResponse({ latestEventId: 999 }),
+            ),
+        );
+      },
+    });
+    queue.enqueue([embeddingCaptureEvent()]);
+    const stopped = await queue.flush();
+    assertEquals(stopped.outcome, "stopped");
+    assertEquals("disableReason" in stopped && stopped.disableReason, "invalid_acknowledgement");
+    assertEquals(stopped.latestEventId, 1);
+    assertEquals(stopped.latestExternalEventSequence, 4);
+    await queue.flush();
+    assertEquals(requests, 1);
+  }
 });

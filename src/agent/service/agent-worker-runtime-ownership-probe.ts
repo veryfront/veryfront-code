@@ -1,3 +1,13 @@
+import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { getRecoveryOwnershipReceiptSchema } from "#veryfront/internal-agents/recovery-admission-schema.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
+import { readModelCallCaptureWireReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
+import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+  revokeRuntimeObservationWriterCapability,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
 import type { Embedding } from "#veryfront/embedding/index.ts";
 import { createEmbeddingFacade } from "#veryfront/embedding/embedding.ts";
 import { createVeryfrontCloudInferenceEmbeddingModel } from "#veryfront/embedding/veryfront-cloud/provider.ts";
@@ -778,6 +788,132 @@ function sourceContent(
   ].join("\n");
 }
 
+/** Private probe writer owns capture persistence and carries its consumed event cursor. */
+async function withProbeEmbeddingCapture(
+  activation: AgentWorkerRuntimeOwnershipProbeActivation,
+  input: AgentWorkerRuntimeOwnershipProbeClaimInput,
+  operation: () => Promise<AgentWorkerRuntimeOwnershipProbeResult | void>,
+): Promise<AgentWorkerRuntimeOwnershipProbeResult | void> {
+  if (input.embedder || scoped(activation, input)) return operation();
+  const instrumented = withActivation(activation, input);
+  let cursor = input.run.latestExternalEventSequence;
+  let eventCursor: number | undefined;
+  let appended = false;
+  let initialized = false;
+  const assertActive = () => {
+    input.credentials.assertInferenceCredentialActive?.();
+    if (pastProbeDeadline(instrumented)) {
+      throw new DOMException("Probe operation deadline exceeded", "TimeoutError");
+    }
+  };
+  const capability = createRuntimeObservationWriterCapability({
+    scope: {
+      runId: input.run.runId,
+      canonicalRunId: input.run.canonicalRunId,
+      projectId: activation.projectId,
+    },
+    assertActive: () => {
+      if (initialized) assertActive();
+    },
+  });
+  const captureSink: AgentRunEventSink = async (event) => {
+    assertActive();
+    if (
+      event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || !("kind" in event) ||
+      event.kind !== "embedding"
+    ) {
+      throw new Error("Probe capture writer accepts only native embedding context");
+    }
+    if (eventCursor === undefined) {
+      const ownership = await requestJson(
+        instrumented,
+        "GET",
+        `/runs/${input.run.canonicalRunId}/runtime/recovery-ownership`,
+        input.credentials.authToken,
+        undefined,
+        { "X-Veryfront-Run-Terminal-Token": input.credentials.runTerminalToken },
+      );
+      if (!ownership.ok) throw new Error("Probe embedding writer ownership is unavailable");
+      const current = getRecoveryOwnershipReceiptSchema().parse(ownership.body);
+      const generation = readJwtPayload(input.credentials.runEventToken)?.dispatchNonce ??
+        readJwtPayload(input.credentials.runTerminalToken)?.dispatchNonce;
+      if (
+        current.identity.projectId !== activation.projectId ||
+        current.identity.canonicalRunId !== input.run.canonicalRunId ||
+        current.identity.publicRunId !== input.run.runId ||
+        current.identity.agentId !== input.run.agentId ||
+        current.generation.workerId !== input.workerId ||
+        current.generation.dispatchNonce !== generation ||
+        current.acknowledgedExternalSequence < cursor
+      ) throw new Error("Probe embedding writer ownership differs");
+      eventCursor = current.acknowledgedEventId;
+      cursor = current.acknowledgedExternalSequence;
+      assertActive();
+    }
+    let acknowledged;
+    try {
+      acknowledged = await requestJsonWire(
+        instrumented,
+        "POST",
+        `/runs/${input.run.canonicalRunId}/${selectRunEventAppendEndpoint([event])}`,
+        input.credentials.runEventToken,
+        privateJsonStringify({
+          expected_previous_event_id: eventCursor,
+          events: [event],
+        }),
+        { "Idempotency-Key": event.modelCallId },
+      );
+    } catch (error) {
+      throw fatalCursorError("Probe embedding append outcome is ambiguous", error);
+    }
+    if (!acknowledged.ok) throw fatalCursorError("Probe embedding append outcome is ambiguous");
+    if (ownValue(acknowledged.body, "run_id") !== input.run.canonicalRunId) {
+      throw fatalCursorError("Probe embedding append outcome is ambiguous");
+    }
+    const next = readLatestExternalEventSequence(acknowledged.body);
+    const nextEvent = ownValue(acknowledged.body, "latest_event_id");
+    if (
+      next === undefined || next < cursor || typeof nextEvent !== "number" ||
+      !RuntimeNumberIsSafeInteger(nextEvent) || nextEvent <= eventCursor
+    ) {
+      throw fatalCursorError("Probe embedding append cursor is unavailable");
+    }
+    cursor = next;
+    eventCursor = nextEvent;
+    appended = true;
+    const captures = ownValue(acknowledged.body, "model_call_captures");
+    const capture = RuntimeArrayIsArray(captures) && captures.length === 1
+      ? readModelCallCaptureWireReceipt(captures[0])
+      : undefined;
+    if (
+      !capture || !("kind" in capture) || capture.kind !== "embedding" ||
+      !("requestSha256" in capture) ||
+      capture.projectId !== activation.projectId ||
+      capture.runId !== input.run.canonicalRunId || capture.modelCallId !== event.modelCallId ||
+      capture.requestSha256 !== event.embedding.requestSha256
+    ) {
+      throw new Error("Probe embedding capture acknowledgement differs");
+    }
+    assertActive();
+    return capture;
+  };
+  bindRuntimeObservationWriterCapability(captureSink, capability);
+  initialized = true;
+  try {
+    const result = await runWithMandatoryRunEventSink(captureSink, operation);
+    return appended
+      ? {
+        latestExternalEventSequence: Math.max(
+          cursor,
+          result?.latestExternalEventSequence ?? cursor,
+        ),
+      }
+      : result;
+  } finally {
+    revokeRuntimeObservationWriterCapability(capability);
+  }
+}
+
 function defaultCanonicalEmbedder(input: AgentWorkerRuntimeOwnershipProbeClaimInput): Embedding {
   const inferenceToken = input.credentials.inferenceToken;
   if (!inferenceToken) throw new Error("Dedicated worker inference authority is required");
@@ -1091,6 +1227,8 @@ async function proveCanonicalSourceIndexReplayDenied(
   afterHash: string;
   deniedStatus: number;
   deniedByStatus: boolean;
+  eventBeforeHash: string;
+  eventBeforeContainsIdentity: boolean;
 }> {
   const path = sourcePath(activation, input, identity);
   const content = sourceContent(activation, input, identity, path);
@@ -1162,6 +1300,11 @@ async function proveCanonicalSourceIndexReplayDenied(
     indexStateHash,
   });
 
+  // Legitimate setup includes native capture; the denial baseline must precede
+  // every stale source/index/event attempt, rather than precede that setup.
+  const eventBefore = await readEventSnapshot(input, input.credentials.authToken, identity);
+  if (!eventBefore.ok) throw new Error("canonical replay event baseline is unavailable");
+
   const replaySource = await requestJsonWire(
     input,
     "PUT",
@@ -1209,6 +1352,8 @@ async function proveCanonicalSourceIndexReplayDenied(
     afterHash,
     deniedStatus: sourceDenied ? replaySource.status : replayIndex.status,
     deniedByStatus: sourceDenied && indexDenied && beforeHash === afterHash,
+    eventBeforeHash: eventBefore.hash,
+    eventBeforeContainsIdentity: eventBefore.containsIdentity,
   };
 }
 
@@ -1630,11 +1775,11 @@ async function replacedGenerationDenied(
       input.credentials.authToken,
       staleIdentity,
     );
-    const eventBeforeHash = before.hash;
+    const eventBeforeHash = canonicalReplay.eventBeforeHash;
     const eventAfterHash = after.hash;
     const deniedByStatus = isReplayAuthorityDenied(denied, "event");
     const eventsUnchanged = before.ok && after.ok && eventBeforeHash === eventAfterHash &&
-      !after.containsIdentity;
+      canonicalReplay.eventBeforeContainsIdentity === after.containsIdentity;
     const ok = deniedByStatus && eventsUnchanged && canonicalReplay.deniedByStatus;
     sink({
       ...base,
@@ -1889,11 +2034,19 @@ export function createAgentWorkerRuntimeOwnershipProbe(
   return {
     afterClaim: (input) => {
       clearExpiredRetention();
-      return currentWriteIndex(activation, sink, input, retainedCanonicalByRun);
+      return withProbeEmbeddingCapture(
+        activation,
+        input,
+        () => currentWriteIndex(activation, sink, input, retainedCanonicalByRun),
+      );
     },
     afterRenew: (input) => {
       clearExpiredRetention();
-      return replacedGenerationDenied(activation, sink, input);
+      return withProbeEmbeddingCapture(
+        activation,
+        input,
+        () => replacedGenerationDenied(activation, sink, input),
+      );
     },
     async afterLeaseLost(input) {
       clearExpiredRetention();
