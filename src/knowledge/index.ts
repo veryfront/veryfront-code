@@ -1,3 +1,4 @@
+import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 /**
  * Project knowledge retrieval helpers.
  *
@@ -1415,6 +1416,7 @@ export function createSearchKnowledgeTool(
       ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
       : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
     execute: (input, context) => {
+      if (frameworkSearch) validateBoundedFrameworkInput(input);
       const lookup = coerceSearchKnowledgeInput(input);
       // Only the framework's own tool may read a shared agent's source release.
       const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;

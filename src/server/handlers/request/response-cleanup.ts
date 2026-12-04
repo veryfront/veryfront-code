@@ -7,6 +7,7 @@ export function withResponseCleanup(
   response: Response,
   cleanup: () => void,
   signal: AbortSignal,
+  withinScope: <T>(fn: () => T) => T = (fn) => fn(),
 ): Response {
   const body = readResponseValue<ReadableStream<Uint8Array> | null>(response, ResponseBodyGet);
   if (!body) {
@@ -28,7 +29,9 @@ export function withResponseCleanup(
   };
   const cancel = (reason: unknown): Promise<void> => {
     if (finished) return cancellation ?? Promise.resolve();
-    cancellation ??= Promise.resolve().then(() => reader.cancel(reason)).finally(finish);
+    cancellation ??= Promise.resolve().then(() => withinScope(() => reader.cancel(reason))).finally(
+      finish,
+    );
     return cancellation;
   };
   const abort = () => {
@@ -48,7 +51,7 @@ export function withResponseCleanup(
             controller.close();
             return;
           }
-          const result = await reader.read();
+          const result = await withinScope(() => reader.read());
           if (result.done) {
             if (cancellation) await cancellation;
             finish();

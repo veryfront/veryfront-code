@@ -1,3 +1,4 @@
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
 /** Host-only bounded retrieval for an authenticated native project invocation. @internal */
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-extensions.ts";
@@ -306,6 +307,10 @@ export async function prepareHostedKnowledgeLookup(
     const parseInput = requestSchema.safeParse;
     const parseOutput = output.safeParse;
     const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
+    const cursors = createPrivateMap<
+      string,
+      { query: string; limit: number; shard_count: number; shard_index: number }
+    >();
     return async (input, scope, signal) => {
       if (expiresAt <= dateNow() / 1000 || scope !== true) {
         throw new Error("Hosted knowledge binding does not support this selector");
@@ -314,14 +319,28 @@ export async function prepareHostedKnowledgeLookup(
         throw new Error("Hosted knowledge binding does not accept caller targets");
       }
       const { project_reference: _project, lookup_target: _target, ...hostedInput } = input;
-      const parsed = apply(parseInput, requestSchema, [{
-        ...hostedInput,
-        query: hostedInput.query === undefined ? undefined : privateTextTrim(hostedInput.query),
-      }]) as ReturnType<typeof parseInput>;
+      const parsed = apply(parseInput, requestSchema, [hostedInput]) as ReturnType<
+        typeof parseInput
+      >;
       if (!parsed.success) throw new Error("Invalid bounded hosted knowledge input");
-      const request = { ...parsed.data, limit: parsed.data.limit ?? 8 };
+      const known = parsed.data.cursor ? cursors.get(parsed.data.cursor) : undefined;
+      const expected = {
+        query: parsed.data.query === undefined
+          ? known?.query ?? (parsed.data.cursor ? undefined : "")
+          : privateTextTrim(parsed.data.query),
+        limit: parsed.data.limit ?? known?.limit ?? (parsed.data.cursor ? undefined : 8),
+        shard_count: parsed.data.shard_count ?? known?.shard_count ??
+          (parsed.data.cursor ? undefined : 1),
+        shard_index: parsed.data.shard_index ?? known?.shard_index ??
+          (parsed.data.cursor ? undefined : 0),
+      };
+      const request = {
+        ...parsed.data,
+        query: parsed.data.query === undefined ? undefined : privateTextTrim(parsed.data.query),
+        limit: parsed.data.limit ?? (parsed.data.cursor ? undefined : 8),
+      };
       if (
-        request.shard_index !== undefined && request.shard_index >= (request.shard_count ?? 1)
+        request.shard_index !== undefined && request.shard_index >= (expected.shard_count ?? 8)
       ) {
         throw new Error("Invalid bounded hosted knowledge shard");
       }
@@ -391,6 +410,12 @@ export async function prepareHostedKnowledgeLookup(
         phase = "pagination";
         const result = parsedOutput.data;
         if (
+          (expected.query !== undefined && result.query !== expected.query) ||
+          (expected.limit !== undefined && result.limit !== expected.limit) ||
+          (expected.shard_count !== undefined &&
+            result.shard.shard_count !== expected.shard_count) ||
+          (expected.shard_index !== undefined &&
+            result.shard.shard_index !== expected.shard_index) ||
           result.returned !== result.data.length || result.returned > result.limit ||
           result.total_matches < result.returned ||
           result.page_info.self !== (request.cursor ?? null) ||
@@ -398,6 +423,19 @@ export async function prepareHostedKnowledgeLookup(
           result.shard.shard_index >= result.shard.shard_count ||
           result.shard.total_items < result.returned
         ) throw new Error("Invalid hosted knowledge pagination");
+        if (result.page_info.next) {
+          // Opaque cursors are not decoded as authority. Retain only validated native echoes.
+          if (cursors.size >= 128) {
+            const oldest = cursors.keys().next();
+            if (!oldest.done) cursors.delete(oldest.value);
+          }
+          cursors.set(result.page_info.next, {
+            query: result.query,
+            limit: result.limit,
+            shard_count: result.shard.shard_count,
+            shard_index: result.shard.shard_index,
+          });
+        }
         return result;
       } catch {
         throw new Error(`Bounded hosted knowledge request failed (${phase})`);

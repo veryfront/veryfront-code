@@ -1,3 +1,4 @@
+import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
 import { readRunStepCounts } from "#veryfront/agent/runtime/run-step-budget.ts";
 import {
@@ -1349,6 +1350,7 @@ export async function createRuntimeAgentStreamResponse(
   agent: Agent,
   deps: RuntimeAgentStreamExecutionDeps,
 ): Promise<Response> {
+  const revokeHostedKnowledge = captureHostedKnowledgeRevocation();
   logger.info("Starting internal agent runtime stream", {
     runId: input.runId,
     threadId: input.threadId,
@@ -1403,6 +1405,7 @@ export async function createRuntimeAgentStreamResponse(
       await recoveryLifetime.assertCurrent();
     }
   } catch (error) {
+    revokeHostedKnowledge();
     deps.sessionManager.failRun(input.runId, abortSignal);
     managedRecovery?.settle();
     projectWriter?.close();
@@ -1437,6 +1440,7 @@ export async function createRuntimeAgentStreamResponse(
       deps.sessionManager.cancelRun(input.runId, abortSignal);
     });
   } catch (error) {
+    revokeHostedKnowledge();
     revokePlatformDependencyOwner(input);
     deps.sessionManager.failRun(input.runId, abortSignal);
     recoveryLifetime?.stop();
@@ -1883,6 +1887,7 @@ export async function createRuntimeAgentStreamResponse(
   } catch (error) {
     if (!runtimeInvocationStarted) recoveryLifetime?.stop();
     delegatedChildRuns?.close();
+    revokeHostedKnowledge();
     revokePlatformDependencyOwner(input);
     deps.sessionManager.failRun(input.runId, abortSignal);
     await observePrivatePromise(closeSandbox()).then(() => {
@@ -2032,6 +2037,7 @@ export async function createRuntimeAgentStreamResponse(
 
           const abortHandler = () => {
             delegatedChildRuns?.close();
+            revokeHostedKnowledge();
             revokePlatformDependencyOwner(input);
             if (aborted) {
               return;
@@ -2301,8 +2307,10 @@ export async function createRuntimeAgentStreamResponse(
               ? runOutcome.terminalErrorCode() ?? "AgentRunTerminalError"
               : undefined;
             if (state.sawTerminalError) {
+              revokeHostedKnowledge();
               deps.sessionManager.failRun(input.runId, abortSignal);
             } else {
+              revokeHostedKnowledge();
               deps.sessionManager.completeRun(input.runId, abortSignal);
             }
             setSpanAttributes(runSpan, {
@@ -2388,6 +2396,7 @@ export async function createRuntimeAgentStreamResponse(
                 message: error.message,
               });
             } else {
+              revokeHostedKnowledge();
               deps.sessionManager.failRun(input.runId, abortSignal);
               const errorMessage = error instanceof Error ? error.message : String(error);
               const runErrorCode = readProviderReplayTurnErrorCode(error) ?? "RUNTIME_ERROR";
@@ -2428,6 +2437,7 @@ export async function createRuntimeAgentStreamResponse(
             await providerReplayCheckpointRelay.fail();
             await presentationTail;
             delegatedChildRuns?.close();
+            revokeHostedKnowledge();
             revokePlatformDependencyOwner(input);
             stopHeartbeat?.();
             stopHeartbeat = undefined;
@@ -2538,6 +2548,7 @@ export async function createRuntimeAgentStreamResponse(
       });
     },
     cancel() {
+      revokeHostedKnowledge();
       revokePlatformDependencyOwner(input);
       if (manualPause) {
         invalidateHostedAgentPauseSettlement(
