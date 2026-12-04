@@ -15,7 +15,8 @@ const PUBLIC_AGENTS_LIST_PATH = "/api/agents";
 /**
  * Browser-facing `GET /api/agents` — returns the same browser-safe metadata as
  * {@link PublicAgentMetadataHandler}, but for every discovered agent, sorted by
- * name. Backs the {@link useAgents} React hook. Unlike the control-plane list
+ * name, leaving out sub-agents marked `listed: false`. Backs the
+ * {@link useAgents} React hook. Unlike the control-plane list
  * endpoint this is unsigned and public, so it exposes only the narrowed public
  * metadata (id / name / description / avatar_url / suggestions) — never model,
  * version, or resolved skills.
@@ -58,8 +59,9 @@ export class PublicAgentsListHandler extends BaseHandler {
       const agents: RuntimeAgentPublicMetadata[] = (await Promise.all(
         this.deps.getAllAgentIds()
           .map((id) => ({ id, agent: this.deps.getAgent(id) }))
+          // A sub-agent (`listed: false`) is not picked directly; it stays callable as a delegate.
           .filter((entry): entry is { id: string; agent: NonNullable<typeof entry.agent> } =>
-            Boolean(entry.agent)
+            Boolean(entry.agent) && entry.agent?.config.listed !== false
           )
           .map(({ id, agent }) => getRuntimeAgentPublicMetadata(id, agent)),
       ))

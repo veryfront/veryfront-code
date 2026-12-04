@@ -47,6 +47,9 @@ export function normalizeAgentsListResponse(value: unknown): AgentMetadata[] {
  * it to drive an agent switcher, e.g. only rendering a picker when
  * `agents.length > 1`.
  *
+ * Sub-agents marked `listed: false` are left out of the list. They stay
+ * callable as delegates, and {@link useAgentMetadata} still loads them by id.
+ *
  * The in-flight request is aborted on unmount, on option change, and before a
  * `refetch`, so state never lands from a stale response.
  */

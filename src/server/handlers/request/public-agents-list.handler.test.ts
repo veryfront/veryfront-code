@@ -73,6 +73,34 @@ describe("server/handlers/request/public-agents-list.handler", () => {
     });
   });
 
+  it("leaves out sub-agents marked listed: false", async () => {
+    const handler = new PublicAgentsListHandler({
+      ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+      getAgent: (id) =>
+        createAgentWithConfig(id, {
+          name: id,
+          description: null,
+          ...(id === "case-ingest" ? { listed: false } : {}),
+          ...(id === "case-triage" ? { listed: true } : {}),
+        }),
+      getAllAgentIds: () => ["case-ingest", "case-triage", "policy-review"],
+    });
+
+    const result = await handler.handle(
+      new Request("https://example.com/api/agents", { method: "GET" }),
+      createCtx(),
+    );
+
+    assertExists(result.response);
+    assertEquals(result.response.status, 200);
+    assertEquals(await result.response.json(), {
+      agents: [
+        { id: "case-triage", name: "case-triage", description: null },
+        { id: "policy-review", name: "policy-review", description: null },
+      ],
+    });
+  });
+
   it("serves a prompt-reference starter resolved against the discovered prompts", async () => {
     promptRegistryInternal.clearAll();
     try {
