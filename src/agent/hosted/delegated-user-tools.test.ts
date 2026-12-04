@@ -9,6 +9,7 @@ import {
 import {
   createHostedDelegatedProjectReferenceResolver,
   createHostedDelegatedUserTools,
+  HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES,
   HOSTED_DELEGATED_USER_TOOL_NAMES,
   type HostedDelegatedUserToolName,
 } from "./delegated-user-tools.ts";
@@ -466,6 +467,404 @@ describe("agent/hosted/delegated-user-tools project reference resolver", () => {
         "Project reference must be a trimmed non-empty bounded identifier",
       );
       assertEquals(invalid.calls.length, 0);
+    }
+  });
+});
+
+/** A grant shaped like the control plane's: a JWT whose RFC 9396 details list the capabilities. */
+function grantWith(actions: readonly string[]): string {
+  const encode = (value: unknown) =>
+    btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  return `${encode({ alg: "EdDSA", typ: "JWT" })}.${
+    encode({
+      sub: "30000000-3000-4000-8000-300000000001",
+      authorization_details: [{ type: "veryfront_delegated_actions", actions }],
+      exp: Math.floor(Date.now() / 1000) + 900,
+    })
+  }.c2lnbmF0dXJl`;
+}
+
+const PHASE_1 = [
+  "projects.search",
+  "projects.open",
+  "runs.list",
+  "conversations.list",
+  "inbox.read",
+  "billing.read",
+  "account.members.read",
+];
+const PHASE_2 = [
+  "projects.create",
+  "agents.create",
+  "schedules.activate",
+  "schedules.pause",
+  "schedules.list",
+  "input_requests.answer",
+  "approvals.read",
+];
+
+type WriteCall = Call & { body: string | undefined };
+
+function grantedApi(
+  grant: string,
+  respond: (call: WriteCall, index: number) => Response | Promise<Response>,
+) {
+  const calls: WriteCall[] = [];
+  const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+  registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
+  const client = createHostedDelegatedUserApiClient(request, {
+    apiBaseUrl: API_URL,
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
+      const call: WriteCall = {
+        url: new URL(String(input)),
+        method: String(init?.method),
+        headers: new Headers(init?.headers),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      };
+      calls.push(call);
+      return Promise.resolve(respond(call, calls.length - 1));
+    }) as typeof globalThis.fetch,
+  })!;
+  return { calls, client };
+}
+
+type SchemaTool = {
+  description?: string;
+  inputSchema: { safeParse(value: unknown): { success: boolean } };
+  inputSchemaJson?: unknown;
+};
+
+function accepts(
+  tools: ReturnType<typeof createHostedDelegatedUserTools>,
+  name: string,
+  input: unknown,
+) {
+  return (tools[name] as unknown as SchemaTool).inputSchema.safeParse(input).success;
+}
+
+/**
+ * The bodies the API's guards admit (veryfront-api delegated-capabilities.ts):
+ * projects.create takes these keys with account_id required; the schedule
+ * writes take exactly { status }; an answer takes exactly { values }.
+ */
+const PROJECT_CREATE_GUARD_KEYS = [
+  "account_id",
+  "name",
+  "slug",
+  "description",
+  "templateSlug",
+  "templateProjectId",
+];
+
+function problem(status: number, detail: string): Response {
+  return new Response(
+    JSON.stringify({ type: "about:blank", status, title: "Forbidden", detail }),
+    { status, headers: { "Content-Type": "application/problem+json" } },
+  );
+}
+
+describe("agent/hosted/delegated-user-tools capability tools", () => {
+  const SCHEDULE_ID = "schedule-1";
+  const REQUEST_ID = "input-request-1";
+
+  it("offers no phase 2 tool without its capability", () => {
+    for (const grant of [TOKEN, grantWith(PHASE_1)]) {
+      const { client } = grantedApi(grant, () => Response.json({}));
+      const tools = createHostedDelegatedUserTools(client);
+      assertEquals(
+        HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) => name in tools),
+        [],
+      );
+      assertEquals(Object.keys(tools).sort(), [...HOSTED_DELEGATED_USER_TOOL_NAMES].sort());
+    }
+    // A capability outside the type the API mints is not read.
+    const foreign = `${btoa(JSON.stringify({ alg: "none" }))}.${
+      btoa(JSON.stringify({ authorization_details: [{ type: "other", actions: PHASE_2 }] }))
+        .replaceAll("=", "")
+    }.c2ln`;
+    const { client } = grantedApi(foreign, () => Response.json({}));
+    assertEquals(
+      HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
+        name in createHostedDelegatedUserTools(client)
+      ),
+      [],
+    );
+  });
+
+  it("offers each phase 2 tool exactly when the grant names its capability", () => {
+    const cases: Array<[string[], string[]]> = [
+      [["schedules.list"], ["user_schedules_list"]],
+      [["projects.create"], ["user_project_create"]],
+      [["schedules.pause"], ["user_schedule_set_status"]],
+      [["schedules.activate"], ["user_schedule_set_status"]],
+      [["input_requests.answer"], ["user_input_request_answer"]],
+      [PHASE_2, [...HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES]],
+    ];
+    for (const [capabilities, expected] of cases) {
+      const { client } = grantedApi(
+        grantWith([...PHASE_1, ...capabilities]),
+        () => Response.json({}),
+      );
+      const tools = createHostedDelegatedUserTools(client);
+      assertEquals(
+        HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) => name in tools).sort(),
+        [...expected].sort(),
+        capabilities.join(","),
+      );
+      for (const name of expected) assertEquals(tools[name]?.id, name);
+    }
+  });
+
+  it("offers only the schedule statuses the grant carries", () => {
+    const { client: pauseOnly } = grantedApi(
+      grantWith(["schedules.pause"]),
+      () => Response.json({}),
+    );
+    const paused = createHostedDelegatedUserTools(pauseOnly);
+    const input = { project_reference: "bright-mountain", schedule_id: SCHEDULE_ID };
+    assert(accepts(paused, "user_schedule_set_status", { ...input, status: "paused" }));
+    assert(!accepts(paused, "user_schedule_set_status", { ...input, status: "active" }));
+
+    const { client: both } = grantedApi(
+      grantWith(["schedules.pause", "schedules.activate"]),
+      () => Response.json({}),
+    );
+    const tools = createHostedDelegatedUserTools(both);
+    assert(accepts(tools, "user_schedule_set_status", { ...input, status: "paused" }));
+    assert(accepts(tools, "user_schedule_set_status", { ...input, status: "active" }));
+  });
+
+  it("sends each write with the exact body the API guard admits", async () => {
+    const { calls, client } = grantedApi(grantWith(PHASE_2), () => Response.json({ id: "x" }));
+    const tools = createHostedDelegatedUserTools(client);
+
+    await execute(tools, "user_project_create", { account_id: ACCOUNT_ID, name: "Bright" });
+    await execute(tools, "user_project_create", {
+      account_id: ACCOUNT_ID,
+      name: "Bright",
+      slug: "bright",
+      description: "A project",
+    });
+    await execute(tools, "user_schedule_set_status", {
+      project_reference: "bright-mountain",
+      schedule_id: SCHEDULE_ID,
+      status: "paused",
+    });
+    await execute(tools, "user_schedule_set_status", {
+      project_reference: PROJECT_ID,
+      schedule_id: SCHEDULE_ID,
+      status: "active",
+    });
+    await execute(tools, "user_input_request_answer", {
+      input_request_id: REQUEST_ID,
+      values: { approve: true, note: "ok" },
+    });
+
+    assertEquals(
+      calls.map((
+        call,
+      ) => [call.method, call.url.pathname + call.url.search, JSON.parse(call.body!)]),
+      [
+        ["POST", "/projects", { account_id: ACCOUNT_ID, name: "Bright" }],
+        [
+          "POST",
+          "/projects",
+          { account_id: ACCOUNT_ID, name: "Bright", slug: "bright", description: "A project" },
+        ],
+        ["PATCH", `/projects/bright-mountain/schedules/${SCHEDULE_ID}`, { status: "paused" }],
+        ["PATCH", `/projects/${PROJECT_ID}/schedules/${SCHEDULE_ID}`, { status: "active" }],
+        ["POST", `/input-requests/${REQUEST_ID}/responses`, {
+          values: { approve: true, note: "ok" },
+        }],
+      ],
+    );
+    for (const call of calls) {
+      assertEquals(call.headers.get("content-type"), "application/json");
+      assertEquals(call.headers.get("authorization")?.startsWith("Bearer "), true);
+    }
+    for (const call of calls.slice(0, 2)) {
+      const body = JSON.parse(call.body!) as Record<string, unknown>;
+      assert(Object.keys(body).every((key) => PROJECT_CREATE_GUARD_KEYS.includes(key)));
+      assert(typeof body.account_id === "string");
+    }
+  });
+
+  it("refuses input the API guards would refuse before anything is sent", () => {
+    const { client } = grantedApi(grantWith(PHASE_2), () => Response.json({}));
+    const tools = createHostedDelegatedUserTools(client);
+    // projects.create: account_id is required and must be a UUID; the legacy spelling is not a key.
+    assert(!accepts(tools, "user_project_create", { name: "Bright" }));
+    assert(!accepts(tools, "user_project_create", { account_id: "acme", name: "Bright" }));
+    assert(!accepts(tools, "user_project_create", { accountId: ACCOUNT_ID, name: "Bright" }));
+    assert(
+      !accepts(tools, "user_project_create", { account_id: ACCOUNT_ID, name: "B", owner: "x" }),
+    );
+    // A schedule write changes the status and nothing else.
+    const schedule = { project_reference: "p", schedule_id: SCHEDULE_ID, status: "paused" };
+    assert(accepts(tools, "user_schedule_set_status", schedule));
+    assert(!accepts(tools, "user_schedule_set_status", { ...schedule, cron: "* * * * *" }));
+    assert(!accepts(tools, "user_schedule_set_status", { ...schedule, status: "deleting" }));
+    // An answer is its values and nothing else.
+    assert(accepts(tools, "user_input_request_answer", { input_request_id: "r", values: {} }));
+    assert(
+      !accepts(tools, "user_input_request_answer", {
+        input_request_id: "r",
+        values: {},
+        responder: "x",
+      }),
+    );
+  });
+
+  it("lists a project's schedules through the mapped read", async () => {
+    const { calls, client } = grantedApi(
+      grantWith(["schedules.list"]),
+      () =>
+        Response.json({ data: [{ id: SCHEDULE_ID, status: "active" }], page_info: { next: null } }),
+    );
+    const tools = createHostedDelegatedUserTools(client);
+    const result = await execute(tools, "user_schedules_list", {
+      project_reference: "bright-mountain",
+      status: "active",
+      limit: 150,
+    });
+    assertEquals(calls.map((call) => [call.method, call.url.pathname + call.url.search]), [
+      ["GET", "/projects/bright-mountain/schedules?status=active&limit=150"],
+    ]);
+    assertEquals(result, {
+      data: [{ id: SCHEDULE_ID, status: "active" }],
+      page_info: { next: null },
+    });
+  });
+
+  it("tells the model what changed and how the person can undo it", async () => {
+    const { client } = grantedApi(
+      grantWith(PHASE_2),
+      (call) =>
+        Response.json(call.url.pathname === "/projects" ? { id: PROJECT_ID, slug: "bright" } : {}),
+    );
+    const tools = createHostedDelegatedUserTools(client);
+
+    const created = await execute(tools, "user_project_create", {
+      account_id: ACCOUNT_ID,
+      name: "Bright",
+    }) as Record<string, unknown>;
+    assertEquals(created.project, { id: PROJECT_ID, slug: "bright" });
+    assert(String(created.changed).includes("Bright"));
+    assert(String(created.undo).includes("trash"));
+
+    const paused = await execute(tools, "user_schedule_set_status", {
+      project_reference: "bright-mountain",
+      schedule_id: SCHEDULE_ID,
+      status: "paused",
+    }) as Record<string, unknown>;
+    assert(String(paused.changed).includes("paused"));
+    assert(String(paused.undo).includes("back to active with user_schedule_set_status"));
+
+    const { client: pauseOnly } = grantedApi(
+      grantWith(["schedules.pause"]),
+      () => Response.json({}),
+    );
+    const pausedOnly = await execute(
+      createHostedDelegatedUserTools(pauseOnly),
+      "user_schedule_set_status",
+      {
+        project_reference: "bright-mountain",
+        schedule_id: SCHEDULE_ID,
+        status: "paused",
+      },
+    ) as Record<string, unknown>;
+    assert(String(pausedOnly.undo).includes("back to active in Studio"));
+
+    const answered = await execute(tools, "user_input_request_answer", {
+      input_request_id: REQUEST_ID,
+      values: { approve: true },
+    }) as Record<string, unknown>;
+    assert(String(answered.changed).includes(REQUEST_ID));
+    assert(String(answered.undo).includes("cannot be undone"));
+  });
+
+  it("never puts the grant or the run token in tool output or model input", async () => {
+    const grant = grantWith(PHASE_2);
+    const console = captureConsole();
+    try {
+      const { client } = grantedApi(
+        grant,
+        (_call, index) =>
+          index % 2 === 0
+            ? Response.json({ ok: true })
+            : problem(403, "This route is not available to a delegated grant"),
+      );
+      const tools = createHostedDelegatedUserTools(client);
+      const seen: string[] = [];
+      for (const name of HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES) {
+        const definition = tools[name] as unknown as SchemaTool;
+        seen.push(definition.description ?? "", JSON.stringify(definition.inputSchemaJson ?? {}));
+      }
+      const inputs: Array<[HostedDelegatedUserToolName, unknown]> = [
+        ["user_schedules_list", { project_reference: "p" }],
+        ["user_project_create", { account_id: ACCOUNT_ID, name: "Bright" }],
+        ["user_schedule_set_status", {
+          project_reference: "p",
+          schedule_id: "s",
+          status: "paused",
+        }],
+        ["user_input_request_answer", { input_request_id: "r", values: { a: 1 } }],
+      ];
+      for (const [name, input] of [...inputs, ...inputs]) {
+        try {
+          seen.push(JSON.stringify(await execute(tools, name, input)));
+        } catch (error) {
+          seen.push(errorText(error));
+        }
+      }
+      const text = [...seen, ...console.output].join("\n");
+      for (const secret of [grant, ...grant.split("."), RUN_TOKEN]) {
+        assertEquals(text.includes(secret), false);
+      }
+    } finally {
+      console.restore();
+    }
+  });
+
+  it("explains a refused change to the model without echoing the API body", async () => {
+    const cases: Array<[Response, string]> = [
+      [
+        problem(403, "This route is not available to a delegated grant"),
+        "Veryfront does not let the agent make this change for the person yet (403). Nothing changed.",
+      ],
+      [
+        problem(403, "Delegated write capabilities are not enabled"),
+        "Changes by the agent on the person's behalf are turned off in Veryfront right now (403). Nothing changed.",
+      ],
+      [
+        problem(403, "This delegated grant does not carry schedules.activate"),
+        "The agent was not given this action in this chat (403). Nothing changed.",
+      ],
+      [
+        problem(403, "This request body is not one schedules.activate or schedules.pause allows"),
+        "Veryfront refused the request because the agent may not send these fields (403). Nothing changed.",
+      ],
+      [
+        problem(403, "secret-detail-from-api"),
+        "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
+      ],
+      [new Response("secret-detail-from-api", { status: 422 }), "rejected this change (422)"],
+      [new Response("secret-detail-from-api", { status: 500 }), "may or may not have been applied"],
+    ];
+    for (const [response, expected] of cases) {
+      const { client } = grantedApi(grantWith(PHASE_2), () => response);
+      const tools = createHostedDelegatedUserTools(client);
+      const error = await assertRejects(() =>
+        execute(tools, "user_schedule_set_status", {
+          project_reference: "p",
+          schedule_id: "s",
+          status: "active",
+        })
+      );
+      const message = (error as Error).message;
+      assert(message.includes(expected), message);
+      assertEquals(message.includes("secret-detail-from-api"), false);
+      assertEquals(message.includes("This route is not available"), false);
     }
   });
 });
