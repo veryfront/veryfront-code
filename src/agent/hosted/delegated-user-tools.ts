@@ -8,6 +8,11 @@
  * cannot reach tool output, model input or logs. The tools exist only for a
  * run that carries a grant.
  *
+ * The phase 2 tools (a schedule read and the low-risk writes) exist only when
+ * the grant names their capability. Each write sends exactly the body the
+ * API's guard for that capability admits, and its result says what changed
+ * and how the person can undo it.
+ *
  * @module agent/hosted/delegated-user-tools
  */
 
@@ -24,10 +29,16 @@ import {
   normalizeAgentProjectIdentity,
   normalizeAgentProjectReference,
 } from "../project/context.ts";
-import type { HostedDelegatedUserApiClient } from "./delegated-user-credential.ts";
+import {
+  delegatedResponseStatus,
+  type HostedDelegatedUserApiClient,
+} from "./delegated-user-credential.ts";
 
 /** The part of the delegated API client the tools use. */
-export type HostedDelegatedUserApi = Pick<HostedDelegatedUserApiClient, "request">;
+export type HostedDelegatedUserApi = Pick<
+  HostedDelegatedUserApiClient,
+  "request" | "sendJson" | "capabilities"
+>;
 
 /**
  * The delegated read tools, one per phase 1 capability of the grant. An agent
@@ -43,12 +54,32 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
   "user_account_members_list",
 ] as const;
 
-/** Name of one delegated read tool. */
-export type HostedDelegatedUserToolName = typeof HOSTED_DELEGATED_USER_TOOL_NAMES[number];
+/**
+ * The phase 2 tools, each offered only when the grant names its capability:
+ * `user_schedules_list` (`schedules.list`), `user_project_create`
+ * (`projects.create`), `user_schedule_set_status` (`schedules.activate` or
+ * `schedules.pause`) and `user_input_request_answer` (`input_requests.answer`).
+ */
+export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
+  "user_schedules_list",
+  "user_project_create",
+  "user_schedule_set_status",
+  "user_input_request_answer",
+] as const;
+
+/** Name of one delegated tool. */
+export type HostedDelegatedUserToolName =
+  | typeof HOSTED_DELEGATED_USER_TOOL_NAMES[number]
+  | typeof HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES[number];
 
 /** A JSON body larger than this is refused instead of truncated into invalid JSON. */
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const MAX_PAGE_SIZE = 100;
+const MAX_SCHEDULE_PAGE_SIZE = 200;
+const MAX_PROJECT_NAME_CHARS = 255;
+const MAX_PROJECT_DESCRIPTION_CHARS = 2000;
+/** A refusal body is read only for its `detail`. */
+const MAX_REFUSAL_BYTES = 16 * 1024;
 const MAX_REFERENCE_CHARS = 256;
 const MAX_SEARCH_CHARS = 200;
 const MAX_CURSOR_CHARS = 2048;
@@ -123,7 +154,7 @@ async function getJson(
     headers: { Accept: "application/json" },
     ...(abortSignal ? { signal: abortSignal } : {}),
   });
-  const status = response.status;
+  const status = delegatedResponseStatus(response);
   if (status < 200 || status > 299) {
     cancelWithoutWaiting(response);
     return { status, body: undefined };
@@ -149,6 +180,127 @@ async function readJson(
   const result = await getJson(api, path, context?.abortSignal);
   if (result.status < 200 || result.status > 299) throw apiFailure(result.status);
   return result.body;
+}
+
+/**
+ * The API's own words for a delegated refusal, matched to say plainly why a
+ * change did not happen. The API names the refusal only in `detail`.
+ */
+const WRITE_REFUSALS: ReadonlyArray<[prefix: string, message: string]> = [
+  [
+    "This route is not available to a delegated grant",
+    "Veryfront does not let the agent make this change for the person yet (403). Nothing changed. The person can make it themselves in Studio.",
+  ],
+  [
+    "Delegated write capabilities are not enabled",
+    "Changes by the agent on the person's behalf are turned off in Veryfront right now (403). Nothing changed. The person can make it themselves in Studio.",
+  ],
+  [
+    "This delegated grant does not carry",
+    "The agent was not given this action in this chat (403). Nothing changed. The person can make it themselves in Studio.",
+  ],
+  [
+    "This request body is not one",
+    "Veryfront refused the request because the agent may not send these fields (403). Nothing changed.",
+  ],
+];
+
+async function readRefusalDetail(
+  response: Response,
+  abortSignal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  try {
+    const prefix = await readResponseTextPrefix(response, MAX_REFUSAL_BYTES, abortSignal);
+    if (prefix.truncated) return undefined;
+    const detail = ownValue(JSON.parse(prefix.text) as unknown, "detail");
+    return typeof detail === "string" ? detail : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A failed change, for the model. It says whether anything changed and never
+ * echoes the API body, a header or a credential.
+ */
+async function writeFailure(
+  response: Response,
+  abortSignal: AbortSignal | undefined,
+): Promise<Error> {
+  const status = delegatedResponseStatus(response);
+  if (status === 403) {
+    const detail = await readRefusalDetail(response, abortSignal);
+    const known = detail === undefined
+      ? undefined
+      : WRITE_REFUSALS.find(([prefix]) => detail.startsWith(prefix));
+    return new Error(
+      known?.[1] ??
+        "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
+    );
+  }
+  cancelWithoutWaiting(response);
+  if (status === 401) {
+    return new Error(
+      "The agent can no longer act for the person in this chat (401). Nothing changed.",
+    );
+  }
+  if (status === 404) {
+    return new Error("The Veryfront API found nothing for this reference (404). Nothing changed.");
+  }
+  if (status === 400 || status === 409 || status === 422) {
+    return new Error(
+      `The Veryfront API rejected this change (${status}). Check the input. Nothing changed.`,
+    );
+  }
+  if (status === 429) {
+    return new Error(
+      "The Veryfront API rate limit was reached (429). Nothing changed. Try again later.",
+    );
+  }
+  return new Error(
+    `The Veryfront API request failed (${status}). The change may or may not have been applied: read it back before you try again.`,
+  );
+}
+
+/** Send one JSON change as the person and return the JSON body of a 2xx answer. */
+async function writeJson(
+  api: HostedDelegatedUserApi,
+  path: string,
+  method: "POST" | "PATCH",
+  body: Record<string, unknown>,
+  context: ToolExecutionContext | undefined,
+  idempotencyKey?: string,
+): Promise<unknown> {
+  const abortSignal = context?.abortSignal;
+  let response: Response;
+  try {
+    response = await api.sendJson(path, {
+      method,
+      body,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      ...(abortSignal ? { signal: abortSignal } : {}),
+    });
+  } catch (error) {
+    // A cancelled call keeps its own reason.
+    if (abortSignal?.aborted) throw error;
+    // The request may have reached the API before the connection failed, so
+    // the model must not assume nothing changed. The raw error is not echoed.
+    throw new Error(
+      "The Veryfront API did not answer this change. The change may or may not have been applied: read it back before you try again.",
+    );
+  }
+  const status = delegatedResponseStatus(response);
+  if (status < 200 || status > 299) {
+    throw await writeFailure(response, abortSignal);
+  }
+  // The change happened. A body that cannot be returned does not undo it.
+  try {
+    const prefix = await readResponseTextPrefix(response, MAX_RESPONSE_BYTES, abortSignal);
+    if (prefix.truncated || prefix.text.length === 0) return undefined;
+    return JSON.parse(prefix.text) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 const pageFields = (v: SchemaValidator) => ({
@@ -261,7 +413,88 @@ const getAccountMembersListSchema = defineSchema((v) =>
   }).strict()
 );
 
+const SCHEDULE_STATUSES = ["active", "paused"] as const;
+type ScheduleStatus = typeof SCHEDULE_STATUSES[number];
+/** The capability that admits each status, as the API's body guards decide it. */
+const SCHEDULE_STATUS_CAPABILITY: Readonly<Record<ScheduleStatus, string>> = {
+  active: "schedules.activate",
+  paused: "schedules.pause",
+};
+
+const getSchedulesListSchema = defineSchema((v) =>
+  v.object({
+    project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS)
+      .describe("Project UUID or slug."),
+    status: v.enum(["active", "paused", "deleting"]).optional(),
+    sort_by: v.enum(["created_at", "name"]).optional(),
+    sort_order: v.enum(["asc", "desc"]).optional(),
+    limit: v.number().int().min(1).max(MAX_SCHEDULE_PAGE_SIZE).optional()
+      .describe("Items per page, 1 to 200."),
+    cursor: v.string().min(1).max(MAX_CURSOR_CHARS).optional()
+      .describe("page_info.next from the previous page."),
+  }).strict()
+);
+
+const getProjectCreateSchema = defineSchema((v) =>
+  v.object({
+    account_id: v.string().uuid()
+      .describe("UUID of the account to create the project in. Required: never guess it."),
+    name: v.string().min(1).max(MAX_PROJECT_NAME_CHARS).describe("Project name."),
+    slug: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Project slug. Omit to derive it from the name."),
+    description: v.string().max(MAX_PROJECT_DESCRIPTION_CHARS).optional(),
+  }).strict()
+);
+
+function scheduleSetStatusSchema(statuses: readonly [ScheduleStatus, ...ScheduleStatus[]]) {
+  return defineSchema((v) =>
+    v.object({
+      project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS)
+        .describe("Project UUID or slug."),
+      schedule_id: v.string().min(1).max(MAX_REFERENCE_CHARS)
+        .describe("Schedule id from user_schedules_list."),
+      status: v.enum(statuses).describe(
+        "active: the schedule fires again. paused: it stops firing until it is active again.",
+      ),
+    }).strict()
+  )();
+}
+
+const getInputRequestAnswerSchema = defineSchema((v) =>
+  v.object({
+    input_request_id: v.string().min(1).max(MAX_REFERENCE_CHARS)
+      .describe("Input request id from user_inbox_read."),
+    values: v.record(
+      v.string(),
+      v.union([v.string(), v.number(), v.boolean(), v.null(), v.array(v.string())]),
+    ).describe(
+      "The answer: one value per field the request asks for. A string, number, boolean or null, or a list of option values for a field that allows several.",
+    ),
+  }).strict()
+);
+
 type PageInput = { limit?: number; cursor?: string };
+type SchedulesListInput = PageInput & {
+  project_reference: string;
+  status?: "active" | "paused" | "deleting";
+  sort_by?: "created_at" | "name";
+  sort_order?: "asc" | "desc";
+};
+type ProjectCreateInput = {
+  account_id: string;
+  name: string;
+  slug?: string;
+  description?: string;
+};
+type ScheduleSetStatusInput = {
+  project_reference: string;
+  schedule_id: string;
+  status: ScheduleStatus;
+};
+type InputRequestAnswerInput = {
+  input_request_id: string;
+  values: Record<string, string | number | boolean | null | string[]>;
+};
 type ProjectsSearchInput = PageInput & {
   search?: string;
   account_id?: string;
@@ -335,11 +568,158 @@ function inboxPath(input: InboxReadInput): string {
 }
 
 /**
- * @internal Create the delegated read tools over the run's delegated API
- * client. Call it only for a run that carries a grant.
+ * The phase 2 tools the grant's capabilities allow. Each write's body has
+ * exactly the keys the API's guard for its capability admits.
+ */
+function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
+  const granted = new Set(api.capabilities());
+  const tools: HostToolSet = {};
+  /**
+   * The tool set is built once per run. A renewed grant that no longer names
+   * a capability stops its tool here, before any call. A capability that only
+   * a renewed grant names is not offered until the next run.
+   */
+  const requireStillGranted = (capability: string) => {
+    if (!api.capabilities().includes(capability)) {
+      throw new Error(
+        "The agent is no longer given this action in this chat. Nothing changed. The person can make it themselves in Studio.",
+      );
+    }
+  };
+
+  if (granted.has("schedules.list")) {
+    tools.user_schedules_list = tool<SchedulesListInput, unknown>({
+      id: "user_schedules_list",
+      description:
+        "List the schedules of one of the person's projects, with each schedule's id and status. Read only.",
+      inputSchema: getSchedulesListSchema(),
+      execute: (input, context) => {
+        requireStillGranted("schedules.list");
+        return readJson(
+          api,
+          buildPath(
+            `/projects/${
+              requirePathSegment(input.project_reference, "project_reference")
+            }/schedules`,
+            {
+              status: input.status,
+              sort_by: input.sort_by,
+              sort_order: input.sort_order,
+              limit: input.limit,
+              cursor: input.cursor,
+            },
+          ),
+          context,
+        );
+      },
+    });
+  }
+
+  if (granted.has("projects.create")) {
+    tools.user_project_create = tool<ProjectCreateInput, unknown>({
+      id: "user_project_create",
+      description:
+        "Create a project for the person in one of their accounts. Use it only when the person asked for a new project in this chat. The change is made at once.",
+      inputSchema: getProjectCreateSchema(),
+      execute: async (input, context) => {
+        requireStillGranted("projects.create");
+        // The keys of the projects.create guard, account_id always included.
+        const body: Record<string, unknown> = { account_id: input.account_id, name: input.name };
+        if (input.slug !== undefined) body.slug = input.slug;
+        if (input.description !== undefined) body.description = input.description;
+        const project = await writeJson(api, "/projects", "POST", body, context);
+        return {
+          changed: `Created the project "${input.name}" in account ${input.account_id}.`,
+          undo:
+            "The agent cannot remove a project. To undo, the person moves the project to trash in Studio.",
+          project,
+        };
+      },
+    });
+  }
+
+  const statuses = SCHEDULE_STATUSES.filter((status) =>
+    granted.has(SCHEDULE_STATUS_CAPABILITY[status])
+  );
+  if (statuses.length > 0) {
+    tools.user_schedule_set_status = tool<ScheduleSetStatusInput, unknown>({
+      id: "user_schedule_set_status",
+      description: `Set a schedule of one of the person's projects to ${
+        statuses.join(" or ")
+      }. Use it only when the person asked for it in this chat. It changes nothing else about the schedule.`,
+      inputSchema: scheduleSetStatusSchema(
+        statuses as [ScheduleStatus, ...ScheduleStatus[]],
+      ),
+      execute: async (input, context) => {
+        if (!statuses.includes(input.status)) {
+          throw INVALID_ARGUMENT.create({
+            detail: `status must be ${statuses.join(" or ")}`,
+          });
+        }
+        requireStillGranted(SCHEDULE_STATUS_CAPABILITY[input.status]);
+        const project = requirePathSegment(input.project_reference, "project_reference");
+        const scheduleId = requirePathSegment(input.schedule_id, "schedule_id");
+        // Exactly { status }: the schedules.activate and schedules.pause guards admit nothing else.
+        const schedule = await writeJson(
+          api,
+          `/projects/${project}/schedules/${scheduleId}`,
+          "PATCH",
+          { status: input.status },
+          context,
+        );
+        const opposite: ScheduleStatus = input.status === "active" ? "paused" : "active";
+        return {
+          changed:
+            `The schedule ${input.schedule_id} in project ${input.project_reference} is now ${input.status}.`,
+          undo: statuses.includes(opposite)
+            ? `To undo, set its status back to ${opposite} with user_schedule_set_status.`
+            : `To undo, the person sets its status back to ${opposite} in Studio.`,
+          schedule,
+        };
+      },
+    });
+  }
+
+  if (granted.has("input_requests.answer")) {
+    tools.user_input_request_answer = tool<InputRequestAnswerInput, unknown>({
+      id: "user_input_request_answer",
+      description:
+        "Answer an open input request in the person's inbox, as the person. Use it only when the person told you the answer in this chat. Veryfront refuses requests that only certain people may answer and requests of this run.",
+      inputSchema: getInputRequestAnswerSchema(),
+      execute: async (input, context) => {
+        requireStillGranted("input_requests.answer");
+        const requestId = requirePathSegment(input.input_request_id, "input_request_id");
+        // Exactly { values }: the input_requests.answer guard admits nothing else.
+        // The route requires an Idempotency-Key: one per answer, kept across the 401 retry.
+        const response = await writeJson(
+          api,
+          `/input-requests/${requestId}/responses`,
+          "POST",
+          { values: input.values },
+          context,
+          crypto.randomUUID(),
+        );
+        return {
+          changed: `Answered the input request ${input.input_request_id}.`,
+          undo:
+            "A submitted answer cannot be undone. Tell the person if the answer was wrong so they can follow up.",
+          response,
+        };
+      },
+    });
+  }
+
+  return tools;
+}
+
+/**
+ * @internal Create the delegated tools over the run's delegated API client:
+ * the phase 1 reads, and each phase 2 tool whose capability the grant names.
+ * Call it only for a run that carries a grant.
  */
 export function createHostedDelegatedUserTools(api: HostedDelegatedUserApi): HostToolSet {
   return {
+    ...createCapabilityTools(api),
     user_projects_search: tool<ProjectsSearchInput, unknown>({
       id: "user_projects_search",
       description:

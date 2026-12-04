@@ -971,3 +971,140 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     },
   );
 });
+
+describe("agent/hosted/delegated-user-credential JSON writes and capabilities", () => {
+  it("serializes a JSON write once, before the grant, and replays the same bytes on the 401 retry", async () => {
+    const api = recordingFetch((call) => {
+      if (call.url.endsWith("/renew")) return Response.json({ token: RENEWED_TOKEN });
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    let serialized = 0;
+    const body = {
+      toJSON() {
+        serialized++;
+        // Runs before any request exists.
+        assertEquals(api.calls.length, 0);
+        return { status: "paused" };
+      },
+    };
+    const write = { method: "PATCH" as const, body };
+    const pending = client.sendJson("/projects/p/schedules/s", write);
+    (write as { method: string }).method = "POST";
+    (write as { body: unknown }).body = { status: "active" };
+    assertEquals((await pending).status, 200);
+    assertEquals(serialized, 1);
+    const sent = api.calls.filter((call) => !call.url.endsWith("/renew"));
+    assertEquals(
+      sent.map((call) => [
+        call.method,
+        call.headers.get("content-type"),
+        call.headers.get("accept"),
+        call.body,
+      ]),
+      [
+        ["PATCH", "application/json", "application/json", '{"status":"paused"}'],
+        ["PATCH", "application/json", "application/json", '{"status":"paused"}'],
+      ],
+    );
+  });
+
+  it("sends only POST or PATCH, and only a body that serializes to JSON", async () => {
+    const api = recordingFetch(() => Response.json({}));
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    for (const method of ["DELETE", "PUT", "GET", "post", undefined]) {
+      await assertRejects(
+        () => client.sendJson("/projects", { method: method as "POST", body: {} }),
+        TypeError,
+        "POST or PATCH",
+      );
+    }
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const body of [undefined, () => 1, cyclic]) {
+      await assertRejects(
+        () => client.sendJson("/projects", { method: "POST", body }),
+        TypeError,
+        "not JSON",
+      );
+    }
+    assertEquals(api.calls.length, 0);
+  });
+
+  it("sends an idempotency key on every attempt and refuses an unusable one", async () => {
+    const api = recordingFetch((call) => {
+      if (call.url.endsWith("/renew")) return Response.json({ token: RENEWED_TOKEN });
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    await client.sendJson("/input-requests/r/responses", {
+      method: "POST",
+      body: { values: {} },
+      idempotencyKey: "answer-1",
+    });
+    assertEquals(
+      api.calls.filter((call) => !call.url.endsWith("/renew")).map((call) =>
+        call.headers.get("idempotency-key")
+      ),
+      ["answer-1", "answer-1"],
+    );
+    for (const key of ["", "has space", "x".repeat(256), 7]) {
+      await assertRejects(
+        () =>
+          client.sendJson("/input-requests/r/responses", {
+            method: "POST",
+            body: {},
+            idempotencyKey: key as string,
+          }),
+        TypeError,
+        "idempotency key",
+      );
+    }
+  });
+
+  it("reads the capabilities from the grant's authorization details, unverified", async () => {
+    const grant = (actions: unknown, type = "veryfront_delegated_actions") =>
+      jwtGrant({
+        exp: Math.floor(Date.now() / 1000) + 900,
+        authorization_details: [{ type, actions }],
+      });
+    const capabilitiesOf = (token: string) =>
+      createHostedDelegatedUserApiClient(boundRequest(token), { apiBaseUrl: API_URL })!
+        .capabilities();
+
+    assertEquals(capabilitiesOf(grant(["projects.search", "schedules.pause"])), [
+      "projects.search",
+      "schedules.pause",
+    ]);
+    assertEquals(capabilitiesOf(grant(["projects.create", 7, "", null])), ["projects.create"]);
+    assertEquals(capabilitiesOf(grant(["projects.create"], "other")), []);
+    assertEquals(capabilitiesOf(grant("projects.create")), []);
+    assertEquals(capabilitiesOf(jwtGrant({ exp: 1 })), []);
+    assertEquals(capabilitiesOf(TOKEN), []);
+    assert(Object.isFrozen(capabilitiesOf(grant(["projects.create"]))));
+
+    // A renewed grant's capabilities replace the old ones.
+    const renewed = grant(["projects.search"]);
+    const api = recordingFetch(() => Response.json({ token: renewed }));
+    const client = createHostedDelegatedUserApiClient(
+      boundRequest(grant(["projects.search", "projects.create"])),
+      { apiBaseUrl: API_URL, fetch: api.fetch },
+    )!;
+    assertEquals(client.capabilities(), ["projects.search", "projects.create"]);
+    assertEquals(await client.renew(), "renewed");
+    assertEquals(client.capabilities(), ["projects.search"]);
+  });
+});
