@@ -9,6 +9,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { VeryfrontError } from "#veryfront/errors";
 import type { ChatUiMessage } from "#veryfront/chat/types.ts";
 import { convertToTextGenerationRuntimeRequestMessages } from "#veryfront/agent/runtime/text-generation-runtime-message-converter.ts";
 import type { Message } from "#veryfront/agent/types.ts";
@@ -3434,6 +3435,67 @@ Deno.test("prepareHostedChatRuntimeCreationOptions uses the exact selector snaps
   assertEquals(result.creationOptions.skillSelectorPolicy, { kind: "none" });
   assertEquals(result.creationOptions.instructions, [{ role: "system", content: "0" }]);
   assertEquals(result.steering.skills, []);
+});
+
+// A chat without a project has no route to sign an upload: veryfront-api only
+// serves `GET /projects/{project}/uploads/{upload}/url`. The attachment must
+// degrade to a visible note without a request to the missing `/uploads/...`
+// route (veryfront/veryfront-issue-inbox#4939).
+Deno.test("prepareHostedChatRuntimeMessages marks an uploaded file unavailable in a projectless chat without calling the API", async () => {
+  const requestedUrls: string[] = [];
+  const unresolvable: Array<{ uploadId: string; errorKind: string }> = [];
+  await withMockFetch((input): Promise<Response> => {
+    requestedUrls.push(input.toString());
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
+  }, async () => {
+    const messages = await prepareHostedChatRuntimeMessages([
+      {
+        id: "message-1",
+        role: "user",
+        parts: [
+          { type: "text", text: "Use this file." },
+          {
+            type: "file",
+            mediaType: "application/pdf",
+            filename: "notes.pdf",
+            uploadId: "upload-1",
+            url: "https://files.example.com/original.pdf",
+          },
+        ],
+      },
+    ], {
+      apiUrl: "https://api.example.com",
+      authToken: "token-1",
+      projectId: null,
+      onUnresolvableAttachment: ({ uploadId, error }) => {
+        unresolvable.push({
+          uploadId,
+          errorKind: error instanceof VeryfrontError ? error.slug : String(error),
+        });
+      },
+    });
+
+    const apiOrigin = new URL("https://api.example.com").origin;
+    const parsedRequests = requestedUrls.map((url) => new URL(url));
+    assertEquals(
+      parsedRequests.filter((url) => url.origin === apiOrigin).map((url) => url.pathname),
+      [],
+      "a projectless chat must not ask the API for a signed upload URL",
+    );
+    assertEquals(
+      parsedRequests.filter((url) => url.pathname === "/uploads/upload-1/url"),
+      [],
+      "the projectless /uploads/{id}/url route does not exist and must not be called",
+    );
+    assertEquals(unresolvable, [{ uploadId: "upload-1", errorKind: "invalid-argument" }]);
+    assertEquals(
+      messages[0]?.parts.some((part) =>
+        isRuntimeTextPart(part) && part.text === "[attachment unavailable: notes.pdf]"
+      ),
+      true,
+      "the model must be told a file was attached and could not be read",
+    );
+  });
 });
 
 // A provider error message can carry the response body and the filename is
