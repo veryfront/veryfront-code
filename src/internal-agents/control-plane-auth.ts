@@ -1,3 +1,7 @@
+import {
+  type HostedKnowledgeLookup,
+  prepareHostedKnowledgeLookup,
+} from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 import { isHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
 import type { HostedServiceRunEventAppendTokenResult } from "#veryfront/agent/service/auth.ts";
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
@@ -10,6 +14,7 @@ import {
 import { getHostBootEnv, getHostEnv } from "#veryfront/platform/compat/process/env.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
+  INGRESS_API_TOKEN_HEADER,
   INGRESS_SOURCE_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
@@ -167,6 +172,20 @@ export function consumeVerifiedControlPlaneCacheCredential(
   verifiedCacheCredentials.delete(claims);
   if (!grant || grant.expiresAt <= Math.floor(Date.now() / 1000)) return null;
   return grant.credential;
+}
+
+const verifiedKnowledgeLookups = createPrivateWeakStore<
+  VerifiedControlPlaneRequestClaims,
+  { readonly lookup: HostedKnowledgeLookup | null; readonly expiresAt: number } | null
+>();
+
+/** Consume the host-only exact-body native invocation capability once. */
+export function consumeVerifiedControlPlaneKnowledgeLookup(
+  claims: VerifiedControlPlaneRequestClaims,
+): HostedKnowledgeLookup | null {
+  const grant = verifiedKnowledgeLookups.get(claims);
+  verifiedKnowledgeLookups.set(claims, null);
+  return grant && grant.expiresAt > DateNow() / 1000 ? grant.lookup : null;
 }
 
 export class ControlPlaneRequestError extends Error {
@@ -395,6 +414,26 @@ export async function verifyControlPlaneRequest(
       Object.freeze({
         credential: hostVerified
           ? extractVerifiedCacheCredential(rawBody, claims, headerSourceToken)
+          : null,
+        expiresAt: claims.exp,
+      }),
+    );
+    verifiedKnowledgeLookups.set(
+      verifiedClaims,
+      ObjectFreeze({
+        lookup: pinnedKey &&
+            (pinnedKey === publicKeyPem ||
+              await verifyOperatorSignature(
+                controlPlaneJws,
+                rawBody,
+                verificationOptions,
+                pinnedKey,
+              ))
+          ? await prepareHostedKnowledgeLookup(rawBody, {
+            projectId: claims.project_id,
+            projectReference: claims.aud,
+            runId: claims.sub,
+          }, readIngressCredential(req, INGRESS_API_TOKEN_HEADER))
           : null,
         expiresAt: claims.exp,
       }),

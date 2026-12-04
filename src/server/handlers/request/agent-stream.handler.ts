@@ -1,3 +1,4 @@
+import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
 import {
   type CachedSourceObservation,
@@ -2275,7 +2276,9 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        const started = await executeStream();
+        const started = !payload.sourceProject && runtimeBaseAgent.config.knowledge === true
+          ? await runWithVerifiedHostedKnowledge(verifiedClaims, executeStream)
+          : await executeStream();
         let response = started;
         try {
           // A deadline cancellation that landed before the run was registered

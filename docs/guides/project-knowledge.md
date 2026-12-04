@@ -41,8 +41,22 @@ Broad filesystem tools remain separate capabilities.
 With deferred tool loading, `veryfront__search_knowledge` is visible from the
 first step, so the agent can search knowledge without a tool search first.
 
+For `knowledge: true`, the framework tool accepts `query`, `limit`, `cursor`,
+`shard_count`, and `shard_index`. It returns metadata pages with a default limit
+of 8 and a maximum of 12. It does not expose a model-controlled project or
+exact-document target. Use the public lookup helper below for exact document
+reads.
+
+Ordinary native hosted agent streams use a scoped search request bound to the
+verified run and its persisted knowledge scope. Each decoded response is limited
+to 256 KiB; authentication, schema, size, and cancellation errors fail the lookup
+without downloading a manifest. Custom selectors, shared-source agents, and
+other hosted ingress paths retain their existing manifest lookup behavior. Those
+paths do not yet have the same bounded hosted transfer.
+
 The initial prompt does not include document bodies or the full file catalog.
-Search returns compact metadata pages, and an exact lookup retrieves content.
+Search returns compact metadata pages. The public lookup helper and custom-selector
+framework tools also support exact document lookup.
 Collection selectors are not supported yet. Manifest lookup filters the selected
 scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects
