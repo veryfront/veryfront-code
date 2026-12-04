@@ -20,6 +20,7 @@ import {
 } from "#veryfront/platform/compat/http/native-request-init.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 
@@ -142,6 +143,58 @@ export type HostedDelegatedUserApiClientOptions = {
   now?: () => number;
 };
 
+/**
+ * The caller's request, read once before the grant exists anywhere. Every
+ * attempt, the 401 retry included, is built from this and never from the
+ * caller's object, whose getters would otherwise run with the grant in the
+ * headers or change the operation between attempts.
+ */
+type DelegatedRequestSnapshot = {
+  readonly method: string;
+  /** A native copy the client owns; the grant is never added to it. */
+  readonly headers: Headers;
+  readonly body: string | undefined;
+};
+
+function snapshotRequest(
+  method: unknown,
+  headers: HeadersInit | undefined,
+  body: unknown,
+): DelegatedRequestSnapshot {
+  // A non-string would be converted by the native Request, running caller
+  // code with the grant in reach.
+  if (method !== undefined && typeof method !== "string") {
+    throw new NativeTypeError("Delegated API request method must be a string");
+  }
+  if (body !== undefined && typeof body !== "string") {
+    throw new NativeTypeError("Delegated API request body must be a string");
+  }
+  return ObjectFreeze({
+    method: method ?? "GET",
+    // Copying runs caller code (record getters, iterators), here, before any
+    // grant exists.
+    headers: copyNativeHeaders(headers),
+    body,
+  });
+}
+
+/**
+ * Read a credential-bearing response through intrinsics captured at load, so a
+ * replaced `Response.prototype.body` or Web Streams reader method never sees it.
+ */
+function privateResponseBody(response: Response): {
+  body: { getReader(): ReadableStreamDefaultReader<Uint8Array> } | null;
+} {
+  const body = apply(ResponseBodyGetter, response, []) as ReadableStream<Uint8Array> | null;
+  return {
+    __proto__: null,
+    body: body === null ? null : {
+      __proto__: null,
+      getReader: () => getPrivateStreamReader(body),
+    },
+  } as { body: { getReader(): ReadableStreamDefaultReader<Uint8Array> } | null };
+}
+
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal !== undefined && apply(AbortSignalAbortedGetter, signal, []) as boolean;
 }
@@ -235,6 +288,8 @@ export function createHostedDelegatedUserApiClient(
     ]) as string,
   );
 
+  const renewalRequest = snapshotRequest("POST", { Accept: "application/json" }, undefined);
+
   const assertActive = () => {
     if (isAborted(runSignal)) {
       throw new NativeTypeError("Delegated user grant is no longer active");
@@ -243,20 +298,23 @@ export function createHostedDelegatedUserApiClient(
 
   const send = (
     url: string,
-    init: HostedDelegatedUserApiRequestInit,
+    snapshot: DelegatedRequestSnapshot,
     signal: AbortSignal | undefined,
   ): Promise<Response> => {
-    const headers = copyNativeHeaders(init.headers);
-    // Copying runs caller code. Recheck before the grant enters the headers.
+    // The snapshot is native Headers, copied through captured intrinsics: no
+    // caller code runs from here until fetch.
+    const headers = copyNativeHeaders(snapshot.headers);
+    // Caller code ran while the snapshot was taken. Recheck before the grant
+    // enters the headers.
     assertNativeRequestProcessing();
     // The grant is the only authority on this request, whatever the caller set.
     apply(HeadersDelete, headers, [DELEGATED_USER_TOKEN_HEADER]);
     apply(HeadersSet, headers, ["Authorization", `Bearer ${grant.token}`]);
     apply(HeadersSet, headers, ["Cache-Control", "no-store"]);
     const requestInit = createNativeRequestInit(undefined, {
-      method: init.method ?? "GET",
+      method: snapshot.method,
       headers,
-      body: init.body,
+      body: snapshot.body,
       signal,
       cache: "no-store",
       // A redirect would carry the grant to wherever the response points.
@@ -273,11 +331,7 @@ export function createHostedDelegatedUserApiClient(
     const deadline = apply(AbortSignalTimeout, AbortSignal, [RENEWAL_TIMEOUT_MS]) as AbortSignal;
     let response: Response;
     try {
-      response = await send(
-        renewalUrl,
-        { method: "POST", headers: { Accept: "application/json" } },
-        deadline,
-      );
+      response = await send(renewalUrl, renewalRequest, deadline);
     } catch {
       return "rejected";
     }
@@ -294,7 +348,11 @@ export function createHostedDelegatedUserApiClient(
     }
     let renewed: ReturnType<typeof readRenewedGrant>;
     try {
-      const body = await readResponseTextPrefix(response, MAX_RENEWAL_RESPONSE_BYTES, deadline);
+      const body = await readResponseTextPrefix(
+        privateResponseBody(response),
+        MAX_RENEWAL_RESPONSE_BYTES,
+        deadline,
+      );
       renewed = body.truncated ? undefined : readRenewedGrant(privateJsonParse(body.text));
     } catch {
       renewed = undefined;
@@ -325,14 +383,18 @@ export function createHostedDelegatedUserApiClient(
       init: HostedDelegatedUserApiRequestInit = {},
     ): Promise<Response> {
       assertActive();
-      if (init.body !== undefined && typeof init.body !== "string") {
-        throw new NativeTypeError("Delegated API request body must be a string");
-      }
+      // Each field is read exactly once, here, before the grant enters any
+      // headers. Nothing below touches `init` again.
+      const callerMethod: unknown = init.method;
+      const callerHeaders = init.headers;
+      const callerBody: unknown = init.body;
+      const callerSignal = init.signal;
+      const snapshot = snapshotRequest(callerMethod, callerHeaders, callerBody);
       const url = resolveApiUrl(path);
       // Ending the run cancels the call even when the caller passed its own signal.
-      const signal = init.signal === undefined || runSignal === undefined
-        ? init.signal ?? runSignal
-        : apply(AbortSignalAny, AbortSignal, [[init.signal, runSignal]]) as AbortSignal;
+      const signal = callerSignal === undefined || runSignal === undefined
+        ? callerSignal ?? runSignal
+        : apply(AbortSignalAny, AbortSignal, [[callerSignal, runSignal]]) as AbortSignal;
       // A cancelled call neither starts a renewal nor waits for one.
       // A renewal may be shared with clients of other runs, so this one stops
       // waiting when its own run ends too.
@@ -348,7 +410,7 @@ export function createHostedDelegatedUserApiClient(
         assertActive();
       }
       const sentToken = grant.token;
-      const response = await send(url, init, signal);
+      const response = await send(url, snapshot, signal);
       if (statusOf(response) !== 401) return response;
       // Another call may have renewed since this one was sent. Renewing again
       // could invalidate the grant that call is now using.
@@ -364,7 +426,8 @@ export function createHostedDelegatedUserApiClient(
       }
       assertActive();
       discardBody(response);
-      return await send(url, init, signal);
+      // The retry replays the snapshot, never the caller's object.
+      return await send(url, snapshot, signal);
     },
     renew,
   });

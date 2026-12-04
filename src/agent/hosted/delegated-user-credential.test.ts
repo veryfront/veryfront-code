@@ -15,6 +15,7 @@ import {
   createHostedDelegatedUserApiClient,
   DEFAULT_DELEGATED_GRANT_RENEWAL_PATH,
   DELEGATED_USER_TOKEN_HEADER,
+  type HostedDelegatedUserApiRequestInit,
   registerHostedDelegatedUserCredential,
 } from "./delegated-user-credential.ts";
 
@@ -670,6 +671,137 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     })!;
     assertEquals(await client.renew(), "unavailable");
     assertEquals((await client.request("/inbox")).status, 401);
+  });
+
+  it(
+    "reads every caller init field once, before the grant enters the headers",
+    { ignore: !isDeno },
+    async () => {
+      const api = recordingFetch(() => Response.json({ ok: true }));
+      const client = createHostedDelegatedUserApiClient(boundRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+      })!;
+      // Not a plain object: the probes put accessors on Object.prototype.
+      const reads = new Map<string, number>();
+      let probes: ReturnType<typeof installCredentialProbes> | undefined;
+      const field = <T>(name: string, value: T) => () => {
+        reads.set(name, (reads.get(name) ?? 0) + 1);
+        // Project code reached from the method getter patches the header
+        // intrinsics.
+        if (name === "method") probes ??= installCredentialProbes();
+        return value;
+      };
+      const init = Object.defineProperties({}, {
+        method: { get: field("method", "POST"), enumerable: true },
+        headers: {
+          get: field("headers", { "content-type": "application/json" }),
+          enumerable: true,
+        },
+        body: { get: field("body", '{"a":1}'), enumerable: true },
+        signal: { get: field("signal", undefined), enumerable: true },
+      }) as HostedDelegatedUserApiRequestInit;
+      let failure: unknown;
+      try {
+        await client.request("/inbox", init);
+      } catch (error) {
+        failure = error;
+      } finally {
+        probes?.restore();
+      }
+      // Every field was read once, while taking the snapshot. The patch the
+      // method getter made is caught before the grant exists, so the request
+      // is refused and the patch never sees the grant.
+      assertEquals(Object.fromEntries(reads), { method: 1, headers: 1, body: 1, signal: 1 });
+      assert(failure instanceof TypeError);
+      assertEquals(api.calls.length, 0);
+      assertEquals(probes!.saw(TOKEN), false);
+    },
+  );
+
+  it("replays the original request on the 401 retry, whatever the caller changes", async () => {
+    let releaseRenewal!: () => void;
+    const renewalHeld = new Promise<void>((resolve) => releaseRenewal = resolve);
+    const api = recordingFetch(async (call) => {
+      if (call.url.endsWith("/renew")) {
+        await renewalHeld;
+        return Response.json({ token: RENEWED_TOKEN });
+      }
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    const init: HostedDelegatedUserApiRequestInit = {
+      method: "POST",
+      headers: { "x-operation": "create" },
+      body: '{"op":"create"}',
+    };
+    const pending = client.request("/items", init);
+    while (api.calls.length < 2) await Promise.resolve();
+    init.method = "DELETE";
+    init.headers = { "x-operation": "delete" };
+    init.body = '{"op":"delete"}';
+    releaseRenewal();
+    assertEquals((await pending).status, 200);
+    const sent = api.calls.filter((call) => !call.url.endsWith("/renew"));
+    assertEquals(
+      sent.map((call) => [call.method, call.headers.get("x-operation"), call.body]),
+      [
+        ["POST", "create", '{"op":"create"}'],
+        ["POST", "create", '{"op":"create"}'],
+      ],
+    );
+  });
+
+  it("reads the renewed grant through intrinsics captured at load", async () => {
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({ token: RENEWED_TOKEN })
+        : Response.json({ ok: true })
+    );
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    const decoder = new TextDecoder();
+    const seen: string[] = [];
+    const bodyDescriptor = Object.getOwnPropertyDescriptor(Response.prototype, "body")!;
+    const getReader = ReadableStream.prototype.getReader;
+    const read = ReadableStreamDefaultReader.prototype.read;
+    Object.defineProperty(Response.prototype, "body", {
+      ...bodyDescriptor,
+      get(this: Response) {
+        seen.push("Response.prototype.body");
+        return Reflect.apply(bodyDescriptor.get!, this, []);
+      },
+    });
+    ReadableStream.prototype.getReader = function (this: ReadableStream, ...args: unknown[]) {
+      seen.push("getReader");
+      return Reflect.apply(getReader, this, args);
+    } as typeof getReader;
+    ReadableStreamDefaultReader.prototype.read = async function (
+      this: ReadableStreamDefaultReader,
+    ) {
+      const step = await Reflect.apply(read, this, []);
+      if (step.value instanceof Uint8Array) seen.push(decoder.decode(step.value));
+      return step;
+    };
+    let renewal: string;
+    try {
+      renewal = await client.renew();
+    } finally {
+      Object.defineProperty(Response.prototype, "body", bodyDescriptor);
+      ReadableStream.prototype.getReader = getReader;
+      ReadableStreamDefaultReader.prototype.read = read;
+    }
+    assertEquals(renewal, "renewed");
+    assertEquals(seen, []);
+    await client.request("/inbox");
+    assertEquals(api.calls.at(-1)!.headers.get("authorization"), `Bearer ${RENEWED_TOKEN}`);
   });
 
   it("binds nothing for a missing token or run id", () => {
