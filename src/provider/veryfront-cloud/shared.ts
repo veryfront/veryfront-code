@@ -63,6 +63,7 @@ const PromisePrototypeThen = Promise.prototype.then;
 const RequestMethodGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
 const RequestPrototypeText = NativeRequest.prototype.text;
 const SetPrototypeHas = Set.prototype.has;
+const ResponseBodyGet = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
 const ResponseHeadersGet = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get;
 const ResponsePrototypeClone = Response.prototype.clone;
 const ResponseStatusGet = Object.getOwnPropertyDescriptor(Response.prototype, "status")?.get;
@@ -679,7 +680,7 @@ const NEUTRAL_REFUSAL_MAX_BYTES = 8 * 1024;
  * Successes, non-JSON bodies and upstream provider errors pass through untouched.
  */
 async function normalizeNeutralGatewayRefusal(response: Response): Promise<Response> {
-  if (!ResponseStatusGet || !ResponseHeadersGet) return response;
+  if (!ResponseStatusGet || !ResponseHeadersGet || !ResponseBodyGet) return response;
   const status = IntrinsicReflectApply(ResponseStatusGet, response, []) as number;
   if (status < 400) return response;
   const responseHeaders = IntrinsicReflectApply(ResponseHeadersGet, response, []) as Headers;
@@ -693,30 +694,41 @@ async function normalizeNeutralGatewayRefusal(response: Response): Promise<Respo
     return response;
   }
 
+  let copy: Response;
+  try {
+    copy = IntrinsicReflectApply(ResponsePrototypeClone, response, []) as Response;
+  } catch {
+    return response;
+  }
+  const statusText = ResponseStatusTextGet
+    ? IntrinsicReflectApply(ResponseStatusTextGet, response, []) as string
+    : "";
+  // Cloning moves the original onto a new body stream. A body reference taken
+  // before the clone, which a sealed host response keeps as an own property,
+  // is left locked, so an upstream error passes through on the live stream.
+  const passThrough = (): Response =>
+    new NativeResponse(
+      IntrinsicReflectApply(ResponseBodyGet, response, []) as ReadableStream<Uint8Array> | null,
+      { status, statusText, headers: responseHeaders },
+    );
+
   let refusal: Record<string, unknown> | undefined;
   try {
     // A Veryfront refusal is small. Read a bounded prefix of a copy and cancel
     // the rest, so a large upstream error is never buffered here; anything that
     // does not fit is not a refusal and passes through untouched.
-    const copy = IntrinsicReflectApply(ResponsePrototypeClone, response, []) as Response;
     const { text, truncated } = await readResponseTextPrefix(copy, NEUTRAL_REFUSAL_MAX_BYTES);
-    if (truncated) return response;
+    if (truncated) return passThrough();
     refusal = toVendorRouteRefusal(JSONParse(text));
   } catch {
-    return response;
+    return passThrough();
   }
-  if (!refusal) return response;
+  if (!refusal) return passThrough();
 
   const headers = new NativeHeaders(responseHeaders);
   IntrinsicReflectApply(HeadersDelete, headers, ["content-length"]);
   IntrinsicReflectApply(HeadersSet, headers, ["content-type", "application/json"]);
-  return new NativeResponse(JSONStringify(refusal) as string, {
-    status,
-    statusText: ResponseStatusTextGet
-      ? IntrinsicReflectApply(ResponseStatusTextGet, response, []) as string
-      : "",
-    headers,
-  });
+  return new NativeResponse(JSONStringify(refusal) as string, { status, statusText, headers });
 }
 
 /**

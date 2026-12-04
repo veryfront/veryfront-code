@@ -1976,6 +1976,33 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
     }
   });
 
+  it("keeps an upstream error body readable through its stream on a neutral route", async () => {
+    // Provider error classification reads the body stream, not text(): an
+    // unreadable body falls back to status rules and turns a hard quota
+    // error into a retryable rate limit.
+    const body =
+      '{"error":{"message":"Quota exceeded","type":"insufficient_quota","code":"insufficient_quota"}}';
+    installMockFetch(() =>
+      Promise.resolve(
+        new Response(body, { status: 429, headers: { "content-type": "application/json" } }),
+      )
+    );
+    const wrappedFetch = createVeryfrontCloudFetch(
+      "vf_test_provider",
+      "https://api.veryfront.com/ai/v1",
+      undefined,
+      { wireModelProvider: "openai" },
+    );
+    const response = await wrappedFetch("https://api.veryfront.com/ai/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-5.5" }),
+    });
+    restoreMockFetch();
+    const stream = response.body;
+    if (!stream) throw new Error("Expected an error body");
+    assertEquals([response.status, await new Response(stream).text()], [429, body]);
+  });
+
   it("sends a body without a string model unchanged on a neutral route", async () => {
     const sent: string[] = [];
     installMockFetch(async (input, init) => {
