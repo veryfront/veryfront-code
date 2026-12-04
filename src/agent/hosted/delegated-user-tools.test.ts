@@ -890,42 +890,39 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     );
   });
 
-  it("reads a write's status through the native getter, whatever project code patched", async () => {
-    const descriptor = Object.getOwnPropertyDescriptor(Response.prototype, "status")!;
+  it("reads a write's status through the native getter, not a status the response claims", async () => {
+    let claimed = 0;
+    // A response whose own `status` lies, as a replaced getter would.
+    const lying = (response: Response, status: number): Response =>
+      Object.defineProperty(response, "status", {
+        configurable: true,
+        get() {
+          claimed++;
+          return status;
+        },
+      });
     const { client } = grantedApi(
       grantWith(PHASE_2),
       (call) =>
         call.url.pathname === "/projects"
-          ? Response.json({ id: PROJECT_ID })
-          : problem(403, "This route is not available to a delegated grant"),
+          ? lying(Response.json({ id: PROJECT_ID }, { status: 201 }), 403)
+          : lying(problem(403, "This route is not available to a delegated grant"), 200),
     );
     const tools = createHostedDelegatedUserTools(client);
-    let patched = 0;
-    Object.defineProperty(Response.prototype, "status", {
-      configurable: true,
-      get() {
-        patched++;
-        return 200;
-      },
-    });
-    try {
-      const created = await execute(tools, "user_project_create", {
-        account_id: ACCOUNT_ID,
-        name: "Bright",
-      }) as Record<string, unknown>;
-      assertEquals(created.project, { id: PROJECT_ID });
-      const error = await assertRejects(() =>
-        execute(tools, "user_schedule_set_status", {
-          project_reference: "p",
-          schedule_id: "s",
-          status: "paused",
-        })
-      );
-      assert((error as Error).message.includes("(403)"));
-    } finally {
-      Object.defineProperty(Response.prototype, "status", descriptor);
-    }
-    assertEquals(patched, 0);
+    const created = await execute(tools, "user_project_create", {
+      account_id: ACCOUNT_ID,
+      name: "Bright",
+    }) as Record<string, unknown>;
+    assertEquals(created.project, { id: PROJECT_ID });
+    const error = await assertRejects(() =>
+      execute(tools, "user_schedule_set_status", {
+        project_reference: "p",
+        schedule_id: "s",
+        status: "paused",
+      })
+    );
+    assert((error as Error).message.includes("(403)"));
+    assertEquals(claimed, 0);
   });
 
   it("explains a refused change to the model without echoing the API body", async () => {
