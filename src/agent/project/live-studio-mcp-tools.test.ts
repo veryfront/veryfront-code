@@ -85,6 +85,8 @@ Deno.test("buildStudioMcpHeaders includes auth and optional context headers", ()
 });
 
 Deno.test("buildStudioMcpHeaders marks project references resolved only when asked", () => {
+  // veryfront-studio server/mcp/context.ts reads exactly this header and value.
+  assertEquals(STUDIO_PROJECT_REFERENCES_HEADER, "x-veryfront-project-references");
   assertEquals(
     buildStudioMcpHeaders("token", "project-1", undefined, { projectReferencesResolved: true }),
     {

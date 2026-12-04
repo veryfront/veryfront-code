@@ -62,21 +62,18 @@ function createStudioMcpIdentityContext(
 export const STUDIO_PROJECT_REFERENCES_HEADER = "x-veryfront-project-references";
 const STUDIO_PROJECT_REFERENCES_RESOLVED = "resolved";
 
-/** Options for {@link buildStudioMcpHeaders}. */
-export type StudioMcpHeaderOptions = {
-  /**
-   * True only for a run whose host resolves Studio project references itself,
-   * which is a run that holds a delegated user grant.
-   */
-  projectReferencesResolved?: boolean;
-};
-
 /** Builds studio MCP headers. */
 export function buildStudioMcpHeaders(
   authToken: string,
   projectId: string | null,
   conversationId?: string,
-  options?: StudioMcpHeaderOptions,
+  options?: {
+    /**
+     * True only for a run whose host resolves Studio project references itself,
+     * which is a run that holds a delegated user grant.
+     */
+    projectReferencesResolved?: boolean;
+  },
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${authToken}`,

@@ -257,7 +257,10 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
   /**
    * Set for a run that resolves Studio project references itself (one with a
    * delegated user grant): Studio MCP requests then tell Studio to skip its
-   * own lookup with the run token.
+   * own lookup with the run token. Valid only together with a
+   * `prepareRemoteToolInput` that resolves the project of `studio_open_project`
+   * and `studio_navigate` before forwarding; otherwise Studio would skip the
+   * lookup for a reference nobody resolved.
    */
   studioProjectReferencesResolved?: boolean;
   mcpServers?: readonly AgentServiceMcpServerConfig[];

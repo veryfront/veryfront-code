@@ -357,8 +357,6 @@ describe("hosted chat runtime with a delegated user grant", () => {
       projectReference: "Project Two",
       request: grantedRequest(),
     });
-    // veryfront-studio server/mcp/context.ts reads exactly this header and value.
-    assertEquals(STUDIO_PROJECT_REFERENCES_HEADER, "x-veryfront-project-references");
     assertEquals(result.studioHeaders, {
       Authorization: "Bearer token-1",
       "x-project-id": "project-1",
