@@ -349,13 +349,13 @@ describe("agent/default-hosted-project-steering-refresh", () => {
               ? [{
                 name: "veryfront__search_knowledge",
                 description: "Search knowledge",
-                parameters: { type: "object", properties: {} },
+                parameters: { type: "object" as const, properties: {} },
               }]
               : []),
             {
               name: "veryfront__create_file",
               description: "Create a file",
-              parameters: { type: "object", properties: {} },
+              parameters: { type: "object" as const, properties: {} },
             },
           ]),
         executeTool: () => Promise.resolve({ ok: true }),
