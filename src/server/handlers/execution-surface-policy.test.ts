@@ -31,7 +31,6 @@ const HANDLERS_DIR = fromFileUrl(new URL(".", import.meta.url));
 /** Surfaces that gate tenant code execution. These must honour the capability. */
 const CAPABILITY_GATED_SURFACES = [
   "preview/markdown-preview.handler.ts",
-  "request/account-agent-protocol.ts",
   "request/api/api-handler-wrapper.ts",
   "request/api/app-router-handler.ts",
   "request/api/project-discovery.ts",

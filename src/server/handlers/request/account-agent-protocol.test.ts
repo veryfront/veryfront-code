@@ -90,6 +90,20 @@ describe("account-agent protocol version 2", () => {
     ) assertEquals(servesAccountAgentProtocolV2(ctx, projectId), false);
   });
 
+  it("requires the explicit grant when the filesystem changes its reported mode", () => {
+    const pin = "10000000-1000-4000-8000-10000000000a";
+    let calls = 0;
+    const ctx = {
+      adapter: { fs: { isMultiProjectMode: () => ++calls === 1, runWithContext: () => {} } },
+      dedicatedProjectId: pin,
+    };
+    assertEquals(servesAccountAgentProtocolV2(ctx, pin), false);
+    calls = 0;
+    const granted = { ...ctx, allowHostProjectCodeExecution: true };
+    assertEquals(servesAccountAgentProtocolV2(granted, pin), true);
+    assertEquals(calls, 1);
+  });
+
   it("uses the host filesystem wrapper's own mode, not a replaced method", () => {
     const pin = "10000000-1000-4000-8000-10000000000a";
     const fs = Object.create(FSAdapterWrapper.prototype);

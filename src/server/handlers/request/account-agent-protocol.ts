@@ -6,8 +6,8 @@ import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { MultiProjectFSAdapter } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import {
+  isExplicitHostProjectCodeExecutionAllowed,
   reportsSourceContextFilesystem,
-  requiresIsolatedProjectRuntime,
 } from "#veryfront/security/project-locality.ts";
 
 // A dedicated runtime executes its project's code in this process. Everything
@@ -168,7 +168,8 @@ function canEnterSourceContext(ctx: unknown): boolean {
  * an operator pinned to one tenant project, for that project: the runtime
  * claims the admission before running a published agent, and the request's
  * multi-project filesystem can load the agent's pinned release, including
- * another project's. It must also be allowed to execute project code. Every
+ * another project's. It must also hold the host's explicit project code grant,
+ * read on its own so the filesystem's mode is only asked once. Every
  * other runtime and project keeps version 1, and runtimes that may not execute
  * project code report nothing (see the capabilities handler).
  *
@@ -183,7 +184,7 @@ export function servesAccountAgentProtocolV2(
   const pin = ownValue(ctx, "dedicatedProjectId");
   return typeof pin === "string" && typeof projectId === "string" &&
     hostApply(hostToLowerCase, projectId, []) === pin &&
-    canEnterSourceContext(ctx) && !requiresIsolatedProjectRuntime(ctx);
+    isExplicitHostProjectCodeExecutionAllowed(ctx) && canEnterSourceContext(ctx);
 }
 
 export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;

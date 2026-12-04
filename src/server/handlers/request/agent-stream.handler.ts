@@ -314,6 +314,9 @@ export function captureRunCanceller(
   };
 }
 
+/** The shared manager's canceller, bound at load before any project code runs. */
+const cancelSharedManagerRun = captureRunCanceller(agentRunSessionManager);
+
 /** VeryfrontError.cause is `unknown` and is often a plain string. */
 function describeErrorCause(cause: unknown): string | undefined {
   if (cause === undefined || cause === null) return undefined;
@@ -1761,8 +1764,13 @@ export class AgentStreamHandler extends BaseHandler {
     ],
   };
 
+  readonly #cancelRun: (runId: string) => void;
+
   constructor(private readonly deps: AgentStreamHandlerDeps = defaultDeps) {
     super();
+    this.#cancelRun = deps.sessionManager === agentRunSessionManager
+      ? cancelSharedManagerRun
+      : captureRunCanceller(deps.sessionManager);
   }
 
   private withAgentSourceContext<T>(
@@ -1902,7 +1910,7 @@ export class AgentStreamHandler extends BaseHandler {
       // Branch runs that select an exact entrypoint are not publications.
       const isPublicationDispatch = payload.sourceProject !== undefined ||
         (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
-      const cancelStartedRun = captureRunCanceller(this.deps.sessionManager);
+      const cancelStartedRun = this.#cancelRun;
       let admittedDispatch: AdmittedDispatch | undefined;
       if (
         isPublicationDispatch && !payload.managedRecoveryAdmission &&
