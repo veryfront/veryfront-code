@@ -850,12 +850,14 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     assert(keys[2] !== keys[0]);
   });
 
-  it("accepts only the scalar answer values the input contract allows", () => {
+  it("accepts only the answer values the input contract allows", () => {
     const { client } = grantedApi(grantWith(PHASE_2), () => Response.json({}));
     const tools = createHostedDelegatedUserTools(client);
     const answer = (values: unknown) => ({ input_request_id: "r", values });
     assert(accepts(tools, "user_input_request_answer", answer({ a: "x", b: 1, c: true, d: null })));
-    assert(!accepts(tools, "user_input_request_answer", answer({ a: ["x"] })));
+    // A choice field that allows several answers takes a list of option values.
+    assert(accepts(tools, "user_input_request_answer", answer({ a: ["x", "y"] })));
+    assert(!accepts(tools, "user_input_request_answer", answer({ a: [1] })));
     assert(!accepts(tools, "user_input_request_answer", answer({ a: { b: 1 } })));
   });
 

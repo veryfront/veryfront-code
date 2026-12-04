@@ -455,9 +455,9 @@ const getInputRequestAnswerSchema = defineSchema((v) =>
       .describe("Input request id from user_inbox_read."),
     values: v.record(
       v.string(),
-      v.union([v.string(), v.number(), v.boolean(), v.null()]),
+      v.union([v.string(), v.number(), v.boolean(), v.null(), v.array(v.string())]),
     ).describe(
-      "The answer: one string, number, boolean or null per field the request asks for.",
+      "The answer: one value per field the request asks for. A string, number, boolean or null, or a list of option values for a field that allows several.",
     ),
   }).strict()
 );
@@ -482,7 +482,7 @@ type ScheduleSetStatusInput = {
 };
 type InputRequestAnswerInput = {
   input_request_id: string;
-  values: Record<string, string | number | boolean | null>;
+  values: Record<string, string | number | boolean | null | string[]>;
 };
 type ProjectsSearchInput = PageInput & {
   search?: string;
