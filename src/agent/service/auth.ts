@@ -372,11 +372,14 @@ const AUTHENTICATED_USER_CANCELLATION_SCOPES = ["read", "write", "delete"] as co
 // The narrow projectless bearer (veryfront-issue-inbox#4914), minted by
 // veryfront-api `mintProjectlessRunCancellationToken` when the producer's
 // `PROJECTLESS_RUN_CANCELLATION_TOKEN_MODE` is `cancellation_only`. It names
-// the run and its requester and carries no scope, so it is authority to stop
-// that one run here and nothing else: the API refuses the use on every surface.
+// the run and its requester and carries no scope. `verifyRunCancellationToken`
+// accepts it for that one run, and the API refuses the use on every surface.
+// The base authenticator (`authenticateRequest`) does not narrow by token use
+// yet: like any API-signed token with a `userId`, this bearer still
+// authenticates the runtime's other routes as its requester until it expires.
 // The session shape above stays accepted until every producer has switched.
 const PROJECTLESS_RUN_CANCELLATION_TOKEN_USE = "projectless_run_cancellation";
-const PROJECTLESS_RUN_CANCELLATION_SCOPES = [] as const;
+const PROJECTLESS_RUN_CANCELLATION_SCOPES: readonly string[] = [];
 
 // Cross-repo claim contract for the resume bearer `resumeRuntimeAgentRun`
 // signs (veryfront-api `src/usecases/agents/runtime-agent-run-client.ts`),
