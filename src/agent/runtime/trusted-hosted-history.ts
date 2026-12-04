@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import type { Message } from "../types.ts";
 import type { RuntimeRunAgentInput } from "#veryfront/internal-agents/schema.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -26,7 +27,9 @@ function restoreTrustedHostedPolicyMetadataFromAgUiMessages<TMessage extends Mes
   for (let index = 0; index < trustedSourceMessageIds.length; index++) {
     if (!Object.hasOwn(trustedSourceMessageIds, index)) continue;
     const messageId = trustedSourceMessageIds[index];
-    if (typeof messageId === "string") trustedSourceIds.set(messageId, true);
+    if (typeof messageId === "string" && !isActiveSkillContextId(messageId)) {
+      trustedSourceIds.set(messageId, true);
+    }
   }
   const sourceById = createPrivateMap<string, RuntimeRunAgentInput["messages"][number] | null>();
   for (let index = 0; index < sourceMessages.length; index++) {

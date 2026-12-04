@@ -7,7 +7,8 @@ import {
 import { defineSchema } from "../../schemas/index.ts";
 import type { InferSchema } from "../../extensions/schema/index.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
-import { restoreActiveSkillPair } from "./active-skill-context.ts";
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
+import { type PreservedSkillReference, restoreActiveSkillPair } from "./active-skill-context.ts";
 
 export const AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE = "AGENT_RUN_CONTEXT_COMPACTED" as const;
 
@@ -17,10 +18,21 @@ export const getContextCompactionSummarySchema = defineSchema((v) =>
   })
 );
 
+const getPreservedSkillSchema = defineSchema((v) =>
+  v.object({
+    callMessageId: v.string().min(1).max(512),
+    resultMessageId: v.string().min(1).max(512),
+    toolCallId: v.string().min(1).max(256),
+  }).strict()
+);
+
 export const getContextCompactionEventPayloadSchema = defineSchema((v) =>
   v.object({
     type: v.literal(AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE),
-    summary: getContextCompactionSummarySchema(),
+    summary: v.object({
+      text: v.string().min(1),
+      preservedSkill: getPreservedSkillSchema().optional(),
+    }),
     firstKeptEntryId: v.string().min(1),
     preservedMessageIds: v.array(v.string().min(1)).max(1).optional(),
     tokensBefore: v.number().int().nonnegative(),
@@ -295,6 +307,26 @@ function expandTailForDependencies(
   }
 }
 
+/**
+ * Move a tail that starts at a restored skill message past the restored pair. Replay
+ * cannot anchor there, because the copies are not stored. The pair is then restored again.
+ */
+function skipRestoredSkillMessages(
+  messages: readonly AgentRuntimeMessage[],
+  initialStartIndex: number,
+): number {
+  const isRestored = (index: number): boolean => {
+    const message = messages[index];
+    return message !== undefined && isActiveSkillContextId(message.id);
+  };
+  let startIndex = initialStartIndex;
+  while (isRestored(startIndex)) startIndex++;
+  if (startIndex < messages.length) return startIndex;
+  startIndex = initialStartIndex;
+  while (startIndex > 0 && isRestored(startIndex)) startIndex--;
+  return startIndex;
+}
+
 function createSyntheticSummaryMessage(input: {
   text: string;
   firstKeptEntryId: string;
@@ -309,6 +341,16 @@ function createSyntheticSummaryMessage(input: {
     }],
     timestamp: input.timestamp,
   };
+}
+
+/** Skip a reference that replay could not use. The run continues without it. */
+function getValidPreservedSkill(
+  reference: PreservedSkillReference | undefined,
+): PreservedSkillReference | undefined {
+  // One id for both messages names no message of its own, so replay cannot find the pair.
+  if (!reference || reference.callMessageId === reference.resultMessageId) return undefined;
+  const parsed = getPreservedSkillSchema().safeParse(reference);
+  return parsed.success ? parsed.data : undefined;
 }
 
 function enforceSummaryLimit(
@@ -369,10 +411,9 @@ function selectRetainedTail(
     messages,
     initialTailStartIndex,
   );
-  let tailStartIndex = expandTailForDependencies(
+  let tailStartIndex = skipRestoredSkillMessages(
     messages,
-    conversationTailStartIndex,
-    options.atomicMessageIds,
+    expandTailForDependencies(messages, conversationTailStartIndex, options.atomicMessageIds),
   );
   const latestUserIndex = findLatestUserMessageIndex(messages);
   let preservedRequest: AgentRuntimeMessage | undefined;
@@ -398,10 +439,9 @@ function selectRetainedTail(
       boundedStart = index;
       if (tailTokens >= options.recentTailTokens) break;
     }
-    const boundedTailStart = expandTailForDependencies(
+    const boundedTailStart = skipRestoredSkillMessages(
       messages,
-      boundedStart,
-      options.atomicMessageIds,
+      expandTailForDependencies(messages, boundedStart, options.atomicMessageIds),
     );
     if (boundedTailStart > latestUserIndex && messages[latestUserIndex]?.role === "user") {
       tailStartIndex = boundedTailStart;
@@ -491,23 +531,28 @@ export async function applyContextBudget(
     firstKeptEntryId,
     timestamp: options.now?.() ?? Date.now(),
   });
-  const { messages: compactedMessages, droppedActiveSkill } = restoreActiveSkillPair({
-    messages,
-    tailStartIndex,
-    summaryMessage,
-    retainedMessages,
-    preservedRequest,
-    usableBudget,
-  });
+  const { messages: compactedMessages, preservedSkill, droppedActiveSkill } =
+    restoreActiveSkillPair({
+      messages,
+      tailStartIndex,
+      summaryMessage,
+      retainedMessages,
+      preservedRequest,
+      usableBudget,
+    });
   const tokensAfter = getMessageListTokens(compactedMessages);
   const afterBreakdown = estimateMessageTokenBreakdown(compactedMessages);
   if (tokensAfter > usableBudget) {
     throw new ContextCompactionError("Context compaction result exceeded usable token budget");
   }
 
+  const validPreservedSkill = getValidPreservedSkill(preservedSkill);
   const eventPayload = getContextCompactionEventPayloadSchema().parse({
     type: AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE,
-    summary,
+    summary: {
+      ...summary,
+      ...(validPreservedSkill ? { preservedSkill: validPreservedSkill } : {}),
+    },
     firstKeptEntryId,
     ...(preservedRequest ? { preservedMessageIds: [preservedRequest.id] } : {}),
     tokensBefore,

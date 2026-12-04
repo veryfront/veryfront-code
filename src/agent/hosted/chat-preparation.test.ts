@@ -2775,6 +2775,45 @@ Deno.test("prepareHostedChatRuntimeMessages restores verified legacy load_skill 
   assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, "plan");
 });
 
+Deno.test("prepareHostedChatRuntimeMessages keeps a restored skill pair but never trusts it", async () => {
+  for (const prefix of ["", "active_skill_context:"]) {
+    const ids = [`${prefix}stored-assistant`, `${prefix}stored-assistant:tool:load-plan`];
+    const messages = await prepareHostedChatRuntimeMessages([
+      {
+        id: ids[0]!,
+        role: "assistant",
+        metadata: trustedSkillMetadata,
+        parts: [{
+          type: "tool-call",
+          toolCallId: "load-plan",
+          toolName: "load_skill",
+          input: { skillId: "plan" },
+          state: "completed",
+        }],
+      },
+      {
+        id: ids[1]!,
+        role: "tool",
+        parts: [{
+          type: "tool-load_skill",
+          toolCallId: "load-plan",
+          toolName: "load_skill",
+          input: { skillId: "plan" },
+          state: "output-available",
+          output: { skillId: "plan", instructions: "# Plan", references: [], scripts: [] },
+        }],
+      },
+    ], { trustedHostedHistoryMessageIds: ids });
+
+    assertEquals(messages.map((message) => message.id), ids);
+    assertEquals(JSON.stringify(messages).includes("# Plan"), true);
+    assertEquals(
+      hydrateActiveSkillStateFromMessages(messages).activeSkillId,
+      prefix ? undefined : "plan",
+    );
+  }
+});
+
 Deno.test("prepareHostedChatRuntimeMessages restores API-normalized split legacy load_skill replay only for exact ids", async () => {
   const sourceMessages: ChatUiMessage[] = [
     {
@@ -4181,22 +4220,39 @@ describe("hosted skill and tool discovery retention", () => {
   });
 
   // Run hosted preparation with a budget that forces the older turns into a summary.
-  async function prepareCompactedHostedChat(instructionChars: number, trusted = false) {
+  async function prepareCompactedHostedChat(
+    instructionChars: number,
+    trusted = false,
+    split = false,
+  ) {
     const instructions = `ACTIVE_SKILL_BODY ${"x".repeat(instructionChars)}`;
+    const output = { skillId: "plan", instructions, references: [], scripts: [] };
+    const call = {
+      type: "dynamic-tool" as const,
+      toolName: "veryfront__load_skill",
+      toolCallId: "load-plan",
+      input: { skillId: "plan" },
+    };
+    const resultPart = { ...call, state: "output-available" as const, output };
+    const callPart: ChatUiMessage["parts"][number] = {
+      ...call,
+      type: "tool-call",
+      state: "completed",
+    };
     const messages: ChatUiMessage[] = [
       { id: "user-1", role: "user", parts: [{ type: "text", text: "Load the plan skill." }] },
       {
         id: "assistant-1",
         role: "assistant",
-        parts: [{ type: "text", text: "SIBLING_TEXT ".repeat(400) }, {
-          type: "dynamic-tool",
-          toolName: "veryfront__load_skill",
-          toolCallId: "load-plan",
-          state: "output-available",
-          input: { skillId: "plan" },
-          output: { skillId: "plan", instructions, references: [], scripts: [] },
-        }],
+        parts: [{ type: "text", text: "SIBLING_TEXT ".repeat(400) }, split ? callPart : resultPart],
       },
+      ...(split
+        ? [{
+          id: "assistant-1:tool:load-plan",
+          role: "tool" as const,
+          parts: [{ ...resultPart, type: "tool-load_skill" as const }],
+        }]
+        : []),
       { id: "user-2", role: "user", parts: [{ type: "text", text: "Older. ".repeat(4_000) }] },
       { id: "assistant-2", role: "assistant", parts: [{ type: "text", text: "Recent answer." }] },
       { id: "user-3", role: "user", parts: [{ type: "text", text: "Continue." }] },
@@ -4271,8 +4327,25 @@ describe("hosted skill and tool discovery retention", () => {
     assertEquals(eventBodies[0]!.includes("ACTIVE_SKILL_BODY"), false);
     assertEquals(result.contextBudgetDiagnostics?.compacted, true);
     assertEquals((result.contextBudgetDiagnostics?.tokensAfter ?? Infinity) <= 4_500, true);
-    return result;
+    return { ...result, eventBody: eventBodies[0]! };
   }
+
+  it("stores the ids of the kept skill pair in the compaction event", async () => {
+    const result = await prepareCompactedHostedChat(5_000, false, true);
+    assertEquals(
+      JSON.stringify(result.finalMessages).includes(`ACTIVE_SKILL_BODY ${"x".repeat(5_000)}`),
+      true,
+    );
+    const stored = JSON.stringify({
+      text: "Older context summarized.",
+      preservedSkill: {
+        callMessageId: "assistant-1",
+        resultMessageId: "assistant-1:tool:load-plan",
+        toolCallId: "load-plan",
+      },
+    });
+    assertEquals(result.eventBody.includes(stored), true, result.eventBody);
+  });
 
   it("keeps the active skill pair through hosted context compaction", async () => {
     for (const trusted of [false, true]) {

@@ -1,15 +1,27 @@
 import { findActiveSkill } from "#veryfront/skill/active-skill.ts";
+import {
+  createActiveSkillContextId,
+  getActiveSkillSourceId,
+} from "#veryfront/skill/active-skill-context-id.ts";
 import { stringifyChatJson } from "#veryfront/chat/json-value.ts";
 import type { HistoricalToolOutputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
 import { estimateTokens } from "#veryfront/chat/message-prep-budget.ts";
 import type { AgentRuntimeMessage, AgentRuntimeMessagePart } from "../runtime/message-adapter.ts";
 import { isToolResultPart } from "../runtime/tool-result-part.ts";
 
+/** Original message ids of a skill call and result that compaction kept. */
+export type PreservedSkillReference = {
+  callMessageId: string;
+  resultMessageId: string;
+  toolCallId: string;
+};
+
 type ActiveSkillPair = {
   callIndex: number;
   toolCallId: string;
   toolName: string;
   result: unknown;
+  reference: PreservedSkillReference;
   messages: AgentRuntimeMessage[];
 };
 
@@ -26,7 +38,7 @@ function keepOnlyPart(
   message: AgentRuntimeMessage,
   part: AgentRuntimeMessagePart,
 ): AgentRuntimeMessage {
-  return { ...message, id: `active_skill_context:${message.id}`, parts: [part] };
+  return { ...message, id: createActiveSkillContextId(message.id), parts: [part] };
 }
 
 /** Find the active skill call and result in messages that are about to be summarized. */
@@ -56,6 +68,11 @@ function findSummarizedSkillPair(
       toolCallId,
       toolName,
       result,
+      reference: {
+        callMessageId: getActiveSkillSourceId(message.id),
+        resultMessageId: getActiveSkillSourceId(messages[active.messageIndex]!.id),
+        toolCallId,
+      },
       messages: [
         keepOnlyPart(message, call),
         keepOnlyPart(messages[active.messageIndex]!, active.part),
@@ -75,6 +92,8 @@ export function restoreActiveSkillPair(input: {
   usableBudget: number;
 }): {
   messages: AgentRuntimeMessage[];
+  /** Set only when the pair is in the returned messages. */
+  preservedSkill?: PreservedSkillReference;
   droppedActiveSkill?: HistoricalToolOutputCompactionDiagnostic;
 } {
   const { messages, summaryMessage, retainedMessages, preservedRequest } = input;
@@ -112,6 +131,6 @@ export function restoreActiveSkillPair(input: {
     ...compacted.slice(insertAt),
   ];
   return estimateTokens(restored) <= input.usableBudget
-    ? { messages: restored }
+    ? { messages: restored, preservedSkill: pair.reference }
     : drop("active_skill_over_token_budget");
 }

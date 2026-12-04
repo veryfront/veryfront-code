@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { PLATFORM_TOOL_RESULT_MAX_SERIALIZED_BYTES } from "../platform-tool-result-limits.ts";
 import type { ProviderObservedSkillBody } from "#veryfront/tool/provider-observed-skill-bodies.ts";
 import type { ChatUiMessage } from "#veryfront/chat/types.ts";
@@ -959,7 +960,9 @@ function createTrustedHostedHistoryMessageIdSet(
   for (let index = 0; index < messageIds.length; index++) {
     if (!objectHasOwn(messageIds, index)) continue;
     const messageId = messageIds[index];
-    if (typeof messageId === "string") trustedMessageIds.add(messageId);
+    if (typeof messageId === "string" && !isActiveSkillContextId(messageId)) {
+      trustedMessageIds.add(messageId);
+    }
   }
   return trustedMessageIds.size > 0 ? trustedMessageIds : null;
 }

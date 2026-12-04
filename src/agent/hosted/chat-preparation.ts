@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
 import {
@@ -974,7 +975,9 @@ export function restoreTrustedHostedPolicyMetadataFromUiMessages(
     for (let index = 0; index < ids.length; index++) {
       if (!Object.hasOwn(ids, index)) continue;
       const messageId = ids[index];
-      if (typeof messageId === "string") trustedSourceIds.set(messageId, true);
+      if (typeof messageId === "string" && !isActiveSkillContextId(messageId)) {
+        trustedSourceIds.set(messageId, true);
+      }
     }
     const sourceById = createPrivateMap<string, ChatUiMessage | null>();
     for (let index = 0; index < sourceMessages.length; index++) {
