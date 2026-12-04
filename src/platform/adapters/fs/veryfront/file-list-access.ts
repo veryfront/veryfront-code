@@ -48,6 +48,18 @@ export interface ContentContextProvider {
   getSourceSnapshotVersion?: () => number | undefined;
   getSourceSnapshotIdentity?: () => string | undefined;
   isPersistentCacheInvalidated?: (prefix: string) => boolean;
+  /**
+   * Project paths being invalidated on their own while the rest of the source
+   * stays readable. Nothing cached may answer for these files.
+   */
+  getInvalidatedPaths?: (
+    contentContext: ResolvedContentContext | null | undefined,
+  ) => readonly string[];
+  /** Grows whenever a file that `matches` is invalidated on its own again. */
+  getPathInvalidationGeneration?: (
+    contentContext: ResolvedContentContext | null | undefined,
+    matches: (invalidatedPath: string) => boolean,
+  ) => number;
   isReleaseBeingInvalidated?: (releaseId: string) => boolean;
 }
 
@@ -68,6 +80,8 @@ interface LoadAllProjectFilesOptions {
   contentContext?: ResolvedContentContext | null;
   snapshotRetryCount?: number;
   forceRefresh?: boolean;
+  /** Read the listing from the API and leave every cached listing untouched. */
+  bypassCaches?: boolean;
 }
 
 const MAX_SNAPSHOT_RETRIES = 3;
@@ -108,14 +122,17 @@ export async function loadVerifiedProjectFiles({
   contentContext,
   snapshotRetryCount = 0,
   forceRefresh = false,
+  bypassCaches = false,
 }: LoadAllProjectFilesOptions): Promise<VerifiedProjectFiles> {
   const snapshotVersion = contextProvider?.getSourceSnapshotVersion?.();
   const cacheStart = performance.now();
   const ctx = contentContext === undefined ? contextProvider?.getContentContext() : contentContext;
   const snapshotIdentity = getSnapshotIdentity(ctx);
   const cacheKeyPrefix = buildFileCacheKeyPrefix(ctx);
-  const persistentCacheInvalidated =
-    contextProvider?.isPersistentCacheInvalidated?.(cacheKeyPrefix) ?? false;
+  const hasInvalidatedPaths = () => (contextProvider?.getInvalidatedPaths?.(ctx).length ?? 0) > 0;
+  const invalidatedPathsAtStart = hasInvalidatedPaths();
+  const persistentCacheInvalidated = bypassCaches ||
+    (contextProvider?.isPersistentCacheInvalidated?.(cacheKeyPrefix) ?? false);
   // The adapter keys its own listing to the request credential, so a hosted
   // request may reuse it. The fallback key below is shared, so it may not.
   const skipPersistentCache = forceRefresh || !!currentRequestContext()?.token ||
@@ -218,6 +235,7 @@ export async function loadVerifiedProjectFiles({
         contentContext: ctx,
         snapshotRetryCount: snapshotRetryCount + 1,
         forceRefresh,
+        bypassCaches,
       });
     }
     if (forceRefresh) {
@@ -230,7 +248,10 @@ export async function loadVerifiedProjectFiles({
     return { files, verifiedAt: 0 };
   }
 
-  if (!skipPersistentCache) cache.set(cacheKey, files);
+  // This listing may predate a file that is being invalidated on its own.
+  if (!skipPersistentCache && !invalidatedPathsAtStart && !hasInvalidatedPaths()) {
+    cache.set(cacheKey, files);
+  }
   if (publication !== undefined) {
     // Without this, the refreshing credential's reads and directory listings
     // keep answering from the listing this refresh just superseded.
