@@ -977,6 +977,12 @@ done
       const target of [
         "tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-probe.test.ts",
         "tests/integration/semantic-unit-boundary/cli/commands/knowledge/indexing.test.ts",
+        "src/provider/veryfront-cloud/embedding-capture.test.ts",
+        "src/runtime/embedding-model-call-context.test.ts",
+        "src/runtime/model-call-capture-receipt.test.ts",
+        "src/agent/hosted/durable-run-event-sink.embedding.test.ts",
+        "tests/integration/agent/project-run-inference-embedding.test.ts",
+        "tests/integration/internal-agents/project-event-writer.test.ts",
         "tests/integration/agent/managed-recovery",
         "tests/integration/server/agent-stream.project-event-persistence.test.ts",
       ]

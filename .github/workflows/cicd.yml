@@ -693,6 +693,12 @@ jobs:
             tests/integration/internal-agents/run-stream-platform-dependencies.test.ts \
             tests/integration/server/agent-stream.programmatic-platform.test.ts \
             tests/integration/server/agent-stream.project-event-persistence.test.ts \
+            src/provider/veryfront-cloud/embedding-capture.test.ts \
+            src/runtime/embedding-model-call-context.test.ts \
+            src/runtime/model-call-capture-receipt.test.ts \
+            src/agent/hosted/durable-run-event-sink.embedding.test.ts \
+            tests/integration/agent/project-run-inference-embedding.test.ts \
+            tests/integration/internal-agents/project-event-writer.test.ts \
             tests/integration/agent/managed-recovery
           deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write --allow-run --allow-env \
             scripts/test/coverage-ci.ts report coverage-profiles/coverage-context-ownership
