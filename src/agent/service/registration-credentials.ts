@@ -1,4 +1,5 @@
 import { CONFIG_INVALID, isVeryfrontError, NETWORK_ERROR } from "#veryfront/errors";
+import { awaitAbortable } from "#veryfront/utils/abort.ts";
 
 /** Client credentials with which a service obtains its own registration token. */
 export type AgentServiceClientCredentials = { clientId: string; clientSecret: string };
@@ -14,7 +15,7 @@ function readExpiryMs(token: string): number | undefined {
   try {
     const part = token.split(".")[1];
     if (!part) return undefined;
-    const claims: unknown = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")));
+    const claims: unknown = JSON.parse(atob(part.replaceAll("-", "+").replaceAll("_", "/")));
     const exp = typeof claims === "object" && claims !== null
       ? (claims as { exp?: unknown }).exp
       : undefined;
@@ -37,26 +38,6 @@ function renewAtMs(token: string, expiresIn: unknown, nowMs: number): number {
   // A short-lived token is still reused for half of its life.
   const margin = Math.min(RENEWAL_MARGIN_MS, (expiresAt - nowMs) / 2);
   return Math.min(expiresAt - margin, nowMs + MAX_LIFETIME_MS);
-}
-
-/** Wait for `promise`, but stop waiting when the caller's request is aborted. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
 }
 
 /**
@@ -133,10 +114,10 @@ export function createClientCredentialsFetch(input: {
     };
     // The token request is shared, so a caller that gives up stops waiting without cancelling it.
     const signal = init?.signal ?? (request instanceof Request ? request.signal : undefined);
-    const token = await untilAborted(getToken(), signal);
+    const token = await awaitAbortable(getToken(), signal ?? undefined);
     const response = await send(token);
     if (response.status !== 401) return response;
     await response.body?.cancel();
-    return await send(await untilAborted(getToken(token), signal));
+    return await send(await awaitAbortable(getToken(token), signal ?? undefined));
   };
 }
