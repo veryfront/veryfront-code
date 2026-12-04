@@ -2049,6 +2049,8 @@ function githubFixture(options: {
   queueRefError?: Error;
   statusIds?: unknown[];
   commentError?: Error;
+  reviewThreadPages?: unknown[];
+  reviewThreadError?: Error;
 } = {}) {
   const endpoints = {
     reviews: () => undefined,
@@ -2063,6 +2065,7 @@ function githubFixture(options: {
   const commentsPosted: Record<string, unknown>[] = [];
   const refReads: Record<string, unknown>[] = [];
   const graphqlReads: { query: unknown; variables: unknown }[] = [];
+  const reviewThreadReads: unknown[] = [];
   const pageReads = new Map<string, number>();
   let pullRead = 0;
   let commitRead = 0;
@@ -2071,6 +2074,19 @@ function githubFixture(options: {
   let statusWrite = 0;
   const github = {
     graphql: (query: unknown, variables: unknown) => {
+      if (String(query).includes("query PullRequestReviewThreads")) {
+        if (options.reviewThreadError) {
+          return Promise.reject(options.reviewThreadError);
+        }
+        const pages = options.reviewThreadPages ?? [
+          reviewThreadsPage([], {
+            number: Number((variables as Record<string, unknown>)?.number),
+          }),
+        ];
+        const page = pages[reviewThreadReads.length % pages.length];
+        reviewThreadReads.push(variables);
+        return Promise.resolve(page);
+      }
       graphqlReads.push({ query, variables });
       if (options.queueBindingError) {
         return Promise.reject(options.queueBindingError);
@@ -2173,7 +2189,53 @@ function githubFixture(options: {
       },
     },
   };
-  return { github, published, commentsPosted, refReads, graphqlReads };
+  return {
+    github,
+    published,
+    commentsPosted,
+    refReads,
+    graphqlReads,
+    reviewThreadReads,
+  };
+}
+
+function reviewThreadsPage(
+  nodes: unknown[],
+  options: {
+    number?: number;
+    totalCount?: number;
+    hasNextPage?: boolean;
+    endCursor?: string | null;
+  } = {},
+) {
+  return {
+    repository: {
+      pullRequest: {
+        number: options.number ?? 1,
+        reviewThreads: {
+          totalCount: options.totalCount ?? nodes.length,
+          nodes,
+          pageInfo: {
+            hasNextPage: options.hasNextPage ?? false,
+            endCursor: options.endCursor ?? null,
+          },
+        },
+      },
+    },
+  };
+}
+
+const PINNED_BOT_THREAD_AUTHOR = {
+  __typename: "Bot",
+  login: "chatgpt-codex-connector",
+  databaseId: 199175422,
+};
+
+function reviewThreadNode(
+  isResolved: boolean,
+  author: unknown = PINNED_BOT_THREAD_AUTHOR,
+) {
+  return { isResolved, comments: { nodes: [{ author }] } };
 }
 
 describe("automated review publication", () => {
@@ -6711,6 +6773,7 @@ function requestFixture(options: {
   updatedAtResponses?: string[];
   currentState?: string;
   draft?: boolean;
+  reviewThreads?: unknown[];
 } = {}) {
   const posted: Record<string, unknown>[] = [];
   const state = {
@@ -6734,6 +6797,16 @@ function requestFixture(options: {
   let pullRead = 0;
   let updatedAtRead = 0;
   const github = {
+    graphql: (query: unknown, variables: Record<string, unknown>) => {
+      if (!String(query).includes("query PullRequestReviewThreads")) {
+        return Promise.reject(new Error("unknown GraphQL query"));
+      }
+      return Promise.resolve(
+        reviewThreadsPage(options.reviewThreads ?? [], {
+          number: Number(variables.number),
+        }),
+      );
+    },
     paginate: {
       async *iterator(endpoint: unknown) {
         if (endpoint === listComments) yield { data: state.comments };
@@ -9278,6 +9351,8 @@ describe("authenticated summary finding order", () => {
     }
   });
 
+  // Without review-thread proof, an unresolved summary finding is current
+  // whichever way it is ordered against the receipt; only a later receipt helps.
   it("requires a later clean verdict after explicit code or security findings", async () => {
     for (const section of ["code_review", "security_review"]) {
       const comments = [findingSummary(section), codexComment(undefined, {
@@ -9290,6 +9365,145 @@ describe("authenticated summary finding order", () => {
       }));
       assertEquals((await findAutomatedReview({ reviews: [], comments }, HEAD,
         () => Promise.resolve(HEAD)))?.source, "codex-comment");
+    }
+  });
+
+  // The review bot posts its clean receipt, then about two seconds later
+  // rewrites its summary with sticky `has_unresolved_findings: true`.
+  const receiptBeforeStickySummary = (
+    sections: string[] = ["code_review"],
+  ) => {
+    let summary = findingSummary(sections[0]);
+    for (const section of sections.slice(1)) {
+      const lines = summary.body.split("\n");
+      const metadata = JSON.parse(
+        lines[1].slice("<!-- codex-review-state:v1 ".length, -" -->".length),
+      );
+      metadata[section] = {
+        commit_sha: HEAD, has_any_findings: true,
+        has_unresolved_findings: true, status: "completed",
+      };
+      lines[1] = `<!-- codex-review-state:v1 ${JSON.stringify(metadata)} -->`;
+      summary = { ...summary, body: lines.join("\n") };
+    }
+    const receipt = codexComment(undefined, {
+      created_at: "2026-09-06T14:32:41Z",
+    });
+    assert(Date.parse(summary.updated_at) > Date.parse(receipt.created_at));
+    return { summary, receipt };
+  };
+  const botThread = (isResolved: boolean) => ({
+    isResolved,
+    author: PINNED_BOT_THREAD_AUTHOR,
+  });
+  const humanThread = (isResolved: boolean) => ({
+    isResolved,
+    author: { __typename: "User", login: "maintainer" },
+  });
+
+  it("accepts a clean receipt before a sticky summary once every bot thread is resolved", async () => {
+    const { summary, receipt } = receiptBeforeStickySummary();
+    const reviewThreads = [botThread(true), humanThread(false), botThread(true)];
+    assertEquals(
+      (await findAutomatedReview(
+        { reviews: [], comments: [receipt, summary], reviewThreads },
+        HEAD,
+        () => Promise.resolve(HEAD),
+      ))?.source,
+      "codex-comment",
+    );
+    // Resolved history is never clean proof by itself, even with a reaction.
+    assertEquals(
+      await findAutomatedReview(
+        {
+          reviews: [],
+          comments: [summary],
+          reactions: [codexCompletionReaction()],
+          reviewThreads,
+        },
+        HEAD,
+        () => Promise.resolve(HEAD),
+      ),
+      undefined,
+    );
+  });
+
+  it("keeps a sticky summary blocking while any bot thread is unresolved", async () => {
+    const { summary, receipt } = receiptBeforeStickySummary();
+    for (
+      const reviewThreads of [
+        [botThread(true), botThread(false)],
+        [botThread(false)],
+      ]
+    ) {
+      assertEquals(
+        await findAutomatedReview(
+          { reviews: [], comments: [receipt, summary], reviewThreads },
+          HEAD,
+          () => Promise.resolve(HEAD),
+        ),
+        undefined,
+      );
+    }
+  });
+
+  it("keeps a sticky summary blocking without complete, attributable thread data", async () => {
+    const { summary, receipt } = receiptBeforeStickySummary();
+    const cases: [string, unknown][] = [
+      ["missing", undefined],
+      ["not a list", { nodes: [botThread(true)] }],
+      ["no bot thread", [humanThread(true)]],
+      ["no threads", []],
+      ["non-boolean resolution", [{ ...botThread(true), isResolved: "true" }]],
+      ["null thread", [botThread(true), null]],
+      ["missing author", [{ isResolved: true }]],
+      ["unresolved deleted root", [botThread(true), {
+        isResolved: false, author: null,
+      }]],
+      ["bot login with another id", [botThread(true), {
+        isResolved: true,
+        author: { ...PINNED_BOT_THREAD_AUTHOR, databaseId: 1 },
+      }]],
+      ["bot login as a user", [{
+        isResolved: true,
+        author: { ...PINNED_BOT_THREAD_AUTHOR, __typename: "User" },
+      }]],
+    ];
+    for (const [label, reviewThreads] of cases) {
+      assertEquals(
+        await findAutomatedReview(
+          {
+            reviews: [],
+            comments: [receipt, summary],
+            reviewThreads: reviewThreads as unknown[],
+          },
+          HEAD,
+          () => Promise.resolve(HEAD),
+        ),
+        undefined,
+        label,
+      );
+    }
+  });
+
+  it("keeps security-review findings blocking when bot threads are resolved", async () => {
+    for (
+      const sections of [["security_review"], ["code_review", "security_review"]]
+    ) {
+      const { summary, receipt } = receiptBeforeStickySummary(sections);
+      assertEquals(
+        await findAutomatedReview(
+          {
+            reviews: [],
+            comments: [receipt, summary],
+            reviewThreads: [botThread(true)],
+          },
+          HEAD,
+          () => Promise.resolve(HEAD),
+        ),
+        undefined,
+        sections.join("+"),
+      );
     }
   });
 
@@ -9324,5 +9538,229 @@ describe("authenticated summary finding order", () => {
     comments.push(codexComment(undefined, { created_at: "2026-09-06T14:40:00Z" }));
     assertEquals((await findAutomatedReview({ reviews: [], comments }, HEAD,
       () => Promise.resolve(HEAD)))?.source, "codex-comment");
+  });
+});
+
+describe("review thread evidence", () => {
+  const stickySummary = () => {
+    const summary = codexReviewSummary();
+    const lines = summary.body.split("\n");
+    lines.splice(
+      1,
+      0,
+      `<!-- codex-review-state:v1 ${
+        JSON.stringify({
+          code_review: {
+            commit_sha: HEAD,
+            has_any_findings: true,
+            has_unresolved_findings: true,
+            status: "completed",
+          },
+          security_review: {
+            commit_sha: null,
+            has_any_findings: null,
+            has_unresolved_findings: null,
+            status: null,
+          },
+        })
+      } -->`,
+    );
+    return { ...summary, body: lines.join("\n") };
+  };
+  const receipt = () =>
+    codexComment(undefined, { created_at: "2026-09-06T14:32:41Z" });
+  const resolvedPages = [
+    reviewThreadsPage([reviewThreadNode(true)], {
+      totalCount: 2,
+      hasNextPage: true,
+      endCursor: "cursor-1",
+    }),
+    reviewThreadsPage([reviewThreadNode(true)], { totalCount: 2 }),
+  ];
+  const publish = (fixture: ReturnType<typeof githubFixture>) =>
+    publishAutomatedReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      headSha: HEAD,
+      pullUrl: "https://example.test/pr/1",
+    });
+
+  it("publishes success from a clean receipt once every bot thread is resolved", async () => {
+    const fixture = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt(), stickySummary()]] },
+      reviewThreadPages: resolvedPages,
+    });
+    const result = await publish(fixture);
+    assertEquals(result.state, "success");
+    assertEquals(fixture.reviewThreadReads, [
+      {
+        owner: "veryfront",
+        repo: "veryfront-code",
+        number: 1,
+        cursor: undefined,
+      },
+      {
+        owner: "veryfront",
+        repo: "veryfront-code",
+        number: 1,
+        cursor: "cursor-1",
+      },
+    ]);
+  });
+
+  it("does not publish success while a bot thread is unresolved", async () => {
+    const fixture = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt(), stickySummary()]] },
+      reviewThreadPages: [
+        reviewThreadsPage([reviewThreadNode(true), reviewThreadNode(false)]),
+      ],
+    });
+    const result = await publish(fixture);
+    assertEquals(result.state, "pending");
+  });
+
+  it("fails closed on truncated, inconsistent or malformed thread pages", async () => {
+    const unbounded = Array.from(
+      { length: 6 },
+      (_, index) =>
+        reviewThreadsPage(
+          Array.from({ length: 100 }, () => reviewThreadNode(true)),
+          {
+            totalCount: 600,
+            hasNextPage: true,
+            endCursor: `cursor-${index + 1}`,
+          },
+        ),
+    );
+    const cases: [string, Parameters<typeof githubFixture>[0]][] = [
+      ["read error", { reviewThreadError: new Error("graphql unavailable") }],
+      ["count above nodes", {
+        reviewThreadPages: [
+          reviewThreadsPage([reviewThreadNode(true)], { totalCount: 2 }),
+        ],
+      }],
+      ["count changed between pages", {
+        reviewThreadPages: [
+          resolvedPages[0],
+          reviewThreadsPage([reviewThreadNode(true)], { totalCount: 3 }),
+        ],
+      }],
+      ["next page without cursor", {
+        reviewThreadPages: [
+          reviewThreadsPage([reviewThreadNode(true)], { hasNextPage: true }),
+        ],
+      }],
+      ["repeated cursor", {
+        reviewThreadPages: [
+          resolvedPages[0],
+          reviewThreadsPage([reviewThreadNode(true)], {
+            totalCount: 2,
+            hasNextPage: true,
+            endCursor: "cursor-1",
+          }),
+        ],
+      }],
+      ["page bound", { reviewThreadPages: unbounded }],
+      ["other pull request", {
+        reviewThreadPages: [
+          reviewThreadsPage([reviewThreadNode(true)], { number: 2 }),
+        ],
+      }],
+      ["missing connection", {
+        reviewThreadPages: [{ repository: { pullRequest: { number: 1 } } }],
+      }],
+      ["non-boolean resolution", {
+        reviewThreadPages: [
+          reviewThreadsPage([{ ...reviewThreadNode(true), isResolved: null }]),
+        ],
+      }],
+      ["missing root comments", {
+        reviewThreadPages: [reviewThreadsPage([{ isResolved: true }])],
+      }],
+      ["several root comments", {
+        reviewThreadPages: [reviewThreadsPage([{
+          isResolved: true,
+          comments: {
+            nodes: [
+              { author: PINNED_BOT_THREAD_AUTHOR },
+              { author: PINNED_BOT_THREAD_AUTHOR },
+            ],
+          },
+        }])],
+      }],
+    ];
+    for (const [label, options] of cases) {
+      const fixture = githubFixture({
+        commit: HEAD,
+        pages: { comments: [[receipt(), stickySummary()]] },
+        ...options,
+      });
+      const result = await publish(fixture);
+      assertEquals(result.state, "failure", label);
+      assertEquals(
+        fixture.published.at(-1)?.description,
+        "PR#1 review status unavailable",
+        label,
+      );
+    }
+  });
+
+  it("applies the same thread proof to the merge-group re-check", async () => {
+    for (
+      const [label, reviewThreadPages, expected] of [
+        ["resolved", resolvedPages, "success"],
+        ["unresolved", [reviewThreadsPage([reviewThreadNode(false)])], "failure"],
+        ["truncated", [
+          reviewThreadsPage([reviewThreadNode(true)], { totalCount: 2 }),
+        ], "failure"],
+      ] as const
+    ) {
+      const fixture = githubFixture({
+        pages: {
+          comments: [[receipt(), stickySummary()]],
+          statuses: [[automatedReviewStatus()]],
+        },
+        commit: HEAD,
+        headResponses: [HEAD, HEAD],
+        reviewThreadPages: [...reviewThreadPages],
+      });
+      const result = await publishMergeGroupReviewStatus({
+        github: fixture.github,
+        owner: "veryfront",
+        repo: "veryfront-code",
+        pullNumber: 1,
+        sourceHeadSha: HEAD,
+        baseHeadSha: BASE_HEAD,
+        mergeGroupSha: OTHER_HEAD,
+      });
+      assertEquals(result.state, expected, label);
+    }
+  });
+
+  it("does not request another review once the thread proof holds", async () => {
+    for (
+      const [threads, requested] of [
+        [[reviewThreadNode(true)], false],
+        [[reviewThreadNode(false)], true],
+      ] as const
+    ) {
+      const fixture = requestFixture({
+        comments: [receipt(), stickySummary()],
+        reviewThreads: [...threads],
+      });
+      const result = await requestAutomatedReview({
+        github: fixture.github,
+        owner: "veryfront",
+        repo: "veryfront-code",
+        pullNumber: 1,
+        headSha: HEAD,
+        revalidateReviewEvidence: true,
+      });
+      assertEquals(result.requested, requested);
+    }
   });
 });
