@@ -1,4 +1,5 @@
 import {
+  INGRESS_DELEGATED_USER_TOKEN_HEADER,
   INGRESS_INFERENCE_TOKEN_HEADER,
   INGRESS_RUN_EVENT_TOKEN_HEADER,
   readIngressCredential,
@@ -203,6 +204,7 @@ function requestCredentials(request: Request): (string | null)[] {
     readIngressCredential(request, "authorization"),
     readIngressCredential(request, INGRESS_RUN_EVENT_TOKEN_HEADER),
     readIngressCredential(request, INGRESS_INFERENCE_TOKEN_HEADER),
+    readIngressCredential(request, INGRESS_DELEGATED_USER_TOKEN_HEADER),
   ];
 }
 
