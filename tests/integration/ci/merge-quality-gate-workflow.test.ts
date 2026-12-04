@@ -979,6 +979,7 @@ done
         "tests/integration/semantic-unit-boundary/cli/commands/knowledge/indexing.test.ts",
         "tests/integration/agent/managed-recovery",
         "tests/integration/server/agent-stream.project-event-persistence.test.ts",
+        "tests/integration/knowledge/hosted-runtime-lookup.test.ts",
       ]
     ) assertStringIncludes(command, target);
     assertStringIncludes(
