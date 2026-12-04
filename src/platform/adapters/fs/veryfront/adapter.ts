@@ -1049,6 +1049,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * agent definition; unknown roots treat every such write as one that can.
    */
   #agentMarkdownDiscoveryPaths: SourceSnapshotMarkdownPaths | undefined;
+  /** The roots last reported for this source; unlike the above, source pokes keep them. */
+  #lastMarkdownDiscoveryPaths: SourceSnapshotMarkdownPaths | undefined;
   /** Advances each time reserved data files are patched into the snapshot. */
   #reservedDataGeneration = 0;
   /** Generation and time at which each reserved data path was last patched. */
@@ -1415,10 +1417,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
         this.#getInvalidatedPaths(context),
       getPathInvalidationGeneration: (
         context: ResolvedContentContext | null | undefined,
-        path: string,
+        matches: (invalidatedPath: string) => boolean,
       ) =>
         context?.sourceType === "branch"
-          ? getPathInvalidationGeneration(buildFileCacheKeyPrefix(context), path)
+          ? getPathInvalidationGeneration(buildFileCacheKeyPrefix(context), matches)
           : 0,
       isReleaseBeingInvalidated: (releaseId: string) =>
         this.#isPersistentCacheInvalidated(
@@ -1480,7 +1482,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
       replaceSourceSnapshot: (cacheKey, files, expectedSnapshotVersion, listingStart) =>
         this.#replaceSourceSnapshot(cacheKey, files, expectedSnapshotVersion, listingStart),
       beginSourceListing: () => this.#beginSourceListing(),
-      canPatchReservedDataPaths: (changedPaths) => this.canPatchReservedDataPaths(changedPaths),
+      canPatchReservedDataPaths: (changedPaths) =>
+        this.canPatchReservedDataPaths(changedPaths) &&
+        !this.#mayChangeDefinitions(changedPaths),
       refreshReservedDataPaths: (changedPaths) => this.refreshReservedDataPaths(changedPaths),
       pregenerateStyles: (files) => this.triggerCSSPregeneration(files),
     });
@@ -2498,6 +2502,35 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   /**
+   * Whether a reserved data path may be an agent or skill definition, or a file
+   * an existing skill reads. A listing in flight must not install its old
+   * content, so a poke that names one invalidates the whole snapshot.
+   */
+  #mayChangeDefinitions(projectPaths: readonly string[]): boolean {
+    const endsWith = (path: string, suffix: string) =>
+      IntrinsicReflectApply(StringPrototypeEndsWith, path, [suffix]) === true;
+    const markdownPaths = this.#lastMarkdownDiscoveryPaths;
+    const skillDirectories = new IntrinsicMap<string, true>();
+    const files = this.#sourceSnapshotFiles ?? [];
+    for (let index = 0; index < files.length; index++) {
+      const projectPath = toSnapshotProjectPath(files[index]!);
+      if (projectPath !== undefined && endsWith(projectPath, "/SKILL.md")) {
+        addActiveSkillDirectory(
+          skillDirectories,
+          IntrinsicReflectApply(StringPrototypeSlice, projectPath, [0, -9]) as string,
+        );
+      }
+    }
+    for (let index = 0; index < projectPaths.length; index++) {
+      const projectPath = projectPaths[index]!;
+      if (endsWith(projectPath, "/SKILL.md") || endsWith(projectPath, "/AGENT.md")) return true;
+      if (markdownPaths && isRetainedMarkdownDefinition(projectPath, markdownPaths)) return true;
+      if (isRuntimeReadableSkillFile(projectPath, skillDirectories)) return true;
+    }
+    return false;
+  }
+
+  /**
    * Fetch the changed reserved data files and patch them into the snapshot:
    * content replaced, deleted files removed, new files added. The snapshot
    * version and identity stay, so refreshes in flight still apply. Returns
@@ -2964,7 +2997,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const markdownScopeKey = hasMarkdownPaths
       ? buildSourceSnapshotMarkdownScopeKey(markdownPaths)
       : undefined;
-    if (hasMarkdownPaths) this.#agentMarkdownDiscoveryPaths = markdownPaths;
+    if (hasMarkdownPaths) {
+      this.#agentMarkdownDiscoveryPaths = markdownPaths;
+      this.#lastMarkdownDiscoveryPaths = markdownPaths;
+    }
     const files = this.#sourceSnapshotFiles;
     if (!files) {
       return IntrinsicReflectApply(PromiseResolve, IntrinsicPromise, [undefined]) as Promise<
@@ -3130,6 +3166,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.#sourceSnapshotIdentity = undefined;
     this.#sourceSnapshotFiles = undefined;
     this.#agentMarkdownDiscoveryPaths = undefined;
+    this.#lastMarkdownDiscoveryPaths = undefined;
     this.sourceSnapshotFingerprint = undefined;
     this.agentConfigSourceSnapshotFingerprint = undefined;
     this.scopedAgentConfigSourceSnapshotFingerprint = undefined;
@@ -3292,6 +3329,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.#sourceSnapshotIdentity = undefined;
     this.#sourceSnapshotFiles = undefined;
     this.#agentMarkdownDiscoveryPaths = undefined;
+    this.#lastMarkdownDiscoveryPaths = undefined;
   }
 
   setRequestBranch(branch: string | null): void {
@@ -3377,6 +3415,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       this.#sourceSnapshotIdentity = undefined;
       this.#sourceSnapshotFiles = undefined;
       this.#agentMarkdownDiscoveryPaths = undefined;
+      this.#lastMarkdownDiscoveryPaths = undefined;
       this.sourceSnapshotRefreshPromise = null;
       logger.debug("Cleared index and dirTree due to context change", {
         oldContext,

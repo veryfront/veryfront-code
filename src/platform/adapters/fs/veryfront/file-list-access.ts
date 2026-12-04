@@ -55,10 +55,10 @@ export interface ContentContextProvider {
   getInvalidatedPaths?: (
     contentContext: ResolvedContentContext | null | undefined,
   ) => readonly string[];
-  /** Changes whenever `path` is invalidated on its own again. */
+  /** Grows whenever a file that `matches` is invalidated on its own again. */
   getPathInvalidationGeneration?: (
     contentContext: ResolvedContentContext | null | undefined,
-    path: string,
+    matches: (invalidatedPath: string) => boolean,
   ) => number;
   isReleaseBeingInvalidated?: (releaseId: string) => boolean;
 }

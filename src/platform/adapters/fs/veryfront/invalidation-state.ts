@@ -119,16 +119,43 @@ export function getPendingPathInvalidations(source: string): string[] {
 }
 
 /**
- * The newest recent invalidation of this file, or of a file this extensionless
- * path may name; 0 when there is none. Never repeats for a later invalidation.
+ * The newest recent invalidation of a file that `matches`; 0 when there is
+ * none. Never repeats for a later invalidation.
  */
-export function getPathInvalidationGeneration(source: string, path: string): number {
+export function getPathInvalidationGeneration(
+  source: string,
+  matches: (invalidatedPath: string) => boolean,
+): number {
   cleanupStaleInvalidations();
   let newest = 0;
   for (const [invalidated, { generation }] of pathGenerations.get(source) ?? []) {
-    if (generation > newest && namesInvalidatedFile([invalidated], path)) newest = generation;
+    if (generation > newest && matches(invalidated)) newest = generation;
   }
   return newest;
+}
+
+/** Listings per lookup: the first, and one after each overlapping invalidation. */
+const MAX_LOOKUP_ATTEMPTS = 3;
+
+/**
+ * Run a lookup again when a file it depends on is invalidated meanwhile. After
+ * the last attempt its outcome is kept, even if a newer invalidation overlapped
+ * it: it was current after the lookup began, and is never cached.
+ */
+export async function retryAcrossInvalidations<T>(
+  getGeneration: () => number,
+  lookup: () => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1;; attempt++) {
+    const generation = getGeneration();
+    const isFinal = () => attempt >= MAX_LOOKUP_ATTEMPTS || getGeneration() <= generation;
+    try {
+      const result = await lookup();
+      if (isFinal()) return result;
+    } catch (error) {
+      if (isFinal()) throw error;
+    }
+  }
 }
 
 /** Whether `path` is an invalidated file, or that file without its extension. */

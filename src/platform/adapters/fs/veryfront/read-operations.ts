@@ -4,6 +4,7 @@ import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import { FileCache } from "../cache/file-cache.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
+import { namesInvalidatedFile } from "./invalidation-state.ts";
 import { InFlightRequestDeduper } from "./in-flight-dedupe.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
@@ -421,7 +422,10 @@ export class ReadOperations {
       cacheKey,
       snapshotVersion,
       isInvalidated(),
-      this.contextProvider?.getPathInvalidationGeneration?.(ctx, normalizedPath) ?? 0,
+      this.contextProvider?.getPathInvalidationGeneration?.(
+        ctx,
+        (path) => namesInvalidatedFile([path], normalizedPath),
+      ) ?? 0,
     );
     if (signal === undefined) {
       const existingEntry = this.inFlightRequests.get(inFlightKey);

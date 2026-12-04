@@ -4,7 +4,7 @@ import type { ProjectFile } from "../../veryfront-api-client/index.ts";
 import { VeryfrontOperationsBase } from "./base-operations.ts";
 import { buildDirCacheKeyPrefix } from "./cache-keys.ts";
 import { loadAllProjectFiles } from "./file-list-access.ts";
-import { containsInvalidatedFile } from "./invalidation-state.ts";
+import { containsInvalidatedFile, retryAcrossInvalidations } from "./invalidation-state.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
 
@@ -110,61 +110,75 @@ export class DirectoryOperations extends VeryfrontOperationsBase {
   readdir(path: string): Promise<DirectoryEntry[]> {
     return withSpan(
       "fs.veryfront.readdir",
-      async () => {
+      () => {
         const normalizedPath = this.normalizer.normalize(path);
         const ctx = this.contextProvider?.getContentContext();
-        const scopeKey = scopeFileOperationToRequestAuthority(buildDirCacheKeyPrefix(ctx));
-        const cacheKey = `${scopeKey}:${normalizedPath}`;
-        const generation = this.treeGeneration;
-        const isScopeInvalidated = () =>
-          this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false;
-        // Folders are inferred from files, so a write below this folder can add
-        // or remove any of its subfolders.
-        const isListingInvalidated = () =>
-          containsInvalidatedFile(
-            this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [],
-            normalizedPath,
-          );
-
-        let listingInvalidated = isListingInvalidated();
-        const cached = listingInvalidated || isScopeInvalidated()
-          ? undefined
-          : this.cache.get<DirectoryEntry[]>(cacheKey);
-        if (cached) {
-          logger.debug("Cache hit (readdir)", { path: normalizedPath });
-          return cached;
-        }
-
-        let entries: DirectoryEntry[] | undefined;
-        if (!listingInvalidated) {
-          entries = listEntries(await this.ensureTreeBuilt(ctx), normalizedPath);
-          listingInvalidated = isListingInvalidated();
-        }
-        if (listingInvalidated) {
-          const files = await this.getAllFilesRaw(ctx, true);
-          entries = listEntries(buildDirectoryTree(files), normalizedPath);
-        }
-        if (!entries) return [];
-
-        const currentScopeKey = scopeFileOperationToRequestAuthority(
-          buildDirCacheKeyPrefix(this.contextProvider?.getContentContext()),
+        return retryAcrossInvalidations(
+          () =>
+            this.contextProvider?.getPathInvalidationGeneration?.(
+              ctx,
+              (invalidated) => containsInvalidatedFile([invalidated], normalizedPath),
+            ) ?? 0,
+          () => this.listDirectory(normalizedPath, ctx),
         );
-        if (
-          generation === this.treeGeneration && currentScopeKey === scopeKey &&
-          !isScopeInvalidated() && !listingInvalidated
-        ) {
-          this.cache.set(cacheKey, entries);
-        }
-
-        logger.debug("Listed directory", {
-          path: normalizedPath,
-          entries: entries.length,
-        });
-
-        return entries;
       },
       { "fs.path": path },
     );
+  }
+
+  private async listDirectory(
+    normalizedPath: string,
+    ctx: ResolvedContentContext | null | undefined,
+  ): Promise<DirectoryEntry[]> {
+    const scopeKey = scopeFileOperationToRequestAuthority(buildDirCacheKeyPrefix(ctx));
+    const cacheKey = `${scopeKey}:${normalizedPath}`;
+    const generation = this.treeGeneration;
+    const isScopeInvalidated = () =>
+      this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false;
+    // Folders are inferred from files, so a write below this folder can add
+    // or remove any of its subfolders.
+    const isListingInvalidated = () =>
+      containsInvalidatedFile(
+        this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [],
+        normalizedPath,
+      );
+
+    let listingInvalidated = isListingInvalidated();
+    const cached = listingInvalidated || isScopeInvalidated()
+      ? undefined
+      : this.cache.get<DirectoryEntry[]>(cacheKey);
+    if (cached) {
+      logger.debug("Cache hit (readdir)", { path: normalizedPath });
+      return cached;
+    }
+
+    let entries: DirectoryEntry[] | undefined;
+    if (!listingInvalidated) {
+      entries = listEntries(await this.ensureTreeBuilt(ctx), normalizedPath);
+      listingInvalidated = isListingInvalidated();
+    }
+    if (listingInvalidated) {
+      const files = await this.getAllFilesRaw(ctx, true);
+      entries = listEntries(buildDirectoryTree(files), normalizedPath);
+    }
+    if (!entries) return [];
+
+    const currentScopeKey = scopeFileOperationToRequestAuthority(
+      buildDirCacheKeyPrefix(this.contextProvider?.getContentContext()),
+    );
+    if (
+      generation === this.treeGeneration && currentScopeKey === scopeKey &&
+      !isScopeInvalidated() && !listingInvalidated
+    ) {
+      this.cache.set(cacheKey, entries);
+    }
+
+    logger.debug("Listed directory", {
+      path: normalizedPath,
+      entries: entries.length,
+    });
+
+    return entries;
   }
 
   private async ensureTreeBuilt(

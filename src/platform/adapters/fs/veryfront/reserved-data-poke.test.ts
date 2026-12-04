@@ -794,6 +794,155 @@ describe("reserved data pokes", () => {
     }
   });
 
+  const racedLookups: Array<[string, (adapter: VeryfrontFSAdapter) => Promise<unknown>]> = [
+    ["stat of the file", (adapter) => adapter.exists(NOTE_PATH)],
+    ["stat of its folder", (adapter) => adapter.exists("knowledge/churn")],
+    [
+      "readdir of its folder",
+      async (adapter) => (await adapter.readdir("knowledge/churn")).length > 0,
+    ],
+    [
+      "readdir above its folder",
+      async (adapter) =>
+        (await adapter.readdir("knowledge")).some((entry) => entry.name === "churn"),
+    ],
+    ["resolveFile", async (adapter) => await adapter.resolveFile("knowledge/churn/note") !== null],
+  ];
+  for (const [name, isPresent] of racedLookups) {
+    for (const present of [false, true]) {
+      it(`lists again when a newer poke ${present ? "creates" : "deletes"} a file during ${name}`, async () => {
+        const harness = await createHarness();
+        try {
+          const { adapter } = harness;
+          const patches = holdPatches(harness);
+          harness.poke([NOTE_PATH]);
+          await patches.started(1);
+          const before = harness.listCalls();
+          const stale = harness.blockNextListing();
+          const lookup = isPresent(adapter);
+          await stale.started;
+          harness.setListing(present ? [AGENT_SOURCE, note("1")] : [AGENT_SOURCE]);
+          harness.poke([NOTE_PATH]);
+          stale.release(present ? [AGENT_SOURCE] : [AGENT_SOURCE, note("0")]);
+          assertEquals(await lookup, present);
+          assertEquals(harness.listCalls() - before, 2);
+        } finally {
+          harness.dispose();
+        }
+      });
+    }
+  }
+
+  it("stops listing again after three attempts and ignores unrelated pokes", async () => {
+    const harness = await createHarness();
+    try {
+      const { adapter } = harness;
+      const source = buildFileCacheKeyPrefix(MAIN_CONTEXT);
+      const client = (adapter as unknown as {
+        client: { listAllFiles: () => Promise<ListedFile[]> };
+      }).client;
+      const releases = [addPendingPathInvalidations(source, [NOTE_PATH])];
+      for (
+        const [poked, expected] of [[NOTE_PATH, 3], ["knowledge/other/x.md", 1]] as const
+      ) {
+        let listings = 0;
+        client.listAllFiles = () => {
+          listings++;
+          releases.push(addPendingPathInvalidations(source, [poked]));
+          return Promise.resolve([AGENT_SOURCE, note(`${listings}`)]);
+        };
+        assertEquals(
+          (await adapter.readdir("knowledge/churn")).map((entry) => entry.name),
+          ["note.md"],
+        );
+        assertEquals(listings, expected);
+      }
+      for (const release of releases) release();
+      // Nothing seen during the burst was cached.
+      client.listAllFiles = () => Promise.resolve([AGENT_SOURCE, note("0")]);
+      assertEquals(await adapter.exists(NOTE_PATH), true);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  const definitionPokes: Array<[string, string, boolean]> = [
+    ["a skill", "knowledge/research/SKILL.md", false],
+    ["an agent", "knowledge/helper/AGENT.md", false],
+    ["a file of an existing skill", "knowledge/research/references/sources.md", false],
+    ["a flat agent under a reported root", "knowledge/agents/helper.md", true],
+  ];
+  for (const [kind, path, reportRoots] of definitionPokes) {
+    it(`supersedes a startup listing for a poke that may change ${kind}`, async () => {
+      const skill = { path: "knowledge/research/SKILL.md", version_id: "s0", content: "skill" };
+      const old = { path, version_id: "old", content: "old" };
+      const fresh = { path, version_id: "new", content: "new" };
+      const others = path === skill.path ? [AGENT_SOURCE] : [AGENT_SOURCE, skill];
+      const harness = await createHarness({ initialFiles: [...others, old] });
+      try {
+        const { adapter } = harness;
+        if (reportRoots) {
+          await adapter.getSourceSnapshotFingerprint({
+            purpose: "agent-config",
+            agentMarkdownPaths: ["knowledge/agents"],
+            skillMarkdownPaths: [],
+          });
+          // A source poke forgets the roots for patching, but not for this check.
+          (adapter as unknown as { clearMemoryCaches: () => void }).clearMemoryCaches();
+          await adapter.refreshSourceSnapshot("after-source-poke");
+        }
+        const version = adapter.getSourceSnapshotVersion();
+        const listing = harness.blockNextListing();
+        const startup = adapter.ensureSourceSnapshotFresh("agent-source-config-start", {
+          maxAgeMs: 0,
+        });
+        await listing.started;
+        harness.setRemoteFile(path, { path, content: "new" });
+        harness.setListing([...others, fresh]);
+        harness.poke([path]);
+        assertEquals(wholeSourceBlocked(), true);
+        assertNotEquals(adapter.getSourceSnapshotVersion(), version);
+        listing.release([...others, old]);
+        await startup;
+        assertEquals(await snapshotHasContent(harness, path, "new"), true);
+      } finally {
+        harness.dispose();
+      }
+    });
+  }
+
+  it("keeps the snapshot for plain data files next to definitions", async () => {
+    const skill = { path: "knowledge/research/SKILL.md", version_id: "s0", content: "skill" };
+    const harness = await createHarness({ initialFiles: [AGENT_SOURCE, note("0"), skill] });
+    try {
+      const { adapter } = harness;
+      await adapter.getSourceSnapshotFingerprint({
+        purpose: "agent-config",
+        agentMarkdownPaths: ["agents"],
+        skillMarkdownPaths: ["knowledge"],
+      });
+      const version = adapter.getSourceSnapshotVersion();
+      for (
+        const path of [
+          NOTE_PATH,
+          "knowledge/research/notes.md",
+          "knowledge/other/references/sources.md",
+          "evals/reports/run-1.json",
+        ]
+      ) {
+        harness.setRemoteFile(path, { path, content: "data" });
+        harness.poke([path]);
+        assertEquals(wholeSourceBlocked(), false);
+        await waitForPatch(harness, path, "data");
+      }
+      assertEquals(adapter.getSourceSnapshotVersion(), version);
+      assertEquals(harness.internals.clearMemoryCalls, 0);
+      assertEquals(harness.listCalls(), 1);
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it("drops a root folder while its last file is being deleted", async () => {
     const harness = await createHarness();
     try {

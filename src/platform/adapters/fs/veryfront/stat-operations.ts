@@ -21,7 +21,11 @@ import type { ResolvedContentContext } from "./types.ts";
 import { toClientContext } from "./adapter-content-context.ts";
 import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
-import { containsInvalidatedFile, namesInvalidatedFile } from "./invalidation-state.ts";
+import {
+  containsInvalidatedFile,
+  namesInvalidatedFile,
+  retryAcrossInvalidations,
+} from "./invalidation-state.ts";
 import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 
 const logger = baseLogger.component("stat-operations");
@@ -204,6 +208,23 @@ export class StatOperations extends VeryfrontOperationsBase {
   private async statWithoutSpan(path: string): Promise<FileInfo> {
     const normalizedPath = this.normalizer.normalize(path);
     const ctx = this.contextProvider?.getContentContext();
+    return await retryAcrossInvalidations(
+      () =>
+        this.contextProvider?.getPathInvalidationGeneration?.(
+          ctx,
+          (invalidated) =>
+            invalidated === normalizedPath ||
+            containsInvalidatedFile([invalidated], normalizedPath),
+        ) ?? 0,
+      () => this.statOnce(path, normalizedPath, ctx),
+    );
+  }
+
+  private async statOnce(
+    path: string,
+    normalizedPath: string,
+    ctx: ResolvedContentContext | null | undefined,
+  ): Promise<FileInfo> {
     const cacheKey = `${buildStatCacheKeyPrefix(ctx)}:${normalizedPath}`;
 
     logger.debug("stat called", { path, normalizedPath, cacheKey });
@@ -1044,9 +1065,32 @@ export class StatOperations extends VeryfrontOperationsBase {
   }
 
   async resolveFile(basePath: string, options?: ResolveFileOptions): Promise<string | null> {
-    const resolveStart = performance.now();
     const normalizedPath = this.normalizer.normalize(basePath);
     const ctx = this.contextProvider?.getContentContext();
+    const pathWithoutExt = stripKnownExtension(normalizedPath, EXTENSION_PRIORITY);
+    const mayResolveTo = (invalidated: string) =>
+      namesInvalidatedFile([invalidated], normalizedPath) ||
+      namesInvalidatedFile([invalidated], pathWithoutExt) ||
+      namesInvalidatedFile([invalidated], `${pathWithoutExt}/index`);
+    const getGeneration = () =>
+      this.contextProvider?.getPathInvalidationGeneration?.(ctx, mayResolveTo) ?? 0;
+    return await retryAcrossInvalidations(
+      getGeneration,
+      () =>
+        this.resolveFileOnce(basePath, normalizedPath, ctx, mayResolveTo, getGeneration, options),
+    );
+  }
+
+  private async resolveFileOnce(
+    basePath: string,
+    normalizedPath: string,
+    ctx: ResolvedContentContext | null | undefined,
+    mayResolveTo: (invalidatedPath: string) => boolean,
+    getGeneration: () => number,
+    options?: ResolveFileOptions,
+  ): Promise<string | null> {
+    const resolveStart = performance.now();
+    const pathGeneration = getGeneration();
     const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(ctx));
     const cacheKey = `${scopeKey}:resolve:${normalizedPath}`;
     const generation = this.indexGeneration;
@@ -1058,20 +1102,17 @@ export class StatOperations extends VeryfrontOperationsBase {
       cacheKey,
     });
 
-    const pathWithoutExt = stripKnownExtension(normalizedPath, EXTENSION_PRIORITY);
-    const isPathInvalidated = () => {
-      const invalidatedPaths = this.contextProvider?.getInvalidatedPaths?.(ctx) ?? [];
-      return namesInvalidatedFile(invalidatedPaths, normalizedPath) ||
-        namesInvalidatedFile(invalidatedPaths, pathWithoutExt) ||
-        namesInvalidatedFile(invalidatedPaths, `${pathWithoutExt}/index`);
-    };
+    const isPathInvalidated = () =>
+      (this.contextProvider?.getInvalidatedPaths?.(ctx) ?? []).some(mayResolveTo);
     const pathInvalidatedAtStart = isPathInvalidated();
     const isScopeInvalidated = () =>
       isPathInvalidated() ||
       (this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false);
     const cacheResolution = (value: string) => {
       // An answer that overlapped the invalidation may predate the write.
-      if (pathInvalidatedAtStart || isPathInvalidated()) return;
+      if (
+        pathInvalidatedAtStart || isPathInvalidated() || getGeneration() !== pathGeneration
+      ) return;
       this.cacheResolutionIfCurrent(cacheKey, value, generation, scopeKey, resolveEpoch);
     };
     const cachedCandidate = isScopeInvalidated()
