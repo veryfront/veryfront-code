@@ -9423,9 +9423,9 @@ describe("authenticated summary finding order", () => {
     author: { __typename: "User", login: "maintainer" },
   });
 
-  it("accepts a clean receipt before a sticky summary once every bot thread is resolved", async () => {
+  it("accepts a clean receipt before a sticky summary once every thread is resolved", async () => {
     const { summary, receipt } = receiptBeforeStickySummary();
-    const reviewThreads = [botThread(true), humanThread(false), botThread(true)];
+    const reviewThreads = [botThread(true), humanThread(true), botThread(true)];
     assertEquals(
       (await findAutomatedReview(
         { reviews: [], comments: [receipt, summary], reviewThreads },
@@ -9450,12 +9450,14 @@ describe("authenticated summary finding order", () => {
     );
   });
 
-  it("keeps a sticky summary blocking while any bot thread is unresolved", async () => {
+  it("keeps a sticky summary blocking while any review thread is unresolved", async () => {
     const { summary, receipt } = receiptBeforeStickySummary();
     for (
       const reviewThreads of [
         [botThread(true), botThread(false)],
         [botThread(false)],
+        [botThread(true), humanThread(false)],
+        [humanThread(false), botThread(true), botThread(true)],
       ]
     ) {
       assertEquals(
@@ -9851,6 +9853,50 @@ describe("review thread evidence", () => {
       const result = await publish(fixture);
       assertEquals(result.state, "pending", label);
     }
+  });
+
+  const humanThreadOpenPages = [
+    reviewThreadsPage([
+      reviewThreadNode(true),
+      reviewThreadNode(false, { __typename: "User", login: "maintainer" }),
+    ]),
+  ];
+
+  it("does not excuse a summary while a human review thread is unresolved", async () => {
+    const reviewThreadPages = humanThreadOpenPages;
+    const pullFixture = githubFixture({
+      commit: HEAD,
+      pages: { comments: [[receipt(), stickySummary()]] },
+      reviewThreadPages,
+    });
+    assertEquals((await publish(pullFixture)).state, "pending");
+  });
+
+  it("does not excuse a summary in the merge-group re-check while a human thread is unresolved", async () => {
+    const reviewThreadPages = humanThreadOpenPages;
+    const queueFixture = githubFixture({
+      pages: {
+        comments: [[receipt(), stickySummary()]],
+        statuses: [[automatedReviewStatus()]],
+      },
+      commit: HEAD,
+      headResponses: [HEAD, HEAD],
+      reviewThreadPages,
+    });
+    const result = await publishMergeGroupReviewStatus({
+      github: queueFixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      sourceHeadSha: HEAD,
+      baseHeadSha: BASE_HEAD,
+      mergeGroupSha: OTHER_HEAD,
+    });
+    assertEquals(result.state, "failure");
+    assertEquals(
+      queueFixture.published.some((status) => status.state === "success"),
+      false,
+    );
   });
 
   it("does not request another review once the thread proof holds", async () => {

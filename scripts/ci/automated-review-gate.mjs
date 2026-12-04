@@ -484,31 +484,23 @@ function isPinnedGraphqlBot(user, login) {
 }
 
 // The review bot keeps `has_unresolved_findings` set on its summary after every
-// thread it started is resolved. Only a complete thread list in which the
-// pinned bot started at least one thread and every such thread is resolved
-// shows those code-review findings are historical. Missing, malformed or
+// thread it started is resolved. Those code-review findings are historical only
+// when a complete thread list has every thread resolved, whoever started it,
+// and the pinned bot started at least one of them. Missing, malformed or
 // ambiguous thread data keeps the summary blocking.
-function pinnedReviewThreadsResolved(reviewThreads) {
+function allReviewThreadsResolved(reviewThreads) {
   if (!Array.isArray(reviewThreads)) return false;
   const graphqlLogin = CODEX_LOGIN.slice(0, -"[bot]".length);
   let botThreads = 0;
   for (const thread of reviewThreads) {
     if (
-      !thread || typeof thread !== "object" ||
-      typeof thread.isResolved !== "boolean" ||
+      !thread || typeof thread !== "object" || thread.isResolved !== true ||
       (thread.author !== null && typeof thread.author !== "object")
     ) return false;
-    const author = thread.author;
-    const login = author?.login;
+    const login = thread.author?.login;
     if (login === graphqlLogin || login === CODEX_LOGIN) {
-      if (!isPinnedGraphqlBot(author, CODEX_LOGIN)) return false;
+      if (!isPinnedGraphqlBot(thread.author, CODEX_LOGIN)) return false;
       botThreads += 1;
-      if (!thread.isResolved) return false;
-      continue;
-    }
-    // A deleted root comment hides the thread's author; it may be the bot's.
-    if (!thread.isResolved && (author === null || typeof login !== "string")) {
-      return false;
     }
   }
   return botThreads > 0;
@@ -1351,7 +1343,7 @@ export async function findAutomatedReview(
     if (
       summary.stateMetadata?.codeFindings &&
       !summary.stateMetadata.securityFindings &&
-      pinnedReviewThreadsResolved(reviewThreads)
+      allReviewThreadsResolved(reviewThreads)
     ) {
       // Resolved code-review history: neither a finding nor clean proof, the
       // same as a summary that reports `has_unresolved_findings: false`.
