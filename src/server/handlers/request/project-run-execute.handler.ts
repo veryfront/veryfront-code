@@ -344,6 +344,7 @@ const KNOWLEDGE_LOG_TRUNCATED_MESSAGE = "Knowledge ingest logs were truncated";
 const KNOWLEDGE_PROGRESS_RUNTIME = "veryfront";
 const KNOWLEDGE_PROGRESS_EVENT_KIND = "knowledge_ingest_progress";
 const ReflectApply = Reflect.apply;
+const FunctionPrototypeHasInstance = Function.prototype[Symbol.hasInstance];
 const ArrayIsArray = Array.isArray;
 const NumberIsFinite = Number.isFinite;
 const NumberIsSafeInteger = Number.isSafeInteger;
@@ -5053,13 +5054,23 @@ const MAX_PROVIDER_FAILURE_CAUSE_DEPTH = 8;
  * True only when the nearest provider error in the cause chain is one the
  * provider classified as transient (rate limit, overload, timeout). Policy
  * refusals, 4xx rejections and every non-provider failure stay terminal.
+ * Project code shares this realm, so the checks use the captured constructors
+ * and %Function.prototype%[Symbol.hasInstance], never the live global Error or
+ * a replaced hasInstance, and read only own data properties. Anything that
+ * throws while inspecting the error leaves it terminal.
  */
 function isRetryableProviderFailure(error: unknown): boolean {
-  let current = error;
-  for (let depth = 0; depth < MAX_PROVIDER_FAILURE_CAUSE_DEPTH; depth++) {
-    if (!(current instanceof Error)) return false;
-    if (current instanceof ProviderError) return current.retryable === true;
-    current = readOwnRecordProperty(current, "cause");
+  try {
+    let current = error;
+    for (let depth = 0; depth < MAX_PROVIDER_FAILURE_CAUSE_DEPTH; depth++) {
+      if (!ReflectApply(FunctionPrototypeHasInstance, TaskError, [current])) return false;
+      if (ReflectApply(FunctionPrototypeHasInstance, ProviderError, [current])) {
+        return readOwnRecordProperty(current, "retryable") === true;
+      }
+      current = readOwnRecordProperty(current, "cause");
+    }
+  } catch {
+    return false;
   }
   return false;
 }

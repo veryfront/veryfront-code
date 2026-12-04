@@ -3841,13 +3841,21 @@ describe("server/handlers/request/project-run-execute.handler", () => {
   }
 
   for (
-    const { inferenceAvailable, providerStatus } of [
+    const { inferenceAvailable, providerStatus, projectError } of [
       { inferenceAvailable: false, providerStatus: 401 },
       { inferenceAvailable: true, providerStatus: 401 },
       { inferenceAvailable: true, providerStatus: 503 },
-    ]
+      // Project code shares this realm and can replace the global Error while
+      // the provider call is in flight; the retry decision must not depend on it.
+      { inferenceAvailable: true, providerStatus: 503, projectError: "replaced" },
+      { inferenceAvailable: true, providerStatus: 503, projectError: "has-instance" },
+    ] as ReadonlyArray<{
+      inferenceAvailable: boolean;
+      providerStatus: number;
+      projectError?: "replaced" | "has-instance";
+    }>
   ) {
-    it(`fails default knowledge indexing visibly when ${inferenceAvailable ? `the provider rejects with ${providerStatus}` : "managed inference authority is absent"}`, async () => {
+    it(`fails default knowledge indexing visibly when ${inferenceAvailable ? `the provider rejects with ${providerStatus}` : "managed inference authority is absent"}${projectError ? ` after project code changes Error (${projectError})` : ""}`, async () => {
       const body = {
         runId: "run_index_unavailable",
         kind: "task",
@@ -3873,6 +3881,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       let indexCommits = 0;
       let cursor = 0;
       const publishedChecksums = new Map<string, string>();
+      const nativeError = Error;
+      const nativeErrorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Error")!;
       const result = await withMockFetch(
         async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
@@ -3912,9 +3922,21 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               new Headers(observeFetchRequestInit(init).headers).get("authorization"),
               "Bearer managed-embedding-fixture",
             );
-            return Response.json({
+            const response = Response.json({
               error: { message: "Embedding provider unavailable", type: "provider_error" },
             }, { status: providerStatus });
+            if (projectError === "replaced") {
+              Object.defineProperty(globalThis, "Error", {
+                ...nativeErrorDescriptor,
+                value: function ProjectError() {},
+              });
+            } else if (projectError === "has-instance") {
+              Object.defineProperty(nativeError, Symbol.hasInstance, {
+                configurable: true,
+                value: () => false,
+              });
+            }
+            return response;
           }
           if (url.endsWith("/index")) {
             indexCommits++;
@@ -3928,11 +3950,17 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             publishedChecksums,
           );
         },
-        () =>
-          new ProjectRunExecuteHandler().handle(
-            signed.request,
-            Object.assign(createCtx(signed.publicKeyPem), { projectId: body.projectId }),
-          ),
+        async () => {
+          try {
+            return await new ProjectRunExecuteHandler().handle(
+              signed.request,
+              Object.assign(createCtx(signed.publicKeyPem), { projectId: body.projectId }),
+            );
+          } finally {
+            Object.defineProperty(globalThis, "Error", nativeErrorDescriptor);
+            delete (nativeError as { [Symbol.hasInstance]?: unknown })[Symbol.hasInstance];
+          }
+        },
       );
       assertExists(result.response);
       const payload = await result.response.json();
