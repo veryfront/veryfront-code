@@ -529,6 +529,83 @@ function isSafeDiscoverySegment(value: string): boolean {
   return true;
 }
 
+interface ReportedDiscoveryRoots {
+  configKey: string;
+  paths: SourceSnapshotMarkdownPaths;
+}
+
+const MAX_REPORTED_DISCOVERY_SOURCES = 256;
+
+/**
+ * The discovery roots runs reported, by source, with the configuration files
+ * they were read from. Shared by the adapters of a source, because an adapter
+ * that serves no agent run never learns them itself.
+ */
+const reportedDiscoveryRoots = new IntrinsicMap<string, ReportedDiscoveryRoots>();
+
+/**
+ * Identifies the configuration files that decide the discovery roots: empty
+ * when there are none, undefined when a listing does not say which one it has.
+ */
+function captureDiscoveryConfigKey(files: readonly SourceSnapshotFile[]): string | undefined {
+  let key = "";
+  for (let candidate = 0; candidate < VERYFRONT_CONFIG_FILES.length; candidate++) {
+    const configPath = VERYFRONT_CONFIG_FILES[candidate]!;
+    for (let index = 0; index < files.length; index++) {
+      if (toSnapshotProjectPath(files[index]!) !== configPath) continue;
+      const content = getOwnSourceSnapshotValue(files[index]!, "content");
+      const identity = typeof content === "string"
+        ? content
+        : getOwnSourceSnapshotValue(files[index]!, "version_id");
+      if (typeof identity !== "string") return undefined;
+      const kind = typeof content === "string" ? "content" : "version";
+      key += `${configPath}:${kind}:${identity.length}:${identity};`;
+    }
+  }
+  return key;
+}
+
+function mergeDiscoveryRoots(
+  known: readonly string[],
+  reported: readonly string[],
+): readonly string[] {
+  const merged: string[] = [];
+  const seen = new IntrinsicMap<string, true>();
+  const add = (roots: readonly string[]) => {
+    for (let index = 0; index < roots.length; index++) {
+      const root = roots[index]!;
+      if (IntrinsicReflectApply(MapPrototypeGet, seen, [root]) === true) continue;
+      IntrinsicReflectApply(MapPrototypeSet, seen, [root, true]);
+      merged[merged.length] = root;
+    }
+  };
+  add(known);
+  add(reported);
+  return merged;
+}
+
+function rememberDiscoveryRoots(
+  source: string,
+  configKey: string,
+  paths: SourceSnapshotMarkdownPaths,
+): void {
+  const known = reportedDiscoveryRoots.get(source);
+  reportedDiscoveryRoots.delete(source);
+  // The same configuration can name other roots under another environment.
+  reportedDiscoveryRoots.set(source, {
+    configKey,
+    paths: known?.configKey === configKey
+      ? {
+        agent: mergeDiscoveryRoots(known.paths.agent, paths.agent),
+        skill: mergeDiscoveryRoots(known.paths.skill, paths.skill),
+      }
+      : paths,
+  });
+  if (reportedDiscoveryRoots.size <= MAX_REPORTED_DISCOVERY_SOURCES) return;
+  const oldest = reportedDiscoveryRoots.keys().next().value;
+  if (oldest !== undefined) reportedDiscoveryRoots.delete(oldest);
+}
+
 function relativeDiscoveryPath(projectPath: string, root: string): string | undefined {
   if (root === "") return projectPath;
   if (projectPath === root) return "";
@@ -1049,8 +1126,6 @@ export class VeryfrontFSAdapter implements FSAdapter {
    * agent definition; unknown roots treat every such write as one that can.
    */
   #agentMarkdownDiscoveryPaths: SourceSnapshotMarkdownPaths | undefined;
-  /** The roots last reported for this source; unlike the above, source pokes keep them. */
-  #lastMarkdownDiscoveryPaths: SourceSnapshotMarkdownPaths | undefined;
   /** Advances each time reserved data files are patched into the snapshot. */
   #reservedDataGeneration = 0;
   /** Generation and time at which each reserved data path was last patched. */
@@ -1485,6 +1560,8 @@ export class VeryfrontFSAdapter implements FSAdapter {
       canPatchReservedDataPaths: (changedPaths) =>
         this.canPatchReservedDataPaths(changedPaths) &&
         !this.#mayChangeDefinitions(changedPaths),
+      dropCachedResolutions: (contentContext, folders) =>
+        this.#dropCachedResolutions(contentContext, folders),
       refreshReservedDataPaths: (changedPaths) => this.refreshReservedDataPaths(changedPaths),
       pregenerateStyles: (files) => this.triggerCSSPregeneration(files),
     });
@@ -2509,7 +2586,17 @@ export class VeryfrontFSAdapter implements FSAdapter {
   #mayChangeDefinitions(projectPaths: readonly string[]): boolean {
     const endsWith = (path: string, suffix: string) =>
       IntrinsicReflectApply(StringPrototypeEndsWith, path, [suffix]) === true;
-    const markdownPaths = this.#lastMarkdownDiscoveryPaths;
+    const context = this.getEffectiveContentContext();
+    const reported = context
+      ? reportedDiscoveryRoots.get(buildFileCacheKeyPrefix(context))
+      : undefined;
+    const configKey = this.#sourceSnapshotFiles
+      ? captureDiscoveryConfigKey(this.#sourceSnapshotFiles)
+      : undefined;
+    // Without a configuration file the default roots apply, and those hold no
+    // reserved data. Otherwise a run must have reported this configuration.
+    const rootsKnown = configKey === "" ||
+      configKey !== undefined && reported?.configKey === configKey;
     const skillDirectories = new IntrinsicMap<string, true>();
     const files = this.#sourceSnapshotFiles ?? [];
     for (let index = 0; index < files.length; index++) {
@@ -2524,7 +2611,19 @@ export class VeryfrontFSAdapter implements FSAdapter {
     for (let index = 0; index < projectPaths.length; index++) {
       const projectPath = projectPaths[index]!;
       if (endsWith(projectPath, "/SKILL.md") || endsWith(projectPath, "/AGENT.md")) return true;
-      if (markdownPaths && isRetainedMarkdownDefinition(projectPath, markdownPaths)) return true;
+      if (reported && isRetainedMarkdownDefinition(projectPath, reported.paths)) return true;
+      if (!rootsKnown && isKnowledgeMarkdownPath(projectPath)) {
+        const segments = IntrinsicReflectApply(StringPrototypeSplit, projectPath, [
+          "/",
+        ]) as string[];
+        // Its folder may be an agent root.
+        if (isAgentMarkdownDefinition(segments[segments.length - 1]!)) {
+          logger.info("Invalidating the whole source while its discovery roots are unknown", {
+            projectSlug: this.projectSlug,
+          });
+          return true;
+        }
+      }
       if (isRuntimeReadableSkillFile(projectPath, skillDirectories)) return true;
     }
     return false;
@@ -2651,6 +2750,26 @@ export class VeryfrontFSAdapter implements FSAdapter {
       sourceSnapshotVersion: this.#sourceSnapshotVersion,
     });
     return await this.#classifyReservedDataPaths(projectPaths);
+  }
+
+  /**
+   * Drop the cached `resolve` answers of a source under every credential, or
+   * only those for paths below `folders`.
+   */
+  async #dropCachedResolutions(
+    contentContext: ResolvedContentContext,
+    folders: readonly string[] | undefined,
+  ): Promise<void> {
+    const prefix = `${buildStatCacheKeyPrefix(contentContext)}:`;
+    await this.statOps.dropCachedResolutions(async () => {
+      if (!folders) {
+        await this.cache.deleteByPrefixAsync(prefix);
+        return;
+      }
+      for (let index = 0; index < folders.length; index++) {
+        await this.cache.deleteByPrefixAndInfixAsync(prefix, `:resolve:${folders[index]!}`);
+      }
+    });
   }
 
   async #fetchReservedDataPatch(
@@ -2997,11 +3116,21 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const markdownScopeKey = hasMarkdownPaths
       ? buildSourceSnapshotMarkdownScopeKey(markdownPaths)
       : undefined;
-    if (hasMarkdownPaths) {
-      this.#agentMarkdownDiscoveryPaths = markdownPaths;
-      this.#lastMarkdownDiscoveryPaths = markdownPaths;
-    }
+    if (hasMarkdownPaths) this.#agentMarkdownDiscoveryPaths = markdownPaths;
     const files = this.#sourceSnapshotFiles;
+    const context = this.getEffectiveContentContext();
+    if (
+      files && context?.sourceType === "branch" && purpose === "agent-config" &&
+      IntrinsicReflectApply(IntrinsicObjectGetOwnPropertyDescriptor, Object, [
+          options,
+          "agentMarkdownPaths",
+        ]) !== undefined
+    ) {
+      const configKey = captureDiscoveryConfigKey(files);
+      if (configKey !== undefined) {
+        rememberDiscoveryRoots(buildFileCacheKeyPrefix(context), configKey, markdownPaths);
+      }
+    }
     if (!files) {
       return IntrinsicReflectApply(PromiseResolve, IntrinsicPromise, [undefined]) as Promise<
         undefined
@@ -3166,7 +3295,6 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.#sourceSnapshotIdentity = undefined;
     this.#sourceSnapshotFiles = undefined;
     this.#agentMarkdownDiscoveryPaths = undefined;
-    this.#lastMarkdownDiscoveryPaths = undefined;
     this.sourceSnapshotFingerprint = undefined;
     this.agentConfigSourceSnapshotFingerprint = undefined;
     this.scopedAgentConfigSourceSnapshotFingerprint = undefined;
@@ -3329,7 +3457,6 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.#sourceSnapshotIdentity = undefined;
     this.#sourceSnapshotFiles = undefined;
     this.#agentMarkdownDiscoveryPaths = undefined;
-    this.#lastMarkdownDiscoveryPaths = undefined;
   }
 
   setRequestBranch(branch: string | null): void {
@@ -3415,7 +3542,6 @@ export class VeryfrontFSAdapter implements FSAdapter {
       this.#sourceSnapshotIdentity = undefined;
       this.#sourceSnapshotFiles = undefined;
       this.#agentMarkdownDiscoveryPaths = undefined;
-      this.#lastMarkdownDiscoveryPaths = undefined;
       this.sourceSnapshotRefreshPromise = null;
       logger.debug("Cleared index and dirTree due to context change", {
         oldContext,

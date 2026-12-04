@@ -169,6 +169,14 @@ interface WebSocketDeps {
   refreshReservedDataPaths?: (
     changedPaths: readonly string[],
   ) => Promise<"data" | "definition" | undefined>;
+  /**
+   * Drop the cached `resolveFile` answers of a source under every credential,
+   * or only those for paths that start with one of `folders`.
+   */
+  dropCachedResolutions?: (
+    contentContext: ResolvedContentContext,
+    folders: readonly string[] | undefined,
+  ) => Promise<void>;
   pregenerateStyles?: (
     files: ProjectFile[],
   ) => Promise<PreviewStyleArtifactInfo | undefined>;
@@ -185,6 +193,9 @@ const OPERATION_SOURCE_TYPES = [
   "release-v2",
   "env-v2",
 ] as const;
+
+/** Folders that hold every reserved data file; see `canPatchReservedDataPaths`. */
+const RESERVED_DATA_FOLDERS = ["knowledge", "evals/reports"] as const;
 
 /** Exact file, stat and directory source prefixes of one content context. */
 function buildOperationSourcePrefixes(contentContext: ResolvedContentContext): {
@@ -1281,7 +1292,24 @@ export class WebSocketManager {
           : OPERATION_SOURCE_TYPES.map((sourceType) => `${cacheType}:${sourceType}:`);
 
       const parentDirs = new Set<string>();
-      const deletionPromises: Promise<number>[] = [];
+      const deletionPromises: Promise<unknown>[] = [];
+
+      if (contentContext?.sourceType === "branch") {
+        // A file also answers for its path without an extension, with another
+        // extension, or without `index`. All of those start with its folder.
+        deletionPromises.push(
+          Promise.resolve(
+            this.deps.dropCachedResolutions?.(
+              contentContext,
+              reservedDataKind === undefined
+                ? undefined
+                : RESERVED_DATA_FOLDERS.filter((folder) =>
+                  changedPaths.some((path) => path.startsWith(`${folder}/`))
+                ),
+            ),
+          ),
+        );
+      }
 
       for (const path of changedPaths) {
         // Folders are inferred from files, so the listing of every folder above

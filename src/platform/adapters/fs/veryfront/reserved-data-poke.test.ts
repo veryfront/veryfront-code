@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { buildFileCacheKeyPrefix, buildFileListCacheKey } from "./cache-keys.ts";
+import {
+  buildFileCacheKeyPrefix,
+  buildFileListCacheKey,
+  buildStatCacheKeyPrefix,
+} from "./cache-keys.ts";
 import { observeCachedSource } from "../cached-source-observation.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
@@ -13,6 +17,7 @@ import {
   getPendingPathInvalidations,
   isPrefixBeingInvalidated,
 } from "./invalidation-state.ts";
+import { scopeFileOperationToRequestAuthority } from "./request-authority.ts";
 import { runWithRequestContext } from "./request-context.ts";
 
 type ListedFile = { path: string; version_id?: string; content?: string };
@@ -938,6 +943,259 @@ describe("reserved data pokes", () => {
       assertEquals(adapter.getSourceSnapshotVersion(), version);
       assertEquals(harness.internals.clearMemoryCalls, 0);
       assertEquals(harness.listCalls(), 1);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  const CONFIG_PATH = "veryfront.config.ts";
+  const config = (content: string) => ({ path: CONFIG_PATH, version_id: content, content });
+  const reportRoots = (adapter: VeryfrontFSAdapter, agentMarkdownPaths: string[] = ["agents"]) =>
+    adapter.getSourceSnapshotFingerprint({
+      purpose: "agent-config",
+      agentMarkdownPaths,
+      skillMarkdownPaths: [],
+    });
+
+  it("supersedes a startup listing for possible agents while the roots are unknown", async () => {
+    const path = "knowledge/team/helper.md";
+    const files = [AGENT_SOURCE, config("unknown-roots")];
+    const harness = await createHarness({ initialFiles: [...files, { path, content: "old" }] });
+    try {
+      const { adapter } = harness;
+      const version = adapter.getSourceSnapshotVersion();
+      const listing = harness.blockNextListing();
+      const startup = adapter.ensureSourceSnapshotFresh("agent-source-config-start", {
+        maxAgeMs: 0,
+      });
+      await listing.started;
+      harness.setListing([...files, { path, content: "new" }]);
+      harness.setRemoteFile(path, { path, content: "new" });
+      harness.poke([path]);
+      assertNotEquals(adapter.getSourceSnapshotVersion(), version);
+      listing.release([...files, { path, content: "old" }]);
+      await startup;
+      assertEquals(await snapshotHasContent(harness, path, "new"), true);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("patches data that cannot be an agent while the roots are unknown", async () => {
+    const harness = await createHarness({
+      initialFiles: [AGENT_SOURCE, note("0"), config("unknown-data")],
+    });
+    try {
+      for (const path of ["evals/reports/run-1.json", "knowledge/churn/not an agent.md"]) {
+        harness.setRemoteFile(path, { path, content: "data" });
+        harness.poke([path]);
+        await waitForPatch(harness, path, "data");
+      }
+      assertEquals(harness.internals.clearMemoryCalls, 0);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("patches knowledge Markdown once any adapter reported the current roots", async () => {
+    const files = [AGENT_SOURCE, note("0"), config("known-roots")];
+    const runner = await createHarness({ initialFiles: files });
+    const reader = await createHarness({ initialFiles: files });
+    try {
+      await reportRoots(runner.adapter);
+      for (const harness of [runner, reader]) {
+        harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+        harness.poke([NOTE_PATH]);
+        await waitForPatch(harness, NOTE_PATH, "1");
+        assertEquals(harness.internals.clearMemoryCalls, 0);
+      }
+    } finally {
+      runner.dispose();
+      reader.dispose();
+    }
+  });
+
+  it("treats the roots as unknown again after the configuration changed", async () => {
+    const harness = await createHarness({
+      initialFiles: [AGENT_SOURCE, note("0"), config("before-edit")],
+    });
+    try {
+      const { adapter } = harness;
+      await reportRoots(adapter);
+      harness.setListing([AGENT_SOURCE, note("0"), config("after-edit")]);
+      await adapter.refreshSourceSnapshot("config-edit");
+      harness.poke([NOTE_PATH]);
+      assertEquals(harness.internals.clearMemoryCalls, 1);
+      await waitFor(() => Promise.resolve(!wholeSourceBlocked()), 2_000);
+
+      await adapter.ensureSourceSnapshotFresh("report", { maxAgeMs: 0 });
+      await reportRoots(adapter, ["agents", "knowledge/agents"]);
+      harness.setRemoteFile(NOTE_PATH, { path: NOTE_PATH, content: "1" });
+      harness.poke([NOTE_PATH]);
+      assertEquals(harness.internals.clearMemoryCalls, 1);
+      harness.poke(["knowledge/agents/helper.md"]);
+      assertEquals(harness.internals.clearMemoryCalls, 2);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("stays conservative when a listing cannot identify the configuration", async () => {
+    const harness = await createHarness({
+      initialFiles: [AGENT_SOURCE, note("0"), { path: CONFIG_PATH }],
+    });
+    try {
+      await reportRoots(harness.adapter);
+      harness.poke([NOTE_PATH]);
+      assertEquals(harness.internals.clearMemoryCalls, 1);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  const resolutions: Array<[string, string[]]> = [
+    ["knowledge/fresh/created.md", [
+      "knowledge/fresh/created",
+      "knowledge/fresh/created.md",
+      "knowledge/fresh/created.tsx",
+    ]],
+    ["knowledge/fresh/index.md", [
+      "knowledge/fresh",
+      "knowledge/fresh/index",
+      "knowledge/fresh.mdx",
+    ]],
+    ["knowledge/my notes/created.md", ["knowledge/my notes/created"]],
+  ];
+  const credentials = [undefined, "first-run-token", "second-run-token"];
+  for (const [path, spellings] of resolutions) {
+    for (const create of [true, false]) {
+      it(`drops cached answers when a poke ${create ? "creates" : "deletes"} ${path}`, async () => {
+        const withFile = [AGENT_SOURCE, note("0"), { path, version_id: "c", content: "new" }];
+        const withoutFile = [AGENT_SOURCE, note("0")];
+        const harness = await createHarness({ initialFiles: create ? withoutFile : withFile });
+        try {
+          const { adapter } = harness;
+          const client = (adapter as unknown as {
+            client: {
+              searchFiles: () => Promise<Array<{ path: string }>>;
+              setRequestToken: (token: string) => void;
+            };
+          }).client;
+          let remote: Array<{ path: string }> = create ? [] : [{ path }];
+          let searches = 0;
+          client.searchFiles = () => {
+            searches++;
+            return Promise.resolve(remote);
+          };
+          // Unrelated answers must survive the poke.
+          const remoteBefore = remote;
+          remote = [];
+          assertEquals(await adapter.resolveFile("components/Missing"), null);
+          remote = remoteBefore;
+          const resolve = (spelling: string, token: string | undefined) =>
+            token
+              ? runWithRequestContext(
+                { projectSlug: "test-project", token, branch: "main" },
+                () => adapter.resolveFile(spelling),
+              )
+              : adapter.resolveFile(spelling);
+          const everyAnswer = async () => {
+            const answers: Array<string | null> = [];
+            for (const token of credentials) {
+              for (const spelling of spellings) answers.push(await resolve(spelling, token));
+            }
+            return answers;
+          };
+          const expected = (found: boolean) =>
+            credentials.flatMap(() => spellings.map(() => found ? path : null));
+          if (!create) {
+            // Positive answers are cached when they come from the search.
+            const internals = (adapter as unknown as {
+              statOps: {
+                cache: { set: (key: string, value: string) => void };
+              };
+            }).statOps;
+            for (const token of credentials) {
+              const store = () => {
+                const scope = scopeFileOperationToRequestAuthority(
+                  buildStatCacheKeyPrefix(MAIN_CONTEXT),
+                );
+                for (const spelling of spellings) {
+                  internals.cache.set(`${scope}:resolve:${spelling}`, path);
+                }
+                return Promise.resolve();
+              };
+              if (path.includes(" ")) continue;
+              if (token) {
+                await runWithRequestContext(
+                  { projectSlug: "test-project", token, branch: "main" },
+                  store,
+                );
+              } else await store();
+            }
+          }
+          await everyAnswer();
+          assertEquals(await everyAnswer(), expected(!create));
+
+          remote = create ? [{ path }] : [];
+          harness.setListing(create ? withFile : withoutFile);
+          harness.setRemoteFile(path, create ? { path, content: "new" } : null);
+          harness.poke([path]);
+          assertEquals(harness.internals.clearMemoryCalls, 0);
+          await waitFor(
+            async () => (await snapshotPaths(harness)).includes(path) === create,
+            2_000,
+          );
+          await waitFor(
+            () =>
+              Promise.resolve(
+                getPendingPathInvalidations(buildFileCacheKeyPrefix(MAIN_CONTEXT)).length === 0,
+              ),
+            2_000,
+          );
+          remote = [];
+          const searchesBefore = searches;
+          assertEquals(await adapter.resolveFile("components/Missing"), null);
+          assertEquals(searches, searchesBefore, "unrelated answers must stay cached");
+          assertEquals(await everyAnswer(), expected(create));
+        } finally {
+          harness.dispose();
+        }
+      });
+    }
+  }
+
+  it("does not let a lookup in flight during a create restore not found", async () => {
+    const path = "knowledge/fresh/created.md";
+    const harness = await createHarness();
+    try {
+      const { adapter } = harness;
+      const client = (adapter as unknown as {
+        client: { searchFiles: () => Promise<Array<{ path: string }>> };
+      }).client;
+      const started = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<Array<{ path: string }>>();
+      client.searchFiles = () => {
+        started.resolve();
+        return reply.promise;
+      };
+      const lookup = adapter.resolveFile("knowledge/fresh/created");
+      await started.promise;
+      harness.setListing([AGENT_SOURCE, note("0"), { path, content: "new" }]);
+      harness.setRemoteFile(path, { path, content: "new" });
+      harness.poke([path]);
+      await waitForPatch(harness, path, "new");
+      await waitFor(
+        () =>
+          Promise.resolve(
+            getPendingPathInvalidations(buildFileCacheKeyPrefix(MAIN_CONTEXT)).length === 0,
+          ),
+        2_000,
+      );
+      reply.resolve([]);
+      await lookup;
+      client.searchFiles = () => Promise.resolve([]);
+      assertEquals(await adapter.resolveFile("knowledge/fresh/created"), path);
     } finally {
       harness.dispose();
     }

@@ -26,12 +26,18 @@ import {
   namesInvalidatedFile,
   retryAcrossInvalidations,
 } from "./invalidation-state.ts";
+import { isCacheKeyPassThroughSafe } from "#veryfront/cache/keys/api-policy.ts";
 import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 
 const logger = baseLogger.component("stat-operations");
 
 const NOT_FOUND_SENTINEL = "__NOT_FOUND__";
 const ORIGINAL_API_PATH_CACHE_PREFIX = "__vf_original_api_path__:";
+
+/** A cached resolution that a reserved data file may answer. */
+const RESERVED_RESOLUTION_KEY = /:resolve:(?:knowledge|evals\/reports)/;
+/** Leaves room for the prefix a cache backend puts before the key. */
+const BACKEND_PREFIX_MARGIN = "-".repeat(64);
 
 const API_SEARCH_CIRCUIT_BREAKER_THRESHOLD = 5;
 const API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
@@ -187,6 +193,12 @@ export class StatOperations extends VeryfrontOperationsBase {
     scopeKey: string,
     resolveEpoch: number,
   ): void {
+    // Deletion patterns cannot reach a key the shared cache has to rewrite, so
+    // an answer that a data poke must delete is not stored under one.
+    if (
+      RESERVED_RESOLUTION_KEY.test(cacheKey) &&
+      !isCacheKeyPassThroughSafe(`${cacheKey}${BACKEND_PREFIX_MARGIN}`)
+    ) return;
     const currentScopeKey = scopeFileOperationToRequestAuthority(
       buildStatCacheKeyPrefix(this.contextProvider?.getContentContext()),
     );
