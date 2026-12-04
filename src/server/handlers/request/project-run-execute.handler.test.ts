@@ -3731,6 +3731,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       "authority",
       "provider",
       "provider_overloaded",
+      "provider_policy_refused",
       "version_conflict",
     ] as const
   ) {
@@ -3787,6 +3788,13 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             (url.endsWith("/embeddings") || url.endsWith(":embedContent") ||
               url.endsWith(":batchEmbedContents"))
           ) {
+            if (failure === "provider_policy_refused") {
+              // A gateway policy refusal arrives as a 503 but is final, so it must
+              // not be retried like an overload.
+              return Response.json({
+                error: { code: "eu_inference_policy", message: "Model is not available" },
+              }, { status: 503 });
+            }
             if (failure === "provider" || failure === "provider_overloaded") {
               return Response.json({
                 error: { message: "Provider unavailable", type: "provider_error" },
@@ -3822,7 +3830,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           ? "managed run inference credential"
           : failure === "provider"
           ? "status 401"
-          : failure === "provider_overloaded"
+          : failure === "provider_overloaded" || failure === "provider_policy_refused"
           ? "status 503"
           : "409",
       );
@@ -3948,6 +3956,108 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       assertStringIncludes(publishedContent, '\nresource: "uploads/topic.txt"\n');
       assertStringIncludes(publishedContent, '\nsource: "topic.txt"\n');
       assertEquals(publishedContent.includes("veryfront-knowledge-run-"), false);
+    });
+  }
+
+  for (const betaStatus of [503, 401]) {
+    it(`retries a multi-source knowledge ingest only when every failed source was transient (beta ${betaStatus})`, async () => {
+      const body = {
+        runId: "run_index_mixed",
+        kind: "task",
+        target: "task:knowledge-ingest",
+        projectId: "77777777-7777-4777-8777-777777777777",
+        canonicalRunId: "12121212-1212-4121-8121-121212121212",
+        runtimeTargetKind: "main_branch",
+        config: { paths: ["uploads/alpha.txt", "uploads/beta.txt"] },
+      };
+      const signed = await signedRequest(
+        "/api/control-plane/runs/run_index_mixed/execute",
+        body,
+        {
+          "X-Veryfront-Run-Event-Token": createKnowledgeIngestEventToken(body),
+          "x-token": "test-token",
+          "X-Veryfront-Inference-Token": "managed-embedding-fixture",
+        },
+      );
+      let indexCommits = 0;
+      let cursor = 0;
+      const embeddingStatuses: number[] = [];
+      const publishedChecksums = new Map<string, string>();
+      const result = await withMockFetch(
+        async (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          const pathname = new URL(url).pathname;
+          if (pathname.endsWith("/knowledge/ingest-source")) {
+            const resource = String(requestJsonBody(init)?.resource);
+            const name = resource.endsWith("alpha.txt") ? "alpha" : "beta";
+            return Response.json({
+              status: "matched",
+              path: `knowledge/${name}.md`,
+              version_id: canonicalKnowledgeFixtureReceipt.version_id,
+            });
+          }
+          const targetRead = knowledgeTargetReadResponse(url);
+          if (targetRead) return targetRead;
+          if (pathname === `/runs/${body.canonicalRunId}/events`) {
+            const events = requestJsonBody(init)?.events;
+            if (!Array.isArray(events)) throw new Error("Expected event batch");
+            cursor += events.length;
+            return Response.json({
+              run_id: body.canonicalRunId,
+              latest_event_id: cursor,
+              appended_count: events.length,
+            });
+          }
+          if (url.endsWith("/uploads/uploads%2Falpha.txt")) {
+            return new Response("Alpha searchable topic", {
+              headers: { "Content-Type": "application/octet-stream" },
+            });
+          }
+          if (url.endsWith("/uploads/uploads%2Fbeta.txt")) {
+            return new Response("Beta searchable topic", {
+              headers: { "Content-Type": "application/octet-stream" },
+            });
+          }
+          if (
+            (url.endsWith("/embeddings") || url.endsWith(":embedContent") ||
+              url.endsWith(":batchEmbedContents"))
+          ) {
+            // Alpha always hits a transient overload; beta's status varies per case.
+            const requestText = input instanceof Request
+              ? await input.clone().text()
+              : await new Response(observeFetchRequestInit(init).body).text();
+            const status = requestText.includes("Alpha") ? 503 : betaStatus;
+            embeddingStatuses.push(status);
+            return Response.json({
+              error: { message: "Embedding provider unavailable", type: "provider_error" },
+            }, { status });
+          }
+          if (url.endsWith("/index")) {
+            indexCommits++;
+            throw new Error("Unavailable index must not commit");
+          }
+          const publishedPath = decodeURIComponent(pathname.split("/files/")[1] ?? "");
+          return await canonicalKnowledgePublicationResponse(
+            publishedPath,
+            init,
+            publishedChecksums,
+          );
+        },
+        () =>
+          new ProjectRunExecuteHandler().handle(
+            signed.request,
+            Object.assign(createCtx(signed.publicKeyPem), { projectId: body.projectId }),
+          ),
+      );
+      assertExists(result.response);
+      const payload = await result.response.json();
+      assertEquals(payload.success, false);
+      assertEquals(payload.result.summary.ingested_count, 0);
+      assertEquals(payload.result.summary.failed_count, 2);
+      assertEquals(new Set(embeddingStatuses), new Set([503, betaStatus]));
+      assertEquals(indexCommits, 0);
+      // One permanent failure among the failed sources keeps the whole run terminal.
+      assertEquals(payload.retryable, betaStatus === 503 ? true : undefined);
     });
   }
 
