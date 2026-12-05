@@ -54,6 +54,7 @@ import type {
 import type { HostedLifecycleTerminalState } from "./lifecycle.ts";
 import {
   type ConversationHostedTerminalStateInput,
+  describeControlPlaneRejection,
   dispatchConversationHostedStreamErrorState,
   dispatchConversationHostedTerminalState,
   resolveConversationHostedTerminalState,
@@ -768,6 +769,16 @@ async function finalizeExecutionFailure(input: {
   logger?: HostedChatExecutionRuntimeLogger;
 }): Promise<void> {
   if (hasHostedAgentPauseStopped(input.lifecycleAdapter)) return;
+  // The user only sees a fixed message; logs get the operation and status,
+  // never anything derived from the response body.
+  const rejection = describeControlPlaneRejection(input.error);
+  if (rejection) {
+    input.logger?.warn("Control-plane request rejected", {
+      conversationId: input.conversationId,
+      runId: input.runId,
+      ...rejection,
+    });
+  }
   await dispatchConversationHostedStreamErrorState(input.lifecycleAdapter, input.error, {
     // The run is already terminal server-side; completing it here can only 400 and
     // would turn a clean stop back into a Sentry error.

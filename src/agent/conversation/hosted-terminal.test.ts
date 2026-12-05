@@ -1,14 +1,18 @@
 import {
   type BoundConversationAgentRunFinalizer,
+  ControlPlaneResponseError,
+  FINALIZE_CANONICAL_RUN_OPERATION,
   finalizeConversationAgentRun,
 } from "./durable.ts";
+import { AppendConversationRunEventsError } from "./durable-append-errors.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   type ConversationHostedTerminalRuntimeAdapter,
   type ConversationHostedTerminalStateInput,
   createConversationHostedTerminalAdapter,
+  describeControlPlaneRejection,
   dispatchConversationHostedStreamErrorState,
   dispatchConversationHostedTerminalState,
   resolveConversationHostedStreamErrorState,
@@ -27,6 +31,8 @@ type RecordedCall = {
 
 const calls: RecordedCall[] = [];
 const canonicalId = "11111111-1111-4111-8111-111111111111";
+const problemDetail = "The key was used with a different request. Do not repeat the request.";
+const problemBody = JSON.stringify({ title: "Idempotency conflict", detail: problemDetail });
 const terminalToken = `header.${
   btoa(
     JSON.stringify({
@@ -372,6 +378,78 @@ describe("agent/conversation-hosted-terminal", () => {
       terminalErrorCode: "STREAM_ERROR",
       terminalErrorMessage: "raw",
     });
+  });
+
+  it("names the failed control-plane operation without leaking its problem detail", () => {
+    assertEquals(
+      resolveConversationHostedStreamErrorState(
+        new ControlPlaneResponseError(FINALIZE_CANONICAL_RUN_OPERATION, 409, problemBody),
+      ),
+      {
+        status: "failed",
+        terminalErrorCode: "RUN_FINALIZE_FAILED",
+        terminalErrorMessage: "The run could not be saved. Try again.",
+      },
+    );
+    assertEquals(
+      resolveConversationHostedStreamErrorState(
+        new ControlPlaneResponseError("Read run lifecycle state", 409, problemBody),
+      ),
+      {
+        status: "failed",
+        terminalErrorCode: "CONTROL_PLANE_REQUEST_FAILED",
+        terminalErrorMessage: "The run could not be completed. Try again.",
+      },
+    );
+  });
+
+  it("keeps a rejected run event append's problem detail out of the user-facing error", () => {
+    assertEquals(
+      resolveConversationHostedStreamErrorState(
+        new AppendConversationRunEventsError({ status: 409, detail: problemDetail }),
+      ),
+      {
+        status: "failed",
+        terminalErrorCode: "RUN_EVENTS_APPEND_FAILED",
+        terminalErrorMessage: "The run's progress could not be saved. Try again.",
+      },
+    );
+  });
+
+  it("describes a rejected control-plane request for logs with nothing from its body", () => {
+    const typedBody = JSON.stringify({
+      type: "https://api.example.com/problems/idempotency-conflict",
+      slug: "idempotency-conflict",
+      title: "Idempotency conflict",
+      detail: problemDetail,
+    });
+    const cases: Array<[unknown, { operation: string; status: number }]> = [
+      [
+        new ControlPlaneResponseError(FINALIZE_CANONICAL_RUN_OPERATION, 409, typedBody),
+        { operation: FINALIZE_CANONICAL_RUN_OPERATION, status: 409 },
+      ],
+      [
+        new ControlPlaneResponseError("Read run lifecycle state", 502, "upstream said: secret"),
+        { operation: "Read run lifecycle state", status: 502 },
+      ],
+      [
+        new AppendConversationRunEventsError({
+          status: 409,
+          detail: problemDetail,
+          slug: "run-event-sequence-conflict",
+        }),
+        { operation: "Append conversation run events", status: 409 },
+      ],
+    ];
+    for (const [error, expected] of cases) {
+      const described = describeControlPlaneRejection(error);
+      assertEquals(described, expected);
+      const serialized = JSON.stringify(described);
+      for (const fromBody of ["idempotency-conflict", "run-event-sequence-conflict", "secret"]) {
+        assert(!serialized.includes(fromBody), `body value logged: ${serialized}`);
+      }
+    }
+    assertEquals(describeControlPlaneRejection(new Error(problemDetail)), null);
   });
 
   it("keeps an allowlisted context-window failure typed after the hosted stream boundary", () => {
