@@ -1,0 +1,140 @@
+name: Pull request auto-merge
+
+# A ready pull request from this repository joins the merge queue by itself.
+# Auto-merge is armed when such a pull request is opened ready or marked ready;
+# GitHub then queues it once the required checks pass, the "Automated review"
+# status and resolved review threads included, and the queue runs the required
+# checks again on the merge-group commit.
+#
+# A pull request is held (auto-merge off, and out of the queue) while it is a
+# draft, carries the `blocked` label, or its description states a merge order or
+# hold. Keep a pull request that must merge after another one in draft until its
+# pair has landed.
+#
+# Only pull requests whose branch lives in this repository are handled: only
+# people with write access can push one. Fork pull requests are never armed and
+# never reach this job or its token, so no outside change reaches the queue
+# without a maintainer queueing it by hand. Pull requests opened by Dependabot or
+# any other bot are held when asked but never armed.
+#
+# A dedicated App, installed on this repository only, arms auto-merge: a merge
+# enabled with GITHUB_TOKEN would push main without starting the main pipeline,
+# and the release App's key must never reach a pull-request-triggered job.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, edited]
+
+permissions: {}
+
+concurrency:
+  group: pull-request-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: arm or hold auto-merge
+    # No pull-request code is checked out or run.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: pull-request-auto-merge
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Create auto-merge GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.VERYFRONT_AUTO_MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY }}
+          owner: veryfront
+          repositories: |
+            veryfront-code
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Arm or hold auto-merge
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          [ -n "$APP_SLUG" ] || { echo "::error::Auto-merge App slug unavailable"; exit 1; }
+          # The job condition already excludes forks; check again before the
+          # token is used.
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::#$PR comes from $HEAD_REPO, not $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          # Read the pull request now, not from the event: a later edit or label
+          # may already have changed it.
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
+            --json state,isDraft,baseRefName,labels,body,autoMergeRequest > "$RUNNER_TEMP/pr.json"
+          state="$(jq -r .state "$RUNNER_TEMP/pr.json")"
+          base="$(jq -r .baseRefName "$RUNNER_TEMP/pr.json")"
+          draft="$(jq -r .isDraft "$RUNNER_TEMP/pr.json")"
+          blocked="$(jq -r '[.labels[].name] | index("blocked") != null' "$RUNNER_TEMP/pr.json")"
+          armed="$(jq -r '.autoMergeRequest != null' "$RUNNER_TEMP/pr.json")"
+          # A hold is an explicit instruction, or a merge order or dependency that
+          # names another pull request ("depends on #123", "merges after
+          # veryfront-api#45", a /pull/ link). Ordinary prose such as "depends on
+          # zod" or "waits for the worker" is not one.
+          ref='(pr |pull request )?(https://github\.com/)?(([a-z0-9_.-]+/)?[a-z0-9_.-]+)?(#|/pull/)[0-9]+'
+          hold="(do not|don.t) (merge|queue)|merge order|required pair|on hold|hold (until|off|for now)|^[[:space:]]*hold[.!:]?[[:space:]]*$"
+          dependency="(merged?|merges|lands?|landed) (after|before|with)|blocked (by|on)|depends on|dependent on|wait(s|ing)? (for|on|until)"
+          held_by_body=false
+          if jq -r '.body // ""' "$RUNNER_TEMP/pr.json" \
+            | grep -qiE "($hold)|($dependency) $ref"; then
+            held_by_body=true
+          fi
+
+          if [ "$state" != OPEN ] || [ "$base" != main ]; then
+            echo "Pull request #$PR is $state against $base; nothing to do."
+            exit 0
+          fi
+
+          reason=""
+          [ "$draft" = true ] && reason="it is a draft"
+          [ "$blocked" = true ] && reason="it has the blocked label"
+          [ "$held_by_body" = true ] && reason="its description states a merge order or hold"
+
+          if [ -n "$reason" ]; then
+            if [ "$armed" = true ]; then
+              gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto
+              echo "::notice title=Auto-merge disabled::#$PR is held because $reason."
+            fi
+            # A queued pull request would still merge without auto-merge, and gh
+            # cannot dequeue, so GraphQL does.
+            # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+            queued="$(gh api graphql -F owner="${GITHUB_REPOSITORY%%/*}" -F name="${GITHUB_REPOSITORY##*/}" -F number="$PR" \
+              -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id isInMergeQueue}}}' \
+              --jq '.data.repository.pullRequest | select(.isInMergeQueue) | .id')"
+            if [ -n "$queued" ]; then
+              # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+              gh api graphql -F id="$queued" -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}' --silent
+              echo "::notice title=Removed from merge queue::#$PR is held because $reason."
+            fi
+            echo "#$PR stays out of the merge queue because $reason."
+            exit 0
+          fi
+
+          # Only arming is limited by author: holds apply to every pull request
+          # this job sees.
+          skip=""
+          [ "$PR_AUTHOR_TYPE" != User ] && skip="a bot ($PR_AUTHOR) opened it"
+          [ "$PR_AUTHOR" = "dependabot[bot]" ] && skip="Dependabot opened it"
+          if [ -n "$skip" ]; then
+            echo "#$PR is not armed automatically because $skip."
+            exit 0
+          fi
+          if [ "$armed" = true ]; then
+            echo "#$PR already has auto-merge armed."
+            exit 0
+          fi
+          # The queue's ruleset fixes the merge method, so none is given here.
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --auto
+          echo "::notice title=Auto-merge armed::#$PR joins the merge queue once its required checks pass."

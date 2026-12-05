@@ -36,6 +36,8 @@ if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.re
 
 The CLA workflow uses `pull_request_target` so it can comment on external pull requests. It must not check out or execute contributor code.
 
+The pull request auto-merge workflow also uses `pull_request_target`. It checks out no code, and its job runs only for pull requests whose branch is in this repository, so fork pull requests never reach its App token and are never queued automatically. A maintainer queues a fork pull request by hand after review. It uses its own App, installed on this repository only, never the release App, whose key can mint tokens for other repositories.
+
 ## npm supply-chain release controls
 
 Recent npm compromises have used maintainer account takeover, malicious pull requests, new transitive dependencies, and install-time payloads to steal CI and registry credentials. Veryfront release automation must avoid long-lived npm publish tokens and must not execute npm dependency lifecycle scripts during package assembly.
@@ -66,6 +68,7 @@ Configure these GitHub Apps before the first release after this checklist lands:
 | Framework pin dispatch                | `veryfront-api`, `veryfront-studio`, `veryfront-agent`, `veryfront-operator`                  | Contents: write                       | Same release App and credentials as the row above                      |
 | Docs sync                             | `veryfront-docs`                                                                              | Contents: write                       | `VERYFRONT_DOCS_APP_CLIENT_ID`, `VERYFRONT_DOCS_APP_PRIVATE_KEY`       |
 | Homebrew tap                          | `homebrew-tap`                                                                                | Contents: write, Pull requests: write | `HOMEBREW_TAP_APP_CLIENT_ID`, `HOMEBREW_TAP_APP_PRIVATE_KEY`           |
+| Pull request auto-merge               | `veryfront-code` only, and no ruleset bypass                                                  | Contents: write, Pull requests: write | `VERYFRONT_AUTO_MERGE_APP_CLIENT_ID`, `VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY` in the `pull-request-auto-merge` environment, deployable from `main` only |
 
 The release App private key must only be used on fresh public-upload and downstream-dispatch runners. These runners must never check out repository code, invoke local actions, run package code, or execute downloaded assets. npm publishers and SBOM preparation pass inert assets through a SHA-addressed artifact and never receive the release App identity or key. Limiting the repositories on one installation token does not limit what its private key can mint.
 

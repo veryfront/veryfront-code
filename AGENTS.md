@@ -276,6 +276,12 @@ the required checks on the generated `merge_group` commit.
   prefixes and forces GitHub to rebuild them.
 - Before queueing, ensure the exact head has the required review, all review threads are resolved, and
   pull request checks pass. Do not mutate the pull request branch while it is queued.
+- A ready pull request from a branch in this repository, opened by a person, arms auto-merge by itself
+  (`pull-request-auto-merge.yml`): it joins the queue once the required checks, the automated review
+  and thread resolution pass. To hold one, keep it draft, add the `blocked` label, or state the hold
+  in its description: "on hold", "do not merge", or a merge order naming the other pull request
+  ("merges after #123", "depends on owner/repo#45"). Fork and bot pull requests are never armed;
+  queue them by hand.
 
 ## Architecture map
 
