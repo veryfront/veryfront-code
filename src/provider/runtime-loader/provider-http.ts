@@ -619,6 +619,8 @@ const VERYFRONT_ERROR_INFO_DOMAIN = "veryfront.com";
  * The code of a gateway-originated refusal, wherever its envelope puts it: a
  * top-level `code` on the gateway's own routes, `error.code` in the OpenAI and
  * Anthropic envelopes, and a veryfront.com ErrorInfo `reason` in the Gemini one.
+ * The OpenAI and Anthropic `error.code` also carries relayed upstream codes, so
+ * only gateway-specific codes should be matched against it.
  */
 function readGatewayRefusalCode(context: ProviderErrorBodyContext): string | undefined {
   const topLevel = readOwnBodyField(context.parsedBody, "code");
