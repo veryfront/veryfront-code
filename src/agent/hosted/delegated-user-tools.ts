@@ -808,9 +808,10 @@ async function waitForApproval(
       return { status: "lost", approved: approvedAtMs !== undefined };
     }
     const now = clock.now();
+    // Once approved, the execution allowance runs from the approval, not the card's expiry.
     const waitEndsAtMs = approvedAtMs === undefined
       ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
-      : Math.max(decisionEndsAtMs, approvedAtMs) + APPROVAL_EXECUTION_WAIT_MS;
+      : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
     if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
     delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
   }
@@ -892,17 +893,18 @@ function checkFirstFailure(reason: string): Error {
 function agentCreateOutcome(
   input: AgentCreateInput,
   outcome: ApprovalOutcome,
+  toolName: string,
 ): AgentCreateExecuted | ToolApprovalRefusal {
   const target = `the agent "${input.id}" in project ${input.project_reference}`;
   if (outcome.status === "denied") {
-    const refusal = createToolApprovalRefusal("user_agent_create", "denied");
+    const refusal = createToolApprovalRefusal(toolName, "denied");
     return {
       ...refusal,
       message: `The person denied creating ${target}. Nothing was created. ${NO_RETRY}`,
     };
   }
   if (outcome.status === "expired") {
-    const refusal = createToolApprovalRefusal("user_agent_create", "expired");
+    const refusal = createToolApprovalRefusal(toolName, "expired");
     return {
       ...refusal,
       message:
@@ -961,6 +963,7 @@ async function createAgentWithApproval(
   input: AgentCreateInput,
   context: ToolExecutionContext | undefined,
   clock: ApprovalWaitClock,
+  toolName: string,
 ): Promise<AgentCreateExecuted | ToolApprovalRefusal> {
   const abortSignal = context?.abortSignal;
   const project = requirePathSegment(input.project_reference, "project_reference");
@@ -1006,7 +1009,7 @@ async function createAgentWithApproval(
     context,
     clock,
   );
-  return agentCreateOutcome(input, outcome);
+  return agentCreateOutcome(input, outcome, toolName);
 }
 
 /**
@@ -1180,16 +1183,38 @@ function createCapabilityTools(
       now: options.now ?? Date.now,
       sleep: options.sleep ?? ((ms, signal) => sleep(ms, signal)),
     };
-    tools.user_agent_create = tool<AgentCreateInput, unknown>({
+    // The name the call was made under: a refusal names `veryfront__user_agent_create`
+    // when a project tool took the bare name. The alias calls `execute` on its own
+    // copy, so `this.id` is that name, as for the factory's approval gate.
+    const callNames = new WeakMap<object, string>();
+    const definition = tool<AgentCreateInput, unknown>({
       id: "user_agent_create",
       description: AGENT_CREATE_DESCRIPTION,
       inputSchema: getAgentCreateSchema(),
       execute: (input, context) => {
         requireStillGranted("agents.create");
         requireStillGranted("approvals.read");
-        return createAgentWithApproval(api, input, context, clock);
+        const toolName = (context && callNames.get(context)) ?? "user_agent_create";
+        return createAgentWithApproval(api, input, context, clock, toolName);
       },
     });
+    const definitionExecute = definition.execute;
+    tools.user_agent_create = {
+      ...definition,
+      execute(
+        this: { id?: unknown } | undefined,
+        input: AgentCreateInput,
+        context?: ToolExecutionContext,
+      ) {
+        const toolName = typeof this?.id === "string" && this.id.length > 0
+          ? this.id
+          : "user_agent_create";
+        // A per-call view of the context that carries the name; reads fall through to it.
+        const callContext: ToolExecutionContext = Object.create(context ?? null);
+        callNames.set(callContext, toolName);
+        return definitionExecute.call(this, input, callContext);
+      },
+    };
   }
 
   return tools;

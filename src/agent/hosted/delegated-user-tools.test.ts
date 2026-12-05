@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withPlatformHostToolAliases } from "#veryfront/agent/platform-host-tools.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
 import {
   createHostedDelegatedUserApiClient,
@@ -1295,6 +1296,46 @@ describe("agent/hosted/delegated-user-tools user_agent_create", () => {
     assert(String(result.message).includes("Do not ask again or create the agent another way"));
     assertEquals(posts(calls).length, 1);
     assertEquals(reads(calls).length, 2);
+  });
+
+  it("names the alias it was called under in a refusal", async () => {
+    for (const outcome of ["denied", "expired"]) {
+      const { tools } = approvalApi([() => approvalStatus(outcome)]);
+      // A project tool took the bare name, so the platform tool runs as its alias.
+      const local = { user_agent_create: tools.user_agent_create! };
+      const aliased = withPlatformHostToolAliases(tools, local);
+      const alias = aliased.veryfront__user_agent_create as RunnableTool;
+      const result = await Promise.resolve(alias.execute(AGENT_INPUT, undefined)) as Record<
+        string,
+        unknown
+      >;
+      assertEquals([result.status, result.outcome], ["not_approved", outcome]);
+      assertEquals(result.tool, "veryfront__user_agent_create");
+
+      const bare = await execute(
+        approvalApi([() => approvalStatus(outcome)]).tools,
+        "user_agent_create",
+        AGENT_INPUT,
+      ) as Record<string, unknown>;
+      assertEquals(bare.tool, "user_agent_create");
+    }
+  });
+
+  it("runs the execution allowance from the approval, not the card's expiry", async () => {
+    // Approved one minute in, and the action never settles: the wait ends about
+    // 6 minutes after the approval, not 6 minutes after the 10 minute card's expiry.
+    let clockNow = () => START_MS;
+    const { clock, tools } = approvalApi([
+      () => approvalStatus(clockNow() < START_MS + 60_000 ? "pending" : "executing"),
+    ]);
+    clockNow = clock.now;
+    await assertRejects(
+      () => execute(tools, "user_agent_create", AGENT_INPUT),
+      Error,
+      "may or may not have been created",
+    );
+    const waited = clock.now() - START_MS;
+    assert(waited >= 7 * 60_000 && waited <= 7 * 60_000 + 30_000, String(waited));
   });
 
   it("returns an expired approval as not approved, and stops reading at the card's expiry", async () => {
