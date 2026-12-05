@@ -347,6 +347,45 @@ describe("verified hosted framework knowledge", () => {
       assertEquals(result, response);
     });
   });
+  it("returns the document passages the API sends for a body match", async () => {
+    const withPassage = {
+      ...response,
+      data: [{
+        ...response.data[0]!,
+        matched_fields: ["content"],
+        passages: [{ text: "Customers can return an item within 45 days of delivery." }],
+      }],
+    };
+    await withMockFetch(() => Promise.resolve(Response.json(withPassage)), async () => {
+      const claims = await verified();
+      const result = await runWithVerifiedHostedKnowledge(
+        claims,
+        () => tool().execute({ query: "returns" }),
+      );
+      assertEquals(result, withPassage);
+    });
+  });
+  it("refuses passages outside the bounded passage contract", async () => {
+    for (
+      const passages of [
+        [{ text: "x".repeat(301) }],
+        [{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }],
+        [{ text: "a", score: 1 }],
+      ]
+    ) {
+      const malformed = { ...response, data: [{ ...response.data[0]!, passages }] };
+      await withMockFetch(() => Promise.resolve(Response.json(malformed)), async () => {
+        await assertRejects(
+          () =>
+            verified().then((claims) =>
+              runWithVerifiedHostedKnowledge(claims, () => tool().execute({ query: "returns" }))
+            ),
+          Error,
+          "request failed (schema)",
+        );
+      });
+    }
+  });
   it("refuses cloned verification and wrong native token families before HTTP", async () => {
     await withMockFetch(() => {
       throw new Error("Unexpected HTTP");
