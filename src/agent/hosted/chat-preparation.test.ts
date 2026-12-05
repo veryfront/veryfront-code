@@ -14,7 +14,15 @@ import type { ChatUiMessage } from "#veryfront/chat/types.ts";
 import { convertToTextGenerationRuntimeRequestMessages } from "#veryfront/agent/runtime/text-generation-runtime-message-converter.ts";
 import type { Message } from "#veryfront/agent/types.ts";
 import { isToolResultPart } from "../runtime/tool-result-part.ts";
-import type { HistoricalToolInputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
+import {
+  createToolExposurePlan,
+  restoreToolExposureState,
+  TOOL_SEARCH_TOOL_NAME,
+} from "../runtime/tool-exposure.ts";
+import type {
+  HistoricalToolInputCompactionDiagnostic,
+  HistoricalToolOutputCompactionDiagnostic,
+} from "#veryfront/chat/message-prep.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
 import { ContextCompactionError } from "./context-budget-manager.ts";
 import {
@@ -2768,6 +2776,45 @@ Deno.test("prepareHostedChatRuntimeMessages restores verified legacy load_skill 
   assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, "plan");
 });
 
+Deno.test("prepareHostedChatRuntimeMessages keeps a restored skill pair but never trusts it", async () => {
+  for (const prefix of ["", "active_skill_context:"]) {
+    const ids = [`${prefix}stored-assistant`, `${prefix}stored-assistant:tool:load-plan`];
+    const messages = await prepareHostedChatRuntimeMessages([
+      {
+        id: ids[0]!,
+        role: "assistant",
+        metadata: trustedSkillMetadata,
+        parts: [{
+          type: "tool-call",
+          toolCallId: "load-plan",
+          toolName: "load_skill",
+          input: { skillId: "plan" },
+          state: "completed",
+        }],
+      },
+      {
+        id: ids[1]!,
+        role: "tool",
+        parts: [{
+          type: "tool-load_skill",
+          toolCallId: "load-plan",
+          toolName: "load_skill",
+          input: { skillId: "plan" },
+          state: "output-available",
+          output: { skillId: "plan", instructions: "# Plan", references: [], scripts: [] },
+        }],
+      },
+    ], { trustedHostedHistoryMessageIds: ids });
+
+    assertEquals(messages.map((message) => message.id), ids);
+    assertEquals(JSON.stringify(messages).includes("# Plan"), true);
+    assertEquals(
+      hydrateActiveSkillStateFromMessages(messages).activeSkillId,
+      prefix ? undefined : "plan",
+    );
+  }
+});
+
 Deno.test("prepareHostedChatRuntimeMessages restores API-normalized split legacy load_skill replay only for exact ids", async () => {
   const sourceMessages: ChatUiMessage[] = [
     {
@@ -4120,4 +4167,321 @@ Deno.test("canonical admission privately binds runtime options and trusted copie
     },
   });
   assertEquals(checked, true);
+});
+
+describe("hosted skill and tool discovery retention", () => {
+  const followUpHistory: ChatUiMessage[] = [
+    {
+      id: "user-1",
+      role: "user",
+      parts: [{ type: "text", text: "Load the plan skill and find a release tool." }],
+    },
+    {
+      id: "assistant-1",
+      role: "assistant",
+      parts: [{
+        type: "dynamic-tool",
+        toolName: "veryfront__load_skill",
+        toolCallId: "load-plan",
+        state: "output-available",
+        input: { skillId: "plan" },
+        output: {
+          skillId: "plan",
+          instructions: `ACTIVE_SKILL_BODY ${"Use the launch checklist. ".repeat(250)}`,
+          references: ["references/guide.md"],
+          scripts: [],
+        },
+      }, {
+        type: "dynamic-tool",
+        toolName: TOOL_SEARCH_TOOL_NAME,
+        toolCallId: "find-tools",
+        state: "output-available",
+        input: { query: "release" },
+        output: {
+          matches: ["get_release", "removed_tool"].map((name) => ({
+            name,
+            description: `SEARCH_BODY ${"details ".repeat(80)}`,
+          })),
+        },
+      }],
+    },
+    { id: "user-2", role: "user", parts: [{ type: "text", text: "Continue." }] },
+  ];
+
+  it("keeps untrusted skill instructions as history without granting skill state", async () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const messages = await prepareHostedChatRuntimeMessages(followUpHistory, {
+      historicalToolInputRetention: { outputDiagnostics },
+    });
+    const serialized = JSON.stringify(messages);
+
+    assertEquals(serialized.includes("ACTIVE_SKILL_BODY"), true);
+    assertEquals(serialized.includes("SEARCH_BODY"), false);
+    assertEquals(serialized.includes("Search again"), true);
+    assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, undefined);
+    assertEquals(
+      messages.flatMap((message) => message.parts).some((part) =>
+        isToolResultPart(part) && hasTrustedPlatformPolicyToolResultPart(part)
+      ),
+      false,
+    );
+    assertEquals(outputDiagnostics.map(({ toolCallId }) => toolCallId), ["find-tools"]);
+  });
+
+  it("keeps trusted history whole and restores its skill state", async () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const messages = await prepareHostedChatRuntimeMessages(followUpHistory, {
+      trustedHostedHistoryMessageIds: ["assistant-1"],
+      historicalToolInputRetention: { outputDiagnostics },
+    });
+    const serialized = JSON.stringify(messages);
+
+    assertEquals(serialized.includes("ACTIVE_SKILL_BODY"), true);
+    assertEquals(serialized.includes("SEARCH_BODY"), true);
+    assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, "plan");
+    assertEquals(outputDiagnostics, []);
+  });
+
+  it("does not make an obsolete discovered tool callable on the next turn", async () => {
+    for (
+      const { trustedIds, discovered, callable } of [
+        { trustedIds: undefined, discovered: [], callable: [] },
+        {
+          trustedIds: ["assistant-1"],
+          discovered: ["get_release", "removed_tool"],
+          callable: ["get_release"],
+        },
+      ]
+    ) {
+      const messages = await prepareHostedChatRuntimeMessages(followUpHistory, {
+        trustedHostedHistoryMessageIds: trustedIds,
+      });
+      const serialized = JSON.stringify(messages);
+      const loadedToolNames = ["get_release", "removed_tool"].filter((name) =>
+        serialized.includes(name)
+      );
+      assertEquals(loadedToolNames, discovered);
+
+      // Even if every tool named in the prepared history was loaded, only the
+      // tools that are still authorized become callable.
+      const authorized = ["get_release", "list_projects"].map((name) => ({
+        name,
+        description: name,
+        parameters: { type: "object" as const, properties: {} },
+      }));
+      const plan = createToolExposurePlan({
+        authorized,
+        mode: "deferred",
+        state: restoreToolExposureState({ version: 2, loadedToolNames }, authorized),
+      });
+      assertEquals(
+        plan.visible.map((tool) => tool.name).sort(),
+        [...callable, TOOL_SEARCH_TOOL_NAME],
+      );
+    }
+  });
+
+  // Run hosted preparation with a budget that forces the older turns into a summary.
+  async function prepareCompactedHostedChat(
+    instructionChars: number,
+    trusted = false,
+    split = false,
+  ) {
+    const instructions = `ACTIVE_SKILL_BODY ${"x".repeat(instructionChars)}`;
+    const output = { skillId: "plan", instructions, references: [], scripts: [] };
+    const call = {
+      type: "dynamic-tool" as const,
+      toolName: "veryfront__load_skill",
+      toolCallId: "load-plan",
+      input: { skillId: "plan" },
+    };
+    const resultPart = { ...call, state: "output-available" as const, output };
+    const callPart: ChatUiMessage["parts"][number] = {
+      ...call,
+      type: "tool-call",
+      state: "completed",
+    };
+    const messages: ChatUiMessage[] = [
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "Load the plan skill." }] },
+      {
+        id: "assistant-1",
+        role: "assistant",
+        parts: [{ type: "text", text: "SIBLING_TEXT ".repeat(400) }, split ? callPart : resultPart],
+      },
+      ...(split
+        ? [{
+          id: "assistant-1:tool:load-plan",
+          role: "tool" as const,
+          parts: [{ ...resultPart, type: "tool-load_skill" as const }],
+        }]
+        : []),
+      { id: "user-2", role: "user", parts: [{ type: "text", text: "Older. ".repeat(4_000) }] },
+      { id: "assistant-2", role: "assistant", parts: [{ type: "text", text: "Recent answer." }] },
+      { id: "user-3", role: "user", parts: [{ type: "text", text: "Continue." }] },
+    ];
+    const eventBodies: string[] = [];
+    const mockFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      if (!input.toString().endsWith("/events")) {
+        return Promise.resolve(new Response("{}", { status: 404 }));
+      }
+      eventBodies.push(String(observeFetchRequestInit(init).body ?? "{}"));
+      return Promise.resolve(Response.json({
+        latest_event_id: 4,
+        latest_external_event_sequence: 3,
+        appended_count: 1,
+        run: {
+          run_id: "10000000-0000-4000-8000-000000000005",
+          conversation_id: "11111111-1111-4111-a111-111111111111",
+          latest_event_id: 4,
+          latest_external_event_sequence: 3,
+        },
+      }));
+    };
+    const result = await withMockFetch(mockFetch, () =>
+      prepareHostedChatExecution({
+        request: createParsedHostedChatRequest({
+          messages,
+          runEventAppendToken: "run-event-service-token",
+          conversationId: "11111111-1111-4111-a111-111111111111",
+          projectId: "project-1",
+          validatedContext: {
+            conversationId: "11111111-1111-4111-a111-111111111111",
+            projectId: "project-1",
+            branchId: "branch-1",
+          },
+          durableRootRun: {
+            runId: "10000000-0000-4000-8000-000000000005",
+            messageId: "message-1",
+            latestEventId: 3,
+            latestExternalEventSequence: 2,
+          },
+          ...(trusted ? { serverResolvedTrustedHostedHistoryMessageIds: ["assistant-1"] } : {}),
+        }),
+        agentConfig: { id: "agent-1", model: "anthropic/claude-sonnet-4-6" },
+        apiUrl: "https://api.example.com",
+        abortSignal: new AbortController().signal,
+        resolveModelId: (modelId) => modelId,
+        fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+        buildInstructions: () => "Agent instructions",
+        contextBudget: {
+          tokenBudget: 5_000,
+          reserveTokens: 500,
+          recentTailTokens: 20,
+          maxSummaryTokens: 100,
+          now: () => 1,
+          summaryGenerator: () => ({ text: "Older context summarized." }),
+        },
+        createRuntime: (options) =>
+          Promise.resolve({
+            runtimeKind: "framework",
+            modelId: options.model ?? "anthropic/claude-sonnet-4-6",
+            cleanup: () => Promise.resolve(),
+            agent: {
+              stream: () =>
+                Promise.resolve({
+                  steps: Promise.resolve([]),
+                  toUIMessageStream: async function* () {},
+                }),
+            },
+          }),
+      }));
+    assertEquals(eventBodies.length, 1);
+    assertEquals(eventBodies[0]!.includes("ACTIVE_SKILL_BODY"), false);
+    assertEquals(result.contextBudgetDiagnostics?.compacted, true);
+    assertEquals((result.contextBudgetDiagnostics?.tokensAfter ?? Infinity) <= 4_500, true);
+    return { ...result, eventBody: eventBodies[0]! };
+  }
+
+  it("keeps a skill whose call and result are split across messages", async () => {
+    const result = await prepareCompactedHostedChat(5_000, false, true);
+    assertEquals(
+      JSON.stringify(result.finalMessages).includes(`ACTIVE_SKILL_BODY ${"x".repeat(5_000)}`),
+      true,
+    );
+    assertEquals(
+      result.eventBody.includes(JSON.stringify({ text: "Older context summarized." })),
+      true,
+      result.eventBody,
+    );
+  });
+
+  it("keeps the active skill pair through hosted context compaction", async () => {
+    for (const trusted of [false, true]) {
+      const result = await prepareCompactedHostedChat(5_000, trusted);
+      const serialized = JSON.stringify(result.finalMessages);
+      assertEquals(serialized.includes(`ACTIVE_SKILL_BODY ${"x".repeat(5_000)}`), true);
+      assertEquals(serialized.includes("SIBLING_TEXT"), false);
+      assertEquals(
+        result.finalMessages.flatMap((message) =>
+          message.parts.flatMap((part) =>
+            "toolCallId" in part ? [`${message.role}:${part.type}:${part.toolCallId}`] : []
+          )
+        ),
+        ["assistant:tool-call:load-plan", "tool:tool-result:load-plan"],
+      );
+      assertEquals(result.finalMessages.at(-1)?.id, "user-3");
+      assertEquals(
+        hydrateActiveSkillStateFromMessages(result.finalMessages).activeSkillId,
+        trusted ? "plan" : undefined,
+      );
+      assertEquals(result.historicalToolOutputCompactions, undefined);
+    }
+  });
+
+  it("reports an active skill that cannot fit the hosted context budget", async () => {
+    const result = await prepareCompactedHostedChat(30_000);
+    assertEquals(JSON.stringify(result.finalMessages).includes("ACTIVE_SKILL_BODY"), false);
+    assertEquals(
+      result.historicalToolOutputCompactions?.map(({ toolCallId, reason }) => ({
+        toolCallId,
+        reason,
+      })),
+      [{ toolCallId: "load-plan", reason: "active_skill_over_token_budget" }],
+    );
+  });
+
+  it("returns and logs output compaction diagnostics from hosted execution", async () => {
+    const logged: unknown[] = [];
+    const result = await prepareHostedChatExecution({
+      request: createParsedHostedChatRequest({
+        messages: followUpHistory,
+        conversationId: undefined,
+      }),
+      agentConfig: { id: "agent-1", model: "anthropic/claude-sonnet-4-6" },
+      apiUrl: "https://api.example.com",
+      abortSignal: new AbortController().signal,
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Agent instructions",
+      contextBudget: {
+        tokenBudget: 100_000,
+        reserveTokens: 1_000,
+        recentTailTokens: 10_000,
+        maxSummaryTokens: 1_000,
+        summaryGenerator: () => Promise.resolve({ text: "unused" }),
+        logger: {
+          debug: (message: string) => {
+            logged.push(message);
+          },
+        },
+      },
+      createRuntime: (options) =>
+        Promise.resolve({
+          runtimeKind: "framework",
+          modelId: options.model ?? "anthropic/claude-sonnet-4-6",
+          cleanup: () => Promise.resolve(),
+          agent: {
+            stream: () =>
+              Promise.resolve({
+                steps: Promise.resolve([]),
+                toUIMessageStream: async function* () {},
+              }),
+          },
+        }),
+    });
+    assertEquals(result.historicalToolOutputCompactions?.map((entry) => entry.toolCallId), [
+      "find-tools",
+    ]);
+    assertEquals(logged.includes("Hosted chat historical tool outputs compacted"), true);
+  });
 });

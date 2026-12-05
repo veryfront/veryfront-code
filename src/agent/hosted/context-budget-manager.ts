@@ -1,11 +1,14 @@
 import {
   estimateMessageTokenBreakdown,
   estimateTokens,
+  type HistoricalToolOutputCompactionDiagnostic,
   type MessageTokenBreakdown,
 } from "../../chat/message-prep.ts";
 import { defineSchema } from "../../schemas/index.ts";
 import type { InferSchema } from "../../extensions/schema/index.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
+import { restoreActiveSkillPair } from "./active-skill-context.ts";
 
 export const AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE = "AGENT_RUN_CONTEXT_COMPACTED" as const;
 
@@ -109,6 +112,8 @@ export type ContextBudgetManagerResult = {
   messages: AgentRuntimeMessage[];
   eventPayload?: ContextCompactionEventPayload;
   diagnostics: ContextBudgetDiagnostics;
+  /** Set when compaction removed the active skill instructions. */
+  droppedActiveSkill?: HistoricalToolOutputCompactionDiagnostic;
 };
 
 export class ContextCompactionError extends Error {
@@ -291,6 +296,26 @@ function expandTailForDependencies(
   }
 }
 
+/**
+ * Move a tail that starts at a restored skill message past the restored pair. Replay
+ * cannot anchor there, because the copies are not stored. The pair is then restored again.
+ */
+function skipRestoredSkillMessages(
+  messages: readonly AgentRuntimeMessage[],
+  initialStartIndex: number,
+): number {
+  const isRestored = (index: number): boolean => {
+    const message = messages[index];
+    return message !== undefined && isActiveSkillContextId(message.id);
+  };
+  let startIndex = initialStartIndex;
+  while (isRestored(startIndex)) startIndex++;
+  if (startIndex < messages.length) return startIndex;
+  startIndex = initialStartIndex;
+  while (startIndex > 0 && isRestored(startIndex)) startIndex--;
+  return startIndex;
+}
+
 function createSyntheticSummaryMessage(input: {
   text: string;
   firstKeptEntryId: string;
@@ -365,10 +390,9 @@ function selectRetainedTail(
     messages,
     initialTailStartIndex,
   );
-  let tailStartIndex = expandTailForDependencies(
+  let tailStartIndex = skipRestoredSkillMessages(
     messages,
-    conversationTailStartIndex,
-    options.atomicMessageIds,
+    expandTailForDependencies(messages, conversationTailStartIndex, options.atomicMessageIds),
   );
   const latestUserIndex = findLatestUserMessageIndex(messages);
   let preservedRequest: AgentRuntimeMessage | undefined;
@@ -394,10 +418,9 @@ function selectRetainedTail(
       boundedStart = index;
       if (tailTokens >= options.recentTailTokens) break;
     }
-    const boundedTailStart = expandTailForDependencies(
+    const boundedTailStart = skipRestoredSkillMessages(
       messages,
-      boundedStart,
-      options.atomicMessageIds,
+      expandTailForDependencies(messages, boundedStart, options.atomicMessageIds),
     );
     if (boundedTailStart > latestUserIndex && messages[latestUserIndex]?.role === "user") {
       tailStartIndex = boundedTailStart;
@@ -487,7 +510,14 @@ export async function applyContextBudget(
     firstKeptEntryId,
     timestamp: options.now?.() ?? Date.now(),
   });
-  const compactedMessages = [summaryMessage, ...retainedMessages];
+  const { messages: compactedMessages, droppedActiveSkill } = restoreActiveSkillPair({
+    messages,
+    tailStartIndex,
+    summaryMessage,
+    retainedMessages,
+    preservedRequest,
+    usableBudget,
+  });
   const tokensAfter = getMessageListTokens(compactedMessages);
   const afterBreakdown = estimateMessageTokenBreakdown(compactedMessages);
   if (tokensAfter > usableBudget) {
@@ -509,6 +539,7 @@ export async function applyContextBudget(
   return {
     messages: compactedMessages,
     eventPayload,
+    ...(droppedActiveSkill ? { droppedActiveSkill } : {}),
     diagnostics: {
       compacted: true,
       tokensBefore,
