@@ -164,8 +164,9 @@ function canEnterSourceContext(ctx: unknown): boolean {
 /**
  * Account-agent publication protocol this runtime implements for a project.
  *
- * Version 2 adds single-use dispatch admission. It is served only by a runtime
- * an operator pinned to one tenant project, for that project: the runtime
+ * Version 2 adds single-use dispatch admission. It is served by a runtime an
+ * operator pinned to one tenant project, for that project only, or by an
+ * unpinned runtime whose operator opted in to shared account agents. The runtime
  * claims the admission before running a published agent, and the request's
  * multi-project filesystem can load the agent's pinned release, including
  * another project's. It must also hold the host's explicit project code grant,
@@ -175,16 +176,19 @@ function canEnterSourceContext(ctx: unknown): boolean {
  *
  * The capabilities report and the stream handler's claim both use this
  * predicate, so a runtime never reports version 2 without claiming. The pin is
- * the context's own `dedicatedProjectId`, fixed when the server starts.
+ * the context's own `dedicatedProjectId` and the opt-in its own
+ * `sharedAccountAgents`, both fixed when the server starts. A pin always wins.
  */
 export function servesAccountAgentProtocolV2(
   ctx: unknown,
   projectId: string | undefined,
 ): boolean {
+  if (typeof projectId !== "string") return false;
   const pin = ownValue(ctx, "dedicatedProjectId");
-  return typeof pin === "string" && typeof projectId === "string" &&
-    hostApply(hostToLowerCase, projectId, []) === pin &&
-    isExplicitHostProjectCodeExecutionAllowed(ctx) && canEnterSourceContext(ctx);
+  const served = pin === undefined
+    ? ownValue(ctx, "sharedAccountAgents") === true
+    : typeof pin === "string" && hostApply(hostToLowerCase, projectId, []) === pin;
+  return served && isExplicitHostProjectCodeExecutionAllowed(ctx) && canEnterSourceContext(ctx);
 }
 
 export type ClaimRunAdmission = typeof claimManagedBrokerAdmission;

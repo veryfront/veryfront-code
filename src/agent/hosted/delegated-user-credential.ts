@@ -33,13 +33,24 @@ export const DEFAULT_DELEGATED_GRANT_RENEWAL_PATH = "/runs/{run_id}/delegated-gr
 
 const RUN_ID_PLACEHOLDER = "{run_id}";
 const MAX_RENEWAL_RESPONSE_BYTES = 32 * 1024;
-/** Renew this long before a known expiry, so a call in flight stays valid. */
-const RENEWAL_LEEWAY_MS = 60_000;
+/**
+ * Renew this long before the expiry. The API refuses to exchange an expired
+ * grant, so the exchange must happen while the grant is still live.
+ */
+const RENEWAL_LEEWAY_MS = 120_000;
+/** A grant is a compact JWT; anything longer than this is not decoded for its claims. */
+const MAX_GRANT_PAYLOAD_CHARS = 16 * 1024;
+/** RFC 9396 `type` of the grant's one `authorization_details` entry. */
+const DELEGATED_ACTIONS_DETAILS_TYPE = "veryfront_delegated_actions";
+/** A capability name is short; anything else in `actions` is not one. */
+const MAX_CAPABILITY_CHARS = 64;
 /** A renewal is shared by every client of the run, so it has its own deadline. */
 const RENEWAL_TIMEOUT_MS = 30_000;
 
 const apply = Reflect.apply;
 const ObjectFreeze = Object.freeze;
+const ArrayIsArray = Array.isArray;
+const JSONStringify = JSON.stringify;
 const ObjectHasOwn = Object.hasOwn;
 const NativeFetch = globalThis.fetch;
 const NativeTypeError = TypeError;
@@ -52,7 +63,17 @@ const HeadersSet = Headers.prototype.set;
 const HeadersDelete = Headers.prototype.delete;
 const StringIncludes = String.prototype.includes;
 const StringSplit = String.prototype.split;
+const StringReplaceAll = String.prototype.replaceAll;
+const StringPadEnd = String.prototype.padEnd;
+const NativeAtob = globalThis.atob;
+const MathCeil = Math.ceil;
 const ArrayJoin = Array.prototype.join;
+const ArrayIncludes = Array.prototype.includes;
+const RegExpTest = RegExp.prototype.test;
+const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
+const MAX_IDEMPOTENCY_KEY_CHARS = 255;
+/** The only methods the JSON write helper sends. */
+const JSON_WRITE_METHODS: readonly string[] = ObjectFreeze(["POST", "PATCH", "PUT"]);
 const AbortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!
   .get!;
 const ResponseStatusGetter = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
@@ -69,7 +90,13 @@ const PromiseThen = Promise.prototype.then;
 type DelegatedUserGrant = {
   token: string;
   readonly runId: string;
-  /** Known only after a renewal that reported it. */
+  /**
+   * The run invocation token. The API accepts it for the renewal exchange for
+   * as long as the run is live, so a renewal never depends on the grant it
+   * replaces. Undefined when the caller bound none: the grant renews itself.
+   */
+  readonly renewalCredential: string | undefined;
+  /** Read from the grant's own `exp` claim, then from each renewal. */
   expiresAtMs: number | undefined;
   /** False once the API answered that it has no renewal route. */
   renewalAvailable: boolean;
@@ -87,17 +114,103 @@ export function requireDelegatedUserToken(value: unknown): string {
   return requireInferenceProviderCredential(value, "Delegated user token header");
 }
 
-/** @internal Bind a control-plane delegated user grant without exposing it on the request. */
+/**
+ * Decode a grant's JWT payload without checking the signature. Callers use
+ * the claims only for timing and presence; the API verifies the grant on
+ * every call. Anything that is not a compact JWT with an object payload has
+ * no claims.
+ */
+function readGrantClaims(token: string): object | undefined {
+  try {
+    const segments = apply(StringSplit, token, ["."]) as string[];
+    if (segments.length !== 3) return undefined;
+    const payload = segments[1]!;
+    if (payload.length === 0 || payload.length > MAX_GRANT_PAYLOAD_CHARS) return undefined;
+    const base64 = apply(StringReplaceAll, apply(StringReplaceAll, payload, ["-", "+"]), [
+      "_",
+      "/",
+    ]) as string;
+    const padded = apply(StringPadEnd, base64, [MathCeil(base64.length / 4) * 4, "="]) as string;
+    const claims: unknown = privateJsonParse(NativeAtob(padded));
+    return typeof claims === "object" && claims !== null ? claims : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownClaim(source: unknown, key: string): unknown {
+  if (typeof source !== "object" || source === null) return undefined;
+  return apply(ObjectHasOwn, undefined, [source, key])
+    ? (source as Record<string, unknown>)[key]
+    : undefined;
+}
+
+/**
+ * Read `exp` from a grant's JWT payload. The value only times the next
+ * renewal. A grant that is not a JWT, or has no usable `exp`, has no known
+ * expiry.
+ */
+function readGrantExpiryMs(token: string): number | undefined {
+  const exp = ownClaim(readGrantClaims(token), "exp");
+  // `exp` is unix seconds.
+  return typeof exp === "number" && NumberIsFinite(exp) && exp > 0 ? exp * 1000 : undefined;
+}
+
+const NO_CAPABILITIES: readonly string[] = ObjectFreeze([]);
+
+/**
+ * Read the capabilities a grant names in its RFC 9396 `authorization_details`
+ * (one `veryfront_delegated_actions` entry whose `actions` lists them). The
+ * signature is not checked: the list only decides which tools a run offers,
+ * and the API checks the capability of every call. A grant that is not a JWT,
+ * or names no such entry, has none.
+ */
+function readGrantCapabilities(token: string): readonly string[] {
+  const details = ownClaim(readGrantClaims(token), "authorization_details");
+  if (!ArrayIsArray(details) || details.length !== 1) return NO_CAPABILITIES;
+  const entry: unknown = details[0];
+  if (ownClaim(entry, "type") !== DELEGATED_ACTIONS_DETAILS_TYPE) return NO_CAPABILITIES;
+  const actions = ownClaim(entry, "actions");
+  if (!ArrayIsArray(actions)) return NO_CAPABILITIES;
+  const capabilities: string[] = [];
+  for (let index = 0; index < actions.length; index++) {
+    const action: unknown = actions[index];
+    if (
+      typeof action === "string" && action.length > 0 && action.length <= MAX_CAPABILITY_CHARS
+    ) {
+      capabilities[capabilities.length] = action;
+    }
+  }
+  return ObjectFreeze(capabilities);
+}
+
+function readRenewalCredential(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  try {
+    return requireInferenceProviderCredential(value, "Run invocation token");
+  } catch {
+    // An unusable run token is not sent. The grant renews itself instead.
+    return undefined;
+  }
+}
+
+/**
+ * @internal Bind a control-plane delegated user grant without exposing it on
+ * the request. `renewalCredential` is the run invocation token, which the
+ * renewal route accepts while the run is live.
+ */
 export function registerHostedDelegatedUserCredential(
   request: ParsedHostedChatRequest,
   credential: string | undefined,
   runId: string | undefined,
+  renewalCredential?: string,
 ): void {
   if (!credential || !runId) return;
   delegatedUserGrants.set(request, {
     token: credential,
     runId,
-    expiresAtMs: undefined,
+    renewalCredential: readRenewalCredential(renewalCredential),
+    expiresAtMs: readGrantExpiryMs(credential),
     renewalAvailable: true,
     renewing: undefined,
   });
@@ -120,16 +233,55 @@ export type HostedDelegatedUserApiRequestInit = {
   signal?: AbortSignal;
 };
 
+/** A JSON write the delegated API client sends. */
+export type HostedDelegatedUserApiJsonWrite = {
+  method: "POST" | "PATCH" | "PUT";
+  /** Serialized once, before the grant enters any request. */
+  body: unknown;
+  /**
+   * Sent as `Idempotency-Key` on every attempt, the 401 retry included. Use
+   * one per change for routes whose contract requires it.
+   */
+  idempotencyKey?: string;
+  /**
+   * Sent as `x-veryfront-tool-call-id` on every attempt: the tool call the
+   * change is made for, so the API can name it on an approval card.
+   */
+  toolCallId?: string;
+  signal?: AbortSignal;
+};
+
+/** Header that names the tool call a delegated change is made for. */
+export const DELEGATED_TOOL_CALL_ID_HEADER = "x-veryfront-tool-call-id";
+
 /** The only reader of a run's delegated user grant. */
 export type HostedDelegatedUserApiClient = Readonly<{
   /**
    * Call the Veryfront API as the person the run acts for. `path` is resolved
    * against the configured API base URL; another origin is refused. A 401 is
-   * retried once after a successful renewal.
+   * retried once after a successful renewal. A grant that names its expiry
+   * is renewed about 2 minutes before it, ahead of the call.
    */
   request(path: string, init?: HostedDelegatedUserApiRequestInit): Promise<Response>;
+  /**
+   * Send a JSON `POST` or `PATCH` as the person. The body is serialized once,
+   * here, before the grant exists in any request, and the bytes are sent with
+   * `Content-Type: application/json` through {@link request}, so the 401 retry
+   * replays the same method and bytes.
+   */
+  sendJson(path: string, write: HostedDelegatedUserApiJsonWrite): Promise<Response>;
+  /**
+   * The capabilities the current grant names, decoded without verification.
+   * Use them only to decide which tools to offer: the API checks every call.
+   */
+  capabilities(): readonly string[];
   /** Exchange the grant for a fresh one. Concurrent calls share one exchange. */
   renew(): Promise<HostedDelegatedGrantRenewalResult>;
+  /**
+   * The run the grant acts for, as the control plane named it. Not a
+   * credential: it builds the run's own API paths, such as its approvals.
+   */
+  readonly runId: string;
 }>;
 
 /** Options accepted by {@link createHostedDelegatedUserApiClient}. */
@@ -204,6 +356,16 @@ function statusOf(response: Response): number {
 }
 
 /**
+ * @internal The status of a response from the delegated API client, read
+ * through the native getter captured at load. A replaced
+ * `Response.prototype.status` cannot make a refused change look applied, or
+ * an applied one look refused.
+ */
+export function delegatedResponseStatus(response: Response): number {
+  return statusOf(response);
+}
+
+/**
  * Start cancelling a response body without waiting for it: a stream whose
  * cancellation never settles must not hold up the call.
  */
@@ -214,6 +376,22 @@ function discardBody(response: Response): void {
   // is ignored here.
   const cancelled = apply(ReadableStreamCancel, body, []) as Promise<void>;
   void apply(PromiseThen, cancelled, [undefined, ignoreRejection]);
+}
+
+/** The runtime's tool call ids run up to 256 characters (`ag-ui-contract.ts`). */
+const MAX_TOOL_CALL_ID_CHARS = 256;
+
+/** Whether a tool call id can go in a header as it is. */
+export function isToolCallIdHeaderValue(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= MAX_TOOL_CALL_ID_CHARS &&
+    apply(RegExpTest, VISIBLE_ASCII, [value]) as boolean;
+}
+
+function isShortVisibleAscii(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= MAX_IDEMPOTENCY_KEY_CHARS &&
+    apply(RegExpTest, VISIBLE_ASCII, [value]) as boolean;
 }
 
 function ignoreRejection(): void {
@@ -300,6 +478,7 @@ export function createHostedDelegatedUserApiClient(
     url: string,
     snapshot: DelegatedRequestSnapshot,
     signal: AbortSignal | undefined,
+    bearer: string = grant.token,
   ): Promise<Response> => {
     // The snapshot is native Headers, copied through captured intrinsics: no
     // caller code runs from here until fetch.
@@ -309,7 +488,7 @@ export function createHostedDelegatedUserApiClient(
     assertNativeRequestProcessing();
     // The grant is the only authority on this request, whatever the caller set.
     apply(HeadersDelete, headers, [DELEGATED_USER_TOKEN_HEADER]);
-    apply(HeadersSet, headers, ["Authorization", `Bearer ${grant.token}`]);
+    apply(HeadersSet, headers, ["Authorization", `Bearer ${bearer}`]);
     apply(HeadersSet, headers, ["Cache-Control", "no-store"]);
     const requestInit = createNativeRequestInit(undefined, {
       method: snapshot.method,
@@ -331,7 +510,15 @@ export function createHostedDelegatedUserApiClient(
     const deadline = apply(AbortSignalTimeout, AbortSignal, [RENEWAL_TIMEOUT_MS]) as AbortSignal;
     let response: Response;
     try {
-      response = await send(renewalUrl, renewalRequest, deadline);
+      // The run invocation token stays valid for the whole run, so the
+      // exchange does not depend on the grant it replaces. `renewalUrl` is on
+      // the API origin, the only place either credential goes.
+      response = await send(
+        renewalUrl,
+        renewalRequest,
+        deadline,
+        grant.renewalCredential ?? grant.token,
+      );
     } catch {
       return "rejected";
     }
@@ -359,7 +546,7 @@ export function createHostedDelegatedUserApiClient(
     }
     if (renewed === undefined) return "rejected";
     grant.token = renewed.token;
-    grant.expiresAtMs = renewed.expiresAtMs;
+    grant.expiresAtMs = renewed.expiresAtMs ?? readGrantExpiryMs(renewed.token);
     return "renewed";
   };
 
@@ -377,58 +564,124 @@ export function createHostedDelegatedUserApiClient(
     return runSignal === undefined ? grant.renewing : awaitUnlessAborted(grant.renewing, runSignal);
   };
 
+  const requestAsPerson = async (
+    path: string,
+    init: HostedDelegatedUserApiRequestInit = {},
+  ): Promise<Response> => {
+    assertActive();
+    // Each field is read exactly once, here, before the grant enters any
+    // headers. Nothing below touches `init` again.
+    const callerMethod: unknown = init.method;
+    const callerHeaders = init.headers;
+    const callerBody: unknown = init.body;
+    const callerSignal = init.signal;
+    const snapshot = snapshotRequest(callerMethod, callerHeaders, callerBody);
+    const url = resolveApiUrl(path);
+    // Ending the run cancels the call even when the caller passed its own signal.
+    const signal = callerSignal === undefined || runSignal === undefined
+      ? callerSignal ?? runSignal
+      : apply(AbortSignalAny, AbortSignal, [[callerSignal, runSignal]]) as AbortSignal;
+    // A cancelled call neither starts a renewal nor waits for one.
+    // A renewal may be shared with clients of other runs, so this one stops
+    // waiting when its own run ends too.
+    const renewForCall = (): Promise<HostedDelegatedGrantRenewalResult> => {
+      if (signal === undefined) return renew();
+      if (isAborted(signal)) {
+        return PromiseReject(apply(AbortSignalReasonGetter, signal, []));
+      }
+      return awaitUnlessAborted(renew(), signal);
+    };
+    // Renew before the grant expires, never after: the API refuses to
+    // exchange an expired grant, and a 401 is too late to learn the expiry.
+    let renewalRefusedForCall = false;
+    if (grant.expiresAtMs !== undefined && now() >= grant.expiresAtMs - RENEWAL_LEEWAY_MS) {
+      renewalRefusedForCall = await renewForCall() === "rejected";
+      assertActive();
+    }
+    const sentToken = grant.token;
+    const response = await send(url, snapshot, signal);
+    if (statusOf(response) !== 401) return response;
+    // The API just refused to renew for this call. Asking again cannot help.
+    if (renewalRefusedForCall && grant.token === sentToken) return response;
+    // Another call may have renewed since this one was sent. Renewing again
+    // could invalidate the grant that call is now using.
+    if (grant.token === sentToken) {
+      let renewal: HostedDelegatedGrantRenewalResult;
+      try {
+        renewal = await renewForCall();
+      } catch (error) {
+        discardBody(response);
+        throw error;
+      }
+      if (renewal !== "renewed") return response;
+    }
+    assertActive();
+    discardBody(response);
+    // The retry replays the snapshot, never the caller's object.
+    return await send(url, snapshot, signal);
+  };
+
+  const sendJson = (path: string, write: HostedDelegatedUserApiJsonWrite): Promise<Response> => {
+    // Each field is read exactly once, before the grant enters any headers.
+    const method: unknown = write.method;
+    const value: unknown = write.body;
+    const idempotencyKey: unknown = write.idempotencyKey;
+    const toolCallId: unknown = write.toolCallId;
+    const signal = write.signal;
+    if (idempotencyKey !== undefined && !isShortVisibleAscii(idempotencyKey)) {
+      return PromiseReject(
+        new NativeTypeError("Delegated API idempotency key must be short visible ASCII"),
+      );
+    }
+    if (toolCallId !== undefined && !isToolCallIdHeaderValue(toolCallId)) {
+      return PromiseReject(
+        new NativeTypeError("Delegated API tool call id must be short visible ASCII"),
+      );
+    }
+    if (typeof method !== "string" || !apply(ArrayIncludes, JSON_WRITE_METHODS, [method])) {
+      return PromiseReject(
+        new NativeTypeError("Delegated API JSON write method must be POST, PATCH or PUT"),
+      );
+    }
+    let body: unknown;
+    try {
+      // Runs any caller toJSON here, with no grant in reach.
+      body = JSONStringify(value);
+    } catch {
+      return PromiseReject(new NativeTypeError("Delegated API JSON write body is not JSON"));
+    }
+    if (typeof body !== "string") {
+      return PromiseReject(new NativeTypeError("Delegated API JSON write body is not JSON"));
+    }
+    return requestAsPerson(path, {
+      method,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...(idempotencyKey === undefined ? {} : { "Idempotency-Key": idempotencyKey }),
+        ...(toolCallId === undefined ? {} : { [DELEGATED_TOOL_CALL_ID_HEADER]: toolCallId }),
+      },
+      body,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  };
+
+  let capabilitiesToken: string | undefined;
+  let capabilitiesOfToken: readonly string[] = NO_CAPABILITIES;
+  const capabilities = (): readonly string[] => {
+    const token = grant.token;
+    if (token !== capabilitiesToken) {
+      capabilitiesOfToken = readGrantCapabilities(token);
+      capabilitiesToken = token;
+    }
+    return capabilitiesOfToken;
+  };
+
   return ObjectFreeze({
-    async request(
-      path: string,
-      init: HostedDelegatedUserApiRequestInit = {},
-    ): Promise<Response> {
-      assertActive();
-      // Each field is read exactly once, here, before the grant enters any
-      // headers. Nothing below touches `init` again.
-      const callerMethod: unknown = init.method;
-      const callerHeaders = init.headers;
-      const callerBody: unknown = init.body;
-      const callerSignal = init.signal;
-      const snapshot = snapshotRequest(callerMethod, callerHeaders, callerBody);
-      const url = resolveApiUrl(path);
-      // Ending the run cancels the call even when the caller passed its own signal.
-      const signal = callerSignal === undefined || runSignal === undefined
-        ? callerSignal ?? runSignal
-        : apply(AbortSignalAny, AbortSignal, [[callerSignal, runSignal]]) as AbortSignal;
-      // A cancelled call neither starts a renewal nor waits for one.
-      // A renewal may be shared with clients of other runs, so this one stops
-      // waiting when its own run ends too.
-      const renewForCall = (): Promise<HostedDelegatedGrantRenewalResult> => {
-        if (signal === undefined) return renew();
-        if (isAborted(signal)) {
-          return PromiseReject(apply(AbortSignalReasonGetter, signal, []));
-        }
-        return awaitUnlessAborted(renew(), signal);
-      };
-      if (grant.expiresAtMs !== undefined && now() >= grant.expiresAtMs - RENEWAL_LEEWAY_MS) {
-        await renewForCall();
-        assertActive();
-      }
-      const sentToken = grant.token;
-      const response = await send(url, snapshot, signal);
-      if (statusOf(response) !== 401) return response;
-      // Another call may have renewed since this one was sent. Renewing again
-      // could invalidate the grant that call is now using.
-      if (grant.token === sentToken) {
-        let renewal: HostedDelegatedGrantRenewalResult;
-        try {
-          renewal = await renewForCall();
-        } catch (error) {
-          discardBody(response);
-          throw error;
-        }
-        if (renewal !== "renewed") return response;
-      }
-      assertActive();
-      discardBody(response);
-      // The retry replays the snapshot, never the caller's object.
-      return await send(url, snapshot, signal);
-    },
+    request: requestAsPerson,
+    sendJson,
+    capabilities,
     renew,
+    runId: grant.runId,
   });
 }

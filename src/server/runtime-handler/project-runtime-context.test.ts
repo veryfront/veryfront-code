@@ -1497,6 +1497,7 @@ describe("resolveProjectRuntimeContext", () => {
     const standaloneProduction = await resolveProjectRuntimeContext(makeRuntimeContextInput({
       isProxyMode: false,
       dedicatedProjectId: "10000000-1000-4000-8000-10000000000a",
+      sharedAccountAgents: true,
       allowHostProjectCodeExecution: true,
       defaultEnvironment: "production",
       projectIdentity: {
@@ -1518,6 +1519,7 @@ describe("resolveProjectRuntimeContext", () => {
       standaloneProduction.handlerContext.dedicatedProjectId,
       "10000000-1000-4000-8000-10000000000a",
     );
+    assertEquals(standaloneProduction.handlerContext.sharedAccountAgents, true);
     assertEquals(
       standaloneProduction.handlerContext.allowHostProjectCodeExecution,
       true,

@@ -12,6 +12,7 @@ import { FakeTime } from "#std/testing/time";
 import { NETWORK_ERROR } from "#veryfront/errors";
 import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
 import {
+  type AgentServiceRegistrationCapabilities,
   type AgentServiceRegistrationLogger,
   createAgentServiceRegistrationLifecycle,
   heartbeatRetrySchedule,
@@ -561,9 +562,23 @@ describe("agent/agent-service-registration", () => {
       runtime: "node",
       region: "iad",
       // The control plane mints a delegated user grant only for a runtime
-      // that advertises it can keep the grant sealed.
-      capabilities: { "delegated_user_token": true },
+      // that advertises it can keep the grant sealed, and its writes and
+      // approvals only for a runtime whose tools wait on the approval card.
+      capabilities: { "delegated_user_token": true, "delegated_user_approvals": true },
     });
+  });
+
+  it("keeps a token-only capability object a valid registration shape", () => {
+    // Callers that built the shape before the approval capability still type-check.
+    const tokenOnly: AgentServiceRegistrationCapabilities = { delegated_user_token: true };
+    const both: AgentServiceRegistrationCapabilities = {
+      delegated_user_token: true,
+      delegated_user_approvals: true,
+    };
+    assertEquals([tokenOnly.delegated_user_approvals, both.delegated_user_approvals], [
+      undefined,
+      true,
+    ]);
   });
 });
 

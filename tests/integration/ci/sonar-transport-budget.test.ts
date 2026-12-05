@@ -29,3 +29,22 @@ it("full-report socket waits cannot preempt the configured response budget", asy
     "A shorter default socket wait would cut off the full-report response budget",
   );
 });
+
+it("full scans give the provisioned scanner engine more than the default heap", async () => {
+  const text = await Deno.readTextFile(
+    new URL("../../../sonar-project.properties", import.meta.url),
+  );
+  const entries = [...text.matchAll(/^([^#!\s][^=]*)=(.*)$/gm)].filter((entry) =>
+    entry[1]?.trim() === "sonar.scanner.javaOpts"
+  );
+  const options = entries.at(-1)?.[2]?.trim().split(/\s+/) ?? [];
+  const heaps = options.filter((option) => option.startsWith("-Xmx"));
+  assert(heaps.length === 1, "sonar.scanner.javaOpts must set exactly one -Xmx");
+  const match = /^-Xmx(\d+)([gGmM])$/.exec(heaps[0]!);
+  assert(match, "The engine heap must be a whole number of MiB or GiB");
+  const mib = Number(match[1]) * (match[2]!.toLowerCase() === "g" ? 1024 : 1);
+  // The JVM default is a quarter of a 16 GiB hosted runner; main scans ran out
+  // of heap there. Stay below the runner's memory so the Node analyzer fits.
+  assert(mib > 4096, "The scanner engine needs more than the 4 GiB default heap");
+  assert(mib <= 10240, "The scanner engine heap must leave memory for the Node analyzer");
+});

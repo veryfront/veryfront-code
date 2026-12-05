@@ -1376,6 +1376,106 @@ Deno.test("prepareHostedChatRuntimeToolAssembly supplies authored framework know
   assertEquals(toolAssembly.toolLoadingMode, "deferred");
   assertEquals(toolAssembly.remoteToolNames.includes("veryfront__search_knowledge"), true);
   assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), true);
+  assertEquals(taskContext.availableToolNames, [
+    "veryfront__search_knowledge",
+    "veryfront__tool_search",
+  ]);
+});
+
+Deno.test("prepareHostedChatRuntimeToolAssembly shows authorized knowledge search on the first deferred step", async () => {
+  const scenarios = [
+    { name: "knowledge enabled", knowledge: "knowledge/**/*.md", expected: true },
+    { name: "knowledge disabled", knowledge: undefined, expected: false },
+    {
+      name: "knowledge denied",
+      knowledge: "knowledge/**/*.md",
+      deniedToolNames: ["veryfront__search_knowledge"],
+      expected: false,
+    },
+    {
+      name: "knowledge outside the allowed tools",
+      knowledge: "knowledge/**/*.md",
+      allowedToolNames: ["veryfront__create_file"],
+      expected: false,
+    },
+  ] as const;
+
+  for (const scenario of scenarios) {
+    const taskContext: HostedChatRuntimeToolAssemblyContext = {
+      authToken: "token",
+      projectId: "project-1",
+      model: "anthropic/claude-sonnet-4-6",
+    };
+    const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      taskContext,
+      instructions: "Base instructions",
+      localTools: {},
+      apiUrl: "https://api.example.com",
+      apiMcpUrl: "https://api.example.com/mcp",
+      allowedToolNames: "allowedToolNames" in scenario ? scenario.allowedToolNames : null,
+      ...("deniedToolNames" in scenario ? { deniedToolNames: [...scenario.deniedToolNames] } : {}),
+      toolLoading: "deferred",
+      ...(scenario.knowledge === undefined ? {} : { knowledge: scenario.knowledge }),
+      createRemoteToolSource: remoteSourceFromConfig,
+      preloadLatestConversationUserText: false,
+    });
+
+    assertEquals(toolAssembly.toolLoadingMode, "deferred", scenario.name);
+    assertEquals(
+      toolAssembly.modelVisibleToolNames?.includes("veryfront__search_knowledge"),
+      scenario.expected,
+      scenario.name,
+    );
+    assertEquals(
+      taskContext.availableToolNames?.includes("veryfront__search_knowledge"),
+      scenario.expected,
+      scenario.name,
+    );
+    if (!scenario.expected) {
+      assertEquals(
+        toolAssembly.availableToolNames.includes("veryfront__search_knowledge"),
+        false,
+        scenario.name,
+      );
+    }
+    // Other deferred tools stay behind search.
+    assertEquals(
+      toolAssembly.modelVisibleToolNames?.includes("veryfront__tool_search"),
+      true,
+      scenario.name,
+    );
+    assertEquals(
+      toolAssembly.modelVisibleToolNames?.includes("veryfront__create_file"),
+      false,
+      scenario.name,
+    );
+  }
+});
+
+Deno.test("prepareHostedChatRuntimeToolAssembly gives the last provider slot to tool search over knowledge search", async () => {
+  const taskContext: HostedChatRuntimeToolAssemblyContext = {
+    authToken: "token",
+    projectId: "project-1",
+    model: "openai/gpt-test",
+  };
+  const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+    taskContext,
+    instructions: "Base instructions",
+    localTools: {},
+    apiUrl: "https://api.example.com",
+    apiMcpUrl: "https://api.example.com/mcp",
+    allowedToolNames: null,
+    toolLoading: "deferred",
+    knowledge: "knowledge/**/*.md",
+    reservedToolSlots: 127,
+    createRemoteToolSource: remoteSourceFromConfig,
+    preloadLatestConversationUserText: false,
+  });
+
+  // Knowledge search stays authorized and loadable through tool search.
+  assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), true);
   assertEquals(taskContext.availableToolNames, ["veryfront__tool_search"]);
 });
 

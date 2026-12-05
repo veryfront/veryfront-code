@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import {
@@ -312,7 +313,9 @@ export function findSubmittedFormInputResult(
   const trustedIds = createPrivateMap<string, true>();
   const ids = options.trustedHostedHistoryMessageIds ?? [];
   forEachPrivateArray(ids, (id) => {
-    if (typeof id === "string") trustedIds.set(id, true);
+    if (typeof id === "string" && !isActiveSkillContextId(id)) {
+      trustedIds.set(id, true);
+    }
   });
   const sourceCounts = createPrivateMap<string, number>();
   forEachPrivateArray(messages, (message) => {

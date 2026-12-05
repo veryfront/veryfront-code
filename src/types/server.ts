@@ -95,6 +95,8 @@ export interface HandlerContext {
   allowHostProjectCodeExecution?: boolean;
   /** Project the operator pinned this runtime to, fixed when the server starts. */
   dedicatedProjectId?: string;
+  /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
+  sharedAccountAgents?: boolean;
   /** Whether this request is executing in the shared multi-project proxy runtime. */
   isProxyMode?: boolean;
   /** Environment ID for per-project env var resolution (from proxy x-environment-id header) */

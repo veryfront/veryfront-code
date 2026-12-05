@@ -1359,18 +1359,39 @@ describe("ext-llm-google/google-provider", () => {
       assertEquals("usage" in result, false);
     });
 
-    it("aborts a never-settling embedding sibling after the first response fails validation", async () => {
+    it("caps parallel embedContent calls for a large batch", async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const runtime = createGoogleEmbeddingRuntime({
+        apiKey: "k",
+        fetch: () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise<Response>((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve(googleJsonResponse({ embedding: { values: [1, 2] } }));
+            }, 0);
+          });
+        },
+      }, "gemini-embedding-001");
+
+      const values = Array.from({ length: 100 }, (_, index) => `chunk ${index}`);
+      const result = await runtime.doEmbed({ values });
+
+      assertEquals(result.embeddings.length, 100);
+      assertEquals(maxInFlight, 4);
+    });
+
+    it("lets in-flight embedding calls finish and starts no new ones after a failure", async () => {
+      const values = ["invalid", "beta", "gamma", "delta", "epsilon", "zeta"];
+      const siblingSignals: Array<AbortSignal | undefined> = [];
+      const releaseSiblings: Array<() => void> = [];
+      let notifySiblingsStarted!: () => void;
+      const siblingsStarted = new Promise<void>((resolve) => {
+        notifySiblingsStarted = resolve;
+      });
       let requestCount = 0;
-      let siblingSignal: AbortSignal | undefined;
-      let siblingAbortReason: unknown;
-      let notifySiblingStarted!: () => void;
-      const siblingStarted = new Promise<void>((resolve) => {
-        notifySiblingStarted = resolve;
-      });
-      let notifySiblingAborted!: () => void;
-      const siblingAborted = new Promise<void>((resolve) => {
-        notifySiblingAborted = resolve;
-      });
 
       const runtime = createGoogleEmbeddingRuntime({
         apiKey: "k",
@@ -1379,37 +1400,32 @@ describe("ext-llm-google/google-provider", () => {
           if (requestCount === 1) {
             return Promise.resolve(googleJsonResponse({ embedding: { values: [] } }));
           }
-
-          siblingSignal = readRequestSignal(init);
-          notifySiblingStarted();
-          return new Promise<Response>((_resolve, reject) => {
-            const onAbort = () => {
-              siblingAbortReason = siblingSignal?.reason;
-              notifySiblingAborted();
-              reject(siblingSignal?.reason);
-            };
-            if (siblingSignal?.aborted) {
-              onAbort();
-            } else {
-              siblingSignal?.addEventListener("abort", onAbort, { once: true });
-            }
+          siblingSignals.push(readRequestSignal(init));
+          return new Promise<Response>((resolve) => {
+            releaseSiblings.push(() => resolve(googleJsonResponse({ embedding: { values: [1] } })));
+            if (releaseSiblings.length === 3) notifySiblingsStarted();
           });
         },
-      }, "text-embedding-004");
+      }, "gemini-embedding-001");
 
-      const embeddingPromise = Promise.resolve(
-        runtime.doEmbed({ values: ["invalid", "never settles"] }),
-      );
-      await waitWithin(siblingStarted);
-      const error = await assertRejects(
+      let settled = false;
+      const embeddingPromise = Promise.resolve(runtime.doEmbed({ values })).finally(() => {
+        settled = true;
+      });
+      await waitWithin(siblingsStarted);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      assertEquals(settled, false);
+      assertEquals(siblingSignals.some((signal) => signal?.aborted === true), false);
+
+      for (const release of releaseSiblings) release();
+      await assertRejects(
         () => embeddingPromise,
         ProviderRequestError,
         "embedding vector missing or invalid",
       );
-      await waitWithin(siblingAborted);
-
-      assertEquals(siblingSignal?.aborted, true);
-      assertEquals(siblingAbortReason === error, true);
+      assertEquals(requestCount, 4);
+      assertEquals(siblingSignals.some((signal) => signal?.aborted === true), false);
     });
 
     it("preserves the caller abort reason across embedding fan-out", async () => {

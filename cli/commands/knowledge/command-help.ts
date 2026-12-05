@@ -53,7 +53,7 @@ export const knowledgeHelp: CommandHelp = {
     "Primary subcommand: ingest",
     "`uploads/...` means a remote project upload; use `./uploads/...` or `/workspace/uploads/...` to force a local file",
     "`ingest` orchestrates upload resolution, parsing, and project file writes",
-    "Supported PDF, Office, and HTML sources are parsed through the built-in Kreuzberg document extension",
+    "PDF, Office, EPUB, HTML, and RTF sources are parsed by the Kreuzberg document extension. The standalone binary includes it; with the veryfront npm package, also install @veryfront/ext-document-kreuzberg at the same version",
     "Plain text, Markdown, JSON, CSV, TSV, and common code files are converted directly by the CLI",
   ],
 };

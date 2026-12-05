@@ -1296,6 +1296,72 @@ describe("server/handlers/request/agent-stream.handler", () => {
     ]);
   });
 
+  // The API's append route only accepts the canonical run UUID; the public
+  // `run_<hex>` id fails route validation with a 400 and kills the run.
+  it("persists checkpoints under the canonical run UUID, not the public run id", async () => {
+    const runId = "run_ca33a0ba1ff3c98ebea2006d5c8ef896";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const projectId = "10000000-1000-4000-8000-100000000005";
+    const terminalToken = `header.${
+      btoa(JSON.stringify({
+        tokenUse: "run_event_writer",
+        writerPurpose: "current_run_terminal",
+        runId,
+        canonicalRunId,
+        dispatchNonce: "dispatch-1",
+      })).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+    }.signature`;
+    let factoryRunId: string | undefined;
+    const handler = createTestAgentStreamHandler({
+      ensureProjectDiscovery: () => Promise.resolve(createEmptyDiscoveryResult()),
+      getAgent: (id) => id === "assistant-1" ? createAgent("assistant-1") : undefined,
+      getAllAgentIds: () => ["assistant-1"],
+      sessionManager: new AgentRunSessionManager(),
+      providerReplayCheckpointEmissionEnabled: true,
+      verifyRunTerminalToken: () => Promise.resolve(true),
+      createRunScopedProviderReplayCheckpointPersister: (input) => {
+        factoryRunId = input.runId;
+        return () => Promise.resolve();
+      },
+      createRuntime: () => ({
+        stream: () =>
+          Promise.resolve(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.close();
+              },
+            }),
+          ),
+      }),
+    });
+    const body = createAgentStreamRequestBody({ runId });
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+      requestId: runId,
+      projectId,
+    });
+
+    const result = await handler.handle(
+      sealIngressCredentials(
+        new Request(`https://example.com/api/control-plane/runs/${runId}/stream`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-veryfront-control-plane-jws": jws,
+            [INGRESS_RUN_EVENT_TOKEN_HEADER]: "<TOKEN>",
+            [INGRESS_RUN_TERMINAL_TOKEN_HEADER]: terminalToken,
+          },
+          body,
+        }),
+      ),
+      { ...createCtx(publicKeyPem), projectId },
+    );
+
+    assertExists(result.response);
+    assertEquals(result.response.status, 200, await result.response.clone().text());
+    await result.response.text();
+    assertEquals(factoryRunId, canonicalRunId);
+  });
+
   it("accepts the public control-plane stream route", async () => {
     const handler = createTestAgentStreamHandler({
       ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),

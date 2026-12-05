@@ -37,6 +37,17 @@ export type ChatStreamWatchdogOptions = {
   longRunningToolNames?: Iterable<string>;
   longRunningToolPrefixes?: Iterable<string>;
   /**
+   * Absolute tool-running caps for named tools. A tool named here runs under
+   * the larger of its cap and `toolRunningTimeoutMs`, so a tool that waits on
+   * something bounded but longer (a person's approval card) is not cut at the
+   * general cap. Only finite positive values apply; the deadline stays bounded.
+   * Each such call keeps its own absolute deadline from its
+   * `tool-input-available` until its output arrives: while one runs, the run's
+   * deadline is the earliest such deadline, so a parallel sibling call neither
+   * shortens nor extends it.
+   */
+  toolRunningTimeoutMsByToolName?: Readonly<Record<string, number>>;
+  /**
    * Strict lifecycle deadline semantics: telemetry (all message-metadata and
    * tool-call-status chunks, empty deltas) never advances the deadline, and
    * configured long-running tools run under the absolute
@@ -77,20 +88,51 @@ export function createChatStreamWatchdogState(
     toolCallId?: string;
     toolName?: string;
   },
-  options: Pick<
-    Required<ChatStreamWatchdogOptions>,
-    "idleTimeoutMs" | "toolRunningTimeoutMs"
-  > = {
-    idleTimeoutMs: DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS,
-    toolRunningTimeoutMs: DEFAULT_CHAT_STREAM_TOOL_RUNNING_TIMEOUT_MS,
-  },
+  options:
+    & Pick<
+      Required<ChatStreamWatchdogOptions>,
+      "idleTimeoutMs" | "toolRunningTimeoutMs"
+    >
+    & Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName"> = {
+      idleTimeoutMs: DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS,
+      toolRunningTimeoutMs: DEFAULT_CHAT_STREAM_TOOL_RUNNING_TIMEOUT_MS,
+    },
 ): ChatStreamWatchdogState {
   return {
     phase,
-    timeoutMs: phase === "tool_running" ? options.toolRunningTimeoutMs : options.idleTimeoutMs,
+    timeoutMs: phase === "tool_running"
+      ? resolveToolRunningTimeoutMs(options, metadata?.toolName)
+      : options.idleTimeoutMs,
     ...(metadata?.toolCallId ? { toolCallId: metadata.toolCallId } : {}),
     ...(metadata?.toolName ? { toolName: metadata.toolName } : {}),
   };
+}
+
+function resolveToolRunningTimeoutMs(
+  options:
+    & Pick<Required<ChatStreamWatchdogOptions>, "toolRunningTimeoutMs">
+    & Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName">,
+  toolName: string | undefined,
+): number {
+  const toolTimeoutMs = namedToolRunningTimeoutMs(options, toolName);
+  return toolTimeoutMs === undefined
+    ? options.toolRunningTimeoutMs
+    : Math.max(options.toolRunningTimeoutMs, toolTimeoutMs);
+}
+
+/** The tool's own usable cap, when `toolRunningTimeoutMsByToolName` names one. */
+function namedToolRunningTimeoutMs(
+  options: Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName">,
+  toolName: string | undefined,
+): number | undefined {
+  const byName = options.toolRunningTimeoutMsByToolName;
+  if (toolName === undefined || byName === undefined || !Object.hasOwn(byName, toolName)) {
+    return undefined;
+  }
+  const toolTimeoutMs = byName[toolName];
+  return typeof toolTimeoutMs === "number" && Number.isFinite(toolTimeoutMs) && toolTimeoutMs > 0
+    ? toolTimeoutMs
+    : undefined;
 }
 
 /**
@@ -306,6 +348,38 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
   );
   let deadline: { dispose(): void } | null = null;
   let lastTimeoutState: ChatStreamWatchdogState | null = null;
+  // Calls running under their own larger cap, by tool call id. Each keeps its
+  // absolute deadline while sibling calls move the current state.
+  const cappedCalls = new Map<string, { endsAtMs: number; state: ChatStreamWatchdogState }>();
+
+  const trackCappedCalls = (chunk: ChatUiMessageChunk<MessageMetadata>) => {
+    switch (chunk.type) {
+      case "tool-input-available": {
+        const callState = createChatStreamWatchdogState(
+          "tool_running",
+          { toolCallId: chunk.toolCallId, toolName: chunk.toolName },
+          resolvedOptions,
+        );
+        // Every call with its own cap is tracked, even when the general cap is
+        // larger, so a sibling never moves its deadline either way.
+        if (namedToolRunningTimeoutMs(resolvedOptions, chunk.toolName) !== undefined) {
+          cappedCalls.set(chunk.toolCallId, {
+            endsAtMs: Date.now() + callState.timeoutMs,
+            state: callState,
+          });
+        }
+        return;
+      }
+      case "tool-output-available":
+      case "tool-output-error":
+      case "tool-output-denied":
+        cappedCalls.delete(chunk.toolCallId);
+        return;
+      case "finish":
+        cappedCalls.clear();
+        return;
+    }
+  };
 
   const clearDeadline = () => {
     deadline?.dispose();
@@ -326,15 +400,28 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
       return;
     }
     clearDeadline();
-    if (legacyLongRunningToolActive()) {
+    if (cappedCalls.size === 0 && legacyLongRunningToolActive()) {
       // Legacy mode: configured long-running tools run without a deadline,
       // matching the pre-lifecycle watchdog until the mode flag advances.
       return;
     }
-    const armedState = state;
+    let armedState = state;
+    let delayMs = state.timeoutMs;
+    if (cappedCalls.size > 0) {
+      // While a capped call runs, the run's deadline is the earliest capped
+      // call's absolute deadline: shorter sibling deadlines do not cut it,
+      // and later ones (or re-arming) never let it run past its cap.
+      const now = Date.now();
+      let earliest: { endsAtMs: number; state: ChatStreamWatchdogState } | undefined;
+      for (const call of cappedCalls.values()) {
+        if (earliest === undefined || call.endsAtMs < earliest.endsAtMs) earliest = call;
+      }
+      delayMs = Math.max(0, earliest!.endsAtMs - now);
+      armedState = earliest!.state;
+    }
     deadline = createAbsoluteDeadline({
       timer,
-      delayMs: armedState.timeoutMs,
+      delayMs,
       onDeadline: () => {
         lastTimeoutState = armedState;
         controller.abort(
@@ -366,6 +453,7 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
       arm();
     },
     observe(chunk: ChatUiMessageChunk<MessageMetadata>) {
+      trackCappedCalls(chunk);
       if (!strict) {
         // Legacy mode is byte-compatible with the pre-lifecycle watchdog:
         // only heartbeat-only metadata is inert; any other chunk (including
@@ -418,6 +506,7 @@ function resolveChatStreamWatchdogOptions(options?: ChatStreamWatchdogOptions) {
     // default couples this shared utility to application concerns.
     longRunningToolNames: new Set(options?.longRunningToolNames ?? []),
     longRunningToolPrefixes: [...(options?.longRunningToolPrefixes ?? [])],
+    toolRunningTimeoutMsByToolName: options?.toolRunningTimeoutMsByToolName,
     setTimeoutFn: options?.setTimeoutFn ?? defaultSetTimeout,
     clearTimeoutFn: options?.clearTimeoutFn ?? defaultClearTimeout,
   };

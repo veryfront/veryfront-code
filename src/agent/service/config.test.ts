@@ -68,6 +68,17 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.VERYFRONT_MCP_URL, "https://api.example.com/mcp");
   });
 
+  it("reads the registration client credentials, blank as unset", () => {
+    const set = parseHostedAgentServiceConfig({
+      VERYFRONT_AGENT_SERVICE_CLIENT_ID: "agent",
+      VERYFRONT_AGENT_SERVICE_CLIENT_SECRET: "secret",
+    });
+    assertEquals(set.VERYFRONT_AGENT_SERVICE_CLIENT_ID, "agent");
+    assertEquals(set.VERYFRONT_AGENT_SERVICE_CLIENT_SECRET, "secret");
+    const blank = parseHostedAgentServiceConfig({ VERYFRONT_AGENT_SERVICE_CLIENT_ID: " " });
+    assertEquals(blank.VERYFRONT_AGENT_SERVICE_CLIENT_ID, undefined);
+  });
+
   it("builds agent service config defaults", () => {
     const config = parseHostedAgentServiceConfig({});
 

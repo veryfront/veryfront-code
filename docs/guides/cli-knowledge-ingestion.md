@@ -19,8 +19,11 @@ it ready. Failed-source results retain the canonical publication receipt so you
 can inspect the persisted document and retry. A source is successful only after
 its complete index commits on the destination branch.
 
-Atomic indexing accepts at most 500 chunks and a 10 MiB request. Larger indexes
-fail with a useful error; split the source into smaller documents and retry.
+Atomic indexing accepts at most 500 chunks and a 32 MiB request. Which limit
+applies first depends on the embedding dimension. With the default 3,072-dimension
+model, the chunk cap applies first, at about 450 pages of prose. Wider embeddings
+reach the byte limit sooner. Larger indexes fail with a useful error; split the
+source into smaller documents and retry.
 Content is never truncated to fit the limit.
 
 Ingest one uploaded file:
@@ -73,8 +76,30 @@ veryfront login
 ```
 
 `veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources
-through the built-in Kreuzberg document extension. Plain text, Markdown, JSON,
-CSV, TSV, and common code files are converted directly by the CLI.
+through the Kreuzberg document extension. The standalone binary includes it.
+The `veryfront` npm package does not: install
+`@veryfront/ext-document-kreuzberg` at the same version as `veryfront`, with your
+project's package manager. For npm:
+
+```bash
+npm install veryfront @veryfront/ext-document-kreuzberg
+```
+
+For a `veryfront` installed globally with npm, install the extension the same way
+(with another package manager, use its global install command):
+
+```bash
+npm install -g veryfront @veryfront/ext-document-kreuzberg
+```
+
+With npx, outside a project that already installs `veryfront`, add both packages:
+
+```bash
+npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest ./book.pdf --json
+```
+
+Plain text, Markdown, JSON, CSV, TSV, and common code files are converted
+directly by the CLI and need no extra package.
 
 ## Import an OKF bundle
 
@@ -353,8 +378,10 @@ veryfront knowledge ingest uploads/contracts/q1.pdf --project my-project --json
 ### Document extraction errors
 
 Use a supported document type and ensure the source file is readable. Rich
-document formats use the built-in Kreuzberg extension, while text-like formats
-are converted directly by the CLI.
+document formats use the Kreuzberg document extension. If the error says
+`@veryfront/ext-document-kreuzberg` is missing, run the install command the
+error prints; it uses your project's package manager and the running
+`veryfront` version. Text-like formats are converted directly by the CLI.
 
 ## Verify it worked
 

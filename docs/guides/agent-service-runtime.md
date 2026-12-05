@@ -67,6 +67,9 @@ HTTP 200 SSE responses. Error responses omit it.
   `VERYFRONT_PROJECT_ID` or `VERYFRONT_PROJECT_SLUG`, and a publicly
   reachable `VERYFRONT_AGENT_SERVICE_URL`. See
   [Configuration](./configuration.md) for the full list.
+- For an installation whose API gives the service its own login: set
+  `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+  `VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` instead of a key or token.
 - Immutable deployment metadata for `runtimeSource` when the control plane
   invokes the service.
 - An immutable deployment artifact tag when release qualification needs the
@@ -147,7 +150,12 @@ For non-standard project layouts, configure discovery paths in
 
 Control-plane registration is convention-first. In `auto` mode, the service
 registers only when `VERYFRONT_API_KEY` and
-`VERYFRONT_AGENT_SERVICE_URL` are present. Leave `VERYFRONT_API_TOKEN_FILE`
+`VERYFRONT_AGENT_SERVICE_URL` are present, or when `VERYFRONT_AGENT_SERVICE_URL`
+and both `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+`VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` are present. With the client ID and
+secret, the service gets its own token from `/auth/token`, renews it before it
+expires, and ignores `VERYFRONT_API_KEY`. Setting only one of the two is a
+startup error. Leave `VERYFRONT_API_TOKEN_FILE`
 unset: when it is set, even to an empty value, the service does not read
 `VERYFRONT_API_KEY`, so `auto` mode skips registration and `enabled` mode fails
 at startup. Registration also requires the immutable `runtimeSource` binding
@@ -157,6 +165,16 @@ described below.
 VERYFRONT_API_URL=https://api.example.com
 VERYFRONT_API_KEY=<API_KEY>
 VERYFRONT_PROJECT_ID=<PROJECT_ID>
+VERYFRONT_AGENT_SERVICE_URL=https://agent.example.com
+VERYFRONT_AGENT_SERVICE_REGISTRATION=auto
+```
+
+With the service's own login instead of a key:
+
+```bash
+VERYFRONT_API_URL=https://api.example.com
+VERYFRONT_AGENT_SERVICE_CLIENT_ID=<CLIENT_ID>
+VERYFRONT_AGENT_SERVICE_CLIENT_SECRET=<CLIENT_SECRET>
 VERYFRONT_AGENT_SERVICE_URL=https://agent.example.com
 VERYFRONT_AGENT_SERVICE_REGISTRATION=auto
 ```

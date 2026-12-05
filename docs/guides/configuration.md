@@ -276,7 +276,9 @@ Common groups:
 - **Agent services**: `VERYFRONT_AGENT_SERVICE_NAME`,
   `VERYFRONT_AGENT_SERVICE_URL`, `VERYFRONT_AGENT_SERVICE_KEY`,
   `VERYFRONT_AGENT_SERVICE_REGISTRATION`, and
-  `VERYFRONT_AGENT_SERVICE_REGION`.
+  `VERYFRONT_AGENT_SERVICE_REGION`. Set `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+  `VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` together to let the service obtain and
+  renew its own registration token.
 - **Provider keys**: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
   and provider-specific base URLs.
 - **Runtime**: `PORT`, `NODE_ENV`, `REDIS_URL` (backs the SSR transform cache,
@@ -325,9 +327,13 @@ source:
 Naming the default `https://api.veryfront.com` needs no confirmation, in any
 equivalent spelling.
 
-Veryfront blocks private network destinations by default. CLI API transports
-permit the exact API origin configured by the operator. Hosted runtimes and
-`veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
+Veryfront blocks private network destinations by default. The interactive
+shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
+commands permit the exact API origin set through `VERYFRONT_API_URL` or
+`VERYFRONT_API_BASE_URL` in your shell. The `task` and `workflow` commands do
+not trust a private HTTPS origin this way, because hosted runs execute them
+too.
+Hosted runtimes and `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
 cannot authorize HTTP origins. Canonical file mutation tools use the same
 host-configured origin policy and require the exact API `/mcp` endpoint.
@@ -341,6 +347,27 @@ self-hosted API host, so a non-interactive run has a confirmed host. See
 
 Set `VERYFRONT_API_KEY` to an API key in CI. See
 [API keys](https://veryfront.com/docs/cloud/apis/identity-and-access#api-keys) to create one.
+
+#### Reach a private-network API over HTTPS (staging, VPN, self-hosted)
+
+A command that fails with `Outbound network egress blocked for host` for your
+API host reached it through the egress guard, because the host resolves to a
+private address. Trust the exact API origin in the shell, CI job, or Deployment
+environment that runs the command:
+
+```bash
+export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
+```
+
+Use the exact origin: scheme, host, and port, with no path, credentials, query
+string, or fragment. Separate several origins with commas. A project `.env`
+file cannot set this variable. An HTTP API origin set through
+`VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` before startup is already
+trusted and needs no entry.
+
+The `vf_remote_*` MCP file tools check a separate list for HTTPS API hosts:
+add the API's DNS hostname, such as `api.example.com`, to
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`.
 
 ### Provider stream idle deadline
 

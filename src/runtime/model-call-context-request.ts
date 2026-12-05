@@ -27,6 +27,7 @@ import {
   readVeryfrontCloudModelFacts,
   resolveVeryfrontCloudOpenAICallTransport,
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
+  resolveVeryfrontCloudOpenAIDefaultReasoning,
   resolveVeryfrontCloudProviderRouting,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import {
@@ -523,12 +524,8 @@ function openAIProviderName(model: ModelCallRuntimeMetadata): string {
 }
 
 function openAIProviderBucketNames(model: ModelCallRuntimeMetadata): readonly string[] {
-  // Match the Chat builder: a Cloud model built on the registry-backed
-  // compatible path reads the "openai-compatible" bucket, not the Cloud one.
-  const builderName = model.provider === "veryfront-cloud"
-    ? readVeryfrontCloudModelFacts(model)?.openAIChatProviderName
-    : undefined;
-  if (builderName !== undefined) return ["openai", builderName];
+  // Every Cloud construction path builds as "veryfront-cloud", so a Cloud model
+  // reads the "openai" and "veryfront-cloud" buckets, matching the Chat builder.
   const providerName = openAIProviderName(model);
   return providerName === "openai" ? ["openai-compatible", "openai"] : ["openai", providerName];
 }
@@ -2080,12 +2077,24 @@ function resolveOpenAINeutralReasoning(
 ): RuntimeReasoningOption | undefined {
   if (suppressOpenAIFunctionToolReasoning(model, options)) return { enabled: false };
   if (!model.modelId) return options.reasoning;
+  if (options.reasoning === undefined && openAIDefaultReasoning(model) === false) {
+    return undefined;
+  }
   const reasoning = resolveOpenAIReasoningConfig(
     model.modelId,
     openAIProviderName(model),
     options.reasoning,
   );
   return reasoning ? { enabled: true, effort: reasoning.effort } : options.reasoning;
+}
+
+/** Match the Cloud OpenAI builders: a non-OpenAI vendor gets no default reasoning. */
+function openAIDefaultReasoning(model: ModelCallRuntimeMetadata): false | undefined {
+  if (model.provider !== "veryfront-cloud") return undefined;
+  const built = readVeryfrontCloudModelFacts(model);
+  if (built) return built.openAIDefaultReasoning;
+  const provider = resolveModelCallProvider(model);
+  return provider === undefined ? undefined : resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
 }
 
 function resolveNonOpenAIReasoning(

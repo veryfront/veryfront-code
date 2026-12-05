@@ -280,7 +280,6 @@ describe("current release record", () => {
       "veryfront-api",
       "veryfront-studio",
       "veryfront-agent",
-      "veryfront-e2e",
       "veryfront-operator",
     ]);
     assert(Array.isArray(job.steps));

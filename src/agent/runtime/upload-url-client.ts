@@ -1,6 +1,6 @@
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { NETWORK_ERROR } from "#veryfront/errors";
+import { INVALID_ARGUMENT, NETWORK_ERROR } from "#veryfront/errors";
 
 const DEFAULT_RUNTIME_UPLOAD_URL_TIMEOUT_MS = 15_000;
 
@@ -37,7 +37,17 @@ export type RuntimeUploadUrlOptions = RuntimeUploadUrlClientOptions & {
 
 /** Return runtime upload URL. */
 export async function getRuntimeUploadUrl(options: RuntimeUploadUrlOptions): Promise<string> {
-  const url = createRuntimeUploadUrl(options);
+  // veryfront-api signs an upload only under its project
+  // (`GET /projects/{project}/uploads/{upload}/url`); it has no project-free
+  // route. A run without a project is refused here, before any request, so the
+  // caller's degrade path reports the attachment instead of a 404 doing it.
+  if (!options.projectId) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        `Cannot fetch signed upload URL for ${options.uploadId}: uploads are project-scoped and this run has no project`,
+    });
+  }
+  const url = createRuntimeUploadUrl({ ...options, projectId: options.projectId });
   const response = await (options.fetch ?? fetch)(url.toString(), {
     headers: {
       Authorization: `Bearer ${options.authToken}`,
@@ -67,13 +77,12 @@ export async function getRuntimeUploadUrl(options: RuntimeUploadUrlOptions): Pro
 function createRuntimeUploadUrl(input: {
   apiUrl: string | URL;
   uploadId: string;
-  projectId?: string | null;
+  projectId: string;
 }): URL {
   const apiUrl = new URL(input.apiUrl);
-  const encodedUploadId = encodeURIComponent(input.uploadId);
-  const pathname = input.projectId
-    ? `/projects/${encodeURIComponent(input.projectId)}/uploads/${encodedUploadId}/url`
-    : `/uploads/${encodedUploadId}/url`;
+  const pathname = `/projects/${encodeURIComponent(input.projectId)}/uploads/${
+    encodeURIComponent(input.uploadId)
+  }/url`;
   return new URL(pathname, apiUrl.origin);
 }
 

@@ -4,7 +4,7 @@ import { createAgUiCancelHandler, createAgUiResumeHandler } from "../ag-ui/run-c
 import { boundAgUiRequestBody } from "../ag-ui/request-shared.ts";
 import type { AgUiResumeValue } from "../ag-ui/tool-shared.ts";
 import type { DetachedRunTracker } from "./detached-run-tracker.ts";
-import type { HostedServiceAuthenticatedRequest } from "./auth.ts";
+import { admitRunCancellationBearer, type HostedServiceAuthenticatedRequest } from "./auth.ts";
 import { isSafeHostedJwtVerificationEnvironment } from "./jwt-verification-environment.ts";
 import { isResponseLike } from "./response-like.ts";
 
@@ -57,6 +57,10 @@ export function createHostedRunControlHandler(options: RunControlOptions) {
           controlRequest,
           IntrinsicReflectApply(RequestClone, controlRequest, []) as Request,
         );
+        // The cancellation-only bearer identifies nobody on any other route, so
+        // the base authenticator refuses it unless this route registers the
+        // exact request it authenticates. Resume never registers.
+        if (operation === "cancel") admitRunCancellationBearer(authenticationRequest);
         const authenticatedRequest = await options.authenticateRequest(authenticationRequest)
           .finally(() => cancelUnusedRequestBody(authenticationRequest));
         if (!isSafeHostedJwtVerificationEnvironment(authenticatedRequest)) {

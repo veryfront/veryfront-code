@@ -24,6 +24,7 @@ import {
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 
 const DEFAULT_PROVIDER_REPLAY_APPEND_TIMEOUT_MS = 15_000;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Fetch = typeof globalThis.fetch;
 
@@ -33,6 +34,7 @@ type Fetch = typeof globalThis.fetch;
 const NativeTextEncoder = TextEncoder;
 const apply = Reflect.apply;
 const jsonStringify = JSON.stringify;
+const regExpTest = RegExp.prototype.test;
 const stringTrim = String.prototype.trim;
 const textEncoderEncode = NativeTextEncoder.prototype.encode;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -277,9 +279,16 @@ export function createRunScopedProviderReplayCheckpointPersister(input: {
     input.apiUrl,
   );
   const url = resolveApiUrl(`/runs/${encodeURIComponent(input.runId)}/events`);
+  // The API's append route accepts only the canonical run UUID. A public
+  // `run_<hex>` id would be rejected with a 400 after the model turn, so refuse
+  // it here with a cause that names the wrong identity.
+  const hasCanonicalRunId = apply(regExpTest, UUID_PATTERN, [canonicalRunId]) as boolean;
 
   return async (checkpoint, abortSignal) => {
     if (abortSignal?.aborted) throw getAbortReason(abortSignal);
+    if (!hasCanonicalRunId) {
+      throw persistenceFailure("Provider replay checkpoint append requires the canonical run UUID");
+    }
 
     // Copying the checkpoint can still run exotic member code — a Proxy trap
     // reached through `Reflect.ownKeys` or `getOwnPropertyDescriptor` — which
