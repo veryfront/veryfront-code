@@ -19,7 +19,7 @@ import {
   showMainHelp,
 } from "./help/index.ts";
 import { setColorOverride, shouldUseColor } from "./ui/colors.ts";
-import { exitProcess, setQuietMode, setVerboseMode } from "./utils/index.ts";
+import { exitProcessAfterOutput, setQuietMode, setVerboseMode } from "./utils/index.ts";
 import { ensureCliSchemaValidator } from "./shared/default-contracts.ts";
 import {
   createErrorEnvelope,
@@ -86,20 +86,20 @@ const commands: Record<string, CommandLoader> = {
         registrySlug: "invalid-argument",
         message: "Explicit login methods are not supported with --json.",
       });
-      exitProcess(2);
+      await exitProcessAfterOutput(2);
       return;
     }
     if (await reportRemovedProviderFlag("login", args)) {
-      exitProcess(2);
+      await exitProcessAfterOutput(2);
       return;
     }
     const { login } = await import("./auth/index.ts");
-    if (!await login(method)) exitProcess(1);
+    if (!await login(method)) await exitProcessAfterOutput(1);
   },
   "logout": async () => async (args) => {
     const { reportRemovedProviderFlag } = await import("./auth/utils.ts");
     if (await reportRemovedProviderFlag("logout", args)) {
-      exitProcess(2);
+      await exitProcessAfterOutput(2);
       return;
     }
     const { logout } = await import("./auth/index.ts");
@@ -108,7 +108,7 @@ const commands: Record<string, CommandLoader> = {
   "whoami": async () => async () => {
     const { whoami } = await import("./auth/index.ts");
     // The exit code is the machine-readable answer: 0 authenticated, 1 not.
-    if (!await whoami()) exitProcess(1);
+    if (!await whoami()) await exitProcessAfterOutput(1);
   },
   "install": async () => (await import("./commands/install/handler.ts")).handleInstallCommand,
   "uninstall": async () => (await import("./commands/install/handler.ts")).handleUninstallCommand,
@@ -131,7 +131,7 @@ const commands: Record<string, CommandLoader> = {
   "docs": async () => async (args) => {
     const { runDocsCommand } = await import("./commands/docs/command.ts");
     const { parsedDocsArguments } = await import("./commands/docs/arguments.ts");
-    exitProcess(await runDocsCommand(parsedDocsArguments(args)));
+    await exitProcessAfterOutput(await runDocsCommand(parsedDocsArguments(args)));
   },
   "completions": async () =>
     (await import("./commands/completions/handler.ts")).handleCompletionsCommand,
@@ -289,7 +289,7 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
         arch: Deno.build.arch,
         standalone: Deno.build.standalone ?? false,
       }));
-      exitProcess(0);
+      await exitProcessAfterOutput(0);
       return;
     }
     cliLogger.info(`Veryfront CLI v${VERSION}`);
@@ -300,7 +300,7 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
       cliLogger.info(`OS: ${Deno.build.os} ${Deno.build.arch}`);
     }
     await updateCheck;
-    exitProcess(0);
+    await exitProcessAfterOutput(0);
     return;
   }
 
@@ -320,12 +320,12 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
     if (isJsonMode()) {
       const ok = await outputHelpJson(helpTopic, args.all === true);
       await updateCheck;
-      exitProcess(ok ? 0 : 2);
+      await exitProcessAfterOutput(ok ? 0 : 2);
       return;
     }
     showHelp(helpTopic, args.all === true);
     await updateCheck;
-    exitProcess(0);
+    await exitProcessAfterOutput(0);
     return;
   }
 
@@ -335,12 +335,12 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
     if (isJsonMode()) {
       const ok = await outputHelpJson(helpTopic, args.all === true);
       await updateCheck;
-      exitProcess(ok ? 0 : 2);
+      await exitProcessAfterOutput(ok ? 0 : 2);
       return;
     }
     showHelp(helpTopic, args.all === true);
     await updateCheck;
-    exitProcess(0);
+    await exitProcessAfterOutput(0);
     return;
   }
 
@@ -361,7 +361,7 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
         message: `Unknown command: ${command}`,
         context: suggestions.length > 0 ? { suggestions } : {},
       });
-      exitProcess(2);
+      await exitProcessAfterOutput(2);
       return;
     }
     cliLogger.error(`Unknown command: ${command}\n`);
@@ -378,7 +378,7 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
     } else {
       showHelp();
     }
-    exitProcess(2);
+    await exitProcessAfterOutput(2);
     return;
   }
 

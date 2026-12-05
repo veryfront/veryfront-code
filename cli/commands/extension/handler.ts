@@ -5,7 +5,7 @@
  */
 
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess, logSuccess, logUsageError } from "#cli/utils";
+import { exitProcessAfterOutput, logSuccess, logUsageError } from "#cli/utils";
 import { runExtensionInit, validateExtensionName } from "./init-command.ts";
 import { runExtensionValidate } from "./validate-command.ts";
 
@@ -17,13 +17,13 @@ export async function handleExtensionCommand(args: ParsedArgs): Promise<void> {
       const name = args._[2] as string;
       if (!name) {
         logUsageError("Usage: veryfront extension init <name>");
-        exitProcess(2);
+        await exitProcessAfterOutput(2);
         return;
       }
       const nameError = validateExtensionName(name);
       if (nameError) {
         logUsageError(nameError);
-        exitProcess(2);
+        await exitProcessAfterOutput(2);
         return;
       }
       await runExtensionInit(name, Deno.cwd());
@@ -37,6 +37,6 @@ export async function handleExtensionCommand(args: ParsedArgs): Promise<void> {
     }
     default:
       logUsageError("Usage: veryfront extension <init|validate> [args]");
-      exitProcess(2);
+      await exitProcessAfterOutput(2);
   }
 }

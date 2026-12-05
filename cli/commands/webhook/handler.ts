@@ -1,7 +1,7 @@
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
-import { cliLogger, exitProcess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
@@ -190,5 +190,5 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
     });
   });
 
-  exitProcess(0);
+  await exitProcessAfterOutput(0);
 }

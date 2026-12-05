@@ -6,7 +6,7 @@
 
 import type { ParsedArgs } from "#cli/shared/types";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
-import { exitProcess, logError, logSuccess, logWarning } from "#cli/utils";
+import { exitProcessAfterOutput, logError, logSuccess, logWarning } from "#cli/utils";
 import { createFileSystem } from "veryfront/platform";
 import { basename, resolve } from "veryfront/platform/path";
 import {
@@ -84,7 +84,7 @@ async function outputResults(
         issues,
       }),
     );
-    if (hasErrors) exitProcess(1);
+    if (hasErrors) await exitProcessAfterOutput(1);
     return;
   }
 
@@ -101,5 +101,5 @@ async function outputResults(
     }
   }
 
-  if (hasErrors) exitProcess(1);
+  if (hasErrors) await exitProcessAfterOutput(1);
 }

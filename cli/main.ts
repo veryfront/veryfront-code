@@ -78,5 +78,6 @@ await routeCommand(args);
 
 // Exit cleanly after one-shot commands. Long-running commands (dev, start, mcp)
 // never return from routeCommand, so this only runs for commands like deploy, push, init, build.
-const { exitProcess } = await import("./utils/index.ts");
-exitProcess(0);
+// The exit waits for printed output that a pipe has not taken yet.
+const { exitProcessAfterOutput } = await import("./utils/index.ts");
+await exitProcessAfterOutput(0);

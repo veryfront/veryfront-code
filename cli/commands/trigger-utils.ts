@@ -1,5 +1,5 @@
 import { INVALID_ARGUMENT } from "veryfront/errors";
-import { cliLogger, exitProcess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../shared/json-output.ts";
 import type { SourceTriggerDiscoveryError } from "veryfront/trigger";
 
@@ -32,7 +32,7 @@ export async function outputTriggerList<T>(input: {
       items: input.items,
       errors: input.errors,
     }));
-    if (input.errors.length > 0) exitProcess(1);
+    if (input.errors.length > 0) await exitProcessAfterOutput(1);
     return;
   }
 
@@ -50,7 +50,7 @@ export async function outputTriggerList<T>(input: {
     for (const error of input.errors) {
       cliLogger.error(`  - ${error.sourcePath}: ${error.message}`);
     }
-    exitProcess(1);
+    await exitProcessAfterOutput(1);
   }
 }
 

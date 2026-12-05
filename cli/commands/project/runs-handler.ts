@@ -18,7 +18,7 @@ import {
 } from "../../shared/json-output.ts";
 import { resolveCliApiUrl } from "../../shared/constants.ts";
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess } from "#cli/utils";
+import { exitProcess, exitProcessAfterOutput } from "#cli/utils";
 import { parseRunsInvocation, runProjectRuns } from "./runs.ts";
 
 const COMMAND = "project runs";
@@ -162,7 +162,7 @@ async function reportRunsFailure(
   } else {
     await outputJson(createErrorEnvelope(COMMAND, safe));
   }
-  exitProcess(exitCode);
+  await exitProcessAfterOutput(exitCode);
 }
 
 /** Resolve host-owned credentials without executing project modules or requiring a user login for scoped calls. */

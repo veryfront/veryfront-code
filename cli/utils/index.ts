@@ -317,6 +317,17 @@ export function queuedOutputStreams(
   );
 }
 
+let queuedOutputStreamsOverride: QueuedOutputStream[] | undefined;
+
+/**
+ * Make {@link exitProcessAfterOutput} wait on the given streams instead of the
+ * ones of the running process. Tests use it to check that a command exits only
+ * after its output has left; call it without streams to restore the default.
+ */
+export function setQueuedOutputStreamsForTesting(streams?: QueuedOutputStream[]): void {
+  queuedOutputStreamsOverride = streams;
+}
+
 function waitForQueuedOutput(stream: QueuedOutputStream): Promise<void> {
   return new Promise((resolve) => {
     // A stream completes writes in order, so this empty write completes after
@@ -341,7 +352,7 @@ function waitForQueuedOutput(stream: QueuedOutputStream): Promise<void> {
  */
 export async function exitProcessAfterOutput(
   code: number,
-  streams: QueuedOutputStream[] = queuedOutputStreams(),
+  streams: QueuedOutputStream[] = queuedOutputStreamsOverride ?? queuedOutputStreams(),
 ): Promise<void> {
   await Promise.all(streams.map(waitForQueuedOutput));
   exitProcess(code);

@@ -1,7 +1,7 @@
 import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { cliLogger, exitProcess, isVerbose } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput, isVerbose } from "#cli/utils";
 import { cwd } from "veryfront/platform";
 import { createFileSystem } from "veryfront/platform";
 import { brand, createNoopSpinner, dim } from "#cli/ui";
@@ -260,7 +260,7 @@ export async function upCommand(
         }),
       );
     }
-    exitProcess(1);
+    await exitProcessAfterOutput(1);
     return;
   }
 
@@ -286,7 +286,7 @@ export async function upCommand(
       cliLogger.info(`  ${brand("veryfront init")}`);
       console.log();
     }
-    exitProcess(1);
+    await exitProcessAfterOutput(1);
     return;
   }
 

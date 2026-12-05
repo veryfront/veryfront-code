@@ -1,6 +1,6 @@
 import type { ParsedArgs } from "#cli/shared/types";
 import { parseArgsOrThrow } from "#cli/shared/args";
-import { exitProcess, logUsageError } from "#cli/utils";
+import { exitProcessAfterOutput, logUsageError } from "#cli/utils";
 import { brand } from "../../ui/colors.ts";
 import {
   createErrorEnvelope,
@@ -100,7 +100,7 @@ export async function handleOpenCommand(args: ParsedArgs): Promise<void> {
 
   if (!projectSlug) {
     await reportProjectNotFound();
-    exitProcess(1);
+    await exitProcessAfterOutput(1);
     return;
   }
 

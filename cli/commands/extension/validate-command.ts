@@ -5,7 +5,7 @@
  */
 
 import { validateExtension } from "veryfront/extensions";
-import { exitProcess, logError, logSuccess } from "#cli/utils";
+import { exitProcessAfterOutput, logError, logSuccess } from "#cli/utils";
 
 export interface ValidationReport {
   valid: boolean;
@@ -72,6 +72,6 @@ export async function runExtensionValidate(extensionPath: string): Promise<void>
     for (const issue of report.issues) {
       logError(issue);
     }
-    exitProcess(1);
+    await exitProcessAfterOutput(1);
   }
 }
