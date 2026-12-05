@@ -25,6 +25,12 @@ const globalClaims = {
   ...apiRunCancellationContract.projectless.payload,
   exp: CONTRACT_EXPIRY_SECONDS,
 };
+// The narrow projectless bearer (veryfront-issue-inbox#4914): the same run and
+// requester as the session shape, and nothing a session carries.
+const cancellationOnlyClaims = {
+  ...apiRunCancellationContract.projectlessCancellationOnly.payload,
+  exp: CONTRACT_EXPIRY_SECONDS,
+};
 
 async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -85,6 +91,7 @@ function cancelRequest(targetRunId: string) {
 const EXPECTED_PAYLOAD_DIGESTS = {
   projectScoped: "3c7a72b84951623b3453ae0f55cefc3b54b49e60bf5b26815997bb3d2682915b",
   projectless: "b497e9653658442cb65731bad7ff8227e16ddc3e5be6724345655d3830b6a183",
+  projectlessCancellationOnly: "26d51aacbba24ede3aa6cf7e04c9acc2da41d7db9fbdb071f4848aaa306af0e0",
 };
 
 describe("hosted cancellation token authorization", () => {
@@ -98,7 +105,9 @@ describe("hosted cancellation token authorization", () => {
       "veryfront-api/src/usecases/agent-execution/runtime-auth-token.ts",
     );
     assertEquals(apiRunCancellationContract.serviceIdentity, "veryfront-server");
-    for (const shape of ["projectScoped", "projectless"] as const) {
+    for (
+      const shape of ["projectScoped", "projectless", "projectlessCancellationOnly"] as const
+    ) {
       assertEquals(
         apiRunCancellationContract[shape].payloadSha256,
         EXPECTED_PAYLOAD_DIGESTS[shape],
@@ -127,6 +136,88 @@ describe("hosted cancellation token authorization", () => {
       true,
     );
   });
+  it("pins a projectless cancellation-only bearer that is not a session", () => {
+    // The API must not mint this shape through `mintAuthenticatedUserToken`. A
+    // fixture regenerated from that mint would carry the session's scopes, its
+    // email and a jti, and no token use; any of those fails here.
+    const { payload } = apiRunCancellationContract.projectlessCancellationOnly;
+    assertEquals(Object.keys(payload).sort(), ["agentId", "runId", "scope", "tokenUse", "userId"]);
+    assertEquals(payload.tokenUse, "projectless_run_cancellation");
+    assertEquals(payload.scope, []);
+    assertEquals(payload.runId, runId);
+    assertEquals(payload.userId, apiRunCancellationContract.projectless.payload.userId);
+  });
+  it("accepts the projectless cancellation-only bearer for its own run only", async () => {
+    const auth = authForClaims(cancellationOnlyClaims);
+    assertEquals(await auth.verifyRunCancellationToken({ token: "signed-token", runId }), true);
+    assertEquals(
+      await auth.verifyRunCancellationToken({ token: "signed-token", runId: "run_other" }),
+      false,
+    );
+  });
+  for (
+    const [name, claims] of Object.entries<CancellationClaims>({
+      // Session authority must not ride on the narrow use, and the narrow
+      // shape's empty scope must not pass as a session.
+      "session scopes": { ...cancellationOnlyClaims, scope: ["read", "write", "delete"] },
+      "any scope": { ...cancellationOnlyClaims, scope: ["projects:read"] },
+      "a non-array scope": { ...cancellationOnlyClaims, scope: { length: 0 } },
+      "a missing scope": { ...cancellationOnlyClaims, scope: undefined },
+      "a scopes array": { ...cancellationOnlyClaims, scopes: [] },
+      "no token use": { ...cancellationOnlyClaims, tokenUse: undefined },
+      "the run credential use": { ...cancellationOnlyClaims, tokenUse: "projectless_run_user" },
+      "the writer use": { ...cancellationOnlyClaims, tokenUse: "run_event_writer" },
+      "a project": { ...cancellationOnlyClaims, projectId: "project-owned" },
+      "a service account actor": {
+        ...cancellationOnlyClaims,
+        actorType: "service_account",
+        serviceAccountId: serverId,
+      },
+      "a service account id": { ...cancellationOnlyClaims, serviceAccountId: serverId },
+      "no user": { ...cancellationOnlyClaims, userId: undefined },
+      "no run": { ...cancellationOnlyClaims, runId: undefined },
+      "an expired lifetime": { ...cancellationOnlyClaims, exp: 1 },
+      "no expiry": { ...cancellationOnlyClaims, exp: undefined },
+    })
+  ) {
+    it(`rejects a projectless cancellation-only bearer with ${name}`, async () => {
+      assertEquals(
+        await authForClaims(claims).verifyRunCancellationToken({ token: "signed-token", runId }),
+        false,
+      );
+    });
+  }
+  for (const key of ["runId", "userId", "exp", "scope", "tokenUse"]) {
+    it(`rejects an inherited or accessor-backed cancellation-only ${key} claim`, async () => {
+      const inheritedClaims: CancellationClaims = { ...cancellationOnlyClaims };
+      const value = inheritedClaims[key];
+      delete inheritedClaims[key];
+      Object.setPrototypeOf(inheritedClaims, { [key]: value });
+      assertEquals(
+        await authForClaims(inheritedClaims).verifyRunCancellationToken({
+          token: "signed-token",
+          runId,
+        }),
+        false,
+      );
+      const accessorClaims: CancellationClaims = { ...cancellationOnlyClaims };
+      let reads = 0;
+      Object.defineProperty(accessorClaims, key, {
+        get() {
+          reads++;
+          return value;
+        },
+      });
+      assertEquals(
+        await authForClaims(accessorClaims).verifyRunCancellationToken({
+          token: "signed-token",
+          runId,
+        }),
+        false,
+      );
+      assertEquals(reads, 0);
+    });
+  }
   it("fails loudly if the API's authenticated user scope list drifts", async () => {
     // veryfront-api AUTHENTICATED_USER_SCOPES. The projectless bearer must
     // carry exactly this set; an addition on the API side that does not land
@@ -467,6 +558,7 @@ describe("hosted cancellation route authorization", () => {
     const [shape, claims] of [
       ["project", projectClaims],
       ["projectless", globalClaims],
+      ["projectless cancellation-only", cancellationOnlyClaims],
     ] as const
   ) {
     it(`cancels for an authorized collaborator on the ${shape} contract`, async () => {
@@ -487,6 +579,64 @@ describe("hosted cancellation route authorization", () => {
       }
     });
   }
+  it("admits the cancellation-only bearer through the base authenticator on cancellation only", async () => {
+    // veryfront-issue-inbox#4962: the bearer identifies nobody outside the run
+    // cancellation route. The route registers the exact request it
+    // authenticates, so a wrapping authenticator that forwards that request
+    // still admits it, and one that builds its own request does not.
+    const auth = authForClaims(cancellationOnlyClaims);
+    const refused = await auth.verifyJwt("signed-cancellation-token");
+    assertEquals(refused.success, false);
+    assertEquals((await authForClaims(globalClaims).verifyJwt("session-token")).success, true);
+    assertEquals((await authForClaims(projectClaims).verifyJwt("project-token")).success, true);
+
+    const cancelWith = async (rebuildRequest: boolean) => {
+      const tracker = createDetachedRunTracker<AgUiResumeValue>();
+      const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });
+      const routes = createHostedAgentServiceRouteSet({
+        tracker,
+        authenticateRequest: (request) =>
+          auth.authenticateRequest(
+            rebuildRequest ? new Request(request.url, { headers: request.headers }) : request,
+          ),
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunCancellationToken: auth.verifyRunCancellationToken,
+        prepareExecution: () => Promise.reject(new Error("Unexpected preparation")),
+        streamExecutionToAgUiResponse: () => new Response(),
+        startDetachedExecution: () => Promise.reject(new Error("Unexpected execution")),
+      });
+      try {
+        const response = await routes.handleDurableChatRunCancelRequest({
+          request: new Request(`https://agent.example.test/api/runs/${runId}`, {
+            method: "DELETE",
+            headers: { cookie: "authToken=signed-cancellation-token" },
+          }),
+          runId,
+        });
+        return { status: response.status, aborted: signal.aborted };
+      } finally {
+        tracker.reset();
+      }
+    };
+    assertEquals(await cancelWith(false), { status: 202, aborted: true });
+    assertEquals(await cancelWith(true), { status: 401, aborted: false });
+  });
+  it("refuses a cancellation-only bearer for another run", async () => {
+    const tracker = createDetachedRunTracker<AgUiResumeValue>();
+    const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });
+    const routes = cancelRouteSet(tracker, "user-b", {
+      ...cancellationOnlyClaims,
+      userId: "33333333-3333-4333-8333-333333333333",
+      runId: "run_user_b",
+    });
+    try {
+      const response = await routes.handleDurableChatRunCancelRequest(cancelRequest(runId));
+      assertEquals(response.status, 403);
+      assertEquals(signal.aborted, false);
+    } finally {
+      tracker.reset();
+    }
+  });
   it("refuses a second user's own cancellation bearer against another user's run", async () => {
     const tracker = createDetachedRunTracker<AgUiResumeValue>();
     const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });

@@ -17,7 +17,14 @@ import type {
   DocumentExtractionProgressEvent,
   KreuzbergExtractor,
 } from "veryfront/extensions/compat";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import {
+  emptyIfOnlyPageMarkers,
+  escapePageMarkerLookalikes,
+  extractionConfigForMimeType,
+  extractionPlanForMimeType,
+  PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
+  pdfPageMarker,
+} from "./extraction-config.ts";
 import { loadKreuzbergNative } from "./kreuzberg.ts";
 
 /** How a native extraction request should be executed. */
@@ -300,7 +307,6 @@ async function extractPdfByPage(
   const source = await PDFDocument.load(buffer, { ignoreEncryption: true });
   const total = source.getPageCount();
   const pages: string[] = [];
-  const pdfConfig = extractionConfigForMimeType("application/pdf");
 
   for (let index = 0; index < total; index += 1) {
     const singlePage = await PDFDocument.create();
@@ -310,10 +316,12 @@ async function extractPdfByPage(
     const result = await extractBytes(
       new Uint8Array(bytes),
       "application/pdf",
-      pdfConfig,
+      PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
     );
-    const content = result.content.trim();
-    pages.push(content);
+    // Escape marker-shaped page text first, so only the markers added here count.
+    const content = escapePageMarkerLookalikes(result.content.trim());
+    // Keep the marker for blank pages so N always matches the page's position.
+    pages.push(content ? `${pdfPageMarker(index + 1)}\n\n${content}` : pdfPageMarker(index + 1));
     emitProgress({
       unit: "page",
       current: index + 1,
@@ -322,7 +330,7 @@ async function extractPdfByPage(
     });
   }
 
-  return pages.filter(Boolean).join("\n\n");
+  return emptyIfOnlyPageMarkers(pages.join("\n\n"));
 }
 
 async function extractPptxBySlide(
@@ -389,13 +397,11 @@ async function extractWholeFile(
   emitProgress: NativeExtractionRequest["emitProgress"],
 ): Promise<string> {
   const { extractBytes } = await loadNative();
-  const result = await extractBytes(
-    new Uint8Array(buffer),
-    mimeType,
-    extractionConfigForMimeType(mimeType),
-  );
-  emitProgress({ unit: "file", current: 1, total: 1, characters: result.content.length });
-  return result.content;
+  const plan = extractionPlanForMimeType(mimeType);
+  const result = await extractBytes(new Uint8Array(buffer), mimeType, plan.config);
+  const content = plan.finish(result.content);
+  emitProgress({ unit: "file", current: 1, total: 1, characters: content.length });
+  return content;
 }
 
 /**

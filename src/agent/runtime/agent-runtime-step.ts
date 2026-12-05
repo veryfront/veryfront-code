@@ -54,6 +54,7 @@ import {
 import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
+import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -409,7 +410,14 @@ export async function prepareAgentRuntimeStep(
   // bootstrap the loader the skill catalog names, chosen by trusted
   // provenance; a project tool owning a loader spelling is never bootstrapped.
   let bootstrapToolNames = getRuntimeToolBootstrapNames(input.config);
+  // Hosted runs fold knowledge search into the names they supply. A direct run
+  // shows the agent's own knowledge search up front, chosen by provenance.
+  let trustedKnowledgeToolName: string | undefined;
   if (bootstrapToolNames === undefined) {
+    trustedKnowledgeToolName = resolveTrustedKnowledgeToolName(
+      input.config.tools,
+      input.remoteToolSources,
+    );
     const trustedSkillLoaderToolName = resolveTrustedSkillLoaderToolName(input.config.tools);
     const provenanceBootstrapToolNames = new IntrinsicSet<string>();
     if (trustedSkillLoaderToolName !== undefined) {
@@ -454,10 +462,17 @@ export async function prepareAgentRuntimeStep(
     input.reservedToolSlots,
   );
   const toolLoadingMode = resolveRuntimeToolLoading(input.config).mode;
-  if (optionalBootstrapNames.length > 0) {
+  // Knowledge search joins the optional startup names, so it is shown only when
+  // this step still authorizes it and the provider schema limit leaves room.
+  const startupOptionalBootstrapNames = toolLoadingMode === "deferred" &&
+      trustedKnowledgeToolName !== undefined &&
+      !somePrivateArray(optionalBootstrapNames, (name) => name === trustedKnowledgeToolName)
+    ? concatPrivateArrays(optionalBootstrapNames, [trustedKnowledgeToolName])
+    : optionalBootstrapNames;
+  if (startupOptionalBootstrapNames.length > 0) {
     const candidates = [...bootstrapToolNames];
-    for (let index = 0; index < optionalBootstrapNames.length; index++) {
-      const name = optionalBootstrapNames[index]!;
+    for (let index = 0; index < startupOptionalBootstrapNames.length; index++) {
+      const name = startupOptionalBootstrapNames[index]!;
       if (
         setHas(existingToolNames, name) &&
         somePrivateArray(

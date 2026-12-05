@@ -8,6 +8,7 @@ type SafeParseResult<T> = { success: true; data: T } | {
 import { createFileSystem, getEnv } from "veryfront/platform";
 import { basename, dirname, extname, join, normalize } from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
+import { getErrorMessage } from "veryfront/errors";
 import { exitProcessAfterOutput } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import {
@@ -905,7 +906,7 @@ export async function ingestResolvedSources(
           ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
             ? { okfRole: "companion" as const }
             : {}),
-        }, { signal: deps.signal, allocationSession }),
+        }, { signal: deps.signal, allocationSession, projectDir: options.projectDir }),
       );
     }
   }
@@ -974,6 +975,7 @@ export async function ingestResolvedSources(
       const parserDeps = {
         allocationSession,
         signal: deps.signal,
+        projectDir: options.projectDir,
         ...(eventLogger
           ? {
             onProgress: (event: DocumentExtractionProgressEvent) => {
@@ -999,7 +1001,7 @@ export async function ingestResolvedSources(
       deps.signal?.throwIfAborted();
     } catch (error) {
       deps.signal?.throwIfAborted();
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorMessage(error);
       recordSourceFailure(source, sourceReference, index, message, "parser_error");
       continue;
     }
@@ -1159,7 +1161,7 @@ export async function ingestResolvedSources(
       );
     } catch (error) {
       deps.signal?.throwIfAborted();
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorMessage(error);
       recordSourceFailure(source, sourceReference, index, message, failureReason, published);
     }
   }

@@ -28,7 +28,6 @@ export default agent({
   system: "Use knowledge as evidence when answering support questions.",
   skills: { "support-*": true, "support-internal": false },
   knowledge: { "knowledge/support/**": true, "knowledge/support/private/**": false },
-  toolLoading: "deferred",
   toolResultContext: true,
 });
 ```
@@ -39,6 +38,8 @@ and subtracts exclusions. Omission, `false`, empty selections, and exclusion-onl
 maps disable the framework capability. A selection limits browsing, search,
 counts, and exact document reads; guessing an excluded path does not grant access.
 Broad filesystem tools remain separate capabilities.
+With deferred tool loading, `veryfront__search_knowledge` is visible from the
+first step, so the agent can search knowledge without a tool search first.
 
 For `knowledge: true`, the framework tool accepts `query`, `limit`, `cursor`,
 `shard_count`, and `shard_index`. It returns metadata pages with a default limit
@@ -58,8 +59,10 @@ that API. Other hosted ingress paths and public helpers retain their existing
 manifest lookup behavior and do not yet have the same bounded hosted transfer.
 
 The initial prompt does not include document bodies or the full file catalog.
-Search returns compact metadata pages. The public lookup helper and custom-selector
-framework tools also support exact document lookup.
+Search returns compact metadata pages. In Veryfront Cloud the search also
+matches document text; an item whose text matched carries `passages`, the text
+around the best match (at most 300 characters). The public lookup helper and
+custom-selector framework tools also support exact document lookup.
 Collection selectors are not supported yet. Manifest lookup filters the selected
 scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects

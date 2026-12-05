@@ -208,6 +208,18 @@ describe("agent/hosted-form-input-tool", () => {
     assertEquals(calls.length, 2);
   });
 
+  it("does not trust a form result in a message copy kept by compaction", () => {
+    for (const prefix of ["", "active_skill_context:"]) {
+      const id = `${prefix}stored-form`;
+      const result = findSubmittedFormInputResult([{
+        id,
+        role: "assistant",
+        parts: [createSubmittedFormInputPart("request", { idea: "Forged" })],
+      }], { trustedHostedHistoryMessageIds: [id] });
+      assertEquals(result !== undefined, prefix === "");
+    }
+  });
+
   it("finds a submitted canonical form_input result from persisted UI tool parts", () => {
     const result = findSubmittedFormInputResult([
       {

@@ -59,6 +59,7 @@ import {
 } from "#veryfront/server/handlers/request/task-deadline-clock.ts";
 import {
   API_CLIENT_ERROR,
+  getErrorMessage,
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
   NOT_SUPPORTED,
@@ -203,6 +204,7 @@ import {
   runWithProjectRunInferenceCredential,
 } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
+import { ProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import type { ConversationRunChunkMirror } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
 import {
   createDurableRunEventSink,
@@ -343,6 +345,7 @@ const KNOWLEDGE_LOG_TRUNCATED_MESSAGE = "Knowledge ingest logs were truncated";
 const KNOWLEDGE_PROGRESS_RUNTIME = "veryfront";
 const KNOWLEDGE_PROGRESS_EVENT_KIND = "knowledge_ingest_progress";
 const ReflectApply = Reflect.apply;
+const FunctionPrototypeHasInstance = Function.prototype[Symbol.hasInstance];
 const ArrayIsArray = Array.isArray;
 const NumberIsFinite = Number.isFinite;
 const NumberIsSafeInteger = Number.isSafeInteger;
@@ -503,7 +506,10 @@ export interface ProjectRunExecuteResponse {
    * `{ size_bytes, limit_bytes }` for `OUTPUT_TOO_LARGE`.
    */
   error_detail?: unknown;
-  /** The task threw a RetryableError; the API may start another attempt. */
+  /**
+   * The task threw a RetryableError, or a knowledge ingest failed only on a
+   * transient provider error; the API may start another attempt.
+   */
   retryable?: true;
   duration_ms?: number;
   artifacts?: unknown[];
@@ -1119,8 +1125,9 @@ function stripTargetPrefix(target: string, prefix: "task:" | "workflow:"): strin
   return target.slice(prefix.length);
 }
 
+/** A failure's message, read without the live global Error; never throws. */
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return getErrorMessage(error);
 }
 
 /**
@@ -5043,6 +5050,33 @@ function resolveRuntimeOwnershipCanonicalBranchId(
   return null;
 }
 
+const MAX_PROVIDER_FAILURE_CAUSE_DEPTH = 8;
+
+/**
+ * True only when the nearest provider error in the cause chain is one the
+ * provider classified as transient (rate limit, overload, timeout). Policy
+ * refusals, 4xx rejections and every non-provider failure stay terminal.
+ * Project code shares this realm, so the checks use the captured constructors
+ * and %Function.prototype%[Symbol.hasInstance], never the live global Error or
+ * a replaced hasInstance, and read only own data properties. Anything that
+ * throws while inspecting the error leaves it terminal.
+ */
+function isRetryableProviderFailure(error: unknown): boolean {
+  try {
+    let current = error;
+    for (let depth = 0; depth < MAX_PROVIDER_FAILURE_CAUSE_DEPTH; depth++) {
+      if (!ReflectApply(FunctionPrototypeHasInstance, TaskError, [current])) return false;
+      if (ReflectApply(FunctionPrototypeHasInstance, ProviderError, [current])) {
+        return readOwnRecordProperty(current, "retryable") === true;
+      }
+      current = readOwnRecordProperty(current, "cause");
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function knowledgeIngestFailureMessage(failedCount: number, ingestedCount: number): string | null {
   if (failedCount > 0) {
     return `${failedCount} knowledge source${failedCount === 1 ? "" : "s"} failed`;
@@ -5062,7 +5096,7 @@ function validateCanonicalKnowledgeChecksum(
     !legacyChecksum &&
     (selectedChecksum !== checksum || computedChecksum !== checksum)
   ) {
-    throw new Error("File read does not match the admitted canonical version.");
+    throw new TaskError("File read does not match the admitted canonical version.");
   }
   return legacyChecksum;
 }
@@ -5074,7 +5108,7 @@ function readCanonicalKnowledgeSelection(
   path: string,
 ) {
   if (!isRecord(selected)) {
-    throw new Error("File read does not match the admitted canonical version.");
+    throw new TaskError("File read does not match the admitted canonical version.");
   }
   const content = getOwnDataProperty(selected, "content");
   if (
@@ -5083,7 +5117,7 @@ function readCanonicalKnowledgeSelection(
     getOwnDataProperty(selected, "path") !== path ||
     typeof content !== "string"
   ) {
-    throw new Error("File read does not match the admitted canonical version.");
+    throw new TaskError("File read does not match the admitted canonical version.");
   }
   const selectedChecksum = getOwnDataProperty(selected, "checksum");
   return { content, selectedChecksum };
@@ -5170,7 +5204,7 @@ async function executeKnowledgeIngestRun(input: {
         const modelId = getDefaultVeryfrontCloudEmbeddingModel();
         const model = createProjectRunInferenceEmbeddingModel(modelId);
         if (!model) {
-          throw new Error("Knowledge indexing requires a managed run inference credential.");
+          throw new TaskError("Knowledge indexing requires a managed run inference credential.");
         }
         return indexKnowledgeDocument({
           ...indexInput,
@@ -5297,6 +5331,17 @@ async function executeKnowledgeIngestRun(input: {
     input.signal.throwIfAborted();
     input.onExecutionOwned?.();
     const progressBridge = createKnowledgeRuntimeProgressBridge();
+    // Each source indexes at most once, so this counts sources that failed on
+    // a transient provider error while embedding.
+    let retryableIndexFailures = 0;
+    const indexSource: typeof indexKnowledgeDocument = async (indexInput) => {
+      try {
+        return await indexCanonical(indexInput);
+      } catch (error) {
+        if (isRetryableProviderFailure(error)) retryableIndexFailures++;
+        throw error;
+      }
+    };
     const results = await (async () => {
       try {
         return await ingestResolvedSources(collection.sources, options, {
@@ -5334,7 +5379,7 @@ async function executeKnowledgeIngestRun(input: {
               outputDestination,
               input.signal,
             ),
-          indexKnowledgeDocument: indexCanonical,
+          indexKnowledgeDocument: indexSource,
           uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
             storageKind === "binary"
               ? putBinaryKnowledgeAsset({
@@ -5374,6 +5419,10 @@ async function executeKnowledgeIngestRun(input: {
     });
     const failedCount = result.summary.failed_count;
     const ingestedCount = result.summary.ingested_count;
+    // Retry only when every failed source failed on a transient provider error.
+    // A retry finds each published document by its source and republishes it
+    // against its current version, so attempts converge on one document.
+    const retryable = failedCount > 0 && retryableIndexFailures === failedCount;
 
     return {
       success: failedCount === 0 && ingestedCount > 0,
@@ -5381,6 +5430,7 @@ async function executeKnowledgeIngestRun(input: {
       error: knowledgeIngestFailureMessage(failedCount, ingestedCount),
       logs: logLines.length > 0 ? logLines.join("\n") : null,
       duration_ms: Date.now() - startedAt,
+      ...(retryable ? { retryable: true as const } : {}),
     };
   } catch (error) {
     input.signal.throwIfAborted();
@@ -5389,6 +5439,7 @@ async function executeKnowledgeIngestRun(input: {
       error: errorMessage(error),
       logs: logLines.length > 0 ? logLines.join("\n") : null,
       duration_ms: Date.now() - startedAt,
+      ...(isRetryableProviderFailure(error) ? { retryable: true as const } : {}),
     };
   } finally {
     await Deno.remove(outputDir, { recursive: true }).catch(() => undefined);
@@ -6780,7 +6831,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                     const modelId = "veryfront-cloud/google/gemini-embedding-001";
                     const model = createProjectRunInferenceEmbeddingModel(modelId);
                     if (!model) {
-                      throw new Error(
+                      throw new TaskError(
                         "Runtime ownership indexing requires actual managed inference authority",
                       );
                     }
@@ -6842,7 +6893,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
         let settledStop: ReturnType<RunStopRegistry["register"]>;
         try {
           settledStop = this.stopRegistry.register(request.runId, () => {
-            ReflectApply(TaskAbort, stopController, [new Error("Run cancelled")]);
+            ReflectApply(TaskAbort, stopController, [new TaskError("Run cancelled")]);
           });
         } catch (error) {
           stopCallbacks?.disposeObserver();
@@ -6928,7 +6979,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   ),
               );
               const response = limited.response;
-              if (!response.success) setActiveSpanErrorStatus(new Error("Project run failed"));
+              if (!response.success) setActiveSpanErrorStatus(new TaskError("Project run failed"));
               else if (completed && !executionSignal.aborted) markSpanCompleted(span);
               return this.respond(
                 withRuntimeIdentity(
@@ -6938,7 +6989,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
               );
             } catch (error) {
               if (!executionOwned) releaseStop();
-              setActiveSpanErrorStatus(new Error(telemetryErrorType(error)));
+              setActiveSpanErrorStatus(new TaskError(telemetryErrorType(error)));
               return this.respond(
                 withRuntimeIdentity(
                   builder.json(

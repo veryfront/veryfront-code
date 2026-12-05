@@ -214,6 +214,39 @@ describe("text-generation-runtime-message-converter", () => {
     assertEquals(observations, 0);
   });
 
+  it("can leave the active skill message out of the Anthropic compacted set", () => {
+    const messages: Message[] = [
+      { id: "u1", role: "user", parts: [{ type: "text", text: "Load" }] },
+      {
+        id: "other",
+        role: "assistant",
+        parts: [{ type: "tool-call", toolCallId: "other", toolName: "inspect", args: {} }],
+      },
+      {
+        id: "skill",
+        role: "assistant",
+        parts: [{ type: "tool-call", toolCallId: "load", toolName: "load_skill", args: {} }],
+      },
+      {
+        id: "result",
+        role: "tool",
+        parts: [{
+          type: "tool-result",
+          toolCallId: "load",
+          toolName: "load_skill",
+          result: { skillId: "plan", instructions: "Plan" },
+        }],
+      },
+      { id: "answer", role: "assistant", parts: [{ type: "text", text: "Loaded" }] },
+      { id: "u2", role: "user", parts: [{ type: "text", text: "Continue" }] },
+    ];
+    assertEquals([...getAnthropicCompactedAssistantMessages(messages)], [messages[1], messages[2]]);
+    assertEquals(
+      [...getAnthropicCompactedAssistantMessages(messages, { keepActiveSkill: true })],
+      [messages[1]],
+    );
+  });
+
   it("converts history without consulting caller-owned part iterators", () => {
     const parts: Message["parts"] = [{ type: "text", text: "Synthetic model text" }];
     let observations = 0;

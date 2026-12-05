@@ -3445,6 +3445,13 @@ export type AgentRuntimeInternalOptions = {
   runStepsFinished?: number;
   /** Host-owned authority required before context can request private runtime observations. */
   runtimeObservationCapability?: RuntimeObservationCapability;
+  /**
+   * Host-owned request to end the streamed turn. It is read once after each
+   * step's tool results are recorded; when it answers true, the turn completes
+   * there and the model is not called again. Never read from agent or project
+   * configuration.
+   */
+  shouldEndTurn?: () => boolean;
 };
 
 type AgentRuntimeGenerateArgs = [
@@ -3553,6 +3560,7 @@ export class AgentRuntime {
   #runStepsUsed: number;
   #runStepsFinished: number;
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
+  #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
   private id: string;
   private config: AgentConfig;
   private memory: Memory<Message>;
@@ -3586,6 +3594,7 @@ export class AgentRuntime {
     this.#runStepsUsed = normalizeRunStepCount(internalOptions.runStepsUsed);
     this.#runStepsFinished = normalizeRunStepCount(internalOptions.runStepsFinished);
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
+    this.#shouldEndTurn = internalOptions.shouldEndTurn;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
       : { status: "absent" };
@@ -7761,6 +7770,16 @@ export class AgentRuntime {
         );
       }
 
+      // The host may end the turn once this step's tool results are recorded
+      // (a confirmed project switch does). The turn completes here: a recovered
+      // execution must not call the model again either, so the boundary below
+      // already records it as completed.
+      const hostEndedTurn = this.#shouldEndTurn?.() === true;
+      if (hostEndedTurn) {
+        completedWithinStepBudget = true;
+        finalFinishReason = "stop";
+      }
+
       if (this.#persistRecoveryBoundary) {
         const runtimeContinuation = captureRecoveryContinuation(step + 1);
         await this.#persistRecoveryBoundary({
@@ -7785,6 +7804,7 @@ export class AgentRuntime {
           }
           : {}),
       });
+      if (hostEndedTurn) break;
       await pauseAtBoundary(step + 1);
       this.status = "thinking";
     }

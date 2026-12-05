@@ -5,6 +5,7 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
+import { estimateTokens } from "#veryfront/chat/message-prep.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
 
 import {
@@ -568,6 +569,172 @@ Deno.test("applyContextBudget keeps split checkpoint anchors atomic", async () =
     "Summarized user-old",
     "every same-ID checkpoint segment must be retained or summarized together",
   );
+});
+
+Deno.test("applyContextBudget does not let a kept skill form a partial checkpoint anchor", async () => {
+  const skillCall = { type: "tool-call", toolCallId: "load", toolName: "load_skill", args: {} };
+  const skillResult = {
+    type: "tool-result" as const,
+    toolCallId: "load",
+    toolName: "load_skill",
+    result: { skillId: "plan", instructions: "ACTIVE_SKILL" },
+  };
+  const history = (tailCallId: string): AgentRuntimeMessage[] => [
+    message("user-old", "user", "Older goal ".repeat(200)),
+    { id: "checkpoint", role: "assistant", parts: [skillCall], timestamp: 1 },
+    { id: "checkpoint", role: "tool", parts: [skillResult], timestamp: 1 },
+    message("checkpoint", "assistant", "Trailing answer ".repeat(200)),
+    message("user-middle", "user", "Middle ".repeat(200)),
+    toolCallMessage("recent-call", tailCallId),
+    toolResultMessage("recent-result", tailCallId),
+    message("user-latest", "user", "Continue."),
+  ];
+  const options = {
+    tokenBudget: 400,
+    reserveTokens: 20,
+    recentTailTokens: 20,
+    atomicMessageIds: ["checkpoint"],
+    summaryGenerator: () => ({ text: "Summarized." }),
+  };
+
+  const result = await applyContextBudget(history("recent"), options);
+  assertStringIncludes(JSON.stringify(result.messages), "ACTIVE_SKILL");
+  assertEquals(result.messages.some((entry) => entry.id === "checkpoint"), false);
+  assertEquals(result.droppedActiveSkill, undefined);
+
+  const conflict = await applyContextBudget(history("load"), { ...options, recentTailTokens: 80 });
+  assertEquals(JSON.stringify(conflict.messages).includes("ACTIVE_SKILL"), false);
+  assertEquals(conflict.droppedActiveSkill?.reason, "active_skill_tool_call_conflict");
+});
+
+const skillPairOptions = {
+  tokenBudget: 400,
+  reserveTokens: 20,
+  recentTailTokens: 20,
+  now: () => 1,
+  summaryGenerator: () => ({ text: "Summarized." }),
+};
+
+/** Stored history: the skill call shares its message with another call. */
+function skillHistory(
+  ids: { call?: string; result?: string; toolCall?: string } = {},
+): AgentRuntimeMessage[] {
+  const toolCallId = ids.toolCall ?? "load";
+  return [
+    message("user-old", "user", "Older goal ".repeat(600)),
+    {
+      id: ids.call ?? "skill",
+      role: "assistant",
+      parts: [
+        { type: "tool-call", toolCallId, toolName: "load_skill", args: { skillId: "plan" } },
+        { type: "tool-call", toolCallId: "other", toolName: "search_docs", args: {} },
+      ],
+      timestamp: 1,
+    },
+    {
+      id: ids.result ?? "skill:tool:load",
+      role: "tool",
+      parts: [{
+        type: "tool-result",
+        toolCallId,
+        toolName: "load_skill",
+        result: { skillId: "plan", instructions: "ACTIVE_SKILL" },
+      }],
+      timestamp: 1,
+    },
+    toolResultMessage("skill:tool:other", "other"),
+    message("user-middle", "user", "Middle ".repeat(200)),
+    message("answer", "assistant", "Answer."),
+    message("user-latest", "user", "Continue."),
+  ];
+}
+
+const RESTORED_PAIR_IDS = ["active_skill_context:skill", "active_skill_context:skill:tool:load"];
+
+function restoredIds(messages: readonly AgentRuntimeMessage[]): string[] {
+  return messages.map((entry) => entry.id).filter((id) => id.startsWith("active_skill_context:"));
+}
+
+Deno.test("applyContextBudget keeps the summarized skill pair through repeated compaction", async () => {
+  const first = await applyContextBudget(skillHistory(), skillPairOptions);
+  assertEquals(first.eventPayload?.summary, { text: "Summarized." });
+  assertEquals(restoredIds(first.messages), RESTORED_PAIR_IDS);
+  assertEquals(estimateTokens(first.messages), first.eventPayload?.tokensAfter);
+
+  const newer = [
+    message("answer-2", "assistant", "More ".repeat(400)),
+    message("user-3", "user", "Next."),
+    message("answer-3", "assistant", "Done."),
+    message("user-4", "user", "Again."),
+  ];
+  const second = await applyContextBudget([...first.messages, ...newer], skillPairOptions);
+  assertEquals(restoredIds(second.messages), RESTORED_PAIR_IDS);
+  assertStringIncludes(JSON.stringify(second.messages), "ACTIVE_SKILL");
+});
+
+Deno.test("applyContextBudget keeps a skill whose call and result share one source message", async () => {
+  // One UI message with a finished tool part projects to a call and a result with its id.
+  const result = await applyContextBudget(
+    skillHistory({ call: "skill", result: "skill" }),
+    skillPairOptions,
+  );
+  assertEquals(
+    result.messages.slice(1, 3).map((entry) => entry.parts.map((part) => part.type)),
+    [["tool-call"], ["tool-result"]],
+  );
+  assertStringIncludes(JSON.stringify(result.messages), "ACTIVE_SKILL");
+});
+
+Deno.test("applyContextBudget never starts the kept tail at a restored skill message", async () => {
+  const restored = (await applyContextBudget(skillHistory(), skillPairOptions)).messages;
+  // The tail limit is reached at the restored call.
+  const withSummary = [message("summary", "system", "Old ".repeat(600)), ...restored.slice(1)];
+  const pairTail = estimateTokens(restored.slice(1));
+  const result = await applyContextBudget(withSummary, {
+    ...skillPairOptions,
+    recentTailTokens: pairTail - 5,
+  });
+  assertEquals(result.eventPayload?.firstKeptEntryId, "answer");
+  assertEquals(restoredIds(result.messages), RESTORED_PAIR_IDS);
+
+  // A long tool loop after the current request, with the pair inside the loop.
+  const loop: AgentRuntimeMessage[] = [
+    message("summary", "system", "Old ".repeat(600)),
+    message("request", "user", "Do it. ".repeat(20)),
+    ...restored.slice(1, 3),
+    ...Array.from({ length: 3 }, (_, index) => [
+      toolCallMessage(`call-${index}`, `tool-${index}`),
+      toolResultMessage(`result-${index}`, `tool-${index}`),
+    ]).flat(),
+  ];
+  const loopTail = estimateTokens(loop.slice(2));
+  const bounded = await applyContextBudget(loop, {
+    ...skillPairOptions,
+    tokenBudget: loopTail + 220,
+    recentTailTokens: loopTail - 5,
+    maxSummaryTokens: 180,
+  });
+  assertEquals(bounded.eventPayload?.preservedMessageIds, ["request"]);
+  assertEquals(bounded.eventPayload?.firstKeptEntryId, "call-0");
+  assertEquals(restoredIds(bounded.messages), RESTORED_PAIR_IDS);
+});
+
+Deno.test("applyContextBudget never adds the restored-copy prefix twice", async () => {
+  const result = await applyContextBudget(
+    skillHistory({ call: "active_skill_context:active_skill_context:skill" }),
+    skillPairOptions,
+  );
+  assertEquals(restoredIds(result.messages), RESTORED_PAIR_IDS);
+});
+
+Deno.test("applyContextBudget reports a skill that does not fit", async () => {
+  const kept = await applyContextBudget(skillHistory(), skillPairOptions);
+  const dropped = await applyContextBudget(skillHistory(), {
+    ...skillPairOptions,
+    tokenBudget: kept.diagnostics.tokensAfter + skillPairOptions.reserveTokens - 1,
+  });
+  assertEquals(dropped.droppedActiveSkill?.reason, "active_skill_over_token_budget");
+  assertEquals(restoredIds(dropped.messages), []);
 });
 
 Deno.test("applyContextBudget rejects invalid summary output", async () => {

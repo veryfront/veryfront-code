@@ -21,7 +21,7 @@ import {
 } from "#veryfront/platform/cloud/resolver.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import { embedding } from "./embedding.ts";
-import { chunk } from "./chunk.ts";
+import { chunk, documentTypeHasPageMarkers } from "./chunk.ts";
 import { createVeryfrontCloudRagStore } from "./veryfront-cloud/rag-store.ts";
 import { resolveConfiguredEmbeddingModel } from "./model-resolution.ts";
 import { validateRagDocumentSize } from "./rag-document-size.ts";
@@ -675,7 +675,10 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
           });
         }
 
-        const chunks = await chunk(text, chunkOptions);
+        const chunks = await chunk(text, {
+          ...chunkOptions,
+          pageMarkers: documentTypeHasPageMarkers(meta?.type),
+        });
         if (chunks.length === 0) {
           throw INVALID_ARGUMENT.create({ detail: "Upload contains no extractable text" });
         }
@@ -724,7 +727,10 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
           });
         }
 
-        const chunks = await chunk(text, chunkOptions);
+        const chunks = await chunk(text, {
+          ...chunkOptions,
+          pageMarkers: documentTypeHasPageMarkers(meta?.type ?? document.type),
+        });
         if (chunks.length === 0) {
           throw INVALID_ARGUMENT.create({ detail: "Upload contains no extractable text" });
         }
@@ -829,7 +835,8 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
           const documentId = crypto.randomUUID();
           const type = extname(file).slice(1);
 
-          const chunks = await chunk(content, chunkOptions);
+          // Content files are authored text, so marker-shaped text stays ordinary text.
+          const chunks = await chunk(content, { ...chunkOptions, pageMarkers: false });
           if (chunks.length === 0) continue;
 
           data.documents.push({

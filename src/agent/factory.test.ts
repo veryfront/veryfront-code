@@ -230,7 +230,7 @@ describe("agent factory", () => {
     assertEquals(names.filter((name) => name === "veryfront__search_knowledge").length, 1);
   });
 
-  it("loads one deferred framework knowledge schema for tools true agents", async () => {
+  it("shows one deferred framework knowledge schema from the first tools true step", async () => {
     const model = scriptedModel([
       {
         toolCalls: [{
@@ -258,9 +258,11 @@ describe("agent factory", () => {
 
     await assistant.generate({ input: "Load the knowledge tool" });
 
+    // Knowledge search is shown up front, and loading it again through tool
+    // search must not add a second schema.
     assertEquals(
       model.toolNames(0).filter((name) => name === "veryfront__search_knowledge").length,
-      0,
+      1,
     );
     assertEquals(
       model.toolNames(1).filter((name) => name === "veryfront__search_knowledge").length,
@@ -323,7 +325,11 @@ describe("agent factory", () => {
 
     const response = await assistant.generate({ input: "Search support knowledge" });
 
-    assertEquals(response.toolCalls[0]?.status, "error");
+    // Deferred mode shows the scoped framework knowledge search from the first
+    // step, so the call reaches the scoped source, never the late registry tool.
+    const [knowledgeCall] = response.toolCalls;
+    assertEquals(knowledgeCall?.status, "completed");
+    assertEquals((knowledgeCall?.result as { query?: unknown } | undefined)?.query, "support");
     assertEquals(unscopedCalls, 0);
     assertEquals(JSON.stringify(response.toolCalls).includes("unscoped"), false);
   });

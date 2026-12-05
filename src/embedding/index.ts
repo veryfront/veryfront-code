@@ -15,8 +15,8 @@
  */
 
 export { embedding } from "./embedding.ts";
-export { chunk, chunkWithOffsets } from "./chunk.ts";
-export type { PositionedTextChunk } from "./chunk.ts";
+export { chunk, chunkWithOffsets, chunkWithPages } from "./chunk.ts";
+export type { PagedTextChunk, PositionedTextChunk } from "./chunk.ts";
 export { cosineSimilarity as similarity } from "#veryfront/runtime/runtime-bridge.ts";
 export { vectorStore } from "./vector-store.ts";
 export { ragStore } from "./rag-store.ts";

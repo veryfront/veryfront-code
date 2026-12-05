@@ -10,6 +10,9 @@ import type { AgentConfig } from "../types.ts";
 import type { RemoteToolSource, Tool } from "#veryfront/tool";
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { somePrivateArray } from "#veryfront/security/private-array.ts";
+
+const ObjectHasOwn = Object.hasOwn;
 
 const markFrameworkKnowledgeOptions = claimFrameworkKnowledgeMarker();
 const agentKnowledgeSources = createPrivateWeakStore<RemoteToolSource, true>();
@@ -79,4 +82,31 @@ export function createAgentKnowledgeSource(config: AgentConfig): RemoteToolSourc
       return Promise.resolve(knowledgeTool.execute(input, context));
     },
   });
+}
+
+const AGENT_KNOWLEDGE_TOOL_NAME = "veryfront__search_knowledge";
+
+/**
+ * @internal The framework knowledge search name when the agent's own catalog
+ * carries it by provenance: the scoped local tool the factory adds to a tool
+ * record, or the framework knowledge source behind `tools: true`. A project
+ * tool or remote source using the same name never qualifies.
+ */
+export function resolveTrustedKnowledgeToolName(
+  tools: AgentConfig["tools"],
+  remoteToolSources: readonly RemoteToolSource[] | undefined,
+): typeof AGENT_KNOWLEDGE_TOOL_NAME | undefined {
+  if (
+    typeof tools === "object" && tools !== null &&
+    ObjectHasOwn(tools, AGENT_KNOWLEDGE_TOOL_NAME) &&
+    isAgentKnowledgeTool((tools as Record<string, unknown>)[AGENT_KNOWLEDGE_TOOL_NAME])
+  ) {
+    return AGENT_KNOWLEDGE_TOOL_NAME;
+  }
+  if (
+    remoteToolSources !== undefined && somePrivateArray(remoteToolSources, isAgentKnowledgeSource)
+  ) {
+    return AGENT_KNOWLEDGE_TOOL_NAME;
+  }
+  return undefined;
 }

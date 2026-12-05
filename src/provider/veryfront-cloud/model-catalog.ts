@@ -549,6 +549,23 @@ export function resolveVeryfrontCloudOpenAIChatSystemMessages(
   return getVeryfrontCloudModelTransportCapabilities(modelId)?.openAIChatPreserveSystemMessages;
 }
 
+/**
+ * Whether OpenAI's default reasoning applies to a Cloud provider's requests.
+ *
+ * Returns `false` for a provider on the OpenAI surface that is not OpenAI,
+ * whether the catalog serves it natively or on Chat Completions only: its Chat
+ * and Responses requests carry no reasoning the caller did not ask for,
+ * whatever its model IDs look like. Undefined keeps the protocol default.
+ */
+export function resolveVeryfrontCloudOpenAIDefaultReasoning(
+  provider: string,
+): false | undefined {
+  const routing = resolveVeryfrontCloudProviderRouting(provider);
+  if (routing.surface !== "openai") return undefined;
+  const canonical = normalizeVeryfrontCloudProviderAlias(provider) ?? provider;
+  return canonical === "openai" ? undefined : false;
+}
+
 /** Provider name the OpenAI runtime is built under for Veryfront Cloud models. */
 const VERYFRONT_CLOUD_OPENAI_RUNTIME_NAME = "veryfront-cloud";
 
@@ -634,10 +651,10 @@ export interface VeryfrontCloudModelFacts {
   readonly openAIChatReasoningWithFunctionTools?: boolean;
   readonly openAIChatPreserveSystemMessages?: boolean;
   /**
-   * Provider name the OpenAI Chat builder reads option buckets under, when it
-   * differs from the default Cloud name: the registry-backed compatible path.
+   * `false` when the OpenAI Chat and Responses builders apply no default
+   * reasoning: a provider on the OpenAI surface that is not OpenAI.
    */
-  readonly openAIChatProviderName?: "openai-compatible";
+  readonly openAIDefaultReasoning?: false;
   /**
    * Token limits the served catalog declared for this model when it was last
    * read, kept so a request budget still applies after the bounded catalog

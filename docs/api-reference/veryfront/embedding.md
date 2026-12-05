@@ -10,10 +10,10 @@ order: 7
 import {
   chunk,
   chunkWithOffsets,
+  chunkWithPages,
   clearEmbeddingProviders,
   createUploadHandler,
   embedding,
-  loadUpload,
 } from "veryfront/embedding";
 ```
 
@@ -36,6 +36,7 @@ export const { POST, GET, DELETE } = createUploadHandler(store, {
 | --------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | `chunk`                     | Splits text into overlapping chunks for embedding.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/chunk.ts)          |
 | `chunkWithOffsets`          | Splits text into overlapping chunks and preserves each chunk's UTF-16 source offsets. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/chunk.ts)          |
+| `chunkWithPages`            | Splits text like `chunkWithOffsets` and records the page each chunk starts on.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/chunk.ts)          |
 | `clearEmbeddingProviders`   | Clear all registered embedding providers (for testing).                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/resolve.ts)        |
 | `createUploadHandler`       | Creates HTTP route handlers for upload, listing, and deletion.                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/upload-handler.ts) |
 | `embedding`                 | Creates an embedding facade.                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/embedding.ts)      |
@@ -54,6 +55,7 @@ export const { POST, GET, DELETE } = createUploadHandler(store, {
 | `Embedding`                 | Public API contract for embedding.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `EmbeddingCallOptions`      | Options for an embedding call.                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `EmbeddingConfig`           | Configuration used by embedding.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
+| `PagedTextChunk`            | A source chunk with the page it starts on, from `<!-- page N -->` markers.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/chunk.ts)          |
 | `PositionedTextChunk`       | A text chunk with UTF-16 offsets into the original source string.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/chunk.ts)          |
 | `RagChunk`                  | Public API contract for rag chunk.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |
 | `RagDocumentMeta`           | Public API contract for rag document meta.                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/embedding/types.ts)          |

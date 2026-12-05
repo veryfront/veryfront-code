@@ -6,7 +6,7 @@ import { terminalRoute } from "./terminal-route.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { createInstrumentedFetch } from "#veryfront/observability/auto-instrument/http-instrumentation.ts";
 import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
-import { isVeryfrontError, NETWORK_ERROR, TIMEOUT_ERROR } from "#veryfront/errors";
+import { isVeryfrontError, NETWORK_ERROR, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   FinalizedCanonicalRunSchema,
   getAppendConversationRunEventsResponseSchema,
@@ -1657,6 +1657,28 @@ async function waitForConversationRunPoll(
   });
 }
 
+/** Operation name of the canonical run finalize and cancel requests. */
+export const FINALIZE_CANONICAL_RUN_OPERATION = "Finalize canonical durable run";
+
+/**
+ * A non-2xx control-plane response. The message carries only the operation and
+ * status. The raw response body stays in `detail` and must never be shown to
+ * users or logged; log only `operation` and `responseStatus`.
+ */
+export class ControlPlaneResponseError extends VeryfrontError {
+  constructor(readonly operation: string, readonly responseStatus: number, body: string) {
+    super(`${operation} failed (${responseStatus})`, {
+      slug: NETWORK_ERROR.slug,
+      category: NETWORK_ERROR.category,
+      status: NETWORK_ERROR.status,
+      title: NETWORK_ERROR.title,
+      suggestion: NETWORK_ERROR.suggestion,
+      detail: `${operation} failed (${responseStatus}): ${body}`,
+    });
+    this.name = "ControlPlaneResponseError";
+  }
+}
+
 async function controlPlaneJson<T>(input: {
   authToken: string;
   url: string;
@@ -1690,9 +1712,11 @@ async function controlPlaneJson<T>(input: {
 
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw NETWORK_ERROR.create({
-        detail: `${input.operation} failed (${response.status}): ${body || response.statusText}`,
-      });
+      throw new ControlPlaneResponseError(
+        input.operation,
+        response.status,
+        body || response.statusText,
+      );
     }
 
     return input.responseSchema.parse(await response.json());
@@ -2149,7 +2173,7 @@ export async function finalizeConversationAgentRun(
     },
     body: conversationAgentRunTerminalBody(input, cancelled),
     responseSchema: FinalizedCanonicalRunSchema,
-    operation: "Finalize canonical durable run",
+    operation: FINALIZE_CANONICAL_RUN_OPERATION,
     fetch: input.fetch,
   });
 }

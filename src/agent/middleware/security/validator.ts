@@ -613,6 +613,7 @@ function extractAdjacentRuns(
   messages: Message[],
   role: Message["role"],
   dropWhitespaceOnly = false,
+  keepActiveSkill = false,
 ): Message[][] {
   const runs: Message[][] = [];
   let run: Message[] = [];
@@ -623,7 +624,7 @@ function extractAdjacentRuns(
     ? getProviderSendableToolMessages(messages)
     : undefined;
   const anthropicCompactedAssistantMessages = role === "user"
-    ? getAnthropicCompactedAssistantMessages(messages)
+    ? getAnthropicCompactedAssistantMessages(messages, { keepActiveSkill })
     : undefined;
 
   const flushRun = () => {
@@ -733,12 +734,16 @@ function extractMergedSystemRuns(messages: Message[]): Message[][] {
  * Every grouping of caller-authored messages a provider converter can merge
  * into one turn: the system runs above, plus each run of adjacent user
  * messages, which `pushAnthropicUserContent` concatenates into a single user
- * turn.
+ * turn. User runs are read twice: Anthropic keeps the active skill call between
+ * user turns when it compacts history, and drops the message when it finds no skill.
  */
 function extractMergedRuns(messages: Message[]): Message[][] {
   return concatPrivateArrays(
     extractMergedSystemRuns(messages),
-    extractAdjacentRuns(messages, "user"),
+    concatPrivateArrays(
+      extractAdjacentRuns(messages, "user"),
+      extractAdjacentRuns(messages, "user", false, true),
+    ),
   );
 }
 

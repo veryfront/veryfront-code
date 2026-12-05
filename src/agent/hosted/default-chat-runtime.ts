@@ -69,6 +69,10 @@ import {
   shouldRetryCreateResearchArtifactAsUpdate,
 } from "../artifacts/default-research-artifact-support.ts";
 import { createHostedChatRuntimeAgentAdapter } from "./chat-runtime-agent-adapter.ts";
+import {
+  type HostedStudioProjectReferenceResolver,
+  resolveHostedStudioProjectToolInput,
+} from "./project-remote-tool-source.ts";
 import type {
   HostedChatRuntimeCreationOptions,
   HostedChatRuntimeCreationResult,
@@ -261,6 +265,17 @@ export type CreateDefaultHostedChatRuntimeOptions = {
   onStudioProjectSwitch?: (
     input: DefaultHostedChatRuntimeProjectSwitchInput,
   ) => Promise<boolean> | boolean;
+  /**
+   * Set only for a run that acts for a person through a delegated user grant.
+   * The host then resolves the project a Studio navigation call names, as that
+   * person, before the call is forwarded. A confirmed switch to another
+   * project ends the turn instead of re-scoping the run: the next message runs
+   * in the new project, so this run's token never acts there.
+   */
+  delegatedProjectSwitch?: {
+    resolveProjectReference: HostedStudioProjectReferenceResolver;
+    endTurn: () => void;
+  };
   projectScopedRemoteToolOptions?:
     PrepareHostedChatRuntimeToolAssemblyInput["projectScopedRemoteToolOptions"];
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
@@ -312,6 +327,7 @@ async function buildToolAssembly(
   },
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
   const liveProjectSteering = input.options.liveProjectSteering;
+  const delegatedProjectSwitch = input.delegatedProjectSwitch;
   const runtimeObservationWriterCapability = input.options.runtimeObservationWriterCapability;
   attachRuntimeObservationWriterLiveness(runtimeObservationWriterCapability, () => {
     if (input.taskContext.projectId !== input.options.projectId) {
@@ -342,6 +358,9 @@ async function buildToolAssembly(
     apiUrl: input.config.apiUrl,
     apiMcpUrl: input.config.apiMcpUrl,
     studioMcpUrl: input.config.studioMcpUrl,
+    // Studio skips its own lookup exactly when the host resolves the reference
+    // as the person, which is when the run holds a delegated grant.
+    ...(delegatedProjectSwitch ? { studioProjectReferencesResolved: true } : {}),
     mcpServers: input.config.mcpServers,
     conversationId: input.options.conversationId,
     allowedToolNames: input.options.allowedTools ?? null,
@@ -369,8 +388,18 @@ async function buildToolAssembly(
     traceLocalTools: input.traceLocalTools,
     preloadLatestConversationUserText: input.preloadLatestConversationUserText,
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
-    prepareRemoteToolInput: ({ toolName, toolInput }) =>
-      applyDefaultResearchArtifactPath(toolName, toolInput, input.taskContext),
+    prepareRemoteToolInput: ({ toolName, toolInput, context }) => {
+      const prepared = applyDefaultResearchArtifactPath(toolName, toolInput, input.taskContext);
+      // Without a grant, Studio resolves the reference itself, as before.
+      return delegatedProjectSwitch
+        ? resolveHostedStudioProjectToolInput({
+          toolName,
+          toolInput: prepared,
+          context,
+          resolveProjectReference: delegatedProjectSwitch.resolveProjectReference,
+        })
+        : prepared;
+    },
     shouldRetryWithRemoteTool: ({ toolName, toolInput, error }) =>
       shouldRetryCreateResearchArtifactAsUpdate({
         toolName,
@@ -385,6 +414,12 @@ async function buildToolAssembly(
       }
     },
     onStudioProjectSwitch: async (projectId, confirmedProject) => {
+      if (delegatedProjectSwitch) {
+        // The run stays in the project it started in. Opening or navigating
+        // within that same project again is not a switch.
+        if (projectId !== input.taskContext.projectId) delegatedProjectSwitch.endTurn();
+        return;
+      }
       const changed = await input.onStudioProjectSwitch?.({
         projectId,
         ...(confirmedProject?.projectSlug === undefined

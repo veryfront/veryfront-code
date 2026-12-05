@@ -121,6 +121,8 @@ export interface ResolveProjectRuntimeContextInput {
   allowHostProjectCodeExecution?: boolean;
   /** Project the operator pinned this runtime to, fixed when the server starts. */
   dedicatedProjectId?: string;
+  /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
+  sharedAccountAgents?: boolean;
   proxyTrust: {
     proxyTrusted: boolean | undefined;
   };
@@ -539,6 +541,7 @@ export async function resolveProjectRuntimeContext(
     isLocalProject: adapterRes.isLocalProject,
     allowHostProjectCodeExecution: input.allowHostProjectCodeExecution,
     dedicatedProjectId: input.dedicatedProjectId,
+    sharedAccountAgents: input.sharedAccountAgents,
     isProxyMode: input.isProxyMode,
     moduleServerUrl: input.moduleServerUrl,
     environmentId: input.environmentId ?? input.headers.environmentId,

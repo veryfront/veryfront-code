@@ -7,7 +7,7 @@
  * @module extensions/ext-document-kreuzberg/test
  */
 
-import { assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { loadUpload } from "veryfront/embedding";
 import { ExtensionLoader } from "../../../src/extensions/loader.ts";
@@ -20,7 +20,25 @@ import {
   createLLMProviderRegistry,
   LLMProviderRegistryName,
 } from "../../../src/extensions/llm/index.ts";
+import { extractionPlanForMimeType } from "./extraction-config.ts";
 import { KreuzbergDocumentExtractor } from "./index.ts";
+import { extractNativeDocument } from "./native-extraction.ts";
+import {
+  assertThreePageBlankMiddleMarkers,
+  buildBlankPdf,
+  buildPdfWithPageTexts,
+  buildThreePagePdfWithBlankMiddle,
+} from "./test-utils.ts";
+
+/** Page 2 shows a marker-shaped string as visible text. */
+const MARKER_SHAPED_PAGES = ["Alpha first page", "<!-- page 999 -->", "Gamma third page"];
+
+/** Generated markers stay in page order; the visible marker-shaped text is escaped. */
+function assertMarkerShapedTextEscaped(content: string): void {
+  const generated = [...content.matchAll(/<!-- page (\d+) -->/g)].map((match) => match[1]);
+  assertEquals(generated, ["1", "2", "3"]);
+  assertStringIncludes(content, "&lt;!-- page 999 -->");
+}
 
 function toBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -94,4 +112,66 @@ describe("ext-document-kreuzberg integration", () => {
       await loader.teardownAll();
     }
   });
+
+  it("marks every PDF page in a whole-file WASM parse", opts, async () => {
+    const impl = new KreuzbergDocumentExtractor();
+    const { extractBytes } = await impl.importKreuzberg();
+    const buffer = await buildThreePagePdfWithBlankMiddle();
+    const plan = extractionPlanForMimeType("application/pdf");
+    const result = await extractBytes(new Uint8Array(buffer), "application/pdf", plan.config);
+    assertThreePageBlankMiddleMarkers(plan.finish(result.content));
+  });
+
+  it("escapes marker-shaped PDF text from the WASM worker", opts, async () => {
+    // Fail the native process so extraction falls back to the isolated WASM worker.
+    const impl = new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    });
+    const buffer = await buildPdfWithPageTexts(MARKER_SHAPED_PAGES);
+    assertMarkerShapedTextEscaped(await impl.extractInWorker(buffer, "application/pdf"));
+  });
+
+  it("returns an empty string for a PDF without text from the WASM worker", opts, async () => {
+    // Fail the native process so extraction falls back to the isolated WASM worker.
+    const impl = new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    });
+    assertEquals(await impl.extractInWorker(await buildBlankPdf(3), "application/pdf"), "");
+  });
+
+  for (const mode of ["whole-file", "progress"] as const) {
+    it(`marks every PDF page in a native ${mode} parse`, opts, async () => {
+      const buffer = await buildThreePagePdfWithBlankMiddle();
+      const content = await extractNativeDocument(buffer, "application/pdf", {
+        mode,
+        emitProgress: () => {},
+      });
+      assertThreePageBlankMiddleMarkers(content);
+    });
+
+    it(`escapes marker-shaped PDF text in a native ${mode} parse`, opts, async () => {
+      const buffer = await buildPdfWithPageTexts(MARKER_SHAPED_PAGES);
+      const content = await extractNativeDocument(buffer, "application/pdf", {
+        mode,
+        emitProgress: () => {},
+      });
+      assertMarkerShapedTextEscaped(content);
+    });
+
+    it(
+      `returns an empty string for a PDF without text in a native ${mode} parse`,
+      opts,
+      async () => {
+        const content = await extractNativeDocument(await buildBlankPdf(3), "application/pdf", {
+          mode,
+          emitProgress: () => {},
+        });
+        assertEquals(content, "");
+      },
+    );
+  }
 });

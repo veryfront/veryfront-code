@@ -1,3 +1,4 @@
+import { getAlreadyLoadedSkillInstructions } from "#veryfront/skill/activation-result.ts";
 import { isFrameworkSkillBootstrapExecution } from "#veryfront/skill/loader-provenance.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
@@ -624,7 +625,7 @@ function buildAlreadyLoadedSkillResponse(
   const copied = copyLoadedSkillResponse(response);
   return {
     ...copied,
-    instructions: `Skill "${skillId}" is already loaded in this turn.`,
+    instructions: getAlreadyLoadedSkillInstructions(skillId),
   };
 }
 

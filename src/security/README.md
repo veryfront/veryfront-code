@@ -514,6 +514,17 @@ and logged; absent and malformed values fail closed. It does not restrict which
 projects the runtime accepts requests for; the deployment's routing must send
 it only the pinned project's traffic.
 
+`VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
+runtime that holds the execution override report version 2 for every project
+it serves and claim each published-agent dispatch the same way. It is off by
+default, read from the host environment once at startup and logged as a
+warning; values copied from a project env file are ignored. A runtime with any
+tenant pin setting, even a malformed one, or without the execution override
+ignores it and logs why, as does a single-project runtime, so it never widens a tenant-pinned runtime. It adds no
+isolation:
+published agents run in the shared process, as project agents already do there
+under the execution override.
+
 `WORKER_ISOLATION_SSR=1` additionally requires explicit registration of an
 `IsolatedSsrRendererProvider`. The provider supplies a local, offline renderer
 bundle through the isolated-SSR contract. Core does not import React, and there

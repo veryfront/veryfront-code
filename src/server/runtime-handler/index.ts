@@ -647,6 +647,8 @@ export interface RuntimeHandlerOptions {
   allowHostProjectCodeExecution?: boolean;
   /** Project the operator pinned this runtime to, fixed when the server starts. */
   dedicatedProjectId?: string;
+  /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
+  sharedAccountAgents?: boolean;
 }
 
 export function createVeryfrontHandler(
@@ -1245,6 +1247,7 @@ export function createVeryfrontHandler(
             isProxyMode,
             allowHostProjectCodeExecution: opts.allowHostProjectCodeExecution,
             dedicatedProjectId,
+            sharedAccountAgents: opts.sharedAccountAgents === true,
             proxyTrust: { proxyTrusted },
             securityConfig: securityLoader.getSecurityConfig(),
             debug: isDebugEnabled(),

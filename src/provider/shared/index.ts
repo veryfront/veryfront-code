@@ -52,6 +52,9 @@ export {
   type StreamRetentionOverflow,
 } from "../runtime-loader/stream-retention.ts";
 
+// Active skill history that request compaction must keep.
+export { type ActiveSkillCall, findActiveSkillPromptCall } from "../../skill/active-skill.ts";
+
 // Inline file parts: data URL payloads and actionable unsupported-input errors.
 export {
   assertProviderFetchableFileUrl,

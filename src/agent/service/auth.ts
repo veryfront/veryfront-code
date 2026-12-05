@@ -369,6 +369,19 @@ const PROJECT_CANCELLATION_SCOPES = ["projects:read"] as const;
 // deployment unit with no shared package; the contract fixture is what forces
 // the two to stay equal.
 const AUTHENTICATED_USER_CANCELLATION_SCOPES = ["read", "write", "delete"] as const;
+// The narrow projectless bearer (veryfront-issue-inbox#4914), minted by
+// veryfront-api `mintProjectlessRunCancellationToken` when the producer's
+// `PROJECTLESS_RUN_CANCELLATION_TOKEN_MODE` is `cancellation_only`. It names
+// the run and its requester and carries no scope. `verifyRunCancellationToken`
+// accepts it for that one run, and the API refuses the use on every surface.
+// The base authenticator (`verifyJwt`, `authenticateRequest`) refuses the use
+// too (veryfront-issue-inbox#4962): it identifies nobody on any other route.
+// Only the request the run cancellation route authenticates, registered with
+// `admitRunCancellationBearer`, passes, and `verifyRunCancellationToken` then
+// decides. The session shape above stays accepted until every producer has
+// switched.
+const PROJECTLESS_RUN_CANCELLATION_TOKEN_USE = "projectless_run_cancellation";
+const PROJECTLESS_RUN_CANCELLATION_SCOPES: readonly string[] = [];
 
 // Cross-repo claim contract for the resume bearer `resumeRuntimeAgentRun`
 // signs (veryfront-api `src/usecases/agents/runtime-agent-run-client.ts`),
@@ -393,6 +406,28 @@ const RUN_RESUME_SCOPES = [
   "conversations:write",
   "runs:read",
 ] as const;
+
+// The requests the run cancellation route is authenticating. Membership is the
+// only way past the base authenticator's refusal of the cancellation-only
+// bearer, so it is keyed by request identity and never by method or path: a
+// route that does not register its request cannot admit the bearer by accident.
+const runCancellationAuthenticationRequests = createPrivateWeakStore<Request, true>();
+
+/**
+ * Let the base authenticator admit the cancellation-only bearer on this one
+ * request. Only the run cancellation route calls this, on the request it hands
+ * to `authenticateRequest`. Admission is not authority: the route still decides
+ * with `verifyRunCancellationToken`.
+ */
+export function admitRunCancellationBearer(request: Request): void {
+  runCancellationAuthenticationRequests.set(request, true);
+}
+
+function isRefusedTokenUse(tokenUse: unknown, admitRunCancellationUse: boolean): boolean {
+  return !admitRunCancellationUse && tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE;
+}
+
+const RUN_CANCELLATION_ONLY_MESSAGE = "Invalid token: valid for run cancellation only";
 
 function hasExactScopes(scopes: unknown, expected: readonly string[]): boolean {
   return hasExactCancellationScopes(scopes, expected, "Token scopes");
@@ -620,6 +655,7 @@ function parseJsonObject(json: string): Record<string, unknown> | null {
 
 function decodeHostedServiceJwtWithoutVerify(
   token: string,
+  admitRunCancellationUse: boolean,
 ): HostedServiceJwtResult {
   try {
     const parts = token.split(".");
@@ -659,6 +695,10 @@ function decodeHostedServiceJwtWithoutVerify(
         success: false,
         error: makeUnauthenticatedError("Invalid token: missing userId"),
       };
+    }
+
+    if (isRefusedTokenUse(payload.tokenUse, admitRunCancellationUse)) {
+      return { success: false, error: makeUnauthenticatedError(RUN_CANCELLATION_ONLY_MESSAGE) };
     }
 
     return {
@@ -793,6 +833,13 @@ export function createHostedServiceAuth(
   const trace = options.trace ?? defaultTrace;
 
   async function verifyJwt(token: string): Promise<HostedServiceJwtResult> {
+    return await verifyBearer(token, false);
+  }
+
+  async function verifyBearer(
+    token: string,
+    admitRunCancellationUse: boolean,
+  ): Promise<HostedServiceJwtResult> {
     return await trace("auth.verifyJwt", async () => {
       if (!token) {
         return {
@@ -814,7 +861,7 @@ export function createHostedServiceAuth(
             },
           };
         }
-        return decodeHostedServiceJwtWithoutVerify(token);
+        return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
       }
 
       try {
@@ -839,6 +886,13 @@ export function createHostedServiceAuth(
           return {
             success: false,
             error: makeUnauthenticatedError("Invalid token: missing userId"),
+          };
+        }
+
+        if (isRefusedTokenUse(payload.tokenUse, admitRunCancellationUse)) {
+          return {
+            success: false,
+            error: makeUnauthenticatedError(RUN_CANCELLATION_ONLY_MESSAGE),
           };
         }
 
@@ -877,7 +931,10 @@ export function createHostedServiceAuth(
       return Response.json({ errorCode: "UNAUTHENTICATED" }, { status: 401 });
     }
 
-    const auth = await verifyJwt(token);
+    const auth = await verifyBearer(
+      token,
+      runCancellationAuthenticationRequests.get(request) === true,
+    );
     if (!auth.success) {
       return Response.json({ errorCode: auth.error.errorCode }, { status: 401 });
     }
@@ -968,7 +1025,7 @@ export function createHostedServiceAuth(
       if (!verified) return false;
       const { serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId } =
         verified;
-      // Match the two existing mintRuntimeCancellationAuthToken contracts. The
+      // Match the mintRuntimeCancellationAuthToken contracts. The
       // API authorizes the actor before minting this exact-run server authority.
       if (actorType === "service_account") {
         // The project-bound bearer always carries the project service-account
@@ -979,10 +1036,19 @@ export function createHostedServiceAuth(
           userId === serviceAccountId && typeof projectId === "string" && projectId.length > 0 &&
           hasExactCancellationScopes(scope, PROJECT_CANCELLATION_SCOPES);
       }
-      // The projectless bearer is a plain user session, which carries no
-      // `tokenUse` at all.
-      return tokenUse === undefined && actorType === undefined &&
-        serviceAccountId === undefined && projectId === undefined &&
+      // A projectless bearer never names a service account or a project.
+      if (
+        actorType !== undefined || serviceAccountId !== undefined || projectId !== undefined
+      ) return false;
+      // The cancellation-only bearer: its own use and an empty scope. Session
+      // scopes under this use, or this use's empty scope without it, are not
+      // a shape the API mints.
+      if (tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE) {
+        return hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES);
+      }
+      // The legacy projectless bearer is a plain user session, which carries
+      // no `tokenUse` at all.
+      return tokenUse === undefined &&
         hasExactCancellationScopes(scope, AUTHENTICATED_USER_CANCELLATION_SCOPES);
     } catch {
       return false;

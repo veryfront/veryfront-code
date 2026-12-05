@@ -1,4 +1,3 @@
-import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 /**
  * Project knowledge retrieval helpers.
  *
@@ -22,6 +21,7 @@ export {
   type OkfDocumentInspection,
 } from "./okf-document.ts";
 
+import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
@@ -177,6 +177,8 @@ export interface ProjectKnowledgeLookupItem {
   path: string;
   matched_fields: string[];
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
+  /** Document text around the best match, present when the query matched the document text. */
+  passages?: { text: string }[];
   content?: string;
 }
 
@@ -253,7 +255,12 @@ interface HostedKnowledgeContext {
 const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
   type: "object",
   properties: {
-    query: { type: "string", maxLength: 500, description: "Query against knowledge frontmatter." },
+    query: {
+      type: "string",
+      maxLength: 500,
+      description:
+        "Words to find in knowledge file paths and frontmatter, and in Veryfront Cloud also in document text.",
+    },
     cursor: {
       type: "string",
       minLength: 1,
@@ -271,13 +278,15 @@ const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
       type: "integer",
       minimum: 1,
       maximum: 8,
-      description: "Number of search shards.",
+      description:
+        "Split a large knowledge base into this many shards. Omit it to search everything. " +
+        "Each shard holds only some files, so when you set it, search every shard_index from 0 to shard_count - 1.",
     },
     shard_index: {
       type: "integer",
       minimum: 0,
       maximum: 7,
-      description: "Zero-based index below shard_count.",
+      description: "Zero-based shard to search, below shard_count. Use only with shard_count.",
     },
   },
   additionalProperties: false,
@@ -1422,7 +1431,8 @@ export function createSearchKnowledgeTool(
     id,
     description: description ??
       (frameworkSearch
-        ? "Search a compact, cursor-based slice of authorized knowledge frontmatter. Use the opaque next cursor to continue."
+        ? "Search authorized knowledge by path and frontmatter, and in Veryfront Cloud by document text. " +
+          "A document-text match returns the matching passage. Use the opaque next cursor to continue."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
     inputSchema: frameworkSearch ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA : frameworkOwned
       ? {

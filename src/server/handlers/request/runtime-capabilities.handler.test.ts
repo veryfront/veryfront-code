@@ -110,6 +110,22 @@ describe("runtime capabilities metadata", () => {
     });
   });
 
+  it("reports version 2 on a shared host only when the operator opts in to shared account agents", async () => {
+    const { req, ctx } = await signed();
+    ctx.prepareHostedConfigContext = async () => {
+      throw new Error("No tenant config may run");
+    };
+    ctx.allowHostProjectCodeExecution = true;
+    useMultiProjectFilesystem(ctx);
+    ctx.sharedAccountAgents = true;
+    const result = await new RuntimeCapabilitiesHandler().handle(req, ctx);
+    assertExists(result.response);
+    assertEquals(await result.response.json(), {
+      project_id: "proj-1",
+      capabilities: { account_agent_publications: { version: 2 } },
+    });
+  });
+
   it("rejects unsigned requests", async () => {
     const { ctx } = await signed();
     const result = await new RuntimeCapabilitiesHandler().handle(
