@@ -138,6 +138,8 @@ function decodeOperatorPublicKey(pem: string): Uint8Array | undefined {
 }
 const MAX_BYTES = 262_144;
 const MAX_CURSOR = 13_334;
+const MAX_PASSAGE_LENGTH = 300;
+const MAX_PASSAGES = 3;
 const dateNow = Date.now;
 const arrayIsArray = Array.isArray;
 const outputSchema = defineSchema((z) => {
@@ -153,6 +155,9 @@ const outputSchema = defineSchema((z) => {
         matched_fields: z.array(z.string()),
         frontmatter: z.array(z.object({ key: z.string(), value: z.string().max(160) }).strict())
           .max(6),
+        // Document text around the best match, sent when the query matched the body.
+        passages: z.array(z.object({ text: z.string().max(MAX_PASSAGE_LENGTH) }).strict())
+          .max(MAX_PASSAGES).optional(),
       }).strict(),
     ).max(12),
     returned: integer,
