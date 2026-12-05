@@ -4,6 +4,7 @@ import {
 } from "#veryfront/chat/stream-watchdog.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
 import { getVeryfrontCloudProviderFromModelId } from "#veryfront/provider";
+import { HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES } from "./delegated-user-tools.ts";
 import type { AgentTraceAttributes } from "./trace-attributes.ts";
 import type { HostedChatExecutionRuntimeLogger } from "./chat-execution-runtime.ts";
 import type { PreparedHostedChatExecutionRuntimeOptions } from "./prepared-chat-execution.ts";
@@ -101,7 +102,12 @@ export function createVeryfrontCloudPreparedHostedChatExecutionRuntimeOptions(
           // `invoke_agent` delegates to a sub-agent and can outlast the idle
           // timeout; the shared watchdog no longer defaults this product-specific
           // exemption, so pass it explicitly for hosted runs.
-          longRunningToolNames: ["invoke_agent", "veryfront__invoke_agent"],
+          longRunningToolNames: [
+            "invoke_agent",
+            "veryfront__invoke_agent",
+            // Waits for the person's decision on an approval card.
+            ...HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
+          ],
           longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
           setTimeoutFn: globalThis.setTimeout,
           clearTimeoutFn: globalThis.clearTimeout,

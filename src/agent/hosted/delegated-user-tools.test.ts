@@ -1139,3 +1139,305 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     assertEquals(error, reason);
   });
 });
+
+describe("agent/hosted/delegated-user-tools user_agent_create", () => {
+  const APPROVAL_ID = "70000000-7000-4000-8000-700000000001";
+  const START_MS = Date.parse("2026-12-05T10:00:00.000Z");
+  const EXPIRES_AT = new Date(START_MS + 10 * 60_000).toISOString();
+  const AGENT_INPUT = {
+    project_reference: "bright-mountain",
+    id: "support",
+    name: "Support",
+    system_prompt: "Answer support questions.",
+    tool_ids: ["web_fetch"],
+  };
+  const STATUS_PATH = `/runs/${RUN_ID}/delegated-approvals/${APPROVAL_ID}`;
+
+  function approvalRequired(): Response {
+    return new Response(
+      JSON.stringify({
+        type: "https://api.veryfront.com/errors/approval-required",
+        title: "Approval Required",
+        status: 403,
+        slug: "approval-required",
+        detail: "agents.create needs the person's approval.",
+        approval_id: APPROVAL_ID,
+        expires_at: EXPIRES_AT,
+      }),
+      { status: 403, headers: { "Content-Type": "application/problem+json" } },
+    );
+  }
+
+  function approvalStatus(status: string, result: unknown = null): Response {
+    return Response.json({ approval_id: APPROVAL_ID, status, expires_at: EXPIRES_AT, result });
+  }
+
+  /** A clock the wait advances itself, so a 10 minute card runs at once. */
+  function fakeClock() {
+    let now = START_MS;
+    const sleeps: number[] = [];
+    return {
+      sleeps,
+      now: () => now,
+      sleep: (ms: number, signal: AbortSignal | undefined) => {
+        signal?.throwIfAborted();
+        sleeps.push(ms);
+        now += ms;
+        return Promise.resolve();
+      },
+    };
+  }
+
+  /** The create answers approval-required; each status read answers the next scripted response. */
+  function approvalApi(
+    statuses: Array<() => Response>,
+    grant = grantWith([...PHASE_1, ...PHASE_2]),
+  ) {
+    let read = 0;
+    const api = grantedApi(grant, (call) => {
+      if (call.method === "POST" && call.url.pathname === "/projects/bright-mountain/agents") {
+        return approvalRequired();
+      }
+      if (call.method === "GET" && call.url.pathname === STATUS_PATH) {
+        const next = statuses[Math.min(read, statuses.length - 1)]!;
+        read++;
+        return next();
+      }
+      return Response.json({}, { status: 500 });
+    });
+    const clock = fakeClock();
+    const tools = createHostedDelegatedUserTools(api.client, clock);
+    return { ...api, clock, tools };
+  }
+
+  const posts = (calls: WriteCall[]) =>
+    calls.filter((call) => call.method === "POST" && call.url.pathname.endsWith("/agents"));
+  const reads = (calls: WriteCall[]) => calls.filter((call) => call.url.pathname === STATUS_PATH);
+
+  it("is absent unless the grant names agents.create and approvals.read", () => {
+    const cases: Array<[string[], boolean]> = [
+      [PHASE_1, false],
+      [[...PHASE_1, "agents.create"], false],
+      [[...PHASE_1, "approvals.read"], false],
+      [[...PHASE_1, "agents.create", "approvals.read"], true],
+      [[...PHASE_1, ...PHASE_2], true],
+    ];
+    for (const [capabilities, offered] of cases) {
+      const { client } = grantedApi(grantWith(capabilities), () => Response.json({}));
+      assertEquals(
+        "user_agent_create" in createHostedDelegatedUserTools(client),
+        offered,
+        capabilities.join(","),
+      );
+    }
+    const { client } = grantedApi(TOKEN, () => Response.json({}));
+    assertEquals("user_agent_create" in createHostedDelegatedUserTools(client), false);
+  });
+
+  it("tells the model a card waits for the person and that typed approval never counts", () => {
+    const { tools } = approvalApi([() => approvalStatus("pending")]);
+    const description = tools.user_agent_create?.description ?? "";
+    assert(description.includes("approval card"));
+    assert(description.includes("never ask the person to type an approval"));
+    assert(description.includes("After a denial or an expiry, stop"));
+  });
+
+  it("returns the created agent once the person approves and the action ran", async () => {
+    const { calls, clock, tools } = approvalApi([
+      () => approvalStatus("pending"),
+      () => approvalStatus("approved"),
+      () => approvalStatus("executing"),
+      () =>
+        approvalStatus("executed", { http_status: 201, body: { id: "support", name: "Support" } }),
+    ]);
+    const result = await execute(tools, "user_agent_create", AGENT_INPUT, {
+      toolCallId: "call_agent_1",
+    } as { abortSignal?: AbortSignal });
+    assertEquals(result, {
+      status: "executed",
+      changed:
+        'Created the agent "support" in project bright-mountain after the person approved it.',
+      undo: "The agent cannot delete an agent. To undo, the person deletes it in Studio.",
+      agent: { id: "support", name: "Support" },
+    });
+    const [create] = posts(calls);
+    assertEquals(posts(calls).length, 1);
+    assertEquals(create!.url.pathname, "/projects/bright-mountain/agents");
+    assertEquals(create!.url.search, "");
+    assertEquals(JSON.parse(create!.body!), {
+      id: "support",
+      name: "Support",
+      system_prompt: "Answer support questions.",
+      tool_ids: ["web_fetch"],
+    });
+    assertEquals(create!.headers.get("content-type"), "application/json");
+    assertEquals(create!.headers.get("x-veryfront-tool-call-id"), "call_agent_1");
+    assert((create!.headers.get("idempotency-key") ?? "").length > 0);
+    assertEquals(reads(calls).length, 4);
+    // Backs off: 1 s, then doubling up to the 10 s cap.
+    assertEquals(clock.sleeps, [1_000, 2_000, 4_000, 8_000]);
+  });
+
+  it("returns the approval refusal on a denial and does not try again", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("pending"),
+      () => approvalStatus("denied"),
+    ]);
+    const result = await execute(tools, "user_agent_create", AGENT_INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(result.status, "not_approved");
+    assertEquals(result.outcome, "denied");
+    assertEquals(result.tool, "user_agent_create");
+    assert(String(result.message).includes("denied"));
+    assert(String(result.message).includes("Do not ask again or create the agent another way"));
+    assertEquals(posts(calls).length, 1);
+    assertEquals(reads(calls).length, 2);
+  });
+
+  it("returns an expired approval as not approved, and stops reading at the card's expiry", async () => {
+    const expired = approvalApi([() => approvalStatus("pending"), () => approvalStatus("expired")]);
+    const result = await execute(expired.tools, "user_agent_create", AGENT_INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals([result.status, result.outcome], ["not_approved", "expired"]);
+    assert(String(result.message).includes("expired"));
+    assertEquals(posts(expired.calls).length, 1);
+
+    // A status route that never answers: the wait ends shortly after expires_at, without a retry.
+    const silent = approvalApi([() => Response.json({}, { status: 503 })]);
+    await assertRejects(
+      () => execute(silent.tools, "user_agent_create", AGENT_INPUT),
+      Error,
+      "may or may not have been created",
+    );
+    const waited = silent.clock.now() - START_MS;
+    assert(waited >= 10 * 60_000 && waited <= 10 * 60_000 + 30_000, String(waited));
+    assertEquals(posts(silent.calls).length, 1);
+  });
+
+  it("stops waiting at once when the call is cancelled, keeping the reason", async () => {
+    const abort = new AbortController();
+    const reason = new Error("run cancelled");
+    const { calls, tools } = approvalApi([() => {
+      abort.abort(reason);
+      return approvalStatus("pending");
+    }]);
+    const error = await assertRejects(() =>
+      execute(tools, "user_agent_create", AGENT_INPUT, { abortSignal: abort.signal })
+    );
+    assertEquals(error, reason);
+    assertEquals(reads(calls).length, 1);
+    assertEquals(posts(calls).length, 1);
+  });
+
+  it("says to check first when the outcome is failed, unknown or can no longer be read", async () => {
+    const cases: Array<[() => Response, string]> = [
+      [
+        () => approvalStatus("failed", { reason: "replay_failed" }),
+        "did not record that it succeeded",
+      ],
+      [() => approvalStatus("failed", { http_status: 409 }), "refused it when it ran (409)"],
+      [() => approvalStatus("unknown", null), "does not know whether it ran"],
+      [() => Response.json({}, { status: 404 }), "can no longer follow the approval"],
+      [() => Response.json({}, { status: 401 }), "can no longer follow the approval"],
+    ];
+    for (const [answer, message] of cases) {
+      const { calls, tools } = approvalApi([() => approvalStatus("approved"), answer]);
+      const error = await assertRejects(
+        () => execute(tools, "user_agent_create", AGENT_INPUT),
+        Error,
+        message,
+      );
+      assert((error as Error).message.includes("before you try again"));
+      assertEquals(posts(calls).length, 1);
+    }
+  });
+
+  it("keeps waiting for an approved action past the card's expiry until it settles", async () => {
+    // Approved just before the card lapses; the action settles 3 minutes after the card's expiry.
+    const settlesAtMs = START_MS + 13 * 60_000;
+    let clockNow = () => START_MS;
+    const { clock, tools } = approvalApi([
+      () =>
+        clockNow() >= settlesAtMs
+          ? approvalStatus("executed", { http_status: 201, body: { id: "support" } })
+          : approvalStatus(clockNow() < START_MS + 9 * 60_000 ? "pending" : "executing"),
+    ]);
+    clockNow = clock.now;
+    const result = await execute(tools, "user_agent_create", AGENT_INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(result.status, "executed");
+    assert(clock.now() - START_MS > 10 * 60_000);
+  });
+
+  it("explains a refusal that is not an approval without waiting", async () => {
+    const { calls, tools } = (() => {
+      const api = grantedApi(
+        grantWith([...PHASE_1, ...PHASE_2]),
+        () => problem(403, "This delegated grant does not carry agents.create"),
+      );
+      return { ...api, tools: createHostedDelegatedUserTools(api.client, fakeClock()) };
+    })();
+    await assertRejects(
+      () => execute(tools, "user_agent_create", AGENT_INPUT),
+      Error,
+      "The agent was not given this action in this chat (403). Nothing changed.",
+    );
+    assertEquals(calls.length, 1);
+  });
+
+  it("refuses input the createAgent contract would refuse before anything is sent", () => {
+    const { tools } = approvalApi([() => approvalStatus("pending")]);
+    assert(accepts(tools, "user_agent_create", AGENT_INPUT));
+    for (
+      const input of [
+        { ...AGENT_INPUT, id: "has space" },
+        { ...AGENT_INPUT, id: "" },
+        { ...AGENT_INPUT, system_prompt: "" },
+        { ...AGENT_INPUT, temperature: 3 },
+        { ...AGENT_INPUT, all_tools_enabled: true },
+        { ...AGENT_INPUT, source_target_kind: "preview_branch" },
+        { name: "Support", system_prompt: "x", id: "support" },
+      ]
+    ) {
+      assert(!accepts(tools, "user_agent_create", input), JSON.stringify(input));
+    }
+  });
+
+  it("never puts the grant or the run token in output, errors or logs", async () => {
+    const grant = grantWith([...PHASE_1, ...PHASE_2]);
+    const console = captureConsole();
+    try {
+      const seen: string[] = [];
+      for (
+        const answers of [
+          [() => approvalStatus("executed", { http_status: 201, body: { id: "support" } })],
+          [() => approvalStatus("denied")],
+          [() => approvalStatus("expired")],
+          [() => approvalStatus("unknown")],
+          [() => Response.json({}, { status: 401 })],
+        ]
+      ) {
+        const { tools } = approvalApi(answers, grant);
+        const definition = tools.user_agent_create as unknown as SchemaTool;
+        seen.push(definition.description ?? "", JSON.stringify(definition.inputSchemaJson ?? {}));
+        try {
+          seen.push(JSON.stringify(await execute(tools, "user_agent_create", AGENT_INPUT)));
+        } catch (error) {
+          seen.push(errorText(error));
+        }
+      }
+      const text = [...seen, ...console.output].join("\n");
+      for (const secret of [grant, ...grant.split("."), RUN_TOKEN]) {
+        assertEquals(text.includes(secret), false);
+      }
+    } finally {
+      console.restore();
+    }
+  });
+});
