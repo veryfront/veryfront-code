@@ -8,9 +8,11 @@ name: Pull request auto-merge
 #
 # A pull request is held (auto-merge off, and out of the queue) while it is a
 # draft or carries the `blocked` label. The description is not read: only GitHub
-# state holds a pull request, so an edit can neither hold nor release one. Keep
-# a pull request that must merge after another one in draft, or label it
-# `blocked`, until its pair has landed.
+# state holds a pull request, so an edit can neither hold nor release one.
+# `edited` stays a trigger because retargeting a pull request to main arrives as
+# an edit, and the run only rereads that state. Keep a pull request that must
+# merge after another one in draft, or label it `blocked`, until its pair has
+# landed.
 #
 # Only pull requests whose branch lives in this repository are handled: only
 # people with write access can push one. Fork pull requests are never armed and
@@ -24,7 +26,7 @@ name: Pull request auto-merge
 
 on:
   pull_request_target:
-    types: [opened, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
+    types: [opened, reopened, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
 
 permissions: {}
 
