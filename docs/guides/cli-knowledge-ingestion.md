@@ -19,9 +19,11 @@ it ready. Failed-source results retain the canonical publication receipt so you
 can inspect the persisted document and retry. A source is successful only after
 its complete index commits on the destination branch.
 
-Atomic indexing accepts at most 500 chunks and a 32 MiB request (about 450 pages
-of prose). Larger indexes fail with a useful error; split the source into smaller
-documents and retry.
+Atomic indexing accepts at most 500 chunks and a 32 MiB request. Which limit
+applies first depends on the embedding dimension. With the default 3,072-dimension
+model, the chunk cap applies first, at about 450 pages of prose. Wider embeddings
+reach the byte limit sooner. Larger indexes fail with a useful error; split the
+source into smaller documents and retry.
 Content is never truncated to fit the limit.
 
 Ingest one uploaded file:
