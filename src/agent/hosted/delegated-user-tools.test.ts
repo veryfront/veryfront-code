@@ -1298,6 +1298,24 @@ describe("agent/hosted/delegated-user-tools user_agent_create", () => {
     assertEquals(reads(calls).length, 2);
   });
 
+  it("sends any tool call id the runtime allows, and leaves out one a header cannot carry", async () => {
+    const cases: Array<[string, string | null]> = [
+      ["x".repeat(256), "x".repeat(256)],
+      ["x".repeat(257), null],
+      ["call with space", null],
+    ];
+    for (const [toolCallId, header] of cases) {
+      const { calls, tools } = approvalApi([() => approvalStatus("denied")]);
+      const result = await execute(tools, "user_agent_create", AGENT_INPUT, {
+        toolCallId,
+      } as { abortSignal?: AbortSignal }) as Record<string, unknown>;
+      assertEquals(result.outcome, "denied");
+      const create = posts(calls);
+      assertEquals(create.length, 1);
+      assertEquals(create[0]!.headers.get("x-veryfront-tool-call-id"), header);
+    }
+  });
+
   it("names the alias it was called under in a refusal", async () => {
     for (const outcome of ["denied", "expired"]) {
       const { tools } = approvalApi([() => approvalStatus(outcome)]);

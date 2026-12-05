@@ -1097,7 +1097,17 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
       ),
       ["call_1", "call_1"],
     );
-    for (const id of ["", "has space", "x".repeat(256), 7]) {
+    // The runtime's full tool call id range is sent.
+    await client.sendJson("/projects/p/agents", {
+      method: "POST",
+      body: {},
+      toolCallId: "x".repeat(256),
+    });
+    assertEquals(
+      api.calls.at(-1)?.headers.get("x-veryfront-tool-call-id"),
+      "x".repeat(256),
+    );
+    for (const id of ["", "has space", "x".repeat(257), "caf\u00e9", 7]) {
       await assertRejects(
         () =>
           client.sendJson("/projects/p/agents", {

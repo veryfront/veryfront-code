@@ -325,6 +325,73 @@ describe("chat/stream-watchdog", () => {
     }
   });
 
+  for (const strictDeadlines of [true, false]) {
+    it(`keeps a capped call's deadline while a parallel call runs (strict: ${strictDeadlines})`, () => {
+      using time = new FakeTime();
+      const watchdog = createChatStreamWatchdog({
+        ...watchdogOptions,
+        toolRunningTimeoutMs: 300,
+        longRunningToolNames: ["approval_wait"],
+        toolRunningTimeoutMsByToolName: { approval_wait: 900 },
+        strictDeadlines,
+      });
+      watchdog.observe({
+        type: "tool-input-available",
+        toolCallId: "wait-1",
+        toolName: "approval_wait",
+        input: {},
+      });
+      time.tick(100);
+      // A sibling call starts and ends; the waiting call keeps its own deadline.
+      watchdog.observe({
+        type: "tool-input-available",
+        toolCallId: "sibling-1",
+        toolName: "bash",
+        input: {},
+      });
+      time.tick(50);
+      watchdog.observe({ type: "tool-output-available", toolCallId: "sibling-1", output: "ok" });
+      time.tick(600);
+      assertEquals(watchdog.signal.aborted, false);
+
+      // Re-arming never pushes the waiting call past its own cap.
+      time.tick(149);
+      assertEquals(watchdog.signal.aborted, false);
+      time.tick(1);
+      assertEquals(watchdog.signal.aborted, true);
+      assertEquals(watchdog.lastTimeoutState?.toolCallId, "wait-1");
+      assertEquals(watchdog.lastTimeoutState?.timeoutMs, 900);
+      watchdog.dispose();
+    });
+  }
+
+  it("returns to the general deadlines once the capped call's output arrives (strict)", () => {
+    using time = new FakeTime();
+    const watchdog = createChatStreamWatchdog({
+      ...watchdogOptions,
+      toolRunningTimeoutMs: 300,
+      toolRunningTimeoutMsByToolName: { approval_wait: 900 },
+      strictDeadlines: true,
+    });
+    watchdog.observe({
+      type: "tool-input-available",
+      toolCallId: "wait-1",
+      toolName: "approval_wait",
+      input: {},
+    });
+    watchdog.observe({
+      type: "tool-input-available",
+      toolCallId: "sibling-1",
+      toolName: "bash",
+      input: {},
+    });
+    watchdog.observe({ type: "tool-output-available", toolCallId: "wait-1", output: "done" });
+    time.tick(120);
+    assertEquals(watchdog.signal.aborted, true);
+    assertEquals(watchdog.lastTimeoutState?.phase, "post_tool_idle");
+    watchdog.dispose();
+  });
+
   it("does not let heartbeat metadata or status telemetry advance the deadline (strict)", () => {
     using time = new FakeTime();
     const watchdog = createChatStreamWatchdog({

@@ -378,6 +378,16 @@ function discardBody(response: Response): void {
   void apply(PromiseThen, cancelled, [undefined, ignoreRejection]);
 }
 
+/** The runtime's tool call ids run up to 256 characters (`ag-ui-contract.ts`). */
+const MAX_TOOL_CALL_ID_CHARS = 256;
+
+/** Whether a tool call id can go in a header as it is. */
+export function isToolCallIdHeaderValue(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= MAX_TOOL_CALL_ID_CHARS &&
+    apply(RegExpTest, VISIBLE_ASCII, [value]) as boolean;
+}
+
 function isShortVisibleAscii(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 &&
     value.length <= MAX_IDEMPOTENCY_KEY_CHARS &&
@@ -623,7 +633,7 @@ export function createHostedDelegatedUserApiClient(
         new NativeTypeError("Delegated API idempotency key must be short visible ASCII"),
       );
     }
-    if (toolCallId !== undefined && !isShortVisibleAscii(toolCallId)) {
+    if (toolCallId !== undefined && !isToolCallIdHeaderValue(toolCallId)) {
       return PromiseReject(
         new NativeTypeError("Delegated API tool call id must be short visible ASCII"),
       );

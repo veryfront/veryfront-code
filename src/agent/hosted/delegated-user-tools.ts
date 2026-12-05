@@ -39,6 +39,7 @@ import {
 import {
   delegatedResponseStatus,
   type HostedDelegatedUserApiClient,
+  isToolCallIdHeaderValue,
 } from "./delegated-user-credential.ts";
 
 /** The part of the delegated API client the tools use. */
@@ -981,7 +982,8 @@ async function createAgentWithApproval(
     body,
     context,
     crypto.randomUUID(),
-    typeof toolCallId === "string" && toolCallId.length > 0 ? toolCallId : undefined,
+    // The header names the call; an id it cannot carry is left out, not refused.
+    isToolCallIdHeaderValue(toolCallId) ? toolCallId : undefined,
   );
   const status = delegatedResponseStatus(response);
   if (status >= 200 && status <= 299) {

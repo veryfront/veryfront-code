@@ -108,18 +108,21 @@ export const AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY = "delegated_user_tok
  */
 export const AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY = "delegated_user_approvals";
 
-/** Capabilities this runtime advertises to the control plane at registration. */
+/**
+ * Capabilities a runtime advertises to the control plane at registration.
+ * `delegated_user_approvals` is optional so a token-only registration stays
+ * valid; this runtime advertises both.
+ */
 export type AgentServiceRegistrationCapabilities = {
   [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true;
-  [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: true;
+  [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]?: true;
 };
 
-const AGENT_SERVICE_REGISTRATION_CAPABILITIES: AgentServiceRegistrationCapabilities = Object.freeze(
-  {
+const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistrationCapabilities> =
+  Object.freeze({
     [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true as const,
     [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: true as const,
-  },
-);
+  });
 
 function agentServiceRegistrationMode(
   v: SchemaValidator,
@@ -227,7 +230,7 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       region: v.string().optional(),
       capabilities: v.object({
         [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
-        [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true),
+        [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true).optional(),
       }).optional(),
     })
   ),

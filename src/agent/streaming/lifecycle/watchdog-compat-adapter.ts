@@ -41,6 +41,8 @@ export type ChatStreamWatchdogOptions = {
    * the larger of its cap and `toolRunningTimeoutMs`, so a tool that waits on
    * something bounded but longer (a person's approval card) is not cut at the
    * general cap. Only finite positive values apply; the deadline stays bounded.
+   * Each such call keeps its own deadline from its `tool-input-available`
+   * until its output arrives, so a parallel sibling call does not shorten it.
    */
   toolRunningTimeoutMsByToolName?: Readonly<Record<string, number>>;
   /**
@@ -333,6 +335,36 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
   );
   let deadline: { dispose(): void } | null = null;
   let lastTimeoutState: ChatStreamWatchdogState | null = null;
+  // Calls running under their own larger cap, by tool call id. Each keeps its
+  // absolute deadline while sibling calls move the current state.
+  const cappedCalls = new Map<string, { endsAtMs: number; state: ChatStreamWatchdogState }>();
+
+  const trackCappedCalls = (chunk: ChatUiMessageChunk<MessageMetadata>) => {
+    switch (chunk.type) {
+      case "tool-input-available": {
+        const callState = createChatStreamWatchdogState(
+          "tool_running",
+          { toolCallId: chunk.toolCallId, toolName: chunk.toolName },
+          resolvedOptions,
+        );
+        if (callState.timeoutMs > resolvedOptions.toolRunningTimeoutMs) {
+          cappedCalls.set(chunk.toolCallId, {
+            endsAtMs: Date.now() + callState.timeoutMs,
+            state: callState,
+          });
+        }
+        return;
+      }
+      case "tool-output-available":
+      case "tool-output-error":
+      case "tool-output-denied":
+        cappedCalls.delete(chunk.toolCallId);
+        return;
+      case "finish":
+        cappedCalls.clear();
+        return;
+    }
+  };
 
   const clearDeadline = () => {
     deadline?.dispose();
@@ -358,10 +390,26 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
       // matching the pre-lifecycle watchdog until the mode flag advances.
       return;
     }
-    const armedState = state;
+    let armedState = state;
+    let delayMs = state.timeoutMs;
+    if (cappedCalls.size > 0) {
+      const now = Date.now();
+      const current = state.phase === "tool_running" && state.toolCallId !== undefined
+        ? cappedCalls.get(state.toolCallId)
+        : undefined;
+      // A capped call's deadline is absolute: re-arming never extends it.
+      if (current) delayMs = Math.max(0, current.endsAtMs - now);
+      for (const call of cappedCalls.values()) {
+        const remainingMs = call.endsAtMs - now;
+        if (remainingMs > delayMs) {
+          delayMs = remainingMs;
+          armedState = call.state;
+        }
+      }
+    }
     deadline = createAbsoluteDeadline({
       timer,
-      delayMs: armedState.timeoutMs,
+      delayMs,
       onDeadline: () => {
         lastTimeoutState = armedState;
         controller.abort(
@@ -393,6 +441,7 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
       arm();
     },
     observe(chunk: ChatUiMessageChunk<MessageMetadata>) {
+      trackCappedCalls(chunk);
       if (!strict) {
         // Legacy mode is byte-compatible with the pre-lifecycle watchdog:
         // only heartbeat-only metadata is inert; any other chunk (including
