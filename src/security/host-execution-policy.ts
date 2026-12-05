@@ -79,5 +79,14 @@ export const HOST_SHARED_ACCOUNT_AGENTS_ENV = "VERYFRONT_HOST_SHARED_ACCOUNT_AGE
 export function isHostSharedAccountAgentsEnabled(
   value: string | undefined = getHostEnvExcludingEnvFile(HOST_SHARED_ACCOUNT_AGENTS_ENV),
 ): boolean {
-  return isHostProjectExecutionOverrideEnabled(value ?? "");
+  if (value === undefined) return false;
+  switch (value.trim().toLowerCase()) {
+    case "1":
+    case "true":
+    case "yes":
+    case "on":
+      return true;
+    default:
+      return false;
+  }
 }

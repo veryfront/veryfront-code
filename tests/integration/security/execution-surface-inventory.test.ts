@@ -181,7 +181,8 @@ const GUARDED_SURFACES: Record<
     guards: 5,
   },
   "src/server/handlers/request/account-agent-protocol.ts": {
-    surface: "Account-agent protocol version and dispatch admission on tenant-pinned runtimes",
+    surface:
+      "Account-agent protocol version and dispatch admission on tenant-pinned or opted-in shared runtimes",
     guards: 1,
   },
   "src/server/handlers/request/runtime-capabilities.handler.ts": {
