@@ -337,7 +337,7 @@ export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com
 ```
 
 See
-[Reach a private-network API](./configuration.md#reach-a-private-network-api-staging-vpn-self-hosted).
+[Reach a private-network API](./configuration.md#reach-a-private-network-api-over-https-staging-vpn-self-hosted).
 
 ### `authentication-required`
 

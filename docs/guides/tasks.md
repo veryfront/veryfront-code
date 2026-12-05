@@ -323,7 +323,7 @@ veryfront task sync-data
 Task IDs come from files under `tasks/`.
 
 If your API host is on a private network, see
-[Reach a private-network API](./configuration.md#reach-a-private-network-api-staging-vpn-self-hosted).
+[Reach a private-network API](./configuration.md#reach-a-private-network-api-over-https-staging-vpn-self-hosted).
 
 ### As a cloud run
 
