@@ -2834,18 +2834,31 @@ function loadKreuzbergExtension(): Promise<DocumentKreuzbergExtensionModule> {
   );
 }
 
+/** Formats the install command for a package spec in the current project. */
+export type FormatPackageInstall = (packageSpec: string) => string | Promise<string>;
+
+/** Uses the project's own package manager, so pnpm, Yarn, Bun and Deno projects keep one lockfile. */
+async function formatProjectInstall(packageSpec: string): Promise<string> {
+  const { formatInstallCommand } = await import("veryfront/extensions");
+  return formatInstallCommand(packageSpec);
+}
+
 /** Loads the document extractor, naming the install commands when the optional package is missing. */
 export async function loadDocumentExtractorWithInstallHint(
   load: LoadDocumentExtractor,
+  formatInstall: FormatPackageInstall = formatProjectInstall,
 ): Promise<DocumentKreuzbergExtensionModule> {
   try {
     return await load();
   } catch (error) {
     if (!isMissingFirstPartyExtensionModule(error, [KREUZBERG_PACKAGE])) throw error;
+    // Extensions peer-depend on the matching veryfront release, so pin the running version.
+    const packageSpec = `${KREUZBERG_PACKAGE}@${VERSION}`;
+    const install = await formatInstall(packageSpec);
     throw new Error(
       `PDF, Office, EPUB, HTML and RTF parsing needs the optional package ${KREUZBERG_PACKAGE}. ` +
-        `Install it next to veryfront: npm install ${KREUZBERG_PACKAGE} ` +
-        `(with npx: npx -p veryfront -p ${KREUZBERG_PACKAGE} veryfront knowledge ingest ...).`,
+        `Install it next to veryfront: ${install} ` +
+        `(with npx: npx -p veryfront@${VERSION} -p ${packageSpec} veryfront knowledge ingest ...).`,
       { cause: error },
     );
   }

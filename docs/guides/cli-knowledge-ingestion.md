@@ -73,8 +73,10 @@ veryfront login
 ```
 
 `veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources
-through the optional `@veryfront/ext-document-kreuzberg` package. The
-`veryfront` npm package does not include it. Install it next to veryfront:
+through the Kreuzberg document extension. The standalone binary includes it.
+The `veryfront` npm package does not: install
+`@veryfront/ext-document-kreuzberg` at the same version as `veryfront`, with your
+project's package manager. For npm:
 
 ```bash
 npm install veryfront @veryfront/ext-document-kreuzberg
@@ -366,10 +368,10 @@ veryfront knowledge ingest uploads/contracts/q1.pdf --project my-project --json
 ### Document extraction errors
 
 Use a supported document type and ensure the source file is readable. Rich
-document formats need the optional `@veryfront/ext-document-kreuzberg` package.
-If the error says that package is missing, install it with
-`npm install @veryfront/ext-document-kreuzberg`. Text-like formats are converted
-directly by the CLI.
+document formats use the Kreuzberg document extension. If the error says
+`@veryfront/ext-document-kreuzberg` is missing, run the install command the
+error prints; it uses your project's package manager and the running
+`veryfront` version. Text-like formats are converted directly by the CLI.
 
 ## Verify it worked
 

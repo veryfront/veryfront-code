@@ -48,7 +48,10 @@ describe("command-help", () => {
       assertStringIncludes(output, "veryfront knowledge ingest <source...> [options]");
       assertStringIncludes(output, "--branch, -b <name-or-id>");
       assertStringIncludes(output, "Primary subcommand: ingest");
-      assertStringIncludes(output, "npm install @veryfront/ext-document-kreuzberg");
+      assertStringIncludes(
+        output,
+        "with the veryfront npm package, also install @veryfront/ext-document-kreuzberg",
+      );
     });
 
     it("documents push divergence and the explicit force escape hatch", () => {

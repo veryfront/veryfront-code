@@ -1,6 +1,7 @@
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { VERSION } from "#cli/utils";
 import { runKnowledgeParser } from "../../../../../../cli/commands/knowledge/parser.ts";
 
 describe("knowledge parser cancellation", () => {
@@ -38,8 +39,9 @@ describe("knowledge parser cancellation", () => {
 });
 
 describe("knowledge parser document extension install hint", () => {
-  const INSTALL = "npm install @veryfront/ext-document-kreuzberg";
-  const NPX = "npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest";
+  // The install command follows the project's package manager; the spec is pinned either way.
+  const INSTALL = `@veryfront/ext-document-kreuzberg@${VERSION}`;
+  const NPX = `npx -p veryfront@${VERSION} -p ${INSTALL} veryfront knowledge ingest`;
 
   function missingPackage(specifier: string): Error {
     const error = new Error(

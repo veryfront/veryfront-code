@@ -5,10 +5,12 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { VERSION } from "#cli/utils";
 import { type LoadDocumentExtractor, loadDocumentExtractorWithInstallHint } from "./parser.ts";
 
-const INSTALL = "npm install @veryfront/ext-document-kreuzberg";
-const NPX = "npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest";
+const PACKAGE = "@veryfront/ext-document-kreuzberg";
+const PINNED = `${PACKAGE}@${VERSION}`;
+const NPX = `npx -p veryfront@${VERSION} -p ${PINNED} veryfront knowledge ingest`;
 
 function missingPackage(specifier: string): Error {
   const error = new Error(
@@ -33,12 +35,17 @@ describe("loadDocumentExtractorWithInstallHint", () => {
     );
   });
 
-  it("names the install commands and keeps the cause when the package is missing", async () => {
-    const missing = missingPackage("@veryfront/ext-document-kreuzberg");
+  it("names the project's install command pinned to the running version", async () => {
+    const missing = missingPackage(PACKAGE);
+    const requested: string[] = [];
     const error = await assertRejects(() =>
-      loadDocumentExtractorWithInstallHint(failingLoad(missing))
+      loadDocumentExtractorWithInstallHint(failingLoad(missing), (spec) => {
+        requested.push(spec);
+        return `pnpm add ${spec}`;
+      })
     );
-    assertStringIncludes((error as Error).message, INSTALL);
+    assertEquals(requested, [PINNED]);
+    assertStringIncludes((error as Error).message, `pnpm add ${PINNED}`);
     assertStringIncludes((error as Error).message, NPX);
     assertStrictEquals((error as Error).cause, missing);
   });
@@ -46,9 +53,10 @@ describe("loadDocumentExtractorWithInstallHint", () => {
   it("passes a broken dependency inside the installed extension through unchanged", async () => {
     const broken = missingPackage("jose");
     const error = await assertRejects(() =>
-      loadDocumentExtractorWithInstallHint(failingLoad(broken))
+      loadDocumentExtractorWithInstallHint(failingLoad(broken), () => {
+        throw new Error("must not format an install command");
+      })
     );
     assertStrictEquals(error, broken);
-    assertEquals((error as Error).message.includes(INSTALL), false);
   });
 });

@@ -77,7 +77,7 @@ Run `veryfront <command> --help` for options:
 | `studio`        | Open Studio UI                       |
 
 Use one or more `uploads/...` paths for remote project-upload references in `veryfront knowledge ingest`; use `./uploads/...` or `/workspace/uploads/...` to force a local sandbox path.
-`veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources through the optional `@veryfront/ext-document-kreuzberg` package. The `veryfront` npm package does not include it. Install it next to veryfront with `npm install @veryfront/ext-document-kreuzberg`, or run `npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest ...`. Plain text, Markdown, JSON, CSV, TSV, and common code files are converted directly by the CLI.
+`veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources through the Kreuzberg document extension. The standalone binary includes it. The `veryfront` npm package does not: install `@veryfront/ext-document-kreuzberg` at the same version as `veryfront` with your project's package manager, or run `npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest ...`. Plain text, Markdown, JSON, CSV, TSV, and common code files are converted directly by the CLI.
 
 ## Adding a New Command
 
