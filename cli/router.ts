@@ -411,6 +411,8 @@ export async function routeCommand(args: ParsedArgs): Promise<void> {
       });
     },
     getExitCode: (_error, vfError) => classifyCliError(vfError).exitCode,
+    // The error just printed may still be queued for a pipe.
+    exit: exitProcessAfterOutput,
   });
 
   // Wait for update check to finish (with timeout to avoid hanging)

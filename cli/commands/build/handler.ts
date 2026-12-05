@@ -1,7 +1,7 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { dim } from "#cli/ui";
-import { cliLogger, isVerbose, logSuccess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput, isVerbose, logSuccess } from "#cli/utils";
 import { runtime } from "#cli/runtime-adapter";
 import { cwd } from "veryfront/platform";
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";
@@ -207,7 +207,7 @@ export function countEmbeddedPages(
  * Once a `step` line has reached stdout, the router's error envelope must not
  * also be written: it is a different, multi-line shape, so a consumer gets a
  * partial NDJSON stream followed by something that is not NDJSON at all. The
- * default path solves this by streaming its own `result` and calling `exit(1)`
+ * default path solves this by streaming its own `result` and exiting with code 1
  * rather than rethrowing, and this matches it — including for failures in the
  * config phase, which happen after the first `step` line is already out.
  */
@@ -224,8 +224,8 @@ async function handleEmbeddedBuild(projectDir: string, outputDir?: string): Prom
       success: false,
       error: error instanceof Error ? error.message : String(error),
     });
-    const { exit } = await import("#cli/process-lifecycle");
-    exit(1);
+    // The result line ends the NDJSON stream; it may still be queued for a pipe.
+    await exitProcessAfterOutput(1);
   }
 }
 

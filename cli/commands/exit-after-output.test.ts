@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import { type QueuedOutputStream, setQueuedOutputStreamsForTesting } from "#cli/utils";
 import { setJsonMode } from "../shared/json-output.ts";
+import { resetInteractiveMode } from "../shared/interactive.ts";
+import { join } from "#veryfront/compat/path/index.ts";
+import { withCwd } from "#veryfront/testing/cwd.ts";
+import { parseCliArgs } from "#cli/shared/args";
 
 // Command modules load inside each test, after the test harness has set up
 // its environment overlay: some of them load runtime modules that seal Deno.env.
@@ -72,6 +76,7 @@ describe("CLI commands exit only after their printed output has left", () => {
     console.info = originalInfo;
     setQueuedOutputStreamsForTesting();
     setJsonMode(false);
+    resetInteractiveMode();
   });
 
   async function assertExitWaitsForOutput(
@@ -193,6 +198,102 @@ describe("CLI commands exit only after their printed output has left", () => {
     try {
       await assertExitWaitsForOutput(
         async () => (await import("./extension/validate-command.ts")).runExtensionValidate(dir),
+        1,
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("a command that throws in --json mode, through the router's error boundary", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../router.ts")).routeCommand(
+          { _: ["schema", "no-such-command"], json: true } as ParsedArgs,
+        ),
+      2,
+    );
+  });
+
+  it("a command that throws in text mode, through the router's error boundary", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../router.ts")).routeCommand(
+          { _: ["schema", "no-such-command"] } as ParsedArgs,
+        ),
+      2,
+    );
+  });
+
+  it("test in --json mode in a project without tests", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      setJsonMode(true);
+      await withCwd(dir, () =>
+        assertExitWaitsForOutput(
+          async () => (await import("./test/handler.ts")).handleTestCommand(args("test")),
+          1,
+        ));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("build in --json mode when the build fails", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      await Deno.mkdir(join(dir, "app"));
+      await Deno.writeTextFile(join(dir, "app/page.mdx"), "# Home\n");
+      setJsonMode(true);
+      await withCwd(dir, () =>
+        assertExitWaitsForOutput(
+          async () =>
+            (await import("./build/handler.ts")).handleBuildCommand(
+              parseCliArgs(["build", "--json", "--output", dir]),
+            ),
+          1,
+        ));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("build --preset embedded in --json mode when the build fails", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      await Deno.mkdir(join(dir, "app"));
+      await Deno.writeTextFile(join(dir, "app/page.mdx"), "# Home\n");
+      await Deno.writeTextFile(join(dir, "not-a-directory"), "");
+      setJsonMode(true);
+      await withCwd(dir, () =>
+        assertExitWaitsForOutput(
+          async () =>
+            (await import("./build/handler.ts")).handleBuildCommand(
+              parseCliArgs([
+                "build",
+                "--preset",
+                "embedded",
+                "--json",
+                "--output",
+                join(dir, "not-a-directory"),
+              ]),
+            ),
+          1,
+        ));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("analyze-chunks when the manifest cannot be written", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      await assertExitWaitsForOutput(
+        async () =>
+          (await import("./analyze-chunks/command.ts")).analyzeChunksCommand({
+            projectDir: dir,
+            output: join(dir, "missing", "manifest.json"),
+          }),
         1,
       );
     } finally {
