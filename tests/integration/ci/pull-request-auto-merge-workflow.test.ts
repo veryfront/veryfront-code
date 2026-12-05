@@ -29,7 +29,7 @@ interface PullRequestFixture {
   state?: string;
   isDraft?: boolean;
   baseRefName?: string;
-  labels?: string[];
+  labels?: readonly string[];
   body?: string;
   armed?: boolean;
   inMergeQueue?: boolean;
@@ -190,6 +190,15 @@ describe("pull request auto-merge workflow", () => {
         { body: "Blocked by https://github.com/veryfront/veryfront-api/pull/8005" },
       ],
       ["a wait on a pull request", { body: "Waits for PR #42 to land." }],
+      ["a hold for the release", { body: "Hold for the release." }],
+      ["a request to hold this pull request", { body: "Please hold this PR until Friday." }],
+      ["a please-hold note", { body: "Ready, but please hold." }],
+      ["a hold-it note", { body: "Hold it until the API ships." }],
+      ["an inline-code dependency", { body: "Depends on `#123`" }],
+      ["an inline-code cross-repository dependency", { body: "Blocked by `veryfront-api#45`." }],
+      ["an em dash dependency", { body: "Depends on — #123" }],
+      ["an en dash dependency", { body: "Merges after – veryfront-api#45" }],
+      ["a quoted dependency", { body: 'Waits for "#123" to deploy.' }],
     ] as const
   ) {
     it(`holds and dequeues a pull request with ${reason}`, async () => {
@@ -206,6 +215,8 @@ describe("pull request auto-merge workflow", () => {
       "The adapter waits for the worker before it replies.",
       "Holds: drafts stay out of the queue.",
       "Hold the lock while the cache refreshes.",
+      "The queue holds the job until it finishes.",
+      "Keep a hold on the handle for the request.",
       "Fixes #123 and lands the retry after the timeout change.",
     ]
   ) {
