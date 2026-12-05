@@ -39,7 +39,17 @@ export interface PdfiumModule {
   _FPDFText_LoadPage(page: number): number;
   _FPDFText_ClosePage(textPage: number): void;
   _FPDFText_CountChars(textPage: number): number;
-  _FPDFText_GetText(textPage: number, start: number, count: number, buffer: number): number;
+  _FPDFText_GetUnicode(textPage: number, index: number): number;
+  _FPDFText_IsGenerated(textPage: number, index: number): number;
+  _FPDFText_GetCharBox(
+    textPage: number,
+    index: number,
+    left: number,
+    right: number,
+    bottom: number,
+    top: number,
+  ): number;
+  _FPDF_GetPageBoundingBox(page: number, rect: number): number;
 }
 
 /**
@@ -48,6 +58,13 @@ export interface PdfiumModule {
  * of growing the server process. Chat uploads default to 25 MiB.
  */
 export const MAX_WASM_PDF_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Most text characters the WASM path returns for one PDF. A small compressed
+ * page stream can expand into a huge text layer, so the count PDFium reports
+ * is checked before any page's characters are read.
+ */
+export const MAX_WASM_PDF_TEXT_CHARS = 16 * 1024 * 1024;
 
 const FPDF_ERR_PASSWORD = 4;
 
@@ -84,26 +101,97 @@ function normalizePageText(text: string): string {
     .trim();
 }
 
-function readPageText(pdfium: PdfiumModule, document: number, index: number): string {
+/** A page's visible area (CropBox within MediaBox), in page coordinates. */
+interface PageBounds {
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+}
+
+// Characters whose box only grazes the visible area by rounding still count as visible.
+const BOUNDS_TOLERANCE = 0.5;
+
+function readPageBounds(pdfium: PdfiumModule, page: number, index: number): PageBounds {
+  // FS_RECTF: float left, top, right, bottom.
+  const rect = pdfium._malloc(16);
+  if (!rect) throw new Error(`Out of memory reading PDF page ${index + 1}`);
+  try {
+    if (!pdfium._FPDF_GetPageBoundingBox(page, rect)) {
+      throw new Error(`Failed to read the bounds of PDF page ${index + 1}`);
+    }
+    // Read HEAPU8 after _malloc: growing the heap replaces the view.
+    const view = new DataView(pdfium.HEAPU8.buffer, rect, 16);
+    return {
+      left: view.getFloat32(0, true),
+      top: view.getFloat32(4, true),
+      right: view.getFloat32(8, true),
+      bottom: view.getFloat32(12, true),
+    };
+  } finally {
+    pdfium._free(rect);
+  }
+}
+
+/** Reads one character as text, or "" for one outside the visible page or without a code point. */
+function readCharacter(
+  pdfium: PdfiumModule,
+  textPage: number,
+  index: number,
+  bounds: PageBounds,
+  box: number,
+): string {
+  const code = pdfium._FPDFText_GetUnicode(textPage, index);
+  // Spaces and line breaks PDFium generates have no box of their own.
+  if (!pdfium._FPDFText_IsGenerated(textPage, index)) {
+    // CropBox-hidden text is not part of the visible page; FPDFText_GetText would return it.
+    if (!pdfium._FPDFText_GetCharBox(textPage, index, box, box + 8, box + 16, box + 24)) return "";
+    const view = new DataView(pdfium.HEAPU8.buffer, box, 32);
+    const left = view.getFloat64(0, true), right = view.getFloat64(8, true);
+    const bottom = view.getFloat64(16, true), top = view.getFloat64(24, true);
+    const x = (left + right) / 2, y = (bottom + top) / 2;
+    if (
+      x < bounds.left - BOUNDS_TOLERANCE || x > bounds.right + BOUNDS_TOLERANCE ||
+      y < bounds.bottom - BOUNDS_TOLERANCE || y > bounds.top + BOUNDS_TOLERANCE
+    ) return "";
+  }
+  // GetUnicode returns the full code point, so text outside the BMP survives.
+  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+}
+
+function readPageText(
+  pdfium: PdfiumModule,
+  document: number,
+  index: number,
+  budget: { remaining: number },
+): string {
   const page = pdfium._FPDF_LoadPage(document, index);
   if (!page) throw new Error(`Failed to load PDF page ${index + 1}`);
   try {
     const textPage = pdfium._FPDFText_LoadPage(page);
-    if (!textPage) return "";
+    if (!textPage) throw new Error(`Failed to read the text of PDF page ${index + 1}`);
     try {
       const count = pdfium._FPDFText_CountChars(textPage);
-      if (count <= 0) return "";
-      // UTF-16 code units plus the terminating NUL.
-      const buffer = pdfium._malloc((count + 1) * 2);
-      if (!buffer) throw new Error(`Out of memory reading PDF page ${index + 1}`);
+      if (count < 0) throw new Error(`Failed to read the text of PDF page ${index + 1}`);
+      if (count === 0) return "";
+      if (count > budget.remaining) {
+        throw new Error(
+          `PDF text is too large to extract (more than ${MAX_WASM_PDF_TEXT_CHARS} characters)`,
+        );
+      }
+      budget.remaining -= count;
+      const bounds = readPageBounds(pdfium, page, index);
+      // FPDFText_GetCharBox writes four doubles: left, right, bottom, top.
+      const box = pdfium._malloc(32);
+      if (!box) throw new Error(`Out of memory reading PDF page ${index + 1}`);
       try {
-        const written = pdfium._FPDFText_GetText(textPage, 0, count, buffer);
-        if (written <= 1) return "";
-        // Read HEAPU8 after _malloc: growing the heap replaces the view.
-        const bytes = pdfium.HEAPU8.subarray(buffer, buffer + (written - 1) * 2);
-        return normalizePageText(new TextDecoder("utf-16le").decode(bytes));
+        const parts: string[] = [];
+        for (let character = 0; character < count; character += 1) {
+          parts.push(readCharacter(pdfium, textPage, character, bounds, box));
+        }
+        return normalizePageText(parts.join(""));
       } finally {
-        pdfium._free(buffer);
+        pdfium._free(box);
       }
     } finally {
       pdfium._FPDFText_ClosePage(textPage);
@@ -137,8 +225,9 @@ export async function extractPdfTextWithPdfium(
     try {
       const total = pdfium._FPDF_GetPageCount(document);
       const pages: string[] = [];
+      const budget = { remaining: MAX_WASM_PDF_TEXT_CHARS };
       for (let index = 0; index < total; index += 1) {
-        const content = escapePageMarkerLookalikes(readPageText(pdfium, document, index));
+        const content = escapePageMarkerLookalikes(readPageText(pdfium, document, index, budget));
         pages.push(
           content ? `${pdfPageMarker(index + 1)}\n\n${content}` : pdfPageMarker(index + 1),
         );
