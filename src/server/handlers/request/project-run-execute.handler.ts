@@ -809,6 +809,7 @@ function parseCanonicalProjectRunId(canonicalRunId: unknown): string | undefined
 }
 
 function storeProjectRunModelCaptureReceipts(
+  owner: { projectId: string; canonicalRunId: string },
   endpoint: "events" | "embedding-contexts",
   captures: unknown,
   receipts: ReturnType<
@@ -823,7 +824,13 @@ function storeProjectRunModelCaptureReceipts(
     }
     for (const capture of primordialArrayValues(captures)) {
       const receipt = readModelCallCaptureWireReceipt(capture);
-      if (receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt)) {
+      if (
+        receipt === undefined || (endpoint === "embedding-contexts") !== ("kind" in receipt) ||
+        (IntrinsicReflectApply(StringToLowerCase, receipt.runId, []) as string) !==
+          (IntrinsicReflectApply(StringToLowerCase, owner.canonicalRunId, []) as string) ||
+        (IntrinsicReflectApply(StringToLowerCase, receipt.projectId, []) as string) !==
+          (IntrinsicReflectApply(StringToLowerCase, owner.projectId, []) as string)
+      ) {
         throw new DurableRunEventPersistenceError(
           "Project run observation model-call receipt is invalid",
         );
@@ -3099,6 +3106,7 @@ function freezeProjectModelCallCaptureReceipt(
 }
 
 function createProjectRunObservationMirror(input: {
+  projectId: string;
   runId: string;
   canonicalRunId: string;
   attemptId: string;
@@ -3247,6 +3255,7 @@ function createProjectRunObservationMirror(input: {
         );
       }
       storeProjectRunModelCaptureReceipts(
+        input,
         endpoint,
         receipt.model_call_captures,
         modelCallCaptureReceipts,
@@ -3629,6 +3638,7 @@ async function withProjectRunRuntimeObservations<T>(
   const parent = requireProjectRunObservationParent(input.request, input.eventToken);
 
   const mirror = createProjectRunObservationMirror({
+    projectId: input.request.projectId,
     runId: input.request.runId,
     canonicalRunId: parent.canonicalRunId,
     attemptId: parent.attemptId,

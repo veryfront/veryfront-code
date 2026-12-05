@@ -22797,8 +22797,9 @@ describe("native ownership probe embedding capture", () => {
 });
 
 describe("project observation private embedding batch isolation", () => {
-  for (const invalidHash of [false, true]) {
-    it(`orders buffered and concurrent public events around a private ACK (invalid hash: ${invalidHash})`, async () => {
+  for (const invalidReceipt of ["none", "hash", "run", "project"] as const) {
+    const invalidHash = invalidReceipt !== "none";
+    it(`orders buffered and concurrent public events around a private ACK (invalid receipt: ${invalidReceipt})`, async () => {
       const runId = "run_embedding_observation_isolation";
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
       const projectId = "22222222-2222-4222-8222-222222222222";
@@ -22886,11 +22887,17 @@ describe("project observation private embedding batch isolation", () => {
                 ? {
                   model_call_captures: [{
                     event_id: "private-isolation",
-                    project_id: projectId,
-                    run_id: canonicalRunId,
+                    project_id: invalidReceipt === "project"
+                      ? "44444444-4444-4444-8444-444444444444"
+                      : projectId,
+                    run_id: invalidReceipt === "run"
+                      ? "55555555-5555-4555-8555-555555555555"
+                      : canonicalRunId,
                     model_call_id: modelCallId,
                     kind: "embedding",
-                    request_sha256: invalidHash ? "f".repeat(64) : embedding.requestSha256,
+                    request_sha256: invalidReceipt === "hash"
+                      ? "f".repeat(64)
+                      : embedding.requestSha256,
                   }],
                 }
                 : {}),
