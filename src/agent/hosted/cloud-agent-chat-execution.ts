@@ -303,6 +303,18 @@ export async function createAgentRuntime(
       signal: delegatedRunEnd.signal,
     })
     : undefined;
+  if (delegatedUserApi) {
+    // Bind the dispatch grant to the run's key before any tool is offered or
+    // called, so the capabilities and the first call see the bound grant. An
+    // API that does not bind yet answers with an unbound grant, which works
+    // as before; a refused binding keeps the dispatch grant.
+    try {
+      await delegatedUserApi.bind();
+    } catch (error) {
+      delegatedRunEnd.abort(new Error("Hosted run ended"));
+      throw error;
+    }
+  }
   if (terminalRequest) {
     const sourceFactory = getRemoteToolSourceFactory(context);
     try {

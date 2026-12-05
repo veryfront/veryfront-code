@@ -14,6 +14,7 @@ import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/ca
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createStdYamlSkillDocumentParserProvider } from "../../../extensions/ext-yaml/src/adapter.ts";
 import {
   buildLocalTools,
@@ -134,6 +135,27 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
 
   /** The tool names the model is offered on its first step, and the platform tools that ran. */
   async function offeredTools(
+    capabilities: readonly string[],
+    renewedCapabilities?: readonly string[],
+  ): Promise<{ offered: string[]; executed: string[]; renewals: Headers[] }> {
+    // The API the run binds its grant with right after dispatch. Without
+    // renewed capabilities it has no renewal route, so the dispatch grant stays.
+    const renewals: Headers[] = [];
+    const api = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.endsWith("/runs/run_1/delegated-grant/renew")) {
+        renewals.push(new Headers(init?.headers));
+        if (renewedCapabilities) {
+          return Promise.resolve(Response.json({ token: grantWith(renewedCapabilities) }));
+        }
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    }) as typeof globalThis.fetch;
+    const result = await withMockFetch(api, () => offeredToolsWithApi(capabilities));
+    return { ...result, renewals };
+  }
+
+  async function offeredToolsWithApi(
     capabilities: readonly string[],
   ): Promise<{ offered: string[]; executed: string[] }> {
     using _catalog = useServedCatalogForTests();
@@ -286,6 +308,19 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
       [],
     );
     assertEquals(executed.filter((name) => name.endsWith("create_deployment")), []);
+  });
+
+  it("binds the grant before any tool is offered, so the tools follow the bound grant", async () => {
+    const { offered, renewals } = await offeredTools(["projects.search", "approvals.read"], [
+      "projects.search",
+      "deployments.promote",
+      "approvals.read",
+    ]);
+    assertEquals(renewals.length, 1);
+    assertEquals(renewals[0]!.get("authorization"), `Bearer ${RUN_TOKEN}`);
+    assert(renewals[0]!.get("dpop"), "the binding renewal carries no DPoP proof");
+    assert(offered.includes("veryfront__user_deployment_promote"), offered.join(","));
+    assertEquals(offered.includes("veryfront__create_deployment"), false);
   });
 
   it("keeps create_deployment for a grant without deployments.promote", async () => {

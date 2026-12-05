@@ -563,8 +563,13 @@ describe("agent/agent-service-registration", () => {
       region: "iad",
       // The control plane mints a delegated user grant only for a runtime
       // that advertises it can keep the grant sealed, and its writes and
-      // approvals only for a runtime whose tools wait on the approval card.
-      capabilities: { "delegated_user_token": true, "delegated_user_approvals": true },
+      // approvals only for a runtime whose tools wait on the approval card,
+      // and binds it to a key only for a runtime that proves one (DPoP).
+      capabilities: {
+        "delegated_user_token": true,
+        "delegated_user_approvals": true,
+        "delegated_user_dpop": true,
+      },
     });
   });
 
