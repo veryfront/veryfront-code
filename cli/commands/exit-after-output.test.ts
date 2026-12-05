@@ -205,6 +205,33 @@ describe("CLI commands exit only after their printed output has left", () => {
     }
   });
 
+  it("--version in --json mode", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../router.ts")).routeCommand(
+          { version: true, json: true, _: [] } as unknown as ParsedArgs,
+        ),
+      0,
+    );
+  });
+
+  it("help", async () => {
+    await assertExitWaitsForOutput(
+      async () => (await import("../router.ts")).routeCommand(args("help")),
+      0,
+    );
+  });
+
+  it("an unknown command in --json mode", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../router.ts")).routeCommand(
+          { _: ["no-such-command"], json: true } as unknown as ParsedArgs,
+        ),
+      2,
+    );
+  });
+
   it("a command that throws in --json mode, through the router's error boundary", async () => {
     await assertExitWaitsForOutput(
       async () =>
