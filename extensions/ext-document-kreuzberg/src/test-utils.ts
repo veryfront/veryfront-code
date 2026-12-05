@@ -18,8 +18,19 @@ export async function buildThreePagePdfWithBlankMiddle(): Promise<ArrayBuffer> {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-/** Asserts each page marker appears once, in page order, before that page's text. */
-export function assertPageMarkers(content: string): void {
+/** `pageCount` pages with no text layer, like a scanned or image-only PDF. */
+export async function buildBlankPdf(pageCount: number): Promise<ArrayBuffer> {
+  const doc = await PDFDocument.create();
+  for (let page = 0; page < pageCount; page += 1) doc.addPage();
+  const bytes = await doc.save({ useObjectStreams: false });
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+/**
+ * Asserts the markers for `buildThreePagePdfWithBlankMiddle`: each page marker
+ * appears once, in page order, before that page's text. Fits only that fixture.
+ */
+export function assertThreePageBlankMiddleMarkers(content: string): void {
   for (const page of [1, 2, 3]) {
     assertEquals(content.split(`<!-- page ${page} -->`).length, 2, `page ${page} marker count`);
   }

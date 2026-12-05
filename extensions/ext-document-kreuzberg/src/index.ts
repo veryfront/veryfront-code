@@ -18,7 +18,7 @@ import type {
   KreuzbergExtractor,
 } from "veryfront/extensions/compat";
 import { loadKreuzberg } from "./kreuzberg.ts";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import { emptyIfOnlyPageMarkers, extractionConfigForMimeType } from "./extraction-config.ts";
 import { isDeno } from "./runtime.ts";
 
 export const NATIVE_PROGRESS_IDLE_TIMEOUT_MS = 120_000;
@@ -417,7 +417,7 @@ async function extractWholeFileWithLoader(
     mimeType,
     extractionConfigForMimeType(mimeType),
   );
-  return result.content;
+  return emptyIfOnlyPageMarkers(result.content);
 }
 
 export class KreuzbergDocumentExtractor implements DocumentExtractor {

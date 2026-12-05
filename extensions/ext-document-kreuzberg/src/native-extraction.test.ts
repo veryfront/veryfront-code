@@ -12,7 +12,10 @@ import { describe, it } from "@std/testing/bdd";
 import { PDFDocument } from "pdf-lib";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { extractNativeDocument } from "./native-extraction.ts";
-import { assertPageMarkers, buildThreePagePdfWithBlankMiddle } from "./test-utils.ts";
+import {
+  assertThreePageBlankMiddleMarkers,
+  buildThreePagePdfWithBlankMiddle,
+} from "./test-utils.ts";
 
 async function buildTwoPagePdf(): Promise<ArrayBuffer> {
   const doc = await PDFDocument.create();
@@ -96,7 +99,7 @@ describe("native-extraction", () => {
         } as any),
     });
 
-    assertPageMarkers(content);
+    assertThreePageBlankMiddleMarkers(content);
     for (const config of configs) {
       assertEquals((config as Record<string, unknown>).pages, undefined);
     }

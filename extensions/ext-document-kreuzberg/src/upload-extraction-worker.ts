@@ -17,7 +17,7 @@
 /// <reference lib="deno.worker" />
 
 import { loadKreuzberg } from "./kreuzberg.ts";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import { emptyIfOnlyPageMarkers, extractionConfigForMimeType } from "./extraction-config.ts";
 
 interface ExtractRequest {
   buffer: ArrayBuffer;
@@ -47,7 +47,9 @@ self.onmessage = async (event: MessageEvent<ExtractRequest>) => {
       mimeType,
       extractionConfigForMimeType(mimeType),
     );
-    self.postMessage({ content: result.content } satisfies ExtractResponse);
+    self.postMessage(
+      { content: emptyIfOnlyPageMarkers(result.content) } satisfies ExtractResponse,
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     self.postMessage({ error: message } satisfies ExtractResponse);

@@ -18,6 +18,7 @@ import type {
   KreuzbergExtractor,
 } from "veryfront/extensions/compat";
 import {
+  emptyIfOnlyPageMarkers,
   extractionConfigForMimeType,
   PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
   pdfPageMarker,
@@ -326,7 +327,7 @@ async function extractPdfByPage(
     });
   }
 
-  return pages.join("\n\n");
+  return emptyIfOnlyPageMarkers(pages.join("\n\n"));
 }
 
 async function extractPptxBySlide(
@@ -398,8 +399,9 @@ async function extractWholeFile(
     mimeType,
     extractionConfigForMimeType(mimeType),
   );
-  emitProgress({ unit: "file", current: 1, total: 1, characters: result.content.length });
-  return result.content;
+  const content = emptyIfOnlyPageMarkers(result.content);
+  emitProgress({ unit: "file", current: 1, total: 1, characters: content.length });
+  return content;
 }
 
 /**

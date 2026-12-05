@@ -7,6 +7,18 @@ export function pdfPageMarker(page: number | string): string {
   return `<!-- page ${page} -->`;
 }
 
+const PDF_PAGE_MARKER_PATTERN = /<!-- page \d+ -->/g;
+
+/**
+ * Returns "" when nothing but page markers and whitespace was extracted, as for
+ * a scanned or image-only PDF with no text layer. Callers detect "no text" by
+ * an empty result, so markers alone must not count as content. Content with
+ * any text keeps all its markers, blank pages included.
+ */
+export function emptyIfOnlyPageMarkers(content: string): string {
+  return content.replace(PDF_PAGE_MARKER_PATTERN, "").trim() ? content : "";
+}
+
 /** PDF config without page markers, for parsing one page at a time. */
 export const PDF_SINGLE_PAGE_EXTRACTION_CONFIG = {
   images: { extractImages: false },

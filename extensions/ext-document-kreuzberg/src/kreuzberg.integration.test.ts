@@ -7,7 +7,7 @@
  * @module extensions/ext-document-kreuzberg/test
  */
 
-import { assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { loadUpload } from "veryfront/embedding";
 import { ExtensionLoader } from "../../../src/extensions/loader.ts";
@@ -23,7 +23,11 @@ import {
 import { extractionConfigForMimeType } from "./extraction-config.ts";
 import { KreuzbergDocumentExtractor } from "./index.ts";
 import { extractNativeDocument } from "./native-extraction.ts";
-import { assertPageMarkers, buildThreePagePdfWithBlankMiddle } from "./test-utils.ts";
+import {
+  assertThreePageBlankMiddleMarkers,
+  buildBlankPdf,
+  buildThreePagePdfWithBlankMiddle,
+} from "./test-utils.ts";
 
 function toBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -107,7 +111,7 @@ describe("ext-document-kreuzberg integration", () => {
       "application/pdf",
       extractionConfigForMimeType("application/pdf"),
     );
-    assertPageMarkers(result.content);
+    assertThreePageBlankMiddleMarkers(result.content);
   });
 
   for (const mode of ["whole-file", "progress"] as const) {
@@ -117,7 +121,19 @@ describe("ext-document-kreuzberg integration", () => {
         mode,
         emitProgress: () => {},
       });
-      assertPageMarkers(content);
+      assertThreePageBlankMiddleMarkers(content);
     });
+
+    it(
+      `returns an empty string for a PDF without text in a native ${mode} parse`,
+      opts,
+      async () => {
+        const content = await extractNativeDocument(await buildBlankPdf(3), "application/pdf", {
+          mode,
+          emitProgress: () => {},
+        });
+        assertEquals(content, "");
+      },
+    );
   }
 });
