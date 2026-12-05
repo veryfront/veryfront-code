@@ -174,7 +174,15 @@ describe("pull request auto-merge workflow", () => {
       ["the blocked label", { labels: ["blocked"] }],
       ["a merge order in the description", { body: "Merges after #123." }],
       ["a hold in the description", { body: "Please hold until the release." }],
-      ["a dependency in the description", { body: "Depends on veryfront-api#8005." }],
+      ["a bare hold line in the description", { body: "Adds a flag.\n\nHold.\n" }],
+      ["an on-hold note in the description", { body: "On hold for the launch." }],
+      ["a do-not-merge note in the description", { body: "Do not merge yet." }],
+      ["a cross-repository dependency", { body: "Depends on veryfront/veryfront-api#8005." }],
+      [
+        "a dependency given as a link",
+        { body: "Blocked by https://github.com/veryfront/veryfront-api/pull/8005" },
+      ],
+      ["a wait on a pull request", { body: "Waits for PR #42 to land." }],
     ] as const
   ) {
     it(`holds and dequeues a pull request with ${reason}`, async () => {
@@ -182,6 +190,22 @@ describe("pull request auto-merge workflow", () => {
       assertEquals(outcome.code, 0);
       assertEquals(merges(outcome.calls), [`pr merge 7 --repo ${REPOSITORY} --disable-auto`]);
       assertEquals(dequeues(outcome.calls).length, 1);
+    });
+  }
+
+  for (
+    const body of [
+      "This component depends on zod for parsing.",
+      "The adapter waits for the worker before it replies.",
+      "Holds: drafts stay out of the queue.",
+      "Hold the lock while the cache refreshes.",
+      "Fixes #123 and lands the retry after the timeout change.",
+    ]
+  ) {
+    it(`arms a pull request whose description only says: ${body}`, async () => {
+      const outcome = await runScript({ pr: { body } });
+      assertEquals(outcome.code, 0);
+      assertEquals(merges(outcome.calls), [`pr merge 7 --repo ${REPOSITORY} --auto`]);
     });
   }
 
