@@ -7,10 +7,7 @@ import {
 } from "./test-utils.ts";
 
 describe("extractPdfTextWithPdfium", () => {
-  // PDFium's WASM instance stays alive for the test process.
-  const opts = { sanitizeResources: false, sanitizeOps: false };
-
-  it("marks each page, blank pages included", opts, async () => {
+  it("marks each page, blank pages included", async () => {
     const buffer = await buildThreePagePdfWithBlankMiddle();
     assertThreePageBlankMiddleMarkers(await extractPdfTextWithPdfium(new Uint8Array(buffer)));
   });
@@ -29,7 +26,7 @@ describe("extractPdfTextWithPdfium", () => {
     assertEquals(loaded, false);
   });
 
-  it("rejects bytes that are not a PDF", opts, async () => {
+  it("rejects bytes that are not a PDF", async () => {
     await assertRejects(
       () => extractPdfTextWithPdfium(new TextEncoder().encode("not a pdf")),
       Error,
