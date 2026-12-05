@@ -6,6 +6,19 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: the agent service refuses the run cancellation bearer outside the cancel route
+
+`createAgentServiceAuth` no longer authenticates a token whose `tokenUse` is
+`projectless_run_cancellation` in `verifyJwt` or `authenticateRequest`. Both
+answer `UNAUTHENTICATED`. The run cancellation route still admits it, and
+`verifyRunCancellationToken` decides for the exact run. Session tokens and
+service-account tokens are unaffected.
+
+If you build your own route set, pass the route's request to
+`authenticateRequest` unchanged. A wrapper that builds a new `Request`, or that
+calls `verifyJwt` on the extracted token, answers 401 to this bearer on
+`DELETE /api/runs/:runId`.
+
 ### Breaking: prompt-reference starters resolve to the prompt
 
 An agent starter that names a project prompt, `{ type: "prompt", id }`, now

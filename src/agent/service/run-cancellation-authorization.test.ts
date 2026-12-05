@@ -579,6 +579,48 @@ describe("hosted cancellation route authorization", () => {
       }
     });
   }
+  it("admits the cancellation-only bearer through the base authenticator on cancellation only", async () => {
+    // veryfront-issue-inbox#4962: the bearer identifies nobody outside the run
+    // cancellation route. The route registers the exact request it
+    // authenticates, so a wrapping authenticator that forwards that request
+    // still admits it, and one that builds its own request does not.
+    const auth = authForClaims(cancellationOnlyClaims);
+    const refused = await auth.verifyJwt("signed-cancellation-token");
+    assertEquals(refused.success, false);
+    assertEquals((await authForClaims(globalClaims).verifyJwt("session-token")).success, true);
+    assertEquals((await authForClaims(projectClaims).verifyJwt("project-token")).success, true);
+
+    const cancelWith = async (rebuildRequest: boolean) => {
+      const tracker = createDetachedRunTracker<AgUiResumeValue>();
+      const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });
+      const routes = createHostedAgentServiceRouteSet({
+        tracker,
+        authenticateRequest: (request) =>
+          auth.authenticateRequest(
+            rebuildRequest ? new Request(request.url, { headers: request.headers }) : request,
+          ),
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunCancellationToken: auth.verifyRunCancellationToken,
+        prepareExecution: () => Promise.reject(new Error("Unexpected preparation")),
+        streamExecutionToAgUiResponse: () => new Response(),
+        startDetachedExecution: () => Promise.reject(new Error("Unexpected execution")),
+      });
+      try {
+        const response = await routes.handleDurableChatRunCancelRequest({
+          request: new Request(`https://agent.example.test/api/runs/${runId}`, {
+            method: "DELETE",
+            headers: { cookie: "authToken=signed-cancellation-token" },
+          }),
+          runId,
+        });
+        return { status: response.status, aborted: signal.aborted };
+      } finally {
+        tracker.reset();
+      }
+    };
+    assertEquals(await cancelWith(false), { status: 202, aborted: true });
+    assertEquals(await cancelWith(true), { status: 401, aborted: false });
+  });
   it("refuses a cancellation-only bearer for another run", async () => {
     const tracker = createDetachedRunTracker<AgUiResumeValue>();
     const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });
