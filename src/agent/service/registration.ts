@@ -109,19 +109,30 @@ export const AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY = "delegated_user_tok
 export const AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY = "delegated_user_approvals";
 
 /**
+ * Registration capability a runtime advertises when it keeps a per-run DPoP
+ * key (RFC 9449) next to the delegated grant, proves it on every renewal and
+ * sends a grant bound to it (`cnf.jkt`) only as `Authorization: DPoP` with a
+ * fresh proof. The control plane binds a delegated grant only for a runtime
+ * that advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY = "delegated_user_dpop";
+
+/**
  * Capabilities a runtime advertises to the control plane at registration.
- * `delegated_user_approvals` is optional so a token-only registration stays
- * valid; this runtime advertises both.
+ * `delegated_user_approvals` and `delegated_user_dpop` are optional so a
+ * token-only registration stays valid; this runtime advertises all three.
  */
 export type AgentServiceRegistrationCapabilities = {
   [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true;
   [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]?: true;
+  [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]?: true;
 };
 
 const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistrationCapabilities> =
   Object.freeze({
     [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true as const,
     [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: true as const,
+    [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: true as const,
   });
 
 function agentServiceRegistrationMode(
@@ -231,6 +242,7 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       capabilities: v.object({
         [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
         [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true).optional(),
+        [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: v.literal(true).optional(),
       }).optional(),
     })
   ),

@@ -18,6 +18,8 @@ import {
   type HostedDelegatedUserApiRequestInit,
   registerHostedDelegatedUserCredential,
 } from "./delegated-user-credential.ts";
+import { createHostedDelegatedUserTools } from "./delegated-user-tools.ts";
+import { writeFailure } from "./delegated-user-http.ts";
 
 const API_URL = "https://api.veryfront.example";
 const TOKEN = "vf-delegated-user-token-j1k2l3";
@@ -578,7 +580,8 @@ describe("agent/hosted/delegated-user-credential API client", () => {
     // Aborted while the shared renewal is pending: the call stops waiting.
     const call = new AbortController();
     const pending = client.request("/inbox", { signal: call.signal });
-    while (api.calls.length < 2) await Promise.resolve();
+    // The renewal signs a proof off the main thread, so wait on macrotasks.
+    while (api.calls.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
     call.abort(new Error("caller gave up"));
     await assertRejects(() => pending, Error, "caller gave up");
     releaseRenewal();
@@ -622,7 +625,8 @@ describe("agent/hosted/delegated-user-credential API client", () => {
 
     const shared = other.renew();
     const pending = client.request("/inbox");
-    while (api.calls.length < 2) await Promise.resolve();
+    // The renewal signs a proof off the main thread, so wait on macrotasks.
+    while (api.calls.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     run.abort(new Error("run ended"));
     await assertRejects(() => pending, Error, "run ended");
@@ -657,7 +661,8 @@ describe("agent/hosted/delegated-user-credential API client", () => {
 
     const started = starter.renew();
     const pending = client.request("/inbox");
-    while (api.calls.length < 2) await Promise.resolve();
+    // The renewal signs a proof off the main thread, so wait on macrotasks.
+    while (api.calls.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     endedRun.abort(new Error("first run ended"));
     await assertRejects(() => started, Error, "first run ended");
@@ -749,7 +754,8 @@ describe("agent/hosted/delegated-user-credential API client", () => {
       body: '{"op":"create"}',
     };
     const pending = client.request("/items", init);
-    while (api.calls.length < 2) await Promise.resolve();
+    // The renewal signs a proof off the main thread, so wait on macrotasks.
+    while (api.calls.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
     init.method = "DELETE";
     init.headers = { "x-operation": "delete" };
     init.body = '{"op":"delete"}';
@@ -1171,5 +1177,397 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
     assertEquals(client.capabilities(), ["projects.search", "projects.create"]);
     assertEquals(await client.renew(), "renewed");
     assertEquals(client.capabilities(), ["projects.search"]);
+  });
+});
+
+describe("agent/hosted/delegated-user-credential DPoP", () => {
+  // Far from expiry, so no call renews ahead of it.
+  const BOUND_TOKEN_EXP = Math.floor(Date.now() / 1000) + 3_600;
+
+  function base64UrlDecode(value: string): Uint8Array<ArrayBuffer> {
+    const base64 = value.replaceAll("-", "+").replaceAll("_", "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+  }
+
+  async function sha256Base64Url(value: string): Promise<string> {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    );
+    return btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_")
+      .replaceAll("=", "");
+  }
+
+  type Proof = {
+    header: { typ: string; alg: string; jwk: Record<string, string> };
+    payload: { jti: string; htm: string; htu: string; iat: number; ath?: string };
+    thumbprint: string;
+  };
+
+  /** Decode a proof and check its signature against the JWK it carries. */
+  async function verifiedProof(proof: string | null): Promise<Proof> {
+    assert(proof !== null, "the request carries no DPoP proof");
+    const [header, payload, signature] = proof.split(".");
+    const decoded = {
+      header: JSON.parse(new TextDecoder().decode(base64UrlDecode(header!))),
+      payload: JSON.parse(new TextDecoder().decode(base64UrlDecode(payload!))),
+    };
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      decoded.header.jwk,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    assert(
+      await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        key,
+        base64UrlDecode(signature!),
+        new TextEncoder().encode(`${header}.${payload}`),
+      ),
+      "the proof signature does not verify",
+    );
+    const { crv, kty, x, y } = decoded.header.jwk;
+    return {
+      ...decoded,
+      thumbprint: await sha256Base64Url(JSON.stringify({ crv, kty, x, y })),
+    };
+  }
+
+  function boundGrant(jkt: string, extra: Record<string, unknown> = {}): string {
+    return jwtGrant({ exp: BOUND_TOKEN_EXP, cnf: { jkt }, ...extra });
+  }
+
+  /** An API that binds a renewal that proves a key, as A24 does. */
+  function bindingApi(
+    respond: (call: Call) => Response | Promise<Response> = () => Response.json({}),
+  ) {
+    let pinned: string | undefined;
+    const api = recordingFetch(async (call) => {
+      if (call.url.endsWith("/renew")) {
+        const proof = await verifiedProof(call.headers.get("dpop"));
+        pinned ??= proof.thumbprint;
+        if (proof.thumbprint !== pinned) return Response.json({}, { status: 401 });
+        return Response.json({ token: boundGrant(pinned), expires_at: BOUND_TOKEN_EXP });
+      }
+      return respond(call);
+    });
+    return { ...api, pinned: () => pinned };
+  }
+
+  function runRequest(token = TOKEN): ParsedHostedChatRequest {
+    const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, token, RUN_ID, RUN_TOKEN);
+    return request;
+  }
+
+  it("makes the run's key non-extractable, with WebCrypto captured at load", async () => {
+    const subtle = SubtleCrypto.prototype;
+    const original = subtle.generateKey;
+    const generated: Array<{ extractable: unknown; pair: CryptoKeyPair }> = [];
+    subtle.generateKey = async function (
+      this: SubtleCrypto,
+      ...args: Parameters<SubtleCrypto["generateKey"]>
+    ) {
+      const pair = await Reflect.apply(original, this, args) as CryptoKeyPair;
+      generated.push({ extractable: args[1], pair });
+      return pair;
+    } as SubtleCrypto["generateKey"];
+    let probe: typeof import("./delegated-user-dpop.ts");
+    try {
+      // A fresh module instance captures the spy as its intrinsic.
+      probe = await import(`./delegated-user-dpop.ts?key-probe=${crypto.randomUUID()}`);
+      const key = await probe.createDelegatedProofKey();
+      assert(key !== undefined);
+      assertEquals(generated.length, 1);
+      assertEquals(generated[0]!.extractable, false);
+      const privateKey = generated[0]!.pair.privateKey;
+      assertEquals(privateKey.extractable, false);
+      assert(key.privateKey === privateKey);
+      for (const format of ["jwk", "pkcs8"] as const) {
+        await assertRejects(() => crypto.subtle.exportKey(format, privateKey));
+      }
+      // The header carries only the public members.
+      const header = JSON.parse(new TextDecoder().decode(base64UrlDecode(key.encodedHeader)));
+      assertEquals(Object.keys(header.jwk).sort(), ["crv", "kty", "x", "y"]);
+    } finally {
+      subtle.generateKey = original;
+    }
+
+    // Project code that patches WebCrypto after load never sees a proof made.
+    const patched = { sign: subtle.sign, digest: subtle.digest };
+    const seen: unknown[] = [];
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew")
+        ? Response.json({ token: boundGrant("pinned-key") })
+        : Response.json({})
+    );
+    subtle.sign = (...args: unknown[]) => {
+      seen.push(args);
+      return Promise.reject(new Error("patched"));
+    };
+    subtle.digest = (...args: unknown[]) => {
+      seen.push(args);
+      return Promise.reject(new Error("patched"));
+    };
+    try {
+      const client = createHostedDelegatedUserApiClient(runRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+      })!;
+      assertEquals(await client.bind(), "renewed");
+      await client.request("/projects");
+    } finally {
+      subtle.sign = patched.sign;
+      subtle.digest = patched.digest;
+    }
+    await verifiedProof(api.calls[0]!.headers.get("dpop"));
+    await verifiedProof(api.calls[1]!.headers.get("dpop"));
+    assertEquals(seen, []);
+  });
+
+  it("keeps the key out of reach of the client, the tools and the tool context", async () => {
+    const api = bindingApi();
+    const request = runRequest();
+    const client = createHostedDelegatedUserApiClient(request, {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    assertEquals(await client.bind(), "renewed");
+    const tools = createHostedDelegatedUserTools(client);
+    const reachable: unknown[] = [];
+    const walk = (value: unknown, seen = new Set<unknown>()) => {
+      if ((typeof value !== "object" && typeof value !== "function") || value === null) return;
+      if (seen.has(value)) return;
+      seen.add(value);
+      reachable.push(value);
+      for (const key of Reflect.ownKeys(value)) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+        if ("value" in descriptor) walk(descriptor.value, seen);
+      }
+    };
+    walk([client, tools, request]);
+    assertEquals(reachable.filter((value) => value instanceof CryptoKey), []);
+    const text = reachableText([client, tools, request]);
+    assertEquals(text.some((value) => value.includes(api.pinned()!)), false);
+  });
+
+  it("binds with the first renewal, right after dispatch, and calls then wait for it", async () => {
+    const api = bindingApi();
+    const client = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    // A call made while the binding is in flight waits for the bound grant.
+    const [first, second, response] = await Promise.all([
+      client.bind(),
+      client.bind(),
+      client.request("/projects"),
+    ]);
+    assertEquals([first, second], ["renewed", "renewed"]);
+    assertEquals(api.calls.map((call) => new URL(call.url).pathname), [
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/projects",
+    ]);
+    assertEquals(response.status, 200);
+    // The renewal presents the run token with a proof that has no ath.
+    const renewal = api.calls[0]!;
+    assertEquals(renewal.headers.get("authorization"), `Bearer ${RUN_TOKEN}`);
+    const renewalProof = await verifiedProof(renewal.headers.get("dpop"));
+    assertEquals(renewalProof.payload.htm, "POST");
+    assertEquals(renewalProof.payload.htu, `${API_URL}/runs/${RUN_ID}/delegated-grant/renew`);
+    assertEquals(renewalProof.payload.ath, undefined);
+    // The first call already uses the bound grant.
+    const bound = boundGrant(api.pinned()!);
+    assertEquals(api.calls[1]!.headers.get("authorization"), `DPoP ${bound}`);
+    // Binding happens once per run.
+    assertEquals(await client.bind(), "renewed");
+    assertEquals(api.calls.length, 2);
+    // Later renewals keep proving the same key.
+    assertEquals(await client.renew(), "renewed");
+    assertEquals((await verifiedProof(api.calls[2]!.headers.get("dpop"))).thumbprint, api.pinned());
+  });
+
+  it("keeps working with an API that does not bind: the grant stays Bearer with no proof", async () => {
+    const api = recordingFetch((call) =>
+      call.url.endsWith("/renew") ? Response.json({ token: RENEWED_TOKEN }) : Response.json({})
+    );
+    const client = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    assertEquals(await client.bind(), "renewed");
+    await client.request("/projects");
+    assertEquals(api.calls[1]!.headers.get("authorization"), `Bearer ${RENEWED_TOKEN}`);
+    assertEquals(api.calls[1]!.headers.get("dpop"), null);
+
+    // An API without the renewal route leaves the dispatch grant in use.
+    const old = recordingFetch((call) =>
+      call.url.endsWith("/renew") ? new Response(null, { status: 404 }) : Response.json({})
+    );
+    const oldClient = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: old.fetch,
+    })!;
+    assertEquals(await oldClient.bind(), "unavailable");
+    await oldClient.request("/projects");
+    assertEquals(old.calls[1]!.headers.get("authorization"), `Bearer ${TOKEN}`);
+  });
+
+  it("signs a new proof for every call, with the right htm, htu and ath", async () => {
+    let nowMs = Date.parse("2026-12-05T10:00:00.000Z");
+    const api = bindingApi();
+    const client = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: `${API_URL}/v1`,
+      fetch: api.fetch,
+      now: () => nowMs,
+    })!;
+    await client.bind();
+    const bound = boundGrant(api.pinned()!);
+    await client.request("/projects?limit=5#top", { method: "GET" });
+    nowMs += 1_500;
+    await client.sendJson("/projects", { method: "POST", body: { name: "x" } });
+    await client.request("/projects");
+    const calls = api.calls.slice(1);
+    const proofs = await Promise.all(calls.map((call) => verifiedProof(call.headers.get("dpop"))));
+    const ath = await sha256Base64Url(bound);
+    for (const [index, proof] of proofs.entries()) {
+      assertEquals(calls[index]!.headers.get("authorization"), `DPoP ${bound}`);
+      assertEquals(proof.header.typ, "dpop+jwt");
+      assertEquals(proof.header.alg, "ES256");
+      assertEquals("d" in proof.header.jwk, false);
+      assertEquals(proof.thumbprint, api.pinned());
+      assertEquals(proof.payload.htu, `${API_URL}/v1/projects`);
+      assertEquals(proof.payload.ath, ath);
+    }
+    assertEquals(proofs.map((proof) => proof.payload.htm), ["GET", "POST", "GET"]);
+    assertEquals(proofs.map((proof) => proof.payload.iat), [
+      Date.parse("2026-12-05T10:00:00.000Z") / 1000,
+      Date.parse("2026-12-05T10:00:01.000Z") / 1000,
+      Date.parse("2026-12-05T10:00:01.000Z") / 1000,
+    ]);
+    assertEquals(new Set(proofs.map((proof) => proof.payload.jti)).size, 3);
+    // A caller cannot supply its own proof.
+    await client.request("/projects", { headers: { DPoP: "caller-proof" } });
+    assert(api.calls.at(-1)!.headers.get("dpop") !== "caller-proof");
+  });
+
+  it("sends and signs the method upper-cased, so htm matches the wire on every runtime", async () => {
+    const api = bindingApi();
+    const client = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    await client.bind();
+    await client.request("/projects", { method: "post", body: "{}" });
+    await client.request("/projects/1", { method: "delete" });
+    await client.request("/projects/1", { method: "patch", body: "{}" });
+    const calls = api.calls.slice(1);
+    const proofs = await Promise.all(calls.map((call) => verifiedProof(call.headers.get("dpop"))));
+    for (const [index, proof] of proofs.entries()) {
+      const wire = new Request(calls[index]!.url, { method: calls[index]!.method }).method;
+      assertEquals(proof.payload.htm, wire);
+    }
+    assertEquals(proofs.map((proof) => proof.payload.htm), ["POST", "DELETE", "PATCH"]);
+    // Sent as signed on every runtime: Bun upper-cases `patch`, Deno and Node do not.
+    assertEquals(calls.map((call) => call.method), ["POST", "DELETE", "PATCH"]);
+  });
+
+  it("never sends a bound grant as Bearer, the retry after a renewal included", async () => {
+    let refused = false;
+    const api = bindingApi(() => {
+      if (refused) return Response.json({});
+      refused = true;
+      return Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    await client.bind();
+    const response = await client.request("/projects");
+    assertEquals(response.status, 200);
+    assertEquals(api.calls.map((call) => new URL(call.url).pathname), [
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/projects",
+      `/runs/${RUN_ID}/delegated-grant/renew`,
+      "/projects",
+    ]);
+    const sent = api.calls.filter((call) => !call.url.endsWith("/renew"));
+    for (const call of sent) {
+      assert(call.headers.get("authorization")!.startsWith("DPoP "));
+    }
+    const [before, after] = await Promise.all(
+      sent.map((call) => verifiedProof(call.headers.get("dpop"))),
+    );
+    assert(before!.payload.jti !== after!.payload.jti, "the retry reused the proof");
+
+    // A dispatch grant that is already bound goes out as DPoP too, and a grant
+    // that renews itself proves the key with ath over the grant.
+    const selfRenewing = recordingFetch(async (call) => {
+      if (call.url.endsWith("/renew")) {
+        const proof = await verifiedProof(call.headers.get("dpop"));
+        return Response.json({ token: boundGrant(proof.thumbprint, { renewed: true }) });
+      }
+      return Response.json({});
+    });
+    const preBound = boundGrant("thumbprint-from-dispatch");
+    const preBoundClient = createHostedDelegatedUserApiClient(boundRequest(preBound), {
+      apiBaseUrl: API_URL,
+      fetch: selfRenewing.fetch,
+    })!;
+    await preBoundClient.request("/projects");
+    assertEquals(selfRenewing.calls[0]!.headers.get("authorization"), `DPoP ${preBound}`);
+    await preBoundClient.renew();
+    const renewal = selfRenewing.calls[1]!;
+    assertEquals(renewal.headers.get("authorization"), `DPoP ${preBound}`);
+    assertEquals(
+      (await verifiedProof(renewal.headers.get("dpop"))).payload.ath,
+      await sha256Base64Url(preBound),
+    );
+  });
+
+  it("surfaces a refused proof as a plain refusal, never the proof or the grant", async () => {
+    const echoed: string[] = [];
+    const api = bindingApi((call) => {
+      const proof = call.headers.get("dpop")!;
+      echoed.push(proof);
+      return new Response(
+        JSON.stringify({
+          detail: `invalid DPoP proof ${proof} for ${call.headers.get("authorization")}`,
+        }),
+        {
+          status: 401,
+          headers: {
+            "content-type": "application/json",
+            "www-authenticate": `DPoP error="invalid_dpop_proof", proof="${proof}"`,
+          },
+        },
+      );
+    });
+    const logs = captureConsole();
+    let failure: Error;
+    try {
+      const client = createHostedDelegatedUserApiClient(runRequest(), {
+        apiBaseUrl: API_URL,
+        fetch: api.fetch,
+      })!;
+      await client.bind();
+      const response = await client.sendJson("/projects", { method: "POST", body: {} });
+      assertEquals(response.status, 401);
+      failure = await writeFailure(response, undefined);
+    } finally {
+      logs.restore();
+    }
+    const bound = boundGrant(api.pinned()!);
+    assertEquals(
+      failure.message,
+      "The agent can no longer act for the person in this chat (401). Nothing changed.",
+    );
+    const visible = [...reachableText(failure), String(failure.stack), ...logs.output];
+    for (const secret of [bound, RUN_TOKEN, ...echoed]) {
+      assertEquals(visible.some((text) => text.includes(secret)), false);
+    }
   });
 });
