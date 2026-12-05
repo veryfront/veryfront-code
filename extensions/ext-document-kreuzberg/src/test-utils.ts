@@ -60,15 +60,22 @@ export function assertThreePageBlankMiddleMarkers(content: string): void {
  */
 export function stubPagedExtractor(pages: string[]): () => Promise<KreuzbergExtractor> {
   let next = 0;
-  return () =>
-    Promise.resolve({
-      extractBytes: (_bytes: Uint8Array, _mimeType: string, config?: Record<string, unknown>) => {
-        const format = (config?.pages as { markerFormat?: string } | undefined)?.markerFormat;
-        const content = format
-          ? pages.map((text, index) => format.replace("{page_num}", String(index + 1)) + text)
-            .join("")
-          : pages[next++] ?? "";
-        return Promise.resolve({ content });
-      },
-    } as unknown as KreuzbergExtractor);
+  const extractor: KreuzbergExtractor = {
+    extractBytes: (_bytes, _mimeType, config) => {
+      const format = markerFormatOf(config);
+      const content = format
+        ? pages.map((text, index) => format.replace("{page_num}", String(index + 1)) + text)
+          .join("")
+        : pages[next++] ?? "";
+      return Promise.resolve({ content });
+    },
+  };
+  return () => Promise.resolve(extractor);
+}
+
+function markerFormatOf(config: Record<string, unknown> | null | undefined): string | undefined {
+  const pages = config?.pages;
+  if (typeof pages !== "object" || pages === null || !("markerFormat" in pages)) return undefined;
+  const { markerFormat } = pages;
+  return typeof markerFormat === "string" ? markerFormat : undefined;
 }
