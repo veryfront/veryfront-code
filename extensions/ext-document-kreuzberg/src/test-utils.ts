@@ -31,6 +31,28 @@ export async function buildPdfWithPageTexts(texts: string[]): Promise<ArrayBuffe
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+/** `pageCount` pages of `lineCount` text lines each, starting "Page P line L ". */
+export async function buildTextDensePdf(
+  pageCount: number,
+  lineCount: number,
+): Promise<ArrayBuffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let page = 1; page <= pageCount; page += 1) {
+    const pdfPage = doc.addPage();
+    for (let line = 0; line < lineCount; line += 1) {
+      pdfPage.drawText(`Page ${page} line ${line} lorem ipsum dolor sit amet consectetur`, {
+        x: 40,
+        y: 780 - line * 14,
+        size: 9,
+        font,
+      });
+    }
+  }
+  const bytes = await doc.save({ useObjectStreams: false });
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
 /** `pageCount` pages with no text layer, like a scanned or image-only PDF. */
 export async function buildBlankPdf(pageCount: number): Promise<ArrayBuffer> {
   const doc = await PDFDocument.create();
