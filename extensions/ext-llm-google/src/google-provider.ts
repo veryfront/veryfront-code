@@ -665,9 +665,10 @@ export function createGoogleModelRuntime(
 /**
  * The most embedContent calls one doEmbed has in flight. Each input is its own
  * call: the gateway's EU Vertex route refuses a batchEmbedContents with more
- * than one request. The gateway also admits a project run's calls one at a
- * time on the run row with a 250 ms lock timeout, and on staging about five
- * fit in that window, so a 100-input batch sent at once failed most calls.
+ * than one request. The cap keeps a large batch from sending every call at
+ * once; it does not by itself prevent gateway admission contention
+ * (veryfront-issue-inbox#5130). After a failure doEmbed still waits for calls
+ * already sent; requestJson's deadline bounds that wait.
  */
 const GOOGLE_EMBEDDING_CONCURRENCY = 4;
 
