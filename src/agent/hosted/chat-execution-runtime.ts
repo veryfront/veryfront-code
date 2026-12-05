@@ -1,4 +1,8 @@
 import {
+  HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
+  HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+} from "./delegated-user-tools.ts";
+import {
   invalidateHostedAgentPauseSettlement,
   recordHostedAgentPauseCleanup,
   recordHostedAgentPauseMirrorSnapshot,
@@ -290,12 +294,20 @@ function createHostedChatExecutionCleanup(
 // to a sub-agent), so hosted runs must exempt it from the watchdog's idle abort.
 // The shared watchdog no longer bakes this product-specific name into its default,
 // so the exemption is passed explicitly here at the hosted call site.
-const HOSTED_LONG_RUNNING_TOOL_NAMES = ["invoke_agent", "veryfront__invoke_agent"] as const;
+// `user_agent_create` waits for the person's decision on an approval card.
+const HOSTED_LONG_RUNNING_TOOL_NAMES = [
+  "invoke_agent",
+  "veryfront__invoke_agent",
+  ...HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
+] as const;
 
 function createDefaultHostedChatExecutionRootStreamWatchdog(): HostedChatExecutionRootStreamWatchdog {
   return createChatStreamWatchdog({
     longRunningToolNames: HOSTED_LONG_RUNNING_TOOL_NAMES,
     longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
+    // Under strict lifecycle deadlines the long-running list no longer lifts
+    // the tool cap, so a card wait gets its own bounded cap.
+    toolRunningTimeoutMsByToolName: HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
   });
 }
 

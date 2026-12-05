@@ -1075,6 +1075,54 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
     }
   });
 
+  it("names the tool call on every attempt, refuses an unusable id and exposes the run id", async () => {
+    const api = recordingFetch((call) => {
+      if (call.url.endsWith("/renew")) return Response.json({ token: RENEWED_TOKEN });
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    await client.sendJson("/projects/p/agents", {
+      method: "POST",
+      body: { id: "support" },
+      toolCallId: "call_1",
+    });
+    assertEquals(
+      api.calls.filter((call) => !call.url.endsWith("/renew")).map((call) =>
+        call.headers.get("x-veryfront-tool-call-id")
+      ),
+      ["call_1", "call_1"],
+    );
+    // The runtime's full tool call id range is sent.
+    await client.sendJson("/projects/p/agents", {
+      method: "POST",
+      body: {},
+      toolCallId: "x".repeat(256),
+    });
+    assertEquals(
+      api.calls.at(-1)?.headers.get("x-veryfront-tool-call-id"),
+      "x".repeat(256),
+    );
+    for (const id of ["", "has space", "x".repeat(257), "caf\u00e9", 7]) {
+      await assertRejects(
+        () =>
+          client.sendJson("/projects/p/agents", {
+            method: "POST",
+            body: {},
+            toolCallId: id as string,
+          }),
+        TypeError,
+        "tool call id",
+      );
+    }
+    // The run id builds the run's own paths; it is not the grant.
+    assertEquals(client.runId, RUN_ID);
+  });
+
   it("reads the capabilities from the grant's authorization details, unverified", async () => {
     const grant = (actions: unknown, type = "veryfront_delegated_actions") =>
       jwtGrant({

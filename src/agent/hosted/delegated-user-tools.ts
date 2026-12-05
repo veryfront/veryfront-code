@@ -13,6 +13,11 @@
  * API's guard for that capability admits, and its result says what changed
  * and how the person can undo it.
  *
+ * `user_agent_create` needs the person's approval. The API answers
+ * `approval-required` and shows the person a card; the tool waits on the
+ * run's approval status route until the person decides or the card lapses,
+ * and never treats chat text as an approval.
+ *
  * @module agent/hosted/delegated-user-tools
  */
 
@@ -20,7 +25,9 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { type HostToolSet, tool, type ToolExecutionContext } from "#veryfront/tool";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
+import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
+import { sleep } from "#veryfront/utils/sleep.ts";
 import { hasProjectIdentityControlCharacters } from "#veryfront/utils/project-identity.ts";
 
 import {
@@ -32,12 +39,13 @@ import {
 import {
   delegatedResponseStatus,
   type HostedDelegatedUserApiClient,
+  isToolCallIdHeaderValue,
 } from "./delegated-user-credential.ts";
 
 /** The part of the delegated API client the tools use. */
 export type HostedDelegatedUserApi = Pick<
   HostedDelegatedUserApiClient,
-  "request" | "sendJson" | "capabilities"
+  "request" | "sendJson" | "capabilities" | "runId"
 >;
 
 /**
@@ -58,14 +66,73 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
  * The phase 2 tools, each offered only when the grant names its capability:
  * `user_schedules_list` (`schedules.list`), `user_project_create`
  * (`projects.create`), `user_schedule_set_status` (`schedules.activate` or
- * `schedules.pause`) and `user_input_request_answer` (`input_requests.answer`).
+ * `schedules.pause`), `user_input_request_answer` (`input_requests.answer`)
+ * and `user_agent_create` (`agents.create`, with `approvals.read` to follow
+ * the approval).
  */
 export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_schedules_list",
   "user_project_create",
   "user_schedule_set_status",
   "user_input_request_answer",
+  "user_agent_create",
 ] as const;
+
+/**
+ * The API's own card lifetime, used when it names no expiry. The wait never
+ * runs past this long after the card opened, whatever `expires_at` says, so
+ * the run's tool deadline below stays bounded.
+ */
+const APPROVAL_DEFAULT_DECISION_MS = 10 * 60_000;
+/** Reads past the card's expiry, so the API can write `expired` on read and clocks may differ. */
+const APPROVAL_EXPIRY_GRACE_MS = 15_000;
+/**
+ * Once the person approved, the action runs. The API reports an execution it
+ * never recorded as `unknown` after 5 minutes, so the wait ends after that.
+ */
+const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
+/** Room for the create request and the last status read around the wait. */
+const APPROVAL_REQUEST_ALLOWANCE_MS = 2 * 60_000;
+
+/**
+ * Absolute tool-running cap for a tool that waits on an approval card: the
+ * card's longest life, the read grace, the post-approval execution allowance
+ * and room for the requests. The tool ends its own wait before this; the
+ * cap is the run's backstop under strict stream lifecycle deadlines, where
+ * the general tool cap (5 minutes by default) would end the run, and cancel
+ * the card, while the person is still deciding.
+ */
+export const HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS = APPROVAL_DEFAULT_DECISION_MS +
+  APPROVAL_EXPIRY_GRACE_MS + APPROVAL_EXECUTION_WAIT_MS + APPROVAL_REQUEST_ALLOWANCE_MS;
+
+/**
+ * Waits up to the card's expiry, so the run's tool deadline must allow it.
+ * Hosted runs offer each platform tool under its bare name and its
+ * `veryfront__` name (the only one left when a project tool takes the bare
+ * name), so both are listed.
+ */
+export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
+  "user_agent_create",
+  "veryfront__user_agent_create",
+] as const;
+
+/** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
+export const HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME: Readonly<
+  Record<string, number>
+> = Object.freeze(
+  Object.fromEntries(
+    HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES.map((name) => [
+      name,
+      HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+    ]),
+  ),
+);
+
+/** Clock and timer of the approval wait. Tests replace them. */
+export type HostedDelegatedUserToolsOptions = {
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+};
 
 /** Name of one delegated tool. */
 export type HostedDelegatedUserToolName =
@@ -205,18 +272,30 @@ const WRITE_REFUSALS: ReadonlyArray<[prefix: string, message: string]> = [
   ],
 ];
 
-async function readRefusalDetail(
+/** A refusal's problem body, read only for its own fields, or undefined. */
+async function readRefusalProblem(
   response: Response,
   abortSignal: AbortSignal | undefined,
-): Promise<string | undefined> {
+): Promise<unknown> {
   try {
     const prefix = await readResponseTextPrefix(response, MAX_REFUSAL_BYTES, abortSignal);
     if (prefix.truncated) return undefined;
-    const detail = ownValue(JSON.parse(prefix.text) as unknown, "detail");
-    return typeof detail === "string" ? detail : undefined;
+    return JSON.parse(prefix.text) as unknown;
   } catch {
     return undefined;
   }
+}
+
+/** A refused change (403), told plainly from the API's `detail`. */
+function forbiddenWriteFailure(problem: unknown): Error {
+  const detail = ownValue(problem, "detail");
+  const known = typeof detail === "string"
+    ? WRITE_REFUSALS.find(([prefix]) => detail.startsWith(prefix))
+    : undefined;
+  return new Error(
+    known?.[1] ??
+      "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
+  );
 }
 
 /**
@@ -229,14 +308,7 @@ async function writeFailure(
 ): Promise<Error> {
   const status = delegatedResponseStatus(response);
   if (status === 403) {
-    const detail = await readRefusalDetail(response, abortSignal);
-    const known = detail === undefined
-      ? undefined
-      : WRITE_REFUSALS.find(([prefix]) => detail.startsWith(prefix));
-    return new Error(
-      known?.[1] ??
-        "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
-    );
+    return forbiddenWriteFailure(await readRefusalProblem(response, abortSignal));
   }
   cancelWithoutWaiting(response);
   if (status === 401) {
@@ -262,22 +334,23 @@ async function writeFailure(
   );
 }
 
-/** Send one JSON change as the person and return the JSON body of a 2xx answer. */
-async function writeJson(
+/** Send one JSON change as the person and return the API's answer, whatever its status. */
+async function sendWrite(
   api: HostedDelegatedUserApi,
   path: string,
   method: "POST" | "PATCH",
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
   idempotencyKey?: string,
-): Promise<unknown> {
+  toolCallId?: string,
+): Promise<Response> {
   const abortSignal = context?.abortSignal;
-  let response: Response;
   try {
-    response = await api.sendJson(path, {
+    return await api.sendJson(path, {
       method,
       body,
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      ...(toolCallId === undefined ? {} : { toolCallId }),
       ...(abortSignal ? { signal: abortSignal } : {}),
     });
   } catch (error) {
@@ -289,11 +362,13 @@ async function writeJson(
       "The Veryfront API did not answer this change. The change may or may not have been applied: read it back before you try again.",
     );
   }
-  const status = delegatedResponseStatus(response);
-  if (status < 200 || status > 299) {
-    throw await writeFailure(response, abortSignal);
-  }
-  // The change happened. A body that cannot be returned does not undo it.
+}
+
+/** The JSON body of an applied change. A body that cannot be returned does not undo it. */
+async function readAppliedBody(
+  response: Response,
+  abortSignal: AbortSignal | undefined,
+): Promise<unknown> {
   try {
     const prefix = await readResponseTextPrefix(response, MAX_RESPONSE_BYTES, abortSignal);
     if (prefix.truncated || prefix.text.length === 0) return undefined;
@@ -301,6 +376,24 @@ async function writeJson(
   } catch {
     return undefined;
   }
+}
+
+/** Send one JSON change as the person and return the JSON body of a 2xx answer. */
+async function writeJson(
+  api: HostedDelegatedUserApi,
+  path: string,
+  method: "POST" | "PATCH",
+  body: Record<string, unknown>,
+  context: ToolExecutionContext | undefined,
+  idempotencyKey?: string,
+): Promise<unknown> {
+  const abortSignal = context?.abortSignal;
+  const response = await sendWrite(api, path, method, body, context, idempotencyKey);
+  const status = delegatedResponseStatus(response);
+  if (status < 200 || status > 299) {
+    throw await writeFailure(response, abortSignal);
+  }
+  return await readAppliedBody(response, abortSignal);
 }
 
 const pageFields = (v: SchemaValidator) => ({
@@ -616,11 +709,319 @@ function inboxPath(input: InboxReadInput): string {
   return buildPath(scopes[0]!, { ...page, status: input.status });
 }
 
+const MAX_AGENT_NAME_CHARS = 255;
+const MAX_AGENT_TEXT_CHARS = 2000;
+const MAX_AGENT_SYSTEM_PROMPT_CHARS = 32_000;
+const MAX_AGENT_REFERENCES = 100;
+/** The API's agent id rule. */
+const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The problem slug of a delegated call that waits for the person's approval. */
+const APPROVAL_REQUIRED_SLUG = "approval-required";
+
+/** The first status read follows the card's opening by this long, and each wait doubles to the cap. */
+const APPROVAL_POLL_FIRST_MS = 1_000;
+const APPROVAL_POLL_MAX_MS = 10_000;
+/** After a 429, the next read waits this long. */
+const APPROVAL_POLL_RATE_LIMITED_MS = 30_000;
+
+/** Statuses after which the approval changes no more. */
+const APPROVAL_FINAL_STATUSES: ReadonlySet<string> = new Set([
+  "denied",
+  "expired",
+  "executed",
+  "failed",
+  "unknown",
+]);
+/** Statuses of an approval the person gave, whose action runs or is about to. */
+const APPROVAL_APPROVED_STATUSES: ReadonlySet<string> = new Set(["approved", "executing"]);
+
+type ApprovalOutcome =
+  | { status: "denied" | "expired" | "executed" | "failed" | "unknown"; result: unknown }
+  /** The status route stopped answering for this run: the outcome is not known. */
+  | { status: "lost"; approved: boolean }
+  /** The wait ran out while the action had been approved, or the card's state never settled. */
+  | { status: "timed_out"; approved: boolean };
+
+function parseInstantMs(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+type ApprovalWaitClock = {
+  now: () => number;
+  sleep: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+};
+
+/**
+ * Read the run's approval status route until the approval settles, the card
+ * lapses or the wait runs out. Reads back off from 1 to 10 seconds, wait 30
+ * seconds after a 429, and stop at once when the call is cancelled.
+ */
+async function waitForApproval(
+  api: HostedDelegatedUserApi,
+  approvalId: string,
+  expiresAtMs: number | undefined,
+  context: ToolExecutionContext | undefined,
+  clock: ApprovalWaitClock,
+): Promise<ApprovalOutcome> {
+  const abortSignal = context?.abortSignal;
+  const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
+    encodeURIComponent(approvalId)
+  }`;
+  // A card never keeps the wait past the API's own lifetime, so the tool ends
+  // before the run's tool cap above.
+  const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
+  const capDecisionEnd = (ms: number | undefined) =>
+    ms === undefined ? undefined : Math.min(ms, latestDecisionEndsAtMs);
+  let decisionEndsAtMs = capDecisionEnd(expiresAtMs) ?? latestDecisionEndsAtMs;
+  let approvedAtMs: number | undefined;
+  let delayMs = APPROVAL_POLL_FIRST_MS;
+  for (;;) {
+    await clock.sleep(delayMs, abortSignal);
+    delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
+    let read: DelegatedJson | undefined;
+    try {
+      read = await getJson(api, path, abortSignal);
+    } catch (error) {
+      if (abortSignal?.aborted) throw error;
+      // A failed read is tried again until the wait runs out.
+      read = undefined;
+    }
+    if (read !== undefined && read.status >= 200 && read.status <= 299) {
+      const status = ownValue(read.body, "status");
+      if (typeof status === "string" && APPROVAL_FINAL_STATUSES.has(status)) {
+        return {
+          status: status as "denied" | "expired" | "executed" | "failed" | "unknown",
+          result: ownValue(read.body, "result"),
+        };
+      }
+      if (typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status)) {
+        approvedAtMs ??= clock.now();
+      }
+      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(read.body, "expires_at"))) ??
+        decisionEndsAtMs;
+    } else if (read?.status === 429) {
+      delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
+    } else if (read !== undefined && read.status >= 400 && read.status <= 499) {
+      // The grant ended, lost approvals.read, or the approval is not this run's.
+      return { status: "lost", approved: approvedAtMs !== undefined };
+    }
+    const now = clock.now();
+    // Once approved, the execution allowance runs from the approval, not the card's expiry.
+    const waitEndsAtMs = approvedAtMs === undefined
+      ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
+      : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
+    if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
+    delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
+  }
+}
+
+const getAgentCreateSchema = defineSchema((v) =>
+  v.object({
+    project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS)
+      .describe("Project UUID or slug of the project to create the agent in."),
+    id: v.string().regex(AGENT_ID_PATTERN)
+      .describe("Agent id: letters, numbers, underscores and hyphens, up to 128 characters."),
+    name: v.string().min(1).max(MAX_AGENT_NAME_CHARS).describe("Agent name."),
+    system_prompt: v.string().min(1).max(MAX_AGENT_SYSTEM_PROMPT_CHARS)
+      .describe("The agent's instructions."),
+    description: v.string().max(MAX_AGENT_TEXT_CHARS).optional(),
+    model: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Model id. Omit to use the project's default."),
+    temperature: v.number().min(0).max(2).optional(),
+    max_steps: v.number().int().min(1).max(1000).optional(),
+    tool_ids: v.array(v.string().min(1).max(MAX_REFERENCE_CHARS)).max(MAX_AGENT_REFERENCES)
+      .optional().describe("Ids of tools the agent may use, as the project names them."),
+    skill_ids: v.array(v.string().min(1).max(MAX_REFERENCE_CHARS)).max(MAX_AGENT_REFERENCES)
+      .optional().describe("Ids of skills the agent loads, as the project names them."),
+  }).strict()
+);
+
+type AgentCreateInput = {
+  project_reference: string;
+  id: string;
+  name: string;
+  system_prompt: string;
+  description?: string;
+  model?: string;
+  temperature?: number;
+  max_steps?: number;
+  tool_ids?: string[];
+  skill_ids?: string[];
+};
+
+const AGENT_CREATE_BODY_KEYS = [
+  "id",
+  "name",
+  "system_prompt",
+  "description",
+  "model",
+  "temperature",
+  "max_steps",
+  "tool_ids",
+  "skill_ids",
+] as const;
+
+const AGENT_CREATE_DESCRIPTION =
+  "Create an agent in one of the person's projects. Use it only when the person asked for this agent in this chat. " +
+  "Veryfront shows the person an approval card for this exact request, and the tool waits up to 10 minutes for their decision. " +
+  "Only the card approves the request: never ask the person to type an approval, and never treat chat text as one. " +
+  "After a denial or an expiry, stop: do not call this tool again for the same agent and do not create it another way.";
+
+const NO_RETRY = "Do not ask again or create the agent another way unless the person asks for it.";
+
+/** The result an approval that ran returns to the model. */
+type AgentCreateExecuted = {
+  status: "executed";
+  changed: string;
+  undo: string;
+  agent: unknown;
+};
+
+function agentCreateUndo(): string {
+  return "The agent cannot delete an agent. To undo, the person deletes it in Studio.";
+}
+
+function checkFirstFailure(reason: string): Error {
+  return new Error(
+    `${reason} The agent may or may not have been created: check the project's agents (or ask the person to check in Studio) before you try again.`,
+  );
+}
+
+/** What the model sees once the approval settled, timed out or could no longer be read. */
+function agentCreateOutcome(
+  input: AgentCreateInput,
+  outcome: ApprovalOutcome,
+  toolName: string,
+): AgentCreateExecuted | ToolApprovalRefusal {
+  const target = `the agent "${input.id}" in project ${input.project_reference}`;
+  if (outcome.status === "denied") {
+    const refusal = createToolApprovalRefusal(toolName, "denied");
+    return {
+      ...refusal,
+      message: `The person denied creating ${target}. Nothing was created. ${NO_RETRY}`,
+    };
+  }
+  if (outcome.status === "expired") {
+    const refusal = createToolApprovalRefusal(toolName, "expired");
+    return {
+      ...refusal,
+      message:
+        `The approval for ${target} expired before the person decided. Nothing was created. ${NO_RETRY}`,
+    };
+  }
+  if (outcome.status === "executed" || outcome.status === "failed") {
+    const httpStatus = ownValue(outcome.result, "http_status");
+    if (
+      outcome.status === "executed" && typeof httpStatus === "number" && httpStatus >= 200 &&
+      httpStatus <= 299
+    ) {
+      return {
+        status: "executed",
+        changed: `Created ${target} after the person approved it.`,
+        undo: agentCreateUndo(),
+        agent: ownValue(outcome.result, "body"),
+      };
+    }
+    if (typeof httpStatus === "number" && httpStatus >= 400 && httpStatus <= 499) {
+      throw checkFirstFailure(
+        `The person approved creating ${target}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not created.`,
+      );
+    }
+    throw checkFirstFailure(
+      `The person approved creating ${target}, but Veryfront did not record that it succeeded.`,
+    );
+  }
+  if (outcome.status === "unknown") {
+    throw checkFirstFailure(
+      `The person approved creating ${target}, but Veryfront does not know whether it ran.`,
+    );
+  }
+  if (outcome.status === "lost") {
+    throw checkFirstFailure(
+      `The agent can no longer follow the approval for ${target}${
+        outcome.approved ? " after the person approved it" : ""
+      }.`,
+    );
+  }
+  if (outcome.status === "timed_out" && outcome.approved) {
+    throw checkFirstFailure(
+      `The person approved creating ${target}, but it did not finish in time.`,
+    );
+  }
+  throw checkFirstFailure(`The approval for ${target} did not settle in time.`);
+}
+
+/**
+ * Create an agent as the person. The API asks the person to approve the exact
+ * request on a card and answers `approval-required`; the tool then waits for
+ * the decision and the action's result on the run's approval status route.
+ */
+async function createAgentWithApproval(
+  api: HostedDelegatedUserApi,
+  input: AgentCreateInput,
+  context: ToolExecutionContext | undefined,
+  clock: ApprovalWaitClock,
+  toolName: string,
+): Promise<AgentCreateExecuted | ToolApprovalRefusal> {
+  const abortSignal = context?.abortSignal;
+  const project = requirePathSegment(input.project_reference, "project_reference");
+  // The keys of the createAgent contract this tool offers, nothing else.
+  const body: Record<string, unknown> = {};
+  for (const key of AGENT_CREATE_BODY_KEYS) {
+    if (input[key] !== undefined) body[key] = input[key];
+  }
+  const toolCallId = context?.toolCallId;
+  // One Idempotency-Key per request, kept across the 401 retry.
+  const response = await sendWrite(
+    api,
+    `/projects/${project}/agents`,
+    "POST",
+    body,
+    context,
+    crypto.randomUUID(),
+    // The header names the call; an id it cannot carry is left out, not refused.
+    isToolCallIdHeaderValue(toolCallId) ? toolCallId : undefined,
+  );
+  const status = delegatedResponseStatus(response);
+  if (status >= 200 && status <= 299) {
+    // Veryfront ran it without a card.
+    return {
+      status: "executed",
+      changed: `Created the agent "${input.id}" in project ${input.project_reference}.`,
+      undo: agentCreateUndo(),
+      agent: await readAppliedBody(response, abortSignal),
+    };
+  }
+  if (status !== 403) throw await writeFailure(response, abortSignal);
+  const problem = await readRefusalProblem(response, abortSignal);
+  const approvalId = ownValue(problem, "approval_id");
+  if (
+    ownValue(problem, "slug") !== APPROVAL_REQUIRED_SLUG || typeof approvalId !== "string" ||
+    !UUID_PATTERN.test(approvalId)
+  ) {
+    throw forbiddenWriteFailure(problem);
+  }
+  const outcome = await waitForApproval(
+    api,
+    approvalId,
+    parseInstantMs(ownValue(problem, "expires_at")),
+    context,
+    clock,
+  );
+  return agentCreateOutcome(input, outcome, toolName);
+}
+
 /**
  * The phase 2 tools the grant's capabilities allow. Each write's body has
  * exactly the keys the API's guard for its capability admits.
  */
-function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
+function createCapabilityTools(
+  api: HostedDelegatedUserApi,
+  options: HostedDelegatedUserToolsOptions,
+): HostToolSet {
   const granted = new Set(api.capabilities());
   const tools: HostToolSet = {};
   /**
@@ -778,6 +1179,46 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
     });
   }
 
+  // The wait reads the approval with approvals.read, so the tool needs both.
+  if (granted.has("agents.create") && granted.has("approvals.read")) {
+    const clock: ApprovalWaitClock = {
+      now: options.now ?? Date.now,
+      sleep: options.sleep ?? ((ms, signal) => sleep(ms, signal)),
+    };
+    // The name the call was made under: a refusal names `veryfront__user_agent_create`
+    // when a project tool took the bare name. The alias calls `execute` on its own
+    // copy, so `this.id` is that name, as for the factory's approval gate.
+    const callNames = new WeakMap<object, string>();
+    const definition = tool<AgentCreateInput, unknown>({
+      id: "user_agent_create",
+      description: AGENT_CREATE_DESCRIPTION,
+      inputSchema: getAgentCreateSchema(),
+      execute: (input, context) => {
+        requireStillGranted("agents.create");
+        requireStillGranted("approvals.read");
+        const toolName = (context && callNames.get(context)) ?? "user_agent_create";
+        return createAgentWithApproval(api, input, context, clock, toolName);
+      },
+    });
+    const definitionExecute = definition.execute;
+    tools.user_agent_create = {
+      ...definition,
+      execute(
+        this: { id?: unknown } | undefined,
+        input: AgentCreateInput,
+        context?: ToolExecutionContext,
+      ) {
+        const toolName = typeof this?.id === "string" && this.id.length > 0
+          ? this.id
+          : "user_agent_create";
+        // A per-call view of the context that carries the name; reads fall through to it.
+        const callContext: ToolExecutionContext = Object.create(context ?? null);
+        callNames.set(callContext, toolName);
+        return definitionExecute.call(this, input, callContext);
+      },
+    };
+  }
+
   return tools;
 }
 
@@ -786,9 +1227,12 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
  * the phase 1 reads, and each phase 2 tool whose capability the grant names.
  * Call it only for a run that carries a grant.
  */
-export function createHostedDelegatedUserTools(api: HostedDelegatedUserApi): HostToolSet {
+export function createHostedDelegatedUserTools(
+  api: HostedDelegatedUserApi,
+  options: HostedDelegatedUserToolsOptions = {},
+): HostToolSet {
   return {
-    ...createCapabilityTools(api),
+    ...createCapabilityTools(api, options),
     user_projects_search: tool<ProjectsSearchInput, unknown>({
       id: "user_projects_search",
       description:

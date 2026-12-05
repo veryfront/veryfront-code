@@ -207,14 +207,24 @@ export async function requireToolApproval(
   // A decision that contradicts itself (approved, but not "approved") fails closed as a denial, and
   // both the outcome and its message come from that one normalized value.
   const outcome = decision.outcome === "approved" ? "denied" : decision.outcome;
-  // The model gets words it can relay; the checker's identity stays with the host's record.
-  const message = refusalMessage(toolName, outcome, decision.comment);
+  return createToolApprovalRefusal(toolName, outcome, decision.comment);
+}
+
+/**
+ * The refusal the model sees for a call that was not approved. The model gets words it can relay;
+ * the checker's identity stays with the host's record.
+ */
+export function createToolApprovalRefusal(
+  toolName: string,
+  outcome: ToolApprovalRefusal["outcome"],
+  comment?: string,
+): ToolApprovalRefusal {
   return {
     status: "not_approved",
     outcome,
     tool: toolName,
-    ...(decision.comment ? { comment: decision.comment } : {}),
-    message,
+    ...(comment ? { comment } : {}),
+    message: refusalMessage(toolName, outcome, comment),
   };
 }
 

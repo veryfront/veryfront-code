@@ -243,8 +243,16 @@ export type HostedDelegatedUserApiJsonWrite = {
    * one per change for routes whose contract requires it.
    */
   idempotencyKey?: string;
+  /**
+   * Sent as `x-veryfront-tool-call-id` on every attempt: the tool call the
+   * change is made for, so the API can name it on an approval card.
+   */
+  toolCallId?: string;
   signal?: AbortSignal;
 };
+
+/** Header that names the tool call a delegated change is made for. */
+export const DELEGATED_TOOL_CALL_ID_HEADER = "x-veryfront-tool-call-id";
 
 /** The only reader of a run's delegated user grant. */
 export type HostedDelegatedUserApiClient = Readonly<{
@@ -269,6 +277,11 @@ export type HostedDelegatedUserApiClient = Readonly<{
   capabilities(): readonly string[];
   /** Exchange the grant for a fresh one. Concurrent calls share one exchange. */
   renew(): Promise<HostedDelegatedGrantRenewalResult>;
+  /**
+   * The run the grant acts for, as the control plane named it. Not a
+   * credential: it builds the run's own API paths, such as its approvals.
+   */
+  readonly runId: string;
 }>;
 
 /** Options accepted by {@link createHostedDelegatedUserApiClient}. */
@@ -363,6 +376,22 @@ function discardBody(response: Response): void {
   // is ignored here.
   const cancelled = apply(ReadableStreamCancel, body, []) as Promise<void>;
   void apply(PromiseThen, cancelled, [undefined, ignoreRejection]);
+}
+
+/** The runtime's tool call ids run up to 256 characters (`ag-ui-contract.ts`). */
+const MAX_TOOL_CALL_ID_CHARS = 256;
+
+/** Whether a tool call id can go in a header as it is. */
+export function isToolCallIdHeaderValue(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= MAX_TOOL_CALL_ID_CHARS &&
+    apply(RegExpTest, VISIBLE_ASCII, [value]) as boolean;
+}
+
+function isShortVisibleAscii(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= MAX_IDEMPOTENCY_KEY_CHARS &&
+    apply(RegExpTest, VISIBLE_ASCII, [value]) as boolean;
 }
 
 function ignoreRejection(): void {
@@ -597,15 +626,16 @@ export function createHostedDelegatedUserApiClient(
     const method: unknown = write.method;
     const value: unknown = write.body;
     const idempotencyKey: unknown = write.idempotencyKey;
+    const toolCallId: unknown = write.toolCallId;
     const signal = write.signal;
-    if (
-      idempotencyKey !== undefined &&
-      (typeof idempotencyKey !== "string" || idempotencyKey.length === 0 ||
-        idempotencyKey.length > MAX_IDEMPOTENCY_KEY_CHARS ||
-        !apply(RegExpTest, VISIBLE_ASCII, [idempotencyKey]))
-    ) {
+    if (idempotencyKey !== undefined && !isShortVisibleAscii(idempotencyKey)) {
       return PromiseReject(
         new NativeTypeError("Delegated API idempotency key must be short visible ASCII"),
+      );
+    }
+    if (toolCallId !== undefined && !isToolCallIdHeaderValue(toolCallId)) {
+      return PromiseReject(
+        new NativeTypeError("Delegated API tool call id must be short visible ASCII"),
       );
     }
     if (typeof method !== "string" || !apply(ArrayIncludes, JSON_WRITE_METHODS, [method])) {
@@ -629,6 +659,7 @@ export function createHostedDelegatedUserApiClient(
         Accept: "application/json",
         "Content-Type": "application/json",
         ...(idempotencyKey === undefined ? {} : { "Idempotency-Key": idempotencyKey }),
+        ...(toolCallId === undefined ? {} : { [DELEGATED_TOOL_CALL_ID_HEADER]: toolCallId }),
       },
       body,
       ...(signal === undefined ? {} : { signal }),
@@ -646,5 +677,11 @@ export function createHostedDelegatedUserApiClient(
     return capabilitiesOfToken;
   };
 
-  return ObjectFreeze({ request: requestAsPerson, sendJson, capabilities, renew });
+  return ObjectFreeze({
+    request: requestAsPerson,
+    sendJson,
+    capabilities,
+    renew,
+    runId: grant.runId,
+  });
 }
