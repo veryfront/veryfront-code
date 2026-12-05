@@ -454,10 +454,11 @@ Veryfront blocks outbound requests to hosts that resolve to private addresses,
 which includes every Service in the cluster. Set these variables on the
 Deployment, not in the project environment:
 
-| Destination                             | Variable                                           | Value                                    |
-| --------------------------------------- | -------------------------------------------------- | ---------------------------------------- |
-| Model or embedding provider             | `VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` | Exact origins, such as `http://llm:8080` |
-| Remote MCP server or other host request | `VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`          | Exact DNS hostnames                      |
+| Destination                             | Variable                                           | Value                                         |
+| --------------------------------------- | -------------------------------------------------- | --------------------------------------------- |
+| Model or embedding provider             | `VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` | Exact origins, such as `http://llm:8080`      |
+| Veryfront API host served over HTTPS    | `VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` | Exact origins, such as `https://api.internal` |
+| Remote MCP server or other host request | `VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`          | Exact DNS hostnames                           |
 
 Both values are comma-separated. See
 [OpenAI-compatible services](./providers.md#openai-compatible-services) and
