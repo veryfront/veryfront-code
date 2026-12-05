@@ -172,54 +172,7 @@ describe("pull request auto-merge workflow", () => {
     const [reason, pr] of [
       ["a draft", { isDraft: true }],
       ["the blocked label", { labels: ["blocked"] }],
-      ["a merge order in the description", { body: "Merges after #123." }],
-      ["a hold in the description", { body: "Please hold until the release." }],
-      ["a bare hold line in the description", { body: "Adds a flag.\n\nHold.\n" }],
-      ["an on-hold note in the description", { body: "On hold for the launch." }],
-      ["a do-not-merge note in the description", { body: "Do not merge yet." }],
-      ["a cross-repository dependency", { body: "Depends on veryfront/veryfront-api#8005." }],
-      ["a dependency on a sibling repository", { body: "Merges after veryfront-api#8005." }],
-      ["a dependency after a colon", { body: "Depends on: #42" }],
-      ["a markdown link dependency", {
-        body: "Depends on [#123](https://github.com/veryfront/veryfront-api/pull/123)",
-      }],
-      ["a wrapped dependency", { body: "This depends on\r\n#123 landing." }],
-      ["a merge-first note", { body: "This must merge first." }],
-      [
-        "a dependency given as a link",
-        { body: "Blocked by https://github.com/veryfront/veryfront-api/pull/8005" },
-      ],
-      ["a wait on a pull request", { body: "Waits for PR #42 to land." }],
-      ["a hold for the release", { body: "Hold for the release." }],
-      ["a request to hold this pull request", { body: "Please hold this PR until Friday." }],
-      ["a please-hold note", { body: "Ready, but please hold." }],
-      ["a hold-it note", { body: "Hold it until the API ships." }],
-      ["an inline-code dependency", { body: "Depends on `#123`" }],
-      ["an inline-code cross-repository dependency", { body: "Blocked by `veryfront-api#45`." }],
-      ["an em dash dependency", { body: "Depends on — #123" }],
-      ["an en dash dependency", { body: "Merges after – veryfront-api#45" }],
-      ["a quoted dependency", { body: 'Waits for "#123" to deploy.' }],
-      ["a list-item hold", { body: "Notes:\n- Hold.\n" }],
-      ["a bold hold", { body: "**Hold.**" }],
-      ["a heading hold", { body: "## Hold\n\nAdds a flag." }],
-      ["a hold on the lock", { body: "Hold the lock on this one." }],
-      ["an autolink dependency", {
-        body: "Depends on <https://github.com/veryfront/veryfront-api/pull/123>",
-      }],
-      ["a described link dependency", {
-        body: "Depends on [API PR](https://github.com/veryfront/veryfront-api/pull/123)",
-      }],
-      ["a labelled bare number", { body: "Depends on PR 123" }],
-      ["a described dependency", { body: "Blocked by upstream PR #45." }],
-      ["a merge order with words between", { body: "Merge this PR after veryfront-api#45." }],
-      ["a bare after-number order", { body: "Ship after #123." }],
-      ["a get-merged order", { body: "This should get merged after #123." }],
-      ["a merge order with a described pull request", {
-        body: "Must be merged after the upstream PR #123.",
-      }],
-      ["a land-before order with a described pull request", {
-        body: "Land before the API PR #123.",
-      }],
+      ["the blocked label among others", { labels: ["ci", "blocked"] }],
     ] as const
   ) {
     it(`holds and dequeues a pull request with ${reason}`, async () => {
@@ -230,29 +183,28 @@ describe("pull request auto-merge workflow", () => {
     });
   }
 
-  for (
-    const body of [
-      "This component depends on zod for parsing.",
-      "The adapter waits for the worker before it replies.",
-      "Holds: drafts stay out of the queue.",
-      "The queue holds the job until it finishes.",
-      "This behavior emerges first in staging.",
-      "The sanitizer must withhold it until validation.",
-      "This merges after the cache warms; see pull request 12.",
-      "Increase the timeout threshold for batch imports.",
-      "The upstream fix was merged with #123.",
-      "See [the design](https://github.com/veryfront/veryfront-api/pull/7) for context.",
-      "Raises the PR 123 timeout limit.",
-      "The reducer merges the lists after sorting them; fixes #123.",
-      "Fixes #123 and lands the retry after the timeout change.",
-    ]
-  ) {
-    it(`arms a pull request whose description only says: ${body}`, async () => {
-      const outcome = await runScript({ pr: { body } });
-      assertEquals(outcome.code, 0);
-      assertEquals(merges(outcome.calls), [`pr merge 7 --repo ${REPOSITORY} --auto`]);
-    });
-  }
+  it("neither holds nor releases on the description", async () => {
+    // Only GitHub state holds: an edit to the text can neither hold nor release.
+    const body = "Do not merge. Hold.\n\nDepends on #123 and merges after veryfront/other#9.";
+    const unarmed = await runScript({ pr: { body } });
+    assertEquals(unarmed.code, 0);
+    assertEquals(merges(unarmed.calls), [`pr merge 7 --repo ${REPOSITORY} --auto`]);
+    const armed = await runScript({ pr: { body, armed: true, inMergeQueue: true } });
+    assertEquals(armed.code, 0);
+    assertEquals(merges(armed.calls), []);
+    assertEquals(dequeues(armed.calls), []);
+  });
+
+  it("does not wake on or read the description", async () => {
+    const workflow = await loadWorkflow();
+    const trigger = (workflow.on as YamlRecord).pull_request_target as YamlRecord;
+    assert(!(trigger.types as string[]).includes("edited"), "edits do not wake the workflow");
+    const steps = await loadSteps();
+    assert(
+      steps.every((step) => !/\bbody\b/.test(String(step.run ?? ""))),
+      "no step reads the body",
+    );
+  });
 
   it("holds a bot pull request too", async () => {
     const outcome = await runScript({
