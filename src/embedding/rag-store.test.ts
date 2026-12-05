@@ -318,6 +318,31 @@ describe("ragStore", () => {
     });
   });
 
+  it("adds page markers to mid-page chunks of PDF documents only", async () => {
+    await withTempDir(async (tempDir) => {
+      const storagePath = join(tempDir, "data", "index.json");
+      const store = ragStore({
+        model: "local/test-model",
+        storagePath,
+        chunkOptions: { maxChars: 200, overlap: 0 },
+      });
+      const words = Array.from({ length: 120 }, (_, i) => `w${i}`).join(" ");
+      const text = `<!-- page 1 -->\n\n${words}`;
+
+      const pdfId = await store.ingest("Paper", text, { type: "pdf" });
+      const txtId = await store.ingest("Notes", text, { type: "txt" });
+
+      const chunks = (JSON.parse(await readTextFile(storagePath)) as {
+        chunks: Array<{ documentId: string; text: string }>;
+      }).chunks;
+      const pdfChunks = chunks.filter((item) => item.documentId === pdfId);
+      const txtChunks = chunks.filter((item) => item.documentId === txtId);
+      assert(pdfChunks.length > 1 && txtChunks.length > 1);
+      assert(pdfChunks.every((item) => item.text.startsWith("<!-- page 1 -->")));
+      assert(txtChunks.slice(1).every((item) => !item.text.startsWith("<!-- page 1 -->")));
+    });
+  });
+
   it("persists ingest with atomic temp+rename workflow", async () => {
     await withTempDir(async (tempDir) => {
       const storagePath = join(tempDir, "data", "index.json");

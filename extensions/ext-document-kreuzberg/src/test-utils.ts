@@ -6,6 +6,7 @@
 
 import { assertEquals, assertMatch } from "@std/assert";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import type { KreuzbergExtractor } from "veryfront/extensions/compat";
 
 /** Three pages: text on pages 1 and 3, page 2 blank. */
 export async function buildThreePagePdfWithBlankMiddle(): Promise<ArrayBuffer> {
@@ -14,6 +15,18 @@ export async function buildThreePagePdfWithBlankMiddle(): Promise<ArrayBuffer> {
   doc.addPage().drawText("Alpha first page", { x: 50, y: 700, size: 18, font });
   doc.addPage();
   doc.addPage().drawText("Gamma third page", { x: 50, y: 700, size: 18, font });
+  const bytes = await doc.save({ useObjectStreams: false });
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+/** One page per entry, each drawing its text; an empty entry is a blank page. */
+export async function buildPdfWithPageTexts(texts: string[]): Promise<ArrayBuffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const text of texts) {
+    const page = doc.addPage();
+    if (text) page.drawText(text, { x: 50, y: 700, size: 18, font });
+  }
   const bytes = await doc.save({ useObjectStreams: false });
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
@@ -38,4 +51,24 @@ export function assertThreePageBlankMiddleMarkers(content: string): void {
     content,
     /^\s*<!-- page 1 -->\s+Alpha first page\s+<!-- page 2 -->\s+<!-- page 3 -->\s+Gamma third page\s*$/,
   );
+}
+
+/**
+ * A stub parser that returns `pages` as Kreuzberg would. A whole-file parse whose
+ * config asks for page markers gets every page behind a marker in the requested
+ * format. A parse without markers returns the next page, as one-page parses do.
+ */
+export function stubPagedExtractor(pages: string[]): () => Promise<KreuzbergExtractor> {
+  let next = 0;
+  return () =>
+    Promise.resolve({
+      extractBytes: (_bytes: Uint8Array, _mimeType: string, config?: Record<string, unknown>) => {
+        const format = (config?.pages as { markerFormat?: string } | undefined)?.markerFormat;
+        const content = format
+          ? pages.map((text, index) => format.replace("{page_num}", String(index + 1)) + text)
+            .join("")
+          : pages[next++] ?? "";
+        return Promise.resolve({ content });
+      },
+    } as unknown as KreuzbergExtractor);
 }

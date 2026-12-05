@@ -106,7 +106,7 @@ describe("embedding/chunk", () => {
     it("marks every chunk of a page longer than the default limit with its page", async () => {
       // Page 2 is about 5,000 characters, so it spans several 2,000-character chunks.
       const text = pdfText([40, 800, 30]);
-      const chunks = await chunk(text);
+      const chunks = await chunk(text, { pageMarkers: true });
       assert(chunks.length >= 4, `expected page 2 to split, got ${chunks.length} chunks`);
       chunks.forEach((content, index) => {
         assert(content.length <= 2_000, `chunk ${index} is ${content.length} characters`);
@@ -121,7 +121,7 @@ describe("embedding/chunk", () => {
 
     it("keeps prefixed chunks within a custom maxChars", async () => {
       const text = pdfText([5, 120, 5]);
-      const chunks = await chunk(text, { maxChars: 120, overlap: 30 });
+      const chunks = await chunk(text, { maxChars: 120, overlap: 30, pageMarkers: true });
       assert(chunks.length > 3);
       chunks.forEach((content, index) => {
         assert(content.length <= 120, `chunk ${index} is ${content.length} characters`);
@@ -131,7 +131,11 @@ describe("embedding/chunk", () => {
 
     it("accepts an overrun only when maxChars cannot hold a prefix", async () => {
       // "<!-- page 1 -->\n\n" is 17 characters, so a 10-character limit cannot hold it.
-      const chunks = await chunk("<!-- page 1 -->\n\nabcdefghij", { maxChars: 10, overlap: 0 });
+      const chunks = await chunk("<!-- page 1 -->\n\nabcdefghij", {
+        maxChars: 10,
+        overlap: 0,
+        pageMarkers: true,
+      });
       assert(chunks.length > 1);
       for (const content of chunks.slice(1)) {
         assert(content.startsWith("<!-- page 1 -->\n\n"), content);
@@ -208,9 +212,19 @@ describe("embedding/chunk", () => {
       assertEquals(parts.at(-1)!.page, 999_999);
     });
 
+    it("ignores marker-shaped text unless page markers are turned on", async () => {
+      const text = pdfText([40, 800, 30]);
+      const plain = (await chunkWithOffsets(text)).map((part) => part.content);
+      assertEquals(await chunk(text), plain);
+      assertEquals(await chunk(text, { pageMarkers: false }), plain);
+      // Without the option, later chunks of page 2 carry no added marker.
+      const page2 = plain.filter((content) => content.includes("p2w"));
+      assert(page2.slice(1).every((content) => !content.startsWith("<!-- page")));
+    });
+
     it("does not prefix text before the first page marker", async () => {
       const text = `${"intro ".repeat(30)}\n\n<!-- page 1 -->\n\n${pageText(1, 10)}`;
-      const chunks = await chunk(text, { maxChars: 100, overlap: 0 });
+      const chunks = await chunk(text, { maxChars: 100, overlap: 0, pageMarkers: true });
       assert(chunks[0]!.startsWith("intro"));
     });
   });

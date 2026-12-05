@@ -9,6 +9,7 @@
 import {
   assertEquals,
   assertExists,
+  assertMatch,
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
@@ -374,7 +375,8 @@ describe("ext-document-kreuzberg extension", () => {
   it("requests markdown extraction for rich non-PDF document types and plain text for PDFs", () => {
     assertEquals(extractionConfigForMimeType(PPT_MIME_TYPE), { outputFormat: "markdown" });
     assertEquals(extractionConfigForMimeType(PPTX_MIME_TYPE), { outputFormat: "markdown" });
-    assertEquals(extractionConfigForMimeType("application/pdf"), {
+    const { pages, ...pdfConfig } = extractionConfigForMimeType("application/pdf");
+    assertEquals(pdfConfig, {
       images: { extractImages: false },
       pdfOptions: {
         extractImages: false,
@@ -382,8 +384,16 @@ describe("ext-document-kreuzberg extension", () => {
         extractAnnotations: false,
         hierarchy: { enabled: false, includeBbox: false },
       },
-      pages: { insertPageMarkers: true, markerFormat: "\n\n<!-- page {page_num} -->\n\n" },
     });
+    // Each parse asks for markers with a fresh random token that page text cannot contain.
+    const { insertPageMarkers, markerFormat } = pages as {
+      insertPageMarkers: boolean;
+      markerFormat: string;
+    };
+    assertEquals(insertPageMarkers, true);
+    assertMatch(markerFormat, /^\n\n<!-- veryfront-page-[0-9a-f]{32} \{page_num\} -->\n\n$/);
+    const next = extractionConfigForMimeType("application/pdf").pages as { markerFormat: string };
+    assertEquals(next.markerFormat === markerFormat, false);
   });
 
   it("isolates non-progress native PDF extraction in a whole-file subprocess parse", async () => {

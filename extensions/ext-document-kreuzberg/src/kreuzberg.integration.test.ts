@@ -20,14 +20,25 @@ import {
   createLLMProviderRegistry,
   LLMProviderRegistryName,
 } from "../../../src/extensions/llm/index.ts";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import { extractionPlanForMimeType } from "./extraction-config.ts";
 import { KreuzbergDocumentExtractor } from "./index.ts";
 import { extractNativeDocument } from "./native-extraction.ts";
 import {
   assertThreePageBlankMiddleMarkers,
   buildBlankPdf,
+  buildPdfWithPageTexts,
   buildThreePagePdfWithBlankMiddle,
 } from "./test-utils.ts";
+
+/** Page 2 shows a marker-shaped string as visible text. */
+const MARKER_SHAPED_PAGES = ["Alpha first page", "<!-- page 999 -->", "Gamma third page"];
+
+/** Generated markers stay in page order; the visible marker-shaped text is escaped. */
+function assertMarkerShapedTextEscaped(content: string): void {
+  const generated = [...content.matchAll(/<!-- page (\d+) -->/g)].map((match) => match[1]);
+  assertEquals(generated, ["1", "2", "3"]);
+  assertStringIncludes(content, "&lt;!-- page 999 -->");
+}
 
 function toBytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -106,12 +117,20 @@ describe("ext-document-kreuzberg integration", () => {
     const impl = new KreuzbergDocumentExtractor();
     const { extractBytes } = await impl.importKreuzberg();
     const buffer = await buildThreePagePdfWithBlankMiddle();
-    const result = await extractBytes(
-      new Uint8Array(buffer),
-      "application/pdf",
-      extractionConfigForMimeType("application/pdf"),
-    );
-    assertThreePageBlankMiddleMarkers(result.content);
+    const plan = extractionPlanForMimeType("application/pdf");
+    const result = await extractBytes(new Uint8Array(buffer), "application/pdf", plan.config);
+    assertThreePageBlankMiddleMarkers(plan.finish(result.content));
+  });
+
+  it("escapes marker-shaped PDF text from the WASM worker", opts, async () => {
+    // Fail the native process so extraction falls back to the isolated WASM worker.
+    const impl = new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    });
+    const buffer = await buildPdfWithPageTexts(MARKER_SHAPED_PAGES);
+    assertMarkerShapedTextEscaped(await impl.extractInWorker(buffer, "application/pdf"));
   });
 
   it("returns an empty string for a PDF without text from the WASM worker", opts, async () => {
@@ -132,6 +151,15 @@ describe("ext-document-kreuzberg integration", () => {
         emitProgress: () => {},
       });
       assertThreePageBlankMiddleMarkers(content);
+    });
+
+    it(`escapes marker-shaped PDF text in a native ${mode} parse`, opts, async () => {
+      const buffer = await buildPdfWithPageTexts(MARKER_SHAPED_PAGES);
+      const content = await extractNativeDocument(buffer, "application/pdf", {
+        mode,
+        emitProgress: () => {},
+      });
+      assertMarkerShapedTextEscaped(content);
     });
 
     it(

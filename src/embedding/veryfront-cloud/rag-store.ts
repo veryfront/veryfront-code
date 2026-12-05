@@ -7,7 +7,12 @@ import {
   createVeryfrontCloudFetch,
   requireVeryfrontCloudBootstrap,
 } from "#veryfront/provider/veryfront-cloud/shared.ts";
-import { chunkWithPageMarkers, type PositionedTextChunk } from "../chunk.ts";
+import {
+  chunkWithOffsets,
+  chunkWithPageMarkers,
+  documentTypeHasPageMarkers,
+  type PositionedTextChunk,
+} from "../chunk.ts";
 import { embedding } from "../embedding.ts";
 import { validateRagDocumentSize } from "../rag-document-size.ts";
 import {
@@ -682,7 +687,9 @@ async function writeDocumentContent(
     });
   }
 
-  const chunkParts = await chunkWithPageMarkers(text, config.chunkOptions);
+  const chunkParts = documentTypeHasPageMarkers(meta?.type)
+    ? await chunkWithPageMarkers(text, config.chunkOptions)
+    : await chunkWithOffsets(text, config.chunkOptions);
   const chunkTexts = chunkParts.map((part) => part.content);
   if (chunkTexts.length === 0) {
     throw INVALID_ARGUMENT.create({ detail: "Upload contains no extractable text" });

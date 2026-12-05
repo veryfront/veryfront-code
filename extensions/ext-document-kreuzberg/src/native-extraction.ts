@@ -19,7 +19,9 @@ import type {
 } from "veryfront/extensions/compat";
 import {
   emptyIfOnlyPageMarkers,
+  escapePageMarkerLookalikes,
   extractionConfigForMimeType,
+  extractionPlanForMimeType,
   PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
   pdfPageMarker,
 } from "./extraction-config.ts";
@@ -316,7 +318,8 @@ async function extractPdfByPage(
       "application/pdf",
       PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
     );
-    const content = result.content.trim();
+    // Escape marker-shaped page text first, so only the markers added here count.
+    const content = escapePageMarkerLookalikes(result.content.trim());
     // Keep the marker for blank pages so N always matches the page's position.
     pages.push(content ? `${pdfPageMarker(index + 1)}\n\n${content}` : pdfPageMarker(index + 1));
     emitProgress({
@@ -394,12 +397,9 @@ async function extractWholeFile(
   emitProgress: NativeExtractionRequest["emitProgress"],
 ): Promise<string> {
   const { extractBytes } = await loadNative();
-  const result = await extractBytes(
-    new Uint8Array(buffer),
-    mimeType,
-    extractionConfigForMimeType(mimeType),
-  );
-  const content = emptyIfOnlyPageMarkers(result.content);
+  const plan = extractionPlanForMimeType(mimeType);
+  const result = await extractBytes(new Uint8Array(buffer), mimeType, plan.config);
+  const content = plan.finish(result.content);
   emitProgress({ unit: "file", current: 1, total: 1, characters: content.length });
   return content;
 }

@@ -640,7 +640,7 @@ it("attributes every chunk of a long page to its page while content stays on its
     const words = (page: number, count: number) =>
       Array.from({ length: count }, (_, i) => `p${page}w${i}`).join(" ");
     // Page 2 is about 5,000 characters, longer than the 2,000-character chunk limit.
-    const source = "---\ntype: Topic\n---\n" +
+    const source = '---\ntype: Document\nsource_type: "pdf"\n---\n' +
       [40, 800, 30].map((count, i) => `\n\n<!-- page ${i + 1} -->\n\n${words(i + 1, count)}`)
         .join("");
     await Deno.writeTextFile(localPath, source);
@@ -685,6 +685,43 @@ it("attributes every chunk of a long page to its page while content stays on its
         `chunk ${index} embedded text must name page ${page}`,
       );
     }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+it("treats marker-shaped text as ordinary text in knowledge not parsed from a PDF", async () => {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    const words = (count: number) => Array.from({ length: count }, (_, i) => `w${i}`).join(" ");
+    // Authored Markdown that happens to contain marker-shaped comments.
+    const source = '---\ntype: Topic\nsource_type: "md"\n---\n' +
+      `<!-- page 3 -->\n\n${words(900)}\n\n<!-- page 4 -->\n\n${words(50)}`;
+    await Deno.writeTextFile(localPath, source);
+    const currentPublished = await publishedForLocalPath(localPath);
+    let embedded: string[] = [];
+    let chunks: Array<{ content: string; metadata: { page?: number } }> = [];
+    const client = createMockClient({
+      post: async (_path, payload) => {
+        const body = JSON.parse(JSON.stringify(payload));
+        chunks = body.chunks;
+        return { ...currentPublished, indexed_chunk_count: chunks.length, model: body.model };
+      },
+    });
+    await indexKnowledgeDocument({
+      client,
+      projectSlug: "project",
+      branch: "preview",
+      published: currentPublished,
+      localPath,
+      embedder: embedder((texts) => {
+        embedded = texts;
+      }),
+    });
+    assertEquals(chunks.length > 1, true);
+    assertEquals(embedded, chunks.map((item) => item.content));
+    assertEquals(chunks.every((item) => item.metadata.page === undefined), true);
   } finally {
     await Deno.remove(root, { recursive: true });
   }

@@ -1,7 +1,7 @@
 import { createFileSystem } from "veryfront/platform";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import { computeHash } from "veryfront/utils";
-import { chunkWithPages, type Embedding, embedding } from "veryfront/embedding";
+import { chunkWithOffsets, chunkWithPages, type Embedding, embedding } from "veryfront/embedding";
 import type { ApiClient } from "#cli/shared/config";
 import type { PublishedFileReceipt } from "../files/command.ts";
 
@@ -229,7 +229,17 @@ export async function indexKnowledgeDocument(
   }
   const inspected = inspectOkfDocument(canonicalVersion.path, source);
   const body = inspected.body;
-  const parts = (await chunkWithPages(body)).filter((part) => part.content.trim().length > 0);
+  // Only documents parsed from a PDF carry generated page markers; extraction
+  // escapes marker-shaped text in the PDF. Other knowledge is authored text.
+  const sourceType = inspected.metadata.source_type;
+  const pagedParts = typeof sourceType === "string" && sourceType.trim().toLowerCase() === "pdf"
+    ? await chunkWithPages(body)
+    : (await chunkWithOffsets(body)).map((part) => ({
+      ...part,
+      page: undefined,
+      pageText: part.content,
+    }));
+  const parts = pagedParts.filter((part) => part.content.trim().length > 0);
   const texts = parts.map((part) => part.content);
   // Stored content must equal its source span, so a chunk that starts mid-page
   // carries its page in the embedded text and in `metadata.page` instead.
