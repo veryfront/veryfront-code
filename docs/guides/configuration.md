@@ -329,7 +329,8 @@ Veryfront blocks private network destinations by default. The interactive
 shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
 commands permit the exact API origin set through `VERYFRONT_API_URL` or
 `VERYFRONT_API_BASE_URL` in your shell. The `task`, `workflow`, and
-`knowledge ingest` commands do not, because hosted runs execute them too.
+`knowledge ingest` commands do not trust a private HTTPS origin this way,
+because hosted runs execute them too.
 Hosted runtimes and `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
 cannot authorize HTTP origins. Canonical file mutation tools use the same
@@ -361,6 +362,10 @@ string, or fragment. Separate several origins with commas. A project `.env`
 file cannot set this variable. An HTTP API origin set through
 `VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` before startup is already
 trusted and needs no entry.
+
+The `vf_remote_*` MCP file tools send HTTPS API requests through the general
+egress guard instead. For them, list the API hostname in
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`, for example `api.example.com`.
 
 ### Provider stream idle deadline
 
