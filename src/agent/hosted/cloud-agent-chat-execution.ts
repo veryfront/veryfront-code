@@ -10,6 +10,7 @@ import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/
 import {
   createHostedDelegatedProjectReferenceResolver,
   createHostedDelegatedUserTools,
+  withDelegatedUserPlatformToolPolicy,
 } from "./delegated-user-tools.ts";
 import { inheritHostedAgentPauseCapability } from "./manual-pause-credential.ts";
 import { hostedTerminalToolSourceFactory } from "./terminal-credential.ts";
@@ -365,9 +366,11 @@ export async function createAgentRuntime(
               apiUrl: config.VERYFRONT_API_URL,
               apiMcpUrl: config.VERYFRONT_MCP_URL,
               studioMcpUrl: config.VERYFRONT_STUDIO_MCP_URL,
-              mcpServers: resolveMcpServers(
-                context.options,
-                options.liveProjectSteering?.agent,
+              // A grant with deployments.promote closes create_deployment, so a
+              // deployment this run makes waits on the person's approval card.
+              mcpServers: withDelegatedUserPlatformToolPolicy(
+                resolveMcpServers(context.options, options.liveProjectSteering?.agent),
+                delegatedUserApi?.capabilities() ?? [],
               ),
             },
             buildLocalTools: localToolRuntime.buildLocalTools,

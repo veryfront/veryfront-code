@@ -64,6 +64,10 @@ export const HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS = APPROVAL_D
 export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
   "user_agent_create",
   "veryfront__user_agent_create",
+  "user_deployment_promote",
+  "veryfront__user_deployment_promote",
+  "user_account_invite",
+  "veryfront__user_account_invite",
 ] as const;
 
 /** Per-tool absolute caps for the run's stream watchdog, one per offered name. */

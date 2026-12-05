@@ -1,13 +1,22 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { CreateSandboxBashTool } from "#veryfront/sandbox";
-import { type HostToolSet, tool } from "#veryfront/tool";
+import {
+  type HostToolSet,
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  tool,
+  type ToolDefinition,
+} from "#veryfront/tool";
+import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
+import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createStdYamlSkillDocumentParserProvider } from "../../../extensions/ext-yaml/src/adapter.ts";
-import { buildLocalTools } from "./cloud-agent-chat-execution.ts";
+import { buildLocalTools, createAgentRuntime } from "./cloud-agent-chat-execution.ts";
+import { veryfrontApiMcpServer } from "./veryfront-cloud-agent-service.ts";
 import { createNodeVeryfrontCloudAgentServiceContext } from "./cloud-agent-config.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
 import {
@@ -99,5 +108,182 @@ describe("hosted local tools with a delegated user grant", () => {
     } finally {
       toolRegistryInternal.clearAll();
     }
+  });
+});
+
+describe("hosted runtime with a delegated user grant that carries deployments.promote", () => {
+  /** A grant shaped like the control plane's: a JWT whose RFC 9396 details list the capabilities. */
+  function grantWith(actions: readonly string[]): string {
+    const encode = (value: unknown) =>
+      btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    return `${encode({ alg: "EdDSA", typ: "JWT" })}.${
+      encode({
+        sub: "30000000-3000-4000-8000-300000000001",
+        authorization_details: [{ type: "veryfront_delegated_actions", actions }],
+        exp: Math.floor(Date.now() / 1000) + 900,
+      })
+    }.c2lnbmF0dXJl`;
+  }
+
+  /** The tool names the model is offered on its first step, and the platform tools that ran. */
+  async function offeredTools(
+    capabilities: readonly string[],
+  ): Promise<{ offered: string[]; executed: string[] }> {
+    using _catalog = useServedCatalogForTests();
+    const executed: string[] = [];
+    const definition = (name: string): ToolDefinition => ({
+      name,
+      description: name,
+      parameters: { type: "object", properties: {} },
+    });
+    const context = {
+      options: {
+        createBashTool: (() => Promise.resolve({ tools: {} })) as CreateSandboxBashTool,
+        createRemoteToolSource: (config: RemoteMCPToolSourceConfig): RemoteToolSource => ({
+          id: config.id ?? "injected",
+          listTools: () =>
+            Promise.resolve(
+              config.id === "veryfront-mcp"
+                ? [
+                  definition("veryfront__create_deployment"),
+                  definition("veryfront__list_deployments"),
+                ]
+                : [],
+            ),
+          executeTool: (toolName) => {
+            executed.push(toolName);
+            return Promise.resolve({ ok: true });
+          },
+        }),
+        mcpServers: [veryfrontApiMcpServer()],
+      },
+      infrastructure: {
+        getConfig: () => ({
+          VERYFRONT_API_URL: "https://93.184.216.34",
+          VERYFRONT_MCP_URL: "https://93.184.216.34/mcp",
+          VERYFRONT_STUDIO_MCP_URL: "https://studio.example/mcp",
+          VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: false,
+        }),
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+        },
+        tracer: {
+          trace: (_name: string, operation: () => unknown) => operation(),
+          scope: () => ({ active: () => undefined }),
+        },
+        setActiveSpanAttributes: () => undefined,
+      },
+      discoveryResult: {
+        agents: new Map(),
+        tools: new Map(),
+        sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+      },
+      defaultAgentId: "root-agent",
+      projectSteeringByAgentId: new Map([["root-agent", {
+        createLoadSkillTool: () =>
+          tool({
+            id: "load_skill",
+            description: "Load a skill.",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: () => ({ ok: true }),
+          }),
+        refreshProjectSkillIds: () => Promise.resolve(),
+        getProjectInstructions: () => Promise.resolve(""),
+        getSkillsConfig: () => Promise.resolve([]),
+      }]]),
+      trace: (_name: string, operation: () => unknown) => operation(),
+    } as never;
+
+    const offered: string[] = [];
+    let modelCallCount = 0;
+    clearModelProviders();
+    registerModelProvider("test", () => ({
+      provider: "test",
+      modelId: "test/delegated-promote",
+      doGenerate: () => Promise.reject(new Error("unused")),
+      doStream: (options: { tools?: Array<{ name: string }> }) => {
+        modelCallCount++;
+        if (modelCallCount === 1) offered.push(...(options.tools ?? []).map((tool) => tool.name));
+        return Promise.resolve({
+          stream: new ReadableStream<unknown>({
+            start(controller) {
+              if (modelCallCount === 1) {
+                // A model that calls create_deployment anyway, under both names.
+                for (const toolName of ["veryfront__create_deployment", "create_deployment"]) {
+                  controller.enqueue({
+                    type: "tool-call",
+                    toolCallId: `call-${toolName}`,
+                    toolName,
+                    input: {},
+                  });
+                }
+                controller.enqueue({ type: "finish", finishReason: "tool-calls", usage: {} });
+              } else {
+                controller.enqueue({ type: "text-delta", text: "done" });
+                controller.enqueue({ type: "finish", finishReason: "stop", usage: {} });
+              }
+              controller.close();
+            },
+          }),
+        });
+      },
+    }));
+
+    const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
+    registerHostedDelegatedUserCredential(request, grantWith(capabilities), "run_1", RUN_TOKEN);
+    const runtime = await createAgentRuntime(
+      context,
+      {
+        projectId: "project-1",
+        branchId: "branch-1",
+        authToken: "token-1",
+        instructions: "Use the available tools.",
+        agentId: "root-agent",
+        model: "test/delegated-promote",
+        toolLoading: "eager",
+        allowDelegation: false,
+      },
+      undefined,
+      request,
+    );
+    try {
+      const stream = await runtime.agent.stream({
+        messages: [],
+        abortSignal: new AbortController().signal,
+      });
+      for await (const _chunk of stream.toUIMessageStream()) {
+        // Consume the tool round trip.
+      }
+    } finally {
+      await runtime.cleanup();
+      clearModelProviders();
+    }
+    return { offered, executed };
+  }
+
+  it("does not offer or run create_deployment under either name", async () => {
+    const { offered, executed } = await offeredTools([
+      "projects.search",
+      "deployments.promote",
+      "approvals.read",
+    ]);
+    assert(offered.includes("veryfront__list_deployments"), offered.join(","));
+    assert(offered.includes("veryfront__user_deployment_promote"), offered.join(","));
+    assertEquals(
+      offered.filter((name) =>
+        name === "create_deployment" || name === "veryfront__create_deployment"
+      ),
+      [],
+    );
+    assertEquals(executed.filter((name) => name.endsWith("create_deployment")), []);
+  });
+
+  it("keeps create_deployment for a grant without deployments.promote", async () => {
+    const { offered } = await offeredTools(["projects.search", "approvals.read"]);
+    assert(offered.includes("veryfront__create_deployment"), offered.join(","));
+    assertEquals(offered.includes("veryfront__user_deployment_promote"), false);
   });
 });
