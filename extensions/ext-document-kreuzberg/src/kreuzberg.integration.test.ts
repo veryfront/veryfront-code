@@ -7,7 +7,7 @@
  * @module extensions/ext-document-kreuzberg/test
  */
 
-import { assertEquals, assertStringIncludes } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { loadUpload } from "veryfront/embedding";
 import { ExtensionLoader } from "../../../src/extensions/loader.ts";
@@ -27,6 +27,7 @@ import {
   assertThreePageBlankMiddleMarkers,
   buildBlankPdf,
   buildPdfWithPageTexts,
+  buildTextDensePdf,
   buildThreePagePdfWithBlankMiddle,
 } from "./test-utils.ts";
 
@@ -141,6 +142,47 @@ describe("ext-document-kreuzberg integration", () => {
       logger: { warn: () => {} },
     });
     assertEquals(await impl.extractInWorker(await buildBlankPdf(3), "application/pdf"), "");
+  });
+
+  it("marks every PDF page from the WASM worker", opts, async () => {
+    const impl = new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    });
+    const buffer = await buildThreePagePdfWithBlankMiddle();
+    assertThreePageBlankMiddleMarkers(await impl.extractInWorker(buffer, "application/pdf"));
+  });
+
+  it("extracts a text-dense PDF in the WASM worker without growing the process", opts, async () => {
+    // Compiled server binaries always take this path. Kreuzberg's WASM PDF parse
+    // leaked about 100 KiB per character: these 4 pages grew the process by
+    // about 1 GiB and took about 10 s. Page-by-page PDFium stays far below.
+    const impl = new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    });
+    const buffer = await buildTextDensePdf(4, 50);
+    const baseline = Deno.memoryUsage().rss;
+    let peak = baseline;
+    const sampler = setInterval(() => {
+      peak = Math.max(peak, Deno.memoryUsage().rss);
+    }, 10);
+    let content: string;
+    try {
+      content = await impl.extractInWorker(buffer, "application/pdf");
+    } finally {
+      clearInterval(sampler);
+    }
+    peak = Math.max(peak, Deno.memoryUsage().rss);
+
+    for (const page of [1, 2, 3, 4]) {
+      assertStringIncludes(content, `<!-- page ${page} -->\n\nPage ${page} line 0 `);
+    }
+    assertStringIncludes(content, "Page 4 line 49 ");
+    const growthMiB = (peak - baseline) / (1024 * 1024);
+    assert(growthMiB < 256, `WASM worker grew the process by ${growthMiB.toFixed(0)} MiB`);
   });
 
   for (const mode of ["whole-file", "progress"] as const) {

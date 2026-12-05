@@ -52,6 +52,11 @@ function normalizeMimeType(mimeType: string): string {
   return mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
 }
 
+/** True for `application/pdf`, ignoring case and parameters. */
+export function isPdfMimeType(mimeType: string): boolean {
+  return normalizeMimeType(mimeType) === "application/pdf";
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

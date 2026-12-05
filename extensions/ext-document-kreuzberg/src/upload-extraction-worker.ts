@@ -11,13 +11,18 @@
  * calls into the shared `loadKreuzberg` helper directly rather than
  * round-tripping through the registry.
  *
+ * PDFs skip Kreuzberg here and read their text layer from PDFium page by page
+ * (see ./pdfium-text-extraction.ts): Kreuzberg's WASM PDF path leaks memory in
+ * proportion to the extracted text.
+ *
  * @module extensions/ext-document-kreuzberg/upload-extraction-worker
  */
 
 /// <reference lib="deno.worker" />
 
 import { loadKreuzberg } from "./kreuzberg.ts";
-import { extractionPlanForMimeType } from "./extraction-config.ts";
+import { extractionPlanForMimeType, isPdfMimeType } from "./extraction-config.ts";
+import { extractPdfTextWithPdfium } from "./pdfium-text-extraction.ts";
 
 interface ExtractRequest {
   buffer: ArrayBuffer;
@@ -41,6 +46,11 @@ self.onmessage = async (event: MessageEvent<ExtractRequest>) => {
 
   try {
     const { buffer, mimeType } = event.data;
+    if (isPdfMimeType(mimeType)) {
+      const content = await extractPdfTextWithPdfium(new Uint8Array(buffer));
+      self.postMessage({ content } satisfies ExtractResponse);
+      return;
+    }
     const { extractBytes } = await loadKreuzberg();
     const plan = extractionPlanForMimeType(mimeType);
     const result = await extractBytes(new Uint8Array(buffer), mimeType, plan.config);
