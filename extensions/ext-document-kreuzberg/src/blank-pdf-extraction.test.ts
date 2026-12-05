@@ -66,19 +66,4 @@ describe("blank PDF extraction", () => {
 
     assertEquals(await extractor.extractInWorker(buffer, "application/pdf"), "");
   });
-
-  it(
-    "returns an empty string from the isolated WASM worker",
-    { sanitizeResources: false, sanitizeOps: false },
-    async () => {
-      const buffer = await buildBlankPdf(PAGE_COUNT);
-      const extractor = new KreuzbergDocumentExtractor({
-        isDenoRuntime: true,
-        extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
-        logger: { warn: () => {} },
-      });
-
-      assertEquals(await extractor.extractInWorker(buffer, "application/pdf"), "");
-    },
-  );
 });

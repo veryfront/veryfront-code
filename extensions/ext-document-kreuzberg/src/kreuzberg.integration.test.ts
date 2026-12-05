@@ -114,6 +114,16 @@ describe("ext-document-kreuzberg integration", () => {
     assertThreePageBlankMiddleMarkers(result.content);
   });
 
+  it("returns an empty string for a PDF without text from the WASM worker", opts, async () => {
+    // Fail the native process so extraction falls back to the isolated WASM worker.
+    const impl = new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    });
+    assertEquals(await impl.extractInWorker(await buildBlankPdf(3), "application/pdf"), "");
+  });
+
   for (const mode of ["whole-file", "progress"] as const) {
     it(`marks every PDF page in a native ${mode} parse`, opts, async () => {
       const buffer = await buildThreePagePdfWithBlankMiddle();
