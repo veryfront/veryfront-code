@@ -2834,7 +2834,8 @@ function loadKreuzbergExtension(): Promise<DocumentKreuzbergExtensionModule> {
   );
 }
 
-async function loadDocumentExtractorWithInstallHint(
+/** Loads the document extractor, naming the install commands when the optional package is missing. */
+export async function loadDocumentExtractorWithInstallHint(
   load: LoadDocumentExtractor,
 ): Promise<DocumentKreuzbergExtensionModule> {
   try {
