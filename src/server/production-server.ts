@@ -48,8 +48,10 @@ import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/webso
 import {
   HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
+  HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
   readHostDedicatedProjectId,
+  resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -413,6 +415,11 @@ export function startProductionServerWithDependencies(
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
+        const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
+          allowHostProjectCodeExecution,
+          !isolatedRuntimeGrant,
+        );
+        const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
@@ -454,6 +461,18 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (sharedAccountAgents) {
+          logger.warn("Shared runtime is opted in to account agent publications", {
+            sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
+            proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        } else if (sharedAccountAgentsPosture !== "off") {
+          logger.warn("Ignoring the shared account agents opt-in", {
+            sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
+            reason: sharedAccountAgentsPosture,
+          });
+        }
+
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,
@@ -473,6 +492,7 @@ export function startProductionServerWithDependencies(
           localProjects,
           allowHostProjectCodeExecution,
           dedicatedProjectId,
+          sharedAccountAgents,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
           projectRuns: options.projectRuns,

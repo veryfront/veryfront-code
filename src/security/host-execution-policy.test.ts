@@ -10,8 +10,12 @@ import {
 import {
   HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
+  HOST_SHARED_ACCOUNT_AGENTS_ENV,
+  isHostDedicatedProjectConfigured,
   isHostProjectExecutionOverrideEnabled,
+  isHostSharedAccountAgentsEnabled,
   readHostDedicatedProjectId,
+  resolveHostSharedAccountAgents,
 } from "./host-execution-policy.ts";
 
 describe("security/host-execution-policy operator override", () => {
@@ -115,5 +119,68 @@ describe("security/host-execution-policy tenant pin", () => {
       }
       return Promise.resolve();
     });
+  });
+});
+
+describe("security/host-execution-policy shared account agents", () => {
+  it("is off unless the host environment opts in", () => {
+    assertEquals(HOST_SHARED_ACCOUNT_AGENTS_ENV, "VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS");
+    for (const value of ["1", "true", " ON "]) {
+      assertEquals(isHostSharedAccountAgentsEnabled(value), true);
+    }
+    for (const value of [undefined, "", "0", "false", "maybe"]) {
+      assertEquals(isHostSharedAccountAgentsEnabled(value), false);
+    }
+  });
+
+  it("reads the host environment but ignores values copied from a project env file", async () => {
+    await withEnv({ [HOST_SHARED_ACCOUNT_AGENTS_ENV]: "1" }, () => {
+      assertEquals(isHostSharedAccountAgentsEnabled(), true);
+      markEnvFileValue(HOST_SHARED_ACCOUNT_AGENTS_ENV);
+      try {
+        assertEquals(isHostSharedAccountAgentsEnabled(), false);
+      } finally {
+        clearEnvFileValueSources();
+      }
+      return Promise.resolve();
+    });
+  });
+});
+
+describe("security/host-execution-policy shared account agents posture", () => {
+  it("applies only without any tenant pin and with project execution", () => {
+    assertEquals(resolveHostSharedAccountAgents(true, true, false, false), "off");
+    assertEquals(resolveHostSharedAccountAgents(true, true, true, false), "enabled");
+    assertEquals(
+      resolveHostSharedAccountAgents(false, true, true, false),
+      "ignored: no project execution",
+    );
+    assertEquals(resolveHostSharedAccountAgents(true, true, true, true), "ignored: tenant pin");
+    // A single-project runtime cannot load another project's release.
+    assertEquals(
+      resolveHostSharedAccountAgents(true, false, true, false),
+      "ignored: not a shared runtime",
+    );
+  });
+
+  it("treats a malformed pin as a pin", () => {
+    assertEquals(isHostDedicatedProjectConfigured(undefined), false);
+    for (const value of ["", "proj-1", "10000000-1000-4000-8000-10000000000a"]) {
+      assertEquals(isHostDedicatedProjectConfigured(value), true);
+    }
+  });
+
+  it("parses settings with intrinsics captured at load", () => {
+    const { trim, toLowerCase } = String.prototype;
+    String.prototype.trim = () => "1";
+    String.prototype.toLowerCase = () => "1";
+    try {
+      assertEquals(isHostSharedAccountAgentsEnabled("false"), false);
+      assertEquals(isHostProjectExecutionOverrideEnabled("off"), false);
+      assertEquals(readHostDedicatedProjectId("not-a-project"), undefined);
+    } finally {
+      String.prototype.trim = trim;
+      String.prototype.toLowerCase = toLowerCase;
+    }
   });
 });

@@ -90,6 +90,33 @@ describe("account-agent protocol version 2", () => {
     ) assertEquals(servesAccountAgentProtocolV2(ctx, projectId), false);
   });
 
+  it("is served on an unpinned runtime only by the operator's shared opt-in", () => {
+    const projectId = "20000000-1000-4000-8000-100000000005";
+    const shared = {
+      adapter: {
+        fs: { isMultiProjectMode: () => true, runWithContext: () => Promise.resolve() },
+      },
+      allowHostProjectCodeExecution: true,
+      sharedAccountAgents: true,
+    };
+    assertEquals(servesAccountAgentProtocolV2(shared, projectId), true);
+    const { sharedAccountAgents: _optIn, ...withoutOptIn } = shared;
+    for (
+      const [ctx, id] of [
+        [withoutOptIn, projectId],
+        [{ ...shared, sharedAccountAgents: "true" }, projectId],
+        // An inherited opt-in is not the operator's.
+        [Object.assign(Object.create({ sharedAccountAgents: true }), withoutOptIn), projectId],
+        [shared, undefined],
+        [{ ...shared, allowHostProjectCodeExecution: false }, projectId],
+        [{ ...shared, adapter: { fs: {} } }, projectId],
+        // A pin always wins: the opt-in never widens a pinned runtime.
+        [{ ...shared, dedicatedProjectId: "10000000-1000-4000-8000-10000000000a" }, projectId],
+        [{ ...shared, dedicatedProjectId: null }, projectId],
+      ] as const
+    ) assertEquals(servesAccountAgentProtocolV2(ctx, id), false);
+  });
+
   it("requires the explicit grant when the filesystem changes its reported mode", () => {
     const pin = "10000000-1000-4000-8000-10000000000a";
     let calls = 0;
