@@ -807,15 +807,17 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
         status,
       }) as Promise<Record<string, unknown>>;
 
-    it("reports a no-op pause as no change, sends no write and offers no undo", async () => {
+    it("reports a no-op pause as no change and offers no undo", async () => {
       const listed = { id: SCHEDULE_ID, name: "Nightly", status: "paused" };
       const { calls, client } = grantedApi(
         grantWith(PHASE_2),
-        (call) => call.method === "GET" ? schedulesPage([listed]) : Response.json({}),
+        (call) => call.method === "GET" ? schedulesPage([listed]) : Response.json(listed),
       );
       const result = await setStatus(createHostedDelegatedUserTools(client), "paused");
+      // The write is still sent, so a change made after the read cannot leave another status behind.
       assertEquals(calls.map((call) => [call.method, call.url.pathname]), [
         ["GET", "/projects/bright-mountain/schedules"],
+        ["PATCH", `/projects/bright-mountain/schedules/${SCHEDULE_ID}`],
       ]);
       assertEquals(result.previous_status, "paused");
       assert(String(result.changed).startsWith("No change"), String(result.changed));
@@ -856,6 +858,7 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       assertEquals(calls.map((call) => call.url.pathname + call.url.search), [
         "/projects/bright-mountain/schedules?limit=100",
         `/projects/bright-mountain/schedules?limit=100&cursor=${cursor}`,
+        `/projects/bright-mountain/schedules/${SCHEDULE_ID}`,
       ]);
       assertEquals(result.previous_status, "paused");
     });

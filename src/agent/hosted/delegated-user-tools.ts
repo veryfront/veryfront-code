@@ -426,8 +426,8 @@ const SCHEDULE_LOOKUP_PAGE_SIZE = 100;
 const SCHEDULE_LOOKUP_MAX_PAGES = 10;
 
 /**
- * A schedule as it was before a change, with its status, read through the
- * mapped `schedules.list` read (the API maps no single-schedule read for a
+ * A schedule's status before a change, read through the mapped
+ * `schedules.list` read (the API maps no single-schedule read for a
  * delegated grant). Undefined when the grant does not carry that read, the read
  * fails, the schedule is not on the pages read, or its status is neither active
  * nor paused: the caller then offers no undo rather than guessing.
@@ -437,7 +437,7 @@ async function readScheduleStatus(
   project: string,
   scheduleId: string,
   context: ToolExecutionContext | undefined,
-): Promise<{ status: ScheduleStatus; schedule: unknown } | undefined> {
+): Promise<ScheduleStatus | undefined> {
   if (!api.capabilities().includes("schedules.list")) return undefined;
   const abortSignal = context?.abortSignal;
   let cursor: string | undefined;
@@ -461,8 +461,7 @@ async function readScheduleStatus(
     if (!Array.isArray(data)) return undefined;
     for (const item of data) {
       if (ownValue(item, "id") !== scheduleId) continue;
-      const status = SCHEDULE_STATUSES.find((known) => known === ownValue(item, "status"));
-      return status === undefined ? undefined : { status, schedule: item };
+      return SCHEDULE_STATUSES.find((known) => known === ownValue(item, "status"));
     }
     const next = ownValue(ownValue(result.body, "page_info"), "next");
     if (typeof next !== "string" || next.length === 0 || next === cursor) return undefined;
@@ -711,18 +710,10 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
         const scheduleId = requirePathSegment(input.schedule_id, "schedule_id");
         const target = `schedule ${input.schedule_id} in project ${input.project_reference}`;
         // Read before the change, so undo restores what was there rather than the opposite.
-        const before = await readScheduleStatus(api, project, scheduleId, context);
-        const previous = before?.status;
-        if (before !== undefined && previous === input.status) {
-          // Nothing to change: no write is sent, and there is nothing to undo.
-          return {
-            changed: `No change: the ${target} was already ${previous}.`,
-            undo: "Nothing changed, so there is nothing to undo.",
-            previous_status: previous,
-            schedule: before.schedule,
-          };
-        }
+        const previous = await readScheduleStatus(api, project, scheduleId, context);
         // Exactly { status }: the schedules.activate and schedules.pause guards admit nothing else.
+        // Sent even when the read already shows the requested status: a change made after the read
+        // must not leave the schedule in another status while the tool reports it as set.
         const schedule = await writeJson(
           api,
           `/projects/${project}/schedules/${scheduleId}`,
@@ -730,6 +721,14 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
           { status: input.status },
           context,
         );
+        if (previous === input.status) {
+          return {
+            changed: `No change: the ${target} was already ${previous}.`,
+            undo: "Nothing changed, so there is nothing to undo.",
+            previous_status: previous,
+            schedule,
+          };
+        }
         if (previous === undefined) {
           return {
             changed: `The ${target} is now ${input.status}.`,
