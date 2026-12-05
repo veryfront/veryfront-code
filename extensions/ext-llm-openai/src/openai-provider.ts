@@ -53,7 +53,10 @@ import {
   type OpenAICompatibleLanguageOptions,
 } from "./openai-chat-request-builder.ts";
 import { MAX_OPENAI_STREAM_TOOL_CALLS, streamOpenAICompatibleParts } from "./openai-chat-stream.ts";
-import { buildOpenAIResponsesRequest } from "./openai-responses-request-builder.ts";
+import {
+  buildOpenAIResponsesRequest,
+  type OpenAIResponsesRequestCapabilities,
+} from "./openai-responses-request-builder.ts";
 import { isOpenAIReasoningModel } from "./openai-reasoning-models.ts";
 import {
   isBoundedOpenAIStreamString,
@@ -103,6 +106,7 @@ export interface OpenAIRuntimeConfig {
   /** Provider identity for OpenAI request defaults. Defaults to `name` in low-level factories. */
   providerName?: string;
   chatRequestCapabilities?: OpenAIChatRequestCapabilities;
+  responsesRequestCapabilities?: OpenAIResponsesRequestCapabilities;
   /**
    * Send document and image URLs on private-network or loopback hosts to the
    * provider. Off by default; set `true` only when the provider endpoint runs
@@ -1180,6 +1184,7 @@ export function createOpenAIResponsesRuntime(
         false,
         warnings,
         readRemoteFileUrlPolicy(config),
+        config.responsesRequestCapabilities,
       );
       const webSearchToolName = resolveOpenAIWebSearchDescriptor(options.tools)?.name;
       return requestJson({
@@ -1216,6 +1221,7 @@ export function createOpenAIResponsesRuntime(
         true,
         warnings,
         readRemoteFileUrlPolicy(config),
+        config.responsesRequestCapabilities,
       );
       const webSearchToolName = resolveOpenAIWebSearchDescriptor(options.tools)?.name;
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
@@ -1440,6 +1446,12 @@ export function createOpenAIEmbeddingRuntime(
   };
 }
 
+function getOpenAIResponsesRequestCapabilities(
+  config: LLMProviderConfig,
+): OpenAIResponsesRequestCapabilities {
+  return config.openAIDefaultReasoning === false ? { defaultReasoning: false } : {};
+}
+
 export class OpenAIProvider implements LLMProvider {
   readonly id = "openai";
 
@@ -1472,8 +1484,9 @@ export class OpenAIProvider implements LLMProvider {
           ? { reasoningWithFunctionTools: config.openAIChatReasoningWithFunctionTools }
           : {}),
         preserveSystemMessages: config.openAIChatPreserveSystemMessages === true,
-        ...(config.openAIChatDefaultReasoning === false ? { defaultReasoning: false } : {}),
+        ...(config.openAIDefaultReasoning === false ? { defaultReasoning: false } : {}),
       },
+      responsesRequestCapabilities: getOpenAIResponsesRequestCapabilities(config),
       allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
       fetch: config.fetch,
     };
@@ -1526,6 +1539,7 @@ export class OpenAIProvider implements LLMProvider {
         baseURL: config.baseURL,
         name: getOpenAIProviderLabel(config),
         providerName: getLLMOpenAIProviderName(config),
+        responsesRequestCapabilities: getOpenAIResponsesRequestCapabilities(config),
         allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },

@@ -1007,7 +1007,7 @@ describe("model call request projection", () => {
         transportPlan: { transport: "chat-completions", pinned: true },
         openAITransport: "chat-completions",
         openAIChatReasoningWithFunctionTools: false,
-        openAIChatDefaultReasoning: false,
+        openAIDefaultReasoning: false,
       }) as never);
     for (
       const providerOptions of [

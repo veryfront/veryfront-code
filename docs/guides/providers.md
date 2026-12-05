@@ -178,8 +178,9 @@ For a `veryfront-cloud/*` model on the OpenAI chat surface, pass raw request
 fields in the `veryfront-cloud` provider options bucket, for example
 `providerOptions: { "veryfront-cloud": { seed: 7 } }`. The `openai` bucket is
 also read. Other buckets, including `openai-compatible`, are ignored. A provider
-other than OpenAI receives no default `reasoning_effort`, whatever its model ID
-looks like; set `reasoning` to request it. OpenAI models receive OpenAI's
+other than OpenAI receives no default reasoning on Chat Completions or
+Responses, whatever its model ID looks like and whether or not the catalog
+serves it natively; set `reasoning` to request it. OpenAI models receive OpenAI's
 default `reasoning_effort` on every path, including when the catalog serves them
 only on chat completions.
 

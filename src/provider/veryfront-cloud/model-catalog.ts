@@ -552,15 +552,16 @@ export function resolveVeryfrontCloudOpenAIChatSystemMessages(
 /**
  * Whether OpenAI's default reasoning applies to a Cloud provider's requests.
  *
- * Returns `false` for a provider that speaks the OpenAI chat surface without
- * being OpenAI: its requests carry no `reasoning_effort` the caller did not ask
- * for, whatever its model IDs look like. Undefined keeps the protocol default.
+ * Returns `false` for a provider on the OpenAI surface that is not OpenAI,
+ * whether the catalog serves it natively or on Chat Completions only: its Chat
+ * and Responses requests carry no reasoning the caller did not ask for,
+ * whatever its model IDs look like. Undefined keeps the protocol default.
  */
-export function resolveVeryfrontCloudOpenAIChatDefaultReasoning(
+export function resolveVeryfrontCloudOpenAIDefaultReasoning(
   provider: string,
 ): false | undefined {
   const routing = resolveVeryfrontCloudProviderRouting(provider);
-  if (routing.surface !== "openai" || routing.native === true) return undefined;
+  if (routing.surface !== "openai") return undefined;
   const canonical = normalizeVeryfrontCloudProviderAlias(provider) ?? provider;
   return canonical === "openai" ? undefined : false;
 }
@@ -650,10 +651,10 @@ export interface VeryfrontCloudModelFacts {
   readonly openAIChatReasoningWithFunctionTools?: boolean;
   readonly openAIChatPreserveSystemMessages?: boolean;
   /**
-   * `false` when the OpenAI Chat builder applies no default reasoning: a
-   * provider on the OpenAI chat surface that is not OpenAI.
+   * `false` when the OpenAI Chat and Responses builders apply no default
+   * reasoning: a provider on the OpenAI surface that is not OpenAI.
    */
-  readonly openAIChatDefaultReasoning?: false;
+  readonly openAIDefaultReasoning?: false;
   /**
    * Token limits the served catalog declared for this model when it was last
    * read, kept so a request budget still applies after the bounded catalog

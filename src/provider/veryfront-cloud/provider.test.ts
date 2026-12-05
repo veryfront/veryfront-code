@@ -2319,7 +2319,7 @@ describe("provider/veryfront-cloud served catalog loading", () => {
     await model.prepare?.();
     assertEquals(readVeryfrontCloudModelFacts(model)?.native, false);
     // OpenAI itself keeps its default reasoning on the chat-only path.
-    assertEquals(readVeryfrontCloudModelFacts(model)?.openAIChatDefaultReasoning, undefined);
+    assertEquals(readVeryfrontCloudModelFacts(model)?.openAIDefaultReasoning, undefined);
 
     for (const withTools of [true, false]) {
       const result = await model.doStream({

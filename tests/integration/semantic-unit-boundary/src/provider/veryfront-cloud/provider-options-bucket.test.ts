@@ -1,17 +1,20 @@
+// These tests mutate the host process environment and the global fetch, so
+// they belong in the semantic integration suite rather than a hermetic unit
+// module.
 import "#veryfront/schemas/_test-setup.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { seedServedCatalogForTests } from "./catalog-client.test-helpers.ts";
+import { seedServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import {
   __resetVeryfrontCloudCatalogForTests,
   __setVeryfrontCloudCatalogForTests,
-} from "./catalog-client.ts";
+} from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { clearModelProviders, resolveModel } from "#veryfront/provider";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
-import { createVeryfrontCloudInferenceModel } from "./provider.ts";
-import { readVeryfrontCloudModelFacts } from "./model-catalog.ts";
+import { createVeryfrontCloudInferenceModel } from "#veryfront/provider/veryfront-cloud/provider.ts";
+import { readVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
 
 /**
@@ -53,17 +56,30 @@ function buildModel(path: ConstructionPath, modelId: string): ModelRuntime {
     : createVeryfrontCloudInferenceModel(modelId, "run-scoped-inference-token");
 }
 
-function installCapturingGateway(bodies: Array<Record<string, unknown>>): void {
+const CHAT_COMPLETIONS_EVENTS = [
+  'data: {"choices":[{"finish_reason":"stop"}]}\n\n',
+  "data: [DONE]\n\n",
+];
+const RESPONSES_EVENTS = [
+  'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}}\n\n',
+];
+
+function installCapturingGateway(
+  bodies: Array<Record<string, unknown>>,
+  paths: string[] = [],
+): void {
   const encoder = new TextEncoder();
   installMockFetch(
     (async (input: URL | Request | string, init?: RequestInit) => {
       const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      paths.push(path);
       bodies.push(JSON.parse(await request.text()) as Record<string, unknown>);
+      const events = path.endsWith("/responses") ? RESPONSES_EVENTS : CHAT_COMPLETIONS_EVENTS;
       return new Response(
         new ReadableStream({
           start(controller) {
-            controller.enqueue(encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n'));
-            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            for (const event of events) controller.enqueue(encoder.encode(event));
             controller.close();
           },
         }),
@@ -77,10 +93,15 @@ async function sendAndRecord(
   model: ModelRuntime,
   options: ModelRuntimeCallOptions,
 ): Promise<
-  { sent: Record<string, unknown>; recorded: ReturnType<typeof buildModelCallContextRequest> }
+  {
+    sent: Record<string, unknown>;
+    path: string;
+    recorded: ReturnType<typeof buildModelCallContextRequest>;
+  }
 > {
   const bodies: Array<Record<string, unknown>> = [];
-  installCapturingGateway(bodies);
+  const paths: string[] = [];
+  installCapturingGateway(bodies, paths);
   const result = await model.doStream(options as never);
   const reader = (result.stream as ReadableStream<unknown>).getReader();
   while (!(await reader.read()).done) {
@@ -91,6 +112,7 @@ async function sendAndRecord(
   assertEquals(bodies.length, 1);
   return {
     sent: bodies[0]!,
+    path: paths[0]!,
     recorded: buildModelCallContextRequest(model as never, options),
   };
 }
@@ -134,6 +156,53 @@ describe("provider/veryfront-cloud provider options bucket", () => {
         const { sent, recorded } = await sendAndRecord(model, { prompt });
         assertEquals(sent.reasoning_effort, undefined);
         assertEquals(recorded?.reasoning?.enabled === true, false);
+      });
+    }
+  }
+
+  // A catalog can serve a vendor other than OpenAI natively, on Responses as
+  // well as Chat Completions. Neither surface adds default reasoning for it.
+  const NATIVE_VENDOR_MODELS = [
+    { modelId: "acme/gpt-5.4", transport: "responses", endpoint: "/responses" },
+    { modelId: "acme/gpt-5.4-chat", transport: "chat-completions", endpoint: "/chat/completions" },
+  ] as const;
+  for (const { modelId, transport, endpoint } of NATIVE_VENDOR_MODELS) {
+    for (const path of PATHS) {
+      it(`applies no default reasoning for native ${modelId} on ${transport} on the ${path} path`, async () => {
+        __setVeryfrontCloudCatalogForTests({
+          models: [{
+            id: modelId.slice("acme/".length),
+            modelId,
+            provider: "acme",
+            surface: "openai",
+            operations: ["responses", "chat-completions"],
+            aliases: [],
+            capabilities: { thinking: true, reasoning: true, transport },
+          }],
+          defaultModelId: modelId,
+        });
+        setCloudBootstrap();
+        const model = buildModel(path, modelId);
+        await model.prepare?.();
+        assertEquals(readVeryfrontCloudModelFacts(model)?.native, true);
+
+        const sent = await sendAndRecord(model, { prompt });
+        assertEquals(sent.path.endsWith(endpoint), true);
+        assertEquals(sent.sent.reasoning, undefined);
+        assertEquals(sent.sent.reasoning_effort, undefined);
+        assertEquals(sent.recorded?.reasoning?.enabled === true, false);
+
+        const requested = await sendAndRecord(model, {
+          prompt,
+          reasoning: { enabled: true, effort: "high" },
+        });
+        assertEquals(
+          transport === "responses"
+            ? (requested.sent.reasoning as { effort?: string } | undefined)?.effort
+            : requested.sent.reasoning_effort,
+          "high",
+        );
+        assertEquals(requested.recorded?.reasoning?.enabled, true);
       });
     }
   }

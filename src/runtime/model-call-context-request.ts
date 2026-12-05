@@ -26,8 +26,8 @@ import {
   readServedVeryfrontCloudCatalogModel,
   readVeryfrontCloudModelFacts,
   resolveVeryfrontCloudOpenAICallTransport,
-  resolveVeryfrontCloudOpenAIChatDefaultReasoning,
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
+  resolveVeryfrontCloudOpenAIDefaultReasoning,
   resolveVeryfrontCloudProviderRouting,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import {
@@ -2077,7 +2077,7 @@ function resolveOpenAINeutralReasoning(
 ): RuntimeReasoningOption | undefined {
   if (suppressOpenAIFunctionToolReasoning(model, options)) return { enabled: false };
   if (!model.modelId) return options.reasoning;
-  if (options.reasoning === undefined && openAIChatDefaultReasoning(model) === false) {
+  if (options.reasoning === undefined && openAIDefaultReasoning(model) === false) {
     return undefined;
   }
   const reasoning = resolveOpenAIReasoningConfig(
@@ -2088,15 +2088,13 @@ function resolveOpenAINeutralReasoning(
   return reasoning ? { enabled: true, effort: reasoning.effort } : options.reasoning;
 }
 
-/** Match the Cloud Chat builder: a non-OpenAI vendor gets no default reasoning. */
-function openAIChatDefaultReasoning(model: ModelCallRuntimeMetadata): false | undefined {
+/** Match the Cloud OpenAI builders: a non-OpenAI vendor gets no default reasoning. */
+function openAIDefaultReasoning(model: ModelCallRuntimeMetadata): false | undefined {
   if (model.provider !== "veryfront-cloud") return undefined;
   const built = readVeryfrontCloudModelFacts(model);
-  if (built) return built.openAIChatDefaultReasoning;
+  if (built) return built.openAIDefaultReasoning;
   const provider = resolveModelCallProvider(model);
-  return provider === undefined
-    ? undefined
-    : resolveVeryfrontCloudOpenAIChatDefaultReasoning(provider);
+  return provider === undefined ? undefined : resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
 }
 
 function resolveNonOpenAIReasoning(

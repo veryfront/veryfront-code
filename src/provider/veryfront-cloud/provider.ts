@@ -26,9 +26,9 @@ import {
   readServedVeryfrontCloudCatalogModel,
   registerVeryfrontCloudModelFacts,
   requireVeryfrontCloudWireSurface,
-  resolveVeryfrontCloudOpenAIChatDefaultReasoning,
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
   resolveVeryfrontCloudOpenAIChatSystemMessages,
+  resolveVeryfrontCloudOpenAIDefaultReasoning,
   resolveVeryfrontCloudOpenAITransport,
   resolveVeryfrontCloudOpenAITransportPlan,
   resolveVeryfrontCloudProviderRouting,
@@ -296,7 +296,7 @@ function createVeryfrontCloudModelInternal(
       if (isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey)) {
         servedLimit = readServedVeryfrontCloudCatalogModel(catalogScopeKey, catalogModelId)?.limit;
       }
-      const openAIChatDefaultReasoning = resolveVeryfrontCloudOpenAIChatDefaultReasoning(provider);
+      const openAIDefaultReasoning = resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
       return Object.freeze({
         catalogScopeKey,
         provider,
@@ -310,7 +310,7 @@ function createVeryfrontCloudModelInternal(
         ...(openAIChatPreserveSystemMessages === undefined
           ? {}
           : { openAIChatPreserveSystemMessages }),
-        ...(openAIChatDefaultReasoning === undefined ? {} : { openAIChatDefaultReasoning }),
+        ...(openAIDefaultReasoning === undefined ? {} : { openAIDefaultReasoning }),
         ...(servedLimit === undefined ? {} : { servedLimit }),
       });
     });
@@ -325,7 +325,7 @@ function createVeryfrontCloudModelInternal(
       String(value.openAITransport),
       String(value.openAIChatReasoningWithFunctionTools),
       String(value.openAIChatPreserveSystemMessages),
-      String(value.openAIChatDefaultReasoning),
+      String(value.openAIDefaultReasoning),
     ].join("\n");
 
   const build = (): ModelRuntime =>
@@ -462,7 +462,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
       resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(`${provider}/${upstreamModelId}`);
     // A vendor other than OpenAI gets no default reasoning on any path, so a
     // reasoning-style model ID does not add a reasoning_effort it never asked for.
-    const openAIChatDefaultReasoning = resolveVeryfrontCloudOpenAIChatDefaultReasoning(provider);
+    const openAIDefaultReasoning = resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
     const chatCompletionsOnlyReason =
       `Veryfront Cloud provider "${provider}" speaks the OpenAI chat completions surface, ` +
       "which carries no hosted tools. Use a provider that implements the OpenAI surface " +
@@ -476,7 +476,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
           openAIChatPreserveSystemMessages,
           openAIChatReasoningWithFunctionTools,
-          ...(openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning } : {}),
+          ...(openAIDefaultReasoning === false ? { openAIDefaultReasoning } : {}),
           openAITransport: "chat-completions",
           fetch,
         }),
@@ -495,7 +495,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
           openAIChatPreserveSystemMessages,
           openAIChatReasoningWithFunctionTools,
-          ...(openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning } : {}),
+          ...(openAIDefaultReasoning === false ? { openAIDefaultReasoning } : {}),
           openAITransport: "chat-completions",
           fetch,
         }),
@@ -509,7 +509,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
         openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
         openAIChatPreserveSystemMessages,
         openAIChatReasoningWithFunctionTools,
-        ...(openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning } : {}),
+        ...(openAIDefaultReasoning === false ? { openAIDefaultReasoning } : {}),
         openAITransport: "chat-completions",
         fetch,
       }),
@@ -527,12 +527,19 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
     const openAITransport = transportPlan.pinned ? transportPlan.transport : undefined;
     const openAIChatReasoningWithFunctionTools =
       resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(catalogModelId);
+    // A catalog can serve a vendor other than OpenAI natively; it still gets no
+    // default reasoning on either surface.
+    const defaultReasoning = resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
+    const defaultReasoningConfig = defaultReasoning === false
+      ? { openAIDefaultReasoning: defaultReasoning }
+      : {};
     if (transportPlan.pinned && transportPlan.transport === "responses") {
       if (useFirstPartyTransport) {
         return wrapVeryfrontCloudModel(
           createVeryfrontCloudOpenAIResponsesModel(upstreamModelId, {
             apiToken: providerCredential,
             baseURL,
+            ...defaultReasoningConfig,
             fetch,
           }),
           provider,
@@ -546,6 +553,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
             baseURL,
             name: "veryfront-cloud",
             providerName: "veryfront-cloud",
+            ...defaultReasoningConfig,
             fetch,
           }),
           provider,
@@ -555,6 +563,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
         createVeryfrontCloudOpenAIResponsesModel(upstreamModelId, {
           apiToken: providerCredential,
           baseURL,
+          ...defaultReasoningConfig,
           fetch,
         }),
         provider,
@@ -568,6 +577,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           baseURL,
           openAIChatReasoningWithFunctionTools,
           openAITransport,
+          ...defaultReasoningConfig,
           fetch,
         }),
         provider,
@@ -583,6 +593,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           providerName: "veryfront-cloud",
           openAIChatReasoningWithFunctionTools,
           openAITransport,
+          ...defaultReasoningConfig,
           fetch,
         }),
         provider,
@@ -594,6 +605,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
         baseURL,
         openAIChatReasoningWithFunctionTools,
         openAITransport,
+        ...defaultReasoningConfig,
         fetch,
       }),
       provider,
