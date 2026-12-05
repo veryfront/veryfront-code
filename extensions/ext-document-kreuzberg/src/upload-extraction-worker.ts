@@ -17,7 +17,7 @@
 /// <reference lib="deno.worker" />
 
 import { loadKreuzberg } from "./kreuzberg.ts";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import { extractionPlanForMimeType } from "./extraction-config.ts";
 
 interface ExtractRequest {
   buffer: ArrayBuffer;
@@ -42,12 +42,9 @@ self.onmessage = async (event: MessageEvent<ExtractRequest>) => {
   try {
     const { buffer, mimeType } = event.data;
     const { extractBytes } = await loadKreuzberg();
-    const result = await extractBytes(
-      new Uint8Array(buffer),
-      mimeType,
-      extractionConfigForMimeType(mimeType),
-    );
-    self.postMessage({ content: result.content } satisfies ExtractResponse);
+    const plan = extractionPlanForMimeType(mimeType);
+    const result = await extractBytes(new Uint8Array(buffer), mimeType, plan.config);
+    self.postMessage({ content: plan.finish(result.content) } satisfies ExtractResponse);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     self.postMessage({ error: message } satisfies ExtractResponse);
