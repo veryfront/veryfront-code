@@ -219,7 +219,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/production-server.ts": {
     surface: "Startup execution posture",
-    guards: 6,
+    guards: 7,
   },
   "src/server/runtime-handler/adapter-factory.ts": {
     surface: "Preview configuration refresh",

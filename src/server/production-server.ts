@@ -50,8 +50,8 @@ import {
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
-  isHostSharedAccountAgentsEnabled,
   readHostDedicatedProjectId,
+  resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -414,11 +414,11 @@ export function startProductionServerWithDependencies(
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
-        // A pinned runtime serves only its own project, so the opt-in applies
-        // to unpinned runtimes only.
-        const sharedAccountAgents = dedicatedProjectId === undefined &&
-          isHostSharedAccountAgentsEnabled();
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
+        const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
+          allowHostProjectCodeExecution,
+        );
+        const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
@@ -461,9 +461,14 @@ export function startProductionServerWithDependencies(
         }
 
         if (sharedAccountAgents) {
-          logger.warn("Shared runtime serves account agent publications by operator opt-in", {
+          logger.warn("Shared runtime is opted in to account agent publications", {
             sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
             proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        } else if (sharedAccountAgentsPosture !== "off") {
+          logger.warn("Ignoring the shared account agents opt-in", {
+            sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
+            reason: sharedAccountAgentsPosture,
           });
         }
 
