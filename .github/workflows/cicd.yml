@@ -3171,7 +3171,9 @@ jobs:
 
   dispatch-framework-pins:
     # Repositories that pin the framework in their manifests open a pin pull
-    # request for the newest release. They read the record published above, so
+    # request for the newest release. List only repositories whose pin workflow
+    # handles the veryfront-code-released event: a dispatch elsewhere does nothing
+    # and fails the run when the release App is not installed there. They read the record published above, so
     # this runs after it, and a failed dispatch here never holds the record back.
     # Runs can finish out of order: a run whose version was not the one stored
     # (a newer record was already in place) announces nothing.
@@ -3197,7 +3199,6 @@ jobs:
           - veryfront-api
           - veryfront-studio
           - veryfront-agent
-          - veryfront-e2e
           - veryfront-operator
     steps:
       - name: Build dispatch payload
