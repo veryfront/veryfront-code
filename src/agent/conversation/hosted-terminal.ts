@@ -1,5 +1,6 @@
 import {
   type BoundConversationAgentRunFinalizer,
+  ControlPlaneResponseError,
   type ConversationAgentRunUsage,
   type ConversationRunProjection,
   requireBoundConversationAgentRunFinalizer,
@@ -31,6 +32,8 @@ const DEFAULT_CONVERSATION_HOSTED_INCOMPLETE_TOOL_CALLS_TERMINAL_ERROR_MESSAGE =
   "Assistant completed before tool execution completed";
 const EMPTY_RESPONSE_TERMINAL_ERROR_CODE = "EMPTY_RESPONSE";
 const EMPTY_RESPONSE_TERMINAL_ERROR_MESSAGE = "Assistant completed without producing a response";
+const RUN_FINALIZE_FAILED_TERMINAL_ERROR_CODE = "RUN_FINALIZE_FAILED";
+const RUN_FINALIZE_FAILED_TERMINAL_ERROR_MESSAGE = "The run could not be saved. Try again.";
 
 function isExecutorEmptyResponseError(error: unknown): boolean {
   try {
@@ -95,6 +98,13 @@ export function resolveConversationHostedStreamErrorState(
       status: "failed",
       terminalErrorCode: "AGENT_CONTEXT_WINDOW_EXCEEDED",
       terminalErrorMessage: AGENT_CONTEXT_WINDOW_EXCEEDED.title,
+    };
+  }
+  if (error instanceof ControlPlaneResponseError) {
+    return {
+      status: "failed",
+      terminalErrorCode: RUN_FINALIZE_FAILED_TERMINAL_ERROR_CODE,
+      terminalErrorMessage: RUN_FINALIZE_FAILED_TERMINAL_ERROR_MESSAGE,
     };
   }
   const knownProviderError = resolveKnownProviderTerminalError(error);

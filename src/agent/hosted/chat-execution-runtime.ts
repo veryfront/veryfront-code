@@ -26,6 +26,7 @@ import {
 import { createChatStreamMessageProjection } from "../react/use-chat/streaming/handler.ts";
 import type { HostedConversationRootRunContext } from "../conversation/root-run-lifecycle.ts";
 import type { ConversationRunChunkMirror } from "../conversation/run-chunk-mirror.ts";
+import { ControlPlaneResponseError } from "../conversation/durable.ts";
 import {
   createHostedAgentRunSpanController,
   createHostedRootRunLifecycleRuntimeAdapter,
@@ -756,6 +757,14 @@ async function finalizeExecutionFailure(input: {
   logger?: HostedChatExecutionRuntimeLogger;
 }): Promise<void> {
   if (hasHostedAgentPauseStopped(input.lifecycleAdapter)) return;
+  if (input.error instanceof ControlPlaneResponseError) {
+    // The user only sees a fixed message; keep the control-plane response for logs.
+    input.logger?.warn(input.logMessage, {
+      conversationId: input.conversationId,
+      runId: input.runId,
+      error: input.error.detail,
+    });
+  }
   await dispatchConversationHostedStreamErrorState(input.lifecycleAdapter, input.error, {
     // The run is already terminal server-side; completing it here can only 400 and
     // would turn a clean stop back into a Sentry error.
