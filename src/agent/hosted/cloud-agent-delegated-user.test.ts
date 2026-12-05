@@ -14,7 +14,7 @@ import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/ca
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
 import { createStdYamlSkillDocumentParserProvider } from "../../../extensions/ext-yaml/src/adapter.ts";
 import {
   buildLocalTools,
@@ -151,7 +151,16 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
       }
       return Promise.resolve(new Response(null, { status: 404 }));
     }) as typeof globalThis.fetch;
-    const result = await withMockFetch(api, () => offeredToolsWithApi(capabilities));
+    // Only the run's API transport is replaced; global fetch is never patched.
+    const result = await __runWithOutboundFetchTransportForTests(
+      {
+        fetch: api,
+        pinnedFetch: (url, _addresses, init) => api(url, init),
+        resolveHost: () => Promise.resolve(["192.0.2.1"]),
+      },
+      () => offeredToolsWithApi(capabilities),
+      { allowedResolvedAddresses: ["192.0.2.1"] },
+    );
     return { ...result, renewals };
   }
 
