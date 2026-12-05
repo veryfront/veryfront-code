@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { chunk } from "./chunk.ts";
+import { chunk, chunkWithOffsets, chunkWithPageMarkers } from "./chunk.ts";
 
 describe("embedding/chunk", () => {
   it("returns the whole text as one chunk when within maxChars", async () => {
@@ -77,5 +77,96 @@ describe("embedding/chunk", () => {
     const chunks = await chunk("aa|bb|cc", { maxChars: 4, overlap: 0, separators: ["|", ""] });
     for (const c of chunks) assertEquals(c.length <= 4, true);
     assertEquals(chunks.includes("aa"), true);
+  });
+
+  describe("page markers", () => {
+    const pageText = (page: number, words: number) =>
+      Array.from({ length: words }, (_, i) => `p${page}w${i}`).join(" ");
+    // Same layout as PDF extraction: each page starts with `\n\n<!-- page N -->\n\n`.
+    const pdfText = (wordsPerPage: number[]) =>
+      wordsPerPage.map((words, i) => `\n\n<!-- page ${i + 1} -->\n\n${pageText(i + 1, words)}`)
+        .join("");
+
+    /** Asserts the chunk starts with a page marker and every whole word sits on its marked page. */
+    function assertCitesItsPages(content: string, index: number): void {
+      const leading = /^<!-- page (\d+) -->/.exec(content);
+      assert(leading, `chunk ${index} must start with a page marker: ${content.slice(0, 40)}`);
+      assertEquals(
+        /^<!-- page \d+ -->\s+<!-- page \d+ -->/.test(content),
+        false,
+        `chunk ${index} must not stack a prefix on an existing marker`,
+      );
+      let page = Number(leading[1]);
+      for (const match of content.matchAll(/<!-- page (\d+) -->|\bp(\d+)w\d+\b/g)) {
+        if (match[1]) page = Number(match[1]);
+        else assertEquals(Number(match[2]), page, `chunk ${index} word ${match[0]}`);
+      }
+    }
+
+    it("marks every chunk of a page longer than the default limit with its page", async () => {
+      // Page 2 is about 5,000 characters, so it spans several 2,000-character chunks.
+      const text = pdfText([40, 800, 30]);
+      const chunks = await chunk(text);
+      assert(chunks.length >= 4, `expected page 2 to split, got ${chunks.length} chunks`);
+      chunks.forEach((content, index) => {
+        assert(content.length <= 2_000, `chunk ${index} is ${content.length} characters`);
+        assertCitesItsPages(content.trimStart(), index);
+      });
+      const page2Chunks = chunks.filter((content) => content.includes("p2w"));
+      assert(page2Chunks.length >= 3);
+      for (const content of page2Chunks.slice(1)) {
+        assert(content.startsWith("<!-- page 2 -->\n\n"), content.slice(0, 40));
+      }
+    });
+
+    it("keeps prefixed chunks within a custom maxChars", async () => {
+      const text = pdfText([5, 120, 5]);
+      const chunks = await chunk(text, { maxChars: 120, overlap: 30 });
+      assert(chunks.length > 3);
+      chunks.forEach((content, index) => {
+        assert(content.length <= 120, `chunk ${index} is ${content.length} characters`);
+        assertCitesItsPages(content.trimStart(), index);
+      });
+    });
+
+    it("accepts an overrun only when maxChars cannot hold a prefix", async () => {
+      // "<!-- page 1 -->\n\n" is 17 characters, so a 10-character limit cannot hold it.
+      const chunks = await chunk("<!-- page 1 -->\n\nabcdefghij", { maxChars: 10, overlap: 0 });
+      assert(chunks.length > 1);
+      for (const content of chunks.slice(1)) {
+        assert(content.startsWith("<!-- page 1 -->\n\n"), content);
+        assert(content.length <= 17 + 1, `chunk is ${content.length} characters`);
+      }
+    });
+
+    it("keeps offsets on the source span, not the prefix", async () => {
+      const text = pdfText([5, 300]);
+      const parts = await chunkWithPageMarkers(text, { maxChars: 200, overlap: 20 });
+      assert(parts.length > 2);
+      for (const part of parts) {
+        const source = text.slice(part.startOffset, part.endOffset);
+        assert(part.content.endsWith(source), "content must end with its source span");
+        const prefix = part.content.slice(0, part.content.length - source.length);
+        assert(prefix === "" || /^<!-- page \d+ -->\n\n$/.test(prefix), prefix);
+      }
+    });
+
+    it("chunks text without page markers exactly as before", async () => {
+      const text = Array.from({ length: 900 }, (_, i) => `word${i}${i % 7 ? " " : "\n"}`).join("");
+      for (const options of [undefined, { maxChars: 50, overlap: 10 }]) {
+        const plain = (await chunkWithOffsets(text, options)).map((part) => part.content);
+        assertEquals(await chunk(text, options), plain);
+        assertEquals(
+          await chunkWithPageMarkers(text, options),
+          await chunkWithOffsets(text, options),
+        );
+      }
+    });
+
+    it("does not prefix text before the first page marker", async () => {
+      const text = `${"intro ".repeat(30)}\n\n<!-- page 1 -->\n\n${pageText(1, 10)}`;
+      const chunks = await chunk(text, { maxChars: 100, overlap: 0 });
+      assert(chunks[0]!.startsWith("intro"));
+    });
   });
 });

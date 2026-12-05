@@ -22,7 +22,17 @@ const DEFAULT_CHUNK_OVERLAP = 200;
  * ```
  */
 export async function chunk(text: string, options?: ChunkOptions): Promise<string[]> {
-  return (await chunkWithOffsets(text, options)).map((part) => part.content);
+  return (await chunkWithPageMarkers(text, options)).map((part) => part.content);
+}
+
+/** Marks the start of a page in extracted document text, for example `<!-- page 3 -->`. */
+const PAGE_MARKER_PATTERN = /<!-- page \d+ -->/g;
+const LEADING_PAGE_MARKER_PATTERN = /^\s*<!-- page \d+ -->/;
+const PAGE_MARKER_PREFIX_SEPARATOR = "\n\n";
+
+interface PageMarker {
+  marker: string;
+  offset: number;
 }
 
 /** A text chunk with UTF-16 offsets into the original source string. */
@@ -48,6 +58,78 @@ export async function chunkWithOffsets(
     options?.overlap ?? DEFAULT_CHUNK_OVERLAP,
     0,
   );
+}
+
+/**
+ * Splits text like {@link chunkWithOffsets}, keeping page citations on every chunk.
+ *
+ * Extracted documents mark each page with `<!-- page N -->`. A page longer than
+ * `maxChars` is split into several chunks, and only the first of them would
+ * contain the marker. Every chunk that starts mid-page therefore gets the active
+ * marker prepended as `<!-- page N -->\n\n`, unless it already starts with one.
+ *
+ * The prefix counts against `maxChars`: the text is split with the limit reduced
+ * by the longest prefix, so prefixed chunks stay within `maxChars`. When
+ * `maxChars` is too small to hold a prefix plus one character, each chunk keeps
+ * at least one character and the prefix may overrun the limit.
+ *
+ * Offsets always point at the chunk's span in the source text; they never cover
+ * the prefix, so a prefixed chunk's content is longer than its source span.
+ * Text without page markers is chunked exactly as {@link chunkWithOffsets} does.
+ */
+export async function chunkWithPageMarkers(
+  text: string,
+  options?: ChunkOptions,
+): Promise<PositionedTextChunk[]> {
+  const markers = findPageMarkers(text);
+  if (markers.length === 0) return chunkWithOffsets(text, options);
+
+  const maxChars = options?.maxChars ?? DEFAULT_CHUNK_MAX_CHARS;
+  const overlap = options?.overlap ?? DEFAULT_CHUNK_OVERLAP;
+  const prefixReserve = Math.max(...markers.map((m) => m.marker.length)) +
+    PAGE_MARKER_PREFIX_SEPARATOR.length;
+  const budget = Math.max(1, maxChars - prefixReserve);
+  // An overlap as long as the chunk would carry whole chunks forward and grow them.
+  const budgetOverlap = Math.max(0, Math.min(overlap, budget - 1));
+  const parts = splitRecursive(
+    text,
+    options?.separators ?? ["\n\n", "\n", " ", ""],
+    budget,
+    budgetOverlap,
+    0,
+  );
+
+  return parts.map((part) => {
+    if (LEADING_PAGE_MARKER_PATTERN.test(part.content)) return part;
+    const active = activePageMarker(markers, part.startOffset);
+    if (!active) return part;
+    return { ...part, content: active.marker + PAGE_MARKER_PREFIX_SEPARATOR + part.content };
+  });
+}
+
+function findPageMarkers(text: string): PageMarker[] {
+  return [...text.matchAll(PAGE_MARKER_PATTERN)].map((match) => ({
+    marker: match[0],
+    offset: match.index,
+  }));
+}
+
+/** Returns the last marker that starts before `offset`, or undefined before the first page. */
+function activePageMarker(markers: PageMarker[], offset: number): PageMarker | undefined {
+  let low = 0;
+  let high = markers.length - 1;
+  let found: PageMarker | undefined;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const candidate = markers[mid]!;
+    if (candidate.offset < offset) {
+      found = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
 }
 
 function splitRecursive(

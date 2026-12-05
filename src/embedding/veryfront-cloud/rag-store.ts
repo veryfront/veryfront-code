@@ -7,7 +7,7 @@ import {
   createVeryfrontCloudFetch,
   requireVeryfrontCloudBootstrap,
 } from "#veryfront/provider/veryfront-cloud/shared.ts";
-import { chunk } from "../chunk.ts";
+import { chunkWithPageMarkers, type PositionedTextChunk } from "../chunk.ts";
 import { embedding } from "../embedding.ts";
 import { validateRagDocumentSize } from "../rag-document-size.ts";
 import {
@@ -222,28 +222,22 @@ function toPublicRagDocumentMeta(document: CloudRagDocumentMeta): RagDocumentMet
   };
 }
 
+/**
+ * Offsets come from the chunker, so they point at each chunk's span in the
+ * source text even when the chunk content carries a page-marker prefix.
+ */
 function buildDocumentChunks(
-  sourceText: string,
-  chunkTexts: string[],
+  parts: PositionedTextChunk[],
   metadata: Record<string, unknown>,
 ): ChunkMutationInput[] {
-  let searchStart = 0;
-
-  return chunkTexts.map((content, index) => {
-    const foundAt = sourceText.indexOf(content, searchStart);
-    const startOffset = foundAt >= 0 ? foundAt : searchStart;
-    const endOffset = startOffset + content.length;
-    searchStart = Math.max(startOffset + 1, endOffset);
-
-    return {
-      chunk_index: index,
-      content,
-      start_offset: startOffset,
-      end_offset: endOffset,
-      token_count: estimateTokenCount(content),
-      metadata,
-    };
-  });
+  return parts.map((part, index) => ({
+    chunk_index: index,
+    content: part.content,
+    start_offset: part.startOffset,
+    end_offset: part.endOffset,
+    token_count: estimateTokenCount(part.content),
+    metadata,
+  }));
 }
 
 async function requestJson<T>(
@@ -688,7 +682,8 @@ async function writeDocumentContent(
     });
   }
 
-  const chunkTexts = await chunk(text, config.chunkOptions);
+  const chunkParts = await chunkWithPageMarkers(text, config.chunkOptions);
+  const chunkTexts = chunkParts.map((part) => part.content);
   if (chunkTexts.length === 0) {
     throw INVALID_ARGUMENT.create({ detail: "Upload contains no extractable text" });
   }
@@ -697,7 +692,7 @@ async function writeDocumentContent(
   const embedder = createEmbedder(config);
   const vectors = await embedder.embedMany(chunkTexts);
   const dimension = toSupportedDimension(vectors[0]?.length ?? 0);
-  const chunkInputs = buildDocumentChunks(text, chunkTexts, {
+  const chunkInputs = buildDocumentChunks(chunkParts, {
     kind: "rag-document",
     document_id: documentId,
     title,
