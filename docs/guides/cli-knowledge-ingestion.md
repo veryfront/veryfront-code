@@ -325,22 +325,6 @@ cd veryfront-code
 deno run -A cli/main.ts knowledge ingest uploads/contracts/q1.pdf --json
 ```
 
-### Outbound network egress blocked
-
-The API is served over HTTPS and its host resolves to a private network
-address, for example on a staging, VPN, or self-hosted network. The CLI blocks
-private HTTPS addresses unless you trust the exact origin. Set
-`VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` in your shell, not in a
-project `.env` file. An HTTP API origin set through `VERYFRONT_API_URL` or
-`VERYFRONT_API_BASE_URL` before startup needs no entry.
-
-```bash
-export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
-```
-
-See
-[Reach a private-network API](./configuration.md#reach-a-private-network-api-over-https-staging-vpn-self-hosted).
-
 ### `authentication-required`
 
 Set `VERYFRONT_API_KEY`, run `veryfront login`, or use a local CLI config with

@@ -328,9 +328,9 @@ equivalent spelling.
 Veryfront blocks private network destinations by default. The interactive
 shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
 commands permit the exact API origin set through `VERYFRONT_API_URL` or
-`VERYFRONT_API_BASE_URL` in your shell. The `task`, `workflow`, and
-`knowledge ingest` commands do not trust a private HTTPS origin this way,
-because hosted runs execute them too.
+`VERYFRONT_API_BASE_URL` in your shell. The `task` and `workflow` commands do
+not trust a private HTTPS origin this way, because hosted runs execute them
+too.
 Hosted runtimes and `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
 cannot authorize HTTP origins. Canonical file mutation tools use the same
@@ -349,8 +349,7 @@ Set `VERYFRONT_API_KEY` to an API key in CI. See
 #### Reach a private-network API over HTTPS (staging, VPN, self-hosted)
 
 If the API is served over HTTPS and its host resolves to a private address,
-`task`, `workflow`, `knowledge ingest`, `start`, and `serve` stop with an
-outbound egress error. Trust the exact API origin in your shell, CI job or
+`task`, `workflow`, `start`, and `serve` stop with an outbound egress error. Trust the exact API origin in your shell, CI job or
 Deployment environment:
 
 ```bash

@@ -602,18 +602,11 @@ describe("guide content contracts", () => {
       configuration.indexOf("### Credentials and the API host"),
       configuration.indexOf("### Provider stream idle deadline"),
     );
-    for (const command of ["`task`", "`workflow`", "`knowledge ingest`", "`start`", "`serve`"]) {
+    for (const command of ["`task`", "`workflow`", "`start`", "`serve`"]) {
       assertStringIncludes(section, command);
     }
     assertStringIncludes(section, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
     assertEquals(section.includes("CLI API transports permit the exact API origin"), false);
-
-    const ingestion = await Deno.readTextFile(
-      new URL("docs/guides/cli-knowledge-ingestion.md", repoRoot),
-    );
-    const troubleshooting = ingestion.slice(ingestion.indexOf("## Troubleshooting"));
-    assertStringIncludes(troubleshooting, "### Outbound network egress blocked");
-    assertStringIncludes(troubleshooting, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
   });
 
   it("uses the public TokenStore method in OAuth verification", async () => {
