@@ -520,7 +520,7 @@ it serves and claim each published-agent dispatch the same way. It is off by
 default, read from the host environment once at startup and logged as a
 warning; values copied from a project env file are ignored. A runtime with any
 tenant pin setting, even a malformed one, or without the execution override
-ignores it and logs why, so it never widens a tenant-pinned runtime. It adds no
+ignores it and logs why, as does a single-project runtime, so it never widens a tenant-pinned runtime. It adds no
 isolation:
 published agents run in the shared process, as project agents already do there
 under the execution override.

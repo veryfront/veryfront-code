@@ -149,13 +149,18 @@ describe("security/host-execution-policy shared account agents", () => {
 
 describe("security/host-execution-policy shared account agents posture", () => {
   it("applies only without any tenant pin and with project execution", () => {
-    assertEquals(resolveHostSharedAccountAgents(true, false, false), "off");
-    assertEquals(resolveHostSharedAccountAgents(true, true, false), "enabled");
+    assertEquals(resolveHostSharedAccountAgents(true, true, false, false), "off");
+    assertEquals(resolveHostSharedAccountAgents(true, true, true, false), "enabled");
     assertEquals(
-      resolveHostSharedAccountAgents(false, true, false),
+      resolveHostSharedAccountAgents(false, true, true, false),
       "ignored: no project execution",
     );
-    assertEquals(resolveHostSharedAccountAgents(true, true, true), "ignored: tenant pin");
+    assertEquals(resolveHostSharedAccountAgents(true, true, true, true), "ignored: tenant pin");
+    // A single-project runtime cannot load another project's release.
+    assertEquals(
+      resolveHostSharedAccountAgents(true, false, true, false),
+      "ignored: not a shared runtime",
+    );
   });
 
   it("treats a malformed pin as a pin", () => {

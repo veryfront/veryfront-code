@@ -417,6 +417,7 @@ export function startProductionServerWithDependencies(
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
         const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
           allowHostProjectCodeExecution,
+          !isolatedRuntimeGrant,
         );
         const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
 

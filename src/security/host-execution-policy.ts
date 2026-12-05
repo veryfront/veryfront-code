@@ -114,19 +114,22 @@ export type HostSharedAccountAgents =
   | "off"
   | "enabled"
   | "ignored: tenant pin"
+  | "ignored: not a shared runtime"
   | "ignored: no project execution";
 
 /**
  * Decide the shared account agents opt-in once at startup. It applies only to
- * a runtime with no tenant pin at all (a malformed pin is still a pin) that may
- * execute project code.
+ * a shared multi-project runtime with no tenant pin at all (a malformed pin is
+ * still a pin) that may execute project code.
  */
 export function resolveHostSharedAccountAgents(
   executionGranted: boolean,
+  sharedRuntime: boolean,
   requested: boolean = isHostSharedAccountAgentsEnabled(),
   pinConfigured: boolean = isHostDedicatedProjectConfigured(),
 ): HostSharedAccountAgents {
   if (!requested) return "off";
   if (pinConfigured) return "ignored: tenant pin";
+  if (sharedRuntime !== true) return "ignored: not a shared runtime";
   return executionGranted === true ? "enabled" : "ignored: no project execution";
 }
