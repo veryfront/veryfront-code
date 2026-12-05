@@ -6,11 +6,15 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#cli/utils";
-import { type LoadDocumentExtractor, loadDocumentExtractorWithInstallHint } from "./parser.ts";
+import {
+  type LoadDocumentExtractor,
+  loadDocumentExtractorWithInstallHint,
+  projectInstallFormatter,
+} from "./parser.ts";
 
 const PACKAGE = "@veryfront/ext-document-kreuzberg";
 const PINNED = `${PACKAGE}@${VERSION}`;
-const NPX = `npx -p veryfront@${VERSION} -p ${PINNED} veryfront knowledge ingest`;
+const NPX = `prefixed with npx -p veryfront@${VERSION} -p ${PINNED}`;
 
 function missingPackage(specifier: string): Error {
   const error = new Error(
@@ -47,6 +51,7 @@ describe("loadDocumentExtractorWithInstallHint", () => {
     assertEquals(requested, [PINNED]);
     assertStringIncludes((error as Error).message, `pnpm add ${PINNED}`);
     assertStringIncludes((error as Error).message, NPX);
+    assertStringIncludes((error as Error).message, `npm install -g ${PINNED}`);
     assertStrictEquals((error as Error).cause, missing);
   });
 
@@ -56,6 +61,14 @@ describe("loadDocumentExtractorWithInstallHint", () => {
     );
     const { formatInstallCommand } = await import("veryfront/extensions");
     assertStringIncludes((error as Error).message, formatInstallCommand(PINNED));
+  });
+
+  it("uses the runtime's client for a project directory without a manifest", async () => {
+    const { formatInstallCommand, runtimeInstallTarget } = await import("veryfront/extensions");
+    assertEquals(
+      await projectInstallFormatter("/nonexistent/veryfront-project")(PINNED),
+      formatInstallCommand(PINNED, runtimeInstallTarget()),
+    );
   });
 
   it("passes a broken dependency inside the installed extension through unchanged", async () => {

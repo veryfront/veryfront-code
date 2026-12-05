@@ -41,7 +41,7 @@ describe("knowledge parser cancellation", () => {
 describe("knowledge parser document extension install hint", () => {
   // The install command follows the project's package manager; the spec is pinned either way.
   const INSTALL = `@veryfront/ext-document-kreuzberg@${VERSION}`;
-  const NPX = `npx -p veryfront@${VERSION} -p ${INSTALL} veryfront knowledge ingest`;
+  const NPX = `prefixed with npx -p veryfront@${VERSION} -p ${INSTALL}`;
 
   function missingPackage(specifier: string): Error {
     const error = new Error(

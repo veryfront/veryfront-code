@@ -905,7 +905,7 @@ export async function ingestResolvedSources(
           ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
             ? { okfRole: "companion" as const }
             : {}),
-        }, { signal: deps.signal, allocationSession }),
+        }, { signal: deps.signal, allocationSession, projectDir: options.projectDir }),
       );
     }
   }
@@ -974,6 +974,7 @@ export async function ingestResolvedSources(
       const parserDeps = {
         allocationSession,
         signal: deps.signal,
+        projectDir: options.projectDir,
         ...(eventLogger
           ? {
             onProgress: (event: DocumentExtractionProgressEvent) => {

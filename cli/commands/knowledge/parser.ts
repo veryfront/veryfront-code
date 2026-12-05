@@ -112,6 +112,8 @@ export interface RunKnowledgeParsersDeps {
   extractDocumentText?: ExtractDocumentText;
   /** Loads the optional Kreuzberg package used by the default document extractor. */
   loadDocumentExtractor?: LoadDocumentExtractor;
+  /** Project whose package manager the missing-extension hint should use (`--project-dir`). */
+  projectDir?: string;
   onProgress?: (event: DocumentExtractionProgressEvent) => void | Promise<void>;
 }
 
@@ -2834,19 +2836,29 @@ function loadKreuzbergExtension(): Promise<DocumentKreuzbergExtensionModule> {
   );
 }
 
-/** Formats the install command for a package spec in the current project. */
+/** Formats the install command for a package spec in the selected project. */
 export type FormatPackageInstall = (packageSpec: string) => string | Promise<string>;
 
 /** Uses the project's own package manager, so pnpm, Yarn, Bun and Deno projects keep one lockfile. */
-async function formatProjectInstall(packageSpec: string): Promise<string> {
-  const { formatInstallCommand } = await import("veryfront/extensions");
-  return formatInstallCommand(packageSpec);
+export function projectInstallFormatter(projectDir?: string): FormatPackageInstall {
+  return async (packageSpec) => {
+    const { detectProjectInstallTarget, formatInstallCommand, runtimeInstallTarget } = await import(
+      "veryfront/extensions"
+    );
+    // An explicit --project-dir decides on its own; the cwd is unrelated to it.
+    return formatInstallCommand(
+      packageSpec,
+      projectDir === undefined
+        ? undefined
+        : detectProjectInstallTarget(projectDir) ?? runtimeInstallTarget(),
+    );
+  };
 }
 
 /** Loads the document extractor, naming the install commands when the optional package is missing. */
 export async function loadDocumentExtractorWithInstallHint(
   load: LoadDocumentExtractor,
-  formatInstall: FormatPackageInstall = formatProjectInstall,
+  formatInstall: FormatPackageInstall = projectInstallFormatter(),
 ): Promise<DocumentKreuzbergExtensionModule> {
   try {
     return await load();
@@ -2857,8 +2869,9 @@ export async function loadDocumentExtractorWithInstallHint(
     const install = await formatInstall(packageSpec);
     throw new Error(
       `PDF, Office, EPUB, HTML and RTF parsing needs the optional package ${KREUZBERG_PACKAGE}. ` +
-        `Install it next to veryfront: ${install} ` +
-        `(with npx: npx -p veryfront@${VERSION} -p ${packageSpec} veryfront knowledge ingest ...).`,
+        `Install it where veryfront is installed: in the project, ${install}; ` +
+        `for a global veryfront, npm install -g ${packageSpec}. ` +
+        `Or rerun the same veryfront command prefixed with npx -p veryfront@${VERSION} -p ${packageSpec}`,
       { cause: error },
     );
   }
@@ -2872,11 +2885,15 @@ async function defaultExtractDocumentText(
     signal?: AbortSignal;
   },
   load: LoadDocumentExtractor,
+  projectDir: string | undefined,
 ): Promise<string> {
   input.signal?.throwIfAborted();
   const bytes = await Deno.readFile(input.filePath);
   input.signal?.throwIfAborted();
-  const { KreuzbergDocumentExtractor } = await loadDocumentExtractorWithInstallHint(load);
+  const { KreuzbergDocumentExtractor } = await loadDocumentExtractorWithInstallHint(
+    load,
+    projectInstallFormatter(projectDir),
+  );
   input.signal?.throwIfAborted();
   const extractor = new KreuzbergDocumentExtractor();
   return await extractor.extractInWorker(
@@ -2918,6 +2935,7 @@ export async function runKnowledgeParsers(input: {
         defaultExtractDocumentText(
           extractInput,
           deps.loadDocumentExtractor ?? loadKreuzbergExtension,
+          deps.projectDir,
         )),
     onProgress: deps.onProgress,
     signal: deps.signal,
