@@ -329,26 +329,13 @@ Veryfront blocks private network destinations by default. The interactive
 shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
 commands permit the exact API origin set through `VERYFRONT_API_URL` or
 `VERYFRONT_API_BASE_URL` in your shell. The `task`, `workflow`, and
-`knowledge ingest` commands do not, because hosted runs execute them too. Hosted runtimes and
-`veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
+`knowledge ingest` commands do not, because hosted runs execute them too.
+Hosted runtimes and `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
 cannot authorize HTTP origins. Canonical file mutation tools use the same
 host-configured origin policy and require the exact API `/mcp` endpoint.
 Origin-bound API transports reject redirects; other outbound requests keep their existing policies. Use HTTPS unless the API
 is on a private network you control.
-
-#### Reach a private-network API (staging, VPN, self-hosted)
-
-If the API host resolves to a private address, `task`, `workflow`, and
-`knowledge ingest` stop with an outbound egress error. Trust the exact API
-origin in your shell or CI job environment:
-
-```bash
-export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
-```
-
-Use the exact origin: scheme, host, and port, with no path. Separate several
-origins with commas. A project `.env` file cannot set this variable.
 
 In CI, set the API URL variable used by the command next to
 `VERYFRONT_API_KEY` in the job environment whenever the project uses a
@@ -357,6 +344,23 @@ self-hosted API host, so a non-interactive run has a confirmed host. See
 
 Set `VERYFRONT_API_KEY` to an API key in CI. See
 [API keys](https://veryfront.com/docs/cloud/apis/identity-and-access#api-keys) to create one.
+
+#### Reach a private-network API over HTTPS (staging, VPN, self-hosted)
+
+If the API is served over HTTPS and its host resolves to a private address,
+`task`, `workflow`, `knowledge ingest`, `start`, and `serve` stop with an
+outbound egress error. Trust the exact API origin in your shell, CI job or
+Deployment environment:
+
+```bash
+export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
+```
+
+Use the exact origin: scheme, host, and port, with no path, credentials, query
+string, or fragment. Separate several origins with commas. A project `.env`
+file cannot set this variable. An HTTP API origin set through
+`VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` before startup is already
+trusted and needs no entry.
 
 ### Provider stream idle deadline
 
