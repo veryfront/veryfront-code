@@ -1014,17 +1014,17 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
     );
   });
 
-  it("sends only POST or PATCH, and only a body that serializes to JSON", async () => {
+  it("sends only POST, PATCH or PUT, and only a body that serializes to JSON", async () => {
     const api = recordingFetch(() => Response.json({}));
     const client = createHostedDelegatedUserApiClient(boundRequest(), {
       apiBaseUrl: API_URL,
       fetch: api.fetch,
     })!;
-    for (const method of ["DELETE", "PUT", "GET", "post", undefined]) {
+    for (const method of ["DELETE", "GET", "post", "put", undefined]) {
       await assertRejects(
         () => client.sendJson("/projects", { method: method as "POST", body: {} }),
         TypeError,
-        "POST or PATCH",
+        "POST, PATCH or PUT",
       );
     }
     const cyclic: Record<string, unknown> = {};
@@ -1037,6 +1037,23 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
       );
     }
     assertEquals(api.calls.length, 0);
+  });
+
+  it("sends a PUT with its JSON body, as an audience save needs", async () => {
+    const api = recordingFetch(() => Response.json({ ok: true }));
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    const response = await client.sendJson("/accounts/a/agent-publications/p/audience", {
+      method: "PUT",
+      body: { membership_ids: [] },
+    });
+    assertEquals(response.status, 200);
+    assertEquals(
+      api.calls.map((call) => [call.method, call.headers.get("content-type"), call.body]),
+      [["PUT", "application/json", '{"membership_ids":[]}']],
+    );
   });
 
   it("sends an idempotency key on every attempt and refuses an unusable one", async () => {

@@ -156,7 +156,7 @@ export async function writeFailure(
 export async function sendWrite(
   api: HostedDelegatedUserApi,
   path: string,
-  method: "POST" | "PATCH",
+  method: "POST" | "PATCH" | "PUT",
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
   idempotencyKey?: string,

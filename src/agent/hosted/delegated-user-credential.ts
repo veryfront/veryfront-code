@@ -73,7 +73,7 @@ const RegExpTest = RegExp.prototype.test;
 const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
 const MAX_IDEMPOTENCY_KEY_CHARS = 255;
 /** The only methods the JSON write helper sends. */
-const JSON_WRITE_METHODS: readonly string[] = ObjectFreeze(["POST", "PATCH"]);
+const JSON_WRITE_METHODS: readonly string[] = ObjectFreeze(["POST", "PATCH", "PUT"]);
 const AbortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!
   .get!;
 const ResponseStatusGetter = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
@@ -235,7 +235,7 @@ export type HostedDelegatedUserApiRequestInit = {
 
 /** A JSON write the delegated API client sends. */
 export type HostedDelegatedUserApiJsonWrite = {
-  method: "POST" | "PATCH";
+  method: "POST" | "PATCH" | "PUT";
   /** Serialized once, before the grant enters any request. */
   body: unknown;
   /**
@@ -640,7 +640,7 @@ export function createHostedDelegatedUserApiClient(
     }
     if (typeof method !== "string" || !apply(ArrayIncludes, JSON_WRITE_METHODS, [method])) {
       return PromiseReject(
-        new NativeTypeError("Delegated API JSON write method must be POST or PATCH"),
+        new NativeTypeError("Delegated API JSON write method must be POST, PATCH or PUT"),
       );
     }
     let body: unknown;
