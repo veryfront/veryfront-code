@@ -996,7 +996,7 @@ describe("model call request projection", () => {
     }
   });
 
-  it("reads the compatible builder's option bucket for a registry-built Cloud model", () => {
+  it("reads only the veryfront-cloud option bucket for a compatible Cloud model", () => {
     __resetVeryfrontCloudCatalogForTests();
     const model = { provider: "veryfront-cloud", modelProvider: "acme", modelId: "reasoner" };
     registerVeryfrontCloudModelFacts(model as never, () =>
@@ -1007,7 +1007,7 @@ describe("model call request projection", () => {
         transportPlan: { transport: "chat-completions", pinned: true },
         openAITransport: "chat-completions",
         openAIChatReasoningWithFunctionTools: false,
-        openAIChatProviderName: "openai-compatible",
+        openAIDefaultReasoning: false,
       }) as never);
     for (
       const providerOptions of [
@@ -1022,11 +1022,11 @@ describe("model call request projection", () => {
       };
       const body = buildOpenAIChatRequest(
         "reasoner",
-        "openai-compatible",
+        "veryfront-cloud",
         options,
         false,
         createWarningCollector(),
-        { reasoningWithFunctionTools: false },
+        { reasoningWithFunctionTools: false, defaultReasoning: false },
       );
       assertEquals(
         buildModelCallContextRequest(model, options)?.reasoning?.enabled,

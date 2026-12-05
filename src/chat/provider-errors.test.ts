@@ -76,6 +76,93 @@ describe("chat/provider-errors", () => {
     );
   });
 
+  it("reads a gateway spend-check refusal from the OpenAI, Anthropic and Gemini envelopes", async () => {
+    const refusalMessage = "AI provider spend check is temporarily unavailable";
+    const envelopes = [
+      {
+        provider: "openai",
+        body: {
+          error: {
+            message: refusalMessage,
+            type: "api_error",
+            param: null,
+            code: "ai_provider_spend_check_unavailable",
+          },
+        },
+      },
+      {
+        provider: "anthropic",
+        body: {
+          type: "error",
+          error: {
+            type: "api_error",
+            message: refusalMessage,
+            code: "ai_provider_spend_check_unavailable",
+          },
+        },
+      },
+      {
+        provider: "google",
+        body: {
+          error: {
+            code: 503,
+            message: refusalMessage,
+            status: "UNAVAILABLE",
+            details: [{
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "ai_provider_spend_check_unavailable",
+              domain: "veryfront.com",
+            }],
+          },
+        },
+      },
+    ] as const;
+
+    for (const { provider, body } of envelopes) {
+      const failure = await buildProviderError(
+        provider,
+        markVeryfrontGatewayResponse(
+          new Response(JSON.stringify(body), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      );
+      assertEquals(parseProviderError(failure), {
+        code: "ai_provider_spend_check_unavailable",
+        message: "Veryfront cannot verify provider spend. Contact your administrator.",
+        status: 503,
+      }, provider);
+    }
+  });
+
+  it("keeps a Gemini overload whose ErrorInfo reason is not from Veryfront", async () => {
+    const failure = await buildProviderError(
+      "google",
+      markVeryfrontGatewayResponse(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: "upstream",
+              status: "UNAVAILABLE",
+              details: [{
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                reason: "ai_provider_spend_check_unavailable",
+                domain: "upstream.veryfront.com",
+              }],
+            },
+          }),
+          { status: 503 },
+        ),
+      ),
+    );
+    assertEquals(parseProviderError(failure), {
+      code: "OVERLOADED_ERROR",
+      message: "The LLM provider is currently overloaded",
+    });
+  });
+
   it("keeps unmarked provider spend-check text as a provider overload", async () => {
     const failure = await buildProviderError(
       "openai",

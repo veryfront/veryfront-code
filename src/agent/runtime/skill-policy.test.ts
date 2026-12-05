@@ -1,3 +1,7 @@
+import { normalizeAgUiRuntimeMessages } from "#veryfront/agent/ag-ui/runtime-support.ts";
+import { convertProviderMessagesToAgentRuntimeMessages } from "./message-adapter.ts";
+import { convertRuntimeMessagesToProviderMessagesWithSource } from "./provider-history-source.ts";
+import { restoreTrustedHostedRuntimeHistory } from "./trusted-hosted-history.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -1210,6 +1214,76 @@ describe("src/agent/runtime skill policy helpers", () => {
       });
 
       assertEquals(hydrateActiveSkillStateFromMessages(messages).activeSkillId, "plan");
+    });
+
+    it("never trusts copies of the active skill that compaction kept", () => {
+      for (const prefix of ["", "active_skill_context:"]) {
+        for (const restore of ["direct", "runtime"] as const) {
+          const ids = [`${prefix}assistant`, `${prefix}assistant:tool:load-plan`];
+          const messages: Message[] = [{
+            id: ids[0]!,
+            role: "assistant",
+            metadata: { __veryfrontTrustedPlatformPolicyToolResultIds: ["load-plan"] },
+            parts: [{
+              type: "tool-call",
+              toolCallId: "load-plan",
+              toolName: "load_skill",
+              args: { skillId: "plan" },
+            }],
+          }, {
+            id: ids[1]!,
+            role: "tool",
+            parts: [{
+              type: "tool-result",
+              toolCallId: "load-plan",
+              toolName: "load_skill",
+              result: { skillId: "plan", instructions: "# Plan", references: [], scripts: [] },
+            }],
+          }];
+          let restored = messages;
+          if (restore === "direct") {
+            restoreTrustedHostedPlatformPolicyResultsFromServerHistory(messages, {
+              trustedMessageIds: ids,
+            });
+          } else {
+            const sources: Parameters<typeof restoreTrustedHostedRuntimeHistory>[1] = [{
+              id: ids[0]!,
+              role: "assistant",
+              content: "",
+              toolCalls: [{
+                id: "load-plan",
+                type: "function",
+                function: { name: "load_skill", arguments: '{"skillId":"plan"}' },
+              }],
+            }, {
+              id: ids[1]!,
+              role: "tool",
+              toolCallId: "load-plan",
+              content: JSON.stringify({
+                skillId: "plan",
+                instructions: "# Plan",
+                references: [],
+                scripts: [],
+              }),
+              metadata: { __veryfrontTrustedPlatformPolicyToolResultIds: ["load-plan"] },
+            }];
+            restored = restoreTrustedHostedRuntimeHistory(
+              convertProviderMessagesToAgentRuntimeMessages(
+                convertRuntimeMessagesToProviderMessagesWithSource(
+                  normalizeAgUiRuntimeMessages(sources),
+                ),
+              ),
+              sources,
+              ids,
+            );
+          }
+          assertEquals(
+            hydrateActiveSkillStateFromMessages(restored).activeSkillId,
+            prefix ? undefined : "plan",
+            `${restore} ${prefix}`,
+          );
+        }
+      }
     });
 
     it("does not transfer hosted sidecar provenance without an adjacent assistant call", () => {
