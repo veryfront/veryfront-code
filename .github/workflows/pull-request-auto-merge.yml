@@ -79,10 +79,11 @@ jobs:
           draft="$(jq -r .isDraft "$RUNNER_TEMP/pr.json")"
           blocked="$(jq -r '[.labels[].name] | index("blocked") != null' "$RUNNER_TEMP/pr.json")"
           armed="$(jq -r '.autoMergeRequest != null' "$RUNNER_TEMP/pr.json")"
-          # A hold is an explicit instruction, or a dependency on a named pull
-          # request ("depends on #123", "merges after owner/repo#45"). Ordinary
-          # prose such as "depends on zod" or "waits for the worker" is not one.
-          ref='(pr |pull request )?(https://github\.com/)?([a-z0-9_.-]+/[a-z0-9_.-]+)?(#|/pull/)[0-9]+'
+          # A hold is an explicit instruction, or a merge order or dependency that
+          # names another pull request ("depends on #123", "merges after
+          # veryfront-api#45", a /pull/ link). Ordinary prose such as "depends on
+          # zod" or "waits for the worker" is not one.
+          ref='(pr |pull request )?(https://github\.com/)?(([a-z0-9_.-]+/)?[a-z0-9_.-]+)?(#|/pull/)[0-9]+'
           hold="(do not|don.t) (merge|queue)|merge order|required pair|on hold|hold (until|off|for now)|^[[:space:]]*hold[.!:]?[[:space:]]*$"
           dependency="(merged?|merges|lands?|landed) (after|before|with)|blocked (by|on)|depends on|dependent on|wait(s|ing)? (for|on|until)"
           held_by_body=false

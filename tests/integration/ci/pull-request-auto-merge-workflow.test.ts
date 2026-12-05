@@ -178,6 +178,7 @@ describe("pull request auto-merge workflow", () => {
       ["an on-hold note in the description", { body: "On hold for the launch." }],
       ["a do-not-merge note in the description", { body: "Do not merge yet." }],
       ["a cross-repository dependency", { body: "Depends on veryfront/veryfront-api#8005." }],
+      ["a dependency on a sibling repository", { body: "Merges after veryfront-api#8005." }],
       [
         "a dependency given as a link",
         { body: "Blocked by https://github.com/veryfront/veryfront-api/pull/8005" },
