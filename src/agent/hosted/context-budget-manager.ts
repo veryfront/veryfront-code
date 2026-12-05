@@ -8,7 +8,7 @@ import { defineSchema } from "../../schemas/index.ts";
 import type { InferSchema } from "../../extensions/schema/index.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
-import { type PreservedSkillReference, restoreActiveSkillPair } from "./active-skill-context.ts";
+import { restoreActiveSkillPair } from "./active-skill-context.ts";
 
 export const AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE = "AGENT_RUN_CONTEXT_COMPACTED" as const;
 
@@ -18,21 +18,10 @@ export const getContextCompactionSummarySchema = defineSchema((v) =>
   })
 );
 
-const getPreservedSkillSchema = defineSchema((v) =>
-  v.object({
-    callMessageId: v.string().min(1).max(512),
-    resultMessageId: v.string().min(1).max(512),
-    toolCallId: v.string().min(1).max(256),
-  }).strict()
-);
-
 export const getContextCompactionEventPayloadSchema = defineSchema((v) =>
   v.object({
     type: v.literal(AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE),
-    summary: v.object({
-      text: v.string().min(1),
-      preservedSkill: getPreservedSkillSchema().optional(),
-    }),
+    summary: getContextCompactionSummarySchema(),
     firstKeptEntryId: v.string().min(1),
     preservedMessageIds: v.array(v.string().min(1)).max(1).optional(),
     tokensBefore: v.number().int().nonnegative(),
@@ -343,17 +332,6 @@ function createSyntheticSummaryMessage(input: {
   };
 }
 
-/** Skip a reference that replay could not use. The run continues without it. */
-function getValidPreservedSkill(
-  reference: PreservedSkillReference | undefined,
-): PreservedSkillReference | undefined {
-  // The ids may be equal: one UI message projects to both the call and the result.
-  // toolCallId picks the two parts, so replay still finds the pair.
-  if (!reference) return undefined;
-  const parsed = getPreservedSkillSchema().safeParse(reference);
-  return parsed.success ? parsed.data : undefined;
-}
-
 function enforceSummaryLimit(
   summary: ContextCompactionSummary,
   maxSummaryTokens?: number,
@@ -532,28 +510,23 @@ export async function applyContextBudget(
     firstKeptEntryId,
     timestamp: options.now?.() ?? Date.now(),
   });
-  const { messages: compactedMessages, preservedSkill, droppedActiveSkill } =
-    restoreActiveSkillPair({
-      messages,
-      tailStartIndex,
-      summaryMessage,
-      retainedMessages,
-      preservedRequest,
-      usableBudget,
-    });
+  const { messages: compactedMessages, droppedActiveSkill } = restoreActiveSkillPair({
+    messages,
+    tailStartIndex,
+    summaryMessage,
+    retainedMessages,
+    preservedRequest,
+    usableBudget,
+  });
   const tokensAfter = getMessageListTokens(compactedMessages);
   const afterBreakdown = estimateMessageTokenBreakdown(compactedMessages);
   if (tokensAfter > usableBudget) {
     throw new ContextCompactionError("Context compaction result exceeded usable token budget");
   }
 
-  const validPreservedSkill = getValidPreservedSkill(preservedSkill);
   const eventPayload = getContextCompactionEventPayloadSchema().parse({
     type: AGENT_RUN_CONTEXT_COMPACTED_EVENT_TYPE,
-    summary: {
-      ...summary,
-      ...(validPreservedSkill ? { preservedSkill: validPreservedSkill } : {}),
-    },
+    summary,
     firstKeptEntryId,
     ...(preservedRequest ? { preservedMessageIds: [preservedRequest.id] } : {}),
     tokensBefore,

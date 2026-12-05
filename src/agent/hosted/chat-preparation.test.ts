@@ -4330,21 +4330,17 @@ describe("hosted skill and tool discovery retention", () => {
     return { ...result, eventBody: eventBodies[0]! };
   }
 
-  it("stores the ids of the kept skill pair in the compaction event", async () => {
+  it("keeps a skill whose call and result are split across messages", async () => {
     const result = await prepareCompactedHostedChat(5_000, false, true);
     assertEquals(
       JSON.stringify(result.finalMessages).includes(`ACTIVE_SKILL_BODY ${"x".repeat(5_000)}`),
       true,
     );
-    const stored = JSON.stringify({
-      text: "Older context summarized.",
-      preservedSkill: {
-        callMessageId: "assistant-1",
-        resultMessageId: "assistant-1:tool:load-plan",
-        toolCallId: "load-plan",
-      },
-    });
-    assertEquals(result.eventBody.includes(stored), true, result.eventBody);
+    assertEquals(
+      result.eventBody.includes(JSON.stringify({ text: "Older context summarized." })),
+      true,
+      result.eventBody,
+    );
   });
 
   it("keeps the active skill pair through hosted context compaction", async () => {
