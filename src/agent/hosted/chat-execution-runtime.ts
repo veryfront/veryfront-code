@@ -26,8 +26,6 @@ import {
 import { createChatStreamMessageProjection } from "../react/use-chat/streaming/handler.ts";
 import type { HostedConversationRootRunContext } from "../conversation/root-run-lifecycle.ts";
 import type { ConversationRunChunkMirror } from "../conversation/run-chunk-mirror.ts";
-import { ControlPlaneResponseError } from "../conversation/durable.ts";
-import { AppendConversationRunEventsError } from "../conversation/durable-append-errors.ts";
 import {
   createHostedAgentRunSpanController,
   createHostedRootRunLifecycleRuntimeAdapter,
@@ -52,6 +50,7 @@ import type {
 import type { HostedLifecycleTerminalState } from "./lifecycle.ts";
 import {
   type ConversationHostedTerminalStateInput,
+  describeControlPlaneRejection,
   dispatchConversationHostedStreamErrorState,
   dispatchConversationHostedTerminalState,
   resolveConversationHostedTerminalState,
@@ -758,17 +757,14 @@ async function finalizeExecutionFailure(input: {
   logger?: HostedChatExecutionRuntimeLogger;
 }): Promise<void> {
   if (hasHostedAgentPauseStopped(input.lifecycleAdapter)) return;
-  // The user only sees a fixed message; keep the control-plane response for logs.
-  const rejection = input.error instanceof ControlPlaneResponseError
-    ? input.error.detail
-    : input.error instanceof AppendConversationRunEventsError
-    ? input.error.message
-    : undefined;
+  // The user only sees a fixed message; logs get the operation, status and
+  // problem slug, never the response body.
+  const rejection = describeControlPlaneRejection(input.error);
   if (rejection) {
     input.logger?.warn("Control-plane request rejected", {
       conversationId: input.conversationId,
       runId: input.runId,
-      error: rejection,
+      ...rejection,
     });
   }
   await dispatchConversationHostedStreamErrorState(input.lifecycleAdapter, input.error, {

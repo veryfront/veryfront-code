@@ -12,6 +12,7 @@ import {
   type ConversationHostedTerminalRuntimeAdapter,
   type ConversationHostedTerminalStateInput,
   createConversationHostedTerminalAdapter,
+  describeControlPlaneRejection,
   dispatchConversationHostedStreamErrorState,
   dispatchConversationHostedTerminalState,
   resolveConversationHostedStreamErrorState,
@@ -413,6 +414,65 @@ describe("agent/conversation-hosted-terminal", () => {
         terminalErrorMessage: "The run's progress could not be saved. Try again.",
       },
     );
+  });
+
+  it("describes a rejected control-plane request for logs without its response body", () => {
+    const typedBody = JSON.stringify({
+      type: "https://api.example.com/problems/idempotency-conflict",
+      title: "Idempotency conflict",
+      detail: problemDetail,
+    });
+    assertEquals(
+      describeControlPlaneRejection(
+        new ControlPlaneResponseError(FINALIZE_CANONICAL_RUN_OPERATION, 409, typedBody),
+      ),
+      {
+        operation: FINALIZE_CANONICAL_RUN_OPERATION,
+        status: 409,
+        problemType: "idempotency-conflict",
+      },
+    );
+    assertEquals(
+      describeControlPlaneRejection(
+        new ControlPlaneResponseError("Read run lifecycle state", 502, "upstream said: secret"),
+      ),
+      { operation: "Read run lifecycle state", status: 502, problemType: null },
+    );
+    assertEquals(
+      describeControlPlaneRejection(
+        new ControlPlaneResponseError(
+          "Read run lifecycle state",
+          400,
+          JSON.stringify({ slug: "Do not repeat the request." }),
+        ),
+      ),
+      { operation: "Read run lifecycle state", status: 400, problemType: null },
+    );
+    assertEquals(
+      describeControlPlaneRejection(
+        new AppendConversationRunEventsError({
+          status: 409,
+          detail: problemDetail,
+          slug: "run-event-sequence-conflict",
+        }),
+      ),
+      {
+        operation: "Append conversation run events",
+        status: 409,
+        problemType: "run-event-sequence-conflict",
+      },
+    );
+    assertEquals(
+      describeControlPlaneRejection(
+        new AppendConversationRunEventsError({
+          status: 400,
+          detail: problemDetail,
+          slug: problemDetail,
+        }),
+      ),
+      { operation: "Append conversation run events", status: 400, problemType: null },
+    );
+    assertEquals(describeControlPlaneRejection(new Error(problemDetail)), null);
   });
 
   it("keeps an allowlisted context-window failure typed after the hosted stream boundary", () => {

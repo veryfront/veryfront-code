@@ -130,9 +130,19 @@ describe("agent/hosted-chat-execution-runtime finalize errors", () => {
       assert(!message.includes("Do not repeat"), `problem detail leaked: ${message}`);
       assertEquals(message, "The run could not be saved. Try again.");
       assertEquals(error?.code, "RUN_FINALIZE_FAILED");
+      const rejection = logged.find((entry) => entry.message === "Control-plane request rejected");
+      assertEquals(rejection?.metadata, {
+        conversationId: "conversation-1",
+        runId: canonicalId,
+        operation: "Finalize canonical durable run",
+        status: 409,
+        problemType: "idempotency-conflict",
+      });
+      const serializedLogs = JSON.stringify(logged);
+      assert(!serializedLogs.includes("Do not repeat"), `problem detail logged: ${serializedLogs}`);
       assert(
-        JSON.stringify(logged).includes("Do not repeat the request."),
-        "the control-plane body must stay available to logs",
+        !serializedLogs.includes("Idempotency conflict"),
+        `problem title logged: ${serializedLogs}`,
       );
     } finally {
       restoreMockFetch();

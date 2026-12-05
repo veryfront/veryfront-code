@@ -24,6 +24,36 @@ export class AppendConversationRunEventsError extends Error {
   }
 }
 
+const SAFE_PROBLEM_TYPE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * Returns a problem slug only when it is a short kebab-case identifier, so a
+ * free-text `slug` or `error` field can never carry problem detail into logs.
+ */
+export function toSafeProblemType(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 64) return null;
+  return SAFE_PROBLEM_TYPE.test(value) ? value : null;
+}
+
+/**
+ * Reads the problem slug from a control-plane response body: the `slug` field,
+ * or else the last path segment of the RFC 9457 `type` URI. Everything else in
+ * the body stays unread.
+ */
+export function parseControlPlaneProblemType(bodyText: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const { slug, type } = parsed as { slug?: unknown; type?: unknown };
+  const fromSlug = toSafeProblemType(slug);
+  if (fromSlug) return fromSlug;
+  return typeof type === "string" ? toSafeProblemType(type.split("/").pop()) : null;
+}
+
 /** Parsed append conversation run events problem details. */
 export interface ParsedAppendConversationRunEventsErrorBody {
   detail: string | null;
