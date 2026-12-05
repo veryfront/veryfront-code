@@ -3,8 +3,21 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { parseRunReadMemberV1 } from "./parser.ts";
 import type { CanonicalMemberV1 } from "./types.ts";
+import controls from "./resources/control-payload-schemas.json" with { type: "json" };
 
 const type = "com.veryfront.run.context.compacted";
+
+const preservedMessageIdsSchema = {
+  type: "array",
+  items: { type: "string", minLength: 1 },
+  maxItems: 1,
+  uniqueItems: true,
+};
+
+function definitionProperties(name: string): Record<string, unknown> {
+  const definitions = controls.$defs as Record<string, { properties?: Record<string, unknown> }>;
+  return definitions[name]?.properties ?? {};
+}
 
 function compacted(fields: Record<string, unknown>): CanonicalMemberV1 {
   return {
@@ -66,5 +79,15 @@ describe("canonical-v1 run context compaction", () => {
         TypeError,
       );
     }
+  });
+  it("declares the same preserved message ID bounds on code run compaction output", () => {
+    assertEquals(
+      definitionProperties("RunContextCompacted").preservedMessageIds,
+      preservedMessageIdsSchema,
+    );
+    assertEquals(
+      definitionProperties("CodeRunContextCompactedOutput").preservedMessageIds,
+      preservedMessageIdsSchema,
+    );
   });
 });
