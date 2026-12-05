@@ -554,6 +554,7 @@ async function transpileDocumentExtractionWorker(
         "upload-extraction-worker",
         "native-progress-extraction-worker",
         "native-extraction",
+        "pdfium-text-extraction",
         "native-extraction-process",
         "node-native-extraction-process",
       ]
