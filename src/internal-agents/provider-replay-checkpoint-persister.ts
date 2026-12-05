@@ -24,6 +24,9 @@ import {
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 
 const DEFAULT_PROVIDER_REPLAY_APPEND_TIMEOUT_MS = 15_000;
+const MAX_PROBLEM_BODY_CHARS = 4096;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PROBLEM_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type Fetch = typeof globalThis.fetch;
 
@@ -33,6 +36,8 @@ type Fetch = typeof globalThis.fetch;
 const NativeTextEncoder = TextEncoder;
 const apply = Reflect.apply;
 const jsonStringify = JSON.stringify;
+const jsonParse = JSON.parse;
+const regExpTest = RegExp.prototype.test;
 const stringTrim = String.prototype.trim;
 const textEncoderEncode = NativeTextEncoder.prototype.encode;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -233,6 +238,25 @@ function persistenceFailure(detail: string) {
   return DURABLE_RUN_EVENT_PERSISTENCE_FAILED.create({ detail });
 }
 
+/**
+ * Read the registered problem slug of an API rejection. The detail can carry
+ * request data, so only a slug-shaped identifier crosses the boundary.
+ */
+async function readProblemSlug(response: Response): Promise<string | undefined> {
+  try {
+    const text = await response.text();
+    if (text.length > MAX_PROBLEM_BODY_CHARS) return undefined;
+    const parsed: unknown = apply(jsonParse, JSON, [text]);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const slug = (parsed as { slug?: unknown }).slug;
+    return typeof slug === "string" && apply(regExpTest, PROBLEM_SLUG_PATTERN, [slug])
+      ? slug
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** True for the typed failures this module raises itself, which carry no payload. */
 function isPersistenceFailure(error: unknown): boolean {
   return typeof error === "object" && error !== null && "slug" in error &&
@@ -277,9 +301,16 @@ export function createRunScopedProviderReplayCheckpointPersister(input: {
     input.apiUrl,
   );
   const url = resolveApiUrl(`/runs/${encodeURIComponent(input.runId)}/events`);
+  // The API's append route accepts only the canonical run UUID. A public
+  // `run_<hex>` id would be rejected with a 400 after the model turn, so refuse
+  // it here with a cause that names the wrong identity.
+  const hasCanonicalRunId = apply(regExpTest, UUID_PATTERN, [canonicalRunId]) as boolean;
 
   return async (checkpoint, abortSignal) => {
     if (abortSignal?.aborted) throw getAbortReason(abortSignal);
+    if (!hasCanonicalRunId) {
+      throw persistenceFailure("Provider replay checkpoint append requires the canonical run UUID");
+    }
 
     // Copying the checkpoint can still run exotic member code — a Proxy trap
     // reached through `Reflect.ownKeys` or `getOwnPropertyDescriptor` — which
@@ -311,9 +342,10 @@ export function createRunScopedProviderReplayCheckpointPersister(input: {
       assertNativeRequestProcessing();
       const response = await fetchImpl(url, init);
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        const slug = await readProblemSlug(response);
         throw persistenceFailure(
-          `Provider replay checkpoint append failed with status ${response.status}`,
+          `Provider replay checkpoint append failed with status ${response.status}` +
+            (slug ? ` (${slug})` : ""),
         );
       }
       if (onAcknowledged) {

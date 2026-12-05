@@ -2157,7 +2157,8 @@ export class AgentStreamHandler extends BaseHandler {
         const persistProviderReplayCheckpoint = this.deps
           .createRunScopedProviderReplayCheckpointPersister?.({
             apiUrl: veryfrontApiUrl,
-            runId: runtimeInput.runId,
+            // The append route takes only the canonical run UUID, not the public id.
+            runId: projectEventPersistence?.canonicalRunId ?? currentRunId ?? runtimeInput.runId,
             runEventAppendToken,
           });
         const localTools = this.deps.getLocalTools?.(runtimeBaseAgent.id);
