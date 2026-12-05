@@ -592,6 +592,16 @@ function toOpenAIResponsesTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+/** Request shaping a provider applies on top of the OpenAI Responses format. */
+export type OpenAIResponsesRequestCapabilities = {
+  /**
+   * `false` applies no default reasoning: a request without `reasoning` sends
+   * no `reasoning` field, whatever the model id looks like. For providers that
+   * speak this wire format without being OpenAI.
+   */
+  readonly defaultReasoning?: boolean;
+};
+
 export function buildOpenAIResponsesRequest(
   modelId: string,
   providerName: string,
@@ -599,8 +609,11 @@ export function buildOpenAIResponsesRequest(
   stream: boolean,
   warnings: WarningCollector,
   fileUrlPolicy: RemoteFileUrlPolicy = {},
+  capabilities: OpenAIResponsesRequestCapabilities = {},
 ): OpenAIResponsesRequest {
-  const reasoning = resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
+  const reasoning = options.reasoning === undefined && capabilities.defaultReasoning === false
+    ? undefined
+    : resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
   const reasoningEnabled = reasoning !== undefined;
   const samplingRejected = rejectsOpenAISamplingParams(modelId);
   const dropSamplingParams = reasoningEnabled || samplingRejected;
