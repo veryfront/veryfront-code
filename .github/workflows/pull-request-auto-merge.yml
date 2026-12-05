@@ -7,9 +7,10 @@ name: Pull request auto-merge
 # checks again on the merge-group commit.
 #
 # A pull request is held (auto-merge off, and out of the queue) while it is a
-# draft, carries the `blocked` label, or its description states a merge order or
-# hold. Keep a pull request that must merge after another one in draft until its
-# pair has landed.
+# draft or carries the `blocked` label. The description is not read: only GitHub
+# state holds a pull request, so an edit can neither hold nor release one. Keep
+# a pull request that must merge after another one in draft, or label it
+# `blocked`, until its pair has landed.
 #
 # Only pull requests whose branch lives in this repository are handled: only
 # people with write access can push one. Fork pull requests are never armed and
@@ -23,7 +24,7 @@ name: Pull request auto-merge
 
 on:
   pull_request_target:
-    types: [opened, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, edited]
+    types: [opened, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
 
 permissions: {}
 
@@ -73,25 +74,12 @@ jobs:
           # Read the pull request now, not from the event: a later edit or label
           # may already have changed it.
           gh pr view "$PR" --repo "$GITHUB_REPOSITORY" \
-            --json state,isDraft,baseRefName,labels,body,autoMergeRequest > "$RUNNER_TEMP/pr.json"
+            --json state,isDraft,baseRefName,labels,autoMergeRequest > "$RUNNER_TEMP/pr.json"
           state="$(jq -r .state "$RUNNER_TEMP/pr.json")"
           base="$(jq -r .baseRefName "$RUNNER_TEMP/pr.json")"
           draft="$(jq -r .isDraft "$RUNNER_TEMP/pr.json")"
           blocked="$(jq -r '[.labels[].name] | index("blocked") != null' "$RUNNER_TEMP/pr.json")"
           armed="$(jq -r '.autoMergeRequest != null' "$RUNNER_TEMP/pr.json")"
-          # A hold is an explicit instruction, or a merge order or dependency that
-          # names another pull request ("depends on #123", "merges after
-          # veryfront-api#45", a /pull/ link). Ordinary prose such as "depends on
-          # zod" or "waits for the worker" is not one.
-          ref='(pr |pull request )?(https://github\.com/)?(([a-z0-9_.-]+/)?[a-z0-9_.-]+)?(#|/pull/)[0-9]+'
-          hold="(do not|don.t) (merge|queue)|merge order|required pair|on hold|hold (until|off|for now)|^[[:space:]]*hold[.!:]?[[:space:]]*$"
-          dependency="(merged?|merges|lands?|landed) (after|before|with)|blocked (by|on)|depends on|dependent on|wait(s|ing)? (for|on|until)"
-          held_by_body=false
-          if jq -r '.body // ""' "$RUNNER_TEMP/pr.json" \
-            | grep -qiE "($hold)|($dependency) $ref"; then
-            held_by_body=true
-          fi
-
           if [ "$state" != OPEN ] || [ "$base" != main ]; then
             echo "Pull request #$PR is $state against $base; nothing to do."
             exit 0
@@ -100,7 +88,6 @@ jobs:
           reason=""
           [ "$draft" = true ] && reason="it is a draft"
           [ "$blocked" = true ] && reason="it has the blocked label"
-          [ "$held_by_body" = true ] && reason="its description states a merge order or hold"
 
           if [ -n "$reason" ]; then
             if [ "$armed" = true ]; then
