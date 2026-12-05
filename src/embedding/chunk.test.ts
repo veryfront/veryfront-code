@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { chunk, chunkWithOffsets, chunkWithPageMarkers } from "./chunk.ts";
+import { chunk, chunkWithOffsets, chunkWithPageMarkers, chunkWithPages } from "./chunk.ts";
 
 describe("embedding/chunk", () => {
   it("returns the whole text as one chunk when within maxChars", async () => {
@@ -161,6 +161,51 @@ describe("embedding/chunk", () => {
           await chunkWithOffsets(text, options),
         );
       }
+    });
+
+    it("records each chunk's page while keeping content on its source span", async () => {
+      const text = pdfText([40, 800, 30]);
+      const parts = await chunkWithPages(text);
+      assert(parts.length >= 4);
+      for (const [index, part] of parts.entries()) {
+        assertEquals(part.content, text.slice(part.startOffset, part.endOffset));
+        assert(part.pageText.length <= 2_000, `chunk ${index} is ${part.pageText.length}`);
+        assertCitesItsPages(part.pageText.trimStart(), index);
+        assertEquals(part.page, Number(/^<!-- page (\d+) -->/.exec(part.pageText.trimStart())![1]));
+      }
+    });
+
+    it("does not throw on text with a very large number of page markers", async () => {
+      // A spread of this many values into Math.max exceeds the engine's argument limit.
+      const text = Array.from({ length: 200_000 }, (_, i) => `<!-- page ${i + 1} -->`).join("\n");
+      const parts = await chunkWithPages(text);
+      assert(parts.length > 1);
+      for (const part of parts) assert(part.pageText.length <= 2_000);
+    });
+
+    it("treats a page number longer than six digits as plain text", async () => {
+      // A marker this long would shrink the chunk budget to one character.
+      const huge = `<!-- page ${"9".repeat(2_000)} -->`;
+      const text = `${huge}\n\n${pageText(1, 900)}`;
+      const parts = await chunkWithPages(text);
+      assertEquals(
+        parts.map(({ content, startOffset, endOffset }) => ({ content, startOffset, endOffset })),
+        await chunkWithOffsets(text),
+      );
+      assert(parts.length < 20, `expected a handful of chunks, got ${parts.length}`);
+      for (const part of parts) assertEquals(part.page, undefined);
+    });
+
+    it("reserves at most the longest six-digit prefix next to an oversized marker", async () => {
+      const text = `<!-- page ${"9".repeat(2_000)} -->\n\n<!-- page 999999 -->\n\n${
+        pageText(1, 900)
+      }`;
+      const parts = await chunkWithPages(text);
+      assert(parts.length < 20, `expected a handful of chunks, got ${parts.length}`);
+      // The reservation is at most 22 characters ("<!-- page 999999 -->\n\n"), so the
+      // text splits into a handful of chunks rather than one per character.
+      for (const part of parts) assert(part.pageText.length <= 2_000);
+      assertEquals(parts.at(-1)!.page, 999_999);
     });
 
     it("does not prefix text before the first page marker", async () => {

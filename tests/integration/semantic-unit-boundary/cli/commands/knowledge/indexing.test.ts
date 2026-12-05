@@ -633,6 +633,63 @@ it("repeated text chunks retain their actual canonical offsets", async () => {
   }
 });
 
+it("attributes every chunk of a long page to its page while content stays on its source span", async () => {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    const words = (page: number, count: number) =>
+      Array.from({ length: count }, (_, i) => `p${page}w${i}`).join(" ");
+    // Page 2 is about 5,000 characters, longer than the 2,000-character chunk limit.
+    const source = "---\ntype: Topic\n---\n" +
+      [40, 800, 30].map((count, i) => `\n\n<!-- page ${i + 1} -->\n\n${words(i + 1, count)}`)
+        .join("");
+    await Deno.writeTextFile(localPath, source);
+    const currentPublished = await publishedForLocalPath(localPath);
+    let embedded: string[] = [];
+    let chunks: Array<{
+      content: string;
+      start_offset: number;
+      end_offset: number;
+      metadata: { page?: number };
+    }> = [];
+    const client = createMockClient({
+      post: async (_path, payload) => {
+        const body = JSON.parse(JSON.stringify(payload));
+        chunks = body.chunks;
+        return { ...currentPublished, indexed_chunk_count: chunks.length, model: body.model };
+      },
+    });
+    await indexKnowledgeDocument({
+      client,
+      projectSlug: "project",
+      branch: "preview",
+      published: currentPublished,
+      localPath,
+      embedder: embedder((texts) => {
+        embedded = texts;
+      }),
+    });
+    const page2 = chunks.filter((item) => item.content.includes("p2w"));
+    assertEquals(page2.length >= 3, true, `page 2 spans ${page2.length} chunks`);
+    for (const [index, item] of chunks.entries()) {
+      assertEquals(source.slice(item.start_offset, item.end_offset), item.content);
+      const firstWord = /\bp(\d+)w\d+\b/.exec(item.content);
+      const firstMarker = /<!-- page (\d+) -->/.exec(item.content);
+      const startsOnMarker = firstMarker !== null &&
+        (firstWord === null || firstMarker.index < firstWord.index);
+      const page = Number(startsOnMarker ? firstMarker![1] : firstWord![1]);
+      assertEquals(item.metadata.page, page, `chunk ${index} page`);
+      assertEquals(
+        embedded[index]!.trimStart().startsWith(`<!-- page ${page} -->`),
+        true,
+        `chunk ${index} embedded text must name page ${page}`,
+      );
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 it("publishes more than one embedding batch as one complete canonical index with exact offsets", async () => {
   const root = await makeTempDir();
   try {

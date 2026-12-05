@@ -25,13 +25,18 @@ export async function chunk(text: string, options?: ChunkOptions): Promise<strin
   return (await chunkWithPageMarkers(text, options)).map((part) => part.content);
 }
 
-/** Marks the start of a page in extracted document text, for example `<!-- page 3 -->`. */
-const PAGE_MARKER_PATTERN = /<!-- page \d+ -->/g;
-const LEADING_PAGE_MARKER_PATTERN = /^\s*<!-- page \d+ -->/;
+/**
+ * Marks the start of a page in extracted document text, for example `<!-- page 3 -->`.
+ * Page numbers longer than {@link MAX_PAGE_NUMBER_DIGITS} digits are plain text, which
+ * bounds the prefix a chunk can carry.
+ */
+const MAX_PAGE_NUMBER_DIGITS = 6;
+const PAGE_MARKER_PATTERN = new RegExp(`<!-- page (\\d{1,${MAX_PAGE_NUMBER_DIGITS}}) -->`, "g");
 const PAGE_MARKER_PREFIX_SEPARATOR = "\n\n";
 
 interface PageMarker {
   marker: string;
+  page: number;
   offset: number;
 }
 
@@ -60,35 +65,51 @@ export async function chunkWithOffsets(
   );
 }
 
+/** A source chunk with the page it starts on, from `<!-- page N -->` markers. */
+export interface PagedTextChunk extends PositionedTextChunk {
+  /** The page of the chunk's first non-whitespace character. Undefined before the first marker. */
+  page?: number;
+  /**
+   * The chunk content, prefixed with `<!-- page N -->\n\n` when the chunk starts mid-page.
+   * Equal to `content` when the chunk starts with its marker or has no page.
+   */
+  pageText: string;
+}
+
 /**
- * Splits text like {@link chunkWithOffsets}, keeping page citations on every chunk.
+ * Splits text like {@link chunkWithOffsets} and records the page each chunk starts on.
  *
  * Extracted documents mark each page with `<!-- page N -->`. A page longer than
- * `maxChars` is split into several chunks, and only the first of them would
- * contain the marker. Every chunk that starts mid-page therefore gets the active
- * marker prepended as `<!-- page N -->\n\n`, unless it already starts with one.
+ * `maxChars` is split into several chunks, and only the first of them contains
+ * the marker. For every chunk, `content` stays the exact source span between
+ * `startOffset` and `endOffset`, `page` names the page the chunk starts on, and
+ * `pageText` adds the active marker in front of a chunk that starts mid-page.
  *
- * The prefix counts against `maxChars`: the text is split with the limit reduced
- * by the longest prefix, so prefixed chunks stay within `maxChars`. When
- * `maxChars` is too small to hold a prefix plus one character, each chunk keeps
- * at least one character and the prefix may overrun the limit.
+ * The prefix counts against `maxChars`: when the text has markers it is split
+ * with the limit reduced by the longest prefix, so `pageText` stays within
+ * `maxChars`. Page numbers have at most 6 digits, so the reduction is at most 22
+ * characters. Only a `maxChars` too small to hold a prefix plus one character
+ * lets `pageText` overrun the limit.
  *
- * Offsets always point at the chunk's span in the source text; they never cover
- * the prefix, so a prefixed chunk's content is longer than its source span.
  * Text without page markers is chunked exactly as {@link chunkWithOffsets} does.
  */
-export async function chunkWithPageMarkers(
+export async function chunkWithPages(
   text: string,
   options?: ChunkOptions,
-): Promise<PositionedTextChunk[]> {
+): Promise<PagedTextChunk[]> {
   const markers = findPageMarkers(text);
-  if (markers.length === 0) return chunkWithOffsets(text, options);
+  if (markers.length === 0) {
+    return (await chunkWithOffsets(text, options)).map((part) => ({
+      ...part,
+      pageText: part.content,
+    }));
+  }
 
   const maxChars = options?.maxChars ?? DEFAULT_CHUNK_MAX_CHARS;
   const overlap = options?.overlap ?? DEFAULT_CHUNK_OVERLAP;
-  const prefixReserve = Math.max(...markers.map((m) => m.marker.length)) +
-    PAGE_MARKER_PREFIX_SEPARATOR.length;
-  const budget = Math.max(1, maxChars - prefixReserve);
+  let longestMarker = 0;
+  for (const marker of markers) longestMarker = Math.max(longestMarker, marker.marker.length);
+  const budget = Math.max(1, maxChars - longestMarker - PAGE_MARKER_PREFIX_SEPARATOR.length);
   // An overlap as long as the chunk would carry whole chunks forward and grow them.
   const budgetOverlap = Math.max(0, Math.min(overlap, budget - 1));
   const parts = splitRecursive(
@@ -100,21 +121,42 @@ export async function chunkWithPageMarkers(
   );
 
   return parts.map((part) => {
-    if (LEADING_PAGE_MARKER_PATTERN.test(part.content)) return part;
-    const active = activePageMarker(markers, part.startOffset);
-    if (!active) return part;
-    return { ...part, content: active.marker + PAGE_MARKER_PREFIX_SEPARATOR + part.content };
+    const firstText = part.startOffset + part.content.length - part.content.trimStart().length;
+    const active = activePageMarker(markers, firstText);
+    if (!active) return { ...part, pageText: part.content };
+    const pageText = active.offset === firstText
+      ? part.content
+      : active.marker + PAGE_MARKER_PREFIX_SEPARATOR + part.content;
+    return { ...part, page: active.page, pageText };
   });
 }
 
-function findPageMarkers(text: string): PageMarker[] {
-  return [...text.matchAll(PAGE_MARKER_PATTERN)].map((match) => ({
-    marker: match[0],
-    offset: match.index,
+/**
+ * Splits text like {@link chunkWithPages} and returns `pageText` as each chunk's content.
+ *
+ * Offsets point at the chunk's span in the source text and never cover the
+ * prefix, so a prefixed chunk's content is longer than its source span.
+ */
+export async function chunkWithPageMarkers(
+  text: string,
+  options?: ChunkOptions,
+): Promise<PositionedTextChunk[]> {
+  return (await chunkWithPages(text, options)).map(({ pageText, startOffset, endOffset }) => ({
+    content: pageText,
+    startOffset,
+    endOffset,
   }));
 }
 
-/** Returns the last marker that starts before `offset`, or undefined before the first page. */
+function findPageMarkers(text: string): PageMarker[] {
+  const markers: PageMarker[] = [];
+  for (const match of text.matchAll(PAGE_MARKER_PATTERN)) {
+    markers.push({ marker: match[0], page: Number(match[1]), offset: match.index });
+  }
+  return markers;
+}
+
+/** Returns the last marker that starts at or before `offset`, or undefined before the first page. */
 function activePageMarker(markers: PageMarker[], offset: number): PageMarker | undefined {
   let low = 0;
   let high = markers.length - 1;
@@ -122,7 +164,7 @@ function activePageMarker(markers: PageMarker[], offset: number): PageMarker | u
   while (low <= high) {
     const mid = (low + high) >> 1;
     const candidate = markers[mid]!;
-    if (candidate.offset < offset) {
+    if (candidate.offset <= offset) {
       found = candidate;
       low = mid + 1;
     } else {
