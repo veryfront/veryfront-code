@@ -50,6 +50,14 @@ describe("loadDocumentExtractorWithInstallHint", () => {
     assertStrictEquals((error as Error).cause, missing);
   });
 
+  it("formats the pinned spec with the project's package manager by default", async () => {
+    const error = await assertRejects(() =>
+      loadDocumentExtractorWithInstallHint(failingLoad(missingPackage(PACKAGE)))
+    );
+    const { formatInstallCommand } = await import("veryfront/extensions");
+    assertStringIncludes((error as Error).message, formatInstallCommand(PINNED));
+  });
+
   it("passes a broken dependency inside the installed extension through unchanged", async () => {
     const broken = missingPackage("jose");
     const error = await assertRejects(() =>
