@@ -371,7 +371,8 @@ describe("text-generation-runtime-message-converter", () => {
         Error,
       ) as Error;
       assertStringIncludes(error.message, "screenshot.png");
-      assertStringIncludes(error.message, "localhost");
+      assertStringIncludes(error.message, "loopback");
+      assertEquals(error.message.includes("localhost"), false, error.message);
     });
 
     it("keeps a loopback attachment for a runtime that fetches from this machine", () => {
