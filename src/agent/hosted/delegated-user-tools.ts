@@ -25,8 +25,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { type HostToolSet, tool, type ToolExecutionContext } from "#veryfront/tool";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
-import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
-import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
+import type { ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import { hasProjectIdentityControlCharacters } from "#veryfront/utils/project-identity.ts";
 
@@ -36,17 +35,28 @@ import {
   normalizeAgentProjectIdentity,
   normalizeAgentProjectReference,
 } from "../project/context.ts";
+import { delegatedResponseStatus } from "./delegated-user-credential.ts";
 import {
-  delegatedResponseStatus,
-  type HostedDelegatedUserApiClient,
-  isToolCallIdHeaderValue,
-} from "./delegated-user-credential.ts";
+  callWithApproval,
+  type DelegatedApprovalClock,
+  type DelegatedApprovalDescription,
+} from "./delegated-user-approval.ts";
+import {
+  type DelegatedJson,
+  getJson,
+  type HostedDelegatedUserApi,
+  ownValue,
+  readAppliedBody,
+  sendWrite,
+  writeFailure,
+} from "./delegated-user-http.ts";
 
-/** The part of the delegated API client the tools use. */
-export type HostedDelegatedUserApi = Pick<
-  HostedDelegatedUserApiClient,
-  "request" | "sendJson" | "capabilities" | "runId"
->;
+export type { HostedDelegatedUserApi } from "./delegated-user-http.ts";
+export {
+  HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+  HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
+  HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+} from "./delegated-user-approval.ts";
 
 /**
  * The delegated read tools, one per phase 1 capability of the grant. An agent
@@ -78,56 +88,6 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_agent_create",
 ] as const;
 
-/**
- * The API's own card lifetime, used when it names no expiry. The wait never
- * runs past this long after the card opened, whatever `expires_at` says, so
- * the run's tool deadline below stays bounded.
- */
-const APPROVAL_DEFAULT_DECISION_MS = 10 * 60_000;
-/** Reads past the card's expiry, so the API can write `expired` on read and clocks may differ. */
-const APPROVAL_EXPIRY_GRACE_MS = 15_000;
-/**
- * Once the person approved, the action runs. The API reports an execution it
- * never recorded as `unknown` after 5 minutes, so the wait ends after that.
- */
-const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
-/** Room for the create request and the last status read around the wait. */
-const APPROVAL_REQUEST_ALLOWANCE_MS = 2 * 60_000;
-
-/**
- * Absolute tool-running cap for a tool that waits on an approval card: the
- * card's longest life, the read grace, the post-approval execution allowance
- * and room for the requests. The tool ends its own wait before this; the
- * cap is the run's backstop under strict stream lifecycle deadlines, where
- * the general tool cap (5 minutes by default) would end the run, and cancel
- * the card, while the person is still deciding.
- */
-export const HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS = APPROVAL_DEFAULT_DECISION_MS +
-  APPROVAL_EXPIRY_GRACE_MS + APPROVAL_EXECUTION_WAIT_MS + APPROVAL_REQUEST_ALLOWANCE_MS;
-
-/**
- * Waits up to the card's expiry, so the run's tool deadline must allow it.
- * Hosted runs offer each platform tool under its bare name and its
- * `veryfront__` name (the only one left when a project tool takes the bare
- * name), so both are listed.
- */
-export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
-  "user_agent_create",
-  "veryfront__user_agent_create",
-] as const;
-
-/** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
-export const HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME: Readonly<
-  Record<string, number>
-> = Object.freeze(
-  Object.fromEntries(
-    HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES.map((name) => [
-      name,
-      HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
-    ]),
-  ),
-);
-
 /** Clock and timer of the approval wait. Tests replace them. */
 export type HostedDelegatedUserToolsOptions = {
   now?: () => number;
@@ -139,14 +99,10 @@ export type HostedDelegatedUserToolName =
   | typeof HOSTED_DELEGATED_USER_TOOL_NAMES[number]
   | typeof HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES[number];
 
-/** A JSON body larger than this is refused instead of truncated into invalid JSON. */
-const MAX_RESPONSE_BYTES = 512 * 1024;
 const MAX_PAGE_SIZE = 100;
 const MAX_SCHEDULE_PAGE_SIZE = 200;
 const MAX_PROJECT_NAME_CHARS = 255;
 const MAX_PROJECT_DESCRIPTION_CHARS = 2000;
-/** A refusal body is read only for its `detail`. */
-const MAX_REFUSAL_BYTES = 16 * 1024;
 const MAX_REFERENCE_CHARS = 256;
 const MAX_SEARCH_CHARS = 200;
 const MAX_CURSOR_CHARS = 2048;
@@ -182,16 +138,6 @@ function buildPath(path: string, query: Record<string, QueryValue> = {}): string
   return serialized ? `${path}?${serialized}` : path;
 }
 
-function cancelWithoutWaiting(response: Response): void {
-  let cancellation: Promise<void> | undefined;
-  try {
-    cancellation = response.body?.cancel();
-  } catch {
-    // The body is locked or already closed.
-  }
-  void cancellation?.catch(() => undefined);
-}
-
 /** A failure the model can act on. It names the status, never a header or a credential. */
 function apiFailure(status: number): Error {
   if (status === 401 || status === 403) {
@@ -208,37 +154,6 @@ function apiFailure(status: number): Error {
   return new Error(`The Veryfront API request failed (${status}).`);
 }
 
-type DelegatedJson = { status: number; body: unknown };
-
-/** GET one API path as the person and parse its JSON body. Non-2xx statuses are returned. */
-async function getJson(
-  api: HostedDelegatedUserApi,
-  path: string,
-  abortSignal: AbortSignal | undefined,
-): Promise<DelegatedJson> {
-  const response = await api.request(path, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    ...(abortSignal ? { signal: abortSignal } : {}),
-  });
-  const status = delegatedResponseStatus(response);
-  if (status < 200 || status > 299) {
-    cancelWithoutWaiting(response);
-    return { status, body: undefined };
-  }
-  const prefix = await readResponseTextPrefix(response, MAX_RESPONSE_BYTES, abortSignal);
-  if (prefix.truncated) {
-    throw new Error(
-      "The Veryfront API response is too large to return. Ask for fewer items with limit.",
-    );
-  }
-  try {
-    return { status, body: JSON.parse(prefix.text) as unknown };
-  } catch {
-    throw new Error("The Veryfront API response was not valid JSON.");
-  }
-}
-
 async function readJson(
   api: HostedDelegatedUserApi,
   path: string,
@@ -247,135 +162,6 @@ async function readJson(
   const result = await getJson(api, path, context?.abortSignal);
   if (result.status < 200 || result.status > 299) throw apiFailure(result.status);
   return result.body;
-}
-
-/**
- * The API's own words for a delegated refusal, matched to say plainly why a
- * change did not happen. The API names the refusal only in `detail`.
- */
-const WRITE_REFUSALS: ReadonlyArray<[prefix: string, message: string]> = [
-  [
-    "This route is not available to a delegated grant",
-    "Veryfront does not let the agent make this change for the person yet (403). Nothing changed. The person can make it themselves in Studio.",
-  ],
-  [
-    "Delegated write capabilities are not enabled",
-    "Changes by the agent on the person's behalf are turned off in Veryfront right now (403). Nothing changed. The person can make it themselves in Studio.",
-  ],
-  [
-    "This delegated grant does not carry",
-    "The agent was not given this action in this chat (403). Nothing changed. The person can make it themselves in Studio.",
-  ],
-  [
-    "This request body is not one",
-    "Veryfront refused the request because the agent may not send these fields (403). Nothing changed.",
-  ],
-];
-
-/** A refusal's problem body, read only for its own fields, or undefined. */
-async function readRefusalProblem(
-  response: Response,
-  abortSignal: AbortSignal | undefined,
-): Promise<unknown> {
-  try {
-    const prefix = await readResponseTextPrefix(response, MAX_REFUSAL_BYTES, abortSignal);
-    if (prefix.truncated) return undefined;
-    return JSON.parse(prefix.text) as unknown;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A refused change (403), told plainly from the API's `detail`. */
-function forbiddenWriteFailure(problem: unknown): Error {
-  const detail = ownValue(problem, "detail");
-  const known = typeof detail === "string"
-    ? WRITE_REFUSALS.find(([prefix]) => detail.startsWith(prefix))
-    : undefined;
-  return new Error(
-    known?.[1] ??
-      "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
-  );
-}
-
-/**
- * A failed change, for the model. It says whether anything changed and never
- * echoes the API body, a header or a credential.
- */
-async function writeFailure(
-  response: Response,
-  abortSignal: AbortSignal | undefined,
-): Promise<Error> {
-  const status = delegatedResponseStatus(response);
-  if (status === 403) {
-    return forbiddenWriteFailure(await readRefusalProblem(response, abortSignal));
-  }
-  cancelWithoutWaiting(response);
-  if (status === 401) {
-    return new Error(
-      "The agent can no longer act for the person in this chat (401). Nothing changed.",
-    );
-  }
-  if (status === 404) {
-    return new Error("The Veryfront API found nothing for this reference (404). Nothing changed.");
-  }
-  if (status === 400 || status === 409 || status === 422) {
-    return new Error(
-      `The Veryfront API rejected this change (${status}). Check the input. Nothing changed.`,
-    );
-  }
-  if (status === 429) {
-    return new Error(
-      "The Veryfront API rate limit was reached (429). Nothing changed. Try again later.",
-    );
-  }
-  return new Error(
-    `The Veryfront API request failed (${status}). The change may or may not have been applied: read it back before you try again.`,
-  );
-}
-
-/** Send one JSON change as the person and return the API's answer, whatever its status. */
-async function sendWrite(
-  api: HostedDelegatedUserApi,
-  path: string,
-  method: "POST" | "PATCH",
-  body: Record<string, unknown>,
-  context: ToolExecutionContext | undefined,
-  idempotencyKey?: string,
-  toolCallId?: string,
-): Promise<Response> {
-  const abortSignal = context?.abortSignal;
-  try {
-    return await api.sendJson(path, {
-      method,
-      body,
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-      ...(toolCallId === undefined ? {} : { toolCallId }),
-      ...(abortSignal ? { signal: abortSignal } : {}),
-    });
-  } catch (error) {
-    // A cancelled call keeps its own reason.
-    if (abortSignal?.aborted) throw error;
-    // The request may have reached the API before the connection failed, so
-    // the model must not assume nothing changed. The raw error is not echoed.
-    throw new Error(
-      "The Veryfront API did not answer this change. The change may or may not have been applied: read it back before you try again.",
-    );
-  }
-}
-
-/** The JSON body of an applied change. A body that cannot be returned does not undo it. */
-async function readAppliedBody(
-  response: Response,
-  abortSignal: AbortSignal | undefined,
-): Promise<unknown> {
-  try {
-    const prefix = await readResponseTextPrefix(response, MAX_RESPONSE_BYTES, abortSignal);
-    if (prefix.truncated || prefix.text.length === 0) return undefined;
-    return JSON.parse(prefix.text) as unknown;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Send one JSON change as the person and return the JSON body of a 2xx answer. */
@@ -715,108 +501,6 @@ const MAX_AGENT_SYSTEM_PROMPT_CHARS = 32_000;
 const MAX_AGENT_REFERENCES = 100;
 /** The API's agent id rule. */
 const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The problem slug of a delegated call that waits for the person's approval. */
-const APPROVAL_REQUIRED_SLUG = "approval-required";
-
-/** The first status read follows the card's opening by this long, and each wait doubles to the cap. */
-const APPROVAL_POLL_FIRST_MS = 1_000;
-const APPROVAL_POLL_MAX_MS = 10_000;
-/** After a 429, the next read waits this long. */
-const APPROVAL_POLL_RATE_LIMITED_MS = 30_000;
-
-/** Statuses after which the approval changes no more. */
-const APPROVAL_FINAL_STATUSES: ReadonlySet<string> = new Set([
-  "denied",
-  "expired",
-  "executed",
-  "failed",
-  "unknown",
-]);
-/** Statuses of an approval the person gave, whose action runs or is about to. */
-const APPROVAL_APPROVED_STATUSES: ReadonlySet<string> = new Set(["approved", "executing"]);
-
-type ApprovalOutcome =
-  | { status: "denied" | "expired" | "executed" | "failed" | "unknown"; result: unknown }
-  /** The status route stopped answering for this run: the outcome is not known. */
-  | { status: "lost"; approved: boolean }
-  /** The wait ran out while the action had been approved, or the card's state never settled. */
-  | { status: "timed_out"; approved: boolean };
-
-function parseInstantMs(value: unknown): number | undefined {
-  if (typeof value !== "string") return undefined;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : undefined;
-}
-
-type ApprovalWaitClock = {
-  now: () => number;
-  sleep: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
-};
-
-/**
- * Read the run's approval status route until the approval settles, the card
- * lapses or the wait runs out. Reads back off from 1 to 10 seconds, wait 30
- * seconds after a 429, and stop at once when the call is cancelled.
- */
-async function waitForApproval(
-  api: HostedDelegatedUserApi,
-  approvalId: string,
-  expiresAtMs: number | undefined,
-  context: ToolExecutionContext | undefined,
-  clock: ApprovalWaitClock,
-): Promise<ApprovalOutcome> {
-  const abortSignal = context?.abortSignal;
-  const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
-    encodeURIComponent(approvalId)
-  }`;
-  // A card never keeps the wait past the API's own lifetime, so the tool ends
-  // before the run's tool cap above.
-  const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
-  const capDecisionEnd = (ms: number | undefined) =>
-    ms === undefined ? undefined : Math.min(ms, latestDecisionEndsAtMs);
-  let decisionEndsAtMs = capDecisionEnd(expiresAtMs) ?? latestDecisionEndsAtMs;
-  let approvedAtMs: number | undefined;
-  let delayMs = APPROVAL_POLL_FIRST_MS;
-  for (;;) {
-    await clock.sleep(delayMs, abortSignal);
-    delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
-    let read: DelegatedJson | undefined;
-    try {
-      read = await getJson(api, path, abortSignal);
-    } catch (error) {
-      if (abortSignal?.aborted) throw error;
-      // A failed read is tried again until the wait runs out.
-      read = undefined;
-    }
-    if (read !== undefined && read.status >= 200 && read.status <= 299) {
-      const status = ownValue(read.body, "status");
-      if (typeof status === "string" && APPROVAL_FINAL_STATUSES.has(status)) {
-        return {
-          status: status as "denied" | "expired" | "executed" | "failed" | "unknown",
-          result: ownValue(read.body, "result"),
-        };
-      }
-      if (typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status)) {
-        approvedAtMs ??= clock.now();
-      }
-      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(read.body, "expires_at"))) ??
-        decisionEndsAtMs;
-    } else if (read?.status === 429) {
-      delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
-    } else if (read !== undefined && read.status >= 400 && read.status <= 499) {
-      // The grant ended, lost approvals.read, or the approval is not this run's.
-      return { status: "lost", approved: approvedAtMs !== undefined };
-    }
-    const now = clock.now();
-    // Once approved, the execution allowance runs from the approval, not the card's expiry.
-    const waitEndsAtMs = approvedAtMs === undefined
-      ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
-      : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
-    if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
-    delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
-  }
-}
 
 const getAgentCreateSchema = defineSchema((v) =>
   v.object({
@@ -884,74 +568,27 @@ function agentCreateUndo(): string {
   return "The agent cannot delete an agent. To undo, the person deletes it in Studio.";
 }
 
-function checkFirstFailure(reason: string): Error {
-  return new Error(
-    `${reason} The agent may or may not have been created: check the project's agents (or ask the person to check in Studio) before you try again.`,
-  );
-}
-
-/** What the model sees once the approval settled, timed out or could no longer be read. */
-function agentCreateOutcome(
+/** How `user_agent_create` names its request in what the model sees. */
+function describeAgentCreate(
   input: AgentCreateInput,
-  outcome: ApprovalOutcome,
-  toolName: string,
-): AgentCreateExecuted | ToolApprovalRefusal {
+): DelegatedApprovalDescription<AgentCreateExecuted> {
   const target = `the agent "${input.id}" in project ${input.project_reference}`;
-  if (outcome.status === "denied") {
-    const refusal = createToolApprovalRefusal(toolName, "denied");
-    return {
-      ...refusal,
-      message: `The person denied creating ${target}. Nothing was created. ${NO_RETRY}`,
-    };
-  }
-  if (outcome.status === "expired") {
-    const refusal = createToolApprovalRefusal(toolName, "expired");
-    return {
-      ...refusal,
-      message:
-        `The approval for ${target} expired before the person decided. Nothing was created. ${NO_RETRY}`,
-    };
-  }
-  if (outcome.status === "executed" || outcome.status === "failed") {
-    const httpStatus = ownValue(outcome.result, "http_status");
-    if (
-      outcome.status === "executed" && typeof httpStatus === "number" && httpStatus >= 200 &&
-      httpStatus <= 299
-    ) {
-      return {
-        status: "executed",
-        changed: `Created ${target} after the person approved it.`,
-        undo: agentCreateUndo(),
-        agent: ownValue(outcome.result, "body"),
-      };
-    }
-    if (typeof httpStatus === "number" && httpStatus >= 400 && httpStatus <= 499) {
-      throw checkFirstFailure(
-        `The person approved creating ${target}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not created.`,
-      );
-    }
-    throw checkFirstFailure(
-      `The person approved creating ${target}, but Veryfront did not record that it succeeded.`,
-    );
-  }
-  if (outcome.status === "unknown") {
-    throw checkFirstFailure(
-      `The person approved creating ${target}, but Veryfront does not know whether it ran.`,
-    );
-  }
-  if (outcome.status === "lost") {
-    throw checkFirstFailure(
-      `The agent can no longer follow the approval for ${target}${
-        outcome.approved ? " after the person approved it" : ""
-      }.`,
-    );
-  }
-  if (outcome.status === "timed_out" && outcome.approved) {
-    throw checkFirstFailure(
-      `The person approved creating ${target}, but it did not finish in time.`,
-    );
-  }
-  throw checkFirstFailure(`The approval for ${target} did not settle in time.`);
+  return {
+    target,
+    action: `creating ${target}`,
+    done: "created",
+    checkFirst:
+      "The agent may or may not have been created: check the project's agents (or ask the person to check in Studio) before you try again.",
+    noRetry: NO_RETRY,
+    executed: (agent, approved) => ({
+      status: "executed",
+      changed: approved
+        ? `Created ${target} after the person approved it.`
+        : `Created the agent "${input.id}" in project ${input.project_reference}.`,
+      undo: agentCreateUndo(),
+      agent,
+    }),
+  };
 }
 
 /**
@@ -959,59 +596,25 @@ function agentCreateOutcome(
  * request on a card and answers `approval-required`; the tool then waits for
  * the decision and the action's result on the run's approval status route.
  */
-async function createAgentWithApproval(
+function createAgentWithApproval(
   api: HostedDelegatedUserApi,
   input: AgentCreateInput,
   context: ToolExecutionContext | undefined,
-  clock: ApprovalWaitClock,
+  clock: DelegatedApprovalClock,
   toolName: string,
 ): Promise<AgentCreateExecuted | ToolApprovalRefusal> {
-  const abortSignal = context?.abortSignal;
   const project = requirePathSegment(input.project_reference, "project_reference");
   // The keys of the createAgent contract this tool offers, nothing else.
   const body: Record<string, unknown> = {};
   for (const key of AGENT_CREATE_BODY_KEYS) {
     if (input[key] !== undefined) body[key] = input[key];
   }
-  const toolCallId = context?.toolCallId;
-  // One Idempotency-Key per request, kept across the 401 retry.
-  const response = await sendWrite(
+  return callWithApproval(
     api,
-    `/projects/${project}/agents`,
-    "POST",
-    body,
-    context,
-    crypto.randomUUID(),
-    // The header names the call; an id it cannot carry is left out, not refused.
-    isToolCallIdHeaderValue(toolCallId) ? toolCallId : undefined,
+    { method: "POST", path: `/projects/${project}/agents`, body },
+    describeAgentCreate(input),
+    { context, clock, toolName },
   );
-  const status = delegatedResponseStatus(response);
-  if (status >= 200 && status <= 299) {
-    // Veryfront ran it without a card.
-    return {
-      status: "executed",
-      changed: `Created the agent "${input.id}" in project ${input.project_reference}.`,
-      undo: agentCreateUndo(),
-      agent: await readAppliedBody(response, abortSignal),
-    };
-  }
-  if (status !== 403) throw await writeFailure(response, abortSignal);
-  const problem = await readRefusalProblem(response, abortSignal);
-  const approvalId = ownValue(problem, "approval_id");
-  if (
-    ownValue(problem, "slug") !== APPROVAL_REQUIRED_SLUG || typeof approvalId !== "string" ||
-    !UUID_PATTERN.test(approvalId)
-  ) {
-    throw forbiddenWriteFailure(problem);
-  }
-  const outcome = await waitForApproval(
-    api,
-    approvalId,
-    parseInstantMs(ownValue(problem, "expires_at")),
-    context,
-    clock,
-  );
-  return agentCreateOutcome(input, outcome, toolName);
 }
 
 /**
@@ -1181,7 +784,7 @@ function createCapabilityTools(
 
   // The wait reads the approval with approvals.read, so the tool needs both.
   if (granted.has("agents.create") && granted.has("approvals.read")) {
-    const clock: ApprovalWaitClock = {
+    const clock: DelegatedApprovalClock = {
       now: options.now ?? Date.now,
       sleep: options.sleep ?? ((ms, signal) => sleep(ms, signal)),
     };
@@ -1378,12 +981,6 @@ function ownString(source: unknown, key: string): string | undefined {
   return descriptor && "value" in descriptor && typeof descriptor.value === "string"
     ? descriptor.value
     : undefined;
-}
-
-function ownValue(source: unknown, key: string): unknown {
-  if (typeof source !== "object" || source === null || Array.isArray(source)) return undefined;
-  const descriptor = Object.getOwnPropertyDescriptor(source, key);
-  return descriptor && "value" in descriptor ? descriptor.value : undefined;
 }
 
 function projectIdentity(project: unknown): ConfirmedAgentProjectContextSwitch | null {

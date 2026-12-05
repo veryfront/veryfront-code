@@ -1,0 +1,334 @@
+/**
+ * A delegated change that may wait on the person's approval card.
+ *
+ * The API answers `approval-required` and shows the person a card for the
+ * exact request. `callWithApproval` then reads the run's approval status route
+ * until the person decides, the card lapses or the action settles, and maps
+ * the outcome to what the model sees. It never treats chat text as an approval.
+ *
+ * The long-running tool names and their caps for the run's stream watchdog
+ * live here too, since the wait is what makes those tools long-running.
+ *
+ * @module agent/hosted/delegated-user-approval
+ */
+
+import type { ToolExecutionContext } from "#veryfront/tool";
+import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
+
+import { delegatedResponseStatus, isToolCallIdHeaderValue } from "./delegated-user-credential.ts";
+import {
+  type DelegatedJson,
+  forbiddenWriteFailure,
+  getJson,
+  type HostedDelegatedUserApi,
+  ownValue,
+  readAppliedBody,
+  readRefusalProblem,
+  sendWrite,
+  writeFailure,
+} from "./delegated-user-http.ts";
+
+/**
+ * The API's own card lifetime, used when it names no expiry. The wait never
+ * runs past this long after the card opened, whatever `expires_at` says, so
+ * the run's tool deadline below stays bounded.
+ */
+const APPROVAL_DEFAULT_DECISION_MS = 10 * 60_000;
+/** Reads past the card's expiry, so the API can write `expired` on read and clocks may differ. */
+const APPROVAL_EXPIRY_GRACE_MS = 15_000;
+/**
+ * Once the person approved, the action runs. The API reports an execution it
+ * never recorded as `unknown` after 5 minutes, so the wait ends after that.
+ */
+const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
+/** Room for the create request and the last status read around the wait. */
+const APPROVAL_REQUEST_ALLOWANCE_MS = 2 * 60_000;
+
+/**
+ * Absolute tool-running cap for a tool that waits on an approval card: the
+ * card's longest life, the read grace, the post-approval execution allowance
+ * and room for the requests. The tool ends its own wait before this; the
+ * cap is the run's backstop under strict stream lifecycle deadlines, where
+ * the general tool cap (5 minutes by default) would end the run, and cancel
+ * the card, while the person is still deciding.
+ */
+export const HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS = APPROVAL_DEFAULT_DECISION_MS +
+  APPROVAL_EXPIRY_GRACE_MS + APPROVAL_EXECUTION_WAIT_MS + APPROVAL_REQUEST_ALLOWANCE_MS;
+
+/**
+ * Waits up to the card's expiry, so the run's tool deadline must allow it.
+ * Hosted runs offer each platform tool under its bare name and its
+ * `veryfront__` name (the only one left when a project tool takes the bare
+ * name), so both are listed.
+ */
+export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
+  "user_agent_create",
+  "veryfront__user_agent_create",
+] as const;
+
+/** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
+export const HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME: Readonly<
+  Record<string, number>
+> = Object.freeze(
+  Object.fromEntries(
+    HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES.map((name) => [
+      name,
+      HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+    ]),
+  ),
+);
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The problem slug of a delegated call that waits for the person's approval. */
+const APPROVAL_REQUIRED_SLUG = "approval-required";
+
+/** The first status read follows the card's opening by this long, and each wait doubles to the cap. */
+const APPROVAL_POLL_FIRST_MS = 1_000;
+const APPROVAL_POLL_MAX_MS = 10_000;
+/** After a 429, the next read waits this long. */
+const APPROVAL_POLL_RATE_LIMITED_MS = 30_000;
+
+/** Statuses after which the approval changes no more. */
+const APPROVAL_FINAL_STATUSES: ReadonlySet<string> = new Set([
+  "denied",
+  "expired",
+  "executed",
+  "failed",
+  "unknown",
+]);
+/** Statuses of an approval the person gave, whose action runs or is about to. */
+const APPROVAL_APPROVED_STATUSES: ReadonlySet<string> = new Set(["approved", "executing"]);
+
+type ApprovalOutcome =
+  | { status: "denied" | "expired" | "executed" | "failed" | "unknown"; result: unknown }
+  /** The status route stopped answering for this run: the outcome is not known. */
+  | { status: "lost"; approved: boolean }
+  /** The wait ran out while the action had been approved, or the card's state never settled. */
+  | { status: "timed_out"; approved: boolean };
+
+function parseInstantMs(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** Clock and timer of the approval wait. Tests replace them. */
+export type DelegatedApprovalClock = {
+  now: () => number;
+  sleep: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+};
+
+/**
+ * Read the run's approval status route until the approval settles, the card
+ * lapses or the wait runs out. Reads back off from 1 to 10 seconds, wait 30
+ * seconds after a 429, and stop at once when the call is cancelled.
+ */
+async function waitForApproval(
+  api: HostedDelegatedUserApi,
+  approvalId: string,
+  expiresAtMs: number | undefined,
+  context: ToolExecutionContext | undefined,
+  clock: DelegatedApprovalClock,
+): Promise<ApprovalOutcome> {
+  const abortSignal = context?.abortSignal;
+  const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
+    encodeURIComponent(approvalId)
+  }`;
+  // A card never keeps the wait past the API's own lifetime, so the tool ends
+  // before the run's tool cap above.
+  const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
+  const capDecisionEnd = (ms: number | undefined) =>
+    ms === undefined ? undefined : Math.min(ms, latestDecisionEndsAtMs);
+  let decisionEndsAtMs = capDecisionEnd(expiresAtMs) ?? latestDecisionEndsAtMs;
+  let approvedAtMs: number | undefined;
+  let delayMs = APPROVAL_POLL_FIRST_MS;
+  for (;;) {
+    await clock.sleep(delayMs, abortSignal);
+    delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
+    let read: DelegatedJson | undefined;
+    try {
+      read = await getJson(api, path, abortSignal);
+    } catch (error) {
+      if (abortSignal?.aborted) throw error;
+      // A failed read is tried again until the wait runs out.
+      read = undefined;
+    }
+    if (read !== undefined && read.status >= 200 && read.status <= 299) {
+      const status = ownValue(read.body, "status");
+      if (typeof status === "string" && APPROVAL_FINAL_STATUSES.has(status)) {
+        return {
+          status: status as "denied" | "expired" | "executed" | "failed" | "unknown",
+          result: ownValue(read.body, "result"),
+        };
+      }
+      if (typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status)) {
+        approvedAtMs ??= clock.now();
+      }
+      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(read.body, "expires_at"))) ??
+        decisionEndsAtMs;
+    } else if (read?.status === 429) {
+      delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
+    } else if (read !== undefined && read.status >= 400 && read.status <= 499) {
+      // The grant ended, lost approvals.read, or the approval is not this run's.
+      return { status: "lost", approved: approvedAtMs !== undefined };
+    }
+    const now = clock.now();
+    // Once approved, the execution allowance runs from the approval, not the card's expiry.
+    const waitEndsAtMs = approvedAtMs === undefined
+      ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
+      : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
+    if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
+    delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
+  }
+}
+
+/** A change the API may hold for the person's approval card. */
+export type DelegatedApprovalRequest = {
+  method: "POST" | "PATCH";
+  /** The fixed API path, built from validated input. */
+  path: string;
+  /** Exactly the keys the API's guard for the capability admits. */
+  body: Record<string, unknown>;
+};
+
+/**
+ * How one action is named in what the model sees. With `target`
+ * `the agent "a" in project p`, `action` `creating the agent "a" in project p`
+ * and `done` `created`, a denial reads "The person denied creating the agent
+ * "a" in project p. Nothing was created." followed by `noRetry`.
+ */
+export type DelegatedApprovalDescription<Executed> = {
+  /** What the action changes, as a noun phrase. */
+  target: string;
+  /** The action, as a gerund phrase. */
+  action: string;
+  /** The action's past participle, as in "Nothing was {done}". */
+  done: string;
+  /** Follows every outcome that is not known: what to check before trying again. */
+  checkFirst: string;
+  /** Follows a denial or an expiry: do not ask again or go around the card. */
+  noRetry: string;
+  /**
+   * The result of an action that ran, from the API's JSON body. `approved`
+   * is false when the API ran it without a card.
+   */
+  executed: (body: unknown, approved: boolean) => Executed;
+};
+
+/** The call the request belongs to. */
+export type DelegatedApprovalCall = {
+  context: ToolExecutionContext | undefined;
+  clock: DelegatedApprovalClock;
+  /** The name the call was made under, which a refusal names. */
+  toolName: string;
+};
+
+/** What the model sees once the approval settled, timed out or could no longer be read. */
+function approvalOutcome<Executed>(
+  outcome: ApprovalOutcome,
+  describe: DelegatedApprovalDescription<Executed>,
+  toolName: string,
+): Executed | ToolApprovalRefusal {
+  const { target, action, done } = describe;
+  const checkFirstFailure = (reason: string) => new Error(`${reason} ${describe.checkFirst}`);
+  if (outcome.status === "denied") {
+    const refusal = createToolApprovalRefusal(toolName, "denied");
+    return {
+      ...refusal,
+      message: `The person denied ${action}. Nothing was ${done}. ${describe.noRetry}`,
+    };
+  }
+  if (outcome.status === "expired") {
+    const refusal = createToolApprovalRefusal(toolName, "expired");
+    return {
+      ...refusal,
+      message:
+        `The approval for ${target} expired before the person decided. Nothing was ${done}. ${describe.noRetry}`,
+    };
+  }
+  if (outcome.status === "executed" || outcome.status === "failed") {
+    const httpStatus = ownValue(outcome.result, "http_status");
+    if (
+      outcome.status === "executed" && typeof httpStatus === "number" && httpStatus >= 200 &&
+      httpStatus <= 299
+    ) {
+      return describe.executed(ownValue(outcome.result, "body"), true);
+    }
+    if (typeof httpStatus === "number" && httpStatus >= 400 && httpStatus <= 499) {
+      throw checkFirstFailure(
+        `The person approved ${action}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not ${done}.`,
+      );
+    }
+    throw checkFirstFailure(
+      `The person approved ${action}, but Veryfront did not record that it succeeded.`,
+    );
+  }
+  if (outcome.status === "unknown") {
+    throw checkFirstFailure(
+      `The person approved ${action}, but Veryfront does not know whether it ran.`,
+    );
+  }
+  if (outcome.status === "lost") {
+    throw checkFirstFailure(
+      `The agent can no longer follow the approval for ${target}${
+        outcome.approved ? " after the person approved it" : ""
+      }.`,
+    );
+  }
+  if (outcome.status === "timed_out" && outcome.approved) {
+    throw checkFirstFailure(`The person approved ${action}, but it did not finish in time.`);
+  }
+  throw checkFirstFailure(`The approval for ${target} did not settle in time.`);
+}
+
+/**
+ * Make one change as the person. When the API asks the person to approve the
+ * exact request on a card (`approval-required`), wait for the decision and the
+ * action's result on the run's approval status route. A denial or an expiry
+ * returns a `ToolApprovalRefusal`; an outcome that is not known throws an
+ * error that tells the model to check before trying again. Any other refusal
+ * is told plainly, without echoing the API body.
+ */
+export async function callWithApproval<Executed>(
+  api: HostedDelegatedUserApi,
+  request: DelegatedApprovalRequest,
+  describe: DelegatedApprovalDescription<Executed>,
+  call: DelegatedApprovalCall,
+): Promise<Executed | ToolApprovalRefusal> {
+  const { context, clock, toolName } = call;
+  const abortSignal = context?.abortSignal;
+  const toolCallId = context?.toolCallId;
+  // One Idempotency-Key per request, kept across the 401 retry.
+  const response = await sendWrite(
+    api,
+    request.path,
+    request.method,
+    request.body,
+    context,
+    crypto.randomUUID(),
+    // The header names the call; an id it cannot carry is left out, not refused.
+    isToolCallIdHeaderValue(toolCallId) ? toolCallId : undefined,
+  );
+  const status = delegatedResponseStatus(response);
+  if (status >= 200 && status <= 299) {
+    // Veryfront ran it without a card.
+    return describe.executed(await readAppliedBody(response, abortSignal), false);
+  }
+  if (status !== 403) throw await writeFailure(response, abortSignal);
+  const problem = await readRefusalProblem(response, abortSignal);
+  const approvalId = ownValue(problem, "approval_id");
+  if (
+    ownValue(problem, "slug") !== APPROVAL_REQUIRED_SLUG || typeof approvalId !== "string" ||
+    !UUID_PATTERN.test(approvalId)
+  ) {
+    throw forbiddenWriteFailure(problem);
+  }
+  const outcome = await waitForApproval(
+    api,
+    approvalId,
+    parseInstantMs(ownValue(problem, "expires_at")),
+    context,
+    clock,
+  );
+  return approvalOutcome(outcome, describe, toolName);
+}
