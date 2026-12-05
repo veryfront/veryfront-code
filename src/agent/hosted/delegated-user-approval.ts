@@ -68,6 +68,12 @@ export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
   "veryfront__user_deployment_promote",
   "user_account_invite",
   "veryfront__user_account_invite",
+  "user_agent_share",
+  "veryfront__user_agent_share",
+  "user_agent_audience_update",
+  "veryfront__user_agent_audience_update",
+  "user_agent_unshare",
+  "veryfront__user_agent_unshare",
 ] as const;
 
 /** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
@@ -188,7 +194,7 @@ async function waitForApproval(
 
 /** A change the API may hold for the person's approval card. */
 export type DelegatedApprovalRequest = {
-  method: "POST" | "PATCH";
+  method: "POST" | "PATCH" | "PUT";
   /** The fixed API path, built from validated input. */
   path: string;
   /** Exactly the keys the API's guard for the capability admits. */
