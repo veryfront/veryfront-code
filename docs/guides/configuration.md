@@ -348,9 +348,10 @@ Set `VERYFRONT_API_KEY` to an API key in CI. See
 
 #### Reach a private-network API over HTTPS (staging, VPN, self-hosted)
 
-If the API is served over HTTPS and its host resolves to a private address,
-`task`, `workflow`, `start`, and `serve` stop with an outbound egress error. Trust the exact API origin in your shell, CI job or
-Deployment environment:
+A command that fails with `Outbound network egress blocked for host` for your
+API host reached it through the egress guard, because the host resolves to a
+private address. Trust the exact API origin in the shell, CI job, or Deployment
+environment that runs the command:
 
 ```bash
 export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
@@ -362,9 +363,9 @@ file cannot set this variable. An HTTP API origin set through
 `VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` before startup is already
 trusted and needs no entry.
 
-The `vf_remote_*` MCP file tools send HTTPS API requests through the general
-egress guard instead. For them, list the API hostname in
-`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`, for example `api.example.com`.
+The `vf_remote_*` MCP file tools check a separate list for HTTPS API hosts:
+add the API's DNS hostname, such as `api.example.com`, to
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`.
 
 ### Provider stream idle deadline
 

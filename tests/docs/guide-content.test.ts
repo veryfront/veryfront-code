@@ -602,9 +602,7 @@ describe("guide content contracts", () => {
       configuration.indexOf("### Credentials and the API host"),
       configuration.indexOf("### Provider stream idle deadline"),
     );
-    for (const command of ["`task`", "`workflow`", "`start`", "`serve`"]) {
-      assertStringIncludes(section, command);
-    }
+    assertStringIncludes(section, "Outbound network egress blocked for host");
     assertStringIncludes(section, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
     assertEquals(section.includes("CLI API transports permit the exact API origin"), false);
   });
