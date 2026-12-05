@@ -179,6 +179,12 @@ describe("pull request auto-merge workflow", () => {
       ["a do-not-merge note in the description", { body: "Do not merge yet." }],
       ["a cross-repository dependency", { body: "Depends on veryfront/veryfront-api#8005." }],
       ["a dependency on a sibling repository", { body: "Merges after veryfront-api#8005." }],
+      ["a dependency after a colon", { body: "Depends on: #42" }],
+      ["a markdown link dependency", {
+        body: "Depends on [#123](https://github.com/veryfront/veryfront-api/pull/123)",
+      }],
+      ["a wrapped dependency", { body: "This depends on\r\n#123 landing." }],
+      ["a merge-first note", { body: "This must merge first." }],
       [
         "a dependency given as a link",
         { body: "Blocked by https://github.com/veryfront/veryfront-api/pull/8005" },

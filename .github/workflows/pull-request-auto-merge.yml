@@ -84,11 +84,17 @@ jobs:
           # veryfront-api#45", a /pull/ link). Ordinary prose such as "depends on
           # zod" or "waits for the worker" is not one.
           ref='(pr |pull request )?(https://github\.com/)?(([a-z0-9_.-]+/)?[a-z0-9_.-]+)?(#|/pull/)[0-9]+'
-          hold="(do not|don.t) (merge|queue)|merge order|required pair|on hold|hold (until|off|for now)|^[[:space:]]*hold[.!:]?[[:space:]]*$"
+          hold="(do not|don.t) (merge|queue)|merge order|required pair|on hold|hold (until|off|for now)|merge[sd]? first|^[[:space:]]*hold[.!:]?[[:space:]]*$"
           dependency="(merged?|merges|lands?|landed) (after|before|with)|blocked (by|on)|depends on|dependent on|wait(s|ing)? (for|on|until)"
+          # Punctuation, Markdown or a line break may sit between the phrase and
+          # the reference ("Depends on: #12", "Blocked by [#12](...)").
+          sep='[[:space:]:*_([>-]*'
+          body="$(jq -r '.body // ""' "$RUNNER_TEMP/pr.json")"
           held_by_body=false
-          if jq -r '.body // ""' "$RUNNER_TEMP/pr.json" \
-            | grep -qiE "($hold)|($dependency) $ref"; then
+          # Here-strings, not pipes: under pipefail an early grep -q exit could
+          # fail the writer and skip a hold.
+          if grep -qiE "$hold" <<< "$body" \
+            || grep -qiE "($dependency)$sep$ref" <<< "${body//[$'\r\n']/ }"; then
             held_by_body=true
           fi
 
