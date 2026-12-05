@@ -910,7 +910,7 @@ const getAgentSharingReadSchema = defineSchema((v) =>
     account_id: v.string().uuid()
       .describe("UUID of the account the agent is shared in. Required: never guess it."),
     view: v.enum(SHARING_READ_VIEWS).describe(
-      "project_publications: the shared agents published from one project (needs project_reference). publication: one shared agent, with its state and revision. audience: who can use it now, with its revision. candidates: account members who could be added (q searches names and emails).",
+      "project_publications: the shared agents published from one project (needs project_reference). publication: one shared agent, with its state and revision. audience: who can use it now, with its revision (its named members are a page: limit and cursor continue it). candidates: account members who could be added (q searches names and emails).",
     ),
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("project_publications only: project UUID or slug."),
@@ -957,12 +957,15 @@ function agentSharingReadPath(input: AgentSharingReadInput): string {
   if (input.view === "candidates") {
     return buildPath(`${publication}/audience/candidates`, { ...page, q: input.q });
   }
-  if (input.q !== undefined || input.limit !== undefined || input.cursor !== undefined) {
-    throw INVALID_ARGUMENT.create({
-      detail: "q is only for candidates; limit and cursor are only for lists",
-    });
+  if (input.q !== undefined) {
+    throw INVALID_ARGUMENT.create({ detail: "q is only for candidates" });
   }
-  return input.view === "publication" ? publication : `${publication}/audience/people`;
+  // The audience's named members are a page: limit and cursor continue it.
+  if (input.view === "audience") return buildPath(`${publication}/audience/people`, page);
+  if (input.limit !== undefined || input.cursor !== undefined) {
+    throw INVALID_ARGUMENT.create({ detail: "limit and cursor are only for lists" });
+  }
+  return publication;
 }
 
 const AGENT_SHARING_READ_DESCRIPTION =

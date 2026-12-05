@@ -2505,6 +2505,11 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
         "",
       ],
       [
+        { view: "audience", publication_id: PUBLICATION_ID, limit: 20, cursor: "c2" },
+        `${PUBLICATION_PATH}/audience/people`,
+        "?limit=20&cursor=c2",
+      ],
+      [
         { view: "candidates", publication_id: PUBLICATION_ID, q: "ada", cursor: "c1" },
         `${PUBLICATION_PATH}/audience/candidates`,
         "?cursor=c1&q=ada",
@@ -2533,7 +2538,8 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
         { view: "publication" },
         { view: "audience", publication_id: PUBLICATION_ID, project_reference: "p" },
         { view: "publication", publication_id: PUBLICATION_ID, q: "ada" },
-        { view: "audience", publication_id: PUBLICATION_ID, cursor: "c1" },
+        { view: "publication", publication_id: PUBLICATION_ID, cursor: "c1" },
+        { view: "audience", publication_id: PUBLICATION_ID, q: "ada" },
       ]
     ) {
       await assertRejects(
