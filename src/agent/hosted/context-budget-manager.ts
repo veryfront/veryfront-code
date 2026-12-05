@@ -347,8 +347,9 @@ function createSyntheticSummaryMessage(input: {
 function getValidPreservedSkill(
   reference: PreservedSkillReference | undefined,
 ): PreservedSkillReference | undefined {
-  // One id for both messages names no message of its own, so replay cannot find the pair.
-  if (!reference || reference.callMessageId === reference.resultMessageId) return undefined;
+  // The ids may be equal: one UI message projects to both the call and the result.
+  // toolCallId picks the two parts, so replay still finds the pair.
+  if (!reference) return undefined;
   const parsed = getPreservedSkillSchema().safeParse(reference);
   return parsed.success ? parsed.data : undefined;
 }

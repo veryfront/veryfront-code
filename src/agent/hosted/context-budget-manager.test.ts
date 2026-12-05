@@ -709,6 +709,22 @@ Deno.test("applyContextBudget stores the kept skill so replay rebuilds the same 
   assertEquals(estimateTokens(replayedAgain), second.eventPayload?.tokensAfter);
 });
 
+Deno.test("applyContextBudget stores a skill whose call and result share one source message", async () => {
+  // One UI message with a finished tool part projects to a call and a result with its id.
+  const stored = skillHistory({ call: "skill", result: "skill" });
+  const result = await applyContextBudget(stored, skillPairOptions);
+  assertEquals(result.eventPayload?.summary.preservedSkill, {
+    callMessageId: "skill",
+    resultMessageId: "skill",
+    toolCallId: "load",
+  });
+  assertEquals(replayCompaction(stored, result), result.messages);
+  assertEquals(
+    result.messages.slice(1, 3).map((entry) => entry.parts.map((part) => part.type)),
+    [["tool-call"], ["tool-result"]],
+  );
+});
+
 Deno.test("applyContextBudget never starts the kept tail at a restored skill message", async () => {
   const stored = skillHistory();
   const replayed = replayCompaction(stored, await applyContextBudget(stored, skillPairOptions));
@@ -751,7 +767,6 @@ Deno.test("applyContextBudget leaves out a skill reference that replay cannot us
       { call: "c".repeat(513) },
       { result: "r".repeat(513) },
       { toolCall: "t".repeat(257) },
-      { call: "same", result: "same" },
     ]
   ) {
     const result = await applyContextBudget(skillHistory(ids), {
