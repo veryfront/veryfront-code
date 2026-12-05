@@ -99,7 +99,12 @@ jobs:
           # UTF-8 or a C locale.
           sep='[[:space:]:_–—-]*'
           described="$sep([^[:space:]]+[[:space:]]+){0,3}"
-          named="($order)$sep$ref|($dependency)$described$ref"
+          # A merge order may also describe the pull request in up to two words
+          # when it is labelled as one ("merge after the upstream PR #12"), so a
+          # plain clause after the order ("merges the lists after sorting them;
+          # fixes #12") is not read as one.
+          labelled='((the|an?)[[:space:]]+)?([^[:space:]]+[[:space:]]+){0,2}(pr|pull[[:space:]-]?request)[[:space:]:]*#?[0-9]+'
+          named="($order)$sep$ref|($order)$sep$labelled|($dependency)$described$ref"
           body="$(jq -r '.body // ""' "$RUNNER_TEMP/pr.json")"
           # Markdown decoration (emphasis, inline code, quotes, <autolinks>, link
           # brackets) reads as spaces, so "**Hold.**", "- Hold." and "Depends on

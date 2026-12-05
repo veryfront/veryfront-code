@@ -214,6 +214,12 @@ describe("pull request auto-merge workflow", () => {
       ["a merge order with words between", { body: "Merge this PR after veryfront-api#45." }],
       ["a bare after-number order", { body: "Ship after #123." }],
       ["a get-merged order", { body: "This should get merged after #123." }],
+      ["a merge order with a described pull request", {
+        body: "Must be merged after the upstream PR #123.",
+      }],
+      ["a land-before order with a described pull request", {
+        body: "Land before the API PR #123.",
+      }],
     ] as const
   ) {
     it(`holds and dequeues a pull request with ${reason}`, async () => {
@@ -232,6 +238,7 @@ describe("pull request auto-merge workflow", () => {
       "The queue holds the job until it finishes.",
       "This behavior emerges first in staging.",
       "The sanitizer must withhold it until validation.",
+      "This merges after the cache warms; see pull request 12.",
       "Increase the timeout threshold for batch imports.",
       "The upstream fix was merged with #123.",
       "See [the design](https://github.com/veryfront/veryfront-api/pull/7) for context.",
