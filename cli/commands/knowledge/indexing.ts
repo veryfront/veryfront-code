@@ -28,7 +28,8 @@ export interface IndexKnowledgeDocumentInput {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CHUNKS = 500;
-const MAX_INDEX_BYTES = 10 * 1024 * 1024;
+// Mirrors the API's MAX_CANONICAL_INDEX_BYTES for one canonical index request.
+const MAX_INDEX_BYTES = 32 * 1024 * 1024;
 
 interface KnowledgeIndexStatusItem {
   path: string;
@@ -295,7 +296,9 @@ export async function indexKnowledgeDocument(
   const payload = { expected_version_id: canonicalVersion.version_id, chunks, model };
   if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > MAX_INDEX_BYTES) {
     throw new Error(
-      "Knowledge index exceeds the 10 MiB atomic request limit. Split the source into smaller documents and retry.",
+      `Knowledge index exceeds the ${
+        MAX_INDEX_BYTES / 1024 / 1024
+      } MiB atomic request limit. Split the source into smaller documents and retry.`,
     );
   }
   signal?.throwIfAborted();
