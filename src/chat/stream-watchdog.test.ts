@@ -404,6 +404,47 @@ describe("chat/stream-watchdog", () => {
     });
   }
 
+  it("keeps a named call's deadline across siblings when the general cap is larger (strict)", () => {
+    using time = new FakeTime();
+    const watchdog = createChatStreamWatchdog({
+      ...watchdogOptions,
+      toolRunningTimeoutMs: 1_000,
+      toolRunningTimeoutMsByToolName: { approval_wait: 900 },
+      strictDeadlines: true,
+    });
+    watchdog.observe({
+      type: "tool-input-available",
+      toolCallId: "wait-1",
+      toolName: "approval_wait",
+      input: {},
+    });
+    time.tick(100);
+    // A sibling output would arm the 120 ms post-tool idle deadline.
+    watchdog.observe({
+      type: "tool-input-available",
+      toolCallId: "sibling-1",
+      toolName: "bash",
+      input: {},
+    });
+    watchdog.observe({ type: "tool-output-available", toolCallId: "sibling-1", output: "ok" });
+    time.tick(500);
+    assertEquals(watchdog.signal.aborted, false);
+    // Later sibling activity does not carry it past its own 1 000 ms deadline.
+    watchdog.observe({
+      type: "tool-input-available",
+      toolCallId: "sibling-2",
+      toolName: "bash",
+      input: {},
+    });
+    time.tick(399);
+    assertEquals(watchdog.signal.aborted, false);
+    time.tick(1);
+    assertEquals(watchdog.signal.aborted, true);
+    assertEquals(watchdog.lastTimeoutState?.toolCallId, "wait-1");
+    assertEquals(watchdog.lastTimeoutState?.timeoutMs, 1_000);
+    watchdog.dispose();
+  });
+
   it("returns to the general deadlines once the capped call's output arrives (strict)", () => {
     using time = new FakeTime();
     const watchdog = createChatStreamWatchdog({

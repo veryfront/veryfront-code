@@ -114,14 +114,25 @@ function resolveToolRunningTimeoutMs(
     & Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName">,
   toolName: string | undefined,
 ): number {
+  const toolTimeoutMs = namedToolRunningTimeoutMs(options, toolName);
+  return toolTimeoutMs === undefined
+    ? options.toolRunningTimeoutMs
+    : Math.max(options.toolRunningTimeoutMs, toolTimeoutMs);
+}
+
+/** The tool's own usable cap, when `toolRunningTimeoutMsByToolName` names one. */
+function namedToolRunningTimeoutMs(
+  options: Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName">,
+  toolName: string | undefined,
+): number | undefined {
   const byName = options.toolRunningTimeoutMsByToolName;
   if (toolName === undefined || byName === undefined || !Object.hasOwn(byName, toolName)) {
-    return options.toolRunningTimeoutMs;
+    return undefined;
   }
   const toolTimeoutMs = byName[toolName];
   return typeof toolTimeoutMs === "number" && Number.isFinite(toolTimeoutMs) && toolTimeoutMs > 0
-    ? Math.max(options.toolRunningTimeoutMs, toolTimeoutMs)
-    : options.toolRunningTimeoutMs;
+    ? toolTimeoutMs
+    : undefined;
 }
 
 /**
@@ -349,7 +360,9 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
           { toolCallId: chunk.toolCallId, toolName: chunk.toolName },
           resolvedOptions,
         );
-        if (callState.timeoutMs > resolvedOptions.toolRunningTimeoutMs) {
+        // Every call with its own cap is tracked, even when the general cap is
+        // larger, so a sibling never moves its deadline either way.
+        if (namedToolRunningTimeoutMs(resolvedOptions, chunk.toolName) !== undefined) {
           cappedCalls.set(chunk.toolCallId, {
             endsAtMs: Date.now() + callState.timeoutMs,
             state: callState,
