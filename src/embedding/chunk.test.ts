@@ -143,6 +143,19 @@ describe("embedding/chunk", () => {
       }
     });
 
+    it("names the page on a chunk that holds only part of its marker", async () => {
+      // A 20-character limit leaves a 3-character budget, which splits the 15-character marker.
+      const chunks = await chunk("<!-- page 1 -->\n\nabcdefghij", {
+        maxChars: 20,
+        overlap: 0,
+        pageMarkers: true,
+      });
+      assert(chunks.length > 1);
+      for (const content of chunks.filter((part) => part.trim())) {
+        assert(content.trimStart().startsWith("<!-- page 1 -->"), JSON.stringify(content));
+      }
+    });
+
     it("keeps offsets on the source span, not the prefix", async () => {
       const text = pdfText([5, 300]);
       const parts = await chunkWithPageMarkers(text, { maxChars: 200, overlap: 20 });

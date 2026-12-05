@@ -142,7 +142,11 @@ export async function chunkWithPages(
     const firstText = part.startOffset + part.content.length - part.content.trimStart().length;
     const active = activePageMarker(markers, firstText);
     if (!active) return { ...part, pageText: part.content };
-    const pageText = active.offset === firstText
+    // A chunk starts on its page only if it holds the whole marker; a limit
+    // smaller than the marker can split it into fragments such as "<!-".
+    const startsWithMarker = active.offset === firstText &&
+      part.content.trimStart().startsWith(active.marker);
+    const pageText = startsWithMarker
       ? part.content
       : active.marker + PAGE_MARKER_PREFIX_SEPARATOR + part.content;
     return { ...part, page: active.page, pageText };
