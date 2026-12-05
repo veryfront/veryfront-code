@@ -15,7 +15,14 @@ import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenan
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createStdYamlSkillDocumentParserProvider } from "../../../extensions/ext-yaml/src/adapter.ts";
-import { buildLocalTools, createAgentRuntime } from "./cloud-agent-chat-execution.ts";
+import {
+  buildLocalTools,
+  createAgentRuntime,
+  platformDependencyMcpServers,
+} from "./cloud-agent-chat-execution.ts";
+import { withPlatformMcpPolicyAliases } from "#veryfront/agent/platform-mcp-tool-source.ts";
+import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
+import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
 import { veryfrontApiMcpServer } from "./veryfront-cloud-agent-service.ts";
 import { createNodeVeryfrontCloudAgentServiceContext } from "./cloud-agent-config.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
@@ -285,5 +292,56 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
     const { offered } = await offeredTools(["projects.search", "approvals.read"]);
     assert(offered.includes("veryfront__create_deployment"), offered.join(","));
     assertEquals(offered.includes("veryfront__user_deployment_promote"), false);
+  });
+});
+
+describe("platform dependency sources of a run with a delegated user grant", () => {
+  const OPTIONS = { mcpServers: [veryfrontApiMcpServer()] };
+
+  /** The names a platform catalog with create_deployment keeps under the servers' policy. */
+  async function kept(servers: readonly AgentServiceMcpServerConfig[]): Promise<string[]> {
+    const names = ["create_deployment", "veryfront__create_deployment", "veryfront__list_runs"];
+    let source: RemoteToolSource = {
+      id: "veryfront-mcp",
+      listTools: () =>
+        Promise.resolve(
+          names.map((name): ToolDefinition => ({
+            name,
+            description: name,
+            parameters: { type: "object", properties: {} },
+          })),
+        ),
+      executeTool: () => Promise.resolve({ ok: true }),
+    };
+    for (const server of servers) {
+      source = wrapRemoteToolSourceWithMcpPolicy(
+        source,
+        withPlatformMcpPolicyAliases(server.toolPolicy),
+      );
+    }
+    return (await source.listTools()).map((definition) => definition.name);
+  }
+
+  it("closes create_deployment to a wrapper of the run whose grant carries deployments.promote", async () => {
+    const servers = platformDependencyMcpServers(
+      OPTIONS,
+      { deniedTools: ["veryfront__delete_file"] },
+      ["deployments.promote", "approvals.read"],
+    );
+    assertEquals(servers.length, 1);
+    assertEquals(await kept(servers), ["veryfront__list_runs"]);
+    // The agent's own denials stay.
+    assert(servers[0]!.toolPolicy?.deny?.includes("veryfront__delete_file"));
+  });
+
+  it("keeps create_deployment without deployments.promote", async () => {
+    for (const capabilities of [[], ["projects.search", "approvals.read"]]) {
+      const servers = platformDependencyMcpServers(OPTIONS, {}, capabilities);
+      assertEquals(await kept(servers), [
+        "create_deployment",
+        "veryfront__create_deployment",
+        "veryfront__list_runs",
+      ]);
+    }
   });
 });
