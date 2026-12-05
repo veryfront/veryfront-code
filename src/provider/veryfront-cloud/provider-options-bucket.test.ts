@@ -3,11 +3,15 @@ import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetc
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { seedServedCatalogForTests } from "./catalog-client.test-helpers.ts";
-import { __resetVeryfrontCloudCatalogForTests } from "./catalog-client.ts";
+import {
+  __resetVeryfrontCloudCatalogForTests,
+  __setVeryfrontCloudCatalogForTests,
+} from "./catalog-client.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { clearModelProviders, resolveModel } from "#veryfront/provider";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import { createVeryfrontCloudInferenceModel } from "./provider.ts";
+import { readVeryfrontCloudModelFacts } from "./model-catalog.ts";
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
 
 /**
@@ -132,5 +136,32 @@ describe("provider/veryfront-cloud provider options bucket", () => {
         assertEquals(recorded?.reasoning?.enabled === true, false);
       });
     }
+  }
+
+  // OpenAI itself keeps its default reasoning when the catalog serves it only
+  // on chat completions, so the provider is not native to the OpenAI surface.
+  for (const path of PATHS) {
+    it(`applies OpenAI's default reasoning for chat-only openai/gpt-5.5 on the ${path} path`, async () => {
+      __setVeryfrontCloudCatalogForTests({
+        models: [{
+          id: "gpt-5.5",
+          modelId: "openai/gpt-5.5",
+          provider: "openai",
+          surface: "openai",
+          operations: ["chat-completions"],
+          aliases: [],
+          capabilities: { thinking: true, reasoning: true, transport: "chat-completions" },
+        }],
+        defaultModelId: "openai/gpt-5.5",
+      });
+      setCloudBootstrap();
+      const model = buildModel(path, "openai/gpt-5.5");
+      await model.prepare?.();
+      assertEquals(readVeryfrontCloudModelFacts(model)?.native, false);
+
+      const { sent, recorded } = await sendAndRecord(model, { prompt });
+      assertEquals(sent.reasoning_effort, "medium");
+      assertEquals(recorded?.reasoning?.enabled, true);
+    });
   }
 });
