@@ -365,6 +365,45 @@ describe("chat/stream-watchdog", () => {
     });
   }
 
+  for (const strictDeadlines of [true, false]) {
+    it(`never lets sibling activity run a capped call past its cap (strict: ${strictDeadlines})`, () => {
+      using time = new FakeTime();
+      const watchdog = createChatStreamWatchdog({
+        ...watchdogOptions,
+        toolRunningTimeoutMs: 300,
+        longRunningToolNames: ["approval_wait", "invoke_agent"],
+        toolRunningTimeoutMsByToolName: { approval_wait: 900 },
+        strictDeadlines,
+      });
+      watchdog.observe({
+        type: "tool-input-available",
+        toolCallId: "wait-1",
+        toolName: "approval_wait",
+        input: {},
+      });
+      time.tick(800);
+      // Siblings whose own deadlines run later (or not at all) start near the cap.
+      watchdog.observe({
+        type: "tool-input-available",
+        toolCallId: "sibling-1",
+        toolName: "bash",
+        input: {},
+      });
+      watchdog.observe({
+        type: "tool-input-available",
+        toolCallId: "sibling-2",
+        toolName: "invoke_agent",
+        input: {},
+      });
+      time.tick(99);
+      assertEquals(watchdog.signal.aborted, false);
+      time.tick(1);
+      assertEquals(watchdog.signal.aborted, true);
+      assertEquals(watchdog.lastTimeoutState?.toolCallId, "wait-1");
+      watchdog.dispose();
+    });
+  }
+
   it("returns to the general deadlines once the capped call's output arrives (strict)", () => {
     using time = new FakeTime();
     const watchdog = createChatStreamWatchdog({

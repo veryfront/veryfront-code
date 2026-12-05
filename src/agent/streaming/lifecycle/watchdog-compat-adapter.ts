@@ -41,8 +41,10 @@ export type ChatStreamWatchdogOptions = {
    * the larger of its cap and `toolRunningTimeoutMs`, so a tool that waits on
    * something bounded but longer (a person's approval card) is not cut at the
    * general cap. Only finite positive values apply; the deadline stays bounded.
-   * Each such call keeps its own deadline from its `tool-input-available`
-   * until its output arrives, so a parallel sibling call does not shorten it.
+   * Each such call keeps its own absolute deadline from its
+   * `tool-input-available` until its output arrives: while one runs, the run's
+   * deadline is the earliest such deadline, so a parallel sibling call neither
+   * shortens nor extends it.
    */
   toolRunningTimeoutMsByToolName?: Readonly<Record<string, number>>;
   /**
@@ -385,7 +387,7 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
       return;
     }
     clearDeadline();
-    if (legacyLongRunningToolActive()) {
+    if (cappedCalls.size === 0 && legacyLongRunningToolActive()) {
       // Legacy mode: configured long-running tools run without a deadline,
       // matching the pre-lifecycle watchdog until the mode flag advances.
       return;
@@ -393,19 +395,16 @@ export function createChatStreamWatchdog(options?: ChatStreamWatchdogOptions) {
     let armedState = state;
     let delayMs = state.timeoutMs;
     if (cappedCalls.size > 0) {
+      // While a capped call runs, the run's deadline is the earliest capped
+      // call's absolute deadline: shorter sibling deadlines do not cut it,
+      // and later ones (or re-arming) never let it run past its cap.
       const now = Date.now();
-      const current = state.phase === "tool_running" && state.toolCallId !== undefined
-        ? cappedCalls.get(state.toolCallId)
-        : undefined;
-      // A capped call's deadline is absolute: re-arming never extends it.
-      if (current) delayMs = Math.max(0, current.endsAtMs - now);
+      let earliest: { endsAtMs: number; state: ChatStreamWatchdogState } | undefined;
       for (const call of cappedCalls.values()) {
-        const remainingMs = call.endsAtMs - now;
-        if (remainingMs > delayMs) {
-          delayMs = remainingMs;
-          armedState = call.state;
-        }
+        if (earliest === undefined || call.endsAtMs < earliest.endsAtMs) earliest = call;
       }
+      delayMs = Math.max(0, earliest!.endsAtMs - now);
+      armedState = earliest!.state;
     }
     deadline = createAbsoluteDeadline({
       timer,
