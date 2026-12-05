@@ -55,8 +55,10 @@ other hosted ingress paths retain their existing manifest lookup behavior. Those
 paths do not yet have the same bounded hosted transfer.
 
 The initial prompt does not include document bodies or the full file catalog.
-Search returns compact metadata pages. The public lookup helper and custom-selector
-framework tools also support exact document lookup.
+Search returns compact metadata pages. In Veryfront Cloud the search also
+matches document text; an item whose text matched carries `passages`, the text
+around the best match (at most 300 characters). The public lookup helper and
+custom-selector framework tools also support exact document lookup.
 Collection selectors are not supported yet. Manifest lookup filters the selected
 scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects

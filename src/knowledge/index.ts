@@ -254,7 +254,12 @@ interface HostedKnowledgeContext {
 const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
   type: "object",
   properties: {
-    query: { type: "string", maxLength: 500, description: "Query against knowledge frontmatter." },
+    query: {
+      type: "string",
+      maxLength: 500,
+      description:
+        "Words to find in knowledge file paths and frontmatter, and in Veryfront Cloud also in document text.",
+    },
     cursor: {
       type: "string",
       minLength: 1,
@@ -1414,7 +1419,8 @@ export function createSearchKnowledgeTool(
     id,
     description: description ??
       (frameworkSearch
-        ? "Search a compact, cursor-based slice of authorized knowledge frontmatter. Use the opaque next cursor to continue."
+        ? "Search authorized knowledge by path and frontmatter, and in Veryfront Cloud by document text. " +
+          "A document-text match returns the matching passage. Use the opaque next cursor to continue."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
     inputSchema: frameworkSearch
       ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
