@@ -6,7 +6,7 @@ import {
   FINALIZE_CANONICAL_RUN_OPERATION,
   requireBoundConversationAgentRunFinalizer,
 } from "./durable.ts";
-import { AppendConversationRunEventsError, toSafeProblemType } from "./durable-append-errors.ts";
+import { AppendConversationRunEventsError } from "./durable-append-errors.ts";
 import type { HostedLifecycleTerminalState } from "../hosted/lifecycle.ts";
 import { resolveKnownProviderTerminalError } from "#veryfront/agent/streaming/stream-outcome.ts";
 import { ExecutorAgentError } from "#veryfront/agent/hosted/executor-agent-schema.ts";
@@ -61,27 +61,24 @@ function resolveControlPlaneTerminalError(
 export interface ControlPlaneRejection {
   operation: string;
   status: number;
-  problemType: string | null;
 }
 
 /**
- * Describes a rejected control-plane request for logs. The response body and
- * its problem detail are left out: they can carry text meant for neither users
- * nor logs.
+ * Describes a rejected control-plane request for logs: operation and HTTP
+ * status only. Nothing derived from the response body is included, since any
+ * field of it can carry text meant for neither users nor logs.
  */
 export function describeControlPlaneRejection(error: unknown): ControlPlaneRejection | null {
   if (error instanceof ControlPlaneResponseError) {
     return {
       operation: error.operation,
       status: error.responseStatus,
-      problemType: error.problemType,
     };
   }
   if (error instanceof AppendConversationRunEventsError) {
     return {
       operation: "Append conversation run events",
       status: error.status,
-      problemType: toSafeProblemType(error.slug),
     };
   }
   return null;

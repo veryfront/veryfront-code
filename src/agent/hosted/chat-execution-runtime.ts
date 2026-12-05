@@ -757,8 +757,8 @@ async function finalizeExecutionFailure(input: {
   logger?: HostedChatExecutionRuntimeLogger;
 }): Promise<void> {
   if (hasHostedAgentPauseStopped(input.lifecycleAdapter)) return;
-  // The user only sees a fixed message; logs get the operation, status and
-  // problem slug, never the response body.
+  // The user only sees a fixed message; logs get the operation and status,
+  // never anything derived from the response body.
   const rejection = describeControlPlaneRejection(input.error);
   if (rejection) {
     input.logger?.warn("Control-plane request rejected", {

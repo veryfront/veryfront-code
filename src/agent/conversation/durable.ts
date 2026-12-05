@@ -43,7 +43,6 @@ import {
   isPermanentAuthConversationRunAppendError,
   isTerminalRunConversationRunAppendError,
   parseAppendConversationRunEventsError,
-  parseControlPlaneProblemType,
   readAppendCursorHeaders,
 } from "./durable-append-errors.ts";
 
@@ -1664,12 +1663,9 @@ export const FINALIZE_CANONICAL_RUN_OPERATION = "Finalize canonical durable run"
 /**
  * A non-2xx control-plane response. The message carries only the operation and
  * status. The raw response body stays in `detail` and must never be shown to
- * users or logged; log `operation`, `responseStatus` and `problemType` instead.
+ * users or logged; log only `operation` and `responseStatus`.
  */
 export class ControlPlaneResponseError extends VeryfrontError {
-  /** Kebab-case problem slug from the response body, or null. */
-  readonly problemType: string | null;
-
   constructor(readonly operation: string, readonly responseStatus: number, body: string) {
     super(`${operation} failed (${responseStatus})`, {
       slug: NETWORK_ERROR.slug,
@@ -1680,7 +1676,6 @@ export class ControlPlaneResponseError extends VeryfrontError {
       detail: `${operation} failed (${responseStatus}): ${body}`,
     });
     this.name = "ControlPlaneResponseError";
-    this.problemType = parseControlPlaneProblemType(body);
   }
 }
 

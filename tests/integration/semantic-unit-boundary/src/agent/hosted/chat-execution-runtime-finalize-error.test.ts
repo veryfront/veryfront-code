@@ -136,9 +136,12 @@ describe("agent/hosted-chat-execution-runtime finalize errors", () => {
         runId: canonicalId,
         operation: "Finalize canonical durable run",
         status: 409,
-        problemType: "idempotency-conflict",
       });
       const serializedLogs = JSON.stringify(logged);
+      assert(
+        !serializedLogs.includes("idempotency-conflict"),
+        `problem type logged: ${serializedLogs}`,
+      );
       assert(!serializedLogs.includes("Do not repeat"), `problem detail logged: ${serializedLogs}`);
       assert(
         !serializedLogs.includes("Idempotency conflict"),

@@ -6,7 +6,7 @@ import {
 } from "./durable.ts";
 import { AppendConversationRunEventsError } from "./durable-append-errors.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   type ConversationHostedTerminalRuntimeAdapter,
@@ -416,62 +416,39 @@ describe("agent/conversation-hosted-terminal", () => {
     );
   });
 
-  it("describes a rejected control-plane request for logs without its response body", () => {
+  it("describes a rejected control-plane request for logs with nothing from its body", () => {
     const typedBody = JSON.stringify({
       type: "https://api.example.com/problems/idempotency-conflict",
+      slug: "idempotency-conflict",
       title: "Idempotency conflict",
       detail: problemDetail,
     });
-    assertEquals(
-      describeControlPlaneRejection(
+    const cases: Array<[unknown, { operation: string; status: number }]> = [
+      [
         new ControlPlaneResponseError(FINALIZE_CANONICAL_RUN_OPERATION, 409, typedBody),
-      ),
-      {
-        operation: FINALIZE_CANONICAL_RUN_OPERATION,
-        status: 409,
-        problemType: "idempotency-conflict",
-      },
-    );
-    assertEquals(
-      describeControlPlaneRejection(
+        { operation: FINALIZE_CANONICAL_RUN_OPERATION, status: 409 },
+      ],
+      [
         new ControlPlaneResponseError("Read run lifecycle state", 502, "upstream said: secret"),
-      ),
-      { operation: "Read run lifecycle state", status: 502, problemType: null },
-    );
-    assertEquals(
-      describeControlPlaneRejection(
-        new ControlPlaneResponseError(
-          "Read run lifecycle state",
-          400,
-          JSON.stringify({ slug: "Do not repeat the request." }),
-        ),
-      ),
-      { operation: "Read run lifecycle state", status: 400, problemType: null },
-    );
-    assertEquals(
-      describeControlPlaneRejection(
+        { operation: "Read run lifecycle state", status: 502 },
+      ],
+      [
         new AppendConversationRunEventsError({
           status: 409,
           detail: problemDetail,
           slug: "run-event-sequence-conflict",
         }),
-      ),
-      {
-        operation: "Append conversation run events",
-        status: 409,
-        problemType: "run-event-sequence-conflict",
-      },
-    );
-    assertEquals(
-      describeControlPlaneRejection(
-        new AppendConversationRunEventsError({
-          status: 400,
-          detail: problemDetail,
-          slug: problemDetail,
-        }),
-      ),
-      { operation: "Append conversation run events", status: 400, problemType: null },
-    );
+        { operation: "Append conversation run events", status: 409 },
+      ],
+    ];
+    for (const [error, expected] of cases) {
+      const described = describeControlPlaneRejection(error);
+      assertEquals(described, expected);
+      const serialized = JSON.stringify(described);
+      for (const fromBody of ["idempotency-conflict", "run-event-sequence-conflict", "secret"]) {
+        assert(!serialized.includes(fromBody), `body value logged: ${serialized}`);
+      }
+    }
     assertEquals(describeControlPlaneRejection(new Error(problemDetail)), null);
   });
 
