@@ -188,7 +188,7 @@ describe("host credential API transport", () => {
       }, async () => {
         const persist = createRunScopedProviderReplayCheckpointPersister({
           apiUrl: service,
-          runId: "run_checkpoint",
+          runId: "24ce3538-5ff2-4364-90af-1f174709ae78",
           runEventAppendToken: "<TOKEN>",
         })!;
         const checkpoint = {
@@ -204,8 +204,8 @@ describe("host credential API transport", () => {
         redirect = true;
         await assertRejects(() => persist(checkpoint));
         assertEquals(calls, [
-          `${service}/runs/run_checkpoint/events`,
-          `${service}/runs/run_checkpoint/events`,
+          `${service}/runs/24ce3538-5ff2-4364-90af-1f174709ae78/events`,
+          `${service}/runs/24ce3538-5ff2-4364-90af-1f174709ae78/events`,
         ]);
       }));
   });
