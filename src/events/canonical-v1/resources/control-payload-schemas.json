@@ -2207,6 +2207,15 @@
           "type": "string",
           "minLength": 1
         },
+        "preservedMessageIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 1,
+          "uniqueItems": true
+        },
         "tokensBefore": {
           "type": "integer",
           "minimum": 0
@@ -3138,6 +3147,15 @@
         "firstKeptEntryId": {
           "type": "string",
           "minLength": 1
+        },
+        "preservedMessageIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 1,
+          "uniqueItems": true
         },
         "tokensBefore": {
           "type": "integer",
