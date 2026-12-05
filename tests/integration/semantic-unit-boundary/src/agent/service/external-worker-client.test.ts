@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { NETWORK_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   createExternalAgentWorkerClient,
   type ExternalAgentWorker,
@@ -775,11 +775,15 @@ describe("external agent worker client", () => {
     });
 
     await client.claimRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
-    await assertRejects(
+    const error = (await assertRejects(
       () => client.completeRun({ runId: RUN_ID, status: "completed" }),
       VeryfrontError,
-      "boom",
-      "non-2xx API responses must raise NETWORK_ERROR with the body detail",
+    )) as VeryfrontError;
+    assertEquals(error.slug, NETWORK_ERROR.slug, "non-2xx API responses must raise NETWORK_ERROR");
+    assertEquals(
+      error.detail?.includes("boom"),
+      true,
+      "the NETWORK_ERROR must keep the body in its detail",
     );
   });
 

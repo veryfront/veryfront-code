@@ -1657,18 +1657,16 @@ async function waitForConversationRunPoll(
   });
 }
 
+/** Operation name of the canonical run finalize and cancel requests. */
+export const FINALIZE_CANONICAL_RUN_OPERATION = "Finalize canonical durable run";
+
 /**
  * A non-2xx control-plane response. The message carries only the operation and
  * status; the raw response body stays in `detail` for logs and must never be
  * shown to users.
  */
 export class ControlPlaneResponseError extends VeryfrontError {
-  constructor(
-    readonly operation: string,
-    readonly responseStatus: number,
-    readonly problemType: string | undefined,
-    body: string,
-  ) {
+  constructor(readonly operation: string, responseStatus: number, body: string) {
     super(`${operation} failed (${responseStatus})`, {
       slug: NETWORK_ERROR.slug,
       category: NETWORK_ERROR.category,
@@ -1678,15 +1676,6 @@ export class ControlPlaneResponseError extends VeryfrontError {
       detail: `${operation} failed (${responseStatus}): ${body}`,
     });
     this.name = "ControlPlaneResponseError";
-  }
-}
-
-function readProblemType(body: string): string | undefined {
-  try {
-    const type = (JSON.parse(body) as { type?: unknown } | null)?.type;
-    return typeof type === "string" ? type.split("/").pop() || undefined : undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -1726,7 +1715,6 @@ async function controlPlaneJson<T>(input: {
       throw new ControlPlaneResponseError(
         input.operation,
         response.status,
-        readProblemType(body),
         body || response.statusText,
       );
     }
@@ -2185,7 +2173,7 @@ export async function finalizeConversationAgentRun(
     },
     body: conversationAgentRunTerminalBody(input, cancelled),
     responseSchema: FinalizedCanonicalRunSchema,
-    operation: "Finalize canonical durable run",
+    operation: FINALIZE_CANONICAL_RUN_OPERATION,
     fetch: input.fetch,
   });
 }

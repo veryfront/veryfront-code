@@ -6,11 +6,11 @@ import type { ChatUiMessageChunk, MessageMetadata } from "#veryfront/chat/types.
 import {
   type BoundConversationAgentRunFinalizer,
   finalizeConversationAgentRun,
-} from "../conversation/durable.ts";
-import { createConversationHostedTerminalAdapter } from "../conversation/hosted-terminal.ts";
-import { createMirroredToolChunkState } from "../streaming/mirrored-tool-chunk-state.ts";
-import type { HostedChatRuntimeToUiMessageStreamOptions } from "./chat-runtime-contract.ts";
-import { createHostedChatExecutionRuntime } from "./chat-execution-runtime.ts";
+} from "#veryfront/agent/conversation/durable.ts";
+import { createConversationHostedTerminalAdapter } from "#veryfront/agent/conversation/hosted-terminal.ts";
+import { createMirroredToolChunkState } from "#veryfront/agent/streaming/mirrored-tool-chunk-state.ts";
+import type { HostedChatRuntimeToUiMessageStreamOptions } from "#veryfront/agent/hosted/chat-runtime-contract.ts";
+import { createHostedChatExecutionRuntime } from "#veryfront/agent/hosted/chat-execution-runtime.ts";
 
 const canonicalId = "11111111-1111-4111-8111-111111111111";
 const terminalToken = `header.${

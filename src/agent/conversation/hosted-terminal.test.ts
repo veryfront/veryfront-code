@@ -1,7 +1,10 @@
 import {
   type BoundConversationAgentRunFinalizer,
+  ControlPlaneResponseError,
+  FINALIZE_CANONICAL_RUN_OPERATION,
   finalizeConversationAgentRun,
 } from "./durable.ts";
+import { AppendConversationRunEventsError } from "./durable-append-errors.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -27,6 +30,8 @@ type RecordedCall = {
 
 const calls: RecordedCall[] = [];
 const canonicalId = "11111111-1111-4111-8111-111111111111";
+const problemDetail = "The key was used with a different request. Do not repeat the request.";
+const problemBody = JSON.stringify({ title: "Idempotency conflict", detail: problemDetail });
 const terminalToken = `header.${
   btoa(
     JSON.stringify({
@@ -372,6 +377,42 @@ describe("agent/conversation-hosted-terminal", () => {
       terminalErrorCode: "STREAM_ERROR",
       terminalErrorMessage: "raw",
     });
+  });
+
+  it("names the failed control-plane operation without leaking its problem detail", () => {
+    assertEquals(
+      resolveConversationHostedStreamErrorState(
+        new ControlPlaneResponseError(FINALIZE_CANONICAL_RUN_OPERATION, 409, problemBody),
+      ),
+      {
+        status: "failed",
+        terminalErrorCode: "RUN_FINALIZE_FAILED",
+        terminalErrorMessage: "The run could not be saved. Try again.",
+      },
+    );
+    assertEquals(
+      resolveConversationHostedStreamErrorState(
+        new ControlPlaneResponseError("Read run lifecycle state", 409, problemBody),
+      ),
+      {
+        status: "failed",
+        terminalErrorCode: "CONTROL_PLANE_REQUEST_FAILED",
+        terminalErrorMessage: "The run could not be completed. Try again.",
+      },
+    );
+  });
+
+  it("keeps a rejected run event append's problem detail out of the user-facing error", () => {
+    assertEquals(
+      resolveConversationHostedStreamErrorState(
+        new AppendConversationRunEventsError({ status: 409, detail: problemDetail }),
+      ),
+      {
+        status: "failed",
+        terminalErrorCode: "RUN_EVENTS_APPEND_FAILED",
+        terminalErrorMessage: "The run's progress could not be saved. Try again.",
+      },
+    );
   });
 
   it("keeps an allowlisted context-window failure typed after the hosted stream boundary", () => {

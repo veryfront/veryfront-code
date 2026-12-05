@@ -3,8 +3,10 @@ import {
   ControlPlaneResponseError,
   type ConversationAgentRunUsage,
   type ConversationRunProjection,
+  FINALIZE_CANONICAL_RUN_OPERATION,
   requireBoundConversationAgentRunFinalizer,
 } from "./durable.ts";
+import { AppendConversationRunEventsError } from "./durable-append-errors.ts";
 import type { HostedLifecycleTerminalState } from "../hosted/lifecycle.ts";
 import { resolveKnownProviderTerminalError } from "#veryfront/agent/streaming/stream-outcome.ts";
 import { ExecutorAgentError } from "#veryfront/agent/hosted/executor-agent-schema.ts";
@@ -32,8 +34,28 @@ const DEFAULT_CONVERSATION_HOSTED_INCOMPLETE_TOOL_CALLS_TERMINAL_ERROR_MESSAGE =
   "Assistant completed before tool execution completed";
 const EMPTY_RESPONSE_TERMINAL_ERROR_CODE = "EMPTY_RESPONSE";
 const EMPTY_RESPONSE_TERMINAL_ERROR_MESSAGE = "Assistant completed without producing a response";
-const RUN_FINALIZE_FAILED_TERMINAL_ERROR_CODE = "RUN_FINALIZE_FAILED";
-const RUN_FINALIZE_FAILED_TERMINAL_ERROR_MESSAGE = "The run could not be saved. Try again.";
+
+/**
+ * Fixed user-facing errors for rejected control-plane requests. The response
+ * body can carry problem detail meant for the runtime, never for users.
+ */
+function resolveControlPlaneTerminalError(
+  error: unknown,
+): { code: string; message: string } | null {
+  if (error instanceof AppendConversationRunEventsError) {
+    return {
+      code: "RUN_EVENTS_APPEND_FAILED",
+      message: "The run's progress could not be saved. Try again.",
+    };
+  }
+  if (!(error instanceof ControlPlaneResponseError)) return null;
+  return error.operation === FINALIZE_CANONICAL_RUN_OPERATION
+    ? { code: "RUN_FINALIZE_FAILED", message: "The run could not be saved. Try again." }
+    : {
+      code: "CONTROL_PLANE_REQUEST_FAILED",
+      message: "The run could not be completed. Try again.",
+    };
+}
 
 function isExecutorEmptyResponseError(error: unknown): boolean {
   try {
@@ -100,11 +122,12 @@ export function resolveConversationHostedStreamErrorState(
       terminalErrorMessage: AGENT_CONTEXT_WINDOW_EXCEEDED.title,
     };
   }
-  if (error instanceof ControlPlaneResponseError) {
+  const controlPlaneError = resolveControlPlaneTerminalError(error);
+  if (controlPlaneError) {
     return {
       status: "failed",
-      terminalErrorCode: RUN_FINALIZE_FAILED_TERMINAL_ERROR_CODE,
-      terminalErrorMessage: RUN_FINALIZE_FAILED_TERMINAL_ERROR_MESSAGE,
+      terminalErrorCode: controlPlaneError.code,
+      terminalErrorMessage: controlPlaneError.message,
     };
   }
   const knownProviderError = resolveKnownProviderTerminalError(error);
