@@ -421,6 +421,55 @@ const SCHEDULE_STATUS_CAPABILITY: Readonly<Record<ScheduleStatus, string>> = {
   paused: "schedules.pause",
 };
 
+/** The schedules read pages through at most this many schedules to find one schedule's status. */
+const SCHEDULE_LOOKUP_PAGE_SIZE = 100;
+const SCHEDULE_LOOKUP_MAX_PAGES = 10;
+
+/**
+ * A schedule's status before a change, read through the mapped
+ * `schedules.list` read (the API maps no single-schedule read for a
+ * delegated grant). Undefined when the grant does not carry that read, the read
+ * fails, the schedule is not on the pages read, or its status is neither active
+ * nor paused: the caller then offers no undo rather than guessing.
+ */
+async function readScheduleStatus(
+  api: HostedDelegatedUserApi,
+  project: string,
+  scheduleId: string,
+  context: ToolExecutionContext | undefined,
+): Promise<ScheduleStatus | undefined> {
+  if (!api.capabilities().includes("schedules.list")) return undefined;
+  const abortSignal = context?.abortSignal;
+  let cursor: string | undefined;
+  for (let page = 0; page < SCHEDULE_LOOKUP_MAX_PAGES; page++) {
+    let result: DelegatedJson;
+    try {
+      result = await getJson(
+        api,
+        buildPath(`/projects/${project}/schedules`, {
+          limit: SCHEDULE_LOOKUP_PAGE_SIZE,
+          cursor,
+        }),
+        abortSignal,
+      );
+    } catch (error) {
+      if (abortSignal?.aborted) throw error;
+      return undefined;
+    }
+    if (result.status < 200 || result.status > 299) return undefined;
+    const data = ownValue(result.body, "data");
+    if (!Array.isArray(data)) return undefined;
+    for (const item of data) {
+      if (ownValue(item, "id") !== scheduleId) continue;
+      return SCHEDULE_STATUSES.find((known) => known === ownValue(item, "status"));
+    }
+    const next = ownValue(ownValue(result.body, "page_info"), "next");
+    if (typeof next !== "string" || next.length === 0 || next === cursor) return undefined;
+    cursor = next;
+  }
+  return undefined;
+}
+
 const getSchedulesListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS)
@@ -659,7 +708,12 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
         requireStillGranted(SCHEDULE_STATUS_CAPABILITY[input.status]);
         const project = requirePathSegment(input.project_reference, "project_reference");
         const scheduleId = requirePathSegment(input.schedule_id, "schedule_id");
+        const target = `schedule ${input.schedule_id} in project ${input.project_reference}`;
+        // Read before the change, so undo restores what was there rather than the opposite.
+        const previous = await readScheduleStatus(api, project, scheduleId, context);
         // Exactly { status }: the schedules.activate and schedules.pause guards admit nothing else.
+        // Sent even when the read already shows the requested status: a change made after the read
+        // must not leave the schedule in another status while the tool reports it as set.
         const schedule = await writeJson(
           api,
           `/projects/${project}/schedules/${scheduleId}`,
@@ -667,13 +721,28 @@ function createCapabilityTools(api: HostedDelegatedUserApi): HostToolSet {
           { status: input.status },
           context,
         );
-        const opposite: ScheduleStatus = input.status === "active" ? "paused" : "active";
+        if (previous === input.status) {
+          return {
+            changed: `No change: the ${target} was already ${previous}.`,
+            undo: "Nothing changed, so there is nothing to undo.",
+            previous_status: previous,
+            schedule,
+          };
+        }
+        if (previous === undefined) {
+          return {
+            changed: `The ${target} is now ${input.status}.`,
+            undo:
+              "Its previous status could not be read, so the agent offers no undo. The person can check the schedule in Studio.",
+            schedule,
+          };
+        }
         return {
-          changed:
-            `The schedule ${input.schedule_id} in project ${input.project_reference} is now ${input.status}.`,
-          undo: statuses.includes(opposite)
-            ? `To undo, set its status back to ${opposite} with user_schedule_set_status.`
-            : `To undo, the person sets its status back to ${opposite} in Studio.`,
+          changed: `The ${target} was ${previous} and is now ${input.status}.`,
+          undo: statuses.includes(previous)
+            ? `To undo, set its status back to ${previous} with user_schedule_set_status.`
+            : `To undo, the person sets its status back to ${previous} in Studio.`,
+          previous_status: previous,
           schedule,
         };
       },

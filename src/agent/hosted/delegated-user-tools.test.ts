@@ -660,8 +660,9 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       values: { approve: true, note: "ok" },
     });
 
+    const writes = calls.filter((call) => call.method !== "GET");
     assertEquals(
-      calls.map((
+      writes.map((
         call,
       ) => [call.method, call.url.pathname + call.url.search, JSON.parse(call.body!)]),
       [
@@ -678,11 +679,11 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
         }],
       ],
     );
-    for (const call of calls) {
+    for (const call of writes) {
       assertEquals(call.headers.get("content-type"), "application/json");
       assertEquals(call.headers.get("authorization")?.startsWith("Bearer "), true);
     }
-    for (const call of calls.slice(0, 2)) {
+    for (const call of writes.slice(0, 2)) {
       const body = JSON.parse(call.body!) as Record<string, unknown>;
       assert(Object.keys(body).every((key) => PROJECT_CREATE_GUARD_KEYS.includes(key)));
       assert(typeof body.account_id === "string");
@@ -737,10 +738,20 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
   });
 
   it("tells the model what changed and how the person can undo it", async () => {
+    const listed = (call: WriteCall) =>
+      call.method === "GET"
+        ? Response.json({
+          data: [{ id: SCHEDULE_ID, status: "active" }],
+          page_info: { next: null },
+        })
+        : undefined;
     const { client } = grantedApi(
       grantWith(PHASE_2),
       (call) =>
-        Response.json(call.url.pathname === "/projects" ? { id: PROJECT_ID, slug: "bright" } : {}),
+        listed(call) ??
+          Response.json(
+            call.url.pathname === "/projects" ? { id: PROJECT_ID, slug: "bright" } : {},
+          ),
     );
     const tools = createHostedDelegatedUserTools(client);
 
@@ -761,8 +772,8 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     assert(String(paused.undo).includes("back to active with user_schedule_set_status"));
 
     const { client: pauseOnly } = grantedApi(
-      grantWith(["schedules.pause"]),
-      () => Response.json({}),
+      grantWith(["schedules.pause", "schedules.list"]),
+      (call) => listed(call) ?? Response.json({}),
     );
     const pausedOnly = await execute(
       createHostedDelegatedUserTools(pauseOnly),
@@ -781,6 +792,126 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     }) as Record<string, unknown>;
     assert(String(answered.changed).includes(REQUEST_ID));
     assert(String(answered.undo).includes("cannot be undone"));
+  });
+
+  describe("schedule undo", () => {
+    const schedulesPage = (items: unknown[], next: string | null = null) =>
+      Response.json({ data: items, page_info: { next } });
+    const setStatus = (
+      tools: ReturnType<typeof createHostedDelegatedUserTools>,
+      status: "active" | "paused",
+    ) =>
+      execute(tools, "user_schedule_set_status", {
+        project_reference: "bright-mountain",
+        schedule_id: SCHEDULE_ID,
+        status,
+      }) as Promise<Record<string, unknown>>;
+
+    it("reports a no-op pause as no change and offers no undo", async () => {
+      const listed = { id: SCHEDULE_ID, name: "Nightly", status: "paused" };
+      const { calls, client } = grantedApi(
+        grantWith(PHASE_2),
+        (call) => call.method === "GET" ? schedulesPage([listed]) : Response.json(listed),
+      );
+      const result = await setStatus(createHostedDelegatedUserTools(client), "paused");
+      // The write is still sent, so a change made after the read cannot leave another status behind.
+      assertEquals(calls.map((call) => [call.method, call.url.pathname]), [
+        ["GET", "/projects/bright-mountain/schedules"],
+        ["PATCH", `/projects/bright-mountain/schedules/${SCHEDULE_ID}`],
+      ]);
+      assertEquals(result.previous_status, "paused");
+      assert(String(result.changed).startsWith("No change"), String(result.changed));
+      assertEquals(String(result.undo).includes("back to"), false);
+      assertEquals(result.schedule, listed);
+    });
+
+    it("restores the status the schedule had before a real change", async () => {
+      for (const [before, after] of [["active", "paused"], ["paused", "active"]] as const) {
+        const { calls, client } = grantedApi(
+          grantWith(PHASE_2),
+          (call) =>
+            call.method === "GET"
+              ? schedulesPage([{ id: SCHEDULE_ID, status: before }])
+              : Response.json({ id: SCHEDULE_ID, status: after }),
+        );
+        const result = await setStatus(createHostedDelegatedUserTools(client), after);
+        assertEquals(calls.map((call) => call.method), ["GET", "PATCH"]);
+        assertEquals(result.previous_status, before);
+        assert(String(result.changed).includes(`was ${before} and is now ${after}`));
+        assert(String(result.undo).includes(`back to ${before} with user_schedule_set_status`));
+        assertEquals(result.schedule, { id: SCHEDULE_ID, status: after });
+      }
+    });
+
+    it("follows the schedules pages to find the schedule", async () => {
+      const cursor = "30000000-3000-4000-8000-300000000009";
+      const { calls, client } = grantedApi(
+        grantWith(PHASE_2),
+        (call) => {
+          if (call.method !== "GET") return Response.json({});
+          return call.url.searchParams.get("cursor") === cursor
+            ? schedulesPage([{ id: SCHEDULE_ID, status: "paused" }])
+            : schedulesPage([{ id: "other", status: "active" }], cursor);
+        },
+      );
+      const result = await setStatus(createHostedDelegatedUserTools(client), "paused");
+      assertEquals(calls.map((call) => call.url.pathname + call.url.search), [
+        "/projects/bright-mountain/schedules?limit=100",
+        `/projects/bright-mountain/schedules?limit=100&cursor=${cursor}`,
+        `/projects/bright-mountain/schedules/${SCHEDULE_ID}`,
+      ]);
+      assertEquals(result.previous_status, "paused");
+    });
+
+    it("offers no undo when the previous status cannot be read", async () => {
+      const ok = () => Response.json({});
+      const onRead = (read: () => Response) => (call: WriteCall) =>
+        call.method === "GET" ? read() : ok();
+      const cases: Array<[string[], (call: WriteCall) => Response, string[]]> = [
+        // No schedules read in the grant: nothing is read, and the change still happens.
+        [["schedules.pause"], ok, ["PATCH"]],
+        [PHASE_2, onRead(() => new Response("secret-detail-from-api", { status: 500 })), [
+          "GET",
+          "PATCH",
+        ]],
+        [PHASE_2, onRead(() => schedulesPage([{ id: "other", status: "active" }])), [
+          "GET",
+          "PATCH",
+        ]],
+        [PHASE_2, onRead(() => schedulesPage([{ id: SCHEDULE_ID, status: "deleting" }])), [
+          "GET",
+          "PATCH",
+        ]],
+        [PHASE_2, onRead(() => new Response("not json")), ["GET", "PATCH"]],
+      ];
+      for (const [actions, respond, methods] of cases) {
+        const { calls, client } = grantedApi(grantWith(actions), respond);
+        const result = await setStatus(createHostedDelegatedUserTools(client), "paused");
+        assertEquals(calls.map((call) => call.method), methods);
+        assertEquals("previous_status" in result, false);
+        assert(String(result.changed).includes("is now paused"));
+        assert(String(result.undo).includes("offers no undo"), String(result.undo));
+        assertEquals(JSON.stringify(result).includes("secret-detail-from-api"), false);
+      }
+    });
+
+    it("keeps the cancellation reason when the read before the change is cancelled", async () => {
+      const abort = new AbortController();
+      const reason = new DOMException("stopped by the person", "AbortError");
+      const { calls, client } = grantedApi(grantWith(PHASE_2), () => {
+        abort.abort(reason);
+        return Promise.reject(reason);
+      });
+      const error = await assertRejects(() =>
+        execute(createHostedDelegatedUserTools(client), "user_schedule_set_status", {
+          project_reference: "p",
+          schedule_id: SCHEDULE_ID,
+          status: "paused",
+        }, { abortSignal: abort.signal })
+      );
+      assertEquals(error, reason);
+      assertEquals(calls.map((call) => call.method), ["GET"]);
+    });
   });
 
   it("never puts the grant or the run token in tool output or model input", async () => {
@@ -953,7 +1084,11 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       [new Response("secret-detail-from-api", { status: 500 }), "may or may not have been applied"],
     ];
     for (const [response, expected] of cases) {
-      const { client } = grantedApi(grantWith(PHASE_2), () => response);
+      const { client } = grantedApi(
+        grantWith(PHASE_2),
+        (call) =>
+          call.method === "GET" ? Response.json({ data: [], page_info: { next: null } }) : response,
+      );
       const tools = createHostedDelegatedUserTools(client);
       const error = await assertRejects(() =>
         execute(tools, "user_schedule_set_status", {
