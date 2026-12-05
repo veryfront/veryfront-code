@@ -14,7 +14,7 @@ import {
 
 const PACKAGE = "@veryfront/ext-document-kreuzberg";
 const PINNED = `${PACKAGE}@${VERSION}`;
-const NPX = `prefixed with npx -p veryfront@${VERSION} -p ${PINNED}`;
+const GUIDE = "see the knowledge ingestion guide";
 
 function missingPackage(specifier: string): Error {
   const error = new Error(
@@ -50,8 +50,7 @@ describe("loadDocumentExtractorWithInstallHint", () => {
     );
     assertEquals(requested, [PINNED]);
     assertStringIncludes((error as Error).message, `pnpm add ${PINNED}`);
-    assertStringIncludes((error as Error).message, NPX);
-    assertStringIncludes((error as Error).message, `npm install -g ${PINNED}`);
+    assertStringIncludes((error as Error).message, GUIDE);
     assertStrictEquals((error as Error).cause, missing);
   });
 

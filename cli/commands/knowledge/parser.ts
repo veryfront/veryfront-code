@@ -2868,10 +2868,10 @@ export async function loadDocumentExtractorWithInstallHint(
     const packageSpec = `${KREUZBERG_PACKAGE}@${VERSION}`;
     const install = await formatInstall(packageSpec);
     throw new Error(
-      `PDF, Office, EPUB, HTML and RTF parsing needs the optional package ${KREUZBERG_PACKAGE}. ` +
-        `Install it where veryfront is installed: in the project, ${install}; ` +
-        `for a global veryfront, npm install -g ${packageSpec}. ` +
-        `Or rerun the same veryfront command prefixed with npx -p veryfront@${VERSION} -p ${packageSpec}`,
+      `PDF, Office, EPUB, HTML and RTF parsing needs the optional package ${packageSpec}, ` +
+        `installed in the same place as the veryfront you are running. ` +
+        `In a project that depends on veryfront, run: ${install}. ` +
+        `For global and npx installs, see the knowledge ingestion guide.`,
       { cause: error },
     );
   }

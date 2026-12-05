@@ -82,13 +82,14 @@ project's package manager. For npm:
 npm install veryfront @veryfront/ext-document-kreuzberg
 ```
 
-For a global `veryfront`, install the extension globally too:
+For a `veryfront` installed globally with npm, install the extension the same way
+(with another package manager, use its global install command):
 
 ```bash
 npm install -g veryfront @veryfront/ext-document-kreuzberg
 ```
 
-With npx, add both packages:
+With npx, outside a project that already installs `veryfront`, add both packages:
 
 ```bash
 npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest ./book.pdf --json
