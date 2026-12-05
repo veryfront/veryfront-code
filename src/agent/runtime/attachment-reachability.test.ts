@@ -144,7 +144,12 @@ describe("attachment reachability", () => {
         const reason = describeUnreachableAttachmentUrl(url);
         assertNotEquals(reason, undefined, url);
         const host = url.startsWith("//") ? "10.0.0.5" : new URL(url).hostname;
-        for (const fragment of [host, host.replace(/^\[|\]$/g, ""), host.replace(/\.$/, "")]) {
+        // URL rewrites a mapped IPv4 host to hex, so also check the dotted form
+        // the sender typed.
+        const typed = url.match(/::ffff:([\d.]+)\]/)?.[1];
+        const fragments = [host, host.replace(/^\[|\]$/g, ""), host.replace(/\.$/, "")];
+        if (typed) fragments.push(typed);
+        for (const fragment of fragments) {
           assertEquals(reason!.includes(fragment), false, `${url}: ${reason}`);
         }
       }
