@@ -1,20 +1,29 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import type { ParsedArgs } from "#cli/shared/types";
-import { type QueuedOutputStream, setQueuedOutputStreamsForTesting } from "#cli/utils";
-import { setJsonMode } from "../shared/json-output.ts";
-import { resetInteractiveMode } from "../shared/interactive.ts";
+import type { ParsedArgs } from "../../../../cli/shared/types.ts";
+import type { SourceTriggerDiscoveryError } from "veryfront/trigger";
+import {
+  type QueuedOutputStream,
+  setQueuedOutputStreamsForTesting,
+} from "../../../../cli/utils/index.ts";
+import { setJsonMode } from "#cli/shared/json-output";
+import { resetInteractiveMode } from "../../../../cli/shared/interactive.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import { withCwd } from "#veryfront/testing/cwd.ts";
 import { parseCliArgs } from "#cli/shared/args";
 
 // Command modules load inside each test, after the test harness has set up
 // its environment overlay: some of them load runtime modules that seal Deno.env.
-const loadTriggerUtils = () => import("./trigger-utils.ts");
-type TriggerListInput = Parameters<
-  Awaited<ReturnType<typeof loadTriggerUtils>>["outputTriggerList"]
->[0];
+const loadTriggerUtils = () => import("../../../../cli/commands/trigger-utils.ts");
+
+const brokenScheduleError: SourceTriggerDiscoveryError = {
+  kind: "source_trigger_discovery_error",
+  sourceKind: "schedule",
+  sourcePath: "schedules/broken.ts",
+  code: "parse_error",
+  message: "failed",
+};
 
 /**
  * On Node, output written to a pipe is queued, and an immediate exit drops the
@@ -113,9 +122,9 @@ describe("CLI commands exit only after their printed output has left", () => {
         (await loadTriggerUtils()).outputTriggerList({
           command: "schedules",
           items: [],
-          errors: [{ sourcePath: "schedules/broken.ts", message: "failed" }],
+          errors: [brokenScheduleError],
           formatItem: String,
-        } as TriggerListInput),
+        }),
       1,
     );
   });
@@ -126,9 +135,9 @@ describe("CLI commands exit only after their printed output has left", () => {
         (await loadTriggerUtils()).outputTriggerList({
           command: "schedules",
           items: [],
-          errors: [{ sourcePath: "schedules/broken.ts", message: "failed" }],
+          errors: [brokenScheduleError],
           formatItem: String,
-        } as TriggerListInput),
+        }),
       1,
     );
   });
@@ -139,7 +148,9 @@ describe("CLI commands exit only after their printed output has left", () => {
       setJsonMode(true);
       await assertExitWaitsForOutput(
         async () =>
-          (await import("./skills/validate.ts")).validateSkill(args("skills", "validate", dir)),
+          (await import("../../../../cli/commands/skills/validate.ts")).validateSkill(
+            args("skills", "validate", dir),
+          ),
         1,
       );
     } finally {
@@ -152,7 +163,9 @@ describe("CLI commands exit only after their printed output has left", () => {
     try {
       await assertExitWaitsForOutput(
         async () =>
-          (await import("./skills/validate.ts")).validateSkill(args("skills", "validate", dir)),
+          (await import("../../../../cli/commands/skills/validate.ts")).validateSkill(
+            args("skills", "validate", dir),
+          ),
         1,
       );
     } finally {
@@ -163,14 +176,20 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("skills info in --json mode without a name", async () => {
     setJsonMode(true);
     await assertExitWaitsForOutput(
-      async () => (await import("./skills/handler.ts")).handleSkillsCommand(args("skills", "info")),
+      async () =>
+        (await import("../../../../cli/commands/skills/handler.ts")).handleSkillsCommand(
+          args("skills", "info"),
+        ),
       2,
     );
   });
 
   it("skills create without a name", async () => {
     await assertExitWaitsForOutput(
-      async () => (await import("./skills/create.ts")).createSkill(args("skills", "create")),
+      async () =>
+        (await import("../../../../cli/commands/skills/create.ts")).createSkill(
+          args("skills", "create"),
+        ),
       2,
     );
   });
@@ -178,7 +197,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("completions for an unknown shell", async () => {
     await assertExitWaitsForOutput(
       async () =>
-        (await import("./completions/handler.ts")).handleCompletionsCommand(
+        (await import("../../../../cli/commands/completions/handler.ts")).handleCompletionsCommand(
           args("completions", "tcsh"),
         ),
       2,
@@ -188,7 +207,9 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("extension without a subcommand", async () => {
     await assertExitWaitsForOutput(
       async () =>
-        (await import("./extension/handler.ts")).handleExtensionCommand(args("extension")),
+        (await import("../../../../cli/commands/extension/handler.ts")).handleExtensionCommand(
+          args("extension"),
+        ),
       2,
     );
   });
@@ -197,7 +218,9 @@ describe("CLI commands exit only after their printed output has left", () => {
     const dir = await Deno.makeTempDir();
     try {
       await assertExitWaitsForOutput(
-        async () => (await import("./extension/validate-command.ts")).runExtensionValidate(dir),
+        async () =>
+          (await import("../../../../cli/commands/extension/validate-command.ts"))
+            .runExtensionValidate(dir),
         1,
       );
     } finally {
@@ -208,7 +231,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("--version in --json mode", async () => {
     await assertExitWaitsForOutput(
       async () =>
-        (await import("../router.ts")).routeCommand(
+        (await import("../../../../cli/router.ts")).routeCommand(
           { version: true, json: true, _: [] } as unknown as ParsedArgs,
         ),
       0,
@@ -217,7 +240,7 @@ describe("CLI commands exit only after their printed output has left", () => {
 
   it("help", async () => {
     await assertExitWaitsForOutput(
-      async () => (await import("../router.ts")).routeCommand(args("help")),
+      async () => (await import("../../../../cli/router.ts")).routeCommand(args("help")),
       0,
     );
   });
@@ -225,7 +248,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("an unknown command in --json mode", async () => {
     await assertExitWaitsForOutput(
       async () =>
-        (await import("../router.ts")).routeCommand(
+        (await import("../../../../cli/router.ts")).routeCommand(
           { _: ["no-such-command"], json: true } as unknown as ParsedArgs,
         ),
       2,
@@ -235,7 +258,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("a command that throws in --json mode, through the router's error boundary", async () => {
     await assertExitWaitsForOutput(
       async () =>
-        (await import("../router.ts")).routeCommand(
+        (await import("../../../../cli/router.ts")).routeCommand(
           { _: ["schema", "no-such-command"], json: true } as ParsedArgs,
         ),
       2,
@@ -245,7 +268,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   it("a command that throws in text mode, through the router's error boundary", async () => {
     await assertExitWaitsForOutput(
       async () =>
-        (await import("../router.ts")).routeCommand(
+        (await import("../../../../cli/router.ts")).routeCommand(
           { _: ["schema", "no-such-command"] } as ParsedArgs,
         ),
       2,
@@ -258,7 +281,10 @@ describe("CLI commands exit only after their printed output has left", () => {
       setJsonMode(true);
       await withCwd(dir, () =>
         assertExitWaitsForOutput(
-          async () => (await import("./test/handler.ts")).handleTestCommand(args("test")),
+          async () =>
+            (await import("../../../../cli/commands/test/handler.ts")).handleTestCommand(
+              args("test"),
+            ),
           1,
         ));
     } finally {
@@ -275,7 +301,7 @@ describe("CLI commands exit only after their printed output has left", () => {
       await withCwd(dir, () =>
         assertExitWaitsForOutput(
           async () =>
-            (await import("./build/handler.ts")).handleBuildCommand(
+            (await import("../../../../cli/commands/build/handler.ts")).handleBuildCommand(
               parseCliArgs(["build", "--json", "--output", dir]),
             ),
           1,
@@ -295,7 +321,7 @@ describe("CLI commands exit only after their printed output has left", () => {
       await withCwd(dir, () =>
         assertExitWaitsForOutput(
           async () =>
-            (await import("./build/handler.ts")).handleBuildCommand(
+            (await import("../../../../cli/commands/build/handler.ts")).handleBuildCommand(
               parseCliArgs([
                 "build",
                 "--preset",
@@ -317,10 +343,12 @@ describe("CLI commands exit only after their printed output has left", () => {
     try {
       await assertExitWaitsForOutput(
         async () =>
-          (await import("./analyze-chunks/command.ts")).analyzeChunksCommand({
-            projectDir: dir,
-            output: join(dir, "missing", "manifest.json"),
-          }),
+          (await import("../../../../cli/commands/analyze-chunks/command.ts")).analyzeChunksCommand(
+            {
+              projectDir: dir,
+              output: join(dir, "missing", "manifest.json"),
+            },
+          ),
         1,
       );
     } finally {
