@@ -12,6 +12,7 @@ import {
   VERYFRONT_CHAT_STREAM_IDLE_TIMEOUT_ENV,
   VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV,
 } from "./cloud-prepared-chat-execution-runtime.ts";
+import { HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS } from "./delegated-user-tools.ts";
 
 function createTracer(): HostedAgentRunTracer {
   return {
@@ -145,6 +146,70 @@ describe("agent/veryfront-cloud-prepared-hosted-chat-execution-runtime", () => {
       restoreEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV, previousToolTimeout);
     }
   });
+
+  for (const lifecycleMode of ["shadow", "active"]) {
+    it(`does not end a run waiting on an approval card past the tool cap (${lifecycleMode})`, () => {
+      const previousToolTimeout = getEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV);
+      const previousLifecycleMode = getEnv("VF_STREAM_LIFECYCLE_MODE");
+
+      try {
+        // The general cap stays at its 5 minute default.
+        deleteEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV);
+        setEnv("VF_STREAM_LIFECYCLE_MODE", lifecycleMode);
+        using time = new FakeTime();
+
+        const options = createVeryfrontCloudPreparedHostedChatExecutionRuntimeOptions({
+          apiUrl: "https://api.example.com",
+          tracer: createTracer(),
+        });
+        const createRootStreamWatchdog = options.createRootStreamWatchdog;
+        if (!createRootStreamWatchdog) {
+          throw new Error("Expected a default root stream watchdog factory");
+        }
+
+        for (const toolName of ["user_agent_create", "veryfront__user_agent_create"]) {
+          const watchdog = createRootStreamWatchdog();
+          watchdog.observe({ type: "tool-input-available", toolCallId: "c1", toolName, input: {} });
+          time.tick(5 * 60_000 + 1);
+          assertEquals(watchdog.signal.aborted, false, `${toolName} must outlast the 5 minute cap`);
+
+          // Card expiry (10 min), read grace and post-approval execution (6 min) still fit.
+          time.tick(16 * 60_000 + 15_000 - (5 * 60_000 + 1));
+          assertEquals(watchdog.signal.aborted, false, `${toolName} must outlast its own wait`);
+
+          // The cap is still bounded: the tool ends at its own deadline.
+          time.tick(
+            HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS - (16 * 60_000 + 15_000),
+          );
+          assertEquals(watchdog.signal.aborted, true, `${toolName} must end at its cap`);
+          assertEquals(
+            watchdog.lastTimeoutState?.timeoutMs,
+            HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+          );
+          watchdog.dispose();
+        }
+
+        const ordinary = createRootStreamWatchdog();
+        ordinary.observe({
+          type: "tool-input-available",
+          toolCallId: "c2",
+          toolName: "invoke_agent",
+          input: {},
+        });
+        time.tick(5 * 60_000);
+        assertEquals(
+          ordinary.signal.aborted,
+          true,
+          "other long-running tools keep the general cap",
+        );
+        assertEquals(ordinary.lastTimeoutState?.timeoutMs, 5 * 60_000);
+        ordinary.dispose();
+      } finally {
+        restoreEnv(VERYFRONT_CHAT_STREAM_TOOL_TIMEOUT_ENV, previousToolTimeout);
+        restoreEnv("VF_STREAM_LIFECYCLE_MODE", previousLifecycleMode);
+      }
+    });
+  }
 
   it("preserves host-provided watchdog factories", () => {
     const createRootStreamWatchdog = () => createChatStreamWatchdog();

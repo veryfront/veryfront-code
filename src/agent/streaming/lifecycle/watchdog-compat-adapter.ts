@@ -37,6 +37,13 @@ export type ChatStreamWatchdogOptions = {
   longRunningToolNames?: Iterable<string>;
   longRunningToolPrefixes?: Iterable<string>;
   /**
+   * Absolute tool-running caps for named tools. A tool named here runs under
+   * the larger of its cap and `toolRunningTimeoutMs`, so a tool that waits on
+   * something bounded but longer (a person's approval card) is not cut at the
+   * general cap. Only finite positive values apply; the deadline stays bounded.
+   */
+  toolRunningTimeoutMsByToolName?: Readonly<Record<string, number>>;
+  /**
    * Strict lifecycle deadline semantics: telemetry (all message-metadata and
    * tool-call-status chunks, empty deltas) never advances the deadline, and
    * configured long-running tools run under the absolute
@@ -77,20 +84,40 @@ export function createChatStreamWatchdogState(
     toolCallId?: string;
     toolName?: string;
   },
-  options: Pick<
-    Required<ChatStreamWatchdogOptions>,
-    "idleTimeoutMs" | "toolRunningTimeoutMs"
-  > = {
-    idleTimeoutMs: DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS,
-    toolRunningTimeoutMs: DEFAULT_CHAT_STREAM_TOOL_RUNNING_TIMEOUT_MS,
-  },
+  options:
+    & Pick<
+      Required<ChatStreamWatchdogOptions>,
+      "idleTimeoutMs" | "toolRunningTimeoutMs"
+    >
+    & Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName"> = {
+      idleTimeoutMs: DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS,
+      toolRunningTimeoutMs: DEFAULT_CHAT_STREAM_TOOL_RUNNING_TIMEOUT_MS,
+    },
 ): ChatStreamWatchdogState {
   return {
     phase,
-    timeoutMs: phase === "tool_running" ? options.toolRunningTimeoutMs : options.idleTimeoutMs,
+    timeoutMs: phase === "tool_running"
+      ? resolveToolRunningTimeoutMs(options, metadata?.toolName)
+      : options.idleTimeoutMs,
     ...(metadata?.toolCallId ? { toolCallId: metadata.toolCallId } : {}),
     ...(metadata?.toolName ? { toolName: metadata.toolName } : {}),
   };
+}
+
+function resolveToolRunningTimeoutMs(
+  options:
+    & Pick<Required<ChatStreamWatchdogOptions>, "toolRunningTimeoutMs">
+    & Pick<ChatStreamWatchdogOptions, "toolRunningTimeoutMsByToolName">,
+  toolName: string | undefined,
+): number {
+  const byName = options.toolRunningTimeoutMsByToolName;
+  if (toolName === undefined || byName === undefined || !Object.hasOwn(byName, toolName)) {
+    return options.toolRunningTimeoutMs;
+  }
+  const toolTimeoutMs = byName[toolName];
+  return typeof toolTimeoutMs === "number" && Number.isFinite(toolTimeoutMs) && toolTimeoutMs > 0
+    ? Math.max(options.toolRunningTimeoutMs, toolTimeoutMs)
+    : options.toolRunningTimeoutMs;
 }
 
 /**
@@ -418,6 +445,7 @@ function resolveChatStreamWatchdogOptions(options?: ChatStreamWatchdogOptions) {
     // default couples this shared utility to application concerns.
     longRunningToolNames: new Set(options?.longRunningToolNames ?? []),
     longRunningToolPrefixes: [...(options?.longRunningToolPrefixes ?? [])],
+    toolRunningTimeoutMsByToolName: options?.toolRunningTimeoutMsByToolName,
     setTimeoutFn: options?.setTimeoutFn ?? defaultSetTimeout,
     clearTimeoutFn: options?.clearTimeoutFn ?? defaultClearTimeout,
   };

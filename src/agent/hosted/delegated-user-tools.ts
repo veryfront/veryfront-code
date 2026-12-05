@@ -78,6 +78,33 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
 ] as const;
 
 /**
+ * The API's own card lifetime, used when it names no expiry. The wait never
+ * runs past this long after the card opened, whatever `expires_at` says, so
+ * the run's tool deadline below stays bounded.
+ */
+const APPROVAL_DEFAULT_DECISION_MS = 10 * 60_000;
+/** Reads past the card's expiry, so the API can write `expired` on read and clocks may differ. */
+const APPROVAL_EXPIRY_GRACE_MS = 15_000;
+/**
+ * Once the person approved, the action runs. The API reports an execution it
+ * never recorded as `unknown` after 5 minutes, so the wait ends after that.
+ */
+const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
+/** Room for the create request and the last status read around the wait. */
+const APPROVAL_REQUEST_ALLOWANCE_MS = 2 * 60_000;
+
+/**
+ * Absolute tool-running cap for a tool that waits on an approval card: the
+ * card's longest life, the read grace, the post-approval execution allowance
+ * and room for the requests. The tool ends its own wait before this; the
+ * cap is the run's backstop under strict stream lifecycle deadlines, where
+ * the general tool cap (5 minutes by default) would end the run, and cancel
+ * the card, while the person is still deciding.
+ */
+export const HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS = APPROVAL_DEFAULT_DECISION_MS +
+  APPROVAL_EXPIRY_GRACE_MS + APPROVAL_EXECUTION_WAIT_MS + APPROVAL_REQUEST_ALLOWANCE_MS;
+
+/**
  * Waits up to the card's expiry, so the run's tool deadline must allow it.
  * Hosted runs offer each platform tool under its bare name and its
  * `veryfront__` name (the only one left when a project tool takes the bare
@@ -87,6 +114,18 @@ export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
   "user_agent_create",
   "veryfront__user_agent_create",
 ] as const;
+
+/** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
+export const HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME: Readonly<
+  Record<string, number>
+> = Object.freeze(
+  Object.fromEntries(
+    HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES.map((name) => [
+      name,
+      HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+    ]),
+  ),
+);
 
 /** Clock and timer of the approval wait. Tests replace them. */
 export type HostedDelegatedUserToolsOptions = {
@@ -684,15 +723,6 @@ const APPROVAL_POLL_FIRST_MS = 1_000;
 const APPROVAL_POLL_MAX_MS = 10_000;
 /** After a 429, the next read waits this long. */
 const APPROVAL_POLL_RATE_LIMITED_MS = 30_000;
-/** A card the API names no expiry for: the API's own 10 minutes. */
-const APPROVAL_DEFAULT_DECISION_MS = 10 * 60_000;
-/** Reads past the card's expiry, so the API can write `expired` on read and clocks may differ. */
-const APPROVAL_EXPIRY_GRACE_MS = 15_000;
-/**
- * Once the person approved, the action runs. The API reports an execution it
- * never recorded as `unknown` after 5 minutes, so the wait ends after that.
- */
-const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
 
 /** Statuses after which the approval changes no more. */
 const APPROVAL_FINAL_STATUSES: ReadonlySet<string> = new Set([
@@ -739,7 +769,12 @@ async function waitForApproval(
   const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
     encodeURIComponent(approvalId)
   }`;
-  let decisionEndsAtMs = expiresAtMs ?? clock.now() + APPROVAL_DEFAULT_DECISION_MS;
+  // A card never keeps the wait past the API's own lifetime, so the tool ends
+  // before the run's tool cap above.
+  const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
+  const capDecisionEnd = (ms: number | undefined) =>
+    ms === undefined ? undefined : Math.min(ms, latestDecisionEndsAtMs);
+  let decisionEndsAtMs = capDecisionEnd(expiresAtMs) ?? latestDecisionEndsAtMs;
   let approvedAtMs: number | undefined;
   let delayMs = APPROVAL_POLL_FIRST_MS;
   for (;;) {
@@ -764,7 +799,8 @@ async function waitForApproval(
       if (typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status)) {
         approvedAtMs ??= clock.now();
       }
-      decisionEndsAtMs = parseInstantMs(ownValue(read.body, "expires_at")) ?? decisionEndsAtMs;
+      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(read.body, "expires_at"))) ??
+        decisionEndsAtMs;
     } else if (read?.status === 429) {
       delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
     } else if (read !== undefined && read.status >= 400 && read.status <= 499) {

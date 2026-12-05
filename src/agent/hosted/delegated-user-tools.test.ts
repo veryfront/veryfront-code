@@ -9,6 +9,7 @@ import {
 import {
   createHostedDelegatedProjectReferenceResolver,
   createHostedDelegatedUserTools,
+  HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
   HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES,
   HOSTED_DELEGATED_USER_TOOL_NAMES,
   type HostedDelegatedUserToolName,
@@ -1373,6 +1374,40 @@ describe("agent/hosted/delegated-user-tools user_agent_create", () => {
     >;
     assertEquals(result.status, "executed");
     assert(clock.now() - START_MS > 10 * 60_000);
+  });
+
+  it("ends its own wait within the run's tool cap, whatever expires_at says", async () => {
+    const farFuture = new Date(START_MS + 2 * 60 * 60_000).toISOString();
+    const lateCard = (status: string) =>
+      Response.json({ approval_id: APPROVAL_ID, status, expires_at: farFuture, result: null });
+
+    // Undecided: the wait ends at the API's own 10 minute card lifetime.
+    const pending = approvalApi([() => lateCard("pending")]);
+    await assertRejects(
+      () => execute(pending.tools, "user_agent_create", AGENT_INPUT),
+      Error,
+      "may or may not have been created",
+    );
+    const pendingWaited = pending.clock.now() - START_MS;
+    assert(pendingWaited <= 10 * 60_000 + 30_000, String(pendingWaited));
+
+    // Approved but never settled: the post-approval allowance still ends it.
+    let approvedClock = () => START_MS;
+    const approved = approvalApi([
+      () => lateCard(approvedClock() < START_MS + 9 * 60_000 ? "pending" : "executing"),
+    ]);
+    approvedClock = approved.clock.now;
+    await assertRejects(
+      () => execute(approved.tools, "user_agent_create", AGENT_INPUT),
+      Error,
+      "may or may not have been created",
+    );
+    const approvedWaited = approved.clock.now() - START_MS;
+    assert(approvedWaited > 10 * 60_000, String(approvedWaited));
+    assert(
+      approvedWaited < HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+      String(approvedWaited),
+    );
   });
 
   it("explains a refusal that is not an approval without waiting", async () => {

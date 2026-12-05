@@ -278,6 +278,53 @@ describe("chat/stream-watchdog", () => {
     watchdog.dispose();
   });
 
+  it("gives a named tool its own larger, still bounded cap (strict)", () => {
+    using time = new FakeTime();
+    const watchdog = createChatStreamWatchdog({
+      ...watchdogOptions,
+      toolRunningTimeoutMs: 300,
+      toolRunningTimeoutMsByToolName: {
+        approval_wait: 900,
+        smaller: 100,
+        broken: Number.POSITIVE_INFINITY,
+      },
+      strictDeadlines: true,
+    });
+    watchdog.observe({
+      type: "tool-input-available",
+      toolCallId: "wait-1",
+      toolName: "approval_wait",
+      input: {},
+    });
+
+    time.tick(301);
+    assertEquals(watchdog.signal.aborted, false);
+    // Telemetry while the tool waits does not move the deadline.
+    watchdog.observe({ type: "message-metadata", messageMetadata: {} });
+    time.tick(599);
+
+    assertEquals(watchdog.signal.aborted, true);
+    assertEquals(watchdog.lastTimeoutState?.timeoutMs, 900);
+    assertEquals(watchdog.lastTimeoutState?.toolName, "approval_wait");
+    watchdog.dispose();
+
+    for (const toolName of ["smaller", "broken", "other"]) {
+      const general = createChatStreamWatchdog({
+        ...watchdogOptions,
+        toolRunningTimeoutMs: 300,
+        toolRunningTimeoutMsByToolName: { smaller: 100, broken: Number.POSITIVE_INFINITY },
+        strictDeadlines: true,
+      });
+      general.observe({ type: "tool-input-available", toolCallId: "t", toolName, input: {} });
+      time.tick(299);
+      assertEquals(general.signal.aborted, false, toolName);
+      time.tick(1);
+      assertEquals(general.signal.aborted, true, toolName);
+      assertEquals(general.lastTimeoutState?.timeoutMs, 300, toolName);
+      general.dispose();
+    }
+  });
+
   it("does not let heartbeat metadata or status telemetry advance the deadline (strict)", () => {
     using time = new FakeTime();
     const watchdog = createChatStreamWatchdog({

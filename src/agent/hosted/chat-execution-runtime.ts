@@ -1,4 +1,7 @@
-import { HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES } from "./delegated-user-tools.ts";
+import {
+  HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
+  HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+} from "./delegated-user-tools.ts";
 import {
   invalidateHostedAgentPauseSettlement,
   recordHostedAgentPauseCleanup,
@@ -302,6 +305,9 @@ function createDefaultHostedChatExecutionRootStreamWatchdog(): HostedChatExecuti
   return createChatStreamWatchdog({
     longRunningToolNames: HOSTED_LONG_RUNNING_TOOL_NAMES,
     longRunningToolPrefixes: [AGENT_DELEGATE_TOOL_PREFIX],
+    // Under strict lifecycle deadlines the long-running list no longer lifts
+    // the tool cap, so a card wait gets its own bounded cap.
+    toolRunningTimeoutMsByToolName: HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
   });
 }
 
