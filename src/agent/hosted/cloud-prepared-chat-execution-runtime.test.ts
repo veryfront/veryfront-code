@@ -106,6 +106,8 @@ describe("agent/veryfront-cloud-prepared-hosted-chat-execution-runtime", () => {
           "invoke_agent",
           "veryfront__invoke_agent",
           `${AGENT_DELEGATE_TOOL_PREFIX}worker`,
+          "user_agent_create",
+          "veryfront__user_agent_create",
         ]
       ) {
         const watchdog = createRootStreamWatchdog();

@@ -77,8 +77,16 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_agent_create",
 ] as const;
 
-/** Waits up to the card's expiry, so the run's tool deadline must allow it. */
-export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = ["user_agent_create"] as const;
+/**
+ * Waits up to the card's expiry, so the run's tool deadline must allow it.
+ * Hosted runs offer each platform tool under its bare name and its
+ * `veryfront__` name (the only one left when a project tool takes the bare
+ * name), so both are listed.
+ */
+export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
+  "user_agent_create",
+  "veryfront__user_agent_create",
+] as const;
 
 /** Clock and timer of the approval wait. Tests replace them. */
 export type HostedDelegatedUserToolsOptions = {
