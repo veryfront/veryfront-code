@@ -9,6 +9,13 @@
  * origin and nowhere else, and never returns it, logs it or puts it in an
  * error. The model, tools, tool context and project code get no accessor.
  *
+ * Each run also gets a DPoP (RFC 9449) key pair, made when the grant is
+ * registered and kept next to it. The private key cannot be exported and has
+ * no accessor either. Every renewal carries a proof made with it, so an API
+ * that binds grants returns one bound to the key (`cnf.jkt`). A bound grant is
+ * sent as `Authorization: DPoP` with a fresh proof on every request, never as
+ * `Bearer`; an unbound one is sent as `Bearer`, as before.
+ *
  * @module agent/hosted/delegated-user-credential
  */
 
@@ -25,6 +32,11 @@ import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.t
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
+import {
+  createDelegatedProofKey,
+  type DelegatedProofKey,
+  signDelegatedProof,
+} from "./delegated-user-dpop.ts";
 
 /** Internal control-plane credential that lets a hosted run act as its requester. */
 export const DELEGATED_USER_TOKEN_HEADER = "X-Veryfront-Delegated-User-Token";
@@ -65,6 +77,7 @@ const StringIncludes = String.prototype.includes;
 const StringSplit = String.prototype.split;
 const StringReplaceAll = String.prototype.replaceAll;
 const StringPadEnd = String.prototype.padEnd;
+const StringToUpperCase = String.prototype.toUpperCase;
 const NativeAtob = globalThis.atob;
 const MathCeil = Math.ceil;
 const ArrayJoin = Array.prototype.join;
@@ -101,6 +114,17 @@ type DelegatedUserGrant = {
   /** False once the API answered that it has no renewal route. */
   renewalAvailable: boolean;
   renewing: Promise<HostedDelegatedGrantRenewalResult> | undefined;
+  /**
+   * The run's DPoP key, made once at registration. Undefined when this
+   * runtime cannot make one; the grant is then never bound.
+   */
+  readonly proofKey: Promise<DelegatedProofKey | undefined>;
+  /** Whether the current grant names a key (`cnf.jkt`). Such a grant is never sent as Bearer. */
+  bound: boolean;
+  /** The renewal that binds the grant right after dispatch, started once per run. */
+  binding: Promise<HostedDelegatedGrantRenewalResult> | undefined;
+  /** True until the binding renewal settles; calls wait for it meanwhile. */
+  bindingPending: boolean;
 };
 
 const delegatedUserGrants = createPrivateWeakStore<ParsedHostedChatRequest, DelegatedUserGrant>();
@@ -156,6 +180,16 @@ function readGrantExpiryMs(token: string): number | undefined {
   return typeof exp === "number" && NumberIsFinite(exp) && exp > 0 ? exp * 1000 : undefined;
 }
 
+/**
+ * Whether a grant is bound to a proof key: its payload names `cnf` with a
+ * `jkt`. Decoded without verification, only to choose how to present it: a
+ * bound grant goes out as DPoP with a proof, never as Bearer.
+ */
+function readGrantBound(token: string): boolean {
+  const jkt = ownClaim(ownClaim(readGrantClaims(token), "cnf"), "jkt");
+  return typeof jkt === "string" && jkt.length > 0;
+}
+
 const NO_CAPABILITIES: readonly string[] = ObjectFreeze([]);
 
 /**
@@ -206,6 +240,12 @@ export function registerHostedDelegatedUserCredential(
   renewalCredential?: string,
 ): void {
   if (!credential || !runId) return;
+  // Made now, before any client or tool exists, and kept only here. A key that
+  // cannot be made leaves the run unbound.
+  const proofKey = apply(PromiseThen, createDelegatedProofKey(), [
+    undefined,
+    () => undefined,
+  ]) as Promise<DelegatedProofKey | undefined>;
   delegatedUserGrants.set(request, {
     token: credential,
     runId,
@@ -213,6 +253,10 @@ export function registerHostedDelegatedUserCredential(
     expiresAtMs: readGrantExpiryMs(credential),
     renewalAvailable: true,
     renewing: undefined,
+    proofKey,
+    bound: readGrantBound(credential),
+    binding: undefined,
+    bindingPending: false,
   });
 }
 
@@ -278,6 +322,13 @@ export type HostedDelegatedUserApiClient = Readonly<{
   /** Exchange the grant for a fresh one. Concurrent calls share one exchange. */
   renew(): Promise<HostedDelegatedGrantRenewalResult>;
   /**
+   * Renew once, with a proof of the run's key, right after dispatch, so an API
+   * that binds grants hands the run a bound grant before its first tool call.
+   * Every client of the run shares the one exchange; later calls return its
+   * outcome. Calls made meanwhile wait for it.
+   */
+  bind(): Promise<HostedDelegatedGrantRenewalResult>;
+  /**
    * The run the grant acts for, as the control plane named it. Not a
    * credential: it builds the run's own API paths, such as its approvals.
    */
@@ -308,6 +359,25 @@ type DelegatedRequestSnapshot = {
   readonly body: string | undefined;
 };
 
+/** Methods fetch sends upper-cased whatever their case (Fetch, "normalize"). */
+const NORMALIZED_METHODS: readonly string[] = ObjectFreeze([
+  "DELETE",
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "POST",
+  "PUT",
+]);
+
+/**
+ * The method as fetch puts it on the wire, so a proof's `htm` matches the
+ * request the API sees: `post` goes out as `POST`, `patch` stays `patch`.
+ */
+function normalizeMethod(method: string): string {
+  const upper = apply(StringToUpperCase, method, []) as string;
+  return apply(ArrayIncludes, NORMALIZED_METHODS, [upper]) ? upper : method;
+}
+
 function snapshotRequest(
   method: unknown,
   headers: HeadersInit | undefined,
@@ -322,13 +392,24 @@ function snapshotRequest(
     throw new NativeTypeError("Delegated API request body must be a string");
   }
   return ObjectFreeze({
-    method: method ?? "GET",
+    method: normalizeMethod(method ?? "GET"),
     // Copying runs caller code (record getters, iterators), here, before any
     // grant exists.
     headers: copyNativeHeaders(headers),
     body,
   });
 }
+
+/** How one attempt presents its credential. */
+type DelegatedAttemptAuthorization = {
+  readonly credential: string;
+  /** The credential is the grant, so a proof covers it through `ath`. */
+  readonly isGrant: boolean;
+  /** The grant names a key: sent as DPoP with a proof, never as Bearer. */
+  readonly bound: boolean;
+  /** Add a proof even to a Bearer credential. */
+  readonly prove: boolean;
+};
 
 /**
  * Read a credential-bearing response through intrinsics captured at load, so a
@@ -474,12 +555,33 @@ export function createHostedDelegatedUserApiClient(
     }
   };
 
-  const send = (
+  /**
+   * Send one attempt. `credential` is the grant or the run token, read by the
+   * caller together with `bound`. A bound grant goes out as DPoP with a fresh
+   * proof; `prove` adds a proof to a Bearer credential too (renewals do). The
+   * proof covers the grant through `ath`, never the run token.
+   */
+  const send = async (
     url: string,
     snapshot: DelegatedRequestSnapshot,
     signal: AbortSignal | undefined,
-    bearer: string = grant.token,
+    auth: DelegatedAttemptAuthorization,
   ): Promise<Response> => {
+    let proof: string | undefined;
+    if (auth.bound || auth.prove) {
+      const key = await grant.proofKey;
+      if (key === undefined) {
+        // A bound grant without its key is never downgraded to Bearer.
+        if (auth.bound) throw new NativeTypeError("Delegated user grant cannot be presented");
+      } else {
+        proof = await signDelegatedProof(key, {
+          method: snapshot.method,
+          url,
+          nowMs: now(),
+          ...(auth.isGrant ? { accessToken: auth.credential } : {}),
+        });
+      }
+    }
     // The snapshot is native Headers, copied through captured intrinsics: no
     // caller code runs from here until fetch.
     const headers = copyNativeHeaders(snapshot.headers);
@@ -488,7 +590,12 @@ export function createHostedDelegatedUserApiClient(
     assertNativeRequestProcessing();
     // The grant is the only authority on this request, whatever the caller set.
     apply(HeadersDelete, headers, [DELEGATED_USER_TOKEN_HEADER]);
-    apply(HeadersSet, headers, ["Authorization", `Bearer ${bearer}`]);
+    apply(HeadersDelete, headers, ["DPoP"]);
+    apply(HeadersSet, headers, [
+      "Authorization",
+      `${auth.bound ? "DPoP" : "Bearer"} ${auth.credential}`,
+    ]);
+    if (proof !== undefined) apply(HeadersSet, headers, ["DPoP", proof]);
     apply(HeadersSet, headers, ["Cache-Control", "no-store"]);
     const requestInit = createNativeRequestInit(undefined, {
       method: snapshot.method,
@@ -500,8 +607,16 @@ export function createHostedDelegatedUserApiClient(
       redirect: "manual",
     });
     assertNativeRequestProcessing();
-    return fetchImpl(url, requestInit);
+    return await fetchImpl(url, requestInit);
   };
+
+  /** The current grant as a request presents it, read in one step. */
+  const grantAuthorization = (): DelegatedAttemptAuthorization => ({
+    credential: grant.token,
+    isGrant: true,
+    bound: grant.bound,
+    prove: false,
+  });
 
   // The exchange is shared through `grant.renewing` with clients of other
   // runs, so it does not follow this client's run signal. Each waiter stops
@@ -513,11 +628,15 @@ export function createHostedDelegatedUserApiClient(
       // The run invocation token stays valid for the whole run, so the
       // exchange does not depend on the grant it replaces. `renewalUrl` is on
       // the API origin, the only place either credential goes.
+      // Every renewal proves the run's key: the first one binds the grant,
+      // and an API that pinned the key refuses a renewal that does not.
       response = await send(
         renewalUrl,
         renewalRequest,
         deadline,
-        grant.renewalCredential ?? grant.token,
+        grant.renewalCredential === undefined
+          ? { ...grantAuthorization(), prove: true }
+          : { credential: grant.renewalCredential, isGrant: false, bound: false, prove: true },
       );
     } catch {
       return "rejected";
@@ -546,14 +665,13 @@ export function createHostedDelegatedUserApiClient(
     }
     if (renewed === undefined) return "rejected";
     grant.token = renewed.token;
+    grant.bound = readGrantBound(renewed.token);
     grant.expiresAtMs = renewed.expiresAtMs ?? readGrantExpiryMs(renewed.token);
     return "renewed";
   };
 
-  const renew = (): Promise<HostedDelegatedGrantRenewalResult> => {
-    if (isAborted(runSignal)) {
-      return PromiseReject(new NativeTypeError("Delegated user grant is no longer active"));
-    }
+  /** The shared exchange, started if none is in flight. */
+  const sharedRenewal = (): Promise<HostedDelegatedGrantRenewalResult> => {
     if (!grant.renewalAvailable) return Promise.resolve("unavailable");
     if (grant.renewing === undefined) {
       const renewing = exchange().finally(() => {
@@ -561,7 +679,37 @@ export function createHostedDelegatedUserApiClient(
       });
       grant.renewing = renewing;
     }
-    return runSignal === undefined ? grant.renewing : awaitUnlessAborted(grant.renewing, runSignal);
+    return grant.renewing;
+  };
+
+  const waitForRun = (
+    shared: Promise<HostedDelegatedGrantRenewalResult>,
+  ): Promise<HostedDelegatedGrantRenewalResult> => {
+    if (isAborted(runSignal)) {
+      return PromiseReject(new NativeTypeError("Delegated user grant is no longer active"));
+    }
+    return runSignal === undefined ? shared : awaitUnlessAborted(shared, runSignal);
+  };
+
+  const renew = (): Promise<HostedDelegatedGrantRenewalResult> => {
+    if (isAborted(runSignal)) {
+      return PromiseReject(new NativeTypeError("Delegated user grant is no longer active"));
+    }
+    return waitForRun(sharedRenewal());
+  };
+
+  const bind = (): Promise<HostedDelegatedGrantRenewalResult> => {
+    if (isAborted(runSignal)) {
+      return PromiseReject(new NativeTypeError("Delegated user grant is no longer active"));
+    }
+    if (grant.binding === undefined) {
+      grant.bindingPending = true;
+      // exchange() reports every failure as a result, so this never rejects.
+      grant.binding = sharedRenewal().finally(() => {
+        grant.bindingPending = false;
+      });
+    }
+    return waitForRun(grant.binding);
   };
 
   const requestAsPerson = async (
@@ -591,6 +739,15 @@ export function createHostedDelegatedUserApiClient(
       }
       return awaitUnlessAborted(renew(), signal);
     };
+    // A call made while the run binds its grant waits for the bound grant
+    // instead of spending the unbound one.
+    if (grant.bindingPending && grant.binding !== undefined) {
+      if (signal !== undefined && isAborted(signal)) {
+        throw apply(AbortSignalReasonGetter, signal, []);
+      }
+      await (signal === undefined ? grant.binding : awaitUnlessAborted(grant.binding, signal));
+      assertActive();
+    }
     // Renew before the grant expires, never after: the API refuses to
     // exchange an expired grant, and a 401 is too late to learn the expiry.
     let renewalRefusedForCall = false;
@@ -598,8 +755,9 @@ export function createHostedDelegatedUserApiClient(
       renewalRefusedForCall = await renewForCall() === "rejected";
       assertActive();
     }
-    const sentToken = grant.token;
-    const response = await send(url, snapshot, signal);
+    const sent = grantAuthorization();
+    const sentToken = sent.credential;
+    const response = await send(url, snapshot, signal, sent);
     if (statusOf(response) !== 401) return response;
     // The API just refused to renew for this call. Asking again cannot help.
     if (renewalRefusedForCall && grant.token === sentToken) return response;
@@ -617,8 +775,9 @@ export function createHostedDelegatedUserApiClient(
     }
     assertActive();
     discardBody(response);
-    // The retry replays the snapshot, never the caller's object.
-    return await send(url, snapshot, signal);
+    // The retry replays the snapshot, never the caller's object, with the
+    // current grant and a new proof.
+    return await send(url, snapshot, signal, grantAuthorization());
   };
 
   const sendJson = (path: string, write: HostedDelegatedUserApiJsonWrite): Promise<Response> => {
@@ -682,6 +841,7 @@ export function createHostedDelegatedUserApiClient(
     sendJson,
     capabilities,
     renew,
+    bind,
     runId: grant.runId,
   });
 }
