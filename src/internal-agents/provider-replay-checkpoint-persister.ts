@@ -24,9 +24,7 @@ import {
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 
 const DEFAULT_PROVIDER_REPLAY_APPEND_TIMEOUT_MS = 15_000;
-const MAX_PROBLEM_BODY_CHARS = 4096;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PROBLEM_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type Fetch = typeof globalThis.fetch;
 
@@ -36,7 +34,6 @@ type Fetch = typeof globalThis.fetch;
 const NativeTextEncoder = TextEncoder;
 const apply = Reflect.apply;
 const jsonStringify = JSON.stringify;
-const jsonParse = JSON.parse;
 const regExpTest = RegExp.prototype.test;
 const stringTrim = String.prototype.trim;
 const textEncoderEncode = NativeTextEncoder.prototype.encode;
@@ -238,25 +235,6 @@ function persistenceFailure(detail: string) {
   return DURABLE_RUN_EVENT_PERSISTENCE_FAILED.create({ detail });
 }
 
-/**
- * Read the registered problem slug of an API rejection. The detail can carry
- * request data, so only a slug-shaped identifier crosses the boundary.
- */
-async function readProblemSlug(response: Response): Promise<string | undefined> {
-  try {
-    const text = await response.text();
-    if (text.length > MAX_PROBLEM_BODY_CHARS) return undefined;
-    const parsed: unknown = apply(jsonParse, JSON, [text]);
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    const slug = (parsed as { slug?: unknown }).slug;
-    return typeof slug === "string" && apply(regExpTest, PROBLEM_SLUG_PATTERN, [slug])
-      ? slug
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** True for the typed failures this module raises itself, which carry no payload. */
 function isPersistenceFailure(error: unknown): boolean {
   return typeof error === "object" && error !== null && "slug" in error &&
@@ -342,10 +320,9 @@ export function createRunScopedProviderReplayCheckpointPersister(input: {
       assertNativeRequestProcessing();
       const response = await fetchImpl(url, init);
       if (!response.ok) {
-        const slug = await readProblemSlug(response);
+        await response.body?.cancel().catch(() => undefined);
         throw persistenceFailure(
-          `Provider replay checkpoint append failed with status ${response.status}` +
-            (slug ? ` (${slug})` : ""),
+          `Provider replay checkpoint append failed with status ${response.status}`,
         );
       }
       if (onAcknowledged) {

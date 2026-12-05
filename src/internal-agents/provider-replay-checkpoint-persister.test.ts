@@ -228,29 +228,6 @@ describe("run-scoped provider replay checkpoint persistence", () => {
     assertEquals(requests, 0);
   });
 
-  it("names the API problem slug of a rejected append without its detail", async () => {
-    const persist = createRunScopedProviderReplayCheckpointPersister({
-      apiUrl: "https://api.example.test",
-      runId: RUN_ID,
-      runEventAppendToken: "<TOKEN>",
-      fetch: () =>
-        Promise.resolve(
-          Response.json(
-            { slug: "validation-failed", detail: "private validation detail" },
-            { status: 400 },
-          ),
-        ),
-    });
-    if (!persist) throw new Error("Expected a checkpoint persister");
-
-    const error = await assertRejects(
-      () => persist(checkpoint()),
-      VeryfrontError,
-      "status 400 (validation-failed)",
-    );
-    assertEquals(String(error).includes("private validation detail"), false);
-  });
-
   it("aborts an in-flight append when the run is cancelled", async () => {
     let requestSignal: AbortSignal | null | undefined;
     const persist = createRunScopedProviderReplayCheckpointPersister({
