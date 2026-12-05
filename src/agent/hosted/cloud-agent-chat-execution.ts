@@ -10,6 +10,7 @@ import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/
 import {
   createHostedDelegatedProjectReferenceResolver,
   createHostedDelegatedUserTools,
+  withDelegatedUserPlatformToolPolicy,
 } from "./delegated-user-tools.ts";
 import { inheritHostedAgentPauseCapability } from "./manual-pause-credential.ts";
 import { hostedTerminalToolSourceFactory } from "./terminal-credential.ts";
@@ -54,6 +55,7 @@ import {
 } from "../service/runtime.ts";
 import { resolveAgentServiceInferenceApiBaseUrl } from "../service/config.ts";
 import type { AgentServiceServerLifecycle } from "../service/server.ts";
+import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
 import {
   createAgentServiceRegistrationLifecycle,
   resolveAgentServiceRegistrationInput,
@@ -224,6 +226,39 @@ export function buildLocalTools(
   return tools;
 }
 
+/**
+ * @internal The `veryfront-api` servers a platform dependency source of a
+ * local wrapper uses. The private runner enforces the signed wrapper grant.
+ * Model inventory allow lists do not restrict it; service ceilings and
+ * explicit denials do. A delegated grant that carries `deployments.promote`
+ * closes `create_deployment` here as on the run's own servers, so a wrapper
+ * cannot deploy around the approval card.
+ */
+export function platformDependencyMcpServers(
+  options: Parameters<typeof resolveMcpServers>[0],
+  agentConfig: Parameters<typeof resolveMcpServers>[1] & { deniedTools?: readonly string[] },
+  delegatedCapabilities: readonly string[],
+): readonly AgentServiceMcpServerConfig[] {
+  const servers = resolveMcpServers(options, agentConfig)
+    .filter((server) => server.kind === "veryfront-api")
+    .map((server): AgentServiceMcpServerConfig => ({
+      ...server,
+      toolPolicy: {
+        ...server.toolPolicy,
+        deny: [
+          ...new Set([
+            ...(server.toolPolicy?.deny ?? []),
+            ...(agentConfig?.deniedTools ?? []),
+          ]),
+        ],
+        allow: options.mcpServers?.find((host) =>
+          host.kind === server.kind && host.id === server.id
+        )?.toolPolicy?.allow,
+      },
+    }));
+  return withDelegatedUserPlatformToolPolicy(servers, delegatedCapabilities);
+}
+
 /** Creates the project steering refresh object for the chat runtime. */
 export function createProjectSteeringRefresh(context: NodeVeryfrontCloudAgentServiceContext) {
   return createDefaultHostedProjectSteeringRefresh({
@@ -255,64 +290,6 @@ export async function createAgentRuntime(
   );
   // Delegated child runtimes inherit the same budgets through private authority.
   bindHostedChildModelStreamTimeouts(options, hostedRuntimeOptions?.modelStreamTimeouts);
-  if (terminalRequest) {
-    const sourceFactory = getRemoteToolSourceFactory(context);
-    await configureHostedPlatformDependencySource(
-      terminalRequest,
-      async (scope, authToken, owner) => {
-        const agentConfig = owner === terminalRequest
-          ? options.liveProjectSteering?.agent
-          : scope.projectId === (config.VERYFRONT_PROJECT_ID ?? options.projectId) &&
-              getProjectAgentRuntime(context).agents.has(scope.agentId)
-          ? await resolveAgentConfig(context, scope.agentId)
-          : await fetchHostedProjectAgentDefinition({
-            apiUrl: config.VERYFRONT_API_URL,
-            authToken,
-            projectId: scope.projectId,
-            agentId: scope.agentId,
-            branchId: scope.projectId === options.projectId ? options.branchId : null,
-            runtimeTargetKind: scope.projectId === options.projectId
-              ? options.runtimeTargetKind
-              : null,
-          });
-        if (!agentConfig) return undefined;
-        // The private runner enforces the signed wrapper grant. Model inventory
-        // allow lists do not restrict it; service ceilings and explicit denials do.
-        const mcpServers = resolveMcpServers(context.options, agentConfig)
-          .filter((server) => server.kind === "veryfront-api")
-          .map((server) => ({
-            ...server,
-            toolPolicy: {
-              ...server.toolPolicy,
-              deny: [
-                ...new Set([
-                  ...(server.toolPolicy?.deny ?? []),
-                  ...(agentConfig.deniedTools ?? []),
-                ]),
-              ],
-              allow: context.options.mcpServers?.find((host) =>
-                host.kind === server.kind && host.id === server.id
-              )?.toolPolicy?.allow,
-            },
-          }));
-        return createHostedProjectRemoteToolSources({
-          authToken,
-          apiMcpUrl: config.VERYFRONT_MCP_URL,
-          mcpServers,
-          getProjectId: () => scope.projectId,
-          defaultProjectId: scope.projectId,
-          createRemoteToolSource: hostedTerminalToolSourceFactory(
-            owner,
-            config.VERYFRONT_MCP_URL,
-            sourceFactory,
-            () => hostedPlatformDependencyCredential(owner),
-          ),
-        })[0];
-      },
-    );
-  }
-  const projectRuntime = getProjectAgentRuntime(context);
-  const refreshSystem = createProjectSteeringRefresh(context);
   // The delegated user grant of this run, if the control plane sent one. The
   // client is the grant's only reader and stops with the run: cleanup aborts
   // it, and each tool call also follows the run's own abort signal.
@@ -326,6 +303,58 @@ export async function createAgentRuntime(
       signal: delegatedRunEnd.signal,
     })
     : undefined;
+  if (terminalRequest) {
+    const sourceFactory = getRemoteToolSourceFactory(context);
+    try {
+      await configureHostedPlatformDependencySource(
+        terminalRequest,
+        async (scope, authToken, owner) => {
+          const agentConfig = owner === terminalRequest
+            ? options.liveProjectSteering?.agent
+            : scope.projectId === (config.VERYFRONT_PROJECT_ID ?? options.projectId) &&
+                getProjectAgentRuntime(context).agents.has(scope.agentId)
+            ? await resolveAgentConfig(context, scope.agentId)
+            : await fetchHostedProjectAgentDefinition({
+              apiUrl: config.VERYFRONT_API_URL,
+              authToken,
+              projectId: scope.projectId,
+              agentId: scope.agentId,
+              branchId: scope.projectId === options.projectId ? options.branchId : null,
+              runtimeTargetKind: scope.projectId === options.projectId
+                ? options.runtimeTargetKind
+                : null,
+            });
+          if (!agentConfig) return undefined;
+          const mcpServers = platformDependencyMcpServers(
+            context.options,
+            agentConfig,
+            // The root run's own wrappers act in the run that holds the grant, so
+            // they lose create_deployment too; a child agent's scope keeps it.
+            owner === terminalRequest ? delegatedUserApi?.capabilities() ?? [] : [],
+          );
+          return createHostedProjectRemoteToolSources({
+            authToken,
+            apiMcpUrl: config.VERYFRONT_MCP_URL,
+            mcpServers,
+            getProjectId: () => scope.projectId,
+            defaultProjectId: scope.projectId,
+            createRemoteToolSource: hostedTerminalToolSourceFactory(
+              owner,
+              config.VERYFRONT_MCP_URL,
+              sourceFactory,
+              () => hostedPlatformDependencyCredential(owner),
+            ),
+          })[0];
+        },
+      );
+    } catch (error) {
+      // The runtime below never took the client over, so end it here.
+      delegatedRunEnd.abort(new Error("Hosted run ended"));
+      throw error;
+    }
+  }
+  const projectRuntime = getProjectAgentRuntime(context);
+  const refreshSystem = createProjectSteeringRefresh(context);
   const delegatedUserTools = delegatedUserApi
     ? createHostedDelegatedUserTools(delegatedUserApi)
     : undefined;
@@ -365,9 +394,11 @@ export async function createAgentRuntime(
               apiUrl: config.VERYFRONT_API_URL,
               apiMcpUrl: config.VERYFRONT_MCP_URL,
               studioMcpUrl: config.VERYFRONT_STUDIO_MCP_URL,
-              mcpServers: resolveMcpServers(
-                context.options,
-                options.liveProjectSteering?.agent,
+              // A grant with deployments.promote closes create_deployment, so a
+              // deployment this run makes waits on the person's approval card.
+              mcpServers: withDelegatedUserPlatformToolPolicy(
+                resolveMcpServers(context.options, options.liveProjectSteering?.agent),
+                delegatedUserApi?.capabilities() ?? [],
               ),
             },
             buildLocalTools: localToolRuntime.buildLocalTools,
