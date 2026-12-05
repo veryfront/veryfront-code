@@ -174,6 +174,13 @@ Inside a Veryfront agent, use a `veryfront-cloud/<provider>/<model>` string
 instead. The SDK routes through Veryfront's project runtime gateway for the
 selected provider and model.
 
+For a `veryfront-cloud/*` model on the OpenAI chat surface, pass raw request
+fields in the `veryfront-cloud` provider options bucket, for example
+`providerOptions: { "veryfront-cloud": { seed: 7 } }`. The `openai` bucket is
+also read. Other buckets, including `openai-compatible`, are ignored. A provider
+other than OpenAI receives no default `reasoning_effort`, whatever its model ID
+looks like; set `reasoning` to request it.
+
 ## Runtime conventions (recommended)
 
 For most projects, omit `model` to use the default for your inference path. Set

@@ -26,6 +26,7 @@ import {
   readServedVeryfrontCloudCatalogModel,
   registerVeryfrontCloudModelFacts,
   requireVeryfrontCloudWireSurface,
+  resolveVeryfrontCloudOpenAIChatDefaultReasoning,
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
   resolveVeryfrontCloudOpenAIChatSystemMessages,
   resolveVeryfrontCloudOpenAITransport,
@@ -295,9 +296,7 @@ function createVeryfrontCloudModelInternal(
       if (isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey)) {
         servedLimit = readServedVeryfrontCloudCatalogModel(catalogScopeKey, catalogModelId)?.limit;
       }
-      // The registry-backed compatible builder reads its own option bucket.
-      const usesCompatibleRegistryBuilder = routing.surface === "openai" &&
-        routing.native !== true && !useFirstPartyTransport && registry?.get("openai") !== undefined;
+      const openAIChatDefaultReasoning = resolveVeryfrontCloudOpenAIChatDefaultReasoning(provider);
       return Object.freeze({
         catalogScopeKey,
         provider,
@@ -311,9 +310,7 @@ function createVeryfrontCloudModelInternal(
         ...(openAIChatPreserveSystemMessages === undefined
           ? {}
           : { openAIChatPreserveSystemMessages }),
-        ...(usesCompatibleRegistryBuilder
-          ? { openAIChatProviderName: "openai-compatible" as const }
-          : {}),
+        ...(openAIChatDefaultReasoning === undefined ? {} : { openAIChatDefaultReasoning }),
         ...(servedLimit === undefined ? {} : { servedLimit }),
       });
     });
@@ -328,7 +325,7 @@ function createVeryfrontCloudModelInternal(
       String(value.openAITransport),
       String(value.openAIChatReasoningWithFunctionTools),
       String(value.openAIChatPreserveSystemMessages),
-      String(value.openAIChatProviderName),
+      String(value.openAIChatDefaultReasoning),
     ].join("\n");
 
   const build = (): ModelRuntime =>
@@ -463,6 +460,9 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
     // models the catalog (or the native OpenAI pattern) marks that way.
     const openAIChatReasoningWithFunctionTools =
       resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(`${provider}/${upstreamModelId}`);
+    // A vendor other than OpenAI gets no default reasoning on any path, so a
+    // reasoning-style model ID does not add a reasoning_effort it never asked for.
+    const openAIChatDefaultReasoning = resolveVeryfrontCloudOpenAIChatDefaultReasoning(provider);
     const chatCompletionsOnlyReason =
       `Veryfront Cloud provider "${provider}" speaks the OpenAI chat completions surface, ` +
       "which carries no hosted tools. Use a provider that implements the OpenAI surface " +
@@ -476,6 +476,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
           openAIChatPreserveSystemMessages,
           openAIChatReasoningWithFunctionTools,
+          ...(openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning } : {}),
           openAITransport: "chat-completions",
           fetch,
         }),
@@ -489,10 +490,12 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           credential: providerCredential,
           baseURL,
           name: "veryfront-cloud",
-          providerName: "openai-compatible",
+          // One public option bucket on every construction path.
+          providerName: "veryfront-cloud",
           openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
           openAIChatPreserveSystemMessages,
           openAIChatReasoningWithFunctionTools,
+          ...(openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning } : {}),
           openAITransport: "chat-completions",
           fetch,
         }),
@@ -506,6 +509,7 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
         openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
         openAIChatPreserveSystemMessages,
         openAIChatReasoningWithFunctionTools,
+        ...(openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning } : {}),
         openAITransport: "chat-completions",
         fetch,
       }),
@@ -655,8 +659,8 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
 
     case "openai": {
       // A provider that only speaks the OpenAI wire format keeps to Chat
-      // Completions under the shared "openai-compatible" runtime name, which is
-      // also what a provider this package does not list resolves to.
+      // Completions, which is also what a provider this package does not list
+      // resolves to. Its options are read from the "veryfront-cloud" bucket.
       if (!routing.native) return createOpenAICompatibleModel();
 
       return createNativeOpenAIModel();

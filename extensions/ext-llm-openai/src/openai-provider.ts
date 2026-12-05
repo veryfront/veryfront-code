@@ -1472,6 +1472,7 @@ export class OpenAIProvider implements LLMProvider {
           ? { reasoningWithFunctionTools: config.openAIChatReasoningWithFunctionTools }
           : {}),
         preserveSystemMessages: config.openAIChatPreserveSystemMessages === true,
+        ...(config.openAIChatDefaultReasoning === false ? { defaultReasoning: false } : {}),
       },
       allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
       fetch: config.fetch,

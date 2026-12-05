@@ -12,6 +12,7 @@ interface VeryfrontCloudOpenAIConfig {
   openAIChatCompletionsOnlyReason?: string;
   openAIChatReasoningWithFunctionTools?: boolean;
   openAIChatPreserveSystemMessages?: boolean;
+  openAIChatDefaultReasoning?: false;
   openAITransport?: "chat-completions" | "responses";
   fetch: typeof globalThis.fetch;
 }
@@ -28,6 +29,7 @@ export function createVeryfrontCloudOpenAIModel(
     openAIChatCompletionsOnlyReason: config.openAIChatCompletionsOnlyReason,
     openAIChatReasoningWithFunctionTools: config.openAIChatReasoningWithFunctionTools,
     openAIChatPreserveSystemMessages: config.openAIChatPreserveSystemMessages,
+    ...(config.openAIChatDefaultReasoning === false ? { openAIChatDefaultReasoning: false } : {}),
     openAITransport: config.openAITransport,
     fetch: config.fetch,
   });
