@@ -195,10 +195,11 @@ describe("pull request auto-merge workflow", () => {
     assertEquals(dequeues(armed.calls), []);
   });
 
-  it("does not wake on or read the description", async () => {
+  it("wakes on a retarget but never reads the description", async () => {
     const workflow = await loadWorkflow();
     const trigger = (workflow.on as YamlRecord).pull_request_target as YamlRecord;
-    assert(!(trigger.types as string[]).includes("edited"), "edits do not wake the workflow");
+    // A retarget to main arrives as `edited`; the run rereads only GitHub state.
+    assert((trigger.types as string[]).includes("edited"), "a retarget wakes the workflow");
     const steps = await loadSteps();
     assert(
       steps.every((step) => !/\bbody\b/.test(String(step.run ?? ""))),
