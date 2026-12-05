@@ -79,24 +79,40 @@ jobs:
           draft="$(jq -r .isDraft "$RUNNER_TEMP/pr.json")"
           blocked="$(jq -r '[.labels[].name] | index("blocked") != null' "$RUNNER_TEMP/pr.json")"
           armed="$(jq -r '.autoMergeRequest != null' "$RUNNER_TEMP/pr.json")"
-          # A hold is an explicit instruction, or a merge order or dependency that
-          # names another pull request ("depends on #123", "merges after
-          # veryfront-api#45", a /pull/ link). Ordinary prose such as "depends on
-          # zod" or "waits for the worker" is not one.
-          ref='(pr |pull request )?(https://github\.com/)?(([a-z0-9_.-]+/)?[a-z0-9_.-]+)?(#|/pull/)[0-9]+'
-          hold="(do not|don.t) (merge|queue)|merge order|required pair|on hold|please hold|hold (until|off|for|it|this|the (pr|pull request|change))\b|merge[sd]? first|^[[:space:]]*hold[.!:]?[[:space:]]*$"
-          dependency="(merged?|merges|lands?|landed) (after|before|with)|blocked (by|on)|depends on|dependent on|wait(s|ing)? (for|on|until)"
-          # Punctuation, Markdown, a dash or a line break may sit between the
-          # phrase and the reference ("Depends on: #12", "Blocked by [#12](...)",
-          # "Depends on `#12`", "Merges after — #12"). Each byte of an en or em
-          # dash is in the set, so it matches in a UTF-8 or a C locale.
-          sep='[[:space:]:*_([>"`–—-]*'
+          # A hold is the word "hold" or an explicit instruction, or a merge order
+          # or dependency that names another pull request ("depends on #123",
+          # "merge after veryfront-api#45", "blocked by PR 123", a /pull/ link).
+          # Ordinary prose such as "depends on zod", "waits for the worker" or "the
+          # reducer merges after each step" is not one.
+          ref='((pr|pull[[:space:]-]?request)[[:space:]:]*#?[0-9]+|(https://github\.com/)?(([a-z0-9_.-]+/)?[a-z0-9_.-]+)?(#|/pull/)[0-9]+)'
+          hold="\bhold\b|(do not|don.t) (merge|queue)|merge order|required pair|\bmerge[sd]? first"
+          # A merge order is an instruction: a present-tense verb or "be/get
+          # merged", up to two words ("merge right after", "merge this PR after"),
+          # then the order and directly the pull request. Past tense ("was merged
+          # with #12") is history.
+          order="(\b(merge|merges|merging|land|lands|landing)\b|\b(be|get|gets|getting|being) (merged|landed)\b)([[:space:]]+[^[:space:]]+){0,2}[[:space:]]+(after|before|with)|\bafter"
+          dependency="blocked (by|on)|depends on|dependent on|wait(s|ing)? (for|on|until)"
+          # A colon, a dash or a line break may sit between a phrase and the
+          # reference ("Depends on: #12", "Merges after — #12"); a dependency may
+          # also describe it in up to three words ("blocked by the upstream PR
+          # #12"). Each byte of an en or em dash is in the set, so it matches in a
+          # UTF-8 or a C locale.
+          sep='[[:space:]:_–—-]*'
+          described="$sep([^[:space:]]+[[:space:]]+){0,3}"
+          named="($order)$sep$ref|($dependency)$described$ref"
           body="$(jq -r '.body // ""' "$RUNNER_TEMP/pr.json")"
+          # Markdown decoration (emphasis, inline code, quotes, <autolinks>, link
+          # brackets) reads as spaces, so "**Hold.**", "- Hold." and "Depends on
+          # `#12`" read as written. A link is read twice: by its label, for
+          # "[#12](...)", and by its target, for "Depends on [API PR](.../pull/12)".
+          plain="$(sed -E 's/[][*`"<>()~|]/ /g' <<< "$body")"
+          targets="$(sed -E 's/\[[^]]*\]\(([^)]*)\)/\1/g; s/[][*`"<>()~|]/ /g' <<< "$body")"
           held_by_body=false
           # Here-strings, not pipes: under pipefail an early grep -q exit could
           # fail the writer and skip a hold.
-          if grep -qiE "$hold" <<< "$body" \
-            || grep -qiE "($dependency)$sep$ref" <<< "${body//[$'\r\n']/ }"; then
+          if grep -qiE "$hold" <<< "$plain" \
+            || grep -qiE "$named" <<< "${plain//[$'\r\n']/ }" \
+            || grep -qiE "$named" <<< "${targets//[$'\r\n']/ }"; then
             held_by_body=true
           fi
 

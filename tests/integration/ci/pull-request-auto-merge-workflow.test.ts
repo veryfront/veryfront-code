@@ -199,6 +199,21 @@ describe("pull request auto-merge workflow", () => {
       ["an em dash dependency", { body: "Depends on — #123" }],
       ["an en dash dependency", { body: "Merges after – veryfront-api#45" }],
       ["a quoted dependency", { body: 'Waits for "#123" to deploy.' }],
+      ["a list-item hold", { body: "Notes:\n- Hold.\n" }],
+      ["a bold hold", { body: "**Hold.**" }],
+      ["a heading hold", { body: "## Hold\n\nAdds a flag." }],
+      ["a hold on the lock", { body: "Hold the lock on this one." }],
+      ["an autolink dependency", {
+        body: "Depends on <https://github.com/veryfront/veryfront-api/pull/123>",
+      }],
+      ["a described link dependency", {
+        body: "Depends on [API PR](https://github.com/veryfront/veryfront-api/pull/123)",
+      }],
+      ["a labelled bare number", { body: "Depends on PR 123" }],
+      ["a described dependency", { body: "Blocked by upstream PR #45." }],
+      ["a merge order with words between", { body: "Merge this PR after veryfront-api#45." }],
+      ["a bare after-number order", { body: "Ship after #123." }],
+      ["a get-merged order", { body: "This should get merged after #123." }],
     ] as const
   ) {
     it(`holds and dequeues a pull request with ${reason}`, async () => {
@@ -214,9 +229,14 @@ describe("pull request auto-merge workflow", () => {
       "This component depends on zod for parsing.",
       "The adapter waits for the worker before it replies.",
       "Holds: drafts stay out of the queue.",
-      "Hold the lock while the cache refreshes.",
       "The queue holds the job until it finishes.",
-      "Keep a hold on the handle for the request.",
+      "This behavior emerges first in staging.",
+      "The sanitizer must withhold it until validation.",
+      "Increase the timeout threshold for batch imports.",
+      "The upstream fix was merged with #123.",
+      "See [the design](https://github.com/veryfront/veryfront-api/pull/7) for context.",
+      "Raises the PR 123 timeout limit.",
+      "The reducer merges the lists after sorting them; fixes #123.",
       "Fixes #123 and lands the retry after the timeout change.",
     ]
   ) {
