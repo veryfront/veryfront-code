@@ -92,12 +92,37 @@ describe("CLI Auth Integration", { sanitizeOps: false, sanitizeResources: false 
 
         const html = await response.text();
         assertEquals(html.includes("Login failed"), true);
-        assertEquals(html.includes("access_denied"), true);
+        assertEquals(html.includes("Login was cancelled."), true);
+        assertEquals(html.includes("access_denied"), false);
       }, scaleMs(100));
 
       const result = await callbackPromise;
       assertEquals(result.token, "");
-      assertEquals(result.error, "access_denied");
+      assertEquals(result.error, "Login was cancelled. Please try again.");
+    });
+
+    it("should explain a sign-in provider conflict", async () => {
+      server = await startCallbackServer(9876, { expectedState: "cli-state" });
+      const callbackUrl = getCallbackUrl(server.port);
+
+      const callbackPromise = server.waitForCallback(scaleMs(5000));
+      const message =
+        "This email is already linked to another sign-in method. Sign in with the method you used before.";
+
+      setTimeout(async () => {
+        const response = await fetch(
+          `${callbackUrl}?error=account_provider_conflict&state=cli-state`,
+        );
+        assertEquals(response.status, 200);
+
+        const html = await response.text();
+        assertEquals(html.includes("Login failed"), true);
+        assertEquals(html.includes(message), true);
+      }, scaleMs(100));
+
+      const result = await callbackPromise;
+      assertEquals(result.token, "");
+      assertEquals(result.error, message);
     });
   });
 
