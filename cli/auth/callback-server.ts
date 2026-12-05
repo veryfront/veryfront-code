@@ -142,6 +142,30 @@ function renderErrorPage(error: string): string {
 </html>`;
 }
 
+const GENERIC_LOGIN_ERROR = "Authentication failed. Please try again.";
+
+/**
+ * Messages for the `error` codes the sign-in callback can carry. A Map, not an object literal,
+ * so a code such as `constructor` cannot resolve through the prototype chain.
+ */
+const LOGIN_ERROR_MESSAGES = new Map<string, string>([
+  ["authentication_failed", GENERIC_LOGIN_ERROR],
+  ["cancelled", "Login was cancelled. Please try again."],
+  ["access_denied", "Login was cancelled. Please try again."],
+  [
+    "account_provider_conflict",
+    "This email is already linked to another sign-in method. Sign in with the method you used before.",
+  ],
+]);
+
+/**
+ * Turns the callback's `error` code into a message for the user. The code arrives in a URL
+ * anyone can craft, so an unknown code gets the generic message and is never echoed.
+ */
+export function describeLoginError(code: string): string {
+  return LOGIN_ERROR_MESSAGES.get(code) ?? GENERIC_LOGIN_ERROR;
+}
+
 function callbackError(message: string): { result: CallbackResult; html: string } {
   return { result: { token: "", error: message }, html: renderErrorPage(message) };
 }
@@ -188,7 +212,7 @@ function handleCallback(
   const token = url.searchParams.get("token");
   const error = url.searchParams.get("error");
 
-  if (error) return { result: { token: "", error }, html: renderErrorPage(error) };
+  if (error) return callbackError(describeLoginError(error));
   if (token) return { result: { token }, html: renderSuccessPage() };
 
   return callbackError("No token received");
