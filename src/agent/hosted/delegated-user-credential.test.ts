@@ -1453,7 +1453,7 @@ describe("agent/hosted/delegated-user-credential DPoP", () => {
     assert(api.calls.at(-1)!.headers.get("dpop") !== "caller-proof");
   });
 
-  it("signs the method as fetch sends it, so htm matches the wire", async () => {
+  it("sends and signs the method upper-cased, so htm matches the wire on every runtime", async () => {
     const api = bindingApi();
     const client = createHostedDelegatedUserApiClient(runRequest(), {
       apiBaseUrl: API_URL,
@@ -1469,7 +1469,9 @@ describe("agent/hosted/delegated-user-credential DPoP", () => {
       const wire = new Request(calls[index]!.url, { method: calls[index]!.method }).method;
       assertEquals(proof.payload.htm, wire);
     }
-    assertEquals(proofs.map((proof) => proof.payload.htm), ["POST", "DELETE", "patch"]);
+    assertEquals(proofs.map((proof) => proof.payload.htm), ["POST", "DELETE", "PATCH"]);
+    // Sent as signed on every runtime: Bun upper-cases `patch`, Deno and Node do not.
+    assertEquals(calls.map((call) => call.method), ["POST", "DELETE", "PATCH"]);
   });
 
   it("never sends a bound grant as Bearer, the retry after a renewal included", async () => {

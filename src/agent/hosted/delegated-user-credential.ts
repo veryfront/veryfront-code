@@ -359,23 +359,16 @@ type DelegatedRequestSnapshot = {
   readonly body: string | undefined;
 };
 
-/** Methods fetch sends upper-cased whatever their case (Fetch, "normalize"). */
-const NORMALIZED_METHODS: readonly string[] = ObjectFreeze([
-  "DELETE",
-  "GET",
-  "HEAD",
-  "OPTIONS",
-  "POST",
-  "PUT",
-]);
-
 /**
- * The method as fetch puts it on the wire, so a proof's `htm` matches the
- * request the API sees: `post` goes out as `POST`, `patch` stays `patch`.
+ * The method upper-cased, as it is sent and as the proof's `htm` names it.
+ * Fetch upper-cases only the standard methods and leaves `patch` as it is,
+ * but Bun's upper-cases every method, so a lower-case method would reach the
+ * API spelled differently from the proof on one runtime. Sending it
+ * upper-cased makes the wire and `htm` agree everywhere, and it is the only
+ * spelling the API routes.
  */
 function normalizeMethod(method: string): string {
-  const upper = apply(StringToUpperCase, method, []) as string;
-  return apply(ArrayIncludes, NORMALIZED_METHODS, [upper]) ? upper : method;
+  return apply(StringToUpperCase, method, []) as string;
 }
 
 function snapshotRequest(
