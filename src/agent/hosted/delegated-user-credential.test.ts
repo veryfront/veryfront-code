@@ -1453,6 +1453,25 @@ describe("agent/hosted/delegated-user-credential DPoP", () => {
     assert(api.calls.at(-1)!.headers.get("dpop") !== "caller-proof");
   });
 
+  it("signs the method as fetch sends it, so htm matches the wire", async () => {
+    const api = bindingApi();
+    const client = createHostedDelegatedUserApiClient(runRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    await client.bind();
+    await client.request("/projects", { method: "post", body: "{}" });
+    await client.request("/projects/1", { method: "delete" });
+    await client.request("/projects/1", { method: "patch", body: "{}" });
+    const calls = api.calls.slice(1);
+    const proofs = await Promise.all(calls.map((call) => verifiedProof(call.headers.get("dpop"))));
+    for (const [index, proof] of proofs.entries()) {
+      const wire = new Request(calls[index]!.url, { method: calls[index]!.method }).method;
+      assertEquals(proof.payload.htm, wire);
+    }
+    assertEquals(proofs.map((proof) => proof.payload.htm), ["POST", "DELETE", "patch"]);
+  });
+
   it("never sends a bound grant as Bearer, the retry after a renewal included", async () => {
     let refused = false;
     const api = bindingApi(() => {

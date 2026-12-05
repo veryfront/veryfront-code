@@ -77,6 +77,7 @@ const StringIncludes = String.prototype.includes;
 const StringSplit = String.prototype.split;
 const StringReplaceAll = String.prototype.replaceAll;
 const StringPadEnd = String.prototype.padEnd;
+const StringToUpperCase = String.prototype.toUpperCase;
 const NativeAtob = globalThis.atob;
 const MathCeil = Math.ceil;
 const ArrayJoin = Array.prototype.join;
@@ -358,6 +359,25 @@ type DelegatedRequestSnapshot = {
   readonly body: string | undefined;
 };
 
+/** Methods fetch sends upper-cased whatever their case (Fetch, "normalize"). */
+const NORMALIZED_METHODS: readonly string[] = ObjectFreeze([
+  "DELETE",
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "POST",
+  "PUT",
+]);
+
+/**
+ * The method as fetch puts it on the wire, so a proof's `htm` matches the
+ * request the API sees: `post` goes out as `POST`, `patch` stays `patch`.
+ */
+function normalizeMethod(method: string): string {
+  const upper = apply(StringToUpperCase, method, []) as string;
+  return apply(ArrayIncludes, NORMALIZED_METHODS, [upper]) ? upper : method;
+}
+
 function snapshotRequest(
   method: unknown,
   headers: HeadersInit | undefined,
@@ -372,7 +392,7 @@ function snapshotRequest(
     throw new NativeTypeError("Delegated API request body must be a string");
   }
   return ObjectFreeze({
-    method: method ?? "GET",
+    method: normalizeMethod(method ?? "GET"),
     // Copying runs caller code (record getters, iterators), here, before any
     // grant exists.
     headers: copyNativeHeaders(headers),
