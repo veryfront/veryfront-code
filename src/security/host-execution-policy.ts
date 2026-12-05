@@ -65,3 +65,19 @@ export function readHostDedicatedProjectId(
     ? undefined
     : id;
 }
+
+export const HOST_SHARED_ACCOUNT_AGENTS_ENV = "VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS";
+
+/**
+ * Read the operator opt-in for serving account agent publications from a
+ * shared, unpinned runtime.
+ *
+ * Off by default. Like the tenant pin, it is host environment only, read once
+ * at startup, and values copied from a project env file are ignored. Absent and
+ * unrecognized values fail closed.
+ */
+export function isHostSharedAccountAgentsEnabled(
+  value: string | undefined = getHostEnvExcludingEnvFile(HOST_SHARED_ACCOUNT_AGENTS_ENV),
+): boolean {
+  return isHostProjectExecutionOverrideEnabled(value ?? "");
+}

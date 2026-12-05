@@ -48,7 +48,9 @@ import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/webso
 import {
   HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
+  HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
+  isHostSharedAccountAgentsEnabled,
   readHostDedicatedProjectId,
 } from "#veryfront/security/host-execution-policy.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
@@ -412,6 +414,10 @@ export function startProductionServerWithDependencies(
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
+        // A pinned runtime serves only its own project, so the opt-in applies
+        // to unpinned runtimes only.
+        const sharedAccountAgents = dedicatedProjectId === undefined &&
+          isHostSharedAccountAgentsEnabled();
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
 
         // Run primitive discovery before serving (registries must be populated before first request)
@@ -454,6 +460,13 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (sharedAccountAgents) {
+          logger.warn("Shared runtime serves account agent publications by operator opt-in", {
+            sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
+            proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        }
+
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,
@@ -473,6 +486,7 @@ export function startProductionServerWithDependencies(
           localProjects,
           allowHostProjectCodeExecution,
           dedicatedProjectId,
+          sharedAccountAgents,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
           projectRuns: options.projectRuns,

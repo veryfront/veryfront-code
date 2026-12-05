@@ -64,6 +64,8 @@ export interface HandlerContextOptions {
   allowHostProjectCodeExecution?: boolean;
   /** Project the operator pinned this runtime to, fixed when the server starts. */
   dedicatedProjectId?: string;
+  /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
+  sharedAccountAgents?: boolean;
   /** Whether this request is executing in the shared multi-project proxy runtime. */
   isProxyMode: boolean;
   /** Module server URL */
@@ -149,6 +151,7 @@ export function buildHandlerContext(opts: HandlerContextOptions): HandlerContext
     isLocalProject: opts.isLocalProject,
     allowHostProjectCodeExecution: opts.allowHostProjectCodeExecution,
     dedicatedProjectId: opts.dedicatedProjectId,
+    sharedAccountAgents: opts.sharedAccountAgents,
     isProxyMode: opts.isProxyMode,
     environmentId: opts.environmentId,
     applicationIdentity: opts.applicationIdentity ?? null,

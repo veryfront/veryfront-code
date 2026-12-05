@@ -10,7 +10,9 @@ import {
 import {
   HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
+  HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
+  isHostSharedAccountAgentsEnabled,
   readHostDedicatedProjectId,
 } from "./host-execution-policy.ts";
 
@@ -110,6 +112,31 @@ describe("security/host-execution-policy tenant pin", () => {
       markEnvFileValue(HOST_DEDICATED_PROJECT_ENV);
       try {
         assertEquals(readHostDedicatedProjectId(), undefined);
+      } finally {
+        clearEnvFileValueSources();
+      }
+      return Promise.resolve();
+    });
+  });
+});
+
+describe("security/host-execution-policy shared account agents", () => {
+  it("is off unless the host environment opts in", () => {
+    assertEquals(HOST_SHARED_ACCOUNT_AGENTS_ENV, "VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS");
+    for (const value of ["1", "true", " ON "]) {
+      assertEquals(isHostSharedAccountAgentsEnabled(value), true);
+    }
+    for (const value of [undefined, "", "0", "false", "maybe"]) {
+      assertEquals(isHostSharedAccountAgentsEnabled(value), false);
+    }
+  });
+
+  it("reads the host environment but ignores values copied from a project env file", async () => {
+    await withEnv({ [HOST_SHARED_ACCOUNT_AGENTS_ENV]: "1" }, () => {
+      assertEquals(isHostSharedAccountAgentsEnabled(), true);
+      markEnvFileValue(HOST_SHARED_ACCOUNT_AGENTS_ENV);
+      try {
+        assertEquals(isHostSharedAccountAgentsEnabled(), false);
       } finally {
         clearEnvFileValueSources();
       }
