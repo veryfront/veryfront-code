@@ -22,7 +22,7 @@ import {
   typeCommand,
   typeLine,
 } from "#cli/ui";
-import { exitProcess, isTTY, logError } from "#cli/utils";
+import { exitProcessAfterOutput, isTTY, logError } from "#cli/utils";
 import {
   createOAuthAuthorizationUrl,
   createOAuthState,
@@ -674,5 +674,5 @@ export async function demoCommand(options: DemoOptions = {}): Promise<void> {
     write(SHOW_CURSOR);
   }
 
-  exitProcess(failed ? 1 : 0);
+  return exitProcessAfterOutput(failed ? 1 : 0);
 }

@@ -428,6 +428,31 @@ describe("cli-error-boundary", () => {
       assertEquals(stub.logs, 0, "onError replaces the default console output");
     });
 
+    it("should exit through an injected exit after the error output", async () => {
+      const stub = stubProcessExit();
+      const events: string[] = [];
+
+      try {
+        await cliErrorBoundary(() => {
+          throw new Error("boom");
+        }, {
+          onError: () => {
+            events.push("printed");
+          },
+          getExitCode: () => 3,
+          exit: async (code) => {
+            await Promise.resolve();
+            events.push(`exit ${code}`);
+          },
+        });
+      } finally {
+        stub.restore();
+      }
+
+      assertEquals(events, ["printed", "exit 3"]);
+      assertEquals(stub.codes, [], "the injected exit replaces the immediate process exit");
+    });
+
     it("should exit with code 1 from the synchronous boundary", () => {
       const stub = stubProcessExit();
 

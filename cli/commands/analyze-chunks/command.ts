@@ -1,6 +1,5 @@
 import { analyzeProjectChunks, generateChunkManifest } from "veryfront/rendering";
-import { cliLogger } from "#cli/utils";
-import { exit } from "#cli/process-lifecycle";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { createFileSystem } from "veryfront/platform";
 
 export interface AnalyzeChunksOptions {
@@ -86,6 +85,6 @@ export async function analyzeChunksCommand(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     cliLogger.error(`Failed to analyze chunks: ${message}`);
-    exit(1);
+    return exitProcessAfterOutput(1);
   }
 }

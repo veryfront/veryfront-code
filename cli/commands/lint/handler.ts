@@ -1,5 +1,5 @@
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess, logSuccess } from "#cli/utils";
+import { exitProcessAfterOutput, logSuccess } from "#cli/utils";
 import { runCommand } from "#cli/process-command";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { parseLintJsonOutput } from "./command.ts";
@@ -23,10 +23,9 @@ export async function handleLintCommand(_args: ParsedArgs): Promise<void> {
         args: ["lint"],
         inherit: true,
       });
-      exitProcess(humanResult.code);
-      return;
+      return exitProcessAfterOutput(humanResult.code);
     }
   }
 
-  exitProcess(result.code);
+  return exitProcessAfterOutput(result.code);
 }

@@ -2,7 +2,7 @@ import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args"
 import { resolveConfigWithAuthNoModule } from "#cli/shared/config";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
-import { cliLogger, exitProcess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
@@ -543,8 +543,7 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   }
   if (opts.remote) {
     await runRemoteSchedule(projectDir, opts as ScheduleArgs & { id: string });
-    exitProcess(0);
-    return;
+    return exitProcessAfterOutput(0);
   }
 
   await withProjectSourceContext(projectDir, async (context) => {
@@ -603,5 +602,5 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     });
   });
 
-  exitProcess(0);
+  return exitProcessAfterOutput(0);
 }

@@ -52,7 +52,7 @@ import { readRuntimeAmount } from "../../../src/provider/runtime-usage.ts";
 import { applyQualifiedRuntimeAuth, resolveLinkedProjectSlug } from "#cli/shared/runtime-auth";
 import { getEnv } from "#cli/process-env";
 import { brand, dim } from "#cli/ui";
-import { cliLogger, exitProcess, isQuiet, VERSION } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput, isQuiet, VERSION } from "#cli/utils";
 import {
   discoverProjectAgentRuntime,
   type ProjectAgentRuntimeDiscovery,
@@ -1935,6 +1935,6 @@ export async function evalCommand(options: EvalOptions): Promise<void> {
   trustOperatorConfiguredVeryfrontApiOrigins();
   const exitCode = await runEvalCommand(options);
   if (typeof exitCode === "number") {
-    exitProcess(exitCode);
+    return exitProcessAfterOutput(exitCode);
   }
 }

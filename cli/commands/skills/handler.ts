@@ -1,5 +1,5 @@
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess, logUsageError } from "#cli/utils";
+import { exitProcessAfterOutput, logUsageError } from "#cli/utils";
 import {
   createErrorEnvelope,
   createSuccessEnvelope,
@@ -73,8 +73,7 @@ async function handleSkillInfo(args: ParsedArgs): Promise<void> {
     } else {
       logUsageError("Usage: veryfront skills info <name>");
     }
-    exitProcess(2);
-    return;
+    return exitProcessAfterOutput(2);
   }
 
   const skill = await getSkillInfo(name);
@@ -89,8 +88,7 @@ async function handleSkillInfo(args: ParsedArgs): Promise<void> {
     } else {
       logUsageError(`Skill not found: ${name}`, "Try: veryfront skills list");
     }
-    exitProcess(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   if (isJsonMode()) {

@@ -14,7 +14,7 @@ import {
   createStyleScopeProfile,
   resolveStyleContentVersion,
 } from "veryfront/rendering/styles";
-import { cliLogger, exitProcess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import type { StylesArgs } from "./handler.ts";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
 import { applyQualifiedRuntimeAuth } from "#cli/shared/runtime-auth";
@@ -312,7 +312,7 @@ export async function stylesCommand(options: StylesArgs): Promise<void> {
       message,
     );
     cliLogger.error(message);
-    exitProcess(1);
+    await exitProcessAfterOutput(1);
   } finally {
     if (isExtendedFSAdapter(adapter.fs)) {
       await adapter.fs.shutdown();

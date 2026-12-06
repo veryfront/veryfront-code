@@ -185,6 +185,12 @@ export async function cliErrorBoundary(
   options: {
     onError?: (error: unknown, vfError: VeryfrontError) => void | Promise<void>;
     getExitCode?: (error: unknown, vfError: VeryfrontError) => number;
+    /**
+     * Exit the process with the given code. Defaults to an immediate exit.
+     * A CLI that prints through a queued stream (Node writing to a pipe) can
+     * pass an exit that waits for that output first.
+     */
+    exit?: (code: number) => void | Promise<void>;
   } = {},
 ): Promise<void> {
   try {
@@ -199,7 +205,12 @@ export async function cliErrorBoundary(
     } else {
       console.log(formatCLIError(vfError));
     }
-    exit(options.getExitCode?.(error, vfError) ?? 1);
+    const code = options.getExitCode?.(error, vfError) ?? 1;
+    if (options.exit) {
+      await options.exit(code);
+      return;
+    }
+    exit(code);
   }
 }
 

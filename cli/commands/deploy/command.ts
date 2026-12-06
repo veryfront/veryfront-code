@@ -13,7 +13,7 @@ import { cwd } from "veryfront/platform";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
   confirmPrompt,
-  exitProcess,
+  exitProcessAfterOutput,
   isTTY,
   isVerbose,
   logInfo,
@@ -319,7 +319,7 @@ async function deployCommandJson(options: DeployOptions): Promise<DeployResult |
         }),
       );
     }
-    exitProcess(usageError ? 2 : 1);
+    await exitProcessAfterOutput(usageError ? 2 : 1);
     return null;
   }
 }
