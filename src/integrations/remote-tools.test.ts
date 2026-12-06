@@ -1915,7 +1915,33 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     return error;
   }
 
-  it("names the API reason and status when the API refuses the call", async () => {
+  it("never lets a step retry a call that failed after dispatch", async () => {
+    useApiToken();
+    const reset = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    const failures: Array<() => Promise<Response>> = [
+      () => Promise.reject(reset),
+      () => Promise.resolve(new Response("{not json", { status: 200 })),
+    ];
+    for (const failure of failures) {
+      const error = await withMockFetch(
+        failure,
+        () =>
+          assertRejects(
+            () => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP),
+            VeryfrontError,
+          ),
+      ) as VeryfrontError;
+      assertEquals(error.slug, "integration-tool-call-refused");
+      assertEquals(error.status, 422);
+      assertEquals(
+        error.message,
+        "GitHub did not return a result for list_repos in this workflow run: the call was " +
+          "sent and may have run, so it is not retried automatically",
+      );
+    }
+  });
+
+  it("names only a validated reason and the status when the API refuses the call", async () => {
     useApiToken();
     const cases: Array<{ response: () => Response; reason: string; status: number }> = [
       {
@@ -1923,23 +1949,22 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
           Response.json({ error: "authorization-denied", message: "Insufficient permissions" }, {
             status: 403,
           }),
-        reason: "Insufficient permissions",
+        reason: "the API answered 403",
         status: 403,
       },
       {
-        response: () => Response.json({ error: "not-found" }, { status: 404 }),
-        reason: "not-found",
-        status: 404,
+        response: () =>
+          Response.json(
+            { slug: "integration-connection-stale", status: 409, detail: "SECRET_DETAIL" },
+            { status: 409 },
+          ),
+        reason: "the integration answered integration-connection-stale",
+        status: 409,
       },
       {
-        response: () => new Response("Method not implemented", { status: 501 }),
-        reason: "Method not implemented",
+        response: () => new Response("Method not implemented SECRET_DETAIL", { status: 501 }),
+        reason: "the API answered 501",
         status: 501,
-      },
-      {
-        response: () => Response.json({ message: "   " }, { status: 400 }),
-        reason: "the API answered 400",
-        status: 400,
       },
       {
         response: () => new Response("", { status: 409 }),
@@ -1961,7 +1986,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     const cases: Array<{ response: () => Response; reason: string }> = [
       {
         response: () => new Response("Request timeout", { status: 408 }),
-        reason: `Request timeout (HTTP 408; ${sent})`,
+        reason: `the API answered 408 (${sent})`,
       },
       {
         response: () => new Response("", { status: 425 }),
@@ -1969,7 +1994,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       },
       {
         response: () => Response.json({ error: "rate_limited" }, { status: 429 }),
-        reason: `rate_limited (HTTP 429; ${sent})`,
+        reason: `the API answered 429 (${sent})`,
       },
       {
         response: () => Response.json({ message: "   " }, { status: 500 }),
@@ -1977,7 +2002,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       },
       {
         response: () => new Response("upstream unavailable", { status: 502 }),
-        reason: `upstream unavailable (HTTP 502; ${sent})`,
+        reason: `the API answered 502 (${sent})`,
       },
       {
         response: () => new Response("", { status: 503 }),
@@ -1985,7 +2010,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       },
       {
         response: () => Response.json({ message: "Gateway timeout" }, { status: 504 }),
-        reason: `Gateway timeout (HTTP 504; ${sent})`,
+        reason: `the API answered 504 (${sent})`,
       },
     ];
 
@@ -1996,7 +2021,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     }
   });
 
-  it("names the integration's reason when it returns an MCP tool error", async () => {
+  it("names only a validated condition when an MCP tool error is returned", async () => {
     useApiToken();
 
     const textError = await refusalFor(() =>
@@ -2004,7 +2029,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     );
     assertEquals(
       textError.message,
-      "GitHub refused list_repos for this workflow run: Repository not found",
+      "GitHub refused list_repos for this workflow run: the integration returned an error",
     );
 
     const structuredError = await refusalFor(() =>
@@ -2017,7 +2042,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     );
     assertEquals(
       structuredError.message,
-      "GitHub refused list_repos for this workflow run: Search query is too long",
+      "GitHub refused list_repos for this workflow run: the integration answered provider-failed",
     );
     assertEquals(structuredError.status, 422, "the typed failure condition status carries over");
 
@@ -2228,7 +2253,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
 
     assertEquals(
       error.message,
-      "unlisted-integration refused sync for this workflow run: Forbidden",
+      "unlisted-integration refused sync for this workflow run: the API answered 403",
     );
   });
 

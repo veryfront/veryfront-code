@@ -120,7 +120,7 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, true);
   });
 
-  it("fails the step with the reason when the API refuses the call", async () => {
+  it("fails the step with the status when the API refuses the call", async () => {
     setIntegrationEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
       VERYFRONT_API_TOKEN: "env-token",
@@ -139,7 +139,7 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, false);
     assertEquals(
       result.error,
-      "Salesforce refused list_cases for this workflow run: Insufficient permissions to use this integration tool",
+      "Salesforce refused list_cases for this workflow run: the API answered 403",
     );
   });
 
@@ -192,9 +192,8 @@ describe("StepExecutor integration tool calls", () => {
       assertEquals(calls, 1, `HTTP ${status}: the provider may already have run the call`);
       assertEquals(
         result.error,
-        "Salesforce refused list_cases for this workflow run: Integration temporarily " +
-          `unavailable (HTTP ${status}; the call was sent and may have run, so it is not ` +
-          "retried automatically)",
+        `Salesforce refused list_cases for this workflow run: the API answered ${status} ` +
+          "(the call was sent and may have run, so it is not retried automatically)",
       );
     }
   });
@@ -263,7 +262,7 @@ describe("StepExecutor integration tool calls", () => {
     }
   });
 
-  it("fails the step with the reason when the integration returns a tool error", async () => {
+  it("fails the step without provider text when the integration returns a tool error", async () => {
     setIntegrationEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
       VERYFRONT_API_TOKEN: "env-token",
@@ -281,7 +280,7 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, false);
     assertEquals(
       result.error,
-      "Salesforce refused list_cases for this workflow run: MALFORMED_QUERY: unexpected token",
+      "Salesforce refused list_cases for this workflow run: the integration returned an error",
     );
   });
 
@@ -387,7 +386,7 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(refused.success, false);
     assertEquals(
       refused.error,
-      "Salesforce refused list_cases for this workflow run: Forbidden",
+      "Salesforce refused list_cases for this workflow run: the API answered 403",
     );
   });
 });

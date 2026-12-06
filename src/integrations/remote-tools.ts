@@ -56,7 +56,10 @@ import {
   isValidIntegrationApiToken as isValidApiToken,
   readBoundedResponseJson,
 } from "./integration-transport.ts";
-import { readIntegrationFailureCondition as readRemoteFailureCondition } from "./integration-condition.ts";
+import {
+  readIntegrationFailureCondition as readRemoteFailureCondition,
+  readIntegrationHttpProblem,
+} from "./integration-condition.ts";
 
 import type { ToolDefinition, ToolDiscoveryMetadata, ToolExecutionContext } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
@@ -759,25 +762,22 @@ function readNonBlankText(record: Record<string, unknown>, key: string): string 
     : undefined;
 }
 
-/** The reason in a refused call's error result: the API or provider message, else the status. */
-function readRefusalReason(result: unknown): string {
-  if (!isRecord(result)) return "the integration returned an error";
-  let payload: unknown = result;
-  if (result.error === "api_error" && typeof result.message === "string") {
-    // A body that looks like JSON but does not parse (a truncated prefix, for one) is
-    // not prose: its fields were never inspected, so it is never quoted as the reason.
-    payload = parseJsonText(result.message) ??
-      (/^[{["]/.test(privateTextTrim(result.message)) ? undefined : { message: result.message });
+/**
+ * The reason a refused call gives, from validated identity fields only. The message
+ * is stored in run state, and provider or API text can carry secrets or customer data.
+ */
+function readSafeRefusalReason(
+  payloads: unknown[],
+  provenance: { httpStatus?: number; conditionSlug?: string },
+): string {
+  let slug = provenance.conditionSlug;
+  for (const payload of payloads) {
+    if (slug !== undefined) break;
+    slug = readIntegrationHttpProblem(payload)?.slug;
   }
-  if (isRecord(payload)) {
-    const error = readNonBlankText(payload, "error");
-    // `tool_error` is this module's own wrapper code, not a reason from the provider.
-    const reason = readNonBlankText(payload, "message") ??
-      (error === "tool_error" ? undefined : error);
-    if (reason !== undefined) return reason;
-  }
-  return typeof result.status === "number"
-    ? `the API answered ${result.status}`
+  if (slug !== undefined) return `the integration answered ${slug}`;
+  return provenance.httpStatus !== undefined
+    ? `the API answered ${provenance.httpStatus}`
     : "the integration returned an error";
 }
 
@@ -851,7 +851,12 @@ async function refuseIntegrationToolCall(
   /** Where the status may come from: the API's own HTTP refusal, or the call's
    * `_meta.condition` after validation. A payload's own fields never set it.
    * `rawPayloads` are the payloads as the API sent them, before decoding. */
-  provenance: { httpStatus?: number; conditionStatus?: number; rawPayloads?: unknown[] } = {},
+  provenance: {
+    httpStatus?: number;
+    conditionStatus?: number;
+    conditionSlug?: string;
+    rawPayloads?: unknown[];
+  } = {},
 ): Promise<unknown> {
   if (!context.throwOnRefusal) return result;
   // The connector catalog loads only when a refusal is formatted, never on agent startup.
@@ -873,7 +878,7 @@ async function refuseIntegrationToolCall(
     reason = `${displayName} is not connected for this project. ` +
       "Connect it in Veryfront Studio, then retry the run.";
   } else {
-    reason = readRefusalReason(result);
+    reason = readSafeRefusalReason([result, ...(provenance.rawPayloads ?? [])], provenance);
     const { httpStatus } = provenance;
     if (httpStatus !== undefined && isTransientStatus(httpStatus)) {
       const answered = reason === `the API answered ${httpStatus}` ? "" : `HTTP ${httpStatus}; `;
@@ -899,6 +904,7 @@ async function callRemoteTool(
   context: RemoteIntegrationExecutionContext,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
+  let dispatched = false;
   try {
     const serializedBody = serializeCallRequest(args, context);
     const projectSlug = resolveRequestProjectSlug(context);
@@ -907,6 +913,7 @@ async function callRemoteTool(
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
+    dispatched = true;
     const response = await dispatchIntegrationApiRequest({
       requestUrl,
       token,
@@ -950,17 +957,49 @@ async function callRemoteTool(
     const result = resultSnapshot.value;
 
     const decoded = decodeRemoteToolResult(result);
+    const condition = isRecord(result) && isRecord(result._meta)
+      ? readRemoteFailureCondition(result._meta.condition)
+      : undefined;
     return isRecord(result) && result.isError === true
       ? await refuseIntegrationToolCall(integration, toolId, decoded, context, {
-        conditionStatus: readRemoteFailureCondition(
-          isRecord(result._meta) ? result._meta.condition : undefined,
-        )?.status,
+        conditionStatus: condition?.status,
+        conditionSlug: condition?.slug,
         rawPayloads: rawToolErrorPayloads(result, decoded),
       })
       : decoded;
+  } catch (error) {
+    throw await fenceDispatchedCallFailure(error, dispatched, integration, toolId, context);
   } finally {
     requestScope.dispose();
   }
+}
+
+/**
+ * A workflow tool step's call that failed after dispatch (a reset connection, a broken
+ * or oversized response) may have run, so it must not reach the step retry policy as a
+ * transient error. Refusals, failures before dispatch and cancellation pass through.
+ */
+async function fenceDispatchedCallFailure(
+  error: unknown,
+  dispatched: boolean,
+  integration: string,
+  toolId: string,
+  context: RemoteIntegrationExecutionContext,
+): Promise<unknown> {
+  if (
+    !dispatched || !context.throwOnRefusal || context.abortSignal?.aborted === true ||
+    (error instanceof VeryfrontError && error.slug === INTEGRATION_TOOL_CALL_REFUSED.slug)
+  ) {
+    return error;
+  }
+  const { integrationDisplayName } = await import("./unconnected.ts");
+  return INTEGRATION_TOOL_CALL_REFUSED.create({
+    message: `${integrationDisplayName(integration)} did not return a result for ${toolId} ` +
+      "in this workflow run: the call was sent and may have run, so it is not retried " +
+      "automatically",
+    status: 422,
+    cause: error,
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -49,17 +49,21 @@ prompts.
 
 `runRemoteIntegrationTool` called with a workflow tool step's context now
 throws when the call does not return a result: the API refuses it, the
-integration answers with a tool error, or no Veryfront API token is available.
-The message names the integration, the tool, and the reason, for example
-`Salesforce refused list_cases for this workflow run: <reason>`, so the step and
-the run fail. When the integration is not connected, the message says to
+integration answers with a tool error, the call fails after it was sent, or no
+Veryfront API token is available. The message names the integration, the tool,
+and a reason built only from the HTTP status or a validated error slug, for
+example `Salesforce refused list_cases for this workflow run: the API answered
+403`, so the step and the run fail. Provider and API error text is never put in
+the message, because it is stored in run state. When the integration is not connected, the message says to
 connect it in Veryfront Studio; the single-use connect URL is never put in the
 error. A refused call is never retried by the step retry policy, because the
 request was already sent and the tool may have run. The error's `status` is the
 API's HTTP status, or a tool error's validated `_meta.condition` status, when
 that status is not transient (408, 425, 429, 500, 502, 503, 504); otherwise it
 is 401 for a connect refusal and 422 for any other, and the message of a
-transient HTTP failure names the status. To retry such a call, set the step's
+transient HTTP failure names the status. A call that fails after it was sent
+(for example a reset connection or a broken response) gets status 422. To retry
+such a call, set the step's
 `retry.retryIf`. Before, the call returned
 an error object and the run completed with nothing done. Agent tool calls still
 return the error object. A local
