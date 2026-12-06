@@ -51,71 +51,70 @@ export class AgentRunCancelHandler extends BaseHandler {
       return this.continue();
     }
 
-    return this.withProxyContext(ctx, async () => {
-      const builder = this.createResponseBuilder(ctx)
-        .withCORS(req, ctx.securityConfig?.cors)
-        .withSecurity(ctx.securityConfig ?? undefined, req);
+    // Run control acts only on this pod's in-memory sessions, so it never enters the
+    // project filesystem context. The signature is verified before anything else, as
+    // on the stream route; a project credential is neither needed nor consulted here.
+    const builder = this.createResponseBuilder(ctx)
+      .withCORS(req, ctx.securityConfig?.cors)
+      .withSecurity(ctx.securityConfig ?? undefined, req);
 
-      try {
-        const rawBody = await readInternalAgentRequestBody(
-          req,
-          INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
+    try {
+      const rawBody = await readInternalAgentRequestBody(
+        req,
+        INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
+      );
+      await verifyControlPlaneRequest(req, ctx, rawBody, {
+        expectedSubject: runId,
+        expectedSurface: "studio",
+      });
+
+      // This request bypasses the proxy, so its own release headers are untrusted.
+      // Only the pod running the run knows which release or branch served it. A pod
+      // that does not own the run (the 204 path) stamps nothing: platform-scoped.
+      setActiveSpanAttributes(
+        this.sessionManager.getServingSpanAttributes(runId, ctx.projectId) ?? {},
+      );
+      const confirmStopped = readRunStopConfirmation(rawBody);
+      const stop = confirmStopped ? this.sessionManager.stopRegistry.requestStop(runId) : undefined;
+      const accepted = this.sessionManager.cancelRun(runId);
+      if (stop) {
+        if (!accepted && !stop.accepted) return this.respond(builder.build(null, 204));
+        return this.respond(
+          builder.json(
+            { accepted: accepted || stop.accepted, stopped: stop.stopped },
+            stop.stopped ? 200 : 202,
+          ),
         );
-        await verifyControlPlaneRequest(req, ctx, rawBody, {
-          expectedSubject: runId,
-          expectedSurface: "studio",
-        });
-
-        // This request bypasses the proxy, so its own release headers are untrusted.
-        // Only the pod running the run knows which release or branch served it. A pod
-        // that does not own the run (the 204 path) stamps nothing: platform-scoped.
-        setActiveSpanAttributes(
-          this.sessionManager.getServingSpanAttributes(runId, ctx.projectId) ?? {},
-        );
-        const confirmStopped = readRunStopConfirmation(rawBody);
-        const stop = confirmStopped
-          ? this.sessionManager.stopRegistry.requestStop(runId)
-          : undefined;
-        const accepted = this.sessionManager.cancelRun(runId);
-        if (stop) {
-          if (!accepted && !stop.accepted) return this.respond(builder.build(null, 204));
-          return this.respond(
-            builder.json(
-              { accepted: accepted || stop.accepted, stopped: stop.stopped },
-              stop.stopped ? 200 : 202,
-            ),
-          );
-        }
-        if (accepted) {
-          return this.respond(builder.json({ accepted: true }, 202));
-        }
-
-        return this.respond(builder.build(null, 204));
-      } catch (error) {
-        if (error instanceof InternalAgentRequestBodyTooLargeError) {
-          return this.respond(builder.json({ error: error.message }, error.status));
-        }
-
-        if (error instanceof ControlPlaneRequestError) {
-          return this.respond(builder.json({ error: error.message }, error.status));
-        }
-
-        this.logWarn("Internal agent run cancel failed", {
-          error: error instanceof Error ? error.message : String(error),
-          runId,
-          projectId: ctx.projectId,
-          projectSlug: ctx.projectSlug,
-        });
-        reportHandlerFailure(error, {
-          boundary: "agent.run.cancel",
-          method: req.method,
-          status: HTTP_INTERNAL_SERVER_ERROR,
-          runId,
-          projectId: ctx.projectId,
-          projectSlug: ctx.projectSlug,
-        });
-        return this.respond(builder.json({ error: "Internal cancel failed" }, 500));
       }
-    });
+      if (accepted) {
+        return this.respond(builder.json({ accepted: true }, 202));
+      }
+
+      return this.respond(builder.build(null, 204));
+    } catch (error) {
+      if (error instanceof InternalAgentRequestBodyTooLargeError) {
+        return this.respond(builder.json({ error: error.message }, error.status));
+      }
+
+      if (error instanceof ControlPlaneRequestError) {
+        return this.respond(builder.json({ error: error.message }, error.status));
+      }
+
+      this.logWarn("Internal agent run cancel failed", {
+        error: error instanceof Error ? error.message : String(error),
+        runId,
+        projectId: ctx.projectId,
+        projectSlug: ctx.projectSlug,
+      });
+      reportHandlerFailure(error, {
+        boundary: "agent.run.cancel",
+        method: req.method,
+        status: HTTP_INTERNAL_SERVER_ERROR,
+        runId,
+        projectId: ctx.projectId,
+        projectSlug: ctx.projectSlug,
+      });
+      return this.respond(builder.json({ error: "Internal cancel failed" }, 500));
+    }
   }
 }

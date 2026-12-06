@@ -54,76 +54,77 @@ export class AgentRunResumeHandler extends BaseHandler {
       return this.continue();
     }
 
-    return this.withProxyContext(ctx, async () => {
-      const builder = this.createResponseBuilder(ctx)
-        .withCORS(req, ctx.securityConfig?.cors)
-        .withSecurity(ctx.securityConfig ?? undefined, req);
+    // Run control acts only on this pod's in-memory sessions, so it never enters the
+    // project filesystem context. The signature is verified before anything else, as
+    // on the stream route; a project credential is neither needed nor consulted here.
+    const builder = this.createResponseBuilder(ctx)
+      .withCORS(req, ctx.securityConfig?.cors)
+      .withSecurity(ctx.securityConfig ?? undefined, req);
 
-      try {
-        const rawBody = await readInternalAgentRequestBody(
-          req,
-          INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
-        );
-        await verifyControlPlaneRequest(req, ctx, rawBody, {
-          expectedSubject: runId,
-          expectedSurface: "studio",
-        });
+    try {
+      const rawBody = await readInternalAgentRequestBody(
+        req,
+        INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
+      );
+      await verifyControlPlaneRequest(req, ctx, rawBody, {
+        expectedSubject: runId,
+        expectedSurface: "studio",
+      });
 
-        // This request bypasses the proxy, so its own release headers are untrusted.
-        // Only the pod running the run knows which release or branch served it. A pod
-        // that does not own the run stamps nothing: platform-scoped.
-        setActiveSpanAttributes(
-          this.sessionManager.getServingSpanAttributes(runId, ctx.projectId) ?? {},
-        );
-        const signal = getResumeSignalSchema().parse(JSON.parse(rawBody));
-        const outcome = this.sessionManager.submitToolResult(runId, {
-          toolCallId: signal.toolCallId,
-          result: signal.result,
-          isError: signal.isError,
-        });
+      // This request bypasses the proxy, so its own release headers are untrusted.
+      // Only the pod running the run knows which release or branch served it. A pod
+      // that does not own the run stamps nothing: platform-scoped.
+      setActiveSpanAttributes(
+        this.sessionManager.getServingSpanAttributes(runId, ctx.projectId) ?? {},
+      );
+      const signal = getResumeSignalSchema().parse(JSON.parse(rawBody));
+      const outcome = this.sessionManager.submitToolResult(runId, {
+        toolCallId: signal.toolCallId,
+        result: signal.result,
+        isError: signal.isError,
+      });
 
-        return this.respond(builder.json(outcome, 200));
-      } catch (error) {
-        if (error instanceof InternalAgentRequestBodyTooLargeError) {
-          return this.respond(builder.json({ error: error.message }, error.status));
-        }
-
-        if (error instanceof ControlPlaneRequestError) {
-          return this.respond(builder.json({ error: error.message }, error.status));
-        }
-
-        if (error instanceof SyntaxError || (error instanceof Error && error.name === "ZodError")) {
-          return this.respond(builder.json({ error: "Invalid resume request" }, 400));
-        }
-
-        if (error instanceof ToolResultConflictError) {
-          return this.respond(builder.json({ error: "TOOL_RESULT_CONFLICT" }, 409));
-        }
-
-        if (error instanceof ToolResultNotWaitingError) {
-          return this.respond(builder.json({ error: "TOOL_RESULT_NOT_WAITING" }, 409));
-        }
-
-        if (error instanceof RunNotActiveError) {
-          return this.respond(builder.json({ error: "RUN_NOT_ACTIVE" }, 410));
-        }
-
-        this.logWarn("Internal agent run resume failed", {
-          error: error instanceof Error ? error.message : String(error),
-          runId,
-          projectId: ctx.projectId,
-          projectSlug: ctx.projectSlug,
-        });
-        reportHandlerFailure(error, {
-          boundary: "agent.run.resume",
-          method: req.method,
-          status: HTTP_INTERNAL_SERVER_ERROR,
-          runId,
-          projectId: ctx.projectId,
-          projectSlug: ctx.projectSlug,
-        });
-        return this.respond(builder.json({ error: "Internal resume failed" }, 500));
+      return this.respond(builder.json(outcome, 200));
+    } catch (error) {
+      if (error instanceof InternalAgentRequestBodyTooLargeError) {
+        return this.respond(builder.json({ error: error.message }, error.status));
       }
-    });
+
+      if (error instanceof ControlPlaneRequestError) {
+        return this.respond(builder.json({ error: error.message }, error.status));
+      }
+
+      if (error instanceof SyntaxError || (error instanceof Error && error.name === "ZodError")) {
+        return this.respond(builder.json({ error: "Invalid resume request" }, 400));
+      }
+
+      if (error instanceof ToolResultConflictError) {
+        return this.respond(builder.json({ error: "TOOL_RESULT_CONFLICT" }, 409));
+      }
+
+      if (error instanceof ToolResultNotWaitingError) {
+        return this.respond(builder.json({ error: "TOOL_RESULT_NOT_WAITING" }, 409));
+      }
+
+      if (error instanceof RunNotActiveError) {
+        return this.respond(builder.json({ error: "RUN_NOT_ACTIVE" }, 410));
+      }
+
+      this.logWarn("Internal agent run resume failed", {
+        error: error instanceof Error ? error.message : String(error),
+        runId,
+        projectId: ctx.projectId,
+        projectSlug: ctx.projectSlug,
+      });
+      reportHandlerFailure(error, {
+        boundary: "agent.run.resume",
+        method: req.method,
+        status: HTTP_INTERNAL_SERVER_ERROR,
+        runId,
+        projectId: ctx.projectId,
+        projectSlug: ctx.projectSlug,
+      });
+      return this.respond(builder.json({ error: "Internal resume failed" }, 500));
+    }
   }
 }
