@@ -767,19 +767,37 @@ export async function collectKnowledgeSources(
       limit: 100,
     });
 
-  const initialPrefix = options.okfBundle && uploadPrefix && !uploadPrefix.endsWith("/")
-    ? `${uploadPrefix}/`
-    : uploadPrefix || undefined;
-  let uploads = await listUploadsForPrefix(initialPrefix);
-  deps.signal?.throwIfAborted();
-  let { skipped, uploadTargets } = classifyListedUploadsForKnowledge(uploads, options.okfBundle);
+  const listKnowledgeUploads = async (prefix: string, toUploadPath = (path: string) => path) => {
+    const list = async (pathPrefix?: string) => {
+      const uploads = await listUploadsForPrefix(pathPrefix);
+      deps.signal?.throwIfAborted();
+      return classifyListedUploadsForKnowledge(
+        uploads.map((item) => ({ ...item, path: toUploadPath(item.path) })),
+        options.okfBundle,
+      );
+    };
+    const listed = await list(
+      options.okfBundle && prefix && !prefix.endsWith("/") ? `${prefix}/` : prefix || undefined,
+    );
+    if (
+      listed.uploadTargets.length || listed.skipped.length || !prefix || prefix.endsWith("/")
+    ) return listed;
+    return await list(`${prefix}/`);
+  };
 
-  if (
-    !uploadTargets.length && skipped.length === 0 && uploadPrefix && !uploadPrefix.endsWith("/")
-  ) {
-    uploads = await listUploadsForPrefix(`${uploadPrefix}/`);
-    deps.signal?.throwIfAborted();
-    ({ skipped, uploadTargets } = classifyListedUploadsForKnowledge(uploads, options.okfBundle));
+  let { skipped, uploadTargets } = await listKnowledgeUploads(uploadPrefix);
+
+  // `uploads/<prefix>` also names `<prefix>` in the upload store; see downloadKnowledgeUpload.
+  const storePrefix = uploadPrefix === "uploads"
+    ? ""
+    : uploadPrefix.startsWith("uploads/")
+    ? uploadPrefix.slice("uploads/".length)
+    : undefined;
+  if (!uploadTargets.length && skipped.length === 0 && storePrefix !== undefined) {
+    ({ skipped, uploadTargets } = await listKnowledgeUploads(
+      storePrefix,
+      (path) => `uploads/${path}`,
+    ));
   }
 
   if (!uploadTargets.length && skipped.length === 0) {
@@ -1221,7 +1239,11 @@ export async function knowledgeCommand(
             downloadUploads: (uploadPaths) =>
               Promise.all(
                 uploadPaths.map((uploadPath) =>
-                  downloadUploadToFile(client, config.projectSlug, uploadPath, downloadOutputDir)
+                  commandHelpers.downloadKnowledgeUpload(
+                    uploadPath,
+                    (path) =>
+                      downloadUploadToFile(client, config.projectSlug, path, downloadOutputDir),
+                  )
                 ),
               ),
           });

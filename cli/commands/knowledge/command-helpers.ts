@@ -981,3 +981,29 @@ export function createKnowledgeIngestResult(input: {
     ...(input.parser.okf === undefined ? {} : { okf: input.parser.okf }),
   };
 }
+
+function isNotFound(error: unknown): boolean {
+  return !!error && typeof error === "object" && "status" in error && error.status === 404;
+}
+
+/**
+ * `uploads/<path>` names the project upload store, which a sandbox mounts at
+ * /workspace/uploads, so it also resolves to the upload stored at `<path>`.
+ * An upload stored under a literal `uploads/` folder still wins.
+ */
+export async function downloadKnowledgeUpload<T extends { uploadPath: string }>(
+  uploadPath: string,
+  download: (uploadPath: string) => Promise<T>,
+): Promise<T> {
+  try {
+    return await download(uploadPath);
+  } catch (error) {
+    const storePath = uploadPath.startsWith("uploads/") ? uploadPath.slice("uploads/".length) : "";
+    if (!storePath || !isNotFound(error)) throw error;
+    try {
+      return { ...(await download(storePath)), uploadPath };
+    } catch (fallbackError) {
+      throw isNotFound(fallbackError) ? error : fallbackError;
+    }
+  }
+}
