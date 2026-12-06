@@ -1,4 +1,4 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertNotEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { parse } from "#std/yaml/parse";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
@@ -1710,6 +1710,84 @@ describe("npm package publishing", () => {
           .filter((line) => line.startsWith("publish"));
         assertEquals(publishes.length, 2);
       });
+    });
+  }
+
+  // Recorded from code main run 41022290968: Sigstore's transparency log
+  // rejected a retried entry write whose first attempt had already landed.
+  // npm signs provenance before uploading, so the registry never saw it.
+  const REKOR_CONFLICT_OUTPUT = [
+    "npm error code TLOG_CREATE_ENTRY_ERROR",
+    "npm error error creating tlog entry - (409) an equivalent entry already exists in the transparency log with UUID 24296fb24b8ad77a",
+  ].join("\n");
+  const OTHER_TLOG_OUTPUT = [
+    "npm error code TLOG_CREATE_ENTRY_ERROR",
+    "npm error error creating tlog entry - (500) internal server error",
+  ].join("\n");
+
+  const runTlogPublish = async (publishFunction: string, firstFailure: string) => {
+    return await withTempDir(async (stateDir) => {
+      const packageDir = `${stateDir}/package`;
+      const npmLog = `${stateDir}/npm.log`;
+      await Deno.mkdir(packageDir);
+      await Deno.writeTextFile(
+        `${packageDir}/package.json`,
+        JSON.stringify({ name: "@veryfront/ext-observability-sentry" }),
+      );
+      await Deno.writeTextFile(npmLog, "");
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "npm() {",
+          '  printf "%s\\n" "$*" >> "$NPM_LOG"',
+          '  if [ "$1" = "publish" ]; then',
+          '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
+          '      printf "%s\\n" "$FIRST_FAILURE"',
+          "      return 1",
+          "    fi",
+          "    return 0",
+          "  fi",
+          '  if [ "$1" = "view" ]; then',
+          '    if [ "$(grep -c "^publish" "$NPM_LOG")" -le 1 ]; then return 1; fi',
+          '    printf "%s\\n" "$GITHUB_SHA"',
+          "    return 0",
+          "  fi",
+          "}",
+          `${publishFunction} "$PACKAGE_DIR"`,
+        ].join("\n"),
+        {
+          FIRST_FAILURE: firstFailure,
+          GITHUB_SHA: "0".repeat(40),
+          NPM_LOG: npmLog,
+          NPM_PUBLISH_CONFLICT_DELAY_SECONDS: "0",
+          PACKAGE_DIR: packageDir,
+          VERSION: "0.1.0",
+        },
+      );
+      const publishes = (await Deno.readTextFile(npmLog)).trim().split("\n")
+        .filter((line) => line.startsWith("publish"));
+      return { output, publishes };
+    });
+  };
+
+  for (
+    const publishFunction of [
+      "rc_publish_package_dir",
+      "release_publish_package_dir",
+    ]
+  ) {
+    it(`retries a Rekor 409 transparency-log conflict in ${publishFunction}`, async () => {
+      const { output, publishes } = await runTlogPublish(publishFunction, REKOR_CONFLICT_OUTPUT);
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(publishes.length, 2);
+      assertStringIncludes(decoder.decode(output.stdout), "attempt 1/");
+    });
+
+    it(`fails at once on any other transparency-log error in ${publishFunction}`, async () => {
+      const { output, publishes } = await runTlogPublish(publishFunction, OTHER_TLOG_OUTPUT);
+      assertNotEquals(output.code, 0);
+      assertEquals(publishes.length, 1);
     });
   }
 

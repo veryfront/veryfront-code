@@ -166,6 +166,13 @@ verify_npm_compatibility_artifact() {
 # without ever reaching the registry, so retrying it through this same loop is
 # safe: the registry recheck below just reports the version still absent, and
 # the publish is retried as if it were a fresh attempt.
+#
+# Sigstore's transparency log answers a retried entry write whose first attempt
+# already landed server-side with `TLOG_CREATE_ENTRY_ERROR` and Rekor `(409) an
+# equivalent entry already exists`. npm signs provenance before it uploads the
+# tarball, so that failure also never reaches the registry, and a new attempt
+# signs with a fresh ephemeral certificate. Other TLOG codes and other Rekor
+# statuses still fail at once.
 NPM_PUBLISH_CONFLICT_ATTEMPTS="${NPM_PUBLISH_CONFLICT_ATTEMPTS:-5}"
 NPM_PUBLISH_CONFLICT_DELAY_SECONDS="${NPM_PUBLISH_CONFLICT_DELAY_SECONDS:-15}"
 # Stable publishes have landed close to an hour after `npm publish` started, and
@@ -210,13 +217,30 @@ charge_metadata_budget() {
 
 is_transient_publish_failure() {
   CONFLICT_OUTPUT_CANDIDATE="$1"
-  printf '%s\n' "${CONFLICT_OUTPUT_CANDIDATE}" \
-    | grep -E 'npm error code E409|409 Conflict|Failed to save packument|IDENTITY_TOKEN_READ_ERROR' >/dev/null
+  if printf '%s\n' "${CONFLICT_OUTPUT_CANDIDATE}" \
+    | grep -E 'npm error code E409|409 Conflict|Failed to save packument|IDENTITY_TOKEN_READ_ERROR' >/dev/null; then
+    return 0
+  fi
+  is_sigstore_tlog_conflict "${CONFLICT_OUTPUT_CANDIDATE}"
 }
 
 is_identity_token_read_failure() {
   IDENTITY_OUTPUT_CANDIDATE="$1"
   printf '%s\n' "${IDENTITY_OUTPUT_CANDIDATE}" | grep -F 'IDENTITY_TOKEN_READ_ERROR' >/dev/null
+}
+
+# Only Rekor's 409 on entry creation is transient; any other TLOG code or
+# Rekor status is not classified here and fails the publish at once.
+is_sigstore_tlog_conflict() {
+  TLOG_OUTPUT_CANDIDATE="$1"
+  printf '%s\n' "${TLOG_OUTPUT_CANDIDATE}" | grep -F 'TLOG_CREATE_ENTRY_ERROR' >/dev/null \
+    && printf '%s\n' "${TLOG_OUTPUT_CANDIDATE}" \
+      | grep -E 'error creating tlog entry - \(409\)' >/dev/null
+}
+
+# Failures raised while npm prepares provenance, before any registry write.
+is_pre_registry_publish_failure() {
+  is_identity_token_read_failure "$1" || is_sigstore_tlog_conflict "$1"
 }
 
 # npm rejects a reused name/version with "You cannot publish over the
@@ -391,7 +415,7 @@ publish_npm_package_with_retry() {
       print_npm_trusted_publishing_diagnostics "${PUBLISH_PACKAGE_NAME}" "${PUBLISH_OUTPUT}"
       return "${PUBLISH_STATUS}"
     fi
-    if ! is_identity_token_read_failure "${PUBLISH_OUTPUT}"; then
+    if ! is_pre_registry_publish_failure "${PUBLISH_OUTPUT}"; then
       PUBLISH_SAW_REGISTRY_CONFLICT=1
     fi
 
