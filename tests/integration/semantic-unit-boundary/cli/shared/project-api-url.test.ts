@@ -40,6 +40,7 @@ import {
   UntrustedApiUrlCredentialError,
 } from "../../../../../cli/shared/config.ts";
 import { classifyCliError } from "../../../../../cli/router.ts";
+import { resolveCliApiUrl } from "../../../../../cli/shared/constants.ts";
 
 /** Variables a case may set; cleared before every simulated CLI start. */
 const ENV_KEYS = [
@@ -666,6 +667,233 @@ describe("cli/shared/config project-api-url refusal", () => {
           "and unset VERYFRONT_API_URL in your shell.",
       );
       assertEquals(error.message.includes(MARKER), false, error.message);
+    });
+  });
+
+  describe("following the printed production remedy, applied mechanically, ends at production", () => {
+    type ApiUrlKey = "VERYFRONT_API_URL" | "VERYFRONT_API_BASE_URL";
+    type Files = Record<string, string>;
+    interface RemedyCase {
+      name: string;
+      /** Files in the folder the CLI starts in. */
+      cwd: Files;
+      /** Files in a `dev --project <dir>` target, loaded after the cwd. */
+      project?: Files;
+      shell?: Record<string, string>;
+      /** A value the CLI copied from a veryfront.json: this project's, or another's. */
+      hydrate?: { key: ApiUrlKey; from: "own" | "other"; value: string };
+      /** Raise the refusal through `dev`/`start` runtime auth instead of login. */
+      via?: "runtime";
+    }
+
+    const ORG = "https://api.veryfront.org";
+    const OTHER = "https://attacker.example";
+    const SHELL = `https://shell-${MARKER}.example`;
+    const json = (apiUrl: string) => JSON.stringify({ apiUrl });
+
+    const cases: RemedyCase[] = [
+      { name: ".env VERYFRONT_API_URL", cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n` } },
+      { name: ".env VERYFRONT_API_BASE_URL", cwd: { ".env": `VERYFRONT_API_BASE_URL=${ORG}\n` } },
+      {
+        name: "one .env with both variables",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\nVERYFRONT_API_BASE_URL=${OTHER}\n` },
+      },
+      {
+        name: ".env value masked by .env.local",
+        cwd: { ".env": `VERYFRONT_API_URL=${OTHER}\n`, ".env.local": `VERYFRONT_API_URL=${ORG}\n` },
+      },
+      {
+        name: ".env plus a non-production veryfront.json apiUrl",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n`, "veryfront.json": json(OTHER) },
+      },
+      {
+        name: ".env plus a production veryfront.json apiUrl",
+        cwd: {
+          ".env": `VERYFRONT_API_URL=${ORG}\n`,
+          "veryfront.json": json("https://api.veryfront.com"),
+        },
+      },
+      {
+        name: "the same variable in a cwd .env and a dev --project .env",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n` },
+        project: { ".env": `VERYFRONT_API_URL=${OTHER}\n` },
+      },
+      {
+        name: "different variables in a cwd .env and a dev --project .env",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n` },
+        project: { ".env": `VERYFRONT_API_BASE_URL=${OTHER}\n` },
+      },
+      {
+        name: "a non-production shell base under a .env URL",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n` },
+        shell: { VERYFRONT_API_BASE_URL: SHELL },
+      },
+      {
+        name: "a production shell base under a .env URL",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n` },
+        shell: { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+      },
+      {
+        name: "a shell base masking a .env base, under a .env URL",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\nVERYFRONT_API_BASE_URL=${OTHER}\n` },
+        shell: { VERYFRONT_API_BASE_URL: SHELL },
+      },
+      {
+        name: "a production shell base spelled with a slash, over a veryfront.json apiUrl",
+        cwd: { ".env": `VERYFRONT_API_URL=${ORG}\n`, "veryfront.json": json(OTHER) },
+        shell: { VERYFRONT_API_BASE_URL: "https://api.veryfront.com/" },
+      },
+      {
+        name: "an endpoint hydrated from another project's veryfront.json",
+        cwd: {},
+        hydrate: { key: "VERYFRONT_API_BASE_URL", from: "other", value: `${OTHER}/api` },
+      },
+      {
+        name: "an endpoint hydrated from this project's veryfront.json",
+        cwd: { "veryfront.json": json(OTHER) },
+        hydrate: { key: "VERYFRONT_API_BASE_URL", from: "own", value: OTHER },
+      },
+      {
+        name: "a shell URL under a .env base, through dev/start runtime auth",
+        cwd: { ".env": `VERYFRONT_API_BASE_URL=${ORG}\n` },
+        shell: { VERYFRONT_API_URL: SHELL },
+        via: "runtime",
+      },
+    ];
+
+    /** Start the CLI for `c` in fresh folders; returns the project folder. */
+    async function startCli(c: RemedyCase): Promise<string> {
+      const cwdDir = await tempDir("vf-remedy-cwd-");
+      for (const [name, content] of Object.entries(c.cwd)) {
+        await Deno.writeTextFile(join(cwdDir, name), content);
+      }
+      let projectDir = cwdDir;
+      if (c.project !== undefined) {
+        projectDir = await tempDir("vf-remedy-project-");
+        for (const [name, content] of Object.entries(c.project)) {
+          await Deno.writeTextFile(join(projectDir, name), content);
+        }
+      }
+      clearEnv();
+      for (const [key, value] of Object.entries(c.shell ?? {})) setEnv(key, value);
+      __resetEnvLoaderForTests();
+      await loadEnv({ cwd: cwdDir });
+      if (c.project !== undefined) await loadAdditionalEnv({ cwd: projectDir });
+      const ownConfig = (c.project ?? c.cwd)["veryfront.json"];
+      const hydrate = c.hydrate;
+      // This project's veryfront.json only hydrates while it still sets apiUrl.
+      if (
+        hydrate !== undefined &&
+        (hydrate.from === "other" || JSON.parse(ownConfig ?? "{}").apiUrl !== undefined)
+      ) {
+        setEnv(hydrate.key, hydrate.value);
+        markConfigFileSource(
+          hydrate.key,
+          hydrate.from === "own"
+            ? join(projectDir, "veryfront.json")
+            : "/different-project/veryfront.json",
+        );
+      }
+      _resetEnvironmentConfig();
+      return projectDir;
+    }
+
+    async function refusal(c: RemedyCase, projectDir: string): Promise<string> {
+      if (c.via === "runtime") {
+        const error = await assertRejects(
+          () => applyQualifiedRuntimeAuth(projectDir),
+          UntrustedApiUrlCredentialError,
+        ) as UntrustedApiUrlCredentialError;
+        return error.message;
+      }
+      return (await expectLoginRefusal(projectDir)).message;
+    }
+
+    /** Edit `files` the way a developer would: drop the setting from every file with that name. */
+    function removeSetting(files: Files | undefined, setting: string, fileName: string): void {
+      if (files?.[fileName] === undefined) return;
+      if (fileName === "veryfront.json") {
+        const { apiUrl: _removed, ...rest } = JSON.parse(files[fileName]);
+        files[fileName] = JSON.stringify(rest);
+        return;
+      }
+      files[fileName] = files[fileName].split("\n")
+        .filter((line) => !line.startsWith(`${setting}=`)).join("\n");
+    }
+
+    /** Apply the "To use production, ..." sentence to a copy of `c`, step by step. */
+    function applyRemedy(c: RemedyCase, message: string): RemedyCase {
+      const sentence = /To use production, (.+?)\. To use /.exec(message)?.[1];
+      assert(sentence !== undefined, `no production remedy: ${message}`);
+      const next: RemedyCase = structuredClone(c);
+      next.shell = { ...c.shell };
+
+      const set = /^set ([A-Z_]+)=(\S+) in your shell and run the command again$/.exec(sentence);
+      if (set !== null) {
+        next.shell[set[1]!] = set[2]!;
+        return next;
+      }
+
+      const parts = /^(?:remove (.+?))?(?:,? ?and )?(?:unset (.+) in your shell)?$/.exec(sentence);
+      assert(parts !== null && (parts[1] ?? parts[2]) !== undefined, `unparsed: ${sentence}`);
+      let applied = 0;
+      for (
+        const [, settings, fileName] of (parts[1] ?? "").matchAll(
+          /((?:[A-Z_]+|apiUrl)(?: and (?:[A-Z_]+|apiUrl))*) from (?:both |all \d+ |one of the \d+ |\d+ of the \d+ )?([.\w-]+?)(?: files)?(?=,|$| and )/g,
+        )
+      ) {
+        for (const setting of settings!.split(" and ")) {
+          removeSetting(next.cwd, setting, fileName!);
+          removeSetting(next.project, setting, fileName!);
+          applied++;
+        }
+      }
+      for (const key of (parts[2] ?? "").split(" and ").filter(Boolean)) {
+        assert(key in next.shell, `unset names a variable the shell does not set: ${key}`);
+        delete next.shell[key];
+        applied++;
+      }
+      assert(applied > 0, `nothing applied from: ${sentence}`);
+      return next;
+    }
+
+    for (const c of cases) {
+      it(c.name, async () => {
+        const message = await refusal(c, await startCli(c));
+        assertEquals(message.includes(MARKER), false, message);
+
+        const followed = applyRemedy(c, message);
+        const projectDir = await startCli(followed);
+
+        const configApiUrl =
+          JSON.parse((followed.project ?? followed.cwd)["veryfront.json"] ?? "{}")
+            .apiUrl;
+        const effective = new URL(resolveCliApiUrl(getEnvironmentConfig(), configApiUrl));
+        assertEquals(
+          [effective.protocol, effective.host, effective.pathname.replace(/\/(api\/?)?$/, "")],
+          ["https:", "api.veryfront.com", ""],
+          `${message}\nstill resolves ${effective.href}`,
+        );
+        assertEquals(await loginRefusal(projectDir), undefined, message);
+      });
+    }
+
+    it("names nothing the resolver would ignore", async () => {
+      const c = cases.find(({ name }) => name.includes("spelled with a slash"))!;
+      const message = await refusal(c, await startCli(c));
+
+      assertStringIncludes(message, "To use production, remove VERYFRONT_API_URL from .env. ");
+    });
+
+    it("names a .env base the shell masks once the shell base is unset", async () => {
+      const c = cases.find(({ name }) => name.includes("masking a .env base"))!;
+      const message = await refusal(c, await startCli(c));
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL and VERYFRONT_API_BASE_URL from .env, " +
+          "and unset VERYFRONT_API_BASE_URL in your shell.",
+      );
     });
   });
 });

@@ -32,7 +32,22 @@ const envSources = new Map<string, EnvSourceRecord>();
 // Every env file that loaded a value for a key, in load order, keyed by the
 // folded name. `envSources` keeps only the winner; a remedy that tells the
 // developer to remove a setting must also name the values the winner masks.
-const envFileDefinitions = new Map<string, string[]>();
+const envFileDefinitions = new Map<string, EnvFileDefinition[]>();
+let envFileLoadCount = 0;
+
+/**
+ * One env-file entry for a key, whether or not it took effect. `load` numbers
+ * the env-file load that read it (one per directory); `override` is that
+ * load's mode. Together they let a caller replay precedence after removing
+ * entries: the shell wins unless a load overrides, a later file of one load
+ * replaces an earlier one, and an earlier load keeps its value over a later.
+ */
+export interface EnvFileDefinition {
+  readonly file: string;
+  readonly value: string;
+  readonly load: number;
+  readonly override: boolean;
+}
 const applyIntrinsic = Reflect.apply;
 const mapDelete = Map.prototype.delete;
 const mapForEach = Map.prototype.forEach;
@@ -40,7 +55,6 @@ const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const mapClear = Map.prototype.clear;
 const stringToLowerCase = String.prototype.toLowerCase;
-const arrayIncludes = Array.prototype.includes;
 const arrayPush = Array.prototype.push;
 const arraySlice = Array.prototype.slice;
 const stringTrim = String.prototype.trim;
@@ -172,16 +186,14 @@ export function startEnvFileLoad(
 ): EnvFileEntryWriter {
   const foldKey = createEnvKeyFolder();
   const keysSetByThisLoad = new Set<string>();
+  const load = ++envFileLoadCount;
   return (key, value, file, expandedFromProcessEnv) => {
     const foldedKey = foldKey(key);
     const setByThisLoad = keysSetByThisLoad.has(foldedKey);
-    if (keepsExistingValue(readExistingValueForLoad(key), setByThisLoad, options)) {
-      // An earlier env file (another directory's load, e.g. the cwd before
-      // `dev --project <dir>`) masks this one; it is still a repository
-      // definition. A value the shell set before any file loaded is not.
-      if (getEnvSource(key).source === "env-file") recordEnvFileDefinition(foldedKey, file);
-      return false;
-    }
+    // Every entry is a repository definition, including one the shell or an
+    // earlier directory's load masks: it takes over once that is removed.
+    recordEnvFileDefinition(foldedKey, { file, value, load, override: options.override });
+    if (keepsExistingValue(readExistingValueForLoad(key), setByThisLoad, options)) return false;
 
     if (foldedKey === foldKey(VERYFRONT_API_TOKEN_ENV)) veryfrontApiTokenAliasValue = undefined;
     setEnv(key, value);
@@ -194,30 +206,41 @@ export function startEnvFileLoad(
       key,
       { file, source: "env-file", expandedFromProcessEnv },
     ]);
-    recordEnvFileDefinition(foldedKey, file);
     return true;
   };
 }
 
-function recordEnvFileDefinition(foldedKey: string, file: string): void {
-  const files = applyIntrinsic(mapGet, envFileDefinitions, [foldedKey]) as string[] | undefined;
-  if (files === undefined) {
-    applyIntrinsic(mapSet, envFileDefinitions, [foldedKey, [file]]);
+function recordEnvFileDefinition(foldedKey: string, definition: EnvFileDefinition): void {
+  const definitions = applyIntrinsic(mapGet, envFileDefinitions, [foldedKey]) as
+    | EnvFileDefinition[]
+    | undefined;
+  if (definitions === undefined) {
+    applyIntrinsic(mapSet, envFileDefinitions, [foldedKey, [definition]]);
     return;
   }
-  if (!applyIntrinsic(arrayIncludes, files, [file])) applyIntrinsic(arrayPush, files, [file]);
+  // A file that repeats a key keeps its last value, in its first position.
+  for (let i = 0; i < definitions.length; i++) {
+    const existing = definitions[i]!;
+    if (existing.file === definition.file && existing.load === definition.load) {
+      definitions[i] = definition;
+      return;
+    }
+  }
+  applyIntrinsic(arrayPush, definitions, [definition]);
 }
 
 /**
- * Every env file that defined `key`, in load order, including files whose
- * value another env file masks (a later file in the same directory, or an
- * earlier directory's load). Files whose value the shell masked are not listed.
+ * Every env-file entry for `key`, in load order, whether it took effect or was
+ * masked by the shell, a later file of the same load, or an earlier load. The
+ * values stay in memory for precedence replay; never print them.
  */
-export function getEnvFileDefinitions(key: string): readonly string[] {
-  const files = applyIntrinsic(mapGet, envFileDefinitions, [createEnvKeyFolder()(key)]) as
-    | string[]
+export function getEnvFileDefinitions(key: string): readonly EnvFileDefinition[] {
+  const definitions = applyIntrinsic(mapGet, envFileDefinitions, [createEnvKeyFolder()(key)]) as
+    | EnvFileDefinition[]
     | undefined;
-  return files === undefined ? [] : applyIntrinsic(arraySlice, files, []) as string[];
+  return definitions === undefined
+    ? []
+    : applyIntrinsic(arraySlice, definitions, []) as EnvFileDefinition[];
 }
 
 async function readEnvDirFiles(cwd: string, options: EnvDirLoadOptions): Promise<void> {

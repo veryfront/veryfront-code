@@ -875,7 +875,16 @@ describe("env-loader", () => {
   });
 
   describe("getEnvFileDefinitions", () => {
-    it("lists every file that loaded a key, including one a later file masks", async () => {
+    /** File, value and override mode, with loads numbered from 0 in order seen. */
+    function definitionsOf(key: string) {
+      const loads: number[] = [];
+      return getEnvFileDefinitions(key).map(({ file, value, load, override }) => {
+        if (!loads.includes(load)) loads.push(load);
+        return { file, value, load: loads.indexOf(load), override };
+      });
+    }
+
+    it("lists every entry of one load, including one a later file masks", async () => {
       const key = createKey("DEFINITIONS_MASKED");
       await writeEnvFile(".env", `${key}=base`);
       await writeEnvFile(".env.local", `${key}=local`);
@@ -883,12 +892,15 @@ describe("env-loader", () => {
       await loadEnv({ cwd: tempDir });
 
       assertEquals(getEnv(key), "local");
-      assertEquals(getEnvFileDefinitions(key), [`${tempDir}/.env`, `${tempDir}/.env.local`]);
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "base", load: 0, override: false },
+        { file: `${tempDir}/.env.local`, value: "local", load: 0, override: false },
+      ]);
 
       cleanupKeys(key);
     });
 
-    it("does not list a file whose value the shell kept out", async () => {
+    it("lists an entry the shell masks, since it takes over once the shell value is unset", async () => {
       const key = createKey("DEFINITIONS_SHELL");
       setEnv(key, "from-shell");
       await writeEnvFile(".env", `${key}=from-file`);
@@ -896,12 +908,14 @@ describe("env-loader", () => {
       await loadEnv({ cwd: tempDir });
 
       assertEquals(getEnv(key), "from-shell");
-      assertEquals(getEnvFileDefinitions(key), []);
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "from-file", load: 0, override: false },
+      ]);
 
       cleanupKeys(key);
     });
 
-    it("lists an additional directory's file that an earlier directory's load masks", async () => {
+    it("numbers an additional directory's entries as a separate, later load", async () => {
       const key = createKey("DEFINITIONS_ADDITIONAL");
       const projectDir = await makeTempDir({ prefix: "env-loader-additional-" });
       try {
@@ -912,38 +926,38 @@ describe("env-loader", () => {
         await loadAdditionalEnv({ cwd: projectDir });
 
         assertEquals(getEnv(key), "from-cwd");
-        assertEquals(getEnvFileDefinitions(key), [`${tempDir}/.env`, `${projectDir}/.env`]);
+        assertEquals(definitionsOf(key), [
+          { file: `${tempDir}/.env`, value: "from-cwd", load: 0, override: false },
+          { file: `${projectDir}/.env`, value: "from-project", load: 1, override: false },
+        ]);
       } finally {
         cleanupKeys(key);
         await remove(projectDir, { recursive: true });
       }
     });
 
-    it("does not list an additional directory's file the shell masks", async () => {
-      const key = createKey("DEFINITIONS_ADDITIONAL_SHELL");
-      const projectDir = await makeTempDir({ prefix: "env-loader-additional-shell-" });
-      try {
-        setEnv(key, "from-shell");
-        await writeTextFile(`${projectDir}/.env`, `${key}=from-project`);
+    it("keeps a repeated key's last value in its first position", async () => {
+      const key = createKey("DEFINITIONS_REPEATED");
+      await writeEnvFile(".env", `${key}=first\n${key}=second`);
 
-        await loadEnv({ cwd: tempDir });
-        await loadAdditionalEnv({ cwd: projectDir });
+      await loadEnv({ cwd: tempDir });
 
-        assertEquals(getEnv(key), "from-shell");
-        assertEquals(getEnvFileDefinitions(key), []);
-      } finally {
-        cleanupKeys(key);
-        await remove(projectDir, { recursive: true });
-      }
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "second", load: 0, override: false },
+      ]);
+
+      cleanupKeys(key);
     });
 
     it("forgets definitions on reset and returns a copy", async () => {
       const key = createKey("DEFINITIONS_RESET");
       await writeEnvFile(".env", `${key}=x`);
-      await loadEnv({ cwd: tempDir });
+      await loadEnv({ cwd: tempDir, override: true });
 
-      (getEnvFileDefinitions(key) as string[]).push("/elsewhere/.env");
-      assertEquals(getEnvFileDefinitions(key), [`${tempDir}/.env`]);
+      (getEnvFileDefinitions(key) as unknown[]).push({ file: "/elsewhere/.env" });
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "x", load: 0, override: true },
+      ]);
       __resetEnvLoaderForTests();
       assertEquals(getEnvFileDefinitions(key), []);
 
