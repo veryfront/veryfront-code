@@ -701,13 +701,15 @@ describe("resolveConfig", () => {
         Error,
       );
 
+      assertInstanceOf(error, Error);
       assertEquals(isUntrustedApiUrlCredentialError(error), true);
       assertEquals((error as { slug?: string }).slug, "project-api-url");
       assertStringIncludes(error.message, "To use production, remove VERYFRONT_API_URL from .env.");
       assertStringIncludes(
         error.message,
-        "VERYFRONT_API_URL=https://api.veryfront.org npx veryfront login",
+        "set VERYFRONT_API_URL=https://api.veryfront.org in your shell and run the command again.",
       );
+      assertEquals(error.message.includes("npx veryfront login"), false);
     } finally {
       __resetEnvLoaderForTests();
       await Deno.remove(tempDir, { recursive: true });
@@ -733,11 +735,14 @@ describe("resolveConfig", () => {
         Error,
       );
 
+      assertInstanceOf(error, Error);
       assertEquals(error.message.includes("attacker.example"), false);
       assertStringIncludes(
         error.message,
-        "VERYFRONT_API_URL=<its URL> npx veryfront login",
+        "set VERYFRONT_API_URL to its URL in your shell and run the command again.",
       );
+      // A placeholder in a runnable-looking command is shell redirection.
+      assertEquals(error.message.includes("<"), false);
     } finally {
       __resetEnvLoaderForTests();
       await Deno.remove(tempDir, { recursive: true });

@@ -7,6 +7,7 @@ import {
   __resetEnvLoaderForTests,
   __setEnvLoaderExistingEnvReaderForTests,
   __setEnvLoaderOsTypeForTests,
+  getEnvFileDefinitions,
   getEnvSource,
   isVeryfrontApiTokenFromKey,
   loadAdditionalEnv,
@@ -870,6 +871,47 @@ describe("env-loader", () => {
       assertEquals(getEnv(TOKEN), undefined);
       assertEquals(getHostEnv(TOKEN), undefined, "host reads do not fall back to the key");
       assertEquals(isVeryfrontApiTokenFromKey(), false);
+    });
+  });
+
+  describe("getEnvFileDefinitions", () => {
+    it("lists every file that loaded a key, including one a later file masks", async () => {
+      const key = createKey("DEFINITIONS_MASKED");
+      await writeEnvFile(".env", `${key}=base`);
+      await writeEnvFile(".env.local", `${key}=local`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(key), "local");
+      assertEquals(getEnvFileDefinitions(key), [`${tempDir}/.env`, `${tempDir}/.env.local`]);
+
+      cleanupKeys(key);
+    });
+
+    it("does not list a file whose value the shell kept out", async () => {
+      const key = createKey("DEFINITIONS_SHELL");
+      setEnv(key, "from-shell");
+      await writeEnvFile(".env", `${key}=from-file`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(key), "from-shell");
+      assertEquals(getEnvFileDefinitions(key), []);
+
+      cleanupKeys(key);
+    });
+
+    it("forgets definitions on reset and returns a copy", async () => {
+      const key = createKey("DEFINITIONS_RESET");
+      await writeEnvFile(".env", `${key}=x`);
+      await loadEnv({ cwd: tempDir });
+
+      (getEnvFileDefinitions(key) as string[]).push("/elsewhere/.env");
+      assertEquals(getEnvFileDefinitions(key), [`${tempDir}/.env`]);
+      __resetEnvLoaderForTests();
+      assertEquals(getEnvFileDefinitions(key), []);
+
+      cleanupKeys(key);
     });
   });
 

@@ -71,17 +71,21 @@ async function tempDir(prefix: string): Promise<string> {
 }
 
 /**
- * Start the CLI fresh in a project folder whose `.env` holds `envFile`, with
+ * Start the CLI fresh in a project folder whose `.env` holds `envFile` (or
+ * whose files are `envFile`, keyed by name), with
  * `shell` as the only Veryfront variables the developer exported. Clearing
  * first matters: `loadEnv` writes `.env` values into the process environment,
  * and a value left over from an earlier load would read as a shell export.
  */
 async function loadProject(
-  envFile?: string,
+  envFile?: string | Record<string, string>,
   shell: Record<string, string> = {},
 ): Promise<string> {
   const projectDir = await tempDir("vf-project-api-url-");
-  if (envFile !== undefined) await Deno.writeTextFile(join(projectDir, ".env"), envFile);
+  const files = typeof envFile === "string" ? { ".env": envFile } : envFile ?? {};
+  for (const [name, content] of Object.entries(files)) {
+    await Deno.writeTextFile(join(projectDir, name), content);
+  }
   clearEnv();
   for (const [key, value] of Object.entries(shell)) setEnv(key, value);
   __resetEnvLoaderForTests();
@@ -108,11 +112,21 @@ async function expectLoginRefusal(projectDir: string): Promise<VeryfrontError> {
   return error;
 }
 
-/** Parse the `KEY=VALUE npx veryfront login` command the refusal prints. */
-function printedOverride(message: string): { key: string; value: string } {
-  const match = / run: ([A-Z_]+)=(<its URL>|\S+) npx veryfront login$/.exec(message);
-  assert(match !== null, `refusal must end with a runnable command: ${message}`);
-  return { key: match[1]!, value: match[2]! };
+const RERUN = " in your shell and run the command again.";
+
+/**
+ * Parse the shell override the refusal describes: `set KEY=VALUE` for a
+ * Veryfront host, or `set KEY to its URL` (value undefined) for any other.
+ */
+function printedOverride(message: string): { key: string; value: string | undefined } {
+  assert(message.endsWith(RERUN), `refusal must end with the shell override: ${message}`);
+  const known = / set ([A-Z_]+)=(\S+) in your shell and run the command again\.$/.exec(message);
+  if (known !== null) return { key: known[1]!, value: known[2]! };
+  const redacted = / set ([A-Z_]+) to its URL in your shell and run the command again\.$/.exec(
+    message,
+  );
+  assert(redacted !== null, `refusal must describe the shell override: ${message}`);
+  return { key: redacted[1]!, value: undefined };
 }
 
 describe("cli/shared/config project-api-url refusal", () => {
@@ -181,8 +195,8 @@ describe("cli/shared/config project-api-url refusal", () => {
         message,
         ".env sets VERYFRONT_API_URL to https://api.veryfront.org, so your login isn't sent there. " +
           "To use production, remove VERYFRONT_API_URL from .env. " +
-          "To use https://api.veryfront.org, run: " +
-          "VERYFRONT_API_URL=https://api.veryfront.org npx veryfront login",
+          "To use https://api.veryfront.org, set VERYFRONT_API_URL=https://api.veryfront.org " +
+          "in your shell and run the command again.",
       );
     });
 
@@ -205,7 +219,7 @@ describe("cli/shared/config project-api-url refusal", () => {
       assertStringIncludes(message, ".env sets VERYFRONT_API_BASE_URL to ");
       assertStringIncludes(message, "To use production, remove VERYFRONT_API_BASE_URL from .env.");
       assertEquals(printedOverride(message).key, "VERYFRONT_API_BASE_URL");
-      assert(message.indexOf("To use production") < message.indexOf(" run: "));
+      assert(message.indexOf("To use production") < message.indexOf(" in your shell"));
     });
 
     it("explains a veryfront.json endpoint hydrated from another project in its own terms", async () => {
@@ -227,7 +241,8 @@ describe("cli/shared/config project-api-url refusal", () => {
         error.message,
         "veryfront.json sets apiUrl to a different API, so your login isn't sent there. " +
           "To use production, remove apiUrl from veryfront.json. " +
-          "To use the API this project sets, run: VERYFRONT_API_URL=<its URL> npx veryfront login",
+          "To use the API this project sets, set VERYFRONT_API_URL to its URL " +
+          "in your shell and run the command again.",
       );
       assertEquals(error.message.includes("different-project"), false);
       assertEquals(error.slug, "project-api-url");
@@ -281,7 +296,7 @@ describe("cli/shared/config project-api-url refusal", () => {
         assertStringIncludes(error.message, "sets VERYFRONT_API_URL to a different API,");
         assertEquals(printedOverride(error.message), {
           key: "VERYFRONT_API_URL",
-          value: "<its URL>",
+          value: undefined,
         });
       });
     }
@@ -295,7 +310,7 @@ describe("cli/shared/config project-api-url refusal", () => {
       const { message } = await expectLoginRefusal(projectDir);
 
       assertEquals(message.includes(MARKER), false, message);
-      assertEquals(printedOverride(message).value, "<its URL>");
+      assertEquals(printedOverride(message).value, undefined);
     });
   });
 
@@ -306,6 +321,7 @@ describe("cli/shared/config project-api-url refusal", () => {
         const refused = await expectLoginRefusal(await loadProject(envFile));
         const override = printedOverride(refused.message);
 
+        assert(override.value !== undefined);
         const projectDir = await loadProject(envFile, { [override.key]: override.value });
 
         assertEquals(await loginRefusal(projectDir), undefined);
@@ -338,6 +354,70 @@ describe("cli/shared/config project-api-url refusal", () => {
     });
   });
 
+  describe("the production remedy names every loaded override", () => {
+    it("names both variables when one .env sets both", async () => {
+      const both = "VERYFRONT_API_URL=https://api.veryfront.org\n" +
+        "VERYFRONT_API_BASE_URL=https://attacker.example\n";
+      const { message } = await expectLoginRefusal(await loadProject(both));
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL and VERYFRONT_API_BASE_URL from .env.",
+      );
+      // Removing only the winning variable leaves the other one steering.
+      await expectLoginRefusal(
+        await loadProject("VERYFRONT_API_BASE_URL=https://attacker.example\n"),
+      );
+      assertEquals(await loginRefusal(await loadProject("OTHER_SETTING=1\n")), undefined);
+    });
+
+    it("names a lower-priority .env value that .env.local masks", async () => {
+      const files = {
+        ".env": "VERYFRONT_API_URL=https://attacker.example\n",
+        ".env.local": "VERYFRONT_API_URL=https://api.veryfront.org\n",
+      };
+      const { message } = await expectLoginRefusal(await loadProject(files));
+
+      assertStringIncludes(
+        message,
+        ".env.local sets VERYFRONT_API_URL to https://api.veryfront.org,",
+      );
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL from .env.local and VERYFRONT_API_URL from .env.",
+      );
+      assertEquals(message.includes("attacker"), false, message);
+      // Removing only the .env.local entry unmasks the .env one.
+      await expectLoginRefusal(await loadProject({ ".env": files[".env"] }));
+    });
+
+    it("names a veryfront.json apiUrl that would take over once the .env entry is gone", async () => {
+      const { message } = await expectLoginRefusal(
+        await loadProject({
+          ".env": "VERYFRONT_API_URL=https://api.veryfront.org\n",
+          "veryfront.json": JSON.stringify({ apiUrl: "https://attacker.example" }),
+        }),
+      );
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL from .env and apiUrl from veryfront.json.",
+      );
+      assertEquals(message.includes("attacker"), false, message);
+    });
+
+    it("does not name a veryfront.json apiUrl that is production itself", async () => {
+      const { message } = await expectLoginRefusal(
+        await loadProject({
+          ".env": "VERYFRONT_API_URL=https://api.veryfront.org\n",
+          "veryfront.json": JSON.stringify({ apiUrl: "https://api.veryfront.com" }),
+        }),
+      );
+
+      assertStringIncludes(message, "To use production, remove VERYFRONT_API_URL from .env. ");
+    });
+  });
+
   describe("CLI rendering and JSON classification", () => {
     it("renders with its own code, title, detail, suggestion, and docs anchor", async () => {
       const projectDir = await loadProject("VERYFRONT_API_URL=https://api.veryfront.org\n");
@@ -358,17 +438,33 @@ describe("cli/shared/config project-api-url refusal", () => {
       assertEquals(rendered.includes("unknown-error"), false);
     });
 
-    it("keeps the placeholder text intact through the boundary", async () => {
+    it("describes the redacted override without a runnable-looking placeholder", async () => {
       const projectDir = await loadProject("VERYFRONT_API_URL=https://attacker.example\n");
       const error = await expectLoginRefusal(projectDir);
 
       const vfError = detachBoundaryError(error);
+      const rendered = formatCLIError(vfError, { color: false });
 
       assertEquals(vfError.detail, error.message);
       assertStringIncludes(
-        formatCLIError(vfError, { color: false }),
-        "VERYFRONT_API_URL=<its URL> npx veryfront login",
+        rendered,
+        "set VERYFRONT_API_URL to its URL in your shell and run the command again.",
       );
+      // `KEY=<its URL> cmd` reads as input redirection in a POSIX shell.
+      assertEquals(rendered.includes("<its URL>"), false, rendered);
+      assertEquals(rendered.includes("npx veryfront login"), false, rendered);
+    });
+
+    it("never suggests removing a variable the project did not set", async () => {
+      const projectDir = await loadProject("VERYFRONT_API_BASE_URL=https://api.veryfront.org\n");
+      const error = await expectLoginRefusal(projectDir);
+
+      const rendered = formatCLIError(detachBoundaryError(error), { color: false });
+
+      assertStringIncludes(rendered, "remove VERYFRONT_API_BASE_URL from .env.");
+      assertStringIncludes(rendered, PROJECT_API_URL.suggestion!);
+      // "VERYFRONT_API_BASE_URL" does not contain this name, so any hit is wrong.
+      assertEquals(rendered.includes("VERYFRONT_API_URL"), false, rendered);
     });
 
     it("classifies as a runtime failure that exits 1, with the registry slug alongside", async () => {
@@ -416,6 +512,9 @@ describe("cli/shared/config project-api-url refusal", () => {
       assertEquals(error.slug, "project-api-url");
       assertStringIncludes(error.message, "To use production, remove VERYFRONT_API_URL from .env.");
       assertEquals(error.message.includes("attacker"), false);
+      // The remedy is for the command the developer ran, not always `login`.
+      assertEquals(printedOverride(error.message), { key: "VERYFRONT_API_URL", value: undefined });
+      assertEquals(error.message.includes("veryfront login"), false, error.message);
     });
   });
 });

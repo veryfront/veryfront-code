@@ -29,6 +29,10 @@ interface EnvSourceRecord {
 }
 
 const envSources = new Map<string, EnvSourceRecord>();
+// Every env file that loaded a value for a key, in load order, keyed by the
+// folded name. `envSources` keeps only the winner; a remedy that tells the
+// developer to remove a setting must also name the values the winner masks.
+const envFileDefinitions = new Map<string, string[]>();
 const applyIntrinsic = Reflect.apply;
 const mapDelete = Map.prototype.delete;
 const mapForEach = Map.prototype.forEach;
@@ -36,6 +40,9 @@ const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const mapClear = Map.prototype.clear;
 const stringToLowerCase = String.prototype.toLowerCase;
+const arrayIncludes = Array.prototype.includes;
+const arrayPush = Array.prototype.push;
+const arraySlice = Array.prototype.slice;
 const stringTrim = String.prototype.trim;
 let envLoaded = false;
 // One load per directory, kept while it runs so concurrent callers await the
@@ -181,8 +188,30 @@ export function startEnvFileLoad(
       key,
       { file, source: "env-file", expandedFromProcessEnv },
     ]);
+    recordEnvFileDefinition(foldedKey, file);
     return true;
   };
+}
+
+function recordEnvFileDefinition(foldedKey: string, file: string): void {
+  const files = applyIntrinsic(mapGet, envFileDefinitions, [foldedKey]) as string[] | undefined;
+  if (files === undefined) {
+    applyIntrinsic(mapSet, envFileDefinitions, [foldedKey, [file]]);
+    return;
+  }
+  if (!applyIntrinsic(arrayIncludes, files, [file])) applyIntrinsic(arrayPush, files, [file]);
+}
+
+/**
+ * Every env file that loaded a value for `key`, in load order, including files
+ * whose value a later file replaced. Files the shell masked never loaded, so
+ * they are not listed.
+ */
+export function getEnvFileDefinitions(key: string): readonly string[] {
+  const files = applyIntrinsic(mapGet, envFileDefinitions, [createEnvKeyFolder()(key)]) as
+    | string[]
+    | undefined;
+  return files === undefined ? [] : applyIntrinsic(arraySlice, files, []) as string[];
 }
 
 async function readEnvDirFiles(cwd: string, options: EnvDirLoadOptions): Promise<void> {
@@ -603,6 +632,7 @@ export function __resetEnvLoaderForTests(): void {
   envLoaded = false;
   applyIntrinsic(mapClear, envDirLoads, []);
   applyIntrinsic(mapClear, envSources, []);
+  applyIntrinsic(mapClear, envFileDefinitions, []);
   clearEnvFileValueSources();
   osTypeOverride = undefined;
   existingEnvReaderOverride = undefined;

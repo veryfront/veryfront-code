@@ -10,7 +10,11 @@ import type { InferSchema } from "veryfront/extensions/schema";
 import { basename, join } from "veryfront/platform/path";
 import { createFileSystem, cwd, getEnv } from "veryfront/platform";
 import { type EnvironmentConfig, getApiTokenEnv, getEnvironmentConfig } from "veryfront/config";
-import { getEnvSource, veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
+import {
+  getEnvFileDefinitions,
+  getEnvSource,
+  veryfrontApiCredentialEnvName,
+} from "veryfront/utils/env-loader";
 import { INVALID_ARGUMENT, PROJECT_API_URL, VeryfrontError } from "veryfront/errors";
 import { cliLogger, VERSION } from "#cli/utils";
 import { isTokenSavedForOtherApi, readToken } from "../auth/token-store.ts";
@@ -422,12 +426,58 @@ function knownVeryfrontApiUrl(apiUrl: string): string | undefined {
   }
 }
 
+/** Join phrases as "a", "a and b", or "a, b, and c". */
+function joinPhrases(phrases: readonly string[]): string {
+  if (phrases.length <= 2) return phrases.join(" and ");
+  return `${phrases.slice(0, -1).join(", ")}, and ${phrases.at(-1)}`;
+}
+
 /**
- * Explain the refusal to a command that would mint a new credential (`login`).
- * A credential in the project files can't help, so offer production first, then
- * the shell override for the project's own API.
+ * Every project setting that points the CLI off production, grouped by file
+ * name, the steering one first. Removing only the winning entry is not enough
+ * when another key, a masked lower-priority `.env` file, or `veryfront.json`
+ * would take over.
  */
-function describeUntrustedApiUrlForNewCredential(trust: ApiUrlTrust): string {
+function productionRemovals(
+  trust: ApiUrlTrust,
+  configFile: VeryfrontConfig | null,
+): string {
+  const byFile = new Map<string, string[]>();
+  const add = (file: string, setting: string) => {
+    const settings = byFile.get(file) ?? [];
+    if (!settings.includes(setting)) settings.push(setting);
+    byFile.set(file, settings);
+  };
+
+  if (trust.steeringEnvFile === undefined) {
+    add("veryfront.json", "apiUrl");
+  } else {
+    add(basename(trust.steeringEnvFile), trust.steeringEnvKey ?? "VERYFRONT_API_URL");
+  }
+  for (const key of API_URL_ENV_KEYS) {
+    for (const file of getEnvFileDefinitions(key)) add(basename(file), key);
+  }
+  const configApiUrl = configFile?.apiUrl;
+  if (configApiUrl !== undefined && !isSameApiEndpoint(configApiUrl, DEFAULT_API_URL)) {
+    add("veryfront.json", "apiUrl");
+  }
+
+  return joinPhrases(
+    [...byFile].map(([file, settings]) => `${settings.join(" and ")} from ${file}`),
+  );
+}
+
+/**
+ * Explain the refusal to a command that would send the developer's credential
+ * (`login`, `dev`, `start`, `demo`). A credential in the project files can't
+ * help, so offer production first, then the shell override for the project's
+ * own API. The override is described, not printed as a command: an unknown
+ * host stays redacted, and the developer reruns whichever command they ran.
+ */
+function describeUntrustedApiUrlForNewCredential(
+  trust: ApiUrlTrust,
+  configFile: VeryfrontConfig | null,
+): string {
   const key = trust.steeringEnvKey ?? "VERYFRONT_API_URL";
   const known = knownVeryfrontApiUrl(trust.apiUrl);
   const file = trust.steeringEnvFile === undefined
@@ -437,10 +487,10 @@ function describeUntrustedApiUrlForNewCredential(trust: ApiUrlTrust): string {
   const sets = `${file} sets ${setting} to ${
     known ?? "a different API"
   }, so your login isn't sent there.`;
-  const production = `To use production, remove ${setting} from ${file}.`;
-  const override = `To use ${known ?? "the API this project sets"}, run: ${key}=${
-    known ?? "<its URL>"
-  } npx veryfront login`;
+  const production = `To use production, remove ${productionRemovals(trust, configFile)}.`;
+  const override = known === undefined
+    ? `To use the API this project sets, set ${key} to its URL in your shell and run the command again.`
+    : `To use ${known}, set ${key}=${known} in your shell and run the command again.`;
   return `${sets} ${production} ${override}`;
 }
 
@@ -718,7 +768,7 @@ export async function assertApiUrlAcceptsNewCredential(
   if (trust.steeringEnvFile === undefined && !configEndpointHydrated) return;
 
   throw new UntrustedApiUrlCredentialError(
-    describeUntrustedApiUrlForNewCredential(trust),
+    describeUntrustedApiUrlForNewCredential(trust, configFile),
   );
 }
 

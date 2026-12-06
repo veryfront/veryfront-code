@@ -122,7 +122,7 @@ Unknown project template.
 This project uses a different Veryfront API.
 
 - **HTTP status:** 400
-- **What to do:** Remove VERYFRONT_API_URL from the project's .env to use production, or set it in your shell to use the project's API
+- **What to do:** Remove the API URL the project sets to use production, or set it in your shell to use the project's API
 
 ## Build
 

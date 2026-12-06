@@ -86,7 +86,7 @@ describe("veryfront login with a project-set API URL", () => {
     assertEquals(output.includes("unknown-error"), false, output);
     const production = output.indexOf("To use production, remove VERYFRONT_API_URL from .env.");
     const override = output.indexOf(
-      "run: VERYFRONT_API_URL=https://api.veryfront.org npx veryfront login",
+      "set VERYFRONT_API_URL=https://api.veryfront.org in your shell and run the command again.",
     );
     assert(production >= 0 && override > production, output);
     assertEquals(output.includes(projectDir), false, "the refusal must not print local paths");
@@ -104,7 +104,11 @@ describe("veryfront login with a project-set API URL", () => {
 
     assertEquals(code, 1, output);
     assertStringIncludes(output, "[project-api-url]");
-    assertStringIncludes(output, "run: VERYFRONT_API_URL=<its URL> npx veryfront login");
+    assertStringIncludes(
+      output,
+      "set VERYFRONT_API_URL to its URL in your shell and run the command again.",
+    );
+    assertEquals(output.includes("<its URL>"), false, output);
     assertEquals(output.includes("attacker"), false, output);
     assertEquals(output.includes("s3cret-marker"), false, output);
   });

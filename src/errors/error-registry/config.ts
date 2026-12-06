@@ -135,8 +135,10 @@ export const PROJECT_API_URL = defineError({
   category: "CONFIG",
   status: 400,
   title: "This project uses a different Veryfront API",
+  // Source-neutral: the project may set the endpoint through either variable,
+  // in any of its .env files, or through veryfront.json; the detail names which.
   suggestion:
-    "Remove VERYFRONT_API_URL from the project's .env to use production, or set it in your shell to use the project's API",
+    "Remove the API URL the project sets to use production, or set it in your shell to use the project's API",
 });
 
 /** Registry fragment for CONFIG errors (slug → definition). */
