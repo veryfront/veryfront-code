@@ -1328,3 +1328,66 @@ describe("agent/conversation-run-chunk-mirror", () => {
     );
   });
 });
+
+Deno.test("producer flush waits for preparation and dispose prevents late enqueue", async () => {
+  for (const dispose of [false, true]) {
+    const queueController = createQueueController();
+    const preparing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const mirror = createConversationRunChunkMirror({
+      queueController,
+      flushDelayMs: 10_000,
+      prepareExternalEvents: async ({ defaultPrepare }) => {
+        preparing.resolve();
+        await release.promise;
+        return defaultPrepare();
+      },
+    });
+    const append = mirror.appendEvents([{
+      type: "RUNTIME_EVENT_RECORDED",
+      runtime: "test",
+      kind: "public",
+      value: {},
+    }]);
+    await preparing.promise;
+    let flushed = false;
+    const flush = mirror.flush().then(() => {
+      flushed = true;
+    });
+    await Promise.resolve();
+    assertEquals(flushed, false);
+    if (dispose) mirror.dispose();
+    release.resolve();
+    await Promise.all([append, flush]);
+    assertEquals(queueController.enqueued.length, 0);
+    mirror.dispose();
+  }
+});
+
+Deno.test("preparation hooks refuse reentrant producers and flush without deadlock", async () => {
+  for (const operation of ["append", "flush"]) {
+    const queueController = createQueueController();
+    const mirror = createConversationRunChunkMirror({
+      queueController,
+      onExternalEventsPrepared: async () => {
+        await (operation === "flush" ? mirror.flush() : mirror.appendEvents([]));
+      },
+    });
+    try {
+      await assertRejects(
+        () =>
+          mirror.appendEvents([{
+            type: "RUNTIME_EVENT_RECORDED",
+            runtime: "test",
+            kind: "public",
+            value: {},
+          }]),
+        Error,
+        "cannot reenter",
+      );
+      assertEquals(queueController.enqueued.length, 0);
+    } finally {
+      mirror.dispose();
+    }
+  }
+});

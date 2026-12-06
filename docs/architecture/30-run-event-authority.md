@@ -30,6 +30,40 @@ Google structured-output capture supports `generationConfig.responseJsonSchema` 
 
 Activation requires matching API support; merging this SDK change does not activate it or establish that the API is deployed. Remove the migration gate only after the API supports receipts, the SDK is released and consumers are pinned, and integrated acceptance tests pass. Projectless canonical runs retain legacy dispatch without new project correlation; target projectless provenance remains unsupported. The gateway owns actual HTTP-attempt IDs and must retain failed attempts independently of billing. Publish usage only when the provider reports the required counters.
 
+## Managed embedding capture
+
+Deploy the matching API embedding capture contract before publishing this SDK change.
+Signed project-run embedding transports require a private, active observation writer.
+Each native HTTP send persists an `AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED` event
+with `kind: embedding` before dispatch. Google captures each `embedContent` value
+separately. OpenAI captures the ordered `embeddings` batch. Embedding input is
+retained as a strict native request descriptor, never as synthetic chat messages.
+Pure embedding batches use `POST /runs/{run_id}/embedding-contexts`; the legacy
+`/events` route retains its chat contract. Mixed embedding and other event batches
+are refused before transport rather than split or reordered. The embedding route
+returns only embedding receipts. Exact embedding occurrences have a separate
+embedding-context reader; the canonical chat-input reader remains chat-only.
+
+The descriptor binds the native provider, unprefixed model, operation, canonical
+JSON body and SHA-256 of
+`JSON.stringify(["embedding-request-v1", provider, model, operation, body])`.
+This is the canonical native-provider request digest. It is not a raw-wire digest
+on the neutral OpenAI route, where transport adds exactly one `openai/` model
+prefix. The API removes only that authenticated route's prefix before comparing
+the descriptor. Vendor-scoped requests receive no such normalization.
+
+An embedding receipt adds `kind: embedding` and `request_sha256` to the existing
+wire receipt fields. Private stores retain both fields. Dispatch verifies the
+kind, digest, call, project and canonical run. Chat receipts cannot authorize
+embedding sends. Persistence failure, revoked authority, abort, unsupported body
+or mismatched receipt prevents transport. The existing 240 KiB event payload
+limit remains in force; embedding input is not truncated to obtain a receipt.
+
+Public observations contain only model identifiers and the request digest. They
+omit embedding input. A captured send that returns an error does not establish
+usage or zero provider cost. Missing usage remains unknown; capture neither
+authorizes a retry nor changes settlement.
+
 ## Hosted tool-start admission
 
 The trusted hosted path can opt into tool-start admission when it owns a project-bound run-event writer credential. Before an SDK tool executes, the runtime waits for the ordinary durable tool-start append and its exact admission receipt. The bridge does not append a second tool start. Released paths without this opt-in keep their existing behavior.

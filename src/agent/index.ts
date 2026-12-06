@@ -105,6 +105,7 @@
  */
 
 export type {
+  AgentRunEmbeddingCallContextEvent,
   AgentRunEvent,
   AgentRunEventSink,
   AgentRunModelCallContextEvent,

@@ -1,3 +1,14 @@
+import { privateTextToLowerCase } from "#veryfront/security/private-text.ts";
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { readModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
+import {
+  readEmbeddingCallDescriptor,
+  selectRunEventAppendEndpoint,
+} from "#veryfront/runtime/embedding-model-call-context.ts";
+import { chainPrivatePromise, resolvePrivatePromise } from "#veryfront/security/private-promise.ts";
+import { IntrinsicPromise } from "#veryfront/platform/compat/primordials/promise.ts";
+import { throwIfAbortSignalAborted } from "#veryfront/platform/compat/abort-signal.ts";
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import type { AgentRunToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-receipt.ts";
@@ -59,7 +70,10 @@ const DEFAULT_HOSTED_CHUNK_MIRROR_HIGH_BACKLOG_EVENT_COUNT = 500;
 export interface ConversationRunChunkMirror {
   readonly timing?: AgentRunEventTimingOptions;
   handleChunk(chunk: ChatUiMessageChunk<ChatMessageMetadata>): Promise<void>;
-  appendEvents(events: ConversationRunEvent[]): Promise<void>;
+  appendEvents(
+    events: ConversationRunEvent[],
+    options?: { abortSignal?: AbortSignal },
+  ): Promise<void>;
   /** Consume an exact persisted capture receipt, independently of batch cursors. */
   takeModelCallCaptureReceipt?(modelCallId: string): AgentRunModelCallCaptureReceipt | undefined;
   takeToolCallAdmissionReceipt?(occurrenceId: string): AgentRunToolCallAdmissionReceipt | undefined;
@@ -288,89 +302,175 @@ export function createConversationRunChunkMirror(
     ...(input.runQueueFlush ? { runQueueFlush: input.runQueueFlush } : {}),
   });
 
+  // Reserve before preparation awaits: every producer shares the same queue.
+  const producerContext = createPrivateAsyncLocalStorage<boolean>();
+  let producerTail: Promise<unknown> = resolvePrivatePromise();
+  let disposed = false;
+  const privateCaptureReceipts = createPrivateMap<string, AgentRunModelCallCaptureReceipt>();
+  function serializeProducer<T>(operation: () => Promise<T>): Promise<T> {
+    if (producerContext.getStore()) {
+      return new IntrinsicPromise((_, reject) =>
+        reject(new Error("Run mirror preparation cannot reenter its producer queue"))
+      );
+    }
+    const pending = chainPrivatePromise(producerTail, () => producerContext.run(true, operation));
+    producerTail = chainPrivatePromise(pending, () => undefined, () => undefined);
+    return pending;
+  }
+  function assertPrivateDrained(snapshot: ConversationRunMirrorSnapshot): void {
+    if (snapshot.disabled) {
+      throw new Error(`Required durable run event mirror is disabled: ${snapshot.disableReason}`);
+    }
+    if (disposed || snapshot.pendingEventCount || snapshot.inFlight || snapshot.hasRetryTimer) {
+      throw new Error("Required durable run event mirror did not drain");
+    }
+  }
+
   const result: ConversationRunChunkMirror = {
     timing,
     takeModelCallCaptureReceipt(modelCallId) {
+      const receipt = privateCaptureReceipts.get(privateTextToLowerCase(modelCallId));
+      if (receipt) {
+        privateCaptureReceipts.delete(privateTextToLowerCase(modelCallId));
+        return receipt;
+      }
       return queueController.takeModelCallCaptureReceipt?.(modelCallId);
     },
     takeToolCallAdmissionReceipt(occurrenceId) {
       return queueController.takeToolCallAdmissionReceipt?.(occurrenceId);
     },
-    async handleChunk(chunk) {
-      if (mirror.getSnapshot().disabled) {
-        return;
-      }
-
-      const runtimeObservation = input.runtimeObservations
-        ? getRuntimeObservation(chunk)
-        : undefined;
-      const defaultPrepare = () =>
-        runtimeObservation
-          ? prepareConversationRunExternalEvents(
-            encoder.encodeObserved(toConversationRunStreamEvent(chunk), runtimeObservation),
-          )
-          : prepareConversationRunChunkEvents([chunk], encoder);
-      const events = await (input.prepareChunkEvents?.({
-        chunk,
-        defaultPrepare,
-      }) ?? defaultPrepare());
-      await input.onChunkPrepared?.({ chunk, events });
-      if (events.length === 0) {
-        return;
-      }
-
-      const runtimeObservations = input.runtimeObservations
-        ? selectRuntimeObservations({ events, observation: runtimeObservation })
-        : [];
-      if (
-        input.toolCallAdmissions && chunk.type === "tool-input-start" &&
-        !isObservedToolResultStart(chunk)
-      ) {
-        const occurrenceId = getToolCallOccurrence(chunk);
-        const startIndices = events.flatMap((event, eventIndex) =>
-          event.type === "TOOL_CALL_START" && event.toolCallId === chunk.toolCallId
-            ? [eventIndex]
-            : []
-        );
-        if (!occurrenceId || startIndices.length !== 1) {
-          throw new TypeError("Hosted tool start has no exact private occurrence");
+    handleChunk(chunk) {
+      return serializeProducer(async () => {
+        if (disposed || mirror.getSnapshot().disabled) {
+          return;
         }
-        mirror.enqueue(events, {
-          toolCallStarts: [{ occurrenceId, eventIndex: startIndices[0]! }],
-          ...(runtimeObservations.length > 0 ? { runtimeObservations } : {}),
-        });
-      } else if (runtimeObservations.length > 0) {
-        mirror.enqueue(events, { runtimeObservations });
-      } else {
-        mirror.enqueue(events);
-      }
-      acknowledgeMirroredResults(result, events);
+
+        const runtimeObservation = input.runtimeObservations
+          ? getRuntimeObservation(chunk)
+          : undefined;
+        const defaultPrepare = () =>
+          runtimeObservation
+            ? prepareConversationRunExternalEvents(
+              encoder.encodeObserved(toConversationRunStreamEvent(chunk), runtimeObservation),
+            )
+            : prepareConversationRunChunkEvents([chunk], encoder);
+        const events = await (input.prepareChunkEvents?.({
+          chunk,
+          defaultPrepare,
+        }) ?? defaultPrepare());
+        await input.onChunkPrepared?.({ chunk, events });
+        if (disposed || mirror.getSnapshot().disabled || events.length === 0) {
+          return;
+        }
+
+        const runtimeObservations = input.runtimeObservations
+          ? selectRuntimeObservations({ events, observation: runtimeObservation })
+          : [];
+        if (
+          input.toolCallAdmissions && chunk.type === "tool-input-start" &&
+          !isObservedToolResultStart(chunk)
+        ) {
+          const occurrenceId = getToolCallOccurrence(chunk);
+          const startIndices = events.flatMap((event, eventIndex) =>
+            event.type === "TOOL_CALL_START" && event.toolCallId === chunk.toolCallId
+              ? [eventIndex]
+              : []
+          );
+          if (!occurrenceId || startIndices.length !== 1) {
+            throw new TypeError("Hosted tool start has no exact private occurrence");
+          }
+          mirror.enqueue(events, {
+            toolCallStarts: [{ occurrenceId, eventIndex: startIndices[0]! }],
+            ...(runtimeObservations.length > 0 ? { runtimeObservations } : {}),
+          });
+        } else if (runtimeObservations.length > 0) {
+          mirror.enqueue(events, { runtimeObservations });
+        } else {
+          mirror.enqueue(events);
+        }
+        acknowledgeMirroredResults(result, events);
+      });
     },
-    async appendEvents(events) {
-      if (mirror.getSnapshot().disabled || events.length === 0) {
-        return;
-      }
+    appendEvents(events, options) {
+      return serializeProducer(async () => {
+        if (disposed || mirror.getSnapshot().disabled || events.length === 0) {
+          return;
+        }
 
-      const stampedEvents = encoder.stamp(events);
-      const preparedEvents = await (input.prepareExternalEvents?.({
-        events: stampedEvents,
-        defaultPrepare: () => prepareConversationRunExternalEvents(stampedEvents),
-      }) ?? prepareConversationRunExternalEvents(stampedEvents));
-      const normalizedEvents = prepareConversationRunExternalEvents(encoder.stamp(preparedEvents));
-      await input.onExternalEventsPrepared?.({ events: normalizedEvents });
-      if (normalizedEvents.length === 0) {
-        return;
-      }
+        if (options?.abortSignal) throwIfAbortSignalAborted(options.abortSignal);
+        const privateEmbedding = selectRunEventAppendEndpoint(events) === "embedding-contexts";
+        try {
+          const flushOptions = {
+            ...(options?.abortSignal
+              ? { abortSignal: options.abortSignal, waitForRetries: true }
+              : {}),
+            throwOnTimeoutRetry: true,
+          };
+          if (privateEmbedding) assertPrivateDrained(await mirror.flush(flushOptions));
+          const stampedEvents = encoder.stamp(events);
+          const preparedEvents = await (input.prepareExternalEvents?.({
+            events: stampedEvents,
+            defaultPrepare: () => prepareConversationRunExternalEvents(stampedEvents),
+          }) ?? prepareConversationRunExternalEvents(stampedEvents));
+          const normalizedEvents = prepareConversationRunExternalEvents(
+            encoder.stamp(preparedEvents),
+          );
+          await input.onExternalEventsPrepared?.({ events: normalizedEvents });
+          if (disposed || mirror.getSnapshot().disabled || normalizedEvents.length === 0) {
+            return;
+          }
 
-      mirror.enqueue(normalizedEvents);
+          if (options?.abortSignal) throwIfAbortSignalAborted(options.abortSignal);
+          // Preparation cannot change which transport boundary this operation owns.
+          if (
+            (selectRunEventAppendEndpoint(normalizedEvents) === "embedding-contexts") !==
+              privateEmbedding
+          ) {
+            throw new TypeError("Run mirror preparation changed the append endpoint");
+          }
+          mirror.enqueue(normalizedEvents);
+          if (privateEmbedding) {
+            assertPrivateDrained(await mirror.flush(flushOptions));
+            for (const event of normalizedEvents) {
+              const descriptor = readEmbeddingCallDescriptor(event.embedding);
+              const receipt = typeof event.modelCallId === "string"
+                ? readModelCallCaptureReceipt(
+                  queueController.takeModelCallCaptureReceipt?.(event.modelCallId),
+                )
+                : undefined;
+              if (
+                !descriptor || !receipt || !("kind" in receipt) ||
+                receipt.kind !== "embedding" || !("requestSha256" in receipt) ||
+                typeof event.modelCallId !== "string" ||
+                privateTextToLowerCase(receipt.modelCallId) !==
+                  privateTextToLowerCase(event.modelCallId) ||
+                receipt.requestSha256 !== descriptor.requestSha256
+              ) {
+                disposed = true;
+                mirror.dispose();
+                throw new Error("Durable model capture receipt is missing or invalid");
+              }
+              privateCaptureReceipts.set(privateTextToLowerCase(receipt.modelCallId), receipt);
+            }
+          }
+        } catch (error) {
+          if (privateEmbedding) {
+            disposed = true;
+            privateCaptureReceipts.clear();
+            mirror.dispose();
+          }
+          throw error;
+        }
+      });
     },
     flush(options) {
-      return mirror.flush(options);
+      return serializeProducer(() => mirror.flush(options));
     },
     getSnapshot() {
       return mirror.getSnapshot();
     },
     dispose() {
+      disposed = true;
       disposeToolResultMirrorBarrier(result);
       mirror.dispose();
     },
@@ -469,6 +569,30 @@ function recordHostedChunkMirrorStopped(input: {
       {
         conversationId: input.conversationId,
         runId: input.runId,
+      },
+    );
+    return;
+  }
+
+  if (input.flushAttempt.disableReason === "invalid_event_batch") {
+    input.instrumentation?.error?.(
+      "Stopping durable run mirroring after a local append batch contract violation; no request was sent",
+      {
+        conversationId: input.conversationId,
+        runId: input.runId,
+      },
+    );
+    return;
+  }
+
+  if (input.flushAttempt.disableReason === "invalid_acknowledgement") {
+    input.instrumentation?.error?.(
+      "Stopping durable run mirroring after an invalid accepted append acknowledgement; outcome is unknown",
+      {
+        conversationId: input.conversationId,
+        runId: input.runId,
+        latestEventId: input.flushAttempt.latestEventId,
+        latestExternalEventSequence: input.flushAttempt.latestExternalEventSequence,
       },
     );
     return;

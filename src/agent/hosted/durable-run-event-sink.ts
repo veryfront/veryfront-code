@@ -24,7 +24,10 @@ import {
   getPrivateRunEventAppendRequestByteLength,
   MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
 } from "../conversation/run-event-limits.ts";
-import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
+import {
+  DurableRunEventPersistenceError,
+  isPrivateConversationRunEvent,
+} from "../conversation/private-run-event.ts";
 import {
   type AgentRunEvent,
   type AgentRunEventSink,
@@ -39,7 +42,7 @@ import {
 } from "#veryfront/runtime/tool-result-mirror-barrier.ts";
 import {
   type AgentRunModelCallCaptureReceipt,
-  getModelCallCaptureReceiptSchema,
+  readModelCallCaptureReceipt,
 } from "#veryfront/runtime/model-call-capture-receipt.ts";
 
 const numberIsFinite = Number.isFinite;
@@ -348,6 +351,18 @@ type ResolvedRunEvent = {
 };
 
 function resolvePersistableEvent(event: unknown): ResolvedRunEvent {
+  // An exact embedding body cannot become a generation-style audit excerpt.
+  if (
+    isRecord(event) && event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" &&
+    event.kind === "embedding"
+  ) {
+    if (!isPrivateConversationRunEvent(event)) {
+      throw new DurableRunEventPersistenceError(
+        "Embedding model call context is invalid or exceeds its payload limit",
+      );
+    }
+    return { event };
+  }
   const requestByteLength = getPrivateRunEventAppendRequestByteLength(event);
   if (!numberIsFinite(requestByteLength)) {
     throw new DurableRunEventPersistenceError("Run event is not serializable");
@@ -372,7 +387,7 @@ function resolvePersistableEvent(event: unknown): ResolvedRunEvent {
 }
 
 function isModelCallContextEvent(event: AgentRunEvent): event is AgentRunModelCallContextEvent {
-  return event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
+  return event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" && !("kind" in event);
 }
 
 function buildOversizeError(
@@ -464,33 +479,44 @@ export function createDurableRunEventSink(input: {
                 }),
               );
             }
-            await input.mirror.appendEvents([{ ...persistableEvent }]);
+            const privateEmbedding = event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" &&
+              "kind" in event && event.kind === "embedding";
+            await input.mirror.appendEvents([{ ...persistableEvent }], { abortSignal });
             throwIfAbortSignalAborted(abortSignal);
-            assertDrained(
-              await input.mirror.flush({
-                abortSignal,
-                throwOnTimeoutRetry: true,
-                waitForRetries: true,
-              }),
-            );
-            assertDrained(input.mirror.getSnapshot());
-            if (oversize || !isModelCallContextEvent(event) || event.modelCallId === undefined) {
+            if (!privateEmbedding) {
+              assertDrained(
+                await input.mirror.flush({
+                  abortSignal,
+                  throwOnTimeoutRetry: true,
+                  waitForRetries: true,
+                }),
+              );
+              assertDrained(input.mirror.getSnapshot());
+            }
+            if (
+              oversize || event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" ||
+              event.modelCallId === undefined
+            ) {
               return undefined;
             }
             const modelCallId = event.modelCallId;
-            const receipt = getModelCallCaptureReceiptSchema().safeParse(
+            const receipt = readModelCallCaptureReceipt(
               input.mirror.takeModelCallCaptureReceipt?.(modelCallId),
             );
             if (
-              !receipt.success ||
-              privateTextToLowerCase(receipt.data.modelCallId) !==
-                privateTextToLowerCase(modelCallId)
+              receipt === undefined ||
+              privateTextToLowerCase(receipt.modelCallId) !==
+                privateTextToLowerCase(modelCallId) ||
+              ("kind" in event
+                ? !("kind" in receipt) || receipt.kind !== "embedding" ||
+                  receipt.requestSha256 !== event.embedding.requestSha256
+                : "kind" in receipt)
             ) {
               throw new DurableRunEventPersistenceError(
                 "Durable model capture receipt is missing or invalid",
               );
             }
-            return receipt.data;
+            return receipt;
           },
         });
       });
