@@ -133,13 +133,16 @@ export function cn(...inputs: ClassValue[]): string {
 
 type VariantMap = Record<string, Record<string, ClassValue>>;
 
+/** `ClassValue` without `undefined`: optional `?:` properties already admit it. */
+type DefinedClassValue = Exclude<ClassValue, undefined>;
+
 type VariantOptions<TVariants extends VariantMap> =
   & {
     [TKey in keyof TVariants]?: keyof TVariants[TKey] | null | undefined;
   }
   & {
-    class?: ClassValue;
-    className?: ClassValue;
+    class?: DefinedClassValue;
+    className?: DefinedClassValue;
   };
 
 type VariantClassFunction<TVariants extends VariantMap> = (

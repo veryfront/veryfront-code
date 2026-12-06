@@ -14,19 +14,22 @@ export const cx = clsx;
 
 type VariantShape = Record<string, Record<string, ClassValue>>;
 
+/** `ClassValue` without `undefined`: optional `?:` properties already admit it. */
+type DefinedClassValue = Exclude<ClassValue, undefined>;
+
 type VariantSelection<V extends VariantShape> = {
   [K in keyof V]?: keyof V[K] | null | undefined;
 };
 
 type CvaProps<V extends VariantShape> =
   & VariantSelection<V>
-  & { class?: ClassValue; className?: ClassValue };
+  & { class?: DefinedClassValue; className?: DefinedClassValue };
 
 interface CvaConfig<V extends VariantShape> {
   variants?: V;
   compoundVariants?: Array<
     & Partial<{ [K in keyof V]: keyof V[K] | Array<keyof V[K]> }>
-    & { class?: ClassValue; className?: ClassValue }
+    & { class?: DefinedClassValue; className?: DefinedClassValue }
   >;
   defaultVariants?: VariantSelection<V>;
 }
