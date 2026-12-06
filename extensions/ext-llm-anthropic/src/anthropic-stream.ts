@@ -983,6 +983,8 @@ export async function* streamAnthropicCompatibleParts(
     usage = mergeUsage(usage, extractAnthropicUsage(record));
   };
 
+  let awaitingTruncatedToolStopReason = false;
+
   const assertMessageDeltaSequence = (
     delta: Record<string, unknown> | undefined,
     record: Record<string, unknown>,
@@ -1000,7 +1002,10 @@ export async function* streamAnthropicCompatibleParts(
         [...openContentBlocks].every((index) => toolCalls.has(index))
       ) {
         if (delta.stop_reason === "max_tokens") throw truncatedAnthropicOutput(providerLabel);
-        if (Object.keys(delta).length === 0 && readRecord(record.usage)) return;
+        if (Object.keys(delta).length === 0 && readRecord(record.usage)) {
+          awaitingTruncatedToolStopReason = true;
+          return;
+        }
       }
       throw invalidAnthropicStream(providerLabel, "message_delta was out of sequence");
     }
@@ -1817,6 +1822,11 @@ export async function* streamAnthropicCompatibleParts(
     if (sawMessageStop || sawDoneMarker) {
       applyTrailingLifecycleEvent(event);
       return undefined;
+    }
+    if (
+      awaitingTruncatedToolStopReason && eventType !== "message_delta" && eventType !== "ping"
+    ) {
+      throw invalidAnthropicStream(providerLabel, "content followed an open-tool usage delta");
     }
     mergeRecordUsage(record);
 

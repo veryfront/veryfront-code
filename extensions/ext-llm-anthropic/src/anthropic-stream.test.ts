@@ -1222,6 +1222,46 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
     }
   });
 
+  it("rejects tool content after an open-tool usage delta without dispatching", async () => {
+    for (
+      const lateEvent of [
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: " " },
+        },
+      ]
+    ) {
+      const parts: unknown[] = [];
+      const stream = streamFromText([
+        data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
+        data({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: "toolu_late", name: "store_text", input: {} },
+        }),
+        data({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"text":"complete"}' },
+        }),
+        data({ type: "message_delta", delta: {}, usage: { output_tokens: 8 } }),
+        data(lateEvent),
+        ...(lateEvent.type === "content_block_delta"
+          ? [data({ type: "content_block_stop", index: 0 })]
+          : []),
+        data({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+        data({ type: "message_stop" }),
+      ].join(""));
+      await assertRejects(async () => {
+        for await (const part of streamAnthropicCompatibleParts(stream)) parts.push(part);
+      }, ProviderStreamProtocolError);
+      assertEquals(parts.some((part) => (part as { type?: string }).type === "tool-call"), false);
+      assertEquals(stream.locked, false);
+    }
+  });
+
   it("classifies a max_tokens-truncated tool_use as a provider output truncation", async () => {
     const truncatedToolStream = [
       data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
