@@ -15,7 +15,7 @@
  *
  * `user_agent_create`, `user_deployment_promote`, `user_account_invite`,
  * `user_agent_share`, `user_agent_audience_update`, `user_agent_unshare` and
- * the phase 4 account admin changes need the person's approval. The API answers `approval-required` and shows
+ * the phase 4 account admin and API key changes need the person's approval. The API answers `approval-required` and shows
  * the person a card; the tool waits on the run's approval status route until
  * the person decides or the card lapses, and never treats chat text as an
  * approval.
@@ -59,6 +59,25 @@ import {
   sendWrite,
   writeFailure,
 } from "./delegated-user-http.ts";
+import {
+  API_KEY_CREATE_DESCRIPTION,
+  API_KEY_REVOKE_DESCRIPTION,
+  API_KEYS_LIST_DESCRIPTION,
+  type ApiKeyCreateExecuted,
+  type ApiKeyCreateInput,
+  apiKeyCreateRequest,
+  type ApiKeyRevokeExecuted,
+  type ApiKeyRevokeInput,
+  apiKeyRevokeRequest,
+  type ApiKeysListInput,
+  apiKeysListPath,
+  apiKeysListResult,
+  describeApiKeyCreate,
+  describeApiKeyRevoke,
+  getApiKeyCreateSchema,
+  getApiKeyRevokeSchema,
+  getApiKeysListSchema,
+} from "./delegated-user-api-key-tools.ts";
 
 export type { HostedDelegatedUserApi } from "./delegated-user-http.ts";
 export {
@@ -95,11 +114,15 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
  * run's key: `user_account_member_role_update` (`account.members.role.update`),
  * `user_account_member_remove` (`account.members.remove`),
  * `user_account_seats_reduce` (`account.seats.update`, with `billing.read`),
- * `user_account_budgets_list` (`account.budgets.read`) and
+ * `user_account_budgets_list` (`account.budgets.read`),
  * `user_account_budget_update` (`account.budgets.update`, with
- * `account.budgets.read`). Each tool that waits on an approval card also needs
- * `approvals.read` to follow the approval, and so do the sharing and budget
- * reads, which prepare those changes.
+ * `account.budgets.read`), `user_account_api_keys_list`
+ * (`account.api_keys.read`), `user_account_api_key_create`
+ * (`account.api_keys.create`, with `account.api_keys.read`) and
+ * `user_account_api_key_revoke` (`account.api_keys.revoke`, with
+ * `account.api_keys.read`). Each tool that waits on an approval card also
+ * needs `approvals.read` to follow the approval, and so do the sharing and
+ * budget reads, which prepare those changes.
  */
 export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_schedules_list",
@@ -118,6 +141,9 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_account_seats_reduce",
   "user_account_budgets_list",
   "user_account_budget_update",
+  "user_account_api_keys_list",
+  "user_account_api_key_create",
+  "user_account_api_key_revoke",
 ] as const;
 
 /** The platform tool a grant with `deployments.promote` closes, so a deployment waits on the card. */
@@ -2130,6 +2156,48 @@ function createCapabilityTools(
           describeBudgetUpdate(input, from),
           call,
         );
+      },
+    );
+  }
+
+  // Phase 4: the account's API keys. A key's secret never reaches a result.
+  if (granted.has("account.api_keys.read")) {
+    tools.user_account_api_keys_list = tool<ApiKeysListInput, unknown>({
+      id: "user_account_api_keys_list",
+      description: API_KEYS_LIST_DESCRIPTION,
+      inputSchema: getApiKeysListSchema(),
+      execute: async (input, context) => {
+        requireStillGranted("account.api_keys.read");
+        return apiKeysListResult(await readJson(api, apiKeysListPath(input), context));
+      },
+    });
+  }
+
+  // Each change tells the model to check the key list when its outcome is not
+  // known, so it is offered only with that list.
+  if (granted.has("account.api_keys.read")) {
+    addApprovalTool<ApiKeyCreateInput, ApiKeyCreateExecuted>(
+      "user_account_api_key_create",
+      "account.api_keys.create",
+      { description: API_KEY_CREATE_DESCRIPTION, inputSchema: getApiKeyCreateSchema() },
+      async (input, call) => {
+        requireStillGranted("account.api_keys.read");
+        return callWithApproval(
+          api,
+          apiKeyCreateRequest(input, call.clock.now()),
+          describeApiKeyCreate(input),
+          call,
+        );
+      },
+    );
+
+    addApprovalTool<ApiKeyRevokeInput, ApiKeyRevokeExecuted>(
+      "user_account_api_key_revoke",
+      "account.api_keys.revoke",
+      { description: API_KEY_REVOKE_DESCRIPTION, inputSchema: getApiKeyRevokeSchema() },
+      async (input, call) => {
+        requireStillGranted("account.api_keys.read");
+        return callWithApproval(api, apiKeyRevokeRequest(input), describeApiKeyRevoke(input), call);
       },
     );
   }

@@ -534,6 +534,17 @@ const PHASE_4_TOOL_NAMES: readonly string[] = [
   "user_account_budgets_list",
   "user_account_budget_update",
 ];
+/** Phase 4: the account's API keys. */
+const PHASE_4_API_KEYS = [
+  "account.api_keys.read",
+  "account.api_keys.create",
+  "account.api_keys.revoke",
+];
+const PHASE_4_API_KEY_TOOL_NAMES: readonly string[] = [
+  "user_account_api_keys_list",
+  "user_account_api_key_create",
+  "user_account_api_key_revoke",
+];
 const PHASE_2_TOOL_NAMES = [
   "user_schedules_list",
   "user_project_create",
@@ -641,10 +652,19 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       [
         [...PHASE_2, ...PHASE_3],
         HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
-          !PHASE_4_TOOL_NAMES.includes(name)
+          !PHASE_4_TOOL_NAMES.includes(name) && !PHASE_4_API_KEY_TOOL_NAMES.includes(name)
         ),
       ],
-      [[...PHASE_2, ...PHASE_3, ...PHASE_4], [...HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES]],
+      [
+        [...PHASE_2, ...PHASE_3, ...PHASE_4],
+        HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
+          !PHASE_4_API_KEY_TOOL_NAMES.includes(name)
+        ),
+      ],
+      [
+        [...PHASE_2, ...PHASE_3, ...PHASE_4, ...PHASE_4_API_KEYS],
+        [...HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES],
+      ],
     ];
     for (const [capabilities, expected] of cases) {
       const { client } = grantedApi(
@@ -3353,6 +3373,475 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
       }
       const text = [...seen, ...console.output].join("\n");
       for (const secret of [grant, ...grant.split("."), RUN_TOKEN, CHECKOUT_URL]) {
+        assertEquals(text.includes(secret), false);
+      }
+    } finally {
+      console.restore();
+    }
+  });
+});
+
+describe("agent/hosted/delegated-user-tools account API key tools", () => {
+  const APPROVAL_ID = "70000000-7000-4000-8000-700000000005";
+  const START_MS = Date.parse("2026-12-05T10:00:00.000Z");
+  const EXPIRES_AT = new Date(START_MS + 10 * 60_000).toISOString();
+  const STATUS_PATH = `/runs/${RUN_ID}/delegated-approvals/${APPROVAL_ID}`;
+  const API_KEY_ID = "a0000000-a000-4000-8000-a00000000001";
+  const NEXT_CURSOR = "a0000000-a000-4000-8000-a00000000002";
+  const KEY_SECRET = "vf_live_account_key_secret_q1w2e3r4t5y6";
+  const KEY_EXPIRES_AT = new Date(START_MS + 30 * 24 * 60 * 60_000).toISOString();
+  const API_KEYS = PHASE_4_API_KEYS;
+  const ALL = [...PHASE_1, ...PHASE_2, ...PHASE_3, ...API_KEYS];
+  const KEYS_PATH = `/accounts/${ACCOUNT_ID}/api-keys`;
+  const KEY_PATH = `${KEYS_PATH}/${API_KEY_ID}`;
+  const CREATE_INPUT = {
+    account_id: ACCOUNT_ID,
+    name: "CI deploys",
+    scopes: ["projects:read", "deployments:write"],
+    expires_at: KEY_EXPIRES_AT,
+  };
+  const REVOKE_INPUT = { account_id: ACCOUNT_ID, api_key_id: API_KEY_ID };
+
+  /** The created key as the route answers it, with the one-time secret and more. */
+  const CREATED_KEY = {
+    id: API_KEY_ID,
+    project_id: null,
+    user_id: null,
+    account_id: ACCOUNT_ID,
+    name: "CI deploys",
+    key: KEY_SECRET,
+    secret: KEY_SECRET,
+    token: KEY_SECRET,
+    key_prefix: "vf_live_acc",
+    expires_at: KEY_EXPIRES_AT,
+    created_at: "2026-12-05T10:01:00.000Z",
+    scopes: ["projects:read", "deployments:write"],
+    scope: "account",
+  };
+  const EXPECTED_CREATED = {
+    id: API_KEY_ID,
+    name: "CI deploys",
+    key_prefix: "vf_live_acc",
+    expires_at: KEY_EXPIRES_AT,
+    created_at: "2026-12-05T10:01:00.000Z",
+    scopes: ["projects:read", "deployments:write"],
+  };
+
+  function approvalRequired(): Response {
+    return new Response(
+      JSON.stringify({
+        type: "https://api.veryfront.com/errors/approval-required",
+        title: "Approval Required",
+        status: 403,
+        slug: "approval-required",
+        detail: "This action needs the person's approval.",
+        approval_id: APPROVAL_ID,
+        expires_at: EXPIRES_AT,
+      }),
+      { status: 403, headers: { "Content-Type": "application/problem+json" } },
+    );
+  }
+
+  function approvalStatus(status: string, result: unknown = null): Response {
+    return Response.json({ approval_id: APPROVAL_ID, status, expires_at: EXPIRES_AT, result });
+  }
+
+  function fakeClock() {
+    let now = START_MS;
+    return {
+      now: () => now,
+      sleep: (ms: number, signal: AbortSignal | undefined) => {
+        signal?.throwIfAborted();
+        now += ms;
+        return Promise.resolve();
+      },
+    };
+  }
+
+  const isChange = (call: WriteCall) =>
+    (call.method === "POST" && call.url.pathname === KEYS_PATH) ||
+    (call.method === "DELETE" && call.url.pathname === KEY_PATH);
+
+  /** Each change answers approval-required; each status read answers the next scripted response. */
+  function approvalApi(statuses: Array<() => Response>, grant = grantWith(ALL)) {
+    let read = 0;
+    const api = grantedApi(grant, (call) => {
+      if (isChange(call)) return approvalRequired();
+      if (call.method === "GET" && call.url.pathname === STATUS_PATH) {
+        const next = statuses[Math.min(read, statuses.length - 1)]!;
+        read++;
+        return next();
+      }
+      return Response.json({}, { status: 500 });
+    });
+    const tools = createHostedDelegatedUserTools(api.client, fakeClock());
+    return { ...api, tools };
+  }
+
+  const changes = (calls: WriteCall[]) => calls.filter(isChange);
+  const reads = (calls: WriteCall[]) => calls.filter((call) => call.url.pathname === STATUS_PATH);
+
+  const CHANGE_TOOLS: Array<[HostedDelegatedUserToolName, string, unknown]> = [
+    ["user_account_api_key_create", "account.api_keys.create", CREATE_INPUT],
+    ["user_account_api_key_revoke", "account.api_keys.revoke", REVOKE_INPUT],
+  ];
+
+  it("offers each key tool only with its capability, and each change only with approvals.read and the list", () => {
+    const cases: Array<[HostedDelegatedUserToolName, string, boolean]> = [
+      ["user_account_api_keys_list", "account.api_keys.read", false],
+      ["user_account_api_key_create", "account.api_keys.create", true],
+      ["user_account_api_key_revoke", "account.api_keys.revoke", true],
+    ];
+    for (const [name, capability, needsApprovals] of cases) {
+      assert((HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES as readonly string[]).includes(name));
+      const grants: Array<[string[], boolean]> = [
+        [[...PHASE_1, ...PHASE_2, ...PHASE_3], false],
+        [[...PHASE_1, ...PHASE_2, ...API_KEYS.filter((other) => other !== capability)], false],
+        [[...PHASE_1, capability], !needsApprovals],
+        // A change tells the model to check the key list when its outcome is not known.
+        [[...PHASE_1, capability, "approvals.read"], !needsApprovals],
+        [[...PHASE_1, capability, "approvals.read", "account.api_keys.read"], true],
+        [ALL, true],
+      ];
+      for (const [capabilities, offered] of grants) {
+        const { client } = grantedApi(grantWith(capabilities), () => Response.json({}));
+        assertEquals(
+          name in createHostedDelegatedUserTools(client),
+          offered,
+          `${name}: ${capabilities.join(",")}`,
+        );
+      }
+      const { client } = grantedApi(TOKEN, () => Response.json({}));
+      assertEquals(name in createHostedDelegatedUserTools(client), false, name);
+    }
+  });
+
+  it("gives each change and its alias the approval cap, and not the list", () => {
+    for (const [name] of CHANGE_TOOLS) {
+      for (const offered of [name, `veryfront__${name}`]) {
+        assert(
+          (HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES as readonly string[]).includes(offered),
+          offered,
+        );
+        assertEquals(
+          HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME[offered],
+          HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+          offered,
+        );
+      }
+    }
+    assertEquals(
+      (HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES as readonly string[]).includes(
+        "user_account_api_keys_list",
+      ),
+      false,
+    );
+  });
+
+  it("tells the model the secret stays in Studio, approval is in Studio after a sign-in, and a denial ends it", () => {
+    const { tools } = approvalApi([() => approvalStatus("pending")]);
+    for (const [name] of CHANGE_TOOLS) {
+      const description = tools[name]?.description ?? "";
+      assert(description.includes("Use it only when the person asked in this chat"), name);
+      assert(description.includes("approves only in Studio, after a recent sign-in"), name);
+      assert(description.includes("never ask the person to type an approval"), name);
+      assert(description.includes("After a denial or an expiry, stop"), name);
+    }
+    const create = tools.user_account_api_key_create?.description ?? "";
+    assert(create.includes("The key was shown to the person once in Studio."));
+    assert(create.includes("Never ask them to paste it."));
+    assert(create.includes("never ask for * or every scope"));
+    assert(create.includes("within 90 days"));
+    const list = tools.user_account_api_keys_list?.description ?? "";
+    assert(list.includes("Never ask the person to paste it"));
+    assert((tools.user_account_api_key_revoke?.description ?? "").includes("stops working"));
+  });
+
+  it("lists keys with only status, cursor and limit, and keeps no secret field", async () => {
+    const { calls, client } = grantedApi(grantWith(ALL), () =>
+      Response.json({
+        data: [{
+          id: API_KEY_ID,
+          project_id: null,
+          user_id: null,
+          account_id: ACCOUNT_ID,
+          name: "CI deploys",
+          key_prefix: "vf_live_acc",
+          key: KEY_SECRET,
+          secret: KEY_SECRET,
+          token: KEY_SECRET,
+          last_used_at: null,
+          expires_at: KEY_EXPIRES_AT,
+          created_at: "2026-12-05T10:01:00.000Z",
+          updated_at: "2026-12-05T10:01:00.000Z",
+          status: "active",
+          revoked_at: null,
+          scopes: ["projects:read", 7],
+          scope: "account",
+          inference_limits: null,
+          budget: { token: KEY_SECRET },
+          budget_status: null,
+        }],
+        page_info: { self: null, first: null, next: NEXT_CURSOR, prev: null, token: KEY_SECRET },
+      }));
+    const tools = createHostedDelegatedUserTools(client);
+    const result = await execute(tools, "user_account_api_keys_list", {
+      account_id: ACCOUNT_ID,
+      status: "all",
+      cursor: NEXT_CURSOR,
+      limit: 20,
+    });
+    assertEquals(calls.length, 1);
+    assertEquals(calls[0]!.method, "GET");
+    assertEquals(calls[0]!.url.pathname, KEYS_PATH);
+    assertEquals(
+      [...calls[0]!.url.searchParams.entries()],
+      [["status", "all"], ["cursor", NEXT_CURSOR], ["limit", "20"]],
+    );
+    assertEquals(result, {
+      data: [{
+        id: API_KEY_ID,
+        account_id: ACCOUNT_ID,
+        name: "CI deploys",
+        key_prefix: "vf_live_acc",
+        status: "active",
+        scope: "account",
+        expires_at: KEY_EXPIRES_AT,
+        last_used_at: null,
+        revoked_at: null,
+        created_at: "2026-12-05T10:01:00.000Z",
+        scopes: ["projects:read"],
+      }],
+      page_info: { self: null, next: NEXT_CURSOR, prev: null },
+    });
+    assertEquals(JSON.stringify(result).includes(KEY_SECRET), false);
+
+    for (
+      const input of [
+        { account_id: ACCOUNT_ID, cursor: "next-1" },
+        { account_id: ACCOUNT_ID, limit: 101 },
+        { account_id: ACCOUNT_ID, status: "pending" },
+        { account_id: ACCOUNT_ID, sort_by: "name" },
+        { account_id: "my-account" },
+      ]
+    ) {
+      assert(!accepts(tools, "user_account_api_keys_list", input), JSON.stringify(input));
+    }
+  });
+
+  it("fails a key list the API answers without a data array, never reading it as empty", async () => {
+    for (const body of [{}, { data: null }, { data: { id: API_KEY_ID } }, [], null]) {
+      const { client } = grantedApi(grantWith(ALL), () => Response.json(body));
+      const error = await assertRejects(() =>
+        execute(createHostedDelegatedUserTools(client), "user_account_api_keys_list", {
+          account_id: ACCOUNT_ID,
+        })
+      );
+      assert(
+        errorText(error).includes("Do not treat this as an empty list"),
+        JSON.stringify(body),
+      );
+    }
+  });
+
+  it("creates with exactly name, scopes and expiry once approved, and never returns the secret", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("pending"),
+      () => approvalStatus("executed", { http_status: 201, body: CREATED_KEY }),
+    ]);
+    const result = await execute(tools, "user_account_api_key_create", CREATE_INPUT);
+    const sent = changes(calls);
+    assertEquals(sent.length, 1);
+    assertEquals(sent[0]!.url.search, "");
+    assertEquals(JSON.parse(sent[0]!.body!), {
+      name: "CI deploys",
+      scopes: ["projects:read", "deployments:write"],
+      expires_at: KEY_EXPIRES_AT,
+    });
+    assertEquals(result, {
+      status: "executed",
+      changed:
+        `Created the API key "CI deploys" in account ${ACCOUNT_ID} after the person approved it.`,
+      note:
+        "The key was shown to the person once in Studio. Never ask them to paste it. If they no longer have it, they revoke this key and create another.",
+      undo:
+        "To undo, revoke the key with user_account_api_key_revoke (another card), or the person revokes it in Studio.",
+      api_key: EXPECTED_CREATED,
+    });
+
+    // The API ran it without a card and answered the created key, secret included.
+    const direct = grantedApi(grantWith(ALL), () => Response.json(CREATED_KEY, { status: 201 }));
+    const directResult = await execute(
+      createHostedDelegatedUserTools(direct.client, fakeClock()),
+      "user_account_api_key_create",
+      CREATE_INPUT,
+    ) as Record<string, unknown>;
+    assertEquals(directResult.api_key, EXPECTED_CREATED);
+    assert(String(directResult.note).includes("Never ask the person to paste it"));
+
+    for (const output of [result, directResult]) {
+      const text = JSON.stringify(output);
+      assertEquals(text.includes(KEY_SECRET), false);
+      for (const field of ['"key"', '"secret"', '"token"']) {
+        assertEquals(text.includes(field), false, field);
+      }
+    }
+  });
+
+  it("revokes with a DELETE that carries no body, once approved", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("executed", { http_status: 200, body: { ok: true } }),
+    ]);
+    const result = await execute(tools, "user_account_api_key_revoke", REVOKE_INPUT);
+    const sent = changes(calls);
+    assertEquals(sent.length, 1);
+    assertEquals(sent[0]!.method, "DELETE");
+    assertEquals(sent[0]!.url.search, "");
+    assertEquals(sent[0]!.body, undefined);
+    assertEquals(sent[0]!.headers.get("content-type"), null);
+    assert(sent[0]!.headers.get("idempotency-key"));
+    assertEquals(result, {
+      status: "executed",
+      changed:
+        `After the person approved it, revoked the API key ${API_KEY_ID} in account ${ACCOUNT_ID}. Anything using it stops working.`,
+      undo:
+        "A revoked key cannot be restored. To replace it, create a new key with user_account_api_key_create (another card).",
+    });
+  });
+
+  it("returns the approval refusal on a denial or an expiry, and does not try again", async () => {
+    for (const [name, , input] of CHANGE_TOOLS) {
+      for (const outcome of ["denied", "expired"]) {
+        const { calls, tools } = approvalApi([
+          () => approvalStatus("pending"),
+          () => approvalStatus(outcome),
+        ]);
+        const result = await execute(tools, name, input) as Record<string, unknown>;
+        assertEquals([result.status, result.outcome, result.tool], ["not_approved", outcome, name]);
+        assert(String(result.message).includes("Nothing was"), String(result.message));
+        assert(
+          String(result.message).includes("Do not ask again or"),
+          String(result.message),
+        );
+        assertEquals(changes(calls).length, 1, `${name} ${outcome}`);
+        assertEquals(reads(calls).length, 2, `${name} ${outcome}`);
+      }
+    }
+  });
+
+  it("names the alias it was called under in a refusal", async () => {
+    for (const [name, , input] of CHANGE_TOOLS) {
+      const { tools } = approvalApi([() => approvalStatus("denied")]);
+      const aliased = withPlatformHostToolAliases(tools, { [name]: tools[name]! });
+      const alias = aliased[`veryfront__${name}`] as RunnableTool;
+      const result = await Promise.resolve(alias.execute(input, undefined)) as Record<
+        string,
+        unknown
+      >;
+      assertEquals(result.tool, `veryfront__${name}`);
+    }
+  });
+
+  it("says to check the key list first when the outcome is not known", async () => {
+    for (const [name, , input] of CHANGE_TOOLS) {
+      for (
+        const answer of [
+          () => approvalStatus("unknown"),
+          () => approvalStatus("failed", { http_status: 409 }),
+          () => Response.json({}, { status: 404 }),
+        ]
+      ) {
+        const { calls, tools } = approvalApi([() => approvalStatus("approved"), answer]);
+        await assertRejects(() => execute(tools, name, input), Error, "user_account_api_keys_list");
+        assertEquals(changes(calls).length, 1);
+      }
+    }
+  });
+
+  it("refuses a create the API's body guard would refuse, before anything is sent", async () => {
+    const { calls, tools } = approvalApi([() => approvalStatus("pending")]);
+    assert(accepts(tools, "user_account_api_key_create", CREATE_INPUT));
+    for (
+      const input of [
+        { ...CREATE_INPUT, scopes: [] },
+        { ...CREATE_INPUT, scopes: ["*"] },
+        { ...CREATE_INPUT, scopes: ["projects:read", " * "] },
+        { ...CREATE_INPUT, scopes: [""] },
+        { account_id: ACCOUNT_ID, name: "CI deploys", scopes: ["projects:read"] },
+        { account_id: ACCOUNT_ID, name: "CI deploys", expires_at: KEY_EXPIRES_AT },
+        { ...CREATE_INPUT, expires_at: "next month" },
+        { ...CREATE_INPUT, name: "   " },
+        { ...CREATE_INPUT, account_id: "my-account" },
+        { ...CREATE_INPUT, project_reference: "bright-mountain" },
+        { ...CREATE_INPUT, key: KEY_SECRET },
+      ]
+    ) {
+      assert(!accepts(tools, "user_account_api_key_create", input), JSON.stringify(input));
+    }
+    const DAY = 24 * 60 * 60_000;
+    for (
+      const expiresAt of [
+        new Date(START_MS - 60_000).toISOString(),
+        new Date(START_MS + 90 * DAY + 60_000).toISOString(),
+        new Date(START_MS + 365 * DAY).toISOString(),
+      ]
+    ) {
+      await assertRejects(
+        () =>
+          execute(tools, "user_account_api_key_create", { ...CREATE_INPUT, expires_at: expiresAt }),
+        Error,
+        "expires_at",
+      );
+    }
+    assertEquals(changes(calls).length, 0);
+    await execute(tools, "user_account_api_key_create", {
+      ...CREATE_INPUT,
+      expires_at: new Date(START_MS + 90 * DAY).toISOString(),
+    }).catch(() => undefined);
+    assertEquals(changes(calls).length, 1);
+  });
+
+  it("refuses a revoke of anything but a key UUID", () => {
+    const { tools } = approvalApi([() => approvalStatus("pending")]);
+    assert(accepts(tools, "user_account_api_key_revoke", REVOKE_INPUT));
+    for (
+      const input of [
+        { ...REVOKE_INPUT, api_key_id: "vf_live_acc" },
+        { account_id: ACCOUNT_ID },
+        { ...REVOKE_INPUT, reason: "leaked" },
+      ]
+    ) {
+      assert(!accepts(tools, "user_account_api_key_revoke", input), JSON.stringify(input));
+    }
+  });
+
+  it("never puts the grant, the run token or a key secret in output, errors or logs", async () => {
+    const grant = grantWith(ALL);
+    const console = captureConsole();
+    try {
+      const seen: string[] = [];
+      for (const [name, , input] of CHANGE_TOOLS) {
+        for (
+          const answers of [
+            [() => approvalStatus("executed", { http_status: 201, body: CREATED_KEY })],
+            [() => approvalStatus("denied")],
+            [() => approvalStatus("expired")],
+            [() => approvalStatus("unknown")],
+            [() => Response.json({}, { status: 401 })],
+          ]
+        ) {
+          const { tools } = approvalApi(answers, grant);
+          const definition = tools[name] as unknown as SchemaTool;
+          seen.push(definition.description ?? "", JSON.stringify(definition.inputSchemaJson ?? {}));
+          try {
+            seen.push(JSON.stringify(await execute(tools, name, input)));
+          } catch (error) {
+            seen.push(errorText(error));
+          }
+        }
+      }
+      const text = [...seen, ...console.output].join("\n");
+      for (const secret of [grant, ...grant.split("."), RUN_TOKEN, KEY_SECRET]) {
         assertEquals(text.includes(secret), false);
       }
     } finally {

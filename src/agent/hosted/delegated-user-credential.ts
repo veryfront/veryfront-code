@@ -425,6 +425,18 @@ function privateResponseBody(response: Response): {
   } as { body: { getReader(): ReadableStreamDefaultReader<Uint8Array> } | null };
 }
 
+/**
+ * @internal A delegated API response body for {@link readResponseTextPrefix},
+ * read through the intrinsics captured at load, so a replaced
+ * `Response.prototype.body` or Web Streams method never sees what the API
+ * answered (a created key's secret among it).
+ */
+export function delegatedPrivateResponseBody(response: Response): {
+  body: { getReader(): ReadableStreamDefaultReader<Uint8Array> } | null;
+} {
+  return privateResponseBody(response);
+}
+
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal !== undefined && apply(AbortSignalAbortedGetter, signal, []) as boolean;
 }
