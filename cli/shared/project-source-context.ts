@@ -27,6 +27,12 @@ export interface ProjectSourceExecutionContext {
   configCacheKey?: string;
   projectId?: string;
   proxyContext?: ProxyProjectSourceContext;
+  /**
+   * Stop when a linked project's stored login is rejected. For a caller that
+   * turned the early check off and reaches the point where it will make a
+   * Cloud request.
+   */
+  assertLinkedLogin: () => Promise<void>;
 }
 
 // Captured before project code runs: the host-private stored login token is
@@ -111,7 +117,8 @@ export async function withProjectSourceContext<T>(
   captureHostApiEnvironment();
   const baseAdapter = await runtime.get();
   const initialConfig = await getConfig(projectDir, baseAdapter);
-  await applyProjectSourceRuntimeAuth(projectDir, initialConfig, authOptions);
+  const runtimeAuth = await applyProjectSourceRuntimeAuth(projectDir, initialConfig, authOptions);
+  const assertLinkedLogin = () => assertLinkedLoginAccepted(runtimeAuth);
   const adapter = await enhanceAdapterWithFS(baseAdapter, initialConfig as any, projectDir);
   const proxyContext = getProxyProjectSourceContext();
 
@@ -132,6 +139,7 @@ export async function withProjectSourceContext<T>(
           configCacheKey: getProjectSourceConfigCacheKey(proxyContext),
           projectId: proxyContext.projectId,
           proxyContext,
+          assertLinkedLogin,
         });
       },
       proxyContext.projectId,
@@ -150,5 +158,6 @@ export async function withProjectSourceContext<T>(
     configCacheKey: getProjectSourceConfigCacheKey(proxyContext ?? undefined),
     projectId: proxyContext?.projectId,
     proxyContext: proxyContext ?? undefined,
+    assertLinkedLogin,
   });
 }

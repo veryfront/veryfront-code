@@ -799,6 +799,24 @@ describe("cli/shared/runtime-auth", () => {
         }
       });
 
+      it("checks the login at the REST base the runtime uses for a GraphQL API URL", async () => {
+        const projectDir = await storedLoginProject();
+        setEnv("VERYFRONT_API_URL", "https://operator-api.example/graphql");
+        setEnv("VERYFRONT_PROJECT_SLUG", "env-linked-project");
+        _resetEnvironmentConfig();
+        const requests = installApi(401);
+
+        const context = await applyQualifiedRuntimeAuth(projectDir);
+        await assertExpiredLogin(context);
+
+        // Runtime requests go to the REST base, so the login is checked there,
+        // not at the GraphQL endpoint (where `/me` does not exist).
+        assertEquals(requests, [{
+          url: "https://operator-api.example/api/me",
+          token: storedToken,
+        }]);
+      });
+
       it("checks the login when the operator API URL is spelled with a trailing slash", async () => {
         const projectDir = await storedLoginProject();
         setEnv("VERYFRONT_API_BASE_URL", "https://operator-api.example/");

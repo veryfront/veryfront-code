@@ -147,6 +147,8 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
 
   const payload = await readJsonFile(opts.payload, "--payload JSON file");
 
+  // A payload the filter does not match is a local no-op, so the linked-login
+  // check waits until the webhook will actually run its target.
   await withProjectSourceContext(projectDir, async (context) => {
     const { adapter, config, configCacheKey, projectId } = context;
     const result = await discoverWebhooks({
@@ -170,6 +172,7 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
       await outputFilteredWebhook(webhook);
       return;
     }
+    await context.assertLinkedLogin();
 
     const run = await runTriggerTarget({
       projectDir,
@@ -190,7 +193,7 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
       output: run.output,
       durationMs: run.durationMs,
     });
-  });
+  }, { checkLinkedLogin: false });
 
   return exitProcessAfterOutput(0);
 }

@@ -62,6 +62,8 @@ export interface RuntimeAuthContext {
 const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const stringToLowerCase = String.prototype.toLowerCase;
+const stringEndsWith = String.prototype.endsWith;
+const stringSlice = String.prototype.slice;
 
 function normalizeEnvValue(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -203,9 +205,11 @@ export async function applyQualifiedRuntimeAuth(
     linkedProjectSlug,
   });
   if (runtimeCandidate?.apiTokenSource === "token-store") {
+    // The REST base runtime requests use (a GraphQL URL maps to its `/api`
+    // base), so the login is checked where it is actually sent.
     applyIntrinsic(weakMapSet, storedLoginApiUrls, [
       context,
-      getApiUrl(runtimeCandidate.validationEnv),
+      restApiBase(candidateApiBaseUrl ?? getApiUrl(runtimeCandidate.validationEnv)),
     ]);
   }
   markTrustedRuntimeEndpoint(context, trust, runtimeCandidate?.apiTokenSource, projectDir);
@@ -345,12 +349,29 @@ function isLocalServiceLayer(serviceLayer: string | undefined): boolean {
  * this routing too.
  */
 function hostApiUrl(): string {
-  return getApiUrl({
+  return restApiBase(getApiUrl({
     ...getEnvironmentConfig(),
     apiUrl: normalizeEnvValue(getHostEnvExcludingEnvFile("VERYFRONT_API_URL")),
     apiBaseUrl: normalizeEnvValue(getHostEnvExcludingEnvFile("VERYFRONT_API_BASE_URL")) ??
       DEFAULT_API_URL,
-  });
+  }));
+}
+
+/**
+ * REST base for an API URL, as `resolveRestApiBaseUrl(url, false)` gives it:
+ * trimmed, without trailing slashes, and a `/graphql` endpoint mapped to its
+ * `/api` base. Built from intrinsics captured before project code runs, since
+ * the login check reads it after project config loads.
+ */
+function restApiBase(url: string): string {
+  let base = normalizeEnvValue(url) ?? "";
+  while (applyIntrinsic(stringEndsWith, base, ["/"])) {
+    base = applyIntrinsic(stringSlice, base, [0, -1]) as string;
+  }
+  if (applyIntrinsic(stringEndsWith, base, ["/graphql"])) {
+    return `${applyIntrinsic(stringSlice, base, [0, -8]) as string}/api`;
+  }
+  return base;
 }
 
 function updateRuntimeAuthProvenance(
