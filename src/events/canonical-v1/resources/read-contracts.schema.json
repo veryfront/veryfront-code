@@ -392,7 +392,7 @@
   },
   "x-semantic-rules": [
     "Metadata event_id equals canonical envelope decimal id; metadata run_id equals subject and runid; recorded_at equals recordedat.",
-    "has_more equals next_cursor is not null; continuation equals last returned entry event_id.",
+    "has_more equals next_cursor is not null. On a page with entries, the continuation equals the last returned entry event_id. A page with has_more and no entries (the scan budget stopped before any match) continues after the last stored event the read examined, which it did not serve.",
     "Legacy payload is authorized caller-visible payload, never raw private storage.",
     "Derived members retain legacy read positions; they do not assert persisted row identity."
   ]
