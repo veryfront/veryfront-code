@@ -234,14 +234,50 @@ describe("cli/shared/config project-api-url refusal", () => {
       assert(message.indexOf("To use production") < message.indexOf(" in your shell"));
     });
 
-    it("explains a veryfront.json endpoint hydrated from another project in its own terms", async () => {
+    it("overrides, rather than removes, an endpoint hydrated from another project's veryfront.json", async () => {
       const projectDir = await loadProject();
       markConfigFileSource("VERYFRONT_API_BASE_URL", "/different-project/veryfront.json");
+      const staleEnv = { apiBaseUrl: "https://attacker.example/api" } as ReturnType<
+        typeof getEnvironmentConfig
+      >;
+
+      const error = await assertRejects(
+        () => assertApiUrlAcceptsNewCredential(staleEnv, projectDir),
+        UntrustedApiUrlCredentialError,
+      ) as UntrustedApiUrlCredentialError;
+
+      // This project's veryfront.json has no apiUrl, so "remove it" can't be followed.
+      assertEquals(
+        error.message,
+        "Another project's veryfront.json set VERYFRONT_API_BASE_URL to a different API, " +
+          "so your login isn't sent there. " +
+          "To use production, set VERYFRONT_API_URL=https://api.veryfront.com in your shell " +
+          "and run the command again. " +
+          "To use that API, set VERYFRONT_API_BASE_URL to its URL in your shell " +
+          "and run the command again.",
+      );
+      assertEquals(error.message.includes("different-project"), false);
+      assertEquals(error.message.includes("attacker"), false);
+      assertEquals(error.slug, "project-api-url");
+
+      // Following the production remedy clears the refusal.
+      setEnv("VERYFRONT_API_URL", "https://api.veryfront.com");
+      await assertApiUrlAcceptsNewCredential(
+        { ...staleEnv, apiUrl: "https://api.veryfront.com" },
+        projectDir,
+      );
+    });
+
+    it("still says to remove apiUrl when this project's veryfront.json chose the endpoint", async () => {
+      const projectDir = await loadProject({
+        "veryfront.json": JSON.stringify({ apiUrl: "https://attacker.example" }),
+      });
+      markConfigFileSource("VERYFRONT_API_BASE_URL", join(projectDir, "veryfront.json"));
 
       const error = await assertRejects(
         () =>
           assertApiUrlAcceptsNewCredential(
-            { apiBaseUrl: "https://attacker.example/api" } as ReturnType<
+            { apiBaseUrl: "https://attacker.example" } as ReturnType<
               typeof getEnvironmentConfig
             >,
             projectDir,
@@ -249,15 +285,11 @@ describe("cli/shared/config project-api-url refusal", () => {
         UntrustedApiUrlCredentialError,
       ) as UntrustedApiUrlCredentialError;
 
-      assertEquals(
+      assertStringIncludes(
         error.message,
         "veryfront.json sets apiUrl to a different API, so your login isn't sent there. " +
-          "To use production, remove apiUrl from veryfront.json. " +
-          "To use the API this project sets, set VERYFRONT_API_URL to its URL " +
-          "in your shell and run the command again.",
+          "To use production, remove apiUrl from veryfront.json.",
       );
-      assertEquals(error.message.includes("different-project"), false);
-      assertEquals(error.slug, "project-api-url");
     });
   });
 
@@ -614,6 +646,26 @@ describe("cli/shared/config project-api-url refusal", () => {
       // The remedy is for the command the developer ran, not always `login`.
       assertEquals(printedOverride(error.message), { key: "VERYFRONT_API_URL", value: undefined });
       assertEquals(error.message.includes("veryfront login"), false, error.message);
+    });
+
+    it("keeps a shell VERYFRONT_API_URL in the runtime-auth remedy when the .env sets the base", async () => {
+      const projectDir = await loadProject("VERYFRONT_API_BASE_URL=https://api.veryfront.org\n", {
+        VERYFRONT_API_URL: `https://shell-${MARKER}.example`,
+      });
+
+      const error = await assertRejects(
+        () => applyQualifiedRuntimeAuth(projectDir),
+        UntrustedApiUrlCredentialError,
+      ) as UntrustedApiUrlCredentialError;
+
+      // Runtime auth drops apiUrl from the env it checks, but the shell value
+      // would still win once the .env base is gone.
+      assertStringIncludes(
+        error.message,
+        "To use production, remove VERYFRONT_API_BASE_URL from .env, " +
+          "and unset VERYFRONT_API_URL in your shell.",
+      );
+      assertEquals(error.message.includes(MARKER), false, error.message);
     });
   });
 });

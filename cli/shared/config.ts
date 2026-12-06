@@ -437,12 +437,32 @@ function joinPhrases(phrases: readonly string[]): string {
  * project setting is gone. Named, never echoed.
  */
 function shellApiUrlOverrides(env: EnvironmentConfig): string[] {
-  if (isSameApiEndpoint(resolveCliApiUrl(withoutRepositoryApiUrls(env)), DEFAULT_API_URL)) {
-    return [];
-  }
-  return API_URL_ENV_KEYS.filter((key) =>
+  const shell = API_URL_ENV_KEYS.filter((key) =>
     getEnv(key) !== undefined && getEnvSource(key).source === "process"
   );
+  if (shell.length === 0) return [];
+  // Read the shell values from the process, not `env`: a caller may have
+  // cleared `apiUrl` from the env it passes (runtime auth does when a project
+  // file sets the base), and the shell value would still win next run.
+  const shellEnv: EnvironmentConfig = {
+    ...env,
+    apiUrl: shell.includes("VERYFRONT_API_URL") ? getEnv("VERYFRONT_API_URL") : undefined,
+    apiBaseUrl: shell.includes("VERYFRONT_API_BASE_URL")
+      ? getEnv("VERYFRONT_API_BASE_URL")!
+      : DEFAULT_API_URL,
+  };
+  return isSameApiEndpoint(resolveCliApiUrl(shellEnv), DEFAULT_API_URL) ? [] : shell;
+}
+
+/**
+ * The variable the CLI copied into this process from a veryfront.json that is
+ * not this project's (stale provenance), when that is what steers the API.
+ */
+function staleConfigApiUrlKey(trust: ApiUrlTrust): ApiUrlEnvKey | undefined {
+  if (trust.steeringEnvFile !== undefined || trust.steeringConfigFile !== undefined) {
+    return undefined;
+  }
+  return API_URL_ENV_KEYS.find((key) => getEnvSource(key).source === "config-file");
 }
 
 /** "both .env files", "one of the 2 .env files", or just ".env". */
@@ -542,8 +562,22 @@ function describeUntrustedApiUrlForNewCredential(
   configFile: VeryfrontConfig | null,
   env: EnvironmentConfig,
 ): string {
-  const key = trust.steeringEnvKey ?? "VERYFRONT_API_URL";
   const known = knownVeryfrontApiUrl(trust.apiUrl);
+  const staleKey = staleConfigApiUrlKey(trust);
+  if (staleKey !== undefined) {
+    // This project's files didn't choose it, so there is nothing here to
+    // remove: override it from the shell instead.
+    const sets = `Another project's veryfront.json set ${staleKey} to ${
+      known ?? "a different API"
+    }, so your login isn't sent there.`;
+    const production =
+      `To use production, set VERYFRONT_API_URL=${DEFAULT_API_URL} in your shell and run the command again.`;
+    const override = known === undefined
+      ? `To use that API, set ${staleKey} to its URL in your shell and run the command again.`
+      : `To use ${known}, set ${staleKey}=${known} in your shell and run the command again.`;
+    return `${sets} ${production} ${override}`;
+  }
+  const key = trust.steeringEnvKey ?? "VERYFRONT_API_URL";
   const file = trust.steeringEnvFile === undefined
     ? "veryfront.json"
     : basename(trust.steeringEnvFile);
