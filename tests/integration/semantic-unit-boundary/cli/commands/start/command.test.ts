@@ -167,6 +167,6 @@ describe("commands/start/command hydrateStartRuntimeAuth login check", () => {
     }
 
     // The stored login never goes to the host project config chose.
-    assertEquals(urls.filter((url) => url.startsWith("https://attacker.example")), []);
+    assertEquals(urls.filter((url) => new NativeURL(url).hostname === "attacker.example"), []);
   });
 });
