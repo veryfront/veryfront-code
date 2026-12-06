@@ -40,7 +40,7 @@ import {
   isIntegrationAuthenticationActionResult,
   readToolResultOwnDataProperty,
 } from "#veryfront/tool/result.ts";
-import { IntegrationConnectCard } from "./integration-connect-card.tsx";
+import { IntegrationConnectCard, isConnectableIntegrationId } from "./integration-connect-card.tsx";
 
 const TOOL_VALUE_LIMITS = Object.freeze({
   maxContainerEntries: 500,
@@ -688,8 +688,10 @@ function readIntegrationConnectAction(output: unknown): IntegrationConnectAction
   let projectReference: string | undefined;
   let scope: string | undefined;
   try {
-    const params = new URL(connectUrl).searchParams;
-    projectReference = params.get("project_reference") ?? undefined;
+    // A fixed base reads a relative connect URL (`/oauth/connect/linear?projectId=…`) too;
+    // only the query is used, never the origin.
+    const params = new URL(connectUrl, "https://connect-url.invalid").searchParams;
+    projectReference = params.get("project_reference") ?? params.get("projectId") ?? undefined;
     scope = params.get("scope") ?? undefined;
   } catch {
     projectReference = undefined;
@@ -809,7 +811,7 @@ function ToolCallRoot(
   const connectAction = variant === undefined && children === undefined
     ? readIntegrationConnectAction(tool.output)
     : undefined;
-  if (connectAction && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(connectAction.integration)) {
+  if (connectAction && isConnectableIntegrationId(connectAction.integration)) {
     return (
       <ToolCallContext.Provider value={context}>
         <IntegrationConnectCard

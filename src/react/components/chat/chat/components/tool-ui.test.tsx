@@ -199,6 +199,44 @@ describe("ToolCall", () => {
     }
   });
 
+  it("reads the project from a relative connect URL's projectId", () => {
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: {
+        error: "authentication_required",
+        integration: "linear",
+        connectUrl: "/oauth/connect/linear?projectId=project-1",
+        message: "Authentication required for Linear.",
+      },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(html, "npx veryfront integration connect linear --project project-1</");
+
+    const unsafe = renderToString(
+      <ToolCall
+        tool={{
+          ...tool,
+          output: {
+            ...(tool.output as Record<string, unknown>),
+            connectUrl: "/oauth/connect/linear?projectId=p%3B%20rm%20-rf%20~",
+          },
+        }}
+      />,
+    );
+    assertStringIncludes(unsafe, "npx veryfront integration connect linear</");
+    assertEquals(unsafe.includes("rm -rf"), false);
+  });
+
+  it("shows the Connect card for an integration id up to the canonical 125 characters", () => {
+    const integration = `a${"b".repeat(124)}`;
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: { ...(authRequiredTool.output as Record<string, unknown>), integration },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(html, `npx veryfront integration connect ${integration} --project`);
+  });
+
   it("adds --scope project when the connect URL is for a connection the project shares", () => {
     const tool: ChatDynamicToolPart = {
       ...authRequiredTool,
@@ -276,7 +314,7 @@ describe("ToolCall", () => {
 
   it("keeps the ordinary card when the integration id is not a plain app id", () => {
     for (
-      const integration of ["salesforce; rm -rf ~", "Salesforce", "-salesforce", "x".repeat(65)]
+      const integration of ["salesforce; rm -rf ~", "Salesforce", "-salesforce", "x".repeat(126)]
     ) {
       const tool: ChatDynamicToolPart = {
         ...authRequiredTool,

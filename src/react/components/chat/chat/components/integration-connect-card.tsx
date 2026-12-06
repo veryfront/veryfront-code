@@ -8,6 +8,7 @@ import { cn } from "../../theme.ts";
 import { Avatar } from "../../../ui/avatar.tsx";
 import { Button } from "../../../ui/button.tsx";
 import { CodeBlock } from "../../../ui/code-block.tsx";
+import { MAX_INTEGRATION_NAME_LENGTH } from "#veryfront/integrations/limits.ts";
 
 /** Props for {@link IntegrationConnectCard}. */
 export interface IntegrationConnectCardProps {
@@ -47,8 +48,17 @@ function integrationDisplayName(integration: string, message: string | undefined
     .join(" ");
 }
 
-/** A value safe to place in a shell command unquoted: the CLI's identifier shape. */
+/** A project reference safe to place in a shell command unquoted: the CLI's identifier shape. */
 const COMMAND_ARGUMENT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const INTEGRATION_ID = /^[a-z0-9][a-z0-9_-]*$/;
+
+/**
+ * Whether `integration` is a canonical integration id (lowercase, up to the shared
+ * connector-name limit), the only shape the connect command accepts.
+ */
+export function isConnectableIntegrationId(integration: string): boolean {
+  return integration.length <= MAX_INTEGRATION_NAME_LENGTH && INTEGRATION_ID.test(integration);
+}
 
 /**
  * The command that connects the app from the project's folder, or `undefined` when
@@ -60,7 +70,7 @@ export function integrationConnectCommand(
   projectReference?: string,
   scope?: "user" | "project",
 ): string | undefined {
-  if (!COMMAND_ARGUMENT.test(integration)) return undefined;
+  if (!isConnectableIntegrationId(integration)) return undefined;
   if (projectReference && !COMMAND_ARGUMENT.test(projectReference)) {
     return undefined;
   }

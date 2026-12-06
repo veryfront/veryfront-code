@@ -10,6 +10,7 @@ import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import {
   IntegrationConnectCard,
   integrationConnectCommand,
+  isConnectableIntegrationId,
 } from "#veryfront/react/components/chat/chat/components/integration-connect-card.tsx";
 
 async function withMountedCard(
@@ -60,6 +61,18 @@ describe("integrationConnectCommand", () => {
       integrationConnectCommand("salesforce", undefined, "user"),
       "npx veryfront integration connect salesforce",
     );
+  });
+
+  it("accepts a canonical integration id up to 125 characters and refuses longer or uppercase ids", () => {
+    const longest = `a${"b".repeat(124)}`;
+    assertEquals(
+      integrationConnectCommand(longest),
+      `npx veryfront integration connect ${longest}`,
+    );
+    assertEquals(isConnectableIntegrationId(longest), true);
+    assertEquals(isConnectableIntegrationId(`${longest}b`), false);
+    assertEquals(integrationConnectCommand(`${longest}b`), undefined);
+    assertEquals(integrationConnectCommand("Salesforce"), undefined);
   });
 
   it("refuses an integration or project that could change the pasted command", () => {
