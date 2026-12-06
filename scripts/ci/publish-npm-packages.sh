@@ -671,6 +671,7 @@ lookup_npm_rc_tag() {
 
 # The same rc_key as rc_tag_for_package and the dispatch guard; a test keeps
 # the three copies identical.
+# shellcheck disable=SC2016 # jq program, not shell expansion
 RC_KEY_JQ='
   def rc_key:
     capture("^(?<major>0|[1-9][0-9]*)\\.(?<minor>0|[1-9][0-9]*)\\.(?<patch>0|[1-9][0-9]*)-(?<pre>[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)$") as $version
@@ -739,22 +740,21 @@ run_rc_publish() {
 # tag, publish an older version with --tag rc, and move rc backwards when that
 # write landed last (veryfront-issue-inbox#4564). Hold the lock until every
 # package of this run is visible in its uncached abbreviated packument with rc
-# at or above the highest RC of the same line, on two consecutive reads.
+# at or above the package's highest prerelease, for two consecutive rounds in
+# which the whole batch is settled.
 # Trusted publishing cannot write dist-tags, so this only waits; it never
 # moves a tag, and validation stays read-only.
 NPM_RC_TAG_SETTLE_ROUNDS="${NPM_RC_TAG_SETTLE_ROUNDS:-72}"
 NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
 
 # Prints "wait", "settled" or "lagging <version>" for one packument document.
-# With "prior", this run has not published yet: only require rc at the line's
-# highest visible RC, so an earlier run whose write is still landing blocks it.
+# With "prior", this run has not published yet: only require rc at the highest
+# visible prerelease, so an earlier run whose write is still landing blocks it.
 rc_tag_settle_decision() {
   jq -er --arg candidate "${VERSION}" --arg scope "${1:-own}" "${RC_KEY_JQ}"'
-    # Same release line: the prerelease identifiers before the final run number.
-    def line_prefix:
-      (capture("^[0-9]+\\.[0-9]+\\.[0-9]+-(?<prefix>.*?)[0-9]+$") | .prefix)? // null;
-    ($candidate | line_prefix) as $prefix
-    | [(.versions // {} | keys[]) | select(line_prefix == $prefix)] as $line
+    # Every prerelease can carry --tag rc, whatever its identifiers, so any of
+    # them can move rc. Versions rc_key cannot order are ignored.
+    [(.versions // {} | keys[]) | select(test("-")) | select((try rc_key catch null) != null)] as $line
     | (."dist-tags".rc // "") as $rc
     | if $scope == "own" and ($line | index($candidate)) == null then "wait"
       elif ($line | length) == 0 then "settled"
@@ -798,21 +798,20 @@ run_rc_tag_settle() {
     echo "Maintenance releases never move the rc tag; skipping the rc tag settle wait."
     return 0
   fi
-  # Each pending entry is "<settled reads>:<package name>" (bash 3 has no
-  # associative arrays, and package names never contain a colon).
-  local -a pending=() remaining=()
-  local package_dir entry package_name settled round document decision target
+  # A package that settles can lag again when a delayed write lands, so every
+  # package stays under observation until two consecutive rounds find the
+  # whole batch settled.
+  local -a names=() unsettled=()
+  local package_dir package_name round document decision target settled_rounds=0
   while IFS= read -r package_dir; do
-    pending+=("0:$(jq -r '.name' "${package_dir}/package.json")")
+    names+=("$(jq -r '.name' "${package_dir}/package.json")")
   done < <(package_dirs)
   for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
-    remaining=()
-    for entry in "${pending[@]}"; do
-      settled="${entry%%:*}"
-      package_name="${entry#*:}"
+    unsettled=()
+    for package_name in "${names[@]}"; do
       if ! document="$(fetch_npm_abbreviated_packument "${package_name}")"; then
         echo "::warning::Could not read the npm packument for ${package_name}; retrying."
-        remaining+=("0:${package_name}")
+        unsettled+=("${package_name}")
         continue
       fi
       if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision "${scope}")"; then
@@ -820,19 +819,15 @@ run_rc_tag_settle() {
         return 1
       fi
       case "${decision}" in
-        settled)
-          if [[ "$((settled + 1))" -lt 2 ]]; then
-            remaining+=("$((settled + 1)):${package_name}")
-          fi
-          ;;
+        settled) ;;
         wait)
           echo "${package_name}@${VERSION} is not visible on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
-          remaining+=("0:${package_name}")
+          unsettled+=("${package_name}")
           ;;
         lagging\ *)
           target="${decision#lagging }"
           echo "${package_name} rc is behind ${target}; waiting for npm to apply the rc tag (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
-          remaining+=("0:${package_name}")
+          unsettled+=("${package_name}")
           ;;
         *)
           echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
@@ -840,19 +835,27 @@ run_rc_tag_settle() {
           ;;
       esac
     done
-    if [[ "${#remaining[@]}" -eq 0 ]]; then
-      echo "rc tags are settled for every published package (${scope})."
-      return 0
+    if [[ "${#unsettled[@]}" -eq 0 ]]; then
+      settled_rounds=$((settled_rounds + 1))
+      if [[ "${settled_rounds}" -ge 2 ]]; then
+        echo "rc tags are settled for every published package (${scope})."
+        return 0
+      fi
+    else
+      settled_rounds=0
     fi
-    pending=("${remaining[@]}")
     if [[ "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]]; then
       sleep "${NPM_RC_TAG_SETTLE_DELAY_SECONDS}"
     fi
   done
+  local -a pending=("${unsettled[@]}")
+  if [[ "${#pending[@]}" -eq 0 ]]; then
+    pending=("(settled only in the final round)")
+  fi
   if [[ "${scope}" == prior ]]; then
-    echo "::error::An earlier RC's rc tag has not settled after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]#*:}. Refusing to publish ${VERSION}, because a stale rc would let it move rc backwards." >&2
+    echo "::error::An earlier RC's rc tag has not settled after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}. Refusing to publish ${VERSION}, because a stale rc would let it move rc backwards." >&2
   else
-    echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]#*:}" >&2
+    echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}" >&2
   fi
   return 1
 }

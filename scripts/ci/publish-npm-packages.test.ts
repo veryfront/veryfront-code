@@ -249,30 +249,49 @@ describe("npm package publishing", () => {
   // the publisher lock on the acknowledgement, the older run read the stale rc,
   // published with --tag rc, and its write landed last. Each entry of $READS is
   // the packument the next uncached read returns (the last one repeats).
+  type Packument = { rc?: string; versions: string[] };
   async function runRcTagSettle(
-    reads: Array<{ rc?: string; versions: string[] }>,
+    reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
   ) {
+    const byPackage = Array.isArray(reads)
+      ? { "@veryfront/ext-yaml": reads }
+      : reads;
     return await withTempDir(async (stateDir) => {
-      const packageDir = `${stateDir}/package`;
       const readsFile = `${stateDir}/reads.json`;
-      const readCount = `${stateDir}/read-count`;
-      await Deno.mkdir(packageDir);
+      const packageDirs: string[] = [];
+      for (const [index, name] of Object.keys(byPackage).entries()) {
+        const packageDir = `${stateDir}/package-${index}`;
+        await Deno.mkdir(packageDir);
+        await Deno.writeTextFile(
+          `${packageDir}/package.json`,
+          JSON.stringify({ name }),
+        );
+        packageDirs.push(packageDir);
+      }
       await Deno.writeTextFile(
-        `${packageDir}/package.json`,
-        JSON.stringify({ name: "@veryfront/ext-yaml" }),
+        readsFile,
+        JSON.stringify(
+          Object.fromEntries(
+            Object.entries(byPackage).map((
+              [name, packuments],
+            ) => [encodeURIComponent(name), packuments]),
+          ),
+        ),
       );
-      await Deno.writeTextFile(readsFile, JSON.stringify(reads));
-      await Deno.writeTextFile(readCount, "0");
+      await Deno.writeTextFile(`${stateDir}/read-count`, "0");
       const output = await runBash(
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "sleep() { :; }",
-          'package_dirs() { echo "$PACKAGE_DIR"; }',
+          "package_dirs() { printf '%s\\n' $PACKAGE_DIRS; }",
           "curl() {",
-          '  local n; n=$(cat "$READ_COUNT"); echo $((n + 1)) > "$READ_COUNT"',
-          '  jq -c --argjson n "$n" \'(.[$n] // .[-1]) | {"dist-tags": (if .rc then {rc: .rc} else {} end), versions: (.versions | map({key: ., value: {}}) | from_entries)}\' "$READS_FILE"',
+          '  local key="${!#}"; key="${key##*/}"',
+          '  local counter="$STATE_DIR/count-$key" n total',
+          '  n=$(cat "$counter" 2>/dev/null || echo 0); echo $((n + 1)) > "$counter"',
+          '  total=$(cat "$STATE_DIR/read-count"); echo $((total + 1)) > "$STATE_DIR/read-count"',
+          '  jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1]) | {"dist-tags": (if .rc then {rc: .rc} else {} end), versions: (.versions | map({key: ., value: {}}) | from_entries)}\' "$READS_FILE"',
           "  printf '\\n200'",
           "}",
           "npm() {",
@@ -282,15 +301,18 @@ describe("npm package publishing", () => {
           'run_rc_tag_settle "${SETTLE_SCOPE:-own}"',
         ].join("\n"),
         {
-          PACKAGE_DIR: packageDir,
+          PACKAGE_DIRS: packageDirs.join(" "),
+          STATE_DIR: stateDir,
           READS_FILE: readsFile,
-          READ_COUNT: readCount,
           VERSION: "0.1.1289-rc.26376",
           NPM_RC_TAG_SETTLE_ROUNDS: "6",
           ...env,
         },
       );
-      return { output, reads: Number(await Deno.readTextFile(readCount)) };
+      return {
+        output,
+        reads: Number(await Deno.readTextFile(`${stateDir}/read-count`)),
+      };
     });
   }
 
@@ -384,6 +406,43 @@ describe("npm package publishing", () => {
     );
     assertEquals(output.code, 0, decoder.decode(output.stderr));
     assertEquals(reads, 0);
+  });
+
+  it("refuses to publish while another prerelease family's rc write is landing", async () => {
+    // rc can move to a prerelease of any family; a landing write from another
+    // family must block this run just like one from its own line.
+    const { output } = await runRcTagSettle(
+      [{
+        rc: "0.1.1289-rc.26374",
+        versions: ["0.1.1289-rc.26374", "0.1.1290-rc.1"],
+      }],
+      { SETTLE_SCOPE: "prior", VERSION: "0.1.1289-rc.26377" },
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "Refusing to publish 0.1.1289-rc.26377",
+    );
+  });
+
+  it("keeps watching a settled package until the whole batch settles twice", async () => {
+    const settled = {
+      rc: "0.1.1289-rc.26376",
+      versions: ["0.1.1289-rc.26376"],
+    };
+    const lagging = {
+      rc: "0.1.1289-rc.26374",
+      versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"],
+    };
+    const { output, reads } = await runRcTagSettle({
+      // settles, then a delayed write moves rc back, then settles again
+      "@veryfront/ext-yaml": [settled, settled, lagging, settled],
+      // settles only in the third round
+      "@veryfront/ext-toml": [lagging, lagging, settled],
+    });
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    // round 3 lags ext-yaml, so rounds 4 and 5 are the settled pair
+    assertEquals(reads, 10);
   });
 
   it("settles with the same rc_key comparator as the publisher", async () => {
