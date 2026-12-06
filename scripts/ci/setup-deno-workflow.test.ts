@@ -1178,6 +1178,28 @@ jobs:
         `docs:validate must keep running "${command}"`,
       );
     }
+    // These lints are part of `verify:quick`, which no CI job runs. Without
+    // them in the lint shard, new violations merge unnoticed.
+    for (
+      const command of [
+        "deno task lint:cli-boundary",
+        "deno task lint:style",
+        "deno task lint:wildcard-exports",
+        "deno task lint:barrel-jsdoc",
+        "deno task lint:ban-zod",
+      ]
+    ) {
+      assertEquals(
+        lintChain.filter((entry) => entry === command).length,
+        1,
+        `the lint shard must run "${command}" once`,
+      );
+      assertEquals(
+        String(tasks["verify:quick"]).split(" && ").includes(command),
+        true,
+        `verify:quick must keep running "${command}"`,
+      );
+    }
 
     const coverageShards = asRecord(
       asRecord(ci.jobs, "cicd jobs")["coverage-shards"],
