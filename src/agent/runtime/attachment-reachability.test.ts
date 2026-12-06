@@ -1,4 +1,9 @@
-import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertNotEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   assertProviderReachableAttachment,
@@ -121,6 +126,35 @@ describe("attachment reachability", () => {
       }
     });
 
+    it("does not repeat the hostname in the reason", () => {
+      const urls = [
+        "http://localhost:3000/api/chat/upload?id=blob_1",
+        "http://127.0.0.1/a.png",
+        "http://10.0.0.5/a.png",
+        "http://192.168.1.4/a.png",
+        "http://[::1]/a.png",
+        "http://[::]/a.png",
+        "http://[fd12:3456::9]/a.png",
+        "http://[::ffff:192.168.1.4]/a.png",
+        "http://nas.local/a.png",
+        "http://svc.internal./a.png",
+        "//10.0.0.5/a.png",
+      ];
+      for (const url of urls) {
+        const reason = describeUnreachableAttachmentUrl(url);
+        assertNotEquals(reason, undefined, url);
+        const host = url.startsWith("//") ? "10.0.0.5" : new URL(url).hostname;
+        // URL rewrites a mapped IPv4 host to hex, so also check the dotted form
+        // the sender typed.
+        const typed = url.match(/::ffff:([\d.]+)\]/)?.[1];
+        const fragments = [host, host.replace(/^\[|\]$/g, ""), host.replace(/\.$/, "")];
+        if (typed) fragments.push(typed);
+        for (const fragment of fragments) {
+          assertEquals(reason!.includes(fragment), false, `${url}: ${reason}`);
+        }
+      }
+    });
+
     it("rejects a relative URL, which the provider cannot resolve", () => {
       assertStringIncludes(
         describeUnreachableAttachmentUrl("/api/chat/upload?id=blob_1") ?? "",
@@ -144,7 +178,24 @@ describe("attachment reachability", () => {
       assertEquals(error.filename, "screenshot.png");
       assertEquals(error.attachmentUrl, "http://localhost:3000/api/chat/upload?id=blob_1");
       assertStringIncludes(error.message, "screenshot.png");
-      assertStringIncludes(error.message, "localhost");
+      assertStringIncludes(error.message, "loopback");
+      assertEquals(error.message.includes("localhost"), false, error.message);
+    });
+
+    it("names the file without repeating a private hostname", () => {
+      const error = assertThrows(
+        () =>
+          assertProviderReachableAttachment({
+            url: "http://files.corp.internal/report.pdf",
+            filename: "report.pdf",
+            mediaType: "application/pdf",
+          }),
+        UnreachableAttachmentError,
+      ) as UnreachableAttachmentError;
+
+      assertStringIncludes(error.message, "report.pdf");
+      assertStringIncludes(error.message, "local-network");
+      assertEquals(error.message.includes("corp.internal"), false, error.message);
     });
 
     it("falls back to the media type when the attachment has no filename", () => {
