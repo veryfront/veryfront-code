@@ -83,6 +83,10 @@ export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
   "veryfront__user_account_seats_reduce",
   "user_account_budget_update",
   "veryfront__user_account_budget_update",
+  "user_account_api_key_create",
+  "veryfront__user_account_api_key_create",
+  "user_account_api_key_revoke",
+  "veryfront__user_account_api_key_revoke",
 ] as const;
 
 /** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
