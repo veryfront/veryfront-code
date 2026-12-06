@@ -61,6 +61,7 @@ export interface RuntimeAuthContext {
 // receiver or the apply arguments.
 const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
+const stringToLowerCase = String.prototype.toLowerCase;
 
 function normalizeEnvValue(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -311,20 +312,30 @@ async function isStoredLoginRejected(apiUrl: string, apiToken: string): Promise<
  * falls back to a provider key, so without this every model call fails with a
  * bare gateway 401. An exported token or an unlinked project is left alone.
  * The login is sent only to the API it was resolved for, and only when that
- * is the API the developer's own environment names. Otherwise the command
- * runs unchecked, as for a login that cannot be checked.
+ * is the API the developer's own environment names (compared as endpoints,
+ * not spellings). Otherwise the command runs unchecked, as for a login that
+ * cannot be checked. With `VERYFRONT_SERVICE_LAYER=local` Cloud is off, so the
+ * login is not used and is not checked.
  */
 export async function assertLinkedLoginAccepted(context: RuntimeAuthContext): Promise<void> {
   if (context.apiTokenSource !== "token-store" || !context.apiToken || !context.projectSlug) {
     return;
   }
+  if (isLocalServiceLayer(context.serviceLayer)) return;
   const apiUrl = applyIntrinsic(weakMapGet, storedLoginApiUrls, [context]) as string | undefined;
-  if (!apiUrl || apiUrl !== hostApiUrl()) return;
+  if (!apiUrl || !isSameApiEndpoint(apiUrl, hostApiUrl())) return;
   if (await isStoredLoginRejected(apiUrl, context.apiToken)) {
     throw AUTHENTICATION_REQUIRED.create({
       detail: "Your Veryfront login expired. Run `veryfront login`.",
     });
   }
+}
+
+/** Same rule as `isVeryfrontCloudEnabled()`: `local` turns Cloud off. */
+function isLocalServiceLayer(serviceLayer: string | undefined): boolean {
+  const normalized = normalizeEnvValue(serviceLayer);
+  return normalized !== undefined &&
+    applyIntrinsic(stringToLowerCase, normalized, []) === "local";
 }
 
 /**

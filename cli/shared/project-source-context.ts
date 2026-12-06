@@ -79,9 +79,18 @@ function getProjectSourceConfigCacheKey(
   return proxyContext?.projectId ?? proxyContext?.projectSlug;
 }
 
+export interface ProjectSourceAuthOptions {
+  /**
+   * Stop when a linked project's stored login is rejected (default). Turn it
+   * off for work that makes no Cloud request, such as listing local evals.
+   */
+  checkLinkedLogin?: boolean;
+}
+
 export async function applyProjectSourceRuntimeAuth(
   projectDir: string,
   config: VeryfrontConfig,
+  { checkLinkedLogin = true }: ProjectSourceAuthOptions = {},
 ) {
   const context = await applyQualifiedRuntimeAuth(
     projectDir,
@@ -90,18 +99,19 @@ export async function applyProjectSourceRuntimeAuth(
       config.projectSlug ?? config.fs?.veryfront?.projectSlug,
     ),
   );
-  await assertLinkedLoginAccepted(context);
+  if (checkLinkedLogin) await assertLinkedLoginAccepted(context);
   return context;
 }
 
 export async function withProjectSourceContext<T>(
   projectDir: string,
   run: (context: ProjectSourceExecutionContext) => Promise<T>,
+  authOptions: ProjectSourceAuthOptions = {},
 ): Promise<T> {
   captureHostApiEnvironment();
   const baseAdapter = await runtime.get();
   const initialConfig = await getConfig(projectDir, baseAdapter);
-  await applyProjectSourceRuntimeAuth(projectDir, initialConfig);
+  await applyProjectSourceRuntimeAuth(projectDir, initialConfig, authOptions);
   const adapter = await enhanceAdapterWithFS(baseAdapter, initialConfig as any, projectDir);
   const proxyContext = getProxyProjectSourceContext();
 

@@ -1,8 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { assertEquals } from "#veryfront/testing/assert.ts";
 import type { VeryfrontConfig } from "veryfront/config";
 import {
   deleteHostSecret,
@@ -10,7 +8,8 @@ import {
   getHostEnvExcludingEnvFile,
   setHostSecret,
 } from "#cli/process-env";
-import { saveToken } from "../auth/token-store.ts";
+import { rememberAcceptedLogin, saveToken } from "../auth/token-store.ts";
+import { DEFAULT_API_URL } from "./constants.ts";
 import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
@@ -42,18 +41,17 @@ const ENV_KEYS = [
 
 const originalEnv = new Map(ENV_KEYS.map((key) => [key, getEnv(key)]));
 
-/** Answers the stored-login check with `status`, recording each request URL. */
-function installStoredLoginCheck(status: number): string[] {
-  const urls: string[] = [];
-  installMockFetch(
-    ((input: URL | Request | string, init?: RequestInit) => {
-      urls.push(new Request(input, init).url);
-      return Promise.resolve(
-        status === 200 ? Response.json({ id: "user-1" }) : new Response(null, { status }),
-      );
-    }) as typeof fetch,
+/**
+ * A linked project's stored login is checked before the command runs. A recent
+ * accept is remembered, so a case that seeds one makes no request. The check
+ * itself is covered in the integration tree.
+ */
+async function rememberStoredLoginAccepted(token: string, configHome: string): Promise<void> {
+  await rememberAcceptedLogin(
+    DEFAULT_API_URL,
+    token,
+    createTestEnvironmentConfig({ xdgConfigHome: configHome }),
   );
-  return urls;
 }
 
 function restoreEnv(): void {
@@ -159,7 +157,7 @@ describe("project source runtime auth", () => {
       const config = {
         fs: { veryfront: { projectSlug: "configured-fs-project" } },
       } satisfies VeryfrontConfig;
-      const requests = installStoredLoginCheck(200);
+      await rememberStoredLoginAccepted("stored-token", configHome);
 
       await applyProjectSourceRuntimeAuth(projectDir, config);
 
@@ -169,10 +167,7 @@ describe("project source runtime auth", () => {
       assertEquals(getHostEnv("VERYFRONT_API_TOKEN"), "stored-token");
       assertEquals(getEnv("VERYFRONT_PROJECT_SLUG"), "configured-fs-project");
       assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), "cloud");
-      // The linked project's stored login is checked before the command runs.
-      assertEquals(requests, ["https://api.veryfront.com/me"]);
     } finally {
-      restoreMockFetch();
       await remove(projectDir, { recursive: true });
       await remove(configHome, { recursive: true });
     }
@@ -194,7 +189,7 @@ describe("project source runtime auth", () => {
         'export default { projectSlug: "configured-source-project" };\n',
       );
 
-      installStoredLoginCheck(200);
+      await rememberStoredLoginAccepted("stored-token", configHome);
 
       await withProjectSourceContext(projectDir, async () => {
         assertEquals(getEnv("VERYFRONT_API_TOKEN"), undefined);
@@ -202,50 +197,6 @@ describe("project source runtime auth", () => {
         assertEquals(getEnv("VERYFRONT_PROJECT_SLUG"), "configured-source-project");
       });
     } finally {
-      restoreMockFetch();
-      await remove(projectDir, { recursive: true });
-      await remove(configHome, { recursive: true });
-    }
-  });
-
-  it("stops before the project callback runs when a linked project's stored login expired", async () => {
-    const projectDir = await makeTempDir({ prefix: "vf-project-source-" });
-    const configHome = await makeTempDir({ prefix: "vf-project-source-auth-" });
-
-    try {
-      deleteEnv("VERYFRONT_API_TOKEN");
-      deleteEnv("VERYFRONT_PROJECT_SLUG");
-      deleteEnv("VERYFRONT_SERVICE_LAYER");
-      setEnv("XDG_CONFIG_HOME", configHome);
-      _resetEnvironmentConfig();
-      // A rejection is remembered per process, so this case stores its own login.
-      await saveToken(
-        `expired-${crypto.randomUUID()}`,
-        createTestEnvironmentConfig({ xdgConfigHome: configHome }),
-      );
-      await writeTextFile(
-        `${projectDir}/veryfront.config.ts`,
-        'export default { projectSlug: "configured-source-project" };\n',
-      );
-      const requests = installStoredLoginCheck(401);
-      let callbackRan = false;
-
-      const error = await assertRejects(
-        () =>
-          withProjectSourceContext(projectDir, () => {
-            callbackRan = true;
-            return Promise.resolve();
-          }),
-        VeryfrontError,
-      ) as VeryfrontError;
-
-      assertEquals(error.slug, "authentication-required");
-      assertEquals(error.detail, "Your Veryfront login expired. Run `veryfront login`.");
-      // `task`, `workflow`, schedules and webhooks run inside this callback.
-      assertEquals(callbackRan, false);
-      assertEquals(requests, ["https://api.veryfront.com/me"]);
-    } finally {
-      restoreMockFetch();
       await remove(projectDir, { recursive: true });
       await remove(configHome, { recursive: true });
     }
@@ -268,20 +219,13 @@ describe("project source runtime auth", () => {
           'export default { projectSlug: "configured-source-project" };\n',
       );
 
-      const requests = installStoredLoginCheck(200);
-
       await withProjectSourceContext(projectDir, async () => {
         assertEquals(
           getHostEnvExcludingEnvFile("VERYFRONT_API_URL"),
           "https://trusted-api.example",
         );
       });
-
-      // Project config moved the API URL, so the linked project's login check
-      // does not send the stored login anywhere.
-      assertEquals(requests, []);
     } finally {
-      restoreMockFetch();
       await remove(projectDir, { recursive: true });
       await remove(configHome, { recursive: true });
     }

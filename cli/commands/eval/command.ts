@@ -696,6 +696,7 @@ function resolveEvalRuntimeProjectSlug(
 export async function hydrateEvalRuntimeAuth(
   projectDir: string,
   config: EvalRuntimeAuthConfig | null | undefined,
+  { checkLinkedLogin = true }: { checkLinkedLogin?: boolean } = {},
 ) {
   const context = await applyQualifiedRuntimeAuth(
     projectDir,
@@ -704,7 +705,7 @@ export async function hydrateEvalRuntimeAuth(
       resolveEvalRuntimeProjectSlug(config),
     ),
   );
-  await assertLinkedLoginAccepted(context);
+  if (checkLinkedLogin) await assertLinkedLoginAccepted(context);
   return context;
 }
 
@@ -1560,11 +1561,15 @@ async function runEvalCommandWithProgress(
   progress: EvalProgressReporter,
   dependencies: EvalCommandDependencies,
 ): Promise<number | undefined> {
+  // `--list` only prints local eval definitions and makes no Cloud request, so
+  // an expired login must not stop it.
+  const authOptions = { checkLinkedLogin: !options.list };
   return await withProjectSourceContext(projectDir, async (context) => {
     const { adapter, config, configCacheKey } = context;
     const runtimeAuth = await (dependencies.hydrateEvalRuntimeAuth ?? hydrateEvalRuntimeAuth)(
       projectDir,
       config,
+      authOptions,
     );
     // Emitted only once a run is certain and it can reach a model: listing,
     // usage errors, and model-free dataset evals never send a model request.
@@ -1931,7 +1936,7 @@ async function runEvalCommandWithProgress(
     } finally {
       await releaseProjectCliExtensions(extensionSetup.loader);
     }
-  });
+  }, authOptions);
 }
 
 export async function evalCommand(options: EvalOptions): Promise<void> {

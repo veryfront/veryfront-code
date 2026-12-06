@@ -782,6 +782,42 @@ describe("eval CLI command helpers", () => {
     }, { prefix: "vf-eval-list-no-project-" });
   });
 
+  it("lists evals of a linked project without checking its expired stored login", async () => {
+    await withTempDir(async (projectDir) => {
+      await withTempDir(async (configHome) => {
+        const runtime = createProjectRuntimeDiscovery(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+        );
+        Deno.env.delete("VERYFRONT_API_TOKEN");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "linked-eval-project");
+        Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+        Deno.env.set("XDG_CONFIG_HOME", configHome);
+        _resetEnvironmentConfig();
+        // A rejection is remembered per process, so this case stores its own login.
+        await saveToken(
+          `expired-${crypto.randomUUID()}`,
+          createTestEnvironmentConfig({ xdgConfigHome: configHome }),
+        );
+        const paths = installStoredLoginCheck(401);
+
+        try {
+          const exitCode = await runEvalCommand(
+            { list: true, exporters: [], debug: false, candidateModels: [], projectDir },
+            { discoverProjectAgentRuntime: () => Promise.resolve(runtime) },
+          );
+
+          assertEquals(exitCode, undefined);
+          // Listing reads local definitions only: the login is not sent anywhere.
+          assertEquals(paths, []);
+        } finally {
+          restoreMockFetch();
+          Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+          Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+        }
+      }, { prefix: "vf-eval-list-expired-auth-" });
+    }, { prefix: "vf-eval-list-expired-" });
+  });
+
   it("treats only dataset evals without metrics or checks as model-free", () => {
     const bareDataset = evalDataset({
       id: "eval:bare-dataset",

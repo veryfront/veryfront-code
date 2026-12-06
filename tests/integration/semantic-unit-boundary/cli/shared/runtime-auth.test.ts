@@ -783,6 +783,42 @@ describe("cli/shared/runtime-auth", () => {
         }]);
       });
 
+      it("makes no check when VERYFRONT_SERVICE_LAYER turns Cloud off", async () => {
+        for (const serviceLayer of ["local", " LOCAL "]) {
+          const projectDir = await storedLoginProject();
+          setEnv("VERYFRONT_PROJECT_SLUG", "env-linked-project");
+          setEnv("VERYFRONT_SERVICE_LAYER", serviceLayer);
+          const requests = installApi(401);
+
+          const context = await applyQualifiedRuntimeAuth(projectDir);
+          await assertLinkedLoginAccepted(context);
+
+          // Cloud is off, so the stored login is not used and not sent anywhere.
+          assertEquals(requests, [], serviceLayer);
+          restoreMockFetch();
+        }
+      });
+
+      it("checks the login when the operator API URL is spelled with a trailing slash", async () => {
+        const projectDir = await storedLoginProject();
+        setEnv("VERYFRONT_API_BASE_URL", "https://operator-api.example/");
+        setEnv("VERYFRONT_PROJECT_SLUG", "env-linked-project");
+        _resetEnvironmentConfig();
+        // Resolving runtime auth rewrites the live base URL to its normalized
+        // spelling, so a command that resolves it again (eval resolves it
+        // twice) records the login under that spelling, while the operator's
+        // captured routing keeps the trailing slash.
+        await applyQualifiedRuntimeAuth(projectDir);
+        const requests = installApi(401);
+
+        const context = await applyQualifiedRuntimeAuth(projectDir);
+        await assertExpiredLogin(context);
+
+        assertEquals(requests.map((request) => new URL(request.url).origin), [
+          "https://operator-api.example",
+        ]);
+      });
+
       it("sends no login for a context it did not resolve", async () => {
         await storedLoginProject();
         const requests = installApi(401);

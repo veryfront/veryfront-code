@@ -6,10 +6,11 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { AUTHENTICATION_REQUIRED, VeryfrontError } from "veryfront/errors";
 import { deleteHostSecret, getHostEnv } from "#cli/process-env";
-import { saveToken } from "../../auth/token-store.ts";
+import { rememberAcceptedLogin, saveToken } from "../../auth/token-store.ts";
+import { DEFAULT_API_URL } from "../../shared/constants.ts";
+import type { createApp, startStartupProgress } from "../../app/index.ts";
 import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
@@ -217,76 +218,66 @@ describe("commands/start/command", () => {
       assertEquals(Deno.env.get("VERYFRONT_SERVICE_LAYER"), "cloud");
     });
 
-    /** Answers the stored-login check with `status`, recording each request path. */
-    async function withLoginCheck<T>(
-      status: number,
-      fn: (paths: string[]) => Promise<T>,
-    ): Promise<T> {
-      const paths: string[] = [];
-      return await withMockFetch((input) => {
-        paths.push(new URL(input instanceof Request ? input.url : String(input)).pathname);
-        return Promise.resolve(
-          status === 200 ? Response.json({ id: "user-1" }) : new Response(null, { status }),
-        );
-      }, () => fn(paths));
-    }
-
-    async function setupLinkedProject(token: string): Promise<string> {
+    it("uses a persisted project link for cloud authorization scope", async () => {
       const projectDir = await setupProject();
-      // A rejection is remembered per process, so each case stores its own login.
-      await saveToken(
-        token,
-        createTestEnvironmentConfig({ xdgConfigHome: Deno.env.get("XDG_CONFIG_HOME") }),
-      );
       await Deno.writeTextFile(
         `${projectDir}/veryfront.json`,
         JSON.stringify({ projectSlug: "linked-project" }),
       );
-      return projectDir;
-    }
+      // A linked project's stored login is checked before the server starts.
+      // A recent accept is remembered, so this case makes no request. The check
+      // itself is covered in the integration tree.
+      await rememberAcceptedLogin(
+        DEFAULT_API_URL,
+        "stored-token",
+        createTestEnvironmentConfig({ xdgConfigHome: Deno.env.get("XDG_CONFIG_HOME") }),
+      );
 
-    it("uses a persisted project link for cloud authorization scope", async () => {
-      const projectDir = await setupLinkedProject(`accepted-${crypto.randomUUID()}`);
-
-      const { linkedProjectSlug, paths } = await withLoginCheck(200, async (paths) => ({
-        linkedProjectSlug: await hydrateStartRuntimeAuth({
-          projectDir,
-          projectSlug: "directory-slug",
-        }),
-        paths,
-      }));
+      const linkedProjectSlug = await hydrateStartRuntimeAuth({
+        projectDir,
+        projectSlug: "directory-slug",
+      });
 
       assertEquals(linkedProjectSlug, "linked-project");
       assertEquals(Deno.env.get("VERYFRONT_PROJECT_SLUG"), "linked-project");
-      // The linked project's stored login is checked once before the server starts.
-      assertEquals(paths, ["/me"]);
     });
+  });
 
-    it("stops before the server starts when a linked project's stored login expired", async () => {
-      const projectDir = await setupLinkedProject(`expired-${crypto.randomUUID()}`);
-
-      const paths = await withLoginCheck(401, async (paths) => {
-        const error = await assertRejects(
-          () => hydrateStartRuntimeAuth({ projectDir, projectSlug: "directory-slug" }),
-          VeryfrontError,
-        ) as VeryfrontError;
-        assertEquals(error.slug, "authentication-required");
-        assertEquals(error.detail, "Your Veryfront login expired. Run `veryfront login`.");
-        return paths;
+  describe("startCommand startup failure", () => {
+    it("restores the console when the login check stops startup", async () => {
+      const projectDir = await Deno.makeTempDir({ prefix: "vf-start-console-" });
+      tempDirs.push(projectDir);
+      const loginExpired = AUTHENTICATION_REQUIRED.create({
+        detail: "Your Veryfront login expired. Run `veryfront login`.",
       });
+      let consoleRestored = 0;
+      const app = {
+        interceptConsole: () => () => {
+          consoleRestored++;
+        },
+      };
 
-      assertEquals(paths, ["/me"]);
-    });
+      const error = await assertRejects(
+        () =>
+          startCommand({ port: 0, projectPath: projectDir, headless: true }, {
+            onGlobalError: () => {},
+            clearAllLocalCaches: () => Promise.resolve(),
+            loadApp: () =>
+              Promise.resolve({
+                createApp: (() => app) as unknown as typeof createApp,
+                startStartupProgress: (() => {
+                  throw new Error("headless start shows no progress");
+                }) as typeof startStartupProgress,
+              }),
+            hydrateStartRuntimeAuth: () => Promise.reject(loginExpired),
+          }),
+        VeryfrontError,
+      );
 
-    it("does not check the stored login of an unlinked project", async () => {
-      const projectDir = await setupProject();
-
-      const paths = await withLoginCheck(401, async (paths) => {
-        await hydrateStartRuntimeAuth({ projectDir, projectSlug: "directory-slug" });
-        return paths;
-      });
-
-      assertEquals(paths, []);
+      assertEquals(error, loginExpired);
+      // The app never started, so its interceptor must not capture the error
+      // the CLI prints next.
+      assertEquals(consoleRestored, 1);
     });
   });
 
