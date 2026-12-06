@@ -15,6 +15,18 @@ type PayloadOf<T extends string> = Extract<Schemas["RunEvent"], { event_type: T 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true
   : false;
 type NotNever<T> = [T] extends [never] ? false : true;
+type AppendableEvent = Schemas["AppendRunEventsRequest"]["events"][number];
+type AppendableType<T extends string> = Extract<AppendableEvent, { type: T }>;
+
+/** Event types the API records itself or only streams live; producers cannot append them. */
+const NON_APPENDABLE_EVENT_TYPES = [
+  "RUN_STARTED",
+  "RUN_FINISHED",
+  "RUN_ERROR",
+  "MODEL_CALL_COMPLETED",
+  "RUN_PARKED",
+  "STREAM_HEARTBEAT_EMITTED",
+] as const;
 
 // Compile-time checks: `deno test` type-checks this file.
 export type RunsContractTypeChecks = [
@@ -38,9 +50,28 @@ export type RunsContractTypeChecks = [
   Expect<
     Equal<{ type: "unavailable" } extends Schemas["InputResponse"]["actor"] ? true : false, false>
   >,
+  // Append accepts only producer-writable events; streams still carry the others.
+  Expect<Equal<AppendableType<(typeof NON_APPENDABLE_EVENT_TYPES)[number]>, never>>,
+  Expect<NotNever<AppendableType<"TEXT_MESSAGE_START">>>,
+  Expect<NotNever<PayloadOf<"RUN_STARTED">>>,
 ];
 
 describe("Runs target contract types", () => {
+  it("lists only producer-writable event types in the append request", async () => {
+    const document = JSON.parse(
+      await Deno.readTextFile(new URL("./openapi.target.json", import.meta.url)),
+    );
+    const schemas = document.components.schemas;
+    const refs = (schemas.AppendRunEventsRequest.properties.events.items.oneOf as {
+      $ref: string;
+    }[]).map((entry) => entry.$ref.replace("#/components/schemas/", ""));
+    const typeOf = (name: string): string => schemas[name].properties.type.enum[0];
+    const appendable = refs.map(typeOf);
+    for (const type of NON_APPENDABLE_EVENT_TYPES) {
+      assertEquals(appendable.includes(type), false, `${type} must not be appendable`);
+    }
+    assertEquals(appendable.includes("TEXT_MESSAGE_START"), true);
+  });
   it("types redacted diagnostics in read results", () => {
     const type = "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
     const detail = { type } satisfies PayloadOf<typeof type>;

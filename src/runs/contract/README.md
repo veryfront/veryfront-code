@@ -7,6 +7,7 @@
 - `toolApproval` records [API #7291](https://github.com/veryfront/veryfront-api/pull/7291), which adds `kind`, `delivery`, `responder_rules` and `tool_call` to input requests so a tool approval is an ordinary form request.
 
 - `providerOptionsCapture` records the API source for the complete bounded JSON provider options record in exact model call requests, plus the matching canonical control resource hash.
+- `appendableEventTypes` records the API source whose append request lists only producer-writable event types. The API records `RUN_STARTED`, `RUN_FINISHED`, `RUN_ERROR` and `MODEL_CALL_COMPLETED` itself and only streams `RUN_PARKED` and `STREAM_HEARTBEAT_EMITTED`, so it rejects all six on append. Read and stream unions keep them.
 - `asciiRanges` records the API source whose descriptions write ranges in ASCII ("10 to 15", "1 to 500"). Contract copy contains no en or em dash, as a character or a JSON escape; `tests/integration/contracts/runs-target-types.test.ts` enforces this for every file in this directory.
 
 Each revision records its exact source commit and OpenAPI hash. The newer released base remains intact.
@@ -26,6 +27,8 @@ For the finalization revision, copy only `FinalizeRunRequest`'s completed `outpu
 For the tool approval revision, copy only the `CreateInputRequestRequest` and `InputRequest` properties and examples that the source recorded in `toolApproval` adds, with its three new component schemas.
 
 For the provider options revision, copy only the nested model call request `providerOptions` properties from the OpenAPI source recorded in `providerOptionsCapture`. Regenerate against this maintained document and retain the three affected model call context component type blocks. Copy the canonical control resource from the recorded canonical source path and verify its hash.
+
+For the appendable event types revision, remove only the six payload references from `AppendRunEventsRequest` and the matching members of its `events` union in `runs-api.generated.ts`. Do not replace the document with the source's.
 
 Regenerate the SDK fixtures and verify the pin:
 
