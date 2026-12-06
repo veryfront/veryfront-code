@@ -8,19 +8,29 @@ type SafeParseResult<T> = { success: true; data: T } | {
 import { createFileSystem, getEnv } from "veryfront/platform";
 import { basename, dirname, extname, join, normalize } from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
-import { cliLogger } from "#cli/utils";
+import { getErrorMessage } from "veryfront/errors";
+import { exitProcessAfterOutput } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
-import { type ApiClient, createApiClient, resolveConfigWithAuth } from "#cli/shared/config";
+import {
+  type ApiClient,
+  createApiClient,
+  resolveLinkedProjectConfigWithAuth,
+} from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
-import { printJson } from "../../shared/json-output.ts";
 import { getBooleanArg, getStringArg } from "../../shared/parsed-args.ts";
 import { downloadUploadToFile, listAllUploads, type UploadItem } from "../uploads/command.ts";
 import { putBinaryKnowledgeAsset } from "./binary-assets.ts";
-import { type PublishedFileReceipt, putRemoteFileFromLocal } from "../files/command.ts";
+import {
+  type PublishedFileReceipt,
+  putRemoteFileFromLocal,
+  readRemoteFileIfExists,
+  type RemoteFileWriteExpectation,
+} from "../files/command.ts";
 import * as commandHelpers from "./command-helpers.ts";
-import { createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
+import { computeHash, createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
+import { reportKnowledgeIngestRunResult } from "./run-report.ts";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import {
   type CanonicalKnowledgeIndexReceipt,
@@ -30,6 +40,7 @@ import {
 import { classifyKnowledgeDirectoryPath, classifyKnowledgeSourcePath } from "./source-policy.ts";
 import {
   isOkfTextCompanion,
+  KnowledgeAllocationSession,
   type KnowledgeParserResult,
   runKnowledgeParser,
   validateOkfTextCompanionBytes,
@@ -287,8 +298,7 @@ export const formatKnowledgeUploadSource = commandHelpers.formatKnowledgeUploadS
 export const isLikelyLocalPath = commandHelpers.isLikelyLocalPath;
 export const stripChatUploadPrefix = commandHelpers.stripChatUploadPrefix;
 export const resolveKnowledgeDownloadOutputDir = commandHelpers.resolveKnowledgeDownloadOutputDir;
-export const buildSuggestedSlug = commandHelpers.buildSuggestedSlug;
-export const ensureUniqueSlugs = commandHelpers.ensureUniqueSlugs;
+export const buildKnowledgeResource = commandHelpers.buildKnowledgeResource;
 export const deriveKnowledgeRemotePath = commandHelpers.deriveKnowledgeRemotePath;
 export const deriveOkfBundleRelativePath = commandHelpers.deriveOkfBundleRelativePath;
 export const createKnowledgeIngestResult = commandHelpers.createKnowledgeIngestResult;
@@ -757,19 +767,37 @@ export async function collectKnowledgeSources(
       limit: 100,
     });
 
-  const initialPrefix = options.okfBundle && uploadPrefix && !uploadPrefix.endsWith("/")
-    ? `${uploadPrefix}/`
-    : uploadPrefix || undefined;
-  let uploads = await listUploadsForPrefix(initialPrefix);
-  deps.signal?.throwIfAborted();
-  let { skipped, uploadTargets } = classifyListedUploadsForKnowledge(uploads, options.okfBundle);
+  const listKnowledgeUploads = async (prefix: string, toUploadPath = (path: string) => path) => {
+    const list = async (pathPrefix?: string) => {
+      const uploads = await listUploadsForPrefix(pathPrefix);
+      deps.signal?.throwIfAborted();
+      return classifyListedUploadsForKnowledge(
+        uploads.map((item) => ({ ...item, path: toUploadPath(item.path) })),
+        options.okfBundle,
+      );
+    };
+    const listed = await list(
+      options.okfBundle && prefix && !prefix.endsWith("/") ? `${prefix}/` : prefix || undefined,
+    );
+    if (
+      listed.uploadTargets.length || listed.skipped.length || !prefix || prefix.endsWith("/")
+    ) return listed;
+    return await list(`${prefix}/`);
+  };
 
-  if (
-    !uploadTargets.length && skipped.length === 0 && uploadPrefix && !uploadPrefix.endsWith("/")
-  ) {
-    uploads = await listUploadsForPrefix(`${uploadPrefix}/`);
-    deps.signal?.throwIfAborted();
-    ({ skipped, uploadTargets } = classifyListedUploadsForKnowledge(uploads, options.okfBundle));
+  let { skipped, uploadTargets } = await listKnowledgeUploads(uploadPrefix);
+
+  // `uploads/<prefix>` also names `<prefix>` in the upload store; see downloadKnowledgeUpload.
+  const storePrefix = uploadPrefix === "uploads"
+    ? ""
+    : uploadPrefix.startsWith("uploads/")
+    ? uploadPrefix.slice("uploads/".length)
+    : undefined;
+  if (!uploadTargets.length && skipped.length === 0 && storePrefix !== undefined) {
+    ({ skipped, uploadTargets } = await listKnowledgeUploads(
+      storePrefix,
+      (path) => `uploads/${path}`,
+    ));
   }
 
   if (!uploadTargets.length && skipped.length === 0) {
@@ -802,6 +830,12 @@ export async function collectKnowledgeSources(
   );
 }
 
+const MAX_PATH_CLAIM_ATTEMPTS = 3;
+
+function isConflict(error: unknown): boolean {
+  return !!error && typeof error === "object" && "status" in error && error.status === 409;
+}
+
 export async function ingestResolvedSources(
   sources: KnowledgeSource[],
   options: KnowledgeIngestExecutionOptions,
@@ -815,8 +849,21 @@ export async function ingestResolvedSources(
       localPath: string,
       metadata?: Record<string, unknown>,
       storageKind?: "binary",
+      expected?: RemoteFileWriteExpectation,
     ) => Promise<PublishedFileReceipt>;
     destinationBranch?: string;
+    /** Resolves a source's current canonical document in the selected writable scope. */
+    findRemoteKnowledgeSource?: (input: {
+      rootPath: string;
+      resource: string;
+      legacySource: string;
+      sourceKey: string;
+    }) => Promise<{ path: string; versionId: string } | undefined>;
+    listRemoteKnowledgeSuffixPaths?: (stem: string) => Promise<ReadonlySet<string> | undefined>;
+    /** Reads a remote knowledge file, or `undefined` when it does not exist. */
+    readRemoteKnowledgeFile?: (
+      remotePath: string,
+    ) => Promise<{ content: string; versionId?: string } | undefined>;
     indexKnowledgeDocument?: (
       input: IndexKnowledgeDocumentInput,
     ) => Promise<CanonicalKnowledgeIndexReceipt>;
@@ -827,11 +874,14 @@ export async function ingestResolvedSources(
   ingested: KnowledgeIngestFileResult[];
   failed: KnowledgeIngestFailedFileResult[];
 }> {
+  const allocationSession = new KnowledgeAllocationSession();
   validateOkfBundleOptions(options);
   if (options.slug && sources.length !== 1) {
     throw new Error("--slug can only be used with a single explicit source.");
   }
 
+  const rootPath = normalizeKnowledgeInputPath(options.knowledgePath).replace(/\/+$/, "");
+  const canonicalRoot = rootPath === "knowledge" || rootPath.startsWith("knowledge/");
   const okfRelativePaths = buildOkfBundleRelativePaths(sources, options);
   const okfCompanionPaths = options.okfBundle && options.path
     ? await collectReferencedOkfCompanionPaths(sources, options.path)
@@ -847,11 +897,21 @@ export async function ingestResolvedSources(
       } else hasBinaryCompanion = true;
     }
   }
-  const slugs = options.slug ? [options.slug] : ensureUniqueSlugs(sources);
+  const parserSourceFields = (source: KnowledgeSource) => {
+    const identity = commandHelpers.buildKnowledgeIngestIdentity(source);
+    return {
+      slug: options.slug,
+      sourceName: commandHelpers.buildKnowledgeSourceFileName(source),
+      resource: canonicalRoot ? identity.resource : commandHelpers.buildKnowledgeResource(source),
+      sourceKey: identity.sourceKey,
+      sourceKind: source.kind,
+      sourceReference: buildSourceReference(source),
+    };
+  };
   const preflightParsers = new Map<KnowledgeSource, KnowledgeParserResult>();
   if (options.okfBundle && hasBinaryCompanion) {
     // Validate the complete bundle before committing any immutable absent-only asset.
-    for (const [index, source] of sources.entries()) {
+    for (const source of sources) {
       deps.signal?.throwIfAborted();
       preflightParsers.set(
         source,
@@ -859,13 +919,12 @@ export async function ingestResolvedSources(
           filePath: source.localPath,
           outputDir: deps.outputDir,
           description: options.description,
-          slug: slugs[index],
-          sourceReference: buildSourceReference(source),
+          ...parserSourceFields(source),
           okfRelativePath: okfRelativePaths.get(source),
           ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
             ? { okfRole: "companion" as const }
             : {}),
-        }, { signal: deps.signal }),
+        }, { signal: deps.signal, allocationSession, projectDir: options.projectDir }),
       );
     }
   }
@@ -903,7 +962,8 @@ export async function ingestResolvedSources(
 
   for (const [index, source] of sources.entries()) {
     deps.signal?.throwIfAborted();
-    const sourceReference = buildSourceReference(source);
+    const parserFields = parserSourceFields(source);
+    const { sourceReference, resource, sourceKey } = parserFields;
 
     const sourceName = buildKnowledgeSourceName(source);
     const sourceType = classifyKnowledgeSourceType(sourceName);
@@ -931,7 +991,9 @@ export async function ingestResolvedSources(
       });
       const eventLogger = deps.eventLogger;
       const parserDeps = {
+        allocationSession,
         signal: deps.signal,
+        projectDir: options.projectDir,
         ...(eventLogger
           ? {
             onProgress: (event: DocumentExtractionProgressEvent) => {
@@ -948,8 +1010,7 @@ export async function ingestResolvedSources(
         filePath: source.localPath,
         outputDir: deps.outputDir,
         description: options.description,
-        slug: slugs[index],
-        sourceReference,
+        ...parserFields,
         okfRelativePath: okfRelativePaths.get(source),
         ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
           ? { okfRole: "companion" as const }
@@ -958,7 +1019,7 @@ export async function ingestResolvedSources(
       deps.signal?.throwIfAborted();
     } catch (error) {
       deps.signal?.throwIfAborted();
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorMessage(error);
       recordSourceFailure(source, sourceReference, index, message, "parser_error");
       continue;
     }
@@ -967,22 +1028,95 @@ export async function ingestResolvedSources(
     let failureReason: KnowledgeIngestFailureReason = "upload_error";
     try {
       const okfRelativePath = okfRelativePaths.get(source);
-      const remotePath = okfRelativePath === undefined
+      // A pinned --slug and OKF bundle paths are exact; derived names must not overwrite another source.
+      const claimsPath = okfRelativePath === undefined && !options.slug;
+      const parserRemotePath = okfRelativePath === undefined
         ? deriveKnowledgeRemotePath(
           parser.sandbox_output_path,
           deps.outputDir,
           options.knowledgePath,
         )
         : deriveOkfBundleRemotePath(okfRelativePath, options.knowledgePath);
+      const derivedRemotePath = claimsPath && !canonicalRoot
+        ? `${rootPath}/${await commandHelpers.buildCustomKnowledgeSlug(source)}.md`
+        : parserRemotePath;
+      // Preserve a custom destination recovered by the local ownership index.
+      // Remote claiming still verifies its source key and current version.
+      const preferredRemotePath = !claimsPath
+        ? undefined
+        : !canonicalRoot
+        ? parserRemotePath
+        : parser.preferred_slug
+        ? deriveKnowledgeRemotePath(
+          join(deps.outputDir, `${parser.preferred_slug}.md`),
+          deps.outputDir,
+          options.knowledgePath,
+        )
+        : undefined;
       const uploadMetadata = options.okfBundle
         ? buildOkfBundleUploadMetadata(options.knowledgePath)
         : undefined;
-      const uploaded = await deps.uploadKnowledgeFile(
-        remotePath,
-        parser.sandbox_output_path,
-        uploadMetadata,
-        parser.storage_kind,
-      );
+      const legacySource = sourceReference;
+      const findSource = claimsPath && canonicalRoot ? deps.findRemoteKnowledgeSource : undefined;
+      const currentSource = await findSource?.({ rootPath, resource, legacySource, sourceKey });
+      const newSourcePath = findSource && !currentSource
+        ? `${rootPath}/source-${await computeHash(sourceKey)}.md`
+        : undefined;
+      if (
+        currentSource &&
+        (normalizeKnowledgeInputPath(currentSource.path) !== currentSource.path ||
+          !currentSource.path.startsWith(`${rootPath}/`) ||
+          !currentSource.path.toLowerCase().endsWith(".md"))
+      ) {
+        throw new Error("Source lookup returned a path outside the requested Markdown scope");
+      }
+      let remotePath = derivedRemotePath;
+      let uploaded: PublishedFileReceipt | undefined;
+      const absenceConflicts = new Map<string, unknown>();
+      for (let attempt = 1; !uploaded; attempt += 1) {
+        const claim = currentSource
+          ? { remotePath: currentSource.path, expected: { versionId: currentSource.versionId } }
+          : newSourcePath
+          ? { remotePath: newSourcePath, expected: { absent: true as const } }
+          : claimsPath
+          ? await commandHelpers.claimGeneratedKnowledgePath({
+            remotePath: derivedRemotePath,
+            preferredRemotePath,
+            resource,
+            legacySource,
+            sourceKey,
+            sourceKind: source.kind,
+            scanSuffixGaps: !canonicalRoot,
+            customSource: canonicalRoot ? undefined : source,
+            listSuffixPaths: deps.listRemoteKnowledgeSuffixPaths,
+            absenceConflicts,
+            readRemoteFile: deps.readRemoteKnowledgeFile,
+          })
+          : { remotePath: derivedRemotePath };
+        remotePath = claim.remotePath;
+        try {
+          uploaded = await deps.uploadKnowledgeFile(
+            remotePath,
+            parser.sandbox_output_path,
+            uploadMetadata,
+            parser.storage_kind,
+            claim.expected,
+          );
+        } catch (error) {
+          // Another source took a free path after it was read: choose again. A conflict on
+          // this source's own document means a newer write won, so it must not be overwritten.
+          if (
+            newSourcePath || !claim.expected || !("absent" in claim.expected) ||
+            attempt >= MAX_PATH_CLAIM_ATTEMPTS || !isConflict(error)
+          ) {
+            throw error;
+          }
+          absenceConflicts.set(remotePath, error);
+        }
+      }
+      if (remotePath !== parserRemotePath) {
+        parser = { ...parser, slug: basename(remotePath).replace(/\.md$/i, "") };
+      }
       published = uploaded;
       deps.signal?.throwIfAborted();
 
@@ -1045,7 +1179,7 @@ export async function ingestResolvedSources(
       );
     } catch (error) {
       deps.signal?.throwIfAborted();
-      const message = error instanceof Error ? error.message : String(error);
+      const message = getErrorMessage(error);
       recordSourceFailure(source, sourceReference, index, message, failureReason, published);
     }
   }
@@ -1056,7 +1190,16 @@ export async function ingestResolvedSources(
   };
 }
 
-export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
+/** Process effects of {@link knowledgeCommand} that a test replaces. */
+export interface KnowledgeCommandDeps {
+  /** Exits with the given code once the printed result has left the process. */
+  exitAfterOutput?: (code: number) => Promise<void>;
+}
+
+export async function knowledgeCommand(
+  args: ParsedArgs,
+  deps: KnowledgeCommandDeps = {},
+): Promise<void> {
   const subcommand = typeof args._[1] === "string" ? args._[1] : undefined;
 
   if (!subcommand || subcommand === "help") {
@@ -1064,12 +1207,17 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
     return;
   }
 
+  // Set once the run result is reported, so the exit follows the span and the cleanup.
+  let ingestExitCode = 0;
+
   await withSpan("cli.command.knowledge", async () => {
     switch (subcommand) {
       case "ingest": {
         const options = parseArgsOrThrow(parseKnowledgeIngestArgs, "knowledge ingest", args);
-        let config = await resolveConfigWithAuth(options.projectDir);
-        if (options.projectSlug) config = { ...config, projectSlug: options.projectSlug };
+        const config = await resolveLinkedProjectConfigWithAuth(
+          options.projectDir,
+          options.projectSlug,
+        );
 
         const client = createApiClient(config);
         const outputDir = options.outputDir ?? await defaultOutputRoot();
@@ -1091,7 +1239,11 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
             downloadUploads: (uploadPaths) =>
               Promise.all(
                 uploadPaths.map((uploadPath) =>
-                  downloadUploadToFile(client, config.projectSlug, uploadPath, downloadOutputDir)
+                  commandHelpers.downloadKnowledgeUpload(
+                    uploadPath,
+                    (path) =>
+                      downloadUploadToFile(client, config.projectSlug, path, downloadOutputDir),
+                  )
                 ),
               ),
           });
@@ -1118,6 +1270,24 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
             projectSlug: config.projectSlug,
             outputDir,
             runParser: runKnowledgeParser,
+            findRemoteKnowledgeSource: (source) =>
+              commandHelpers.findRemoteKnowledgeIngestSource({
+                ...source,
+                client,
+                projectSlug: config.projectSlug,
+                branch: options.branch,
+              }),
+            listRemoteKnowledgeSuffixPaths: (stem) =>
+              commandHelpers.listRemoteKnowledgeSuffixPaths({
+                client,
+                projectSlug: config.projectSlug,
+                branch: options.branch,
+                stem,
+              }),
+            readRemoteKnowledgeFile: (remotePath) =>
+              readRemoteFileIfExists(client, config.projectSlug, remotePath, {
+                branch: options.branch,
+              }),
             eventLogger,
             indexKnowledgeDocument: (indexInput) =>
               runWithVeryfrontCloudContextAsync({
@@ -1126,7 +1296,7 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
                 projectSlug: config.projectSlug,
                 serviceLayer: "cloud",
               }, () => indexKnowledgeDocument(indexInput)),
-            uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind) =>
+            uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
               storageKind === "binary"
                 ? putBinaryKnowledgeAsset({
                   client,
@@ -1146,6 +1316,7 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
                     branch: options.branch,
                   },
                   metadata,
+                  expected,
                 ),
           });
           const runResult = buildKnowledgeIngestRunResult({
@@ -1168,32 +1339,7 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
           });
 
           await writeRunResultIfConfigured(runResult);
-
-          if (options.json) {
-            printJson(runResult);
-            return;
-          }
-
-          for (const result of runResult.ingested) {
-            if (!options.quiet) {
-              cliLogger.info(`Ingested ${result.source} -> ${result.remotePath}`);
-              cliLogger.info(`  ${result.summary}`);
-            }
-          }
-
-          for (const skipped of runResult.skipped) {
-            if (!options.quiet) {
-              cliLogger.warn(`Skipped ${skipped.source}`);
-              cliLogger.warn(`  ${skipped.message}`);
-            }
-          }
-
-          for (const failure of runResult.failed) {
-            if (!options.quiet) {
-              cliLogger.error(`Failed ${failure.source}`);
-              cliLogger.error(`  ${failure.message}`);
-            }
-          }
+          ingestExitCode = reportKnowledgeIngestRunResult(runResult, options);
         } catch (error) {
           eventLogger?.error("Knowledge ingest failed", {
             phase: "failed",
@@ -1214,4 +1360,10 @@ export async function knowledgeCommand(args: ParsedArgs): Promise<void> {
         showKnowledgeUsage();
     }
   });
+
+  // The exit waits for the printed result: a consumer that reads it through a
+  // pipe must receive all of it.
+  if (ingestExitCode !== 0) {
+    await (deps.exitAfterOutput ?? exitProcessAfterOutput)(ingestExitCode);
+  }
 }

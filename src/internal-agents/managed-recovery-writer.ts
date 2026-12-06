@@ -95,8 +95,17 @@ function hasExactRecoveryModelCapture(
   capture: AgentRunModelCallCaptureReceipt | undefined,
   admission: NonNullable<ReturnType<typeof getVerifiedControlPlaneRecoveryAdmission>>,
   receipt: Awaited<ReturnType<RecoveryEventAppend>>,
+  event: Extract<AgentRunEvent, { type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" }>,
 ): boolean {
   if (!capture) return false;
+  if ("kind" in event && event.kind === "embedding") {
+    if (
+      !("kind" in capture) || capture.kind !== "embedding" ||
+      capture.requestSha256 !== event.embedding.requestSha256
+    ) {
+      return false;
+    }
+  } else if ("kind" in capture) return false;
   return capture.projectId === admission.identity.projectId &&
     capture.runId === admission.identity.canonicalRunId &&
     capture.eventId === String(receipt.eventId);
@@ -553,7 +562,7 @@ export async function createManagedRecoveryWriter(input: {
         if (event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED") return;
         const capture = filterPrivateArray(receipt.modelCaptures ?? [], (value) =>
           value.modelCallId === event.modelCallId)[0];
-        if (!hasExactRecoveryModelCapture(capture, admission, receipt)) {
+        if (!hasExactRecoveryModelCapture(capture, admission, receipt, event)) {
           throw new Error("Recovery model context lacks its exact authenticated capture receipt");
         }
         return capture;

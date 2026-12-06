@@ -207,8 +207,8 @@ export interface EffectiveHeapLimitInput {
  * `DENO_V8_FLAGS` only describe a limit the runtime may silently ignore:
  * `deno compile` binaries have shipped without applying `DENO_V8_FLAGS`,
  * aborting at V8's ~2048MB default while the env string claimed 4096MB —
- * which made pressure eviction mathematically unreachable
- * (veryfront-issue-inbox#269). When the runtime limit cannot be read, an
+ * which made pressure eviction mathematically unreachable.
+ * When the runtime limit cannot be read, an
  * env-derived limit is therefore clamped to the V8 default so eviction
  * still fires before the real ceiling.
  */

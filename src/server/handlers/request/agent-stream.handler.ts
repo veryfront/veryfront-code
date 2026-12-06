@@ -1,3 +1,5 @@
+import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import { INITIALIZATION_ERROR } from "#veryfront/errors";
 import {
   type CachedSourceObservation,
   observeCachedSource,
@@ -30,7 +32,10 @@ import {
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
 import { isTerminalRunToolName } from "#veryfront/agent/runtime/terminal-run-control.ts";
-import { resolveHostOwnedSourceApiBaseUrl } from "#veryfront/config/host-api-base.ts";
+import {
+  requireHostPrivateApiHttps,
+  resolveHostOwnedSourceApiBaseUrl,
+} from "#veryfront/config/host-api-base.ts";
 import {
   createLivePlatformMcpSource,
   createPlatformMcpCatalogSource,
@@ -68,6 +73,7 @@ import {
 } from "#veryfront/cache/verified-api-credential-context.ts";
 import {
   createRuntimeAgentStreamResponse,
+  registerRuntimeChildRunAuthority,
   registerRuntimeInferenceCredential,
   registerRuntimeManualPause,
   type RuntimeAgentStreamExecutionDeps,
@@ -113,11 +119,15 @@ import {
 } from "#veryfront/internal-agents/request-body.ts";
 import {
   AgentRunAlreadyExistsError,
+  AgentRunSessionManager,
   agentRunSessionManager,
 } from "#veryfront/internal-agents/session-manager.ts";
 import {
   buildRuntimeAgentControlPlaneStreamRequestFromInvocation,
+  parseInvocationOwnData,
   parseRuntimeAgentRunInvocationValue,
+  RuntimeAgentIngressCredentialConflictError,
+  type RuntimeAgentIngressCredentials,
 } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import {
   getInternalAgentStreamRequestSchema,
@@ -153,7 +163,10 @@ import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-
 import { isServerShuttingDown } from "../../shutdown-state.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { terminalRoute } from "#veryfront/agent/conversation/terminal-route.ts";
-import { resolveVeryfrontApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
+import {
+  resolveVeryfrontApiBaseUrlFromHostEnv,
+  resolveVeryfrontInferenceApiBaseUrlFromHostEnv,
+} from "#veryfront/platform/cloud/resolver.ts";
 import { serverLogger } from "#veryfront/utils";
 import {
   EnvironmentVariableCache,
@@ -185,17 +198,36 @@ import {
   INGRESS_RUN_STOP_TOKEN_HEADER,
   INGRESS_RUN_TERMINAL_TOKEN_HEADER,
   readIngressCredential,
+  readInvocationIngressCredentials,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
 import { MultiProjectFSAdapter } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { runWithoutRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import {
+  type HostedKnowledgeSourceScope,
+  runWithHostedKnowledgeSource,
+} from "#veryfront/knowledge/hosted-source-scope.ts";
+import { createSourceReleaseKnowledgeLister } from "#veryfront/knowledge/source-release-files.ts";
 import type {
   SourceSnapshotFingerprintOptions,
   SourceSnapshotFreshnessOptions,
 } from "#veryfront/platform/adapters/base.ts";
 import { createRunScopedProviderReplayCheckpointPersister } from "#veryfront/internal-agents/provider-replay-checkpoint-persister.ts";
 import { getAgentRuntimeMarkdownDiscoveryPaths } from "#veryfront/discovery/project-discovery-config.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
+import {
+  type AdmittedDispatch,
+  cancelBody,
+  claimAccountAgentDispatchAdmission,
+  type ClaimRunAdmission,
+  type DeadlineGuard,
+  ownFunction,
+  requireAdmittedDispatch,
+  sameProjectId,
+  servesAccountAgentProtocolV2,
+} from "./account-agent-protocol.ts";
 
 export interface AgentStreamHandlerDeps
   extends RuntimeAgentDiscoveryDeps, RuntimeAgentStreamExecutionDeps {
@@ -208,6 +240,7 @@ export interface AgentStreamHandlerDeps
   verifyRunTerminalToken?: (
     input: { token: string; projectId: string; runId: string },
   ) => Promise<boolean>;
+  claimRunAdmission?: ClaimRunAdmission;
 }
 
 type AgentSourceTargetIdentity = Pick<
@@ -258,6 +291,32 @@ const FSAdapterWrapperPrototype = FSAdapterWrapper.prototype;
 const FSAdapterWrapperRunWithContext = FSAdapterWrapperPrototype.runWithContext;
 const MultiProjectFSAdapterPrototype = MultiProjectFSAdapter.prototype;
 const MultiProjectFSAdapterRunWithContext = MultiProjectFSAdapterPrototype.runWithContext;
+const SessionManagerPrototype = AgentRunSessionManager.prototype;
+const SessionManagerCancelRun = SessionManagerPrototype.cancelRun;
+
+/**
+ * Bind run cancellation before project code runs. The host session manager
+ * uses its class method captured at load, so a project that replaces
+ * `cancelRun` on the shared instance cannot keep a run alive past its deadline.
+ */
+export function captureRunCanceller(
+  sessionManager: AgentStreamHandlerDeps["sessionManager"],
+): (runId: string) => void {
+  if (
+    IntrinsicReflectApply(ObjectPrototypeIsPrototypeOf, SessionManagerPrototype, [sessionManager])
+  ) {
+    return (runId) => {
+      IntrinsicReflectApply(SessionManagerCancelRun, sessionManager, [runId]);
+    };
+  }
+  const cancelRun = sessionManager.cancelRun;
+  return (runId) => {
+    IntrinsicReflectApply(cancelRun, sessionManager, [runId]);
+  };
+}
+
+/** The shared manager's canceller, bound at load before any project code runs. */
+const cancelSharedManagerRun = captureRunCanceller(agentRunSessionManager);
 
 /** VeryfrontError.cause is `unknown` and is often a plain string. */
 function describeErrorCause(cause: unknown): string | undefined {
@@ -723,6 +782,8 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   captureProgrammaticPlatformSource?: (source: RemoteToolSource) => void;
   terminalAuthority?: { token: string; runId: string } | null;
   fileWriterToken?: string | null;
+  /** The verified dispatched run the writer token was issued for, never model arguments. */
+  fileWriterRunId?: string | null;
   /** Retain the created platform source so the caller releases its sessions after the run. */
   ownRemoteToolSource?: (source: RemoteToolSource) => RemoteToolSource;
 }): Promise<Agent> {
@@ -750,6 +811,11 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   const apiUrl = input.fileWriterToken
     ? resolveHostOwnedSourceApiBaseUrl()
     : resolveVeryfrontApiBaseUrlFromHostEnv();
+  // The writer binds to the dispatched run whether or not a terminal authority
+  // exists. Two run identities that disagree leave it unbound.
+  const writerRunId = input.fileWriterRunId || input.terminalAuthority?.runId;
+  const writerRunIsBound = !!writerRunId &&
+    (!input.terminalAuthority || input.terminalAuthority.runId === writerRunId);
   const createdPlatformSource = createRunPlatformToolSource(
     {
       id: VERYFRONT_API_MCP_SOURCE_ID,
@@ -758,7 +824,14 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     },
     input.terminalAuthority ?? null,
     undefined,
-    input.fileWriterToken ? { apiBaseUrl: apiUrl, token: input.fileWriterToken } : null,
+    input.fileWriterToken
+      ? {
+        apiBaseUrl: apiUrl,
+        token: input.fileWriterToken,
+        // Only the dispatched run's own project calls carry its writer authority.
+        ...(writerRunIsBound ? { runId: writerRunId, projectId: input.projectId } : {}),
+      }
+      : null,
   );
   const platformRemoteToolSource = input.ownRemoteToolSource?.(createdPlatformSource) ??
     createdPlatformSource;
@@ -1127,7 +1200,14 @@ function knownAgentStreamFailureResponse(
     return builder.json({ error: error.message }, 409);
   }
 
-  if (error instanceof Error && error.name === "ZodError") {
+  if (error instanceof BrokerIngressError) {
+    return builder.json({ error: error.errorCode }, error.status);
+  }
+
+  if (
+    (error instanceof Error && error.name === "ZodError") ||
+    error instanceof RuntimeAgentIngressCredentialConflictError
+  ) {
     return builder.json({ error: "Invalid internal agent stream request" }, 400);
   }
 
@@ -1155,6 +1235,58 @@ function registerAgentStreamRuntimeCredentials(
       }),
     );
   }
+}
+
+/**
+ * A delegated agent runs as a child of this run only when the control plane
+ * verified the request and the run's terminal capability for the project the
+ * agent executes in. Without that binding the run starts no child runs.
+ */
+function registerAgentStreamChildRunAuthority(
+  runtimeInput: RuntimeRunAgentInput,
+  binding: {
+    verifiedClaims: Awaited<ReturnType<typeof verifyControlPlaneRequest>>;
+    parentRunId: string | undefined;
+    projectId: string | null;
+    authToken: string | undefined;
+    terminalToken: string | null;
+  },
+): void {
+  if (
+    !binding.verifiedClaims || !binding.parentRunId || !binding.projectId || !binding.authToken ||
+    !binding.terminalToken
+  ) {
+    // Presence only: none of these values may reach a log.
+    logger.debug("Run has no child run binding; delegate calls will be refused", {
+      verifiedRequest: Boolean(binding.verifiedClaims),
+      hasParentRunId: Boolean(binding.parentRunId),
+      hasProjectId: Boolean(binding.projectId),
+      hasAuthToken: Boolean(binding.authToken),
+      hasTerminalToken: Boolean(binding.terminalToken),
+    });
+    return;
+  }
+  // Both origins come from host configuration, never from request or project input.
+  // Child run requests go to the run API; the child's model calls go to the origin
+  // this run's own model calls use, which a host can configure separately.
+  let apiUrl: string;
+  try {
+    apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+  } catch (error) {
+    // The run's credentials do not leave for this origin, so it starts no child runs.
+    logger.warn("Run API origin is not usable for child runs; delegate calls will be refused", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  registerRuntimeChildRunAuthority(runtimeInput, {
+    apiUrl,
+    inferenceApiUrl: resolveVeryfrontInferenceApiBaseUrlFromHostEnv(),
+    projectId: binding.projectId,
+    parentRunId: binding.parentRunId,
+    authToken: binding.authToken,
+    terminalToken: binding.terminalToken,
+  });
 }
 
 function assertDiscoveredSourceFingerprint(expected: string, actual: string): void {
@@ -1480,12 +1612,22 @@ function setResponseHeaders(
   return result;
 }
 
-function parseAgentStreamPayload(rawPayload: unknown): InternalAgentStreamRequest {
-  const invocation = parseRuntimeAgentRunInvocationValue(rawPayload);
-  return IntrinsicReflectApply(
-    TrustedInternalAgentStreamRequestParse,
-    TrustedInternalAgentStreamRequestSchema,
-    [buildRuntimeAgentControlPlaneStreamRequestFromInvocation(invocation)],
+function parseAgentStreamPayload(
+  rawPayload: unknown,
+  ingressCredentials: RuntimeAgentIngressCredentials,
+): InternalAgentStreamRequest {
+  // A header credential takes the place of its body field, so every later
+  // reader of `payload.credentials` sees the resolved value.
+  const invocation = parseRuntimeAgentRunInvocationValue(rawPayload, ingressCredentials);
+  // The stream request carries the invocation fields, so it is read the same way.
+  return parseInvocationOwnData(
+    buildRuntimeAgentControlPlaneStreamRequestFromInvocation(invocation),
+    (input) =>
+      IntrinsicReflectApply(
+        TrustedInternalAgentStreamRequestParse,
+        TrustedInternalAgentStreamRequestSchema,
+        [input],
+      ) as InternalAgentStreamRequest,
   );
 }
 
@@ -1511,6 +1653,36 @@ function resolveIngressSourceCredentials(payload: InternalAgentStreamRequest, ct
     ? payload.credentials?.sourceAuthToken || ""
     : apiAuthToken;
   return { apiAuthToken, sourceAuthToken };
+}
+
+/**
+ * A shared account agent executes in the consuming project, but its knowledge
+ * is part of its pinned source release. Only the framework knowledge tool
+ * reads it, with the source credential that can read nothing but that release.
+ *
+ * @internal Exported for tests.
+ */
+export function sharedAgentKnowledgeSource(
+  payload: InternalAgentStreamRequest,
+  sourceAuthToken: string,
+): HostedKnowledgeSourceScope | undefined {
+  const source = payload.agentSource;
+  // The signed definition's own selection caps every source read; without it
+  // nothing is bound and the tool keeps reading the consuming project.
+  const knowledge = payload.agentConfig?.knowledge;
+  if (!payload.sourceProject || !payload.agentEntrypoint || !sourceAuthToken) return undefined;
+  if (source.type === "branch" || knowledge === undefined) return undefined;
+  return {
+    releaseId: source.releaseId,
+    knowledge,
+    listKnowledgeFiles: createSourceReleaseKnowledgeLister({
+      projectId: payload.sourceProject.projectId,
+      projectSlug: payload.sourceProject.projectSlug,
+      releaseId: source.releaseId,
+      authToken: sourceAuthToken,
+      apiUrl: resolveHostOwnedSourceApiBaseUrl(),
+    }),
+  };
 }
 
 function buildIngressSourceContext(
@@ -1593,8 +1765,13 @@ export class AgentStreamHandler extends BaseHandler {
     ],
   };
 
+  readonly #cancelRun: (runId: string) => void;
+
   constructor(private readonly deps: AgentStreamHandlerDeps = defaultDeps) {
     super();
+    this.#cancelRun = deps.sessionManager === agentRunSessionManager
+      ? cancelSharedManagerRun
+      : captureRunCanceller(deps.sessionManager);
   }
 
   private withAgentSourceContext<T>(
@@ -1639,6 +1816,9 @@ export class AgentStreamHandler extends BaseHandler {
     // released when its response ends, or here if no response takes them over.
     const platformSources = createRemoteToolSourceOwner();
     let platformSourcesReleaseDeferred = false;
+    // Work the deadline cut off keeps its sources until it settles.
+    let racedWorkPending = false;
+    let deadlineGuard: DeadlineGuard | undefined;
     const releasePlatformSources = () => {
       platformSources.dispose().catch((cleanupError: unknown) => {
         logger.warn("Platform MCP session cleanup failed", {
@@ -1652,11 +1832,15 @@ export class AgentStreamHandler extends BaseHandler {
 
     try {
       const pathRunId = getPathRunId(new URL(req.url).pathname);
+      const ingressCredentials = readInvocationIngressCredentials(req);
       const rawBody = await readInternalAgentRequestBody(
         req,
         INTERNAL_AGENT_STREAM_MAX_BODY_BYTES,
       );
-      const payload = parseAgentStreamPayload(IntrinsicReflectApply(JsonParse, JSON, [rawBody]));
+      const payload = parseAgentStreamPayload(
+        IntrinsicReflectApply(JsonParse, JSON, [rawBody]),
+        ingressCredentials,
+      );
       if (!pathRunId || pathRunId !== payload.runId) {
         return this.respond(builder.json({ error: "CONTROL_PLANE_RUN_ID_MISMATCH" }, 400));
       }
@@ -1719,9 +1903,83 @@ export class AgentStreamHandler extends BaseHandler {
         })()
         : undefined;
       assertNamedSourceCredential(payload, apiAuthToken);
+      // Protocol version 2: consume the single-use dispatch admission while the
+      // event cursor still equals the API's acknowledged position, before any
+      // discovery, tool or model call.
+      // A same-project publication carries only its exact entrypoint. Managed
+      // recovery is admitted by its own recovery claim, not this one.
+      // Branch runs that select an exact entrypoint are not publications.
+      // The protocol is decided for the project this dispatch was authenticated
+      // for, the one the capabilities report answered: a shared agent's source,
+      // not the consuming project that executes the run.
+      const isPublicationDispatch = payload.sourceProject !== undefined ||
+        (payload.agentEntrypoint !== undefined && payload.agentSource.type !== "branch");
+      const cancelStartedRun = this.#cancelRun;
+      let admittedDispatch: AdmittedDispatch | undefined;
+      if (
+        isPublicationDispatch && !payload.managedRecoveryAdmission &&
+        servesAccountAgentProtocolV2(ctx, ctx.projectId)
+      ) {
+        admittedDispatch = requireAdmittedDispatch(
+          await claimAccountAgentDispatchAdmission({
+            // The run's credentials go only to the host-owned API, never to an
+            // address a project environment file supplied.
+            apiUrl: resolveHostOwnedSourceApiBaseUrl(),
+            authToken: payload.credentials?.authToken ?? "",
+            terminalToken,
+            projectId: terminalProjectId,
+            runId: payload.runId,
+            sourceIsBranch: payload.agentSource.type === "branch",
+            crossProjectWithoutInference: payload.sourceProject !== undefined &&
+              !sameProjectId(terminalProjectId, payload.sourceProject.projectId) &&
+              !payload.credentials?.inferenceAuthToken,
+            crossProjectWithoutSource: payload.sourceProject !== undefined &&
+              !sameProjectId(terminalProjectId, payload.sourceProject.projectId) &&
+              !sourceAuthToken,
+            persistence: projectEventPersistence,
+            deadlineAt: payload.effectiveDeadlineAt,
+            signal: req.signal,
+            claim: ownFunction<ClaimRunAdmission>(this.deps, "claimRunAdmission"),
+          }),
+        );
+        // From admission on, the signed deadline cancels the run and aborts
+        // preparation, even while config or discovery never settles.
+        // The control-plane request ending stops preparation the same way.
+        deadlineGuard = admittedDispatch.armDeadline(
+          () => cancelStartedRun(payload.runId),
+          req.signal,
+        );
+      }
+      const preparationSignal = deadlineGuard
+        ? joinPrivateAbortSignals(req.signal, deadlineGuard.signal)
+        : req.signal;
+      // A module already evaluating cannot be interrupted. Every later import,
+      // registry commit and execution step asserts the guard, and the abandoned
+      // work keeps its resources until it settles.
+      const discardResponse = (response: Response) => {
+        try {
+          cancelBody(response);
+        } catch (error) {
+          logger.warn("Unused agent stream response could not be cancelled", {
+            runId: payload.runId,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+        }
+      };
+      const raceDeadline = (work: Promise<HandlerResult>): Promise<HandlerResult> => {
+        if (!deadlineGuard) return work;
+        racedWorkPending = true;
+        return deadlineGuard.race(work, (result, dropped) => {
+          racedWorkPending = false;
+          if (!dropped) return;
+          if (result?.response) discardResponse(result.response);
+          releasePlatformSources();
+        });
+      };
       // Shared execution receives the control plane's run-bound invocation
       // credential for the consuming project. The source credential only reads
-      // its pinned release and is never used for runtime tools or inference.
+      // its pinned release: agent source, and the framework knowledge tool's
+      // reads of that release. Project tools and inference never receive it.
       // Legacy requests keep their user credential within framework API calls.
       // The process host token is never combined with request-selected tenant
       // identity, so it is not a fallback here either. The platform MCP tool
@@ -1766,6 +2024,10 @@ export class AgentStreamHandler extends BaseHandler {
         pendingRecovery = { runId: payload.runId, session: reservedRecovery };
       }
       const assertRecoveryActive = async () => {
+        // An admitted publication must still be inside its signed deadline
+        // at every startup step until execution begins.
+        admittedDispatch?.assertBeforeDeadline();
+        deadlineGuard?.assertActive();
         reservedRecovery?.signal.throwIfAborted();
         await reservedRecovery?.lifetime.assertCurrent();
         reservedRecovery?.signal.throwIfAborted();
@@ -1826,7 +2088,19 @@ export class AgentStreamHandler extends BaseHandler {
       ) =>
       async () => {
         await assertRecoveryActive();
-        await this.deps.ensureProjectDiscovery(projectScopedContext, assertRecoveryActive);
+        const discovery = payload.agentEntrypoint
+          ? await this.deps.ensureProjectDiscovery(projectScopedContext, assertRecoveryActive, {
+            agentEntrypoint: payload.agentEntrypoint,
+          })
+          : await this.deps.ensureProjectDiscovery(projectScopedContext, assertRecoveryActive);
+        if (
+          payload.agentEntrypoint &&
+          (discovery.agentEntrypointErrors ?? discovery.errors).length > 0
+        ) {
+          throw INITIALIZATION_ERROR.create({
+            detail: "The selected agent source could not be loaded",
+          });
+        }
         await assertRecoveryActive();
         if (requestSourceFingerprint !== undefined) {
           const discoverySourceFingerprint = await requireAgentSourceSnapshotFingerprint(
@@ -1838,7 +2112,9 @@ export class AgentStreamHandler extends BaseHandler {
         }
 
         await assertRecoveryActive();
-        const agent = this.deps.getAgent(payload.agentId);
+        const agent = payload.agentEntrypoint
+          ? discovery.agents.get(payload.agentId)
+          : this.deps.getAgent(payload.agentId);
         if (!agent) {
           logger.warn("Internal agent stream request referenced unknown agent", {
             runId: payload.runId,
@@ -1881,7 +2157,8 @@ export class AgentStreamHandler extends BaseHandler {
         const persistProviderReplayCheckpoint = this.deps
           .createRunScopedProviderReplayCheckpointPersister?.({
             apiUrl: veryfrontApiUrl,
-            runId: runtimeInput.runId,
+            // The append route takes only the canonical run UUID, not the public id.
+            runId: projectEventPersistence?.canonicalRunId ?? currentRunId ?? runtimeInput.runId,
             runEventAppendToken,
           });
         const localTools = this.deps.getLocalTools?.(runtimeBaseAgent.id);
@@ -1902,6 +2179,8 @@ export class AgentStreamHandler extends BaseHandler {
           // The API binds the terminal token to the signed run-bound credential,
           // never to the host proxy token this source would otherwise fall back to.
           fileWriterToken: payload.credentials?.authToken ? runEventAppendToken : null,
+          // The signed request's subject is this run; the writer follows it.
+          fileWriterRunId: payload.runId,
           terminalAuthority: terminalToken && payload.credentials?.authToken
             ? { token: terminalToken, runId: payload.runId }
             : null,
@@ -1940,14 +2219,23 @@ export class AgentStreamHandler extends BaseHandler {
         registerAgentStreamRuntimeCredentials(runtimeInput, payload, verifiedClaims, pauseToken);
         const sandboxProjectId = executionProject?.projectId ??
           projectScopedContext.projectId ?? null;
+        const runIdBindsToolAuthorization = bindsAuthoredToolRun({
+          currentRunId,
+          terminalProjectId,
+          sandboxProjectId,
+        });
+        registerAgentStreamChildRunAuthority(runtimeInput, {
+          verifiedClaims,
+          parentRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
+          projectId: sandboxProjectId,
+          authToken: payload.credentials?.authToken,
+          terminalToken,
+        });
         const runAgentStream = () =>
           createRuntimeAgentStreamResponse(runtimeInput, runtimeAgent, {
             ...this.deps,
-            runIdBindsToolAuthorization: bindsAuthoredToolRun({
-              currentRunId,
-              terminalProjectId,
-              sandboxProjectId,
-            }),
+            runIdBindsToolAuthorization,
+            verifiedRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
             localTools,
             providerReplayCheckpoints,
             persistProviderReplayCheckpoint,
@@ -1989,38 +2277,52 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        let response = withResponseCleanup(
-          await executeStream(),
-          releasePlatformSources,
-          req.signal,
-        );
-        if (isSuccessfulAgentEventStream(response)) {
-          response = setResponseHeaders(response, [
-            [RUNTIME_ID_HEADER, runtimeIdentity.id],
-            [RUNTIME_NAME_HEADER, runtimeNameHeader],
-            [RUNTIME_MODE_HEADER, runtimeIdentity.mode],
-          ]);
+        const started = !payload.sourceProject && runtimeBaseAgent.config.knowledge === true
+          ? await runWithVerifiedHostedKnowledge(verifiedClaims, executeStream)
+          : await executeStream();
+        let response = started;
+        try {
+          // A deadline cancellation that landed before the run was registered
+          // is repeated once the run exists; the guard then lives with the body.
+          deadlineGuard?.repeatCancellation();
+          response = withResponseCleanup(started, releasePlatformSources, req.signal);
+          if (deadlineGuard) {
+            const guard = deadlineGuard;
+            response = withResponseCleanup(response, () => guard.stop(), req.signal);
+          }
+          if (isSuccessfulAgentEventStream(response)) {
+            response = setResponseHeaders(response, [
+              [RUNTIME_ID_HEADER, runtimeIdentity.id],
+              [RUNTIME_NAME_HEADER, runtimeNameHeader],
+              [RUNTIME_MODE_HEADER, runtimeIdentity.mode],
+            ]);
+          }
+          logger.info("Internal agent stream response created", {
+            runId: payload.runId,
+            threadId: payload.threadId,
+            agentId: payload.agentId,
+            projectId: projectScopedContext.projectId,
+            projectSlug: projectScopedContext.projectSlug,
+          });
+          const runtimeOwnerInvokeUrl = await this.deps.resolveRuntimeOwnerInvokeUrl?.(req) ??
+            null;
+          const responseWithOwner = runtimeOwnerInvokeUrl
+            ? setResponseHeaders(response, [[
+              RUNTIME_OWNER_INVOKE_URL_HEADER,
+              runtimeOwnerInvokeUrl,
+            ]])
+            : response;
+          // The response body now owns the release and the deadline guard.
+          platformSourcesReleaseDeferred = true;
+          return this.respond(
+            applyBuilderHeaders(responseWithOwner, builder.headers),
+          );
+        } catch (error) {
+          // No caller receives this run's response, so stop what was started.
+          if (isSuccessfulAgentEventStream(started)) cancelStartedRun(payload.runId);
+          discardResponse(response);
+          throw error;
         }
-        logger.info("Internal agent stream response created", {
-          runId: payload.runId,
-          threadId: payload.threadId,
-          agentId: payload.agentId,
-          projectId: projectScopedContext.projectId,
-          projectSlug: projectScopedContext.projectSlug,
-        });
-        const runtimeOwnerInvokeUrl = await this.deps.resolveRuntimeOwnerInvokeUrl?.(req) ??
-          null;
-        const responseWithOwner = runtimeOwnerInvokeUrl
-          ? setResponseHeaders(response, [[
-            RUNTIME_OWNER_INVOKE_URL_HEADER,
-            runtimeOwnerInvokeUrl,
-          ]])
-          : response;
-        // The response body now owns the release.
-        platformSourcesReleaseDeferred = true;
-        return this.respond(
-          applyBuilderHeaders(responseWithOwner, builder.headers),
-        );
       };
 
       let sharedRegistryScope: string | null = null;
@@ -2031,7 +2333,9 @@ export class AgentStreamHandler extends BaseHandler {
           () =>
             runWithVerifiedCacheApiCredential(verifiedClaims, async () => {
               await assertRecoveryActive();
-              if (payload.sourceProject) sharedRegistryScope = tryGetRegistryScopeId();
+              if (payload.sourceProject || payload.agentEntrypoint) {
+                sharedRegistryScope = tryGetRegistryScopeId();
+              }
               // Resolved before the config load because hosted evaluation binds
               // config to the same environment the run will execute with.
               const envVarsForAgent = payload.sourceProject ? {} : await (
@@ -2052,7 +2356,7 @@ export class AgentStreamHandler extends BaseHandler {
                     : {}),
                 },
                 sourceAuthToken,
-                req.signal,
+                preparationSignal,
               );
               await assertRecoveryActive();
               const guardedSourceConfig = payload.agentSource.type === "branch"
@@ -2113,7 +2417,9 @@ export class AgentStreamHandler extends BaseHandler {
               };
               const executeInAgentSourceContext = async () => {
                 await assertRecoveryActive();
-                if (payload.sourceProject) sharedRegistryScope = tryGetRegistryScopeId();
+                if (payload.sourceProject || payload.agentEntrypoint) {
+                  sharedRegistryScope = tryGetRegistryScopeId();
+                }
                 const sourceIntegrationPolicy = (
                   this.deps.normalizeSourceIntegrationPolicy ?? normalizeSourceIntegrationPolicy
                 )(sourceConfig.integrations);
@@ -2150,49 +2456,63 @@ export class AgentStreamHandler extends BaseHandler {
               )();
             }),
         );
-      if (!payload.sourceProject || !executionProject) return await runWithAgentSourceContext();
+      const runWithInvocationCleanup = async () => {
+        const cleanup = () => {
+          if (!sharedRegistryScope) return;
+          const retired = sharedRegistryScope;
+          sharedRegistryScope = null;
+          clearProjectDiscoveryCacheForScope(retired);
+          clearTranspileCacheForNamespace(retired);
+          clearRegistryScope(retired);
+        };
+        try {
+          const result = await runWithAgentSourceContext();
+          if (!result.response) {
+            cleanup();
+            return result;
+          }
+          return { ...result, response: withResponseCleanup(result.response, cleanup, req.signal) };
+        } catch (error) {
+          cleanup();
+          throw error;
+        }
+      };
+      if (!payload.sourceProject || !executionProject) {
+        return await raceDeadline(
+          payload.agentEntrypoint
+            ? runWithRegistryScopeNamespace(
+              createInvocationNamespace(),
+              runWithInvocationCleanup,
+            )
+            : runWithAgentSourceContext(),
+        );
+      }
       // Evaluated modules may capture credentials or environment values. Never
       // reuse ordinary source-project closures or another invocation's closures.
-      return await runWithRegistryScopeNamespace(
+      const runInExecutionProject = () =>
+        runWithRuntimeRequestContext({
+          projectId: executionProject.projectId,
+          projectSlug: executionProject.projectSlug,
+          token: projectRuntimeToken,
+          productionMode: executionProject.runtimeTargetKind === "environment",
+          branch: executionProject.runtimeTargetBranchName ?? null,
+          environmentName: executionProject.runtimeTargetEnvironmentName ?? null,
+        }, () => runWithProjectEnv({}, runWithInvocationCleanup));
+      const knowledgeSource = sharedAgentKnowledgeSource(payload, sourceAuthToken);
+      return await raceDeadline(runWithRegistryScopeNamespace(
         createInvocationNamespace(),
         () =>
-          runWithRuntimeRequestContext({
-            projectId: executionProject.projectId,
-            projectSlug: executionProject.projectSlug,
-            token: projectRuntimeToken,
-            productionMode: executionProject.runtimeTargetKind === "environment",
-            branch: executionProject.runtimeTargetBranchName ?? null,
-            environmentName: executionProject.runtimeTargetEnvironmentName ?? null,
-          }, () =>
-            runWithProjectEnv({}, async () => {
-              const cleanup = () => {
-                if (!sharedRegistryScope) return;
-                const retired = sharedRegistryScope;
-                sharedRegistryScope = null;
-                clearProjectDiscoveryCacheForScope(retired);
-                clearTranspileCacheForNamespace(retired);
-                clearRegistryScope(retired);
-              };
-              try {
-                const result = await runWithAgentSourceContext();
-                if (!result.response) {
-                  cleanup();
-                  return result;
-                }
-                return {
-                  ...result,
-                  response: withResponseCleanup(result.response, cleanup, req.signal),
-                };
-              } catch (error) {
-                cleanup();
-                throw error;
-              }
-            })),
-      );
+          knowledgeSource
+            ? runWithHostedKnowledgeSource(knowledgeSource, runInExecutionProject)
+            : runInExecutionProject(),
+      ));
     } catch (error_) {
       return this.respondToStreamFailure(error_, req, ctx, builder);
     } finally {
-      if (!platformSourcesReleaseDeferred) releasePlatformSources();
+      if (!platformSourcesReleaseDeferred) {
+        if (!racedWorkPending) releasePlatformSources();
+        deadlineGuard?.stop();
+      }
       if (pendingRecovery) {
         const { runId, session } = pendingRecovery;
         this.deps.sessionManager.cancelRun(runId, session.signal);

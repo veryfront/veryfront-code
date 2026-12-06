@@ -1,3 +1,4 @@
+import { registerHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import {
   hasTrustedHostToolProvenance,
   markTrustedHostToolProvenance,
@@ -109,6 +110,7 @@ function runtimeModel(): ModelRuntime {
 function fixture(
   options: {
     owner?: HostedExecutorSessionOptions["request"]["owner"];
+    executionProfile?: "project-tools";
     completeStream?: boolean;
     skipModelRequest?: boolean;
     runtimeObservationStepId?: string;
@@ -133,6 +135,7 @@ function fixture(
     invocationId: crypto.randomUUID(),
     owner: fixtureOwner,
     source,
+    ...(options.executionProfile ? { executionProfile: options.executionProfile } : {}),
     requestedAt: now,
     prepareDeadlineAt: now + 10_000,
     hardDeadlineAt: now + (options.hardDeadlineMs ?? 60_000),
@@ -177,6 +180,7 @@ function fixture(
         invocationId: request.invocationId,
         owner: fixtureOwner,
         source,
+        ...(options.executionProfile ? { executionProfile: options.executionProfile } : {}),
         generation,
         brokerInstanceId: "broker-test",
       },
@@ -1242,6 +1246,45 @@ describe("managed executor broker", () => {
     }
   });
 
+  for (const globalSource of [false, true]) {
+    it(`derives steering from trusted source ownership (global: ${globalSource})`, async () => {
+      const f = fixture({
+        owner: globalSource ? { scopeKind: "global", serviceName: "global-test-service" } : owner,
+      });
+      f.input.installation.grant.execution.projectId = "22222222-2222-4222-8222-222222222222";
+      f.input.installation.grant.execution.branchId = "execution-branch";
+      f.input.installation.capabilities.projectSteering = "steering";
+      const seen: unknown[] = [];
+      f.input.state.prepareProjectSteering = (input) => {
+        seen.push({
+          projectId: input.projectId,
+          branchId: input.branchId,
+          releaseId: input.releaseId,
+        });
+        return Promise.resolve({ agent: input.definition });
+      };
+      f.input.state.refreshProjectSteering = () => "Source instructions";
+      const broker = createManagedExecutorBroker({ maxActive: 1 });
+      const runtime = await broker.start(f.input);
+      try {
+        runtime.accept({ kind: "execution" });
+        await f.peer!.request(executorStateOperations.prepareProjectSteering, {
+          capabilityId: "steering",
+          definition: { id: "coder", name: "Coder", description: "Codes", instructions: "Work" },
+        });
+        assertEquals(seen, [{
+          projectId: globalSource ? "22222222-2222-4222-8222-222222222222" : owner.projectId,
+          branchId: globalSource ? "execution-branch" : undefined,
+          releaseId: globalSource ? undefined : source.releaseId,
+        }]);
+      } finally {
+        await runtime.close();
+        await broker.shutdown();
+        await broker.settled;
+      }
+    });
+  }
+
   for (const selectOtherModel of [false, true]) {
     it(`authorizes only the selected model's effective provider tools for steering (${selectOtherModel})`, async () => {
       const otherModelId = "veryfront-cloud/anthropic/synthetic";
@@ -1717,9 +1760,21 @@ function trustedFixture(
     owner,
     projectId: owner.projectId,
   },
-  agentOptions: { knowledge?: true } = {},
+  agentOptions: {
+    knowledge?: true;
+    approval?: true;
+    executionProfile?: "project-tools";
+    sourceIntegrationPolicy?:
+      import("#veryfront/integrations/source-policy.ts").SourceIntegrationPolicyManifest;
+    withoutSourcePolicy?: boolean;
+  } = {},
 ) {
-  const f = fixture({ owner: scope.owner, allocationLifetimeMs: 120_000, hardDeadlineMs: 120_000 });
+  const f = fixture({
+    owner: scope.owner,
+    executionProfile: agentOptions.executionProfile,
+    allocationLifetimeMs: 120_000,
+    hardDeadlineMs: 120_000,
+  });
   const privateMarker = "synthetic-private-broker-runtime";
   const steeringEntered = Promise.withResolvers<void>();
   configureCanonical(f.input, () => Promise.resolve(), () => {});
@@ -1793,6 +1848,7 @@ function trustedFixture(
   let peer: ReturnType<typeof createExecutorChannel> | undefined;
   let peerCleanup: Promise<void> = Promise.resolve();
   let installedProjectMode = false;
+  let installedAgentEntrypoint: { path: string } | undefined;
   f.input.session.connectTransport = ({ binding }) => {
     const decoder = new TextDecoder();
     const outbound = new TransformStream<Uint8Array, Uint8Array>({
@@ -1808,8 +1864,10 @@ function trustedFixture(
       artifact: { version: 1, owner: scope.owner, source, root: "project" },
       async install(input, signal, context) {
         installedProjectMode = input.mode === "project-tools";
+        installedAgentEntrypoint = input.agentEntrypoint;
         const registered = tool({
           id: "inspect",
+          ...(agentOptions.approval ? { approval: {} } : {}),
           description: "Inspect an approved argument",
           inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
           execute: (args, call) => {
@@ -1824,6 +1882,8 @@ function trustedFixture(
           binding,
           source,
           projectDir: "/synthetic-project",
+          defaultAgentId: input.context.agentId,
+          agentEntrypoint: input.agentEntrypoint,
           signal,
           backend: {
             load: () =>
@@ -1851,14 +1911,22 @@ function trustedFixture(
                 webhooks: new Map(),
                 evals: new Map(),
                 errors: [],
-                sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+                sourceIntegrationPolicy: agentOptions.sourceIntegrationPolicy ??
+                  { schemaVersion: 1, mode: "unrestricted" },
               }),
             cleanup: () => Promise.resolve(),
           },
         });
         const runtime = await createExecutorProjectToolRuntime({
           input,
-          discovery,
+          discovery: agentOptions.withoutSourcePolicy
+            ? {
+              ...discovery,
+              operations: new Map(
+                [...discovery.operations].filter(([name]) => name !== "project.source-policy"),
+              ),
+            }
+            : discovery,
           signal,
           deadline: context.deadline,
         });
@@ -1900,6 +1968,9 @@ function trustedFixture(
     },
     get executions() {
       return executions;
+    },
+    get installedAgentEntrypoint() {
+      return installedAgentEntrypoint;
     },
     get projectWire() {
       return projectWire;
@@ -2092,6 +2163,48 @@ describe("broker-local trusted runtime", () => {
     assertEquals(required, true);
   });
 
+  for (const approved of [false, true]) {
+    it(`carries private approval across trusted preparation without a bearer on project wire (approve: ${approved})`, async () => {
+      const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+        approval: true,
+      });
+      let requests = 0;
+      registerHostedToolApprovalCapability(f.input, {
+        runId: "run-1",
+        apiUrl: "https://approval.example.test",
+        authToken: "synthetic-private-approval-token",
+        fetch: ((_url, init) => {
+          assertEquals(f.executions, 0, "Approval request must precede authored Tool execution");
+          requests++;
+          assertEquals(
+            new Headers(init?.headers).get("authorization"),
+            "Bearer synthetic-private-approval-token",
+          );
+          if (!approved) {
+            return Promise.reject(new Error("synthetic approval transport unavailable"));
+          }
+          const body = JSON.parse(String(init?.body));
+          return Promise.resolve(
+            Response.json({
+              ...body,
+              input_request_id: crypto.randomUUID(),
+              status: "submitted",
+              response: {
+                values: { decision: "approve" },
+                actor: { type: "human", id: "checker" },
+              },
+            }, { status: 201 }),
+          );
+        }) as typeof fetch,
+      });
+      const approvalChunks = await drainTrustedFixture(f);
+      assertEquals(requests, 1, JSON.stringify(approvalChunks));
+      assertEquals(f.executions, approved ? 1 : 0);
+      assertEquals(f.projectWire.includes("synthetic-private-approval-token"), false);
+      assertEquals(f.projectWire.includes("requestToolApproval"), false);
+    });
+  }
+
   it("carries approved identity and current skill availability across both channel hops", async () => {
     const observed: ToolExecutionContext[] = [];
     const f = trustedFixture(undefined, false, async (_args, call) => {
@@ -2116,64 +2229,71 @@ describe("broker-local trusted runtime", () => {
     assert(f.projectWire.includes('"projectContext"'));
   });
 
-  it("uses broker-owned credentials for managed hosted knowledge without sending them to the project executor", async () => {
-    const requestedUrls: string[] = [];
-    const authorizationHeaders: string[] = [];
-    const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
-      knowledge: true,
-    });
-    assert(f.input.trustedRuntime);
-    f.input.trustedRuntime.projectToolNames = [];
-    f.input.trustedRuntime.hostedKnowledgeAuthToken = "broker-knowledge-token";
-    f.input.installation.grant.allowedToolNames = ["veryfront__search_knowledge"];
-    f.input.installation.grant.execution.branchId = "feature-x";
-    f.input.tools.catalog = new Map([["veryfront__search_knowledge", {}]]);
-    f.input.model.resolver = () =>
-      scriptedModel([
-        {
-          toolCalls: [{
-            id: "knowledge-call",
-            name: "veryfront__search_knowledge",
-            input: { query: "managed needle" },
-          }],
+  for (const separateExecutionProject of [false, true]) {
+    it(`uses source knowledge without exposing credentials (separate execution: ${separateExecutionProject})`, async () => {
+      const requestedUrls: string[] = [];
+      const authorizationHeaders: string[] = [];
+      const f = trustedFixture(undefined, false, undefined, undefined, {
+        owner,
+        projectId: separateExecutionProject
+          ? "22222222-2222-4222-8222-222222222222"
+          : owner.projectId,
+      }, {
+        knowledge: true,
+      });
+      assert(f.input.trustedRuntime);
+      f.input.trustedRuntime.projectToolNames = [];
+      f.input.trustedRuntime.hostedKnowledgeAuthToken = "broker-knowledge-token";
+      f.input.installation.grant.allowedToolNames = ["veryfront__search_knowledge"];
+      f.input.installation.grant.execution.branchId = "feature-x";
+      f.input.tools.catalog = new Map([["veryfront__search_knowledge", {}]]);
+      f.input.model.resolver = () =>
+        scriptedModel([
+          {
+            toolCalls: [{
+              id: "knowledge-call",
+              name: "veryfront__search_knowledge",
+              input: { query: "managed needle" },
+            }],
+          },
+          { text: "done" },
+        ], { only: "stream" });
+
+      await runWithKnowledgeApiTransport(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          requestedUrls.push(request.url);
+          authorizationHeaders.push(request.headers.get("authorization") ?? "");
+          return Response.json({
+            data: [{
+              id: "file-1",
+              version_id: "version-1",
+              path: "knowledge/support.md",
+              content: "Managed hosted knowledge needle.",
+              type: "file",
+              size: 32,
+              updated_at: "2026-01-01T00:00:00.000Z",
+            }],
+            page_info: { self: null, first: null, next: null, prev: null },
+          });
         },
-        { text: "done" },
-      ], { only: "stream" });
+        async () => {
+          const events = await drainTrustedFixture(f);
+          assert(events.some((event) => event.type === "finish"));
+        },
+      );
 
-    await runWithKnowledgeApiTransport(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const request = input instanceof Request ? input : new Request(input, init);
-        requestedUrls.push(request.url);
-        authorizationHeaders.push(request.headers.get("authorization") ?? "");
-        return Response.json({
-          data: [{
-            id: "file-1",
-            version_id: "version-1",
-            path: "knowledge/support.md",
-            content: "Managed hosted knowledge needle.",
-            type: "file",
-            size: 32,
-            updated_at: "2026-01-01T00:00:00.000Z",
-          }],
-          page_info: { self: null, first: null, next: null, prev: null },
-        });
-      },
-      async () => {
-        const events = await drainTrustedFixture(f);
-        assert(events.some((event) => event.type === "finish"));
-      },
-    );
-
-    assertEquals(f.executions, 0);
-    assertEquals(authorizationHeaders, ["Bearer broker-knowledge-token"]);
-    assertEquals(requestedUrls.length, 1);
-    assertStringIncludes(
-      requestedUrls[0] ?? "",
-      `/projects/${owner.projectId}/releases/release-test/files`,
-    );
-    assertEquals(f.projectWire.includes("broker-knowledge-token"), false);
-    assertEquals(f.projectWire.includes('"authToken"'), false);
-  });
+      assertEquals(f.executions, 0);
+      assertEquals(authorizationHeaders, ["Bearer broker-knowledge-token"]);
+      assertEquals(requestedUrls.length, 1);
+      assertStringIncludes(
+        requestedUrls[0] ?? "",
+        `/projects/${owner.projectId}/releases/release-test/files`,
+      );
+      assertEquals(f.projectWire.includes("broker-knowledge-token"), false);
+      assertEquals(f.projectWire.includes('"authToken"'), false);
+    });
+  }
 
   it("fails closed for managed hosted knowledge without a broker-owned credential", async () => {
     let requests = 0;
@@ -2444,6 +2564,20 @@ describe("broker-local trusted runtime", () => {
       await broker.settled;
     }
   });
+  for (const name of ["ungranted", "inspect"]) {
+    it(`refuses caller tool selection without remote authority for ${name}`, async () => {
+      const f = trustedFixture();
+      Object.assign(f.input.trustedRuntime, { callerToolNames: [name] });
+      const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+      try {
+        await assertRejects(() => broker.start(f.input), TypeError, "admitted remote authority");
+        assertEquals(f.calls, []);
+      } finally {
+        await broker.shutdown();
+        await broker.settled;
+      }
+    });
+  }
   it("rejects project tool authority outside the normalized grant before allocation", async () => {
     const f = trustedFixture();
     Object.assign(f.input, {
@@ -2541,4 +2675,261 @@ describe("broker-local trusted runtime", () => {
     await f.peerCleanup;
     assertEquals(broker.active, 0);
   });
+});
+
+it("trusted broker preserves the selected source in the authenticated project-tools installation", async () => {
+  const f = trustedFixture();
+  f.input.installation.agentEntrypoint = { path: "agents/selected.ts" };
+  await drainTrustedFixture(f);
+  assertEquals(f.installedAgentEntrypoint, { path: "agents/selected.ts" });
+});
+
+function preparedSourceInput(f: ReturnType<typeof trustedFixture>) {
+  const execution = f.input.installation.grant.execution;
+  assert(execution.kind === "canonical");
+  return {
+    session: f.input.session,
+    installation: {
+      version: 1 as const,
+      mode: "project-tools" as const,
+      owner: f.input.installation.owner,
+      source: f.input.installation.source,
+      root: "project" as const,
+      context: {
+        agentId: f.input.installation.grant.agentId,
+        projectId: execution.projectId,
+        runId: execution.runId,
+        ...(execution.userId === undefined ? {} : { userId: execution.userId }),
+        ...(execution.projectSlug === undefined ? {} : { projectSlug: execution.projectSlug }),
+        ...(execution.branchId === undefined ? {} : { branch: execution.branchId }),
+      },
+      ...(f.input.installation.agentEntrypoint
+        ? { agentEntrypoint: f.input.installation.agentEntrypoint }
+        : {}),
+      allowedToolNames: f.input.trustedRuntime.projectToolNames,
+      maxCalls: f.input.tools.maxCalls,
+      maxConcurrent: f.input.tools.maxConcurrent,
+      limits: f.input.tools.limits,
+    },
+  };
+}
+Deno.test("prepared source discovery and execution share one allocation and single-use broker authority", async () => {
+  const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+    executionProfile: "project-tools",
+  });
+  const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+  const other = createTrustedManagedExecutorBroker({ maxActive: 1 });
+  let runtime: Awaited<ReturnType<typeof broker.start>> | undefined;
+  try {
+    const prepared = await broker.prepareSource(preparedSourceInput(f));
+    assertEquals(prepared.definition.id, "coder");
+    assertEquals(broker.active, 1);
+    assertEquals(f.model.calls.length, 0);
+    assertEquals(f.hostCalls, 0);
+    assertEquals(f.executions, 0);
+    f.input.preparedSource = { ...prepared.capability };
+    await assertRejects(
+      () => broker.start(f.input),
+      TypeError,
+      "Source preparation is unavailable",
+    );
+    f.input.preparedSource = prepared.capability;
+    await assertRejects(() => other.start(f.input), TypeError, "Source preparation is unavailable");
+    prepared.definition.model = "foreign-mutation";
+    runtime = await broker.start(f.input);
+    assertEquals(runtime.definition.model === "foreign-mutation", false);
+    assertEquals(f.calls.filter((call) => call === "allocate").length, 1);
+    await assertRejects(
+      () => broker.start(f.input),
+      TypeError,
+      "Source preparation is unavailable",
+    );
+    runtime.accept({ kind: "execution" });
+    const stream = await runtime.agent.stream({
+      messages: [{
+        id: "user",
+        role: "user",
+        parts: [{ type: "text", text: "Complete the task" }],
+        timestamp: 1,
+      }],
+      abortSignal: new AbortController().signal,
+    });
+    const chunks = await Array.fromAsync(stream.toUIMessageStream());
+    assert(chunks.length > 0);
+    assertEquals(f.executions, 1);
+  } finally {
+    await runtime?.close("completed");
+    await broker.shutdown();
+    await other.shutdown();
+    await broker.settled;
+    await other.settled;
+    await f.peerCleanup;
+  }
+});
+Deno.test("prepared source rejects widened tool authority and retires its allocation", async () => {
+  const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+    executionProfile: "project-tools",
+  });
+  const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+  try {
+    const prepared = await broker.prepareSource(preparedSourceInput(f));
+    f.input.preparedSource = prepared.capability;
+    f.input.tools.maxCalls++;
+    await assertRejects(
+      () => broker.start(f.input),
+      TypeError,
+      "Prepared project-tool authority cannot change",
+    );
+    await prepared.settled;
+    assertEquals(broker.active, 0);
+    assertEquals(f.calls.filter((call) => call === "allocate").length, 1);
+    assertEquals(f.model.calls.length, 0);
+  } finally {
+    await broker.shutdown();
+    await broker.settled;
+    await f.peerCleanup;
+  }
+});
+Deno.test("prepared source cannot move to a different request or survive explicit close", async () => {
+  for (const mode of ["request", "closed"] as const) {
+    const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+      executionProfile: "project-tools",
+    });
+    const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+    try {
+      const prepared = await broker.prepareSource(preparedSourceInput(f));
+      f.input.preparedSource = prepared.capability;
+      if (mode === "request") {
+        f.input.session = {
+          ...f.input.session,
+          request: { ...f.input.session.request, invocationId: crypto.randomUUID() },
+        };
+      } else await prepared.close();
+      await assertRejects(() => broker.start(f.input), TypeError);
+      await prepared.settled;
+      assertEquals(broker.active, 0);
+      assertEquals(f.model.calls.length, 0);
+    } finally {
+      await broker.shutdown();
+      await broker.settled;
+      await f.peerCleanup;
+    }
+  }
+});
+
+Deno.test("source preparation rejects non-project profiles and snapshots image identity before discovery", async () => {
+  const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+    executionProfile: "project-tools",
+  });
+  const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+  const raw = createManagedExecutorBroker({ maxActive: 1 });
+  try {
+    const input = preparedSourceInput(f);
+    await assertRejects(
+      () =>
+        broker.prepareSource({
+          ...input,
+          session: {
+            ...input.session,
+            request: { ...input.session.request, executionProfile: "http" },
+          },
+        }),
+      TypeError,
+    );
+    await assertRejects(() => raw.prepareSource(input), TypeError);
+    assertEquals(f.calls.length, 0);
+    const opening = broker.prepareSource(input);
+    input.session.expectedImage = "registry.test/changed@sha256:" + "b".repeat(64);
+    const prepared = await opening;
+    f.input.preparedSource = prepared.capability;
+    await assertRejects(
+      () => broker.start(f.input),
+      TypeError,
+      "Source preparation ownership cannot change",
+    );
+    await prepared.settled;
+    assertEquals(broker.active, 0);
+  } finally {
+    await broker.shutdown();
+    await raw.shutdown();
+    await broker.settled;
+    await raw.settled;
+    await f.peerCleanup;
+  }
+});
+
+Deno.test("prepared source retains pool admission until original policy work retires", async () => {
+  const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+    executionProfile: "project-tools",
+  });
+  const broker = createTrustedManagedExecutorBroker({ maxActive: 1, shutdownTimeoutMs: 5 });
+  const release = Promise.withResolvers<void>();
+  let work: Promise<void> | undefined;
+  try {
+    const prepared = await broker.prepareSource(preparedSourceInput(f));
+    work = prepared.runOwned(() => release.promise);
+    await broker.shutdown();
+    assertEquals(prepared.signal.aborted, true);
+    assertEquals(broker.active, 1);
+    assertEquals(f.model.calls.length, 0);
+    release.resolve();
+    await work;
+    await broker.settled;
+    assertEquals(broker.active, 0);
+  } finally {
+    release.resolve();
+    await work;
+    await broker.shutdown();
+    await broker.settled;
+    await f.peerCleanup;
+  }
+});
+
+Deno.test("prepared source policy can narrow but never be widened by host policy or returned metadata mutation", async () => {
+  const sourcePolicy = {
+    schemaVersion: 1 as const,
+    mode: "allowlist" as const,
+    integrations: { gmail: { allowedToolIds: ["read_email"] } },
+  };
+  const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+    executionProfile: "project-tools",
+    sourceIntegrationPolicy: sourcePolicy,
+  });
+  let observed: unknown;
+  const broker = createManagedExecutorBroker({ maxActive: 1 }, async (options) => {
+    observed = options.sourceIntegrationPolicy;
+    return await createTrustedManagedRuntime(options);
+  });
+  let runtime: Awaited<ReturnType<typeof broker.start>> | undefined;
+  try {
+    const prepared = await broker.prepareSource(preparedSourceInput(f));
+    assertEquals(prepared.sourceIntegrationPolicy, sourcePolicy);
+    if (prepared.sourceIntegrationPolicy.mode === "allowlist") {
+      delete (prepared.sourceIntegrationPolicy.integrations as Record<string, unknown>).gmail;
+    }
+    f.input.preparedSource = prepared.capability;
+    runtime = await broker.start(f.input);
+    assertEquals(observed, sourcePolicy);
+  } finally {
+    await runtime?.close();
+    await broker.shutdown();
+    await broker.settled;
+    await f.peerCleanup;
+  }
+});
+Deno.test("prepared source refuses an older executor without source-policy support", async () => {
+  const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+    executionProfile: "project-tools",
+    withoutSourcePolicy: true,
+  });
+  const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+  try {
+    await assertRejects(() => broker.prepareSource(preparedSourceInput(f)));
+    assertEquals(f.model.calls.length, 0);
+    assertEquals(f.hostCalls, 0);
+  } finally {
+    await broker.shutdown();
+    await broker.settled;
+    await f.peerCleanup;
+  }
 });

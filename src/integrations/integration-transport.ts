@@ -148,6 +148,8 @@ export async function dispatchIntegrationApiRequest(input: {
   signal: AbortSignal;
   method?: "GET" | "POST" | "DELETE";
   redirect?: "error";
+  /** Called once the host transport sends the request, after every pre-send check passed. */
+  onRequestDispatched?: () => void;
 }): Promise<Response> {
   const {
     requestUrl,
@@ -158,6 +160,7 @@ export async function dispatchIntegrationApiRequest(input: {
     signal,
     method = "POST",
     redirect,
+    onRequestDispatched,
   } = input;
   signal.throwIfAborted();
 
@@ -168,16 +171,19 @@ export async function dispatchIntegrationApiRequest(input: {
   //
   // Host-configured HTTP APIs may resolve to private addresses. The API-bound
   // transport admits only the approved origin and rejects redirects.
-  return await createVeryfrontApiOriginBoundOutboundFetch(requestUrl)(requestUrl, {
-    method,
-    ...(redirect ? { redirect } : {}),
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      ...(projectSlug ? { "x-veryfront-project-slug": projectSlug } : {}),
-      ...(expectedProjectId ? { "x-veryfront-expected-project-id": expectedProjectId } : {}),
+  return await createVeryfrontApiOriginBoundOutboundFetch(requestUrl, onRequestDispatched)(
+    requestUrl,
+    {
+      method,
+      ...(redirect ? { redirect } : {}),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        ...(projectSlug ? { "x-veryfront-project-slug": projectSlug } : {}),
+        ...(expectedProjectId ? { "x-veryfront-expected-project-id": expectedProjectId } : {}),
+      },
+      ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+      signal,
     },
-    ...(serializedBody !== undefined ? { body: serializedBody } : {}),
-    signal,
-  });
+  );
 }

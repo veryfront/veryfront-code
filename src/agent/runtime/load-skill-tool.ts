@@ -1,3 +1,4 @@
+import { getAlreadyLoadedSkillInstructions } from "#veryfront/skill/activation-result.ts";
 import { isFrameworkSkillBootstrapExecution } from "#veryfront/skill/loader-provenance.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
@@ -624,7 +625,7 @@ function buildAlreadyLoadedSkillResponse(
   const copied = copyLoadedSkillResponse(response);
   return {
     ...copied,
-    instructions: `Skill "${skillId}" is already loaded in this turn.`,
+    instructions: getAlreadyLoadedSkillInstructions(skillId),
   };
 }
 
@@ -2248,7 +2249,9 @@ export function createRuntimeLoadSkillTool(
       inputSchema: runtimeLoadSkillToolInputSchema,
       get inputSchemaJson() {
         // Keep refreshing the private reference-authorization scope on schema
-        // access (its side effect is relied upon), but advertise the STATIC
+        // access (its side effect is relied upon; the per-step catalog build also
+        // refreshes it through loader provenance, so wrappers that copy this
+        // schema as plain data stay safe), but advertise the STATIC
         // generic schema so the tool definition is byte-identical across projects
         // (shared cache prefix, RFC 0001). The runtime validation schema is
         // still used for `.parse()` validation at execution, so all runtime
@@ -2260,5 +2263,6 @@ export function createRuntimeLoadSkillTool(
       execute,
     },
     "operation",
+    { refreshAuthority: () => void refreshPrivateAuthorityScope() },
   );
 }

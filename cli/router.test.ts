@@ -1,11 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { COMMANDS } from "./help/command-definitions.ts";
 import { parseLoginMethod } from "./auth/utils.ts";
 import { classifyCliError, routeCommand, safeJsonErrorContext } from "./router.ts";
-import { INVALID_ARGUMENT, UNKNOWN_ERROR } from "veryfront/errors";
+import { AUTHENTICATION_REQUIRED, INVALID_ARGUMENT, UNKNOWN_ERROR } from "veryfront/errors";
 import { cliLogger, VERSION } from "./utils/index.ts";
 import { setJsonMode } from "./shared/json-output.ts";
 import { isInteractive, resetInteractiveMode } from "./shared/interactive.ts";
@@ -364,10 +365,14 @@ describe("cli/router helpers", () => {
     let infoMessages: string[];
     let consoleOutput: string[];
     let consoleErrorOutput: string[];
+    /** Every exit code requested, in order: a command's own exit comes first. */
+    let exitCodes: number[];
 
     function stubExit() {
+      exitCodes = [];
       // deno-lint-ignore no-explicit-any
       (Deno as any).exit = (code: number) => {
+        exitCodes.push(code ?? 0);
         throw new ExitSentinel(code ?? 0);
       };
     }
@@ -590,6 +595,73 @@ describe("cli/router helpers", () => {
       }
     });
 
+    for (const args of [{ _: ["deploy"], help: true }, { _: ["help", "deploy"] }]) {
+      it(`prints command help for ${JSON.stringify(args)} and exits 0`, async () => {
+        stubExit();
+        stubConsole();
+        try {
+          const code = await runAndCaptureExit(args as ParsedArgs);
+          assertEquals(code, 0);
+          assertStringIncludes(consoleOutput.join("\n"), "deploy");
+        } finally {
+          restoreAll();
+        }
+      });
+    }
+
+    it("reports an unknown JSON help topic from a help flag as a usage error", async () => {
+      stubExit();
+      stubConsole();
+      setJsonMode(true);
+      try {
+        const code = await runAndCaptureExit(
+          { _: ["does-not-exist"], help: true, json: true } as ParsedArgs,
+        );
+        assertEquals(code, 2);
+        const parsed = JSON.parse(consoleOutput[0]!);
+        assertEquals(parsed.success, false);
+        assertEquals(parsed.error.registrySlug, "unknown-command");
+      } finally {
+        restoreAll();
+      }
+    });
+
+    it("login with an explicit method and --json exits 2 with a usage error", async () => {
+      stubExit();
+      stubConsole();
+      setJsonMode(true);
+      try {
+        await runAndCaptureExit({ _: ["login"], github: true, json: true } as ParsedArgs);
+        assertEquals(exitCodes[0], 2);
+        const parsed = JSON.parse(consoleOutput[0]!);
+        assertEquals(parsed.command, "login");
+        assertEquals(parsed.error.code, "USAGE_ERROR");
+        assertEquals(
+          parsed.error.message,
+          "Explicit login methods are not supported with --json.",
+        );
+      } finally {
+        restoreAll();
+      }
+    });
+
+    for (const command of ["login", "logout"]) {
+      it(`${command} --provider explains the removal and exits 2`, async () => {
+        stubExit();
+        stubConsole();
+        try {
+          await runAndCaptureExit({ _: [command], provider: "openai" } as ParsedArgs);
+          assertEquals(exitCodes[0], 2);
+          assertStringIncludes(
+            consoleOutput.join("\n"),
+            "Set OPENAI_API_KEY in your environment or .env file instead.",
+          );
+        } finally {
+          restoreAll();
+        }
+      });
+    }
+
     it("reports unknown JSON help topics as usage errors", async () => {
       stubExit();
       stubConsole();
@@ -768,6 +840,8 @@ describe("cli/router helpers", () => {
       const environmentNames = [
         "VERYFRONT_API_URL",
         "VERYFRONT_API_TOKEN",
+        "VERYFRONT_API_TOKEN_FILE",
+        "VERYFRONT_API_KEY",
         "VERYFRONT_PROJECT_SLUG",
         "XDG_CONFIG_HOME",
       ] as const;
@@ -785,6 +859,8 @@ describe("cli/router helpers", () => {
         );
         Deno.env.delete("VERYFRONT_API_URL");
         Deno.env.delete("VERYFRONT_API_TOKEN");
+        Deno.env.delete("VERYFRONT_API_TOKEN_FILE");
+        Deno.env.delete("VERYFRONT_API_KEY");
         Deno.env.delete("VERYFRONT_PROJECT_SLUG");
         Deno.env.set("XDG_CONFIG_HOME", configHome);
         _resetEnvironmentConfig();
@@ -802,9 +878,69 @@ describe("cli/router helpers", () => {
         assertEquals(parsed.command, "schedule");
         assertEquals(parsed.error.code, "RUNTIME_ERROR");
         assertEquals(parsed.error.slug, "command-failed");
-        assertEquals(parsed.error.registrySlug, "unknown-error");
-        assertEquals(parsed.error.message, "Authentication required for this operation.");
+        assertEquals(parsed.error.registrySlug, "authentication-required");
+        assertEquals(
+          parsed.error.message,
+          `No Veryfront credential found. ${AUTHENTICATION_REQUIRED.suggestion}.`,
+        );
         assertEquals(consoleErrorOutput, []);
+      } finally {
+        for (const name of environmentNames) {
+          const value = originalEnvironment[name];
+          if (value === undefined) Deno.env.delete(name);
+          else Deno.env.set(name, value);
+        }
+        _resetEnvironmentConfig();
+        restoreAll();
+        await Deno.remove(projectDir, { recursive: true });
+        await Deno.remove(configHome, { recursive: true });
+      }
+    });
+
+    it("names the missing credential and its fix in terminal output", async () => {
+      const projectDir = await makeTempDirWithOptions({ prefix: "vf-human-auth-" });
+      const configHome = await makeTempDirWithOptions({ prefix: "vf-human-auth-config-" });
+      const environmentNames = [
+        "VERYFRONT_API_URL",
+        "VERYFRONT_API_TOKEN",
+        "VERYFRONT_API_TOKEN_FILE",
+        "VERYFRONT_API_KEY",
+        "VERYFRONT_PROJECT_SLUG",
+        "XDG_CONFIG_HOME",
+        "NO_COLOR",
+      ] as const;
+      const originalEnvironment = Object.fromEntries(
+        environmentNames.map((name) => [name, Deno.env.get(name)]),
+      ) as Record<(typeof environmentNames)[number], string | undefined>;
+
+      stubExit();
+      stubConsole();
+      try {
+        await Deno.writeTextFile(
+          `${projectDir}/veryfront.json`,
+          JSON.stringify({ projectSlug: "human-auth-project" }),
+        );
+        Deno.env.delete("VERYFRONT_API_URL");
+        Deno.env.delete("VERYFRONT_API_TOKEN");
+        Deno.env.delete("VERYFRONT_API_TOKEN_FILE");
+        Deno.env.delete("VERYFRONT_API_KEY");
+        Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+        Deno.env.set("XDG_CONFIG_HOME", configHome);
+        Deno.env.set("NO_COLOR", "1");
+        _resetEnvironmentConfig();
+
+        const code = await runAndCaptureExit({
+          _: ["schedule", "run", "process-job-submissions"],
+          "project-dir": projectDir,
+          remote: true,
+          "no-color": true,
+        } as ParsedArgs);
+        assertEquals(code, 1);
+        const output = consoleErrorOutput.join("\n");
+        assertStringIncludes(output, "[authentication-required] Authentication required");
+        assertStringIncludes(output, `Suggestion: ${AUTHENTICATION_REQUIRED.suggestion}`);
+        assertEquals(output.includes("unknown-error"), false);
+        assertEquals(output.includes("Check logs"), false);
       } finally {
         for (const name of environmentNames) {
           const value = originalEnvironment[name];

@@ -86,6 +86,7 @@ export const PROVIDER_EGRESS_DENY_NET = `--deny-net=${
 /** Provider credentials and endpoint overrides ordinary test lanes must not inherit. */
 export const PROVIDER_ENV_KEYS: readonly string[] = Object.freeze([
   "VERYFRONT_API_TOKEN",
+  "VERYFRONT_API_KEY",
   "VERYFRONT_API_BASE_URL",
   "VERYFRONT_API_URL",
   "VERYFRONT_PUBLIC_API_BASE_URL",
@@ -182,6 +183,8 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "cli/commands/dev/dev-output.integration.test.ts",
   "tests/integration/adapters/shell-adapter.test.ts",
   "tests/integration/cli/merge-preview.integration.test.ts",
+  "tests/integration/cli/knowledge-source-origin.test.ts",
+  "tests/integration/cli/knowledge-local-allocation.test.ts",
   "tests/integration/cli/studio-config.integration.test.ts",
   "tests/integration/cli/mcp/standalone-auth-scaffold.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",

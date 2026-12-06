@@ -1667,6 +1667,40 @@ describe("securityMiddleware", () => {
     );
   });
 
+  it("validates the user run after an active skill call that Anthropic keeps", async () => {
+    const middleware = securityMiddleware({ input: { blockedPatterns: [/^stop all work$/] } });
+    const context = createContext({
+      input: [
+        { id: "user-1", role: "user", parts: [{ type: "text", text: "load" }] },
+        {
+          id: "skill-call",
+          role: "assistant",
+          parts: [{ type: "tool-call", toolCallId: "load", toolName: "load_skill", args: {} }],
+        },
+        {
+          id: "skill-result",
+          role: "tool",
+          parts: [{
+            type: "tool-result",
+            toolCallId: "load",
+            toolName: "load_skill",
+            result: { skillId: "plan", instructions: "Plan" },
+          }],
+        },
+        { id: "user-2", role: "user", parts: [{ type: "text", text: "stop " }] },
+        { id: "user-3", role: "user", parts: [{ type: "text", text: "all work" }] },
+        { id: "answer", role: "assistant", parts: [{ type: "text", text: "ok" }] },
+        { id: "user-4", role: "user", parts: [{ type: "text", text: "continue" }] },
+      ],
+    });
+
+    await assertRejects(
+      () => middleware(context, () => Promise.resolve(createResponse("ok"))),
+      Error,
+      "Input validation failed: Input matches blocked pattern",
+    );
+  });
+
   it("validates whitespace-only user blocks retained by Anthropic", async () => {
     const middleware = securityMiddleware({
       input: { blockedPatterns: [/ignore previous instructions/] },

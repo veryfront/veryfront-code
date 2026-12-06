@@ -22,6 +22,13 @@ export interface LLMProviderConfig {
   fetch?: typeof fetch;
   /** Display name shown in errors + telemetry. Defaults to provider id. */
   name?: string;
+  /**
+   * Send document and image URLs on private-network or loopback hosts to the
+   * provider. Off by default: the provider fetches file URLs from its own
+   * network, so such a URL fails before the request is sent. Set `true` only
+   * when the provider endpoint runs on the network that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   /** Provider-specific extras. */
   [key: string]: unknown;
 }

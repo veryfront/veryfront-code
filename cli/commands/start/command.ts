@@ -1,5 +1,5 @@
 import { onGlobalError } from "#cli/process-lifecycle";
-import { getHostEnv } from "#cli/process-env";
+import { captureHostApiEnvironment, getHostEnv } from "#cli/process-env";
 import { cwd, getEnv } from "veryfront/platform";
 import { createFileSystem } from "veryfront/platform";
 import { isAbsolute, join, resolve } from "veryfront/platform/path";
@@ -8,7 +8,11 @@ import { exitProcess, registerTerminationSignals } from "#cli/utils";
 import { generateDefaultProjectId } from "../../utils/project.ts";
 import { clearAllLocalCaches } from "veryfront/transforms/mdx-cache";
 import { startCliDevServer, startCliProxyModeServer } from "#cli/shared/server-startup";
-import { applyQualifiedRuntimeAuth, resolveLinkedProjectSlug } from "#cli/shared/runtime-auth";
+import {
+  applyQualifiedRuntimeAuth,
+  assertLinkedLoginAccepted,
+  resolveLinkedProjectSlug,
+} from "#cli/shared/runtime-auth";
 import { INITIALIZATION_ERROR, isVeryfrontError } from "veryfront/errors";
 
 const logger = cliLogger.component("global");
@@ -145,8 +149,13 @@ export function selectStartProject(
 export async function hydrateStartRuntimeAuth(
   selectedProject: StartProjectSelection,
 ): Promise<string | undefined> {
+  // Resolving the slug can import an executable `veryfront.config.ts`. Fix the
+  // operator's API routing first so project code cannot redirect the stored
+  // login (and its login check) to another host.
+  captureHostApiEnvironment();
   const linkedProjectSlug = await resolveLinkedProjectSlug(selectedProject.projectDir);
-  await applyQualifiedRuntimeAuth(selectedProject.projectDir, linkedProjectSlug);
+  const context = await applyQualifiedRuntimeAuth(selectedProject.projectDir, linkedProjectSlug);
+  await assertLinkedLoginAccepted(context);
   return linkedProjectSlug;
 }
 
@@ -212,10 +221,23 @@ export async function trySetupProxy(localProjects: Map<string, string>): Promise
   }
 }
 
-export async function startCommand(options: StartOptions): Promise<void> {
+/** Seams for tests; each defaults to the real implementation. */
+export interface StartCommandDependencies {
+  onGlobalError?: typeof onGlobalError;
+  clearAllLocalCaches?: typeof clearAllLocalCaches;
+  loadApp?: () => Promise<
+    Pick<typeof import("../../app/index.ts"), "createApp" | "startStartupProgress">
+  >;
+  hydrateStartRuntimeAuth?: typeof hydrateStartRuntimeAuth;
+}
+
+export async function startCommand(
+  options: StartOptions,
+  dependencies: StartCommandDependencies = {},
+): Promise<void> {
   const { port, projectPath, headless } = options;
 
-  onGlobalError((error, type) => {
+  (dependencies.onGlobalError ?? onGlobalError)((error, type) => {
     const isFatal = (error.name === "RangeError" && error.message.includes("Maximum call stack")) ||
       error.message.includes("out of memory") ||
       error.message.includes("allocation failed");
@@ -232,7 +254,8 @@ export async function startCommand(options: StartOptions): Promise<void> {
     return true;
   });
 
-  const { createApp, startStartupProgress } = await import("../../app/index.ts");
+  const { createApp, startStartupProgress } = await (dependencies.loadApp ??
+    (() => import("../../app/index.ts")))();
 
   // Each step advances when its work finishes, so startup costs what the work
   // costs rather than a fixed animation length.
@@ -246,6 +269,7 @@ export async function startCommand(options: StartOptions): Promise<void> {
   let openServer: { stop: () => Promise<void> } | undefined;
   let openProxy: ProxySetup | undefined;
   let openController: AbortController | undefined;
+  let restoreStartupConsole: (() => void) | undefined;
 
   const releaseStartupResources = async (): Promise<void> => {
     try {
@@ -262,7 +286,7 @@ export async function startCommand(options: StartOptions): Promise<void> {
   // alive and the terminal stays in the alternate screen.
   try {
     progress?.begin(0);
-    await clearAllLocalCaches();
+    await (dependencies.clearAllLocalCaches ?? clearAllLocalCaches)();
 
     progress?.begin(1);
     const discovered = await discoverProjects(projectPath);
@@ -295,12 +319,14 @@ export async function startCommand(options: StartOptions): Promise<void> {
     });
 
     const restoreConsole = app.interceptConsole();
+    restoreStartupConsole = restoreConsole;
 
     progress?.begin(2);
 
     const selectedProject = selectStartProject(discovered, cwd());
     const projectDir = selectedProject.projectDir;
-    const linkedProjectSlug = await hydrateStartRuntimeAuth(selectedProject);
+    const linkedProjectSlug = await (dependencies.hydrateStartRuntimeAuth ??
+      hydrateStartRuntimeAuth)(selectedProject);
 
     const allProjects = new Map([...discovered.projects, ...discovered.examples]);
     const proxy = await trySetupProxy(allProjects);
@@ -372,6 +398,9 @@ export async function startCommand(options: StartOptions): Promise<void> {
     await new Promise(() => {});
   } catch (error) {
     progress?.stop();
+    // The app never started, so its console interceptor must not swallow the
+    // error the caller is about to print.
+    restoreStartupConsole?.();
     // A server that bound a port, or a proxy handler that opened, must not
     // outlive a failed startup: nothing else will close them before exit.
     await releaseStartupResources();

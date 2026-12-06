@@ -55,6 +55,8 @@ const KEPT = [
   "tests",
   "sonar-coverage",
   "sonar-coverage-main",
+  "source-coverage-context-ownership",
+  "source-coverage-connected-local",
   "sonar",
   "sonar-main",
   "sonar-quality-gate",
@@ -70,6 +72,8 @@ const KEPT = [
   "publish-public-release",
   "registry-validation-rc",
   "quality-gate-registry",
+  "publish-current-release",
+  "dispatch-framework-pins",
   "update-homebrew",
   // Runs only on pull requests and the merge queue.
   "queue-tree-observation",
@@ -493,6 +497,8 @@ describe("tested merge-queue run workflow", () => {
       "cancel-after-tests-runtime-critical-flow",
       "cancel-after-sonar",
       "cancel-after-sonar-coverage",
+      "cancel-after-source-coverage-context-ownership",
+      "cancel-after-source-coverage-connected-local",
       "cancel-after-coverage-node-executor",
       "cancel-after-coverage-integration-client",
     ];

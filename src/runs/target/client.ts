@@ -1,6 +1,6 @@
 import { type CanonicalEventsV1Facade, createCanonicalEventsV1Facade } from "./canonical-v1.ts";
 /**
- * Typed SDK for the Runs target contract (veryfront-issue-inbox#2522). One method per
+ * Typed SDK for the Runs target contract. One method per
  * contract operation; request and response types come from the pinned contract.
  *
  * The caller supplies the canonical Veryfront API transport. Nothing in the framework wires this SDK to a

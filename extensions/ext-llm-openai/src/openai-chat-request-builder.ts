@@ -7,6 +7,7 @@ import type {
   ModelRuntimeCallOptions,
   ModelRuntimeToolDefinition,
   OpenAICompatibleChatRequest,
+  RemoteFileUrlPolicy,
 } from "veryfront/provider/shared";
 import {
   rejectsOpenAISamplingParams,
@@ -28,6 +29,12 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
 export type OpenAIChatRequestCapabilities = {
   readonly reasoningWithFunctionTools?: boolean;
   readonly preserveSystemMessages?: boolean;
+  /**
+   * `false` applies no default reasoning: a request without `reasoning` sends
+   * no `reasoning_effort`, whatever the model id looks like. For providers that
+   * speak this wire format without being OpenAI.
+   */
+  readonly defaultReasoning?: boolean;
 };
 
 /** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider` instead. */
@@ -63,6 +70,7 @@ export function buildOpenAIChatRequest(
   stream: boolean,
   warnings: WarningCollector,
   capabilities?: OpenAIChatRequestCapabilities,
+  fileUrlPolicy?: RemoteFileUrlPolicy,
 ): OpenAICompatibleChatRequest {
   const tools = toOpenAICompatibleTools(options.tools);
   // Env-BYOK users historically registered options under "openai-compatible";
@@ -84,11 +92,10 @@ export function buildOpenAIChatRequest(
     );
   }
   const finalTools = ObjectHasOwn(providerOpts, "tools") ? providerOpts.tools : tools;
-  const resolvedReasoning = resolveOpenAIReasoningConfig(
-    modelId,
-    providerName,
-    options.reasoning,
-  );
+  const resolvedReasoning =
+    options.reasoning === undefined && capabilities?.defaultReasoning === false
+      ? undefined
+      : resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
   const suppressReasoningForFunctionTools = hasOpenAIFunctionTools(finalTools) &&
     capabilities?.reasoningWithFunctionTools === false;
   const reasoning = suppressReasoningForFunctionTools ? undefined : resolvedReasoning;
@@ -98,6 +105,7 @@ export function buildOpenAIChatRequest(
   const dropSamplingParams = reasoningEnabled || samplingRejected || fixedSampling;
   const messages = toOpenAICompatibleMessages(options.prompt, {
     preserveSystemMessages: capabilities?.preserveSystemMessages,
+    fileUrlPolicy,
   });
 
   // OpenAI Chat Completions has no top_k surface.

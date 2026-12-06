@@ -1,13 +1,18 @@
 import {
+  type ActiveSkillCall,
+  assertProviderFetchablePayloadFileUrls,
   canIdentifyProxyWithoutHooks,
   closeSchemaForOutputConfig,
+  findActiveSkillPromptCall,
   isImageFileInput,
   isProxyWithoutHooks,
   jsonValuesEqual,
+  type PayloadFileUrlReader,
   readInlineFileData,
   readProviderOptions,
   readRecord,
   readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
   snapshotProviderJsonValue,
   stringifyToolResultValue,
   unsupportedFileInputError,
@@ -853,9 +858,39 @@ function shouldCompactAnthropicToolRound(
   message: Extract<ModelRuntimePromptMessage, { readonly role: "assistant" }>,
   index: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCall: ActiveSkillCall | undefined,
 ): boolean {
   return index < lastHistoricalAssistantTextIndex &&
+    !isCompleteActiveSkillRound(message, index, activeSkillCall) &&
     message.content.some((part) => part.type === "tool-call");
+}
+
+/**
+ * Whether the message contains the active skill call and no other tool. Only such a
+ * message can keep its signed thinking: a partial copy must not look like the original.
+ */
+function isCompleteActiveSkillRound(
+  message: Extract<ModelRuntimePromptMessage, { readonly role: "assistant" }>,
+  index: number,
+  activeSkillCall: ActiveSkillCall | undefined,
+): boolean {
+  if (!activeSkillCall || index !== activeSkillCall.index) return false;
+  const { toolCallId } = activeSkillCall;
+  if (
+    (message.providerToolCalls?.length ?? 0) > 0 ||
+    message.content.some((part) =>
+      part.type === "tool-result" || part.type === "tool-call" && part.toolCallId !== toolCallId
+    )
+  ) return false;
+  const rawMessages = readAnthropicRawAssistantMessagesValue(message) ?? [];
+  return rawMessages.every((rawContent) =>
+    Array.isArray(rawContent) && rawContent.every((value) => {
+      const block = readRecord(value);
+      return block?.type === "text" || block?.type === "thinking" ||
+        block?.type === "redacted_thinking" ||
+        block?.type === "tool_use" && block.id === toolCallId;
+    })
+  );
 }
 
 function connectAnthropicReplayIndices(
@@ -958,6 +993,7 @@ function scanAnthropicReplayMessage(
   rawAssistantMessagesByIndex: ReadonlyMap<number, unknown[]>,
   lastUserIndex: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCall: ActiveSkillCall | undefined,
   state: AnthropicReplayPlanState,
 ): void {
   if (message.role === "system" || message.role === "user") {
@@ -972,6 +1008,7 @@ function scanAnthropicReplayMessage(
     message,
     index,
     lastHistoricalAssistantTextIndex,
+    activeSkillCall,
   );
   if (shouldCompactCompletedToolRound) state.compactedToolRoundIndices.add(index);
   if (
@@ -1017,6 +1054,7 @@ function planAnthropicRawAssistantReplay(
   rawAssistantMessagesByIndex: ReadonlyMap<number, unknown[]>,
   lastUserIndex: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCall: ActiveSkillCall | undefined,
 ): {
   exactReplayIndices: Set<number>;
   thinkingOnlyReplayIndices: Set<number>;
@@ -1046,6 +1084,7 @@ function planAnthropicRawAssistantReplay(
       rawAssistantMessagesByIndex,
       lastUserIndex,
       lastHistoricalAssistantTextIndex,
+      activeSkillCall,
       state,
     );
   }
@@ -1063,6 +1102,7 @@ function planAnthropicRawAssistantReplay(
 
 function toAnthropicUserContent(
   parts: Extract<ModelRuntimePromptMessage, { readonly role: "user" }>["content"],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
   for (const part of parts) {
@@ -1077,7 +1117,7 @@ function toAnthropicUserContent(
     }
     const data = readInlineFileData(part);
     const source = data === undefined
-      ? { type: "url", url: readRemoteFileUrl("Anthropic", part) }
+      ? { type: "url", url: readRemoteFileUrl("Anthropic", part, fileUrlPolicy) }
       // Anthropic accepts only the standard `image/jpeg` spelling.
       : { type: "base64", media_type: mediaType === "image/jpg" ? "image/jpeg" : mediaType, data };
     content.push({ type: image ? "image" : "document", source });
@@ -1325,6 +1365,7 @@ function appendAnthropicAssistantMessage(
   message: Extract<ModelRuntimePromptMessage, { readonly role: "assistant" }>,
   index: number,
   lastHistoricalAssistantTextIndex: number,
+  activeSkillCall: ActiveSkillCall | undefined,
   rawAssistantMessagesByIndex: ReadonlyMap<number, unknown[]>,
   rawReplayPlan: ReturnType<typeof planAnthropicRawAssistantReplay>,
   messages: AnthropicCompatibleMessage[],
@@ -1335,6 +1376,7 @@ function appendAnthropicAssistantMessage(
     message,
     index,
     lastHistoricalAssistantTextIndex,
+    activeSkillCall,
   );
   const rawAssistantMessages = rawAssistantMessagesByIndex.get(index);
   if (rawAssistantMessages && rawReplayPlan.exactReplayIndices.has(index)) {
@@ -1373,12 +1415,22 @@ function appendAnthropicAssistantMessage(
     state.rawProviderToolNamesById = replay.nextProviderToolNamesById;
     state.canonicalProviderToolNamesById = replay.nextCanonicalProviderToolNamesById;
   }
+  // A compacted round still keeps the active skill call. It stays in the request
+  // without the thinking and parallel calls beside it.
+  const skillCall = shouldCompactCompletedToolRound && index === activeSkillCall?.index
+    ? message.content.find((part) =>
+      part.type === "tool-call" && part.toolCallId === activeSkillCall.toolCallId
+    )
+    : undefined;
+  const skipToolResults = shouldCompactCompletedToolRound && skillCall === undefined;
   const assistantContent = shouldCompactCompletedToolRound
-    ? message.content.filter((part) => part.type === "text" && part.text.length > 0)
+    ? message.content.filter((part) =>
+      part === skillCall || part.type === "text" && part.text.length > 0
+    )
     : message.content;
 
   if (assistantContent.length === 0) {
-    state.skippingHistoricalToolResults = shouldCompactCompletedToolRound;
+    state.skippingHistoricalToolResults = skipToolResults;
     state.pendingToolUseIds = new Set();
     return;
   }
@@ -1423,7 +1475,7 @@ function appendAnthropicAssistantMessage(
       };
     }),
   });
-  state.skippingHistoricalToolResults = shouldCompactCompletedToolRound;
+  state.skippingHistoricalToolResults = skipToolResults;
 }
 
 function appendAnthropicToolResults(
@@ -1519,6 +1571,7 @@ function toAnthropicMessages(
   prompt: readonly ModelRuntimePromptMessage[],
   systemCacheControl?: { type: "ephemeral"; ttl?: "1h" },
   providerName = "anthropic",
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): {
   system?: string | Array<Record<string, unknown>>;
   messages: AnthropicCompatibleMessage[];
@@ -1535,6 +1588,8 @@ function toAnthropicMessages(
     message.role === "assistant" &&
     message.content.some((part) => part.type === "text" && part.text.length > 0)
   );
+  // The model still follows the active skill, so its instructions stay in the request.
+  const activeSkillCall = findActiveSkillPromptCall(prompt);
   const rawAssistantMessagesByIndex = new Map<number, unknown[]>();
   for (const [index, message] of prompt.entries()) {
     if (message.role !== "assistant") continue;
@@ -1548,6 +1603,7 @@ function toAnthropicMessages(
     rawAssistantMessagesByIndex,
     lastUserIndex,
     lastHistoricalAssistantTextIndex,
+    activeSkillCall,
   );
   const state: AnthropicPromptConversionState = {
     skippingHistoricalToolResults: false,
@@ -1576,13 +1632,14 @@ function toAnthropicMessages(
         state.pendingToolUseIds = new Set();
         state.rawProviderToolNamesById = new Map();
         state.canonicalProviderToolNamesById = new Map();
-        pushAnthropicUserContent(messages, toAnthropicUserContent(message.content));
+        pushAnthropicUserContent(messages, toAnthropicUserContent(message.content, fileUrlPolicy));
         break;
       case "assistant": {
         appendAnthropicAssistantMessage(
           message,
           index,
           lastHistoricalAssistantTextIndex,
+          activeSkillCall,
           rawAssistantMessagesByIndex,
           rawReplayPlan,
           messages,
@@ -2888,6 +2945,20 @@ function anthropicToolAndIdentityRequestFields(
   };
 }
 
+/**
+ * Anthropic fetches the `{ type: "url" }` source of an image or document
+ * block. Tool-use inputs are arguments sent to the model, never fetched.
+ */
+const ANTHROPIC_PAYLOAD_FILE_URLS: PayloadFileUrlReader = {
+  readFileUrl: (record, key, parent) =>
+    key === "source" && (parent?.type === "image" || parent?.type === "document") &&
+      record.type === "url"
+      ? record.url
+      : undefined,
+  isOpaque: (record, key) =>
+    key === "input" && typeof record.type === "string" && record.type.endsWith("tool_use"),
+};
+
 function boundAnthropicRequestCache(body: AnthropicCompatibleRequest): void {
   assertAnthropicCacheableRequestFields(body);
   const boundedCacheBreakpoints = limitAnthropicCacheBreakpoints(
@@ -2914,6 +2985,7 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
   options: OpenAICompatibleLanguageOptions,
   stream: boolean,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): {
   body: AnthropicCompatibleRequest;
   providerToolNamesById: AnthropicProviderToolNameRegistry;
@@ -2929,6 +3001,7 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
     options.prompt,
     systemCacheControl,
     providerName,
+    fileUrlPolicy,
   );
   const mcpConfiguration = normalizeAnthropicMcpServers(options.mcpServers);
   const callerTools = toAnthropicTools(options.tools);
@@ -2997,6 +3070,14 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
   }
   boundAnthropicRequestCache(body);
   assertAnthropicMcpRequestContract(body);
+  // Provider options can replace `messages` and `system`, so check the URLs
+  // the provider would fetch in the final payload, not only in the prompt.
+  assertProviderFetchablePayloadFileUrls(
+    "Anthropic",
+    [body.system, body.messages],
+    ANTHROPIC_PAYLOAD_FILE_URLS,
+    fileUrlPolicy,
+  );
   return {
     body,
     providerToolNamesById: new Map(providerToolNamesById),
@@ -3009,6 +3090,7 @@ export function buildAnthropicMessagesRequest(
   options: OpenAICompatibleLanguageOptions,
   stream: boolean,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
 ): AnthropicCompatibleRequest {
   return buildAnthropicMessagesRequestWithCorrelationState(
     modelId,
@@ -3016,5 +3098,6 @@ export function buildAnthropicMessagesRequest(
     options,
     stream,
     warnings,
+    fileUrlPolicy,
   ).body;
 }

@@ -1,3 +1,9 @@
+import { createManagedBrokerHandler } from "#veryfront/agent/service/managed-broker-handler.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
+import {
+  options as brokerIngressOptions,
+  signedRequest as signedBrokerRequest,
+} from "#veryfront/agent/service/broker-ingress.test-helpers.ts";
 // Deno-only end-to-end runtime-handler coverage. Node and Bun planners
 // intentionally exclude this file because it exercises Deno.env and the Deno adapter.
 import "#veryfront/schemas/_test-setup.ts";
@@ -381,6 +387,175 @@ describe("server/runtime-handler/index", () => {
     resetMetrics();
     resetOtelInstruments();
     _resetShimForTests();
+  });
+
+  it("mounts the authenticated agent broker before project resolution without an HTTP fallback", async () => {
+    const signed = await signedBrokerRequest();
+    let prepared = false;
+    let applicationCalls = 0;
+    const broker = createManagedBrokerHandler({
+      responseMode: "sse",
+      broker: { start: () => Promise.reject(new Error("Must not allocate")) },
+      resolveIngressOptions: () => brokerIngressOptions(signed.publicKeyPem),
+      prepare: ({ ingress }) => {
+        prepared = ingress.executor.run.runId === "run-1";
+        return Promise.reject(new BrokerIngressError(503, "BROKER_UNAVAILABLE"));
+      },
+    });
+    const managedAgents = {
+      handlers: {
+        signedStream: broker,
+        durableStart: broker,
+        agUi: broker,
+        cancel: broker,
+        resume: broker,
+      },
+      readiness: () => false,
+    };
+    const handler = createVeryfrontHandler("/owned-agent-broker", createMockAdapter(), {
+      projectDir: "/owned-agent-broker",
+      config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
+      managedAgents,
+      hostedHttp: {
+        resolve: () => {
+          applicationCalls++;
+          return Promise.reject(new Error("Must not resolve application"));
+        },
+        broker: { fetch: () => Promise.reject(new Error("Must not call application")) },
+      },
+    });
+    try {
+      const response = await handler(signed.request);
+      assertEquals(response.status, 503);
+      assertEquals((await response.json()).errorCode, "BROKER_UNAVAILABLE");
+      assertEquals(prepared, true);
+      assertEquals(applicationCalls, 0);
+      const unsigned = await handler(
+        new Request("https://broker.test/api/control-plane/runs/run-1/stream", {
+          method: "POST",
+          body: "{}",
+        }),
+      );
+      assertEquals(unsigned.status, 401);
+      await unsigned.arrayBuffer();
+      assertEquals(applicationCalls, 0);
+      assertThrows(
+        () =>
+          createVeryfrontHandler("/unisolated", createMockAdapter(), {
+            projectDir: "/unisolated",
+            managedAgents,
+            config: {} as VeryfrontConfig,
+          }),
+        TypeError,
+        "proxy without host project execution",
+      );
+    } finally {
+      await broker.close();
+    }
+  });
+
+  it("keeps managed response bodies in the shutdown drain and contains handler failures", async () => {
+    const baseline = requestTracker.getInFlightCount();
+    let cancelled = false;
+    let fail = false;
+    const delegate = {
+      handle: () => {
+        if (fail) throw new Error("private synthetic broker detail");
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          {
+            headers: { "content-type": "text/event-stream" },
+          },
+        );
+      },
+    };
+    const handler = createVeryfrontHandler("/owned-agent-broker", createMockAdapter(), {
+      projectDir: "/owned-agent-broker",
+      config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
+      managedAgents: {
+        handlers: {
+          signedStream: delegate,
+          durableStart: delegate,
+          agUi: delegate,
+          cancel: delegate,
+          resume: delegate,
+        },
+        readiness: () => true,
+      },
+    });
+    const response = await handler(
+      new Request("https://broker.test/api/control-plane/runs/run-1/stream", { method: "POST" }),
+    );
+    assertEquals(requestTracker.getInFlightCount(), baseline + 1);
+    await response.body!.cancel();
+    assertEquals(cancelled, true);
+    assertEquals(requestTracker.getInFlightCount(), baseline);
+    fail = true;
+    const rejected = await handler(
+      new Request("https://broker.test/api/control-plane/runs/run-1/stream", { method: "POST" }),
+    );
+    assertEquals(rejected.status, 503);
+    assertEquals(await rejected.json(), { errorCode: "BROKER_UNAVAILABLE" });
+    assertEquals(requestTracker.getInFlightCount(), baseline);
+  });
+
+  it("keeps project broker execution and response bodies in the shutdown drain", async () => {
+    Deno.env.set("VERYFRONT_TRUST_FORWARDED_HEADERS", "1");
+    const baseline = requestTracker.getInFlightCount();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let failure: Error | undefined;
+    const handler = createVeryfrontHandler("/owned-project-broker", createMockAdapter(), {
+      projectDir: "/owned-project-broker",
+      config: { fs: { veryfront: { proxyMode: true } } } as VeryfrontConfig,
+      projectRuns: {
+        async handle() {
+          entered.resolve();
+          await release.promise;
+          if (failure) throw failure;
+          return new Response(new ReadableStream<Uint8Array>());
+        },
+        close: () => Promise.resolve(),
+      },
+    });
+    const request = () =>
+      new Request("https://renderer/api/control-plane/runs/run-1/execute", {
+        method: "POST",
+        headers: {
+          "x-project-slug": "project",
+          "x-project-id": "project-id",
+          "x-token": "synthetic-source",
+          "x-forwarded-host": "project.production.example.com",
+          "x-environment": "production",
+        },
+      });
+    const pending = handler(request());
+    try {
+      await entered.promise;
+      assertEquals(requestTracker.getInFlightCount(), baseline + 1);
+      release.resolve();
+      const response = await pending;
+      assertEquals(requestTracker.getInFlightCount(), baseline + 1);
+      await response.body!.cancel();
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+      failure = new Error("private broker failure");
+      const refused = await handler(request());
+      assertEquals(refused.status, 503);
+      await refused.arrayBuffer();
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+      failure = new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
+      const terminal = await handler(request());
+      assertEquals(terminal.status, 409);
+      assertEquals(await terminal.json(), { errorCode: "BROKER_RUN_NOT_ACTIVE" });
+      assertEquals(requestTracker.getInFlightCount(), baseline);
+    } finally {
+      release.resolve();
+      Deno.env.delete("VERYFRONT_TRUST_FORWARDED_HEADERS");
+    }
   });
 
   it("retains separate profiling sessions across interleaved request phases", async () => {

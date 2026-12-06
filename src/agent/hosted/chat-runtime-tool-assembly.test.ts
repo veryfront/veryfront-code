@@ -40,7 +40,12 @@ import {
 } from "#veryfront/agent/hosted/chat-runtime-tool-assembly.ts";
 import { resolveHostedRuntimeRequestConfig } from "#veryfront/agent/hosted/runtime-request-config.ts";
 import { createDefaultResearchRunArtifactMirrorHandler } from "#veryfront/agent/artifacts/default-research-artifact-support.ts";
-import { withPlatformHostToolAliases } from "#veryfront/agent/platform-host-tools.ts";
+import {
+  canonicalPlatformHostTools,
+  withPlatformHostToolAliases,
+} from "#veryfront/agent/platform-host-tools.ts";
+import { getRuntimeLoadSkillToolInputSchema } from "#veryfront/agent/runtime/load-skill-tool.ts";
+import type { HostToolSet } from "#veryfront/tool/host-tools.ts";
 
 describe("private host tool metadata", () => {
   for (const failSetup of [false, true]) {
@@ -1370,6 +1375,106 @@ Deno.test("prepareHostedChatRuntimeToolAssembly supplies authored framework know
 
   assertEquals(toolAssembly.toolLoadingMode, "deferred");
   assertEquals(toolAssembly.remoteToolNames.includes("veryfront__search_knowledge"), true);
+  assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), true);
+  assertEquals(taskContext.availableToolNames, [
+    "veryfront__search_knowledge",
+    "veryfront__tool_search",
+  ]);
+});
+
+Deno.test("prepareHostedChatRuntimeToolAssembly shows authorized knowledge search on the first deferred step", async () => {
+  const scenarios = [
+    { name: "knowledge enabled", knowledge: "knowledge/**/*.md", expected: true },
+    { name: "knowledge disabled", knowledge: undefined, expected: false },
+    {
+      name: "knowledge denied",
+      knowledge: "knowledge/**/*.md",
+      deniedToolNames: ["veryfront__search_knowledge"],
+      expected: false,
+    },
+    {
+      name: "knowledge outside the allowed tools",
+      knowledge: "knowledge/**/*.md",
+      allowedToolNames: ["veryfront__create_file"],
+      expected: false,
+    },
+  ] as const;
+
+  for (const scenario of scenarios) {
+    const taskContext: HostedChatRuntimeToolAssemblyContext = {
+      authToken: "token",
+      projectId: "project-1",
+      model: "anthropic/claude-sonnet-4-6",
+    };
+    const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      taskContext,
+      instructions: "Base instructions",
+      localTools: {},
+      apiUrl: "https://api.example.com",
+      apiMcpUrl: "https://api.example.com/mcp",
+      allowedToolNames: "allowedToolNames" in scenario ? scenario.allowedToolNames : null,
+      ...("deniedToolNames" in scenario ? { deniedToolNames: [...scenario.deniedToolNames] } : {}),
+      toolLoading: "deferred",
+      ...(scenario.knowledge === undefined ? {} : { knowledge: scenario.knowledge }),
+      createRemoteToolSource: remoteSourceFromConfig,
+      preloadLatestConversationUserText: false,
+    });
+
+    assertEquals(toolAssembly.toolLoadingMode, "deferred", scenario.name);
+    assertEquals(
+      toolAssembly.modelVisibleToolNames?.includes("veryfront__search_knowledge"),
+      scenario.expected,
+      scenario.name,
+    );
+    assertEquals(
+      taskContext.availableToolNames?.includes("veryfront__search_knowledge"),
+      scenario.expected,
+      scenario.name,
+    );
+    if (!scenario.expected) {
+      assertEquals(
+        toolAssembly.availableToolNames.includes("veryfront__search_knowledge"),
+        false,
+        scenario.name,
+      );
+    }
+    // Other deferred tools stay behind search.
+    assertEquals(
+      toolAssembly.modelVisibleToolNames?.includes("veryfront__tool_search"),
+      true,
+      scenario.name,
+    );
+    assertEquals(
+      toolAssembly.modelVisibleToolNames?.includes("veryfront__create_file"),
+      false,
+      scenario.name,
+    );
+  }
+});
+
+Deno.test("prepareHostedChatRuntimeToolAssembly gives the last provider slot to tool search over knowledge search", async () => {
+  const taskContext: HostedChatRuntimeToolAssemblyContext = {
+    authToken: "token",
+    projectId: "project-1",
+    model: "openai/gpt-test",
+  };
+  const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+    taskContext,
+    instructions: "Base instructions",
+    localTools: {},
+    apiUrl: "https://api.example.com",
+    apiMcpUrl: "https://api.example.com/mcp",
+    allowedToolNames: null,
+    toolLoading: "deferred",
+    knowledge: "knowledge/**/*.md",
+    reservedToolSlots: 127,
+    createRemoteToolSource: remoteSourceFromConfig,
+    preloadLatestConversationUserText: false,
+  });
+
+  // Knowledge search stays authorized and loadable through tool search.
   assertEquals(toolAssembly.availableToolNames.includes("veryfront__search_knowledge"), true);
   assertEquals(taskContext.availableToolNames, ["veryfront__tool_search"]);
 });
@@ -3533,5 +3638,62 @@ for (const model of ["openai/gpt-5.4-nano", "anthropic/claude-sonnet-4-6"]) {
     // Provider-native web_fetch stays available wherever the model offers it.
     const providerNative = getProviderNativeToolNames({ model }).includes("web_fetch");
     assertEquals(closed.providerToolNames, providerNative ? ["web_fetch"] : []);
+  });
+}
+
+for (const traced of [false, true]) {
+  Deno.test(`prepareHostedChatRuntimeToolAssembly advertises load_skill's static schema to providers (traced: ${traced})`, async () => {
+    // The hosted load_skill validates with a union but advertises a static object
+    // schema through an `inputSchemaJson` getter. Materialization must keep that
+    // getter; regenerating the union yields a root without `properties`, which
+    // OpenAI-compatible providers reject with HTTP 400.
+    const advertised = {
+      type: "object",
+      properties: { inventory: { type: "object", properties: {} } },
+      additionalProperties: false,
+    } as const;
+    let reads = 0;
+    const platformLoadSkill: HostToolSet[string] = {
+      description: "Platform load skill",
+      inputSchema: getRuntimeLoadSkillToolInputSchema(),
+      get inputSchemaJson() {
+        reads++;
+        return advertised;
+      },
+      execute: () => ({ owner: "platform" }),
+    };
+
+    const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      taskContext: {
+        authToken: "token",
+        projectId: "project-1",
+        model: "anthropic/claude-sonnet-4-6",
+        availableSkillIds: ["plan"],
+      },
+      instructions: "Base instructions",
+      localTools: canonicalPlatformHostTools(
+        withPlatformHostToolAliases(markTrustedHostToolSet({ load_skill: platformLoadSkill })),
+      ),
+      apiUrl: "https://api.example.com",
+      apiMcpUrl: "https://api.example.com/mcp",
+      allowedToolNames: ["veryfront__load_skill"],
+      createRemoteToolSource: remoteSourceFromConfig,
+      preloadLatestConversationUserText: false,
+      // Production cloud chat always traces local tools.
+      ...(traced ? { traceLocalTools: { trace: (_name, operation) => operation() } } : {}),
+    });
+
+    const loader = toolAssembly.runtimeTools.veryfront__load_skill;
+    assertExists(loader);
+    // Every provider read must run the getter: its side effect refreshes
+    // reference authorization between model steps.
+    const beforeFirst = reads;
+    assertEquals(toolToProviderDefinition(loader).parameters, advertised);
+    const afterFirst = reads;
+    assertEquals(afterFirst > beforeFirst, true);
+    assertEquals(toolToProviderDefinition(loader).parameters, advertised);
+    assertEquals(reads > afterFirst, true);
+    assertEquals(await loader.execute({ inventory: {} }), { owner: "platform" });
   });
 }

@@ -1,5 +1,12 @@
 import { MAX_RUNTIME_PROVIDER_STREAM_RETRIES } from "./provider-stream-retry-policy.ts";
 import {
+  MAX_STEPS_REACHED_METADATA_KEY,
+  normalizeRunStepCount,
+  planRunStepBudget,
+  RUN_STEP_BUDGET_FINISH_REASON,
+  stepEndFrame,
+} from "./run-step-budget.ts";
+import {
   introduceToolCallOccurrence,
   runWithToolCallOccurrenceDispatch,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
@@ -442,7 +449,11 @@ import {
   createToolExposureState,
   createToolSearchDefinition,
   listToolExposure,
+  loadToolExposureNames,
+  parseToolSearchNames,
+  readStepToolExposure,
   readToolExposureContract,
+  reserveStepToolNames,
   searchToolExposure,
   searchToolExposureMetadata,
   TOOL_SEARCH_TOOL_NAME,
@@ -452,6 +463,7 @@ import {
   type ToolExposureState,
   type ToolInventoryPage,
   type ToolMetadataSearchResult,
+  type ToolNamesLoadResult,
   type ToolSearchMatch,
   type ToolSearchResult,
 } from "./tool-exposure.ts";
@@ -1751,16 +1763,61 @@ function toolSearchLoadedNextStep(matches: readonly ToolSearchMatch[]): string {
     names += `${listed === 0 ? "" : ", "}"${match.name}"`;
     listed += 1;
   }
-  return `Loaded tools: ${names}. Call the loaded tool that fits the request in the next step to complete it.`;
+  return `Loaded tools: ${names}. Use the tool definitions supplied on the next model call. Call the matching loaded tool directly; no separate schema lookup is needed.`;
+}
+
+function quotedToolNames(names: readonly string[], conjunction: "and" | "or"): string {
+  let quoted = "";
+  for (let index = 0; index < names.length; index++) {
+    if (!ObjectHasOwn(names, index)) continue;
+    const separator = index === 0 ? "" : index === names.length - 1 ? ` ${conjunction} ` : ", ";
+    quoted += `${separator}"${names[index]}"`;
+  }
+  return quoted;
+}
+
+function toolSearchNamesNextStep(result: ToolNamesLoadResult): string {
+  const steps: string[] = [];
+  if (result.loadedCount > 0) pushPrivateArray(steps, toolSearchLoadedNextStep(result.matches));
+  const available: string[] = [];
+  for (let index = 0; index < result.matches.length; index++) {
+    if (!ObjectHasOwn(result.matches, index)) continue;
+    const match = result.matches[index]!;
+    if (match.status === "available") pushPrivateArray(available, match.name);
+  }
+  if (available.length > 0) {
+    pushPrivateArray(
+      steps,
+      `Already available: ${quotedToolNames(available, "and")}. Call them directly.`,
+    );
+  }
+  if (result.notLoaded.length > 0) {
+    pushPrivateArray(
+      steps,
+      `Not loaded within the current tool limit: ${
+        quotedToolNames(result.notLoaded, "and")
+      }. Load them in a later call once a loaded tool is no longer needed.`,
+    );
+  }
+  if (result.notFound.length > 0) {
+    pushPrivateArray(
+      steps,
+      `No authorized executable tool is named ${
+        quotedToolNames(result.notFound, "or")
+      }. Use search with a short capability phrase, or inventory: 'all', to find the exact name.`,
+    );
+  }
+  return joinPrivateArray(steps, " ");
 }
 
 type FrameworkToolSearchResult =
   | ToolSearchResult
   | ToolInventoryPage
   | ToolMetadataSearchResult
+  | ToolNamesLoadResult
   | (ToolSearchResult & { contract: ToolExposureContract });
 
-const TOOL_SEARCH_MODES = ["schema", "search", "inventory", "query"] as const;
+const TOOL_SEARCH_MODES = ["schema", "search", "inventory", "names", "query"] as const;
 const TOOL_SEARCH_INVENTORY_OPTIONS = ["domain", "resource", "cursor", "limit"] as const;
 
 function readToolSearchArg(args: Record<string, unknown>, key: string): unknown {
@@ -1794,7 +1851,7 @@ function executeFrameworkToolSearch(input: {
   );
   if (modes.length !== 1) {
     throw new Error(
-      `veryfront__tool_search requires exactly one of schema, search, inventory, or query; received ${
+      `veryfront__tool_search requires exactly one of schema, search, inventory, names, or query; received ${
         modes.length === 0 ? "none" : joinPrivateArray(modes, ", ")
       }`,
     );
@@ -1810,10 +1867,18 @@ function executeFrameworkToolSearch(input: {
       } applies only with inventory`,
     );
   }
-  const available = filterPrivateArray(
-    input.plan.visible,
-    (tool) => tool.name !== TOOL_SEARCH_TOOL_NAME,
-  );
+  // Every call of one assistant turn runs against the same step plan, so read
+  // it as the earlier calls of the turn have left it.
+  const { available, deferred } = readStepToolExposure({ plan: input.plan, state: input.state });
+  const reserveAvailable = (matches: readonly { name: string; status: string }[]) =>
+    reserveStepToolNames({
+      plan: input.plan,
+      state: input.state,
+      names: mapPrivateArray(
+        filterPrivateArray(matches, (match) => match.status === "available"),
+        (match) => match.name,
+      ),
+    });
   const checkpoint = () => createToolExposureCheckpoint(input.plan.authorized, input.state);
   if (modes[0] === "search") {
     const phrase = readToolSearchArg(input.args, "search");
@@ -1825,9 +1890,10 @@ function executeFrameworkToolSearch(input: {
     }
     const result = searchToolExposureMetadata({
       query,
-      authorized: input.plan.deferred,
+      authorized: deferred,
       available,
     });
+    reserveAvailable(result.matches);
     return {
       result: {
         ...result,
@@ -1859,14 +1925,17 @@ function executeFrameworkToolSearch(input: {
     }
     const result = searchToolExposure({
       query: contract.name,
-      authorized: filterPrivateArray(input.plan.deferred, (tool) => tool.name === contract.name),
+      authorized: filterPrivateArray(deferred, (tool) => tool.name === contract.name),
       available: filterPrivateArray(available, (tool) => tool.name === contract.name),
       state: input.state,
       maxLoadedTools: input.plan.maxLoadedTools,
+      step: input.plan,
     });
+    // Read from the result, not the step plan: an earlier call in this step can
+    // have evicted a tool the plan still lists as visible.
     const isAvailable = somePrivateArray(
-      available,
-      (tool) => tool.name === contract.name,
+      result.matches,
+      (match) => match.name === contract.name && match.status === "available",
     );
     return {
       result: {
@@ -1905,7 +1974,7 @@ function executeFrameworkToolSearch(input: {
       throw new Error("Invalid tool inventory limit");
     }
     const result = listToolExposure({
-      authorized: input.plan.deferred,
+      authorized: deferred,
       available,
       cursor,
       limit,
@@ -1913,6 +1982,7 @@ function executeFrameworkToolSearch(input: {
       domain,
       resource,
     });
+    reserveAvailable(result.matches);
     return {
       result: {
         ...result,
@@ -1923,6 +1993,21 @@ function executeFrameworkToolSearch(input: {
       checkpoint: checkpoint(),
     };
   }
+  if (modes[0] === "names") {
+    const result = loadToolExposureNames({
+      names: parseToolSearchNames(readToolSearchArg(input.args, "names")),
+      authorized: deferred,
+      available,
+      state: input.state,
+      maxLoadedTools: input.plan.maxLoadedTools,
+      // Every call of one assistant turn runs against the same step plan.
+      step: input.plan,
+    });
+    return {
+      result: { ...result, nextStep: toolSearchNamesNextStep(result) },
+      checkpoint: checkpoint(),
+    };
+  }
   const phrase = readToolSearchArg(input.args, "query");
   const query = typeof phrase === "string" ? privateTextTrim(phrase) : "";
   if (!query) {
@@ -1930,10 +2015,11 @@ function executeFrameworkToolSearch(input: {
   }
   const result: ToolSearchResult = searchToolExposure({
     query,
-    authorized: input.plan.deferred,
+    authorized: deferred,
     available,
     state: input.state,
     maxLoadedTools: input.plan.maxLoadedTools,
+    step: input.plan,
   });
   const alreadyVisible =
     filterPrivateArray(result.matches, (match) => match.status === "available")[0];
@@ -1944,8 +2030,10 @@ function executeFrameworkToolSearch(input: {
         ? "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it."
         : result.loadedCount > 0
         ? toolSearchLoadedNextStep(result.matches)
+        : result.notLoaded !== undefined
+        ? "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step."
         : somePrivateArray(
-            input.plan.deferred,
+            deferred,
             (tool) =>
               !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
           )
@@ -3344,8 +3432,27 @@ export type AgentRuntimeInternalOptions = {
   onStreamCompletion?: (completion: Promise<void>) => void;
   /** Exact pending tool invocation trusted by the hosted control plane. */
   resumeToolCall?: { id: string; name: string; input: Record<string, unknown> };
+  /**
+   * Model steps the hosted run already used in earlier executions. `maxSteps`
+   * limits the whole run, so this execution gets only what is left; with none
+   * left it runs an owed `resumeToolCall` and finishes with `max_steps`.
+   */
+  runStepsUsed?: number;
+  /**
+   * For a recovered execution: the model steps the hosted run finished in all.
+   * The steps its recovery continuation took are among them, so the run's
+   * earlier steps are this minus the continuation's `nextStep`.
+   */
+  runStepsFinished?: number;
   /** Host-owned authority required before context can request private runtime observations. */
   runtimeObservationCapability?: RuntimeObservationCapability;
+  /**
+   * Host-owned request to end the streamed turn. It is read once after each
+   * step's tool results are recorded; when it answers true, the turn completes
+   * there and the model is not called again. Never read from agent or project
+   * configuration.
+   */
+  shouldEndTurn?: () => boolean;
 };
 
 type AgentRuntimeGenerateArgs = [
@@ -3451,7 +3558,10 @@ export class AgentRuntime {
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
   #resumeToolCall: AgentRuntimeInternalOptions["resumeToolCall"];
+  #runStepsUsed: number;
+  #runStepsFinished: number;
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
+  #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
   private id: string;
   private config: AgentConfig;
   private memory: Memory<Message>;
@@ -3482,7 +3592,10 @@ export class AgentRuntime {
       ? undefined
       : parseAgentPauseCheckpoint(internalOptions.recoveryContinuation);
     this.#resumeToolCall = internalOptions.resumeToolCall;
+    this.#runStepsUsed = normalizeRunStepCount(internalOptions.runStepsUsed);
+    this.#runStepsFinished = normalizeRunStepCount(internalOptions.runStepsFinished);
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
+    this.#shouldEndTurn = internalOptions.shouldEndTurn;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
       : { status: "absent" };
@@ -4656,7 +4769,16 @@ export class AgentRuntime {
   ): Promise<AgentResponse> {
     return withSpan("agent.execution_loop", async (loopSpan) => {
       const { maxAgentSteps } = getPlatformCapabilities();
-      const maxSteps = this.computeMaxSteps(maxAgentSteps);
+      const runMaxSteps = this.computeMaxSteps(maxAgentSteps);
+      const { maxSteps } = planRunStepBudget({
+        runMaxSteps,
+        runStepsUsed: this.#runStepsUsed,
+        runStepsFinished: this.#runStepsFinished,
+        startStep: 0,
+        completed: false,
+        hasContinuation: false,
+        owesResumeToolCall: false,
+      });
       const effectiveModel = resolveRuntimeModel(modelString || this.config.model);
       const languageModel = resolvedModel ?? resolveModel(effectiveModel);
 
@@ -5689,7 +5811,7 @@ export class AgentRuntime {
         status: this.status,
         usage: totalUsage,
         metadata: withAgentRunRuntimeContextMetadata(runRuntimeContext, {
-          warning: `Max steps (${maxSteps}) reached`,
+          warning: `Max steps (${runMaxSteps}) reached`,
           ...(!parsedOutput.parsed && parsedOutput.outputSchemaError !== undefined
             ? { outputSchemaError: parsedOutput.outputSchemaError }
             : {}),
@@ -5735,7 +5857,7 @@ export class AgentRuntime {
     outputSchema?: ResolvedAgentOutputSchema,
   ): Promise<AgentResponse> {
     const { maxAgentSteps } = getPlatformCapabilities();
-    const maxSteps = this.computeMaxSteps(maxAgentSteps);
+    const runMaxSteps = this.computeMaxSteps(maxAgentSteps);
     const effectiveModel = resolveRuntimeModel(modelString || this.config.model);
     const languageModel = resolvedModel ?? resolveModel(effectiveModel);
 
@@ -5931,9 +6053,25 @@ export class AgentRuntime {
       }
     }
     await pauseAtBoundary(checkpoint?.nextStep ?? 0);
+    // The run's budget spans its executions: see `planRunStepBudget`.
+    const startStep = checkpoint?.nextStep ?? 0;
+    const {
+      maxSteps,
+      budgetUsed: runStepBudgetUsed,
+      stepLimit,
+    } = planRunStepBudget({
+      runMaxSteps,
+      runStepsUsed: this.#runStepsUsed,
+      runStepsFinished: this.#runStepsFinished,
+      startStep,
+      completed: completedWithinStepBudget,
+      hasContinuation: checkpoint !== undefined,
+      owesResumeToolCall: !resumeToolCallExecuted && this.#resumeToolCall !== undefined,
+    });
+    if (runStepBudgetUsed) finalFinishReason = RUN_STEP_BUDGET_FINISH_REASON;
     for (
-      let step = checkpoint?.nextStep ?? 0;
-      !completedWithinStepBudget && step < maxSteps;
+      let step = startStep;
+      !completedWithinStepBudget && step < stepLimit;
       step++
     ) {
       throwIfAborted(abortSignal);
@@ -6170,6 +6308,10 @@ export class AgentRuntime {
         if (admittedTurn.start === currentMessages.length) {
           pushPrivateArray(currentMessages, assistantToolCallMessage);
           await persistMessage(assistantToolCallMessage);
+        } else {
+          // The restored turn is not persisted again, so a host delegation scope
+          // has not seen it. Admit only the resumed call, not the turn's other calls.
+          await observeAdmittedAgentToolCalls(assistantToolCallMessage);
         }
 
         if (this.#persistRecoveryBoundary) {
@@ -6321,6 +6463,13 @@ export class AgentRuntime {
           );
         }
         if (this.#persistRecoveryBoundary) await pauseAtBoundary(step);
+      }
+
+      if (runStepBudgetUsed) {
+        // The owed call ran; the run has no step left for another model call.
+        throwIfAborted(abortSignal);
+        sendSSE(controller, encoder, stepEndFrame(runtimeObservationStepId));
+        break;
       }
 
       // Include the parked result delivered to this request, but exclude new same-step results.
@@ -7622,6 +7771,16 @@ export class AgentRuntime {
         );
       }
 
+      // The host may end the turn once this step's tool results are recorded
+      // (a confirmed project switch does). The turn completes here: a recovered
+      // execution must not call the model again either, so the boundary below
+      // already records it as completed.
+      const hostEndedTurn = this.#shouldEndTurn?.() === true;
+      if (hostEndedTurn) {
+        completedWithinStepBudget = true;
+        finalFinishReason = "stop";
+      }
+
       if (this.#persistRecoveryBoundary) {
         const runtimeContinuation = captureRecoveryContinuation(step + 1);
         await this.#persistRecoveryBoundary({
@@ -7646,6 +7805,7 @@ export class AgentRuntime {
           }
           : {}),
       });
+      if (hostEndedTurn) break;
       await pauseAtBoundary(step + 1);
       this.status = "thinking";
     }
@@ -7666,7 +7826,9 @@ export class AgentRuntime {
         status: "completed",
         usage: totalUsage,
         metadata: withAgentRunRuntimeContextMetadata(runRuntimeContext, {
-          warning: `Max steps (${maxSteps}) reached`,
+          warning: `Max steps (${runMaxSteps}) reached`,
+          // The last turn asked for more tools: this exit has no final answer.
+          [MAX_STEPS_REACHED_METADATA_KEY]: true,
           ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
           ...(!parsedOutput.parsed && parsedOutput.outputSchemaError !== undefined
             ? { outputSchemaError: parsedOutput.outputSchemaError }

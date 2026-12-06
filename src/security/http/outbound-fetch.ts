@@ -17,8 +17,10 @@ import { createNativeRequestInit } from "#veryfront/platform/compat/http/native-
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import {
   guardedEgressFetch,
+  isAllowlistablePrivateAddressEgressBlock,
   isInternalEgressOverrideEnabled,
   type ResolveWorkerHost,
+  WORKER_INTERNAL_EGRESS_ALLOWED_HOSTS_ENV,
   WorkerEgressBlockedError,
   type WorkerEgressFetch,
   type WorkerEgressPinnedFetch,
@@ -119,6 +121,7 @@ const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "
 const StringPrototypeIndexOf = String.prototype.indexOf;
 const StringPrototypeSlice = String.prototype.slice;
 const StringPrototypeTrim = String.prototype.trim;
+const StringPrototypeEndsWith = String.prototype.endsWith;
 const NativeSet = Set;
 const ObjectCreate = Object.create;
 const SetPrototypeAdd = NativeSet.prototype.add;
@@ -236,7 +239,12 @@ export function __bindHostResponseAccessorsForTests(response: Response): Respons
   return bindHostResponseAccessors(response);
 }
 
-function bindHostResponseAccessors(response: Response): Response {
+/**
+ * Pin a host-owned response's body, headers, ok, status and statusText as own
+ * properties read through the native getters now, so later changes project
+ * code makes to Response.prototype cannot hide or rewrite them.
+ */
+export function bindHostResponseAccessors(response: Response): Response {
   // Promise resolution reads then before returning the authenticated response.
   IntrinsicReflectApply(ObjectDefineProperty, Object, [
     response,
@@ -421,7 +429,7 @@ async function fetchWithHostTransport(
     allowedResolvedAddressesForTests: transport.allowedResolvedAddressesForTests,
     options: {
       allowInternalEgress: allowInternalEgress ||
-        isInternalEgressOverrideEnabled(getHostEnv(HOST_INTERNAL_EGRESS_OVERRIDE_ENV)),
+        isHostInternalEgressOverrideEnabled(),
       resolveHost: transport.resolveHost,
     },
   });
@@ -467,10 +475,23 @@ function parseAllowedInternalProviderOrigins(value: string | undefined): Readonl
   return origins;
 }
 
+/**
+ * Whether the host-wide internal egress override ({@link HOST_INTERNAL_EGRESS_OVERRIDE_ENV})
+ * is on. Only the real host process environment counts: a value the env loader
+ * copied from a project `.env` file is ignored, so a cloned repository cannot
+ * lift the SSRF ceiling. Every consumer of this gate must read it here so the
+ * outbound fetch layer and bootstrap validation never disagree.
+ */
+export function isHostInternalEgressOverrideEnabled(): boolean {
+  return isInternalEgressOverrideEnabled(
+    getHostEnvExcludingEnvFile(HOST_INTERNAL_EGRESS_OVERRIDE_ENV),
+  );
+}
+
 /** Whether `base.origin` is on the host-owned internal-provider allowlist ({@link HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV}). */
 export function isHostAllowedInternalProviderOrigin(base: URL): boolean {
   const allowedOrigins = parseAllowedInternalProviderOrigins(
-    getHostEnv(HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV),
+    getHostEnvExcludingEnvFile(HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV),
   );
   return IntrinsicReflectApply(SetPrototypeHas, allowedOrigins, [
     readNativeURLString(base, URLOriginGet),
@@ -496,12 +517,31 @@ function snapshotOutboundFetchTransport(
   });
 }
 
+/**
+ * The fix for a hostname whose DNS answer is private. Staging, VPN, and
+ * self-hosted APIs resolve that way legitimately; only the operator can vouch
+ * for one, so the hint names the host-environment allowlist rather than a
+ * project setting.
+ */
+const PRIVATE_DNS_ANSWER_HINT =
+  `The host resolves to a private network address. If you trust this host, add it to ${WORKER_INTERNAL_EGRESS_ALLOWED_HOSTS_ENV} (comma-separated hostnames) in the environment that starts this process.`;
+
+/**
+ * The same fix for an origin-bound transport. It names the origin-scoped
+ * allowlist, because the worker host list would also open every port on the
+ * hostname to project workers.
+ */
+function privateDnsAnswerOriginHint(origin: string): string {
+  return `The host resolves to a private network address. If you trust this origin, add ${origin} to ${HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV} (comma-separated origins) in the environment that starts this process.`;
+}
+
 async function fetchWithBoundaryErrors(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   options: GuardedOutboundFetchOptions,
   transport: OutboundFetchTransport,
   allowInternalEgress = false,
+  privateDnsAnswerHint = PRIVATE_DNS_ANSWER_HINT,
 ): Promise<Response> {
   try {
     return await fetchWithHostTransport(
@@ -513,8 +553,13 @@ async function fetchWithBoundaryErrors(
     );
   } catch (error) {
     if (error instanceof WorkerEgressBlockedError) {
+      const message = error.message.replace(/^Worker\s+/u, "Outbound ");
       throw new OutboundRequestBlockedError(
-        error.message.replace(/^Worker\s+/u, "Outbound "),
+        isAllowlistablePrivateAddressEgressBlock(error)
+          ? `${message}${
+            IntrinsicReflectApply(StringPrototypeEndsWith, message, ["."]) ? "" : "."
+          } ${privateDnsAnswerHint}`
+          : message,
         { cause: error },
       );
     }
@@ -707,6 +752,7 @@ function createOriginBoundFetchWithTransport(
         },
         requestTransport,
         allowInternalEgress,
+        privateDnsAnswerOriginHint(baseOrigin),
       );
     } finally {
       // Aborting the guard does not prove a non-cooperative transport has stopped.

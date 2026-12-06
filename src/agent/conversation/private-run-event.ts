@@ -1,3 +1,9 @@
+import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
+import { privateByteLength } from "#veryfront/security/private-bytes.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { encodePrivateText } from "#veryfront/security/private-text.ts";
+import { MAX_CONVERSATION_RUN_EVENT_PAYLOAD_BYTES } from "./run-event-limits.ts";
+import { snapshotModelCallRequestProviderOptions } from "#veryfront/runtime/model-call-context-request.ts";
 import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader/json-snapshot.ts";
 import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED, VeryfrontError } from "../../errors/index.ts";
 import { everyPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
@@ -11,6 +17,7 @@ import {
 const ArrayIsArray = Array.isArray;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectKeys = Object.keys;
+const ReflectOwnKeys = Reflect.ownKeys;
 const ReflectApply = Reflect.apply;
 const NumberIsFinite = Number.isFinite;
 const NumberIsInteger = Number.isInteger;
@@ -112,6 +119,7 @@ function isRequest(value: unknown): boolean {
       "frequencyPenalty",
       "reasoning",
       "responseFormat",
+      "providerOptions",
     ])
   ) return false;
   for (
@@ -138,6 +146,15 @@ function isRequest(value: unknown): boolean {
     (!ArrayIsArray(stops) || !everyPrivateArray(stops, (item) => typeof item === "string"))
   ) {
     return false;
+  }
+  const providerOptions = ownPropertyDescriptor(value, "providerOptions");
+  if (providerOptions !== undefined) {
+    if (!("value" in providerOptions) || providerOptions.enumerable !== true) return false;
+    try {
+      snapshotModelCallRequestProviderOptions(providerOptions.value);
+    } catch {
+      return false;
+    }
   }
   if (!isRequestReasoning(ownDataValue(value, "reasoning"))) return false;
   return isRequestResponseFormat(ownDataValue(value, "responseFormat"));
@@ -289,6 +306,59 @@ function hasValidPrivateEventTiming(value: Record<string, unknown>): boolean {
   return true;
 }
 
+function hasOnlyEmbeddingDataKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  const actual = ReflectApply(ReflectOwnKeys, Reflect, [value]) as PropertyKey[];
+  for (const key of actual) {
+    if (typeof key !== "string" || !somePrivateArray(keys, (allowed) => allowed === key)) {
+      return false;
+    }
+    const descriptor = ownPropertyDescriptor(value, key);
+    if (descriptor?.enumerable !== true || !("value" in descriptor)) return false;
+  }
+  return true;
+}
+
+function isPrivateEmbeddingCallEvent(value: Record<string, unknown>): boolean {
+  try {
+    if (
+      ownDataValue(value, "type") !== AGENT_RUN_MODEL_CALL_CONTEXT_EVENT_TYPE ||
+      !hasOnlyEmbeddingDataKeys(value, [
+        "type",
+        "kind",
+        "modelCallId",
+        "model",
+        "embedding",
+        "elapsedMs",
+        "emittedAt",
+      ])
+    ) return false;
+    const modelCallId = ownDataValue(value, "modelCallId");
+    if (typeof modelCallId !== "string" || !testPrivateRegExp(ModelCallIdPattern, modelCallId)) {
+      return false;
+    }
+    const descriptor = readEmbeddingCallDescriptor(ownDataValue(value, "embedding"));
+    const model = ownDataValue(value, "model");
+    if (
+      descriptor === undefined || !isRecord(model) ||
+      !hasOnlyEmbeddingDataKeys(model, ["id", "modelProvider"]) ||
+      ownDataValue(model, "id") !== descriptor.model ||
+      ownDataValue(model, "modelProvider") !== descriptor.provider ||
+      !hasValidPrivateEventTiming(value)
+    ) return false;
+    return privateByteLength(encodePrivateText(privateJsonStringify(
+      value,
+      null,
+      undefined,
+      MAX_CONVERSATION_RUN_EVENT_PAYLOAD_BYTES,
+    ))) <= MAX_CONVERSATION_RUN_EVENT_PAYLOAD_BYTES;
+  } catch {
+    return false;
+  }
+}
+
 /** Return whether an event belongs to the private durable run-event sequence. */
 export function isPrivateConversationRunEvent(value: unknown): boolean {
   if (!hasPrivateConversationRunEventType(value)) return false;
@@ -303,6 +373,7 @@ export function isPrivateConversationRunEvent(value: unknown): boolean {
       return false;
     }
   }
+  if (ownDataValue(value, "kind") === "embedding") return isPrivateEmbeddingCallEvent(value);
   const messages = ownDataValue(value, "messages");
   if (!ArrayIsArray(messages) || !everyPrivateArray(messages, isMessage)) return false;
   const modelCallIdDescriptor = ownPropertyDescriptor(value, "modelCallId");

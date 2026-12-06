@@ -8,6 +8,8 @@
  * @module
  */
 
+import { DeclarativeConfigEvaluationError } from "./declarative-config-error.ts";
+export { DeclarativeConfigEvaluationError } from "./declarative-config-error.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import { FIRST_PARTY_EXTENSION_POLICIES } from "#veryfront/extensions/first-party-defaults.ts";
@@ -88,7 +90,7 @@ const FINGERPRINT_PREFIX = "ctx1:";
 const HEX_DIGITS = "0123456789abcdef";
 const MAX_HOSTED_EXTENSION_NAME_LENGTH = 256;
 // v3: first-party extension declaration imports, factory-call markers, and
-// the { name } result shape (veryfront-issue-inbox#688) changed the accepted
+// the { name } result shape changed the accepted
 // language, so cached verdicts and worker handshakes must not mix evaluators.
 const POLICY_VERSION = "hosted-declarative-config-v3";
 
@@ -135,7 +137,7 @@ export const DECLARATIVE_CONFIG_LIMITS: Readonly<DeclarativeConfigLimits> = Obje
   maxSourceBytes: 65_536,
   maxTopLevelStatements: 256,
   // One "veryfront" helper import plus one declaration import per first-party
-  // package (veryfront-issue-inbox#688).
+  // package.
   maxImports: FIRST_PARTY_EXTENSION_POLICIES.length + 1,
   maxImportSpecifiers: 8,
   maxBindings: 128,
@@ -265,33 +267,6 @@ export type DeclarativeConfigErrorReason =
   | "worker-timeout"
   | "worker-unavailable";
 
-/** Typed failure emitted for every rejected source or bounded-resource case. */
-export class DeclarativeConfigEvaluationError extends Error {
-  readonly code: DeclarativeConfigErrorCode;
-  readonly phase: DeclarativeConfigErrorPhase;
-  readonly reason: DeclarativeConfigErrorReason;
-  readonly location: DeclarativeConfigSourceLocation | null;
-  readonly retryable: boolean;
-
-  constructor(options: {
-    code: DeclarativeConfigErrorCode;
-    phase: DeclarativeConfigErrorPhase;
-    reason: DeclarativeConfigErrorReason;
-    location?: DeclarativeConfigSourceLocation | null;
-    retryable?: boolean;
-  }) {
-    super(
-      `Hosted configuration rejected (${options.code}: ${options.reason})`,
-    );
-    this.name = "DeclarativeConfigEvaluationError";
-    this.code = options.code;
-    this.phase = options.phase;
-    this.reason = options.reason;
-    this.location = options.location ?? null;
-    this.retryable = options.retryable ?? false;
-  }
-}
-
 /** Explicit environment data used to prepare a hosted evaluation context. */
 export interface PrepareDeclarativeConfigContextOptions {
   readonly environmentName: string;
@@ -377,8 +352,8 @@ type Binding =
 // A dual-target project imports first-party extension factories for
 // self-hosting. Hosted evaluation accepts the import and turns each factory
 // call into an inert `{ name }` declaration marker; the runtime provides the
-// capability itself and ignores the declaration with a warning
-// (veryfront-issue-inbox#688). Anything outside the first-party set keeps
+// capability itself and ignores the declaration with a warning.
+// Anything outside the first-party set keeps
 // being rejected.
 const HOSTED_EXTENSION_NAME_BY_PACKAGE: Readonly<Record<string, string>> = (() => {
   const byPackage = ObjectCreate(null) as Record<string, string>;

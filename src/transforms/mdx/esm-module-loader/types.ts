@@ -44,6 +44,8 @@ export interface ESMLoaderContext {
    * Defaults to true when not specified.
    */
   strictMissingModules?: boolean;
+  /** Cancels module resolution when the render that owns this load is aborted. */
+  signal?: AbortSignal;
 }
 
 /** Compilation inputs without a host-owned cache of evaluated modules. */
@@ -143,6 +145,11 @@ export interface ModuleFetcherContext {
    * Prevents infinite recursion from causing pod hangs.
    */
   transformDeadline?: number;
+  /**
+   * Cancels this request's module resolution. An aborted request stops its own
+   * work and detaches from shared resolutions other requests still wait on.
+   */
+  signal?: AbortSignal;
 }
 
 interface JSXTransform {

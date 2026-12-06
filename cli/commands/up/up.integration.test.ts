@@ -378,8 +378,7 @@ describe("up end to end", () => {
     assertEquals(run.projectCreates, 1);
     assertEquals(run.uploadedPaths.includes("app/page.tsx"), true);
     // Preview renders the latest push to main and the API refuses deployments
-    // to it (veryfront/veryfront-issue-inbox#1442), so up creates neither a
-    // release nor a deployment.
+    // to it, so up creates neither a release nor a deployment.
     assertEquals(run.controlPlane.createdReleases, []);
     assertEquals(run.controlPlane.createdDeployments, []);
 
@@ -443,8 +442,8 @@ describe("up end to end", () => {
     assertEquals(
       run.failure,
       'Preview publish failed: The latest push is for branch "feature-x", but deploy targets ' +
-        '"main". Run veryfront deploy --branch feature-x to deploy the latest push, or veryfront ' +
-        "push --branch main to preview main first.",
+        '"main". Run veryfront push --branch main to push this directory to main, then deploy ' +
+        "again.",
     );
     assertEquals(run.projectCreates, 0);
     assertEquals(run.uploadedPaths, []);
@@ -456,7 +455,7 @@ describe("up end to end", () => {
   it("pushes committed work the last push never saw", async () => {
     // The receipt names an older commit of this project. up promises to push
     // main, so the new commit is uploaded instead of refused with "Run
-    // veryfront push again" (veryfront/veryfront-issue-inbox#1470).
+    // veryfront push again".
     const run = await runUp({ receipt: { commitSha: "1".repeat(40) } });
 
     assertEquals(run.failure, null);

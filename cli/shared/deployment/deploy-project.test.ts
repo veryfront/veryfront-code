@@ -23,8 +23,10 @@ import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl, relative } from "veryfront/platform/path";
 import { createApiClient } from "../config.ts";
-import { writeProjectLink } from "../project-link.ts";
+import { readProjectLink, writeProjectLink } from "../project-link.ts";
+import { unlinkedProjectMessage } from "../project-resolution.ts";
 import {
+  clearPushReceipt,
   computeSourceDigest,
   resolveGitSource,
   writePushReceipt,
@@ -53,6 +55,7 @@ import {
   waitForReleaseAssetManifest,
 } from "./deploy-project.ts";
 import {
+  APP_ROUTE_CONTENT,
   commitProject,
   CONTROL_PLANE,
   createPushedProject,
@@ -290,6 +293,112 @@ describe("DeployProject", () => {
     });
   });
 
+  describe("in a folder with no linked project", () => {
+    /** A folder whose only project reference is its own name, with no push receipt. */
+    async function withUnlinkedFolder(run: (projectDir: string) => Promise<void>) {
+      await withDeployEnv(() =>
+        withTempDir(async (projectDir) => {
+          await Deno.mkdir(`${projectDir}/app`, { recursive: true });
+          await Deno.writeTextFile(
+            `${projectDir}/veryfront.json`,
+            JSON.stringify({ apiUrl: CONTROL_PLANE }) + "\n",
+          );
+          await Deno.writeTextFile(`${projectDir}/app/page.tsx`, APP_ROUTE_CONTENT);
+          await run(projectDir);
+        })
+      );
+    }
+
+    it("refuses the folder name when no one settled it", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        const error = await expectDeployError(() => executeApply(projectDir, controlPlane));
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "invalid-argument");
+        assertEquals(error.detail, unlinkedProjectMessage("deploy"));
+        assertEquals((error.context as { declined?: boolean }).declined, false);
+        assertEquals(controlPlane.projectLookups, []);
+        assertEquals(controlPlane.createdReleases, []);
+      });
+    });
+
+    it("reports a declined folder name as declined", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        controlPlane.getProjectError = Object.assign(new Error("API request failed: 404"), {
+          status: 404,
+        });
+        const error = await expectDeployError(() =>
+          executeApply(projectDir, controlPlane, undefined, {
+            inferredProject: () => Promise.resolve(false),
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "invalid-argument");
+        assertEquals((error.context as { declined?: boolean }).declined, true);
+        assertEquals(controlPlane.createdReleases, []);
+      });
+    });
+
+    it("classifies a confirmed folder name another project holds as project-slug-taken", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        controlPlane.getProjectError = Object.assign(new Error("API request failed: 404"), {
+          status: 404,
+        });
+        const reservations: string[] = [];
+        const error = await expectDeployError(() =>
+          withFetchStub((input, init) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            if (request.method === "POST") {
+              reservations.push(new URL(request.url).pathname);
+              return Response.json({ error: "slug taken" }, { status: 409 });
+            }
+            return new Response("ready");
+          }, () =>
+            createDeployment(controlPlane).execute({
+              projectDir,
+              environment: "production",
+              mode: "apply",
+              source: { kind: "already-pushed" },
+              inferredProject: () => Promise.resolve(true),
+            }))
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-slug-taken");
+        assertStringIncludes(error.detail ?? "", "is already in use.");
+        assertStringIncludes(error.detail ?? "", "then run veryfront deploy again.");
+        assertEquals(reservations.length, 1);
+        assertEquals(controlPlane.createdReleases, []);
+      });
+    });
+
+    it("plans the project a caller settled on a dry run, and pushes with it", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        const outcome = await createDeployProject({
+          controlPlaneFactory: () => controlPlane,
+        }).execute({
+          projectDir,
+          environment: "production",
+          mode: "dry-run",
+          source: { kind: "ensure-pushed" },
+          inferredProject: "create",
+        });
+
+        assertEquals(outcome.kind, "dry-run");
+        assertEquals(controlPlane.createdReleases, []);
+        assertEquals(controlPlane.createdDeployments, []);
+        const linkExists = await Deno.stat(`${projectDir}/.veryfront/project.json`)
+          .then(() => true, () => false);
+        assertEquals(linkExists, false);
+      });
+    });
+  });
+
   it("returns a dry-run plan without release or deployment mutation", async () => {
     await withDeployEnv(async () => {
       const { projectDir } = await createPushedProject();
@@ -452,7 +561,7 @@ describe("DeployProject", () => {
 
   describe("managed Preview environment", () => {
     // Preview renders the latest push to main and the API refuses deployments
-    // to it (veryfront/veryfront-issue-inbox#1442).
+    // to it.
     it("refuses a Preview deployment before pushing, releasing, or deploying", async () => {
       await withDeployEnv(async () => {
         const { projectDir } = await createPushedProject();
@@ -754,6 +863,81 @@ describe("DeployProject", () => {
     });
   });
 
+  it("classifies a veryfront.json slug written with the local link as project-link-stale", async () => {
+    // up and push write veryfront.json's projectSlug together with the link.
+    // The lookup still uses the link's id, so its 404 is the stale link's.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: "11111111-2222-4333-8444-555555555555",
+        projectSlug: "other-account-project",
+      });
+      await Deno.writeTextFile(
+        `${projectDir}/veryfront.json`,
+        JSON.stringify({ apiUrl: CONTROL_PLANE, projectSlug: "other-account-project" }),
+      );
+      const controlPlane = new InMemoryDeployControlPlane();
+      const notFound = new Error("API request failed: 404 Not Found") as Error & {
+        status: number;
+      };
+      notFound.status = 404;
+      controlPlane.getProjectError = notFound;
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "dry-run",
+            source: { kind: "already-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-link-stale");
+        assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
+  it("refuses the first push to a project the directory was relinked to", async () => {
+    // With no receipt the first push writes the branch outright. A link that
+    // veryfront link marked requiresPush names a project with source of its
+    // own, so that push must go through veryfront push instead.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await clearPushReceipt(projectDir);
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: PROJECT_ID,
+        projectSlug: PROJECT_SLUG,
+        requiresPush: true,
+      });
+      const controlPlane = new InMemoryDeployControlPlane();
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "apply",
+            source: { kind: "ensure-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, DEPLOYMENT_ERROR.slug);
+        assertStringIncludes(error.detail ?? "", "veryfront push");
+        assertEquals(error.context, { projectId: PROJECT_ID, projectSlug: PROJECT_SLUG });
+        // Resolving the project rewrote the link and kept the mark.
+        assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
   it("does not blame the local link for a --project reference that 404s", async () => {
     // `--project <typo>` 404s against a directory whose link is correct.
     // project-link-stale's suggestion is to delete that link and let the next
@@ -794,7 +978,7 @@ describe("DeployProject", () => {
         // rest of this test passes against a fully classified error.
         assertStringIncludes(
           (error as Error).message,
-          "Check the project reference or remove it to let deploy create a project",
+          "Check the project reference, or remove it and run veryfront up to create a project",
         );
         assertEquals(
           (error as Error).message.includes(".veryfront/project.json"),
@@ -1797,8 +1981,7 @@ describe("resolveBootstrapPush", () => {
     await withGitProject(async (projectDir) => {
       // The receipt targets this deploy but predates the commit on disk. A
       // caller that publishes what is on disk pushes that work instead of
-      // sending the operator to a separate veryfront push
-      // (veryfront/veryfront-issue-inbox#1470).
+      // sending the operator to a separate veryfront push.
       assertEquals(
         resolveBootstrapPush(
           { ...receipt, commitSha: "1".repeat(40), clean: true, localPaths: ["app.ts"] },
@@ -2662,6 +2845,139 @@ describe("environment URL readiness", () => {
     assertEquals(
       error,
       "Environment URL https://my-project.production.veryfront.com did not become ready within 1s (last response: HTTP 404). Check the deployment and run deploy again.",
+    );
+  });
+
+  it("keeps the cause of a probe whose fetch throws when readiness times out", async () => {
+    const probeFailure = (failure: () => unknown) =>
+      withMockFetch(
+        () => Promise.reject(failure()),
+        () =>
+          expectErrorMessage(
+            () =>
+              waitForEnvironmentReady({ ...hostedTarget, retry: "up" }, {
+                pollIntervalMs: 1,
+                timeoutMs: 2,
+              }),
+          ),
+      );
+    const withCode = (code: string, syscall?: string) =>
+      Object.assign(new Error(`${syscall ?? "connect"} ${code}`), { code, syscall });
+
+    // Node reports the transport failure on `cause` of a bare "fetch failed".
+    const dns = await probeFailure(() =>
+      new TypeError("fetch failed", { cause: withCode("ENOTFOUND", "getaddrinfo") })
+    );
+    assertEquals(
+      dns,
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s (last response: network error: DNS lookup failed (TypeError ENOTFOUND)). Check the project in Studio and run veryfront up again.",
+    );
+
+    // Node wraps a dual-stack connect failure in an AggregateError.
+    const refused = await probeFailure(() =>
+      new TypeError("fetch failed", {
+        cause: new AggregateError([withCode("ECONNREFUSED"), withCode("ENETUNREACH")]),
+      })
+    );
+    assertStringIncludes(
+      refused ?? "",
+      "(last response: network error: connection refused (TypeError ECONNREFUSED))",
+    );
+
+    const tls = await probeFailure(() =>
+      new TypeError("fetch failed", { cause: withCode("UNABLE_TO_VERIFY_LEAF_SIGNATURE") })
+    );
+    assertStringIncludes(
+      tls ?? "",
+      "(last response: network error: TLS failure (TypeError UNABLE_TO_VERIFY_LEAF_SIGNATURE))",
+    );
+
+    // Deno reports the phase only in the message, and that message repeats the URL.
+    const denoDns = await probeFailure(() =>
+      new TypeError(
+        "error sending request for url (https://my-project.production.veryfront.com/): client error (Connect): dns error: failed to lookup address information",
+      )
+    );
+    assertStringIncludes(
+      denoDns ?? "",
+      "(last response: network error: DNS lookup failed (TypeError))",
+    );
+
+    const blocked = await probeFailure(() =>
+      Object.assign(new Error("Outbound network egress blocked for host: secret.internal"), {
+        name: "OutboundRequestBlockedError",
+      })
+    );
+    assertStringIncludes(
+      blocked ?? "",
+      "(last response: network error (OutboundRequestBlockedError))",
+    );
+    assertEquals((blocked ?? "").includes("secret.internal"), false, blocked);
+
+    const unknown = await probeFailure(() => "boom");
+    assertStringIncludes(unknown ?? "", "(last response: network error)");
+  });
+
+  it("keeps an earlier probe cause when the final attempt is cut off by the deadline", async () => {
+    const dnsFailure = () =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+      });
+    const error = await withMockFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const timer = setTimeout(() => reject(dnsFailure()), 5);
+          signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+          }, { once: true });
+        }),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 15, timeoutMs: 40 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: DNS lookup failed (TypeError ENOTFOUND))",
+    );
+  });
+
+  it("does not classify a probe failure by the slug in a Deno message URL", async () => {
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError(
+            "error sending request for url (https://tls-handshake-demo.preview.veryfront.org/): client error (SendRequest): connection closed before message completed",
+          ),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "(last response: network error (TypeError))");
+  });
+
+  it("reports a probe that hangs until the deadline as a timeout", async () => {
+    const error = await withMockFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 20 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: no response before the deadline (TimeoutError))",
     );
   });
 

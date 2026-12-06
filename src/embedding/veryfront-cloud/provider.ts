@@ -12,6 +12,7 @@ import {
   resolveVeryfrontCloudGatewayRoute,
 } from "#veryfront/provider/veryfront-cloud/shared.ts";
 import { createVeryfrontCloudOpenAIEmbeddingModel } from "#veryfront/provider/veryfront-cloud/openai.ts";
+import { createVeryfrontCloudEmbeddingCaptureFetch } from "#veryfront/provider/veryfront-cloud/embedding-capture.ts";
 
 const randomUUID = crypto.randomUUID.bind(crypto);
 
@@ -22,7 +23,7 @@ export function createVeryfrontCloudEmbeddingModel(modelId: string): EmbeddingRu
 /** @internal Build an embedding transport with private signed inference authority. */
 export function createVeryfrontCloudInferenceEmbeddingModel(
   modelId: string,
-  inferenceCredential: string,
+  inferenceCredential: string | (() => string),
   options: { apiBaseUrl: string; assertInferenceCredentialActive: () => void },
 ): EmbeddingRuntime {
   return createCloudEmbeddingModel(modelId, inferenceCredential, options);
@@ -30,20 +31,20 @@ export function createVeryfrontCloudInferenceEmbeddingModel(
 
 function createCloudEmbeddingModel(
   modelId: string,
-  inferenceCredential?: string,
+  inferenceCredential?: string | (() => string),
   options?: { apiBaseUrl: string; assertInferenceCredentialActive: () => void },
 ): EmbeddingRuntime {
   options?.assertInferenceCredentialActive();
   const { provider, modelId: upstreamModelId } = parseVeryfrontCloudModelId(modelId, "embedding");
   const { apiBaseUrl, apiToken, projectSlug } = requireVeryfrontCloudBootstrap(
-    inferenceCredential,
+    typeof inferenceCredential === "function" ? inferenceCredential() : inferenceCredential,
     options?.apiBaseUrl,
   );
   const { baseURL, neutral, wireModelProvider } = resolveVeryfrontCloudGatewayRoute(
     apiBaseUrl,
     provider,
   );
-  const fetch = createVeryfrontCloudFetch(
+  const cloudFetch = createVeryfrontCloudFetch(
     apiToken,
     baseURL,
     projectSlug,
@@ -52,11 +53,26 @@ function createCloudEmbeddingModel(
         ? { neutralRoute: true, ...(wireModelProvider ? { wireModelProvider } : {}) }
         : {}),
       inferenceCredential: inferenceCredential !== undefined,
+      ...(typeof inferenceCredential === "function"
+        ? { getInferenceCredential: inferenceCredential }
+        : {}),
       ...(options
         ? { assertInferenceCredentialActive: options.assertInferenceCredentialActive }
         : {}),
     },
   );
+  const fetch = provider === "google" || provider === "openai"
+    ? createVeryfrontCloudEmbeddingCaptureFetch({
+      provider: provider === "google" ? "google" : "openai",
+      model: upstreamModelId,
+      baseURL,
+      captureRequired: inferenceCredential !== undefined,
+      ...(options
+        ? { assertInferenceCredentialActive: options.assertInferenceCredentialActive }
+        : {}),
+      transport: cloudFetch,
+    })
+    : cloudFetch;
   const usesHostPrivateCredential = getHostSecret("VERYFRONT_API_TOKEN") === apiToken;
   const usesPrivateCredential = inferenceCredential !== undefined || usesHostPrivateCredential;
   const providerCredential = usesPrivateCredential ? `vf-placeholder-${randomUUID()}` : apiToken;

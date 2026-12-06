@@ -524,3 +524,63 @@ it("refuses connected readiness when source synchronization fails", async () => 
     "source sync conflict",
   );
 });
+
+it("a disabled connection starts a linked project local-only without login, sync or admission", async () => {
+  const calls: string[] = [];
+  const record = <T>(step: string, result: T) => () => {
+    calls.push(step);
+    return Promise.resolve(result);
+  };
+  const target = {
+    projectId: "p",
+    projectSlug: "demo",
+    environmentId: "e",
+    environmentName: "preview",
+  };
+
+  const result = await prepareConnectedDev("demo", "preview", {
+    authenticate: record("authenticate", true),
+    resolve: record("resolve", target),
+    sync: record("sync", undefined),
+  }, true);
+
+  assertEquals(result, undefined);
+  assertEquals(calls, []);
+});
+
+Deno.test("connected development keeps the push guard when it records a rename", async () => {
+  const { writeProjectLink, readProjectLink } = await import(
+    "../../../../../../cli/shared/project-link.ts"
+  );
+  const { resolveConnectedDevProject } = await import(
+    "../../../../../../cli/commands/dev/connected-dev.ts"
+  );
+  const projectDir = await makeTempDir();
+  try {
+    await writeProjectLink(projectDir, {
+      controlPlane: "https://api.veryfront.com",
+      projectId: "project-linked",
+      projectSlug: "old-slug",
+      requiresPush: true,
+    });
+    const config = {
+      apiUrl: "https://api.veryfront.com",
+      apiToken: "test",
+      projectSlug: "old-slug",
+    };
+    await resolveConnectedDevProject(
+      {
+        getProject: () =>
+          Promise.resolve({ id: "project-linked", slug: "renamed", name: "Renamed" }),
+      },
+      projectDir,
+      config,
+    );
+    const link = await readProjectLink(projectDir);
+    assertEquals(link?.projectSlug, "renamed");
+    // Nothing has been pushed yet, so up must still refuse to publish over it.
+    assertEquals(link?.requiresPush, true);
+  } finally {
+    await Deno.remove(projectDir, { recursive: true });
+  }
+});

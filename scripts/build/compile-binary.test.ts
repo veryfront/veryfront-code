@@ -11,6 +11,7 @@ import {
 
 interface DenoInfoDependency {
   code?: { specifier: string };
+  isDynamic?: boolean;
   type?: { specifier: string };
 }
 
@@ -276,7 +277,9 @@ it("proxy binary embeds only the runtime-resolved proxy entrypoint", async () =>
   }
 });
 
-it("proxy binary cannot reach declarative config worker modules", async () => {
+async function proxyReachableModules(
+  options: { staticOnly?: boolean } = {},
+): Promise<Set<string>> {
   const command = new Deno.Command(Deno.execPath(), {
     args: ["info", "--json", "cli/proxy-main.ts"],
     stdout: "piped",
@@ -305,12 +308,18 @@ it("proxy binary cannot reach declarative config worker modules", async () => {
   while (pending.length > 0) {
     const specifier = pending.shift()!;
     for (const dependency of modules.get(specifier)?.dependencies ?? []) {
+      if (options.staticOnly && dependency.isDynamic) continue;
       const dependencySpecifier = dependency.code?.specifier;
       if (!dependencySpecifier || reachable.has(dependencySpecifier)) continue;
       reachable.add(dependencySpecifier);
       pending.push(dependencySpecifier);
     }
   }
+  return reachable;
+}
+
+it("proxy binary cannot reach declarative config worker modules", async () => {
+  const reachable = await proxyReachableModules();
   const evaluatorWorkerModules = [...reachable]
     .filter((specifier) => specifier.includes("declarative-evaluator-worker"));
 
@@ -318,6 +327,18 @@ it("proxy binary cannot reach declarative config worker modules", async () => {
     evaluatorWorkerModules,
     [],
     "the proxy must not reach project config evaluation; it only forwards requests to the production server",
+  );
+});
+
+it("proxy startup does not evaluate the agent skill metadata loader", async () => {
+  const reachable = await proxyReachableModules({ staticOnly: true });
+  const skillMetadataModules = [...reachable]
+    .filter((specifier) => specifier.endsWith("/src/agent/runtime/skill-metadata.ts"));
+
+  assertEquals(
+    skillMetadataModules,
+    [],
+    "the proxy must not statically import agent/runtime/skill-metadata.ts; its top-level await loads ext-yaml, which the proxy binary does not embed",
   );
 });
 
@@ -476,6 +497,8 @@ it("compiled proxy smoke covers cache and observability providers", async () => 
       "run_smoke sentry",
       "VERYFRONT_ERROR_REPORTER=sentry",
       "SENTRY_DSN=https://public@example.com/1",
+      // Five SIGTERMed probes must not each wait out the 10s admission grace.
+      "SHUTDOWN_ADMISSION_GRACE_MS=0",
     ]
   ) {
     assertEquals(
@@ -555,6 +578,8 @@ it("proxy release enforces the cold-start cgroup budget", async () => {
       '--memory "$memory_limit"',
       "{{.State.OOMKilled}}",
       '"/_proxy/health"',
+      // The SIGTERM admission grace must fit inside `docker stop --time 5`.
+      "--env SHUTDOWN_ADMISSION_GRACE_MS=1000",
     ]
   ) {
     assertEquals(
@@ -588,7 +613,7 @@ it("full binary bakes the production heap limit as compile-time V8 flags", () =>
   // Compiled binaries ignore DENO_V8_FLAGS at runtime, so the production
   // chart's `--max-old-space-size=4096` never reached the release binary:
   // every heap OOM in 30 days died at V8's ~2 GiB default while the manifest
-  // verifiably set 4096 (veryfront-issue-inbox#269). `deno compile --v8-flags`
+  // verifiably set 4096. `deno compile --v8-flags`
   // is the only channel through which a compiled artifact gets the flag.
   // 4096 pins the deployment contract: production pods are sized (5 Gi limit)
   // around a 4 GiB heap ceiling.
@@ -710,7 +735,7 @@ it("compile-time V8 flags govern the compiled binary's real heap limit", async (
     assertEquals(
       findMissingBakedV8Flags(content, ["--max-old-space-size=4096"]),
       [],
-      "the release compile invocation must serialize --max-old-space-size=4096 into the binary trailer; without it production runs at V8's ~2 GiB default (veryfront-issue-inbox#269)",
+      "the release compile invocation must serialize --max-old-space-size=4096 into the binary trailer; without it production runs at V8's ~2 GiB default",
     );
   } finally {
     await Deno.remove(dir, { recursive: true });

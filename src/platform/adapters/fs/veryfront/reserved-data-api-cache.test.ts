@@ -4,8 +4,11 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { ApiCacheBackend, CacheBackends } from "#veryfront/cache/backend.ts";
 import { initializeFileCacheBackend } from "../cache/file-cache.ts";
 import { createAdapter } from "./adapter.test-helpers.ts";
-import { buildFileListCacheKey } from "./cache-keys.ts";
-import { scopeFileListCacheKeyToRequestAuthority } from "./request-authority.ts";
+import { buildFileListCacheKey, buildStatCacheKeyPrefix } from "./cache-keys.ts";
+import {
+  scopeFileListCacheKeyToRequestAuthority,
+  scopeFileOperationToRequestAuthority,
+} from "./request-authority.ts";
 import { runWithRequestContext } from "./request-context.ts";
 
 it("reserved data writes remove every authority listing from the shared API cache", async () => {
@@ -38,11 +41,13 @@ it("reserved data writes remove every authority listing from the shared API cach
         const pattern = url.searchParams.get("pattern");
         assertExists(pattern);
         patterns.push(pattern);
-        // This path only receives a source prefix followed by one wildcard.
-        assertEquals(pattern.endsWith("*"), true);
-        const prefix = pattern.slice(0, -1);
+        const glob = new RegExp(
+          `^${
+            pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")
+          }$`,
+        );
         for (const key of stored.keys()) {
-          if (key.startsWith(prefix)) stored.delete(key);
+          if (glob.test(key)) stored.delete(key);
         }
         return Promise.resolve({ ok: true });
       }
@@ -106,6 +111,7 @@ it("reserved data writes remove every authority listing from the shared API cach
             getCachedProject: () => { provider: string; layout: string };
             listAllFiles: () => Promise<typeof files>;
             getFile: () => Promise<typeof created>;
+            searchFiles: () => Promise<Array<{ path: string }>>;
           };
           client.initialize = () => Promise.resolve();
           client.getProjectSlug = () => "test-project";
@@ -115,7 +121,10 @@ it("reserved data writes remove every authority listing from the shared API cach
           client.getFile = () => Promise.resolve(created);
           const internals = adapter as unknown as {
             wsManager: { connect: () => void };
-            cache: { setAsync: (key: string, value: unknown) => Promise<void> };
+            cache: {
+              setAsync: (key: string, value: unknown) => Promise<void>;
+              deleteByPrefixAndInfixAsync: (prefix: string, infix: string) => Promise<number>;
+            };
           };
 
           try {
@@ -147,6 +156,42 @@ it("reserved data writes remove every authority listing from the shared API cach
               patternCountBefore + 1,
               "authority invalidation must reach the shared API",
             );
+
+            // Cached resolutions of every credential must go too.
+            const spelling = "knowledge/fresh/created";
+            const statPrefix = buildStatCacheKeyPrefix(context);
+            const scopes: string[] = [];
+            for (const token of ["writer-token", "reader-token"]) {
+              await runWithRequestContext(request(token), () => {
+                scopes.push(scopeFileOperationToRequestAuthority(statPrefix));
+                return Promise.resolve();
+              });
+            }
+            // A path the deletion pattern could not reach is not stored at all.
+            client.searchFiles = () => Promise.resolve([]);
+            const unreachable = ["knowledge/my notes/created"];
+            if (branch.length > 512) unreachable.push(spelling);
+            for (const name of unreachable) {
+              assertEquals(await adapter.resolveFile(name), null);
+              // Answers are written without waiting for the backend.
+              await new Promise((resolve) => setTimeout(resolve, 5));
+              assertEquals(await backend.get(`${scopes[0]}:resolve:${name}`), null);
+            }
+            if (branch.length > 512) return;
+            for (const scope of scopes) {
+              for (const name of [spelling, "components/Missing"]) {
+                await internals.cache.setAsync(`${scope}:resolve:${name}`, "__NOT_FOUND__");
+                assertExists(await backend.get(`${scope}:resolve:${name}`));
+              }
+            }
+            await internals.cache.deleteByPrefixAndInfixAsync(
+              `${statPrefix}:`,
+              ":resolve:knowledge",
+            );
+            for (const scope of scopes) {
+              assertEquals(await backend.get(`${scope}:resolve:${spelling}`), null);
+              assertExists(await backend.get(`${scope}:resolve:components/Missing`));
+            }
             assertEquals(
               warnings.filter((args) =>
                 args.some((arg) => String(arg).includes("Refusing unsafe del-pattern"))

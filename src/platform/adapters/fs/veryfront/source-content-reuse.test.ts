@@ -160,7 +160,7 @@ function asCredential<T>(token: string, operation: () => Promise<T>): Promise<T>
   );
 }
 
-describe("source content reuse across fresh credentials (issue inbox#2277)", () => {
+describe("source content reuse across fresh credentials", () => {
   beforeEach(() => resetSourceContentStore());
   afterEach(() => resetSourceContentStore());
 

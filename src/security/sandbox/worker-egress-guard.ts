@@ -226,6 +226,31 @@ function privateAddressEgressBlock(message: string): WorkerEgressBlockedError {
   return error;
 }
 
+// The subset of private-address blocks that the hostname allowlist can lift:
+// a DNS hostname (not an IP literal or localhost name) whose answer contained a
+// private address.
+const allowlistablePrivateAddressEgressBlocks = new NativeWeakSet<object>();
+
+function allowlistablePrivateAddressEgressBlock(message: string): WorkerEgressBlockedError {
+  const error = privateAddressEgressBlock(message);
+  IntrinsicReflectApply(WeakSetPrototypeAdd, allowlistablePrivateAddressEgressBlocks, [error]);
+  return error;
+}
+
+/**
+ * True when the guard blocked a DNS hostname because its answer contained a
+ * private address, which listing the hostname in
+ * `VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS` lifts.
+ */
+export function isAllowlistablePrivateAddressEgressBlock(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    IntrinsicReflectApply(
+      WeakSetPrototypeHas,
+      allowlistablePrivateAddressEgressBlocks,
+      [error],
+    ) as boolean;
+}
+
 /**
  * True when the guard blocked a destination because it is, or its DNS answer
  * contains, a private or otherwise non-global address. Proxy connection
@@ -551,8 +576,7 @@ async function resolveWorkerHostEgressAddresses(
   } catch (error) {
     // The broker boundary forwards only WorkerEgressBlockedError messages and
     // collapses everything else into a generic failure, so translate the DNS
-    // permission diagnosis here or it never reaches the primary consumer
-    // (veryfront-issue-inbox#744).
+    // permission diagnosis here or it never reaches the primary consumer.
     if (error instanceof DnsPermissionError) {
       // Keep the resolver's error (and its NotCapable cause) on the chain so
       // logs that walk causes still see the original permission failure.
@@ -584,7 +608,7 @@ async function resolveWorkerHostEgressAddresses(
       isInternalEgressIp(normalizedAddress) &&
       !allowedResolvedAddresses.includes(normalizedAddress)
     ) {
-      throw privateAddressEgressBlock(
+      throw allowlistablePrivateAddressEgressBlock(
         `Worker network egress blocked for host: ${hostname}`,
       );
     }

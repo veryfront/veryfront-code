@@ -9,7 +9,7 @@ optional memory, and optional skills. The runtime auto-discovers it on startup
 and exposes it via `getAgent(id)` or a route created with `createAgUiHandler()`.
 
 Omit `model` to use the default for your configured inference path. With
-`VERYFRONT_API_TOKEN` and project context, the default uses Veryfront Cloud.
+`VERYFRONT_API_KEY` and project context, the default uses Veryfront Cloud.
 
 ## Prerequisites
 
@@ -53,6 +53,26 @@ acting.
 The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
 surfaces as `agents/support.ts`.
+
+### Visibility and sub-agents
+
+`visibility` says where the agent is offered once it is deployed to production.
+`"account"` (the default) makes it available in the account; `"project"` keeps it
+in its source project. Who gets an account agent is still set by sharing.
+
+`listed: false` marks a sub-agent that people do not pick directly: `GET /api/agents`
+and the chat agent picker leave it out. It stays callable as a delegate. The
+default is `true`.
+
+```md
+---
+name: Case Ingest
+visibility: project
+listed: false
+---
+```
+
+Any other value fails the agent definition with a configuration error.
 
 ## Per-agent skills and tools
 
@@ -375,7 +395,7 @@ Explicitly named tools that are not local are resolved from the Veryfront API
 MCP server when `mcpServers` is omitted and the server bootstrap is available.
 This lets a project pulled from Studio run locally without repeating transport
 configuration. `VERYFRONT_API_URL` selects the API endpoint;
-`VERYFRONT_API_TOKEN` and `VERYFRONT_PROJECT_SLUG` provide server-side identity.
+`VERYFRONT_API_KEY` and `VERYFRONT_PROJECT_SLUG` provide server-side identity.
 These environment variables do not grant tools by themselves.
 
 ```ts
@@ -419,6 +439,29 @@ export default agent({
   ],
 });
 ```
+
+### MCP servers on a private network
+
+Veryfront blocks requests to hosts that resolve to loopback or private
+addresses. An MCP server inside your cluster or VPN is refused before any
+request is sent, and the server log reports
+`Outbound network egress blocked for host: <hostname>`.
+
+To allow it, set `VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS` in the environment
+of the process that runs Veryfront. The value is a comma-separated list of
+exact DNS hostnames:
+
+```bash
+export VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS="mcp-gateway.tools.svc.cluster.local"
+```
+
+A listed hostname may resolve to a private address for every outbound request
+the host makes, on any port. Subdomains and parent domains are not covered, and
+IP addresses and `localhost` names are ignored. Only the runtime operator can
+set this policy. A project environment cannot grant itself access.
+
+`VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` does not cover MCP servers.
+It applies only to [model and embedding providers](./providers.md#openai-compatible-services).
 
 ## Use skills
 
@@ -666,7 +709,8 @@ raising. On that path the final assistant text is parsed best effort: a
 successful parse sets `response.data` and its `response.object` compatibility alias,
 while a parse or validation failure sets
 `response.metadata.outputSchemaError` next to the max-steps warning so the
-failure stays visible.
+failure stays visible. A hosted run is stricter: without a structured result,
+its AG-UI stream ends with `RunError` code `MAX_STEPS_REACHED` and the run fails.
 
 When the hosted runtime runs an agent, its SDK AG-UI SSE stream reports a JSON snapshot
 of the parsed value as `result` on the `RunFinished` event, and the Runs API
@@ -818,6 +862,57 @@ export default agent({
 });
 ```
 
+## Chat starters
+
+`suggestions` sets the prompt starters that `<Chat>` shows on an empty
+conversation. Each entry is inline text, a `{ title, prompt }` pair, or a
+reference to a project prompt by id:
+
+```ts
+// agents/support.ts
+import { agent } from "veryfront/agent";
+
+export default agent({
+  id: "support",
+  system: "You are a support assistant.",
+  suggestions: [
+    "Summarize this ticket",
+    { title: "Plan work", prompt: "Turn this idea into a concrete plan." },
+    { type: "prompt", id: "triageTicket" },
+  ],
+});
+```
+
+The reference names a prompt in `prompts/` by its id. Discovery derives the id
+from the file name in camelCase, so `prompts/triage-ticket.ts` registers as
+`triageTicket`:
+
+```ts
+// prompts/triage-ticket.ts
+import { prompt } from "veryfront/prompt";
+
+export default prompt({
+  description: "Triage a support ticket",
+  mcp: { title: "Triage a ticket" },
+  suggestion: "Triage the newest open ticket.",
+  content: "Classify the ticket by severity and name the owning team.",
+});
+```
+
+The runtime resolves the reference when it serves the agent's metadata
+(`GET /api/agents`):
+
+| Starter field | Source, in order of precedence            |
+| ------------- | ----------------------------------------- |
+| Label         | `mcp.title`, `description`, the prompt id |
+| Sent text     | `suggestion`                              |
+
+The runtime never renders the prompt's content for a starter, so a prompt
+needs a `suggestion` to show as one. The runtime leaves out a reference when no
+prompt has that id, when the prompt has a required argument, or when the prompt
+has no `suggestion`. It logs a warning that names the agent and the prompt id.
+The agent's other starters still show.
+
 ## Agent configuration
 
 | Property                 | Type                                                                                                   | Description                                                                                                                                 |
@@ -825,6 +920,8 @@ export default agent({
 | `id`                     | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                    |
 | `name`                   | `string`                                                                                               | Human-readable display name for listings                                                                                                    |
 | `description`            | `string`                                                                                               | Optional summary for listings                                                                                                               |
+| `visibility`             | `"account" \| "project"`                                                                               | Where production offers the agent: the account (default) or only its source project                                                         |
+| `listed`                 | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                  |
 | `model`                  | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                |
 | `system`                 | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                      |
 | `resolveRuntimeState`    | `(request: RuntimeStateRequest) => ResolvedRuntimeState \| Promise<ResolvedRuntimeState \| undefined>` | Refresh system/context before later model steps in the same run                                                                             |
@@ -844,6 +941,7 @@ export default agent({
 | `streaming`              | `boolean`                                                                                              | Enable streaming (default: `true`)                                                                                                          |
 | `middleware`             | `AgentMiddleware[]`                                                                                    | Execution middleware                                                                                                                        |
 | `allowedModels`          | `string[]`                                                                                             | Restrict runtime model overrides to these `provider/model` strings                                                                          |
+| `suggestions`            | `SuggestionsConfig`                                                                                    | Chat starters: inline text, `{ title, prompt }`, or `{ type: "prompt", id }` (see [Chat starters](#chat-starters))                          |
 
 Each agent middleware invocation receives a single-use `next()` continuation.
 Its lifecycle is:

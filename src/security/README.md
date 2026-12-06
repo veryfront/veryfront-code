@@ -78,7 +78,10 @@ cookie unreadable to the already-open HTTP app. The default header is
 Cookie/header names and token lifetimes are
 bounded both in configuration and at the public helper boundary.
 State-changing requests are checked unless an exact, schema-validated exclusion
-applies.
+applies, or the request is a cookieless bearer request: it sends
+`Authorization: Bearer`, no `Cookie` header, and no `Sec-Fetch-Site` or
+`Origin` that marks it as cross-site or cross-origin. That request carries no
+ambient credential, so the route's own auth decides it.
 
 Use `csrfMutationHeaders` for a browser mutation that does not use a Veryfront
 client hook. The helper adds the default CSRF header for same-origin requests
@@ -355,6 +358,16 @@ transport configured for the same origin. Redirects remain rejected, and all
 other internal destinations remain blocked. Project environment overlays
 cannot add origins to this host-owned list.
 
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS` is the broader, host-wide exception.
+Its value is a comma-separated list of exact DNS hostnames. A listed hostname
+may resolve to a private address for every guarded host fetch, not only an
+origin-bound one, and for project-worker fetches and raw socket connections on
+any port. IP literals and `localhost` names are ignored. Subdomains, parent
+domains, and the trailing-dot form are not covered. Prefer the origin list above
+when one origin is enough. When the guard blocks a hostname because its DNS
+answer is private, the error names the variable to set: the origin list for an
+origin-bound transport, and this host list for any other fetch.
+
 The API transport permits exact operator-configured origins. CLI commands seal
 `VERYFRONT_API_URL` and `VERYFRONT_API_BASE_URL` before loading project config,
 excluding values copied from project `.env` files. Hosted runtimes and
@@ -367,7 +380,9 @@ existing policies.
 `VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS=1` is an operator-owned compatibility
 override. It disables the private-network destination check for these host
 fetches and must remain unset in a shared runtime. Project environment overlays
-cannot enable it. URL scheme, URL-credential, redirect, and caller allowlist
+cannot enable it, and a value copied from a project `.env` file is ignored; set
+it in the host process environment. Bootstrap validation of run-scoped
+inference base URLs reads the same gate. URL scheme, URL-credential, redirect, and caller allowlist
 checks remain active when the override is enabled.
 
 Cloud credentials are bound to their endpoint provenance: a request-scoped
@@ -483,6 +498,32 @@ change that; they share the host process.
 Operators who need a genuine tenant boundary must leave the override unset and
 route execution to an external or dedicated isolated project runtime. Unsetting
 it re-arms every surface above with no code change.
+
+### Tenant-pinned runtimes
+
+`VERYFRONT_HOST_DEDICATED_PROJECT_ID=<project uuid>` declares that a
+multi-project runtime serves one tenant project. Together with the execution
+override, it lets that runtime report account-agent publication protocol
+version 2 for that project and claim each published-agent dispatch's
+single-use admission before running it. Both decisions use the project the
+control-plane request was authenticated for. For a shared account agent that is
+the publishing project, whose environment the API probes and dispatches to; the
+run itself belongs to the consuming project. The multi-project filesystem can
+load the agent's pinned release. Other projects keep version 1. The setting is read from the host environment once at startup
+and logged; absent and malformed values fail closed. It does not restrict which
+projects the runtime accepts requests for; the deployment's routing must send
+it only the pinned project's traffic.
+
+`VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
+runtime that holds the execution override report version 2 for every project
+it serves and claim each published-agent dispatch the same way. It is off by
+default, read from the host environment once at startup and logged as a
+warning; values copied from a project env file are ignored. A runtime with any
+tenant pin setting, even a malformed one, or without the execution override
+ignores it and logs why, as does a single-project runtime, so it never widens a tenant-pinned runtime. It adds no
+isolation:
+published agents run in the shared process, as project agents already do there
+under the execution override.
 
 `WORKER_ISOLATION_SSR=1` additionally requires explicit registration of an
 `IsolatedSsrRendererProvider`. The provider supplies a local, offline renderer

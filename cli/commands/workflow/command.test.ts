@@ -18,7 +18,8 @@ import {
   type SourceIntegrationPolicyManifest,
 } from "../../../src/integrations/source-policy.ts";
 import { deleteHostSecret, getHostEnv } from "#cli/process-env";
-import { saveToken } from "../../auth/token-store.ts";
+import { rememberAcceptedLogin, saveToken } from "../../auth/token-store.ts";
+import { DEFAULT_API_URL } from "../../shared/constants.ts";
 import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
@@ -253,6 +254,13 @@ describe("workflow command", () => {
       await Deno.writeTextFile(
         `${projectDir}/veryfront.config.ts`,
         'export default { projectSlug: "configured-workflow-project" };\n',
+      );
+      // A linked project's stored login is checked before the run. A recent
+      // accept is remembered, so the run makes no request to the API.
+      await rememberAcceptedLogin(
+        DEFAULT_API_URL,
+        "stored-token",
+        createTestEnvironmentConfig({ xdgConfigHome: configHome }),
       );
 
       const echoTool = tool({

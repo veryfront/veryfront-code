@@ -152,7 +152,7 @@ function revokeRuntimeObservationWriterOnMirrorDispose(
   const wrapper: ConversationRunChunkMirror = {
     timing: mirror.timing,
     handleChunk: (chunk) => mirror.handleChunk(chunk),
-    appendEvents: (events) => mirror.appendEvents(events),
+    appendEvents: (events, options) => mirror.appendEvents(events, options),
     ...(mirror.takeModelCallCaptureReceipt
       ? {
         takeModelCallCaptureReceipt: (modelCallId: string) =>

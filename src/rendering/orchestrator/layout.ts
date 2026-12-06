@@ -137,12 +137,18 @@ export class LayoutOrchestrator {
     this._preloadedImportMap = null;
   }
 
-  collectLayouts(pageInfo: EntityInfo): Promise<LayoutCollectionResult> {
+  collectLayouts(pageInfo: EntityInfo, signal?: AbortSignal): Promise<LayoutCollectionResult> {
     return withSpan(
       "layout.collectLayouts",
       async () => {
-        const result = await this.config.layoutCollector.collectLayouts(pageInfo);
-        await this.config.layoutCompiler.compileLayouts(result.nestedLayouts);
+        const result = await awaitAbortable(
+          this.config.layoutCollector.collectLayouts(pageInfo),
+          signal,
+        );
+        await awaitAbortable(
+          this.config.layoutCompiler.compileLayouts(result.nestedLayouts, signal),
+          signal,
+        );
         return result;
       },
       { "layout.pagePath": pageInfo.entity.path },
@@ -185,11 +191,14 @@ export class LayoutOrchestrator {
           };
         }
 
-        const reactVersion = await this.getReactVersion(
-          dependencyPinningCacheKey,
-          dependencyPinningDependencies,
-          dependencyPinningConfiguredVersions,
-          reactPeers,
+        const reactVersion = await awaitAbortable(
+          this.getReactVersion(
+            dependencyPinningCacheKey,
+            dependencyPinningDependencies,
+            dependencyPinningConfiguredVersions,
+            reactPeers,
+          ),
+          signal,
         );
 
         logger.debug("Preloading layout modules", {
@@ -397,25 +406,31 @@ export class LayoutOrchestrator {
       async () => {
         throwIfAborted(signal);
         const renderEnvironment = environment ?? this.config.environment;
-        const reactVersion = await this.getReactVersion(
-          dependencyPinningCacheKey,
-          dependencyPinningDependencies,
-          dependencyPinningConfiguredVersions,
-          reactPeers,
+        const reactVersion = await awaitAbortable(
+          this.getReactVersion(
+            dependencyPinningCacheKey,
+            dependencyPinningDependencies,
+            dependencyPinningConfiguredVersions,
+            reactPeers,
+          ),
+          signal,
         );
         const registryComponents = isSnapshotAwareComponentRegistry(
             this.config.componentRegistry,
           )
           ? this.config.componentRegistry.getAllAsComponents(
-            await this.config.componentRegistry.prepareDependencySnapshot(
-              dependencyPinningCacheKey,
-              dependencyPinningDependencies,
-              dependencyPinningSource,
-              requestUrl?.origin,
-              this.config.config.build?.serverExternalPackages,
-              renderEnvironment,
-              dependencyPinningConfiguredVersions,
-              reactPeers,
+            await awaitAbortable(
+              this.config.componentRegistry.prepareDependencySnapshot(
+                dependencyPinningCacheKey,
+                dependencyPinningDependencies,
+                dependencyPinningSource,
+                requestUrl?.origin,
+                this.config.config.build?.serverExternalPackages,
+                renderEnvironment,
+                dependencyPinningConfiguredVersions,
+                reactPeers,
+              ),
+              signal,
             ),
           )
           : this.config.componentRegistry;

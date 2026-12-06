@@ -24,7 +24,7 @@ runs through the built-in eval task.
 
 ## Prerequisites
 
-- A Veryfront Cloud project and a `VERYFRONT_API_TOKEN`. Set
+- A Veryfront Cloud project and a `VERYFRONT_API_KEY`. Set
   `VERYFRONT_PROJECT_ID` or `VERYFRONT_PROJECT_SLUG` to identify the project
   (see [Configuration](./configuration.md)).
 - A task, workflow, or eval definition the run should execute.
@@ -37,7 +37,7 @@ Use the runs SDK for one-off task, workflow, and eval execution:
 import { createRunsClient } from "veryfront/runs";
 
 const runs = createRunsClient({
-  authToken: process.env.VERYFRONT_API_TOKEN,
+  authToken: process.env.VERYFRONT_API_KEY,
   projectReference: "dreamy-haven",
 });
 ```
@@ -75,7 +75,7 @@ task that needs a nullable input should wrap it, for example
 import { createRunsClient } from "veryfront/runs";
 
 const runs = createRunsClient({
-  authToken: process.env.VERYFRONT_API_TOKEN,
+  authToken: process.env.VERYFRONT_API_KEY,
   projectReference: "dreamy-haven",
 });
 
@@ -228,6 +228,29 @@ Replay fails when the stored evidence cannot verify the retained request or
 edited messages. Bounded replay may omit older turns; this path does not guarantee
 complete two-turn replay from the full durable history.
 
+## Exact model input capture
+
+When your trusted hosted runtime enables exact model call capture, the private input event retains
+`request.providerOptions` as the full record of native provider JSON objects. The record includes
+provider and alias buckets that the selected provider does not use. Provider-neutral reasoning stays
+alongside those options.
+
+Veryfront takes an immutable snapshot before it awaits persistence and dispatches that snapshot only
+after persistence acknowledges the call. Each record supports depth 64, 65,536 JSON values, and
+8,388,608 encoded UTF-8 JSON bytes. Each provider name and nested JSON key supports up to 16,384 UTF-8
+bytes. The complete private context, including messages, tools, neutral controls, and native
+options, must fit 10,485,760 UTF-8 JSON bytes, 100,000 values, and depth 128. The canonical event
+envelope must also fit those bounds; persistence rejects a context whose additional event metadata
+exceeds them. Accessors, cycles,
+non-JSON values, and non-object provider buckets fail before dispatch.
+
+A model call made from a managed executor crosses the executor request boundary first. That
+boundary allows 1,048,576 UTF-8 bytes per string and 4,194,304 serialized bytes per call, so a
+larger call fails before dispatch. It also drops object properties whose value is `undefined`. The
+provider receives the same options that capture records. Execution preserves object
+property order, including native output-schema properties. Canonical storage and readback retain JSON
+values semantically and may reorder object keys; this capture is not an ordered wire-request replay. Public observations and legacy capture omit native request options.
+
 ## Typed Runs contract SDK
 
 `veryfront/runs/target` publishes the typed SDK for the Runs target contract that
@@ -258,7 +281,7 @@ import {
 const sdk = createRunsSdk({
   transport: createRunsApiTransport({
     baseUrl: "<RUNS_API_ORIGIN>",
-    getToken: () => process.env.VERYFRONT_API_TOKEN!,
+    getToken: () => process.env.VERYFRONT_API_KEY!,
   }),
 });
 

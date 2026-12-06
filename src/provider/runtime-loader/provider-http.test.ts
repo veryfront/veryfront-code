@@ -601,7 +601,8 @@ describe("provider-http", () => {
       );
       const expected = {
         code: "GATEWAY_PROJECT_REQUIRED",
-        message: "A project is required to use Veryfront-managed AI inference",
+        message:
+          "Veryfront-managed AI inference refused the project: the request named none, or one that does not exist or that this credential cannot use",
         status: 400,
       };
 
@@ -666,9 +667,11 @@ describe("provider-http", () => {
       );
 
       assertEquals(err.responseBody, undefined);
+      // The rejection is named by status only: "api_error" is not an allowlisted field.
       assertEquals(parseProviderError(err), {
-        code: "EXTERNAL_SERVICE_ERROR",
-        message: "LLM provider service error",
+        code: "PROVIDER_REQUEST_REJECTED",
+        message: "The model provider rejected the request with HTTP 400.",
+        status: 400,
       });
       assertEquals(JSON.stringify(err).includes("<TOKEN>"), false);
     });
@@ -1686,8 +1689,7 @@ describe("provider-http", () => {
       // A throw from streamWithCleanup (getReader() on an unreadable body)
       // used to skip deadline.dispose(): ownership had already transferred,
       // but no stream existed to exercise it, so the abort listener registered
-      // on the caller's signal stayed attached for the signal's lifetime
-      // (veryfront-issue-inbox#750).
+      // on the caller's signal stayed attached for the signal's lifetime.
       const caller = new AbortController();
       const signal = caller.signal;
       let abortListenersAdded = 0;

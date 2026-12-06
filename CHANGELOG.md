@@ -6,6 +6,78 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: the agent service refuses the run cancellation bearer outside the cancel route
+
+`createAgentServiceAuth` no longer authenticates a token whose `tokenUse` is
+`projectless_run_cancellation` in `verifyJwt` or `authenticateRequest`. Both
+answer `UNAUTHENTICATED`. The run cancellation route still admits it, and
+`verifyRunCancellationToken` decides for the exact run. Session tokens and
+service-account tokens are unaffected.
+
+If you build your own route set, pass the route's request to
+`authenticateRequest` unchanged. A wrapper that builds a new `Request`, or that
+calls `verifyJwt` on the extracted token, answers 401 to this bearer on
+`DELETE /api/runs/:runId`.
+
+### Breaking: prompt-reference starters resolve to the prompt
+
+An agent starter that names a project prompt, `{ type: "prompt", id }`, now
+shows in `<Chat>` and `GET /api/agents`. The runtime serves it as
+`{ type: "prompt", id, title, prompt }`: `title` is the prompt's `mcp.title`,
+else its `description`, else the id, and `prompt` is the prompt's
+`suggestion`. The runtime never renders the prompt for a starter. A reference
+to a missing prompt, to a prompt with a required argument, or to a prompt
+without a `suggestion` is left out with a warning that names the agent and the
+prompt id. Before, the runtime served the bare reference and `<Chat>` did not
+show it.
+
+One malformed suggestion entry no longer drops every suggestion the agent has.
+The runtime leaves out only that entry.
+
+A configured starter that sets both an `id` and inline `title` and `prompt`,
+`{ type: "prompt", id, title, prompt }`, is malformed and left out. That shape
+is only what the runtime serves for a resolved reference. Configure either the
+reference or the inline text. The warning for a left-out reference is logged
+once per agent, and again only if the reason changes.
+
+`getRuntimeAgentPublicMetadata` from `veryfront/channels/control-plane` now
+returns a `Promise`. Await it, and call it inside the request's project context
+after project discovery, so the reference resolves against that project's
+prompts.
+
+### Breaking: refused integration calls in workflow tool steps throw
+
+`runRemoteIntegrationTool` called with a workflow tool step's context now
+throws when the call does not return a result: the API refuses it, the
+integration answers with a tool error, the call fails after it was sent, or no
+Veryfront API token is available. The message names the integration, the tool,
+and a reason built only from the HTTP status or a validated error slug, for
+example `Salesforce refused list_cases for this workflow run: the API answered
+403`, so the step and the run fail. The slug comes from the API's own error
+response or a tool error's validated `_meta.condition`, never from the
+provider's tool error content. Provider and API error text is never put in
+the message, because it is stored in run state. When the integration is not connected, the message says to
+connect it in Veryfront Studio; the single-use connect URL is never put in the
+error. A refused call is never retried by the step retry policy, because the
+request was already sent and the tool may have run. The error's `status` is the
+API's HTTP status, or a tool error's validated `_meta.condition` status, when
+that status is not transient (408, 425, 429, 500, 502, 503, 504); otherwise it
+is 401 for a connect refusal and 422 for any other, and the message of a
+transient HTTP failure names the status. A call that fails after it was sent
+(for example a reset connection or a broken response, or the step timing out
+while it waits) gets status 422. A call
+that fails before it is sent (for example a DNS failure) throws its original
+error, so the step retry policy may retry it. When the token is missing, the
+message names the credential that owns the call: the run's project credential,
+the request that started the run, or `VERYFRONT_API_KEY` and `veryfront login`
+for a local run. To retry
+such a call, set the step's
+`retry.retryIf`. Before, the call returned
+an error object and the run completed with nothing done. Agent tool calls still
+return the error object. A local
+`veryfront workflow run` now authenticates these calls with
+`VERYFRONT_API_KEY` or the `veryfront login` token.
+
 ### Added: attachment budgets with explicit omissions
 
 `planFileParts` from `veryfront/llm` applies per-file, total, and count byte

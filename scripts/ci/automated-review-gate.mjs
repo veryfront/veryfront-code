@@ -329,15 +329,19 @@ function parseCompletedCodexStateMetadata(line) {
     (security.commit_sha !== null &&
       security.commit_sha.toLowerCase() !== code.commit_sha.toLowerCase())
   ) return undefined;
+  const reportsFindings = (state) =>
+    state.has_unresolved_findings === true ||
+    (state.has_any_findings === true &&
+      state.has_unresolved_findings !== false);
+  const codeFindings = reportsFindings(code);
+  const securityFindings = reportsFindings(security);
   return {
     head: code.commit_sha,
     // Historical findings persist after resolution. They do not revoke a
     // separate clean receipt, but never qualify this summary as clean proof.
-    hasFindings: [code, security].some((state) =>
-      state.has_unresolved_findings === true ||
-      (state.has_any_findings === true &&
-        state.has_unresolved_findings !== false)
-    ),
+    hasFindings: codeFindings || securityFindings,
+    codeFindings,
+    securityFindings,
     clean: code.has_any_findings === false &&
       code.has_unresolved_findings === false,
   };
@@ -356,6 +360,16 @@ function parseCompletedCodexSummary(comment) {
     stateMetadata = parseCompletedCodexStateMetadata(lines[1] ?? "");
     if (!stateMetadata) return undefined;
     lines.splice(1, 1);
+  }
+  // The connector changed only its display heading to a collapsible block.
+  // Normalize that exact wrapper; retain metadata, row, SHA, epoch and reaction
+  // authentication below instead of treating presentation text as a verdict.
+  if (
+    lines[2] === "<details>" &&
+    lines[3] ===
+      "<summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>"
+  ) {
+    lines.splice(2, 2, "## Codex Review Summary");
   }
   // The connector now includes its separate security-review display in this
   // comment. It is never code-review proof: retain the exact Code Review row,
@@ -467,6 +481,29 @@ function isPinnedGraphqlBot(user, login) {
   return user?.login === graphqlLogin &&
     user?.databaseId === BOTS.get(login) &&
     user?.__typename === "Bot";
+}
+
+// The review bot keeps `has_unresolved_findings` set on its summary after every
+// thread it started is resolved. Those code-review findings are historical only
+// when a complete thread list has every thread resolved, whoever started it,
+// and the pinned bot started at least one of them. Missing, malformed or
+// ambiguous thread data keeps the summary blocking.
+function allReviewThreadsResolved(reviewThreads) {
+  if (!Array.isArray(reviewThreads)) return false;
+  const graphqlLogin = CODEX_LOGIN.slice(0, -"[bot]".length);
+  let botThreads = 0;
+  for (const thread of reviewThreads) {
+    if (
+      !thread || typeof thread !== "object" || thread.isResolved !== true ||
+      (thread.author !== null && typeof thread.author !== "object")
+    ) return false;
+    const login = thread.author?.login;
+    if (login === graphqlLogin || login === CODEX_LOGIN) {
+      if (!isPinnedGraphqlBot(thread.author, CODEX_LOGIN)) return false;
+      botThreads += 1;
+    }
+  }
+  return botThreads > 0;
 }
 
 function isLaterReview(candidate, current, candidateIndex, currentIndex) {
@@ -1201,6 +1238,7 @@ export async function findAutomatedReview(
     reactions = /** @type {unknown[]} */ ([]),
     events = /** @type {unknown[]} */ ([]),
     timeline = /** @type {unknown[]} */ ([]),
+    reviewThreads = /** @type {unknown[] | undefined} */ (undefined),
   },
   headSha,
   resolveCommit = NO_COMMIT,
@@ -1302,6 +1340,15 @@ export async function findAutomatedReview(
       resolveCommit,
     );
     if (!summary) continue;
+    if (
+      summary.stateMetadata?.codeFindings &&
+      !summary.stateMetadata.securityFindings &&
+      allReviewThreadsResolved(reviewThreads)
+    ) {
+      // Resolved code-review history: neither a finding nor clean proof, the
+      // same as a summary that reports `has_unresolved_findings: false`.
+      continue;
+    }
     if (summary.stateMetadata?.hasFindings) {
       const freshness = boundary && summary.updatedAt === boundary.time
         ? "ambiguous"
@@ -1426,6 +1473,109 @@ async function collectAll(
   return items;
 }
 
+const PULL_REQUEST_REVIEW_THREADS_QUERY = `
+  query PullRequestReviewThreads(
+    $owner: String!
+    $repo: String!
+    $number: Int!
+    $cursor: String
+  ) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        number
+        reviewThreads(first: 100, after: $cursor) {
+          totalCount
+          nodes {
+            id
+            isResolved
+            comments(first: 1) {
+              nodes {
+                author {
+                  __typename
+                  login
+                  ... on Bot {
+                    databaseId
+                  }
+                }
+              }
+            }
+          }
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+        }
+      }
+    }
+  }
+`;
+const MAX_REVIEW_THREAD_PAGES = MAX_ITEMS_PER_SOURCE / 100;
+const MAX_REVIEW_SUMMARY_REREADS = 5;
+
+// Read every review thread with its resolution and root-comment author. Any
+// truncated, inconsistent or malformed page fails the whole evidence read.
+async function collectReviewThreads(github, common, pullNumber, source) {
+  const threads = [];
+  let cursor;
+  let totalCount;
+  for (let page = 0; page < MAX_REVIEW_THREAD_PAGES; page += 1) {
+    const response = await github.graphql(PULL_REQUEST_REVIEW_THREADS_QUERY, {
+      ...common,
+      number: pullNumber,
+      cursor,
+    });
+    const pull = response?.repository?.pullRequest;
+    const connection = pull?.reviewThreads;
+    const pageInfo = connection?.pageInfo;
+    if (
+      pull?.number !== pullNumber ||
+      !Array.isArray(connection?.nodes) ||
+      !Number.isSafeInteger(connection?.totalCount) ||
+      connection.totalCount < 0 ||
+      (totalCount !== undefined && connection.totalCount !== totalCount) ||
+      typeof pageInfo?.hasNextPage !== "boolean" ||
+      (pageInfo.hasNextPage &&
+        (typeof pageInfo.endCursor !== "string" ||
+          pageInfo.endCursor.length === 0 ||
+          pageInfo.endCursor === cursor))
+    ) {
+      throw new Error(`${source} pagination returned malformed data`);
+    }
+    totalCount = connection.totalCount;
+    for (const node of connection.nodes) {
+      const roots = node?.comments?.nodes;
+      const author = Array.isArray(roots) ? roots[0]?.author : undefined;
+      if (
+        typeof node?.id !== "string" || node.id.length === 0 ||
+        node.id.length > 256 ||
+        typeof node?.isResolved !== "boolean" || !Array.isArray(roots) ||
+        roots.length > 1 ||
+        (roots.length === 1 &&
+          (!roots[0] || typeof roots[0] !== "object" ||
+            (author !== null && typeof author !== "object")))
+      ) {
+        throw new Error(`${source} pagination returned malformed data`);
+      }
+      threads.push({
+        id: node.id,
+        isResolved: node.isResolved,
+        author: author ?? null,
+      });
+    }
+    if (threads.length > MAX_ITEMS_PER_SOURCE) {
+      throw new Error(`${source} exceeded ${MAX_ITEMS_PER_SOURCE} items`);
+    }
+    if (!pageInfo.hasNextPage) {
+      if (threads.length !== totalCount) {
+        throw new Error(`${source} pagination returned incomplete data`);
+      }
+      return threads;
+    }
+    cursor = pageInfo.endCursor;
+  }
+  throw new Error(`${source} exceeded ${MAX_ITEMS_PER_SOURCE} items`);
+}
+
 async function collectAutomatedReviewEvidence(
   github,
   common,
@@ -1474,7 +1624,86 @@ async function collectAutomatedReviewEvidence(
         MAX_TIMELINE_ITEMS,
       ),
     ]);
-  return { reviews, comments, reactions, events, statuses, timeline };
+  const evidence = { reviews, comments, reactions, events, statuses, timeline };
+  // Review threads only matter when they could excuse a current-head summary
+  // whose findings come from the code review alone.
+  if (!comments.some((comment) => isCodeOnlyFindingSummary(comment, headSha))) {
+    return { ...evidence, reviewThreads: undefined };
+  }
+  // Threads must be no older than the comments, and nothing they depend on may
+  // change while they are read: comments, then threads, then every review
+  // summary again, then threads again. Any change fails the whole evidence
+  // read instead of evaluating a mixed snapshot.
+  const threads = await collectReviewThreads(
+    github,
+    common,
+    pullNumber,
+    source("review threads"),
+  );
+  await requireReviewSummariesUnchanged(
+    github,
+    common,
+    comments,
+    source("review summaries"),
+  );
+  const confirmed = await collectReviewThreads(
+    github,
+    common,
+    pullNumber,
+    source("review threads"),
+  );
+  if (!sameReviewThreads(threads, confirmed)) {
+    throw new Error(`${source("review threads")} changed during the read`);
+  }
+  return { ...evidence, reviewThreads: threads };
+}
+
+function isCodeOnlyFindingSummary(comment, headSha) {
+  const metadata = parseCompletedCodexSummary(comment)?.stateMetadata;
+  return metadata?.codeFindings === true && !metadata.securityFindings &&
+    metadata.head.toLowerCase() === headSha.toLowerCase();
+}
+
+async function requireReviewSummariesUnchanged(
+  github,
+  common,
+  comments,
+  source,
+) {
+  const summaries = comments.filter((comment) =>
+    isPinnedBot(comment?.user, CODEX_LOGIN) &&
+    typeof comment?.body === "string" &&
+    comment.body.includes(CODEX_REVIEW_SUMMARY_MARKER)
+  );
+  if (summaries.length > MAX_REVIEW_SUMMARY_REREADS) {
+    throw new Error(`${source} exceeded ${MAX_REVIEW_SUMMARY_REREADS} items`);
+  }
+  for (const comment of summaries) {
+    if (!Number.isSafeInteger(comment?.id) || comment.id < 1) {
+      throw new Error(`${source} returned malformed data`);
+    }
+    const current = await github.rest.issues.getComment({
+      ...common,
+      comment_id: comment.id,
+    });
+    if (
+      current?.data?.id !== comment.id ||
+      current?.data?.updated_at !== comment.updated_at ||
+      current?.data?.body !== comment.body
+    ) throw new Error(`${source} changed during the read`);
+  }
+}
+
+function sameReviewThreads(left, right) {
+  return left.length === right.length &&
+    left.every((thread, index) => {
+      const other = right[index];
+      return thread.id === other.id &&
+        thread.isResolved === other.isResolved &&
+        thread.author?.__typename === other.author?.__typename &&
+        thread.author?.login === other.author?.login &&
+        thread.author?.databaseId === other.author?.databaseId;
+    });
 }
 
 async function resolveCommitRef(github, common, ref) {
@@ -1795,13 +2024,20 @@ export async function publishAutomatedReviewStatus({
   if (!failure) {
     try {
       const common = { owner, repo };
-      const { reviews, comments, reactions, events, statuses, timeline } =
-        await collectAutomatedReviewEvidence(
-          github,
-          common,
-          pullNumber,
-          headSha,
-        );
+      const {
+        reviews,
+        comments,
+        reactions,
+        events,
+        statuses,
+        timeline,
+        reviewThreads,
+      } = await collectAutomatedReviewEvidence(
+        github,
+        common,
+        pullNumber,
+        headSha,
+      );
       effectiveReviewResetKey = durableReviewRequestKey(
         events,
         reviewResetKey,
@@ -1904,7 +2140,7 @@ export async function publishAutomatedReviewStatus({
             REVIEW_EPOCH_EVENTS.has(reviewBoundary?.kind)))
       ) {
         review = await findAutomatedReview(
-          { reviews, comments, reactions, events, timeline },
+          { reviews, comments, reactions, events, timeline, reviewThreads },
           headSha,
           (ref) => resolveCommitRef(github, common, ref),
           (login) =>
@@ -3758,14 +3994,21 @@ async function revalidateAutomatedReviewRequest({
   marker,
 }) {
   const common = { owner, repo };
-  const { reviews, comments, reactions, events, statuses, timeline } =
-    await collectAutomatedReviewEvidence(
-      github,
-      common,
-      pullNumber,
-      headSha,
-      "final request ",
-    );
+  const {
+    reviews,
+    comments,
+    reactions,
+    events,
+    statuses,
+    timeline,
+    reviewThreads,
+  } = await collectAutomatedReviewEvidence(
+    github,
+    common,
+    pullNumber,
+    headSha,
+    "final request ",
+  );
   if (validateRequestEpoch) {
     const currentKey = resolveAutomatedReviewRequestEpochKey(
       events,
@@ -3803,7 +4046,7 @@ async function revalidateAutomatedReviewRequest({
   }
   const baseBinding = pullRequestBaseBinding(refreshed?.data);
   const review = await findAutomatedReview(
-    { reviews, comments, reactions, events, timeline },
+    { reviews, comments, reactions, events, timeline, reviewThreads },
     headSha,
     (ref) => resolveCommitRef(github, common, ref),
     (login) =>

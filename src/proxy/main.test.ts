@@ -15,7 +15,7 @@ describe("proxy main request URL parsing", () => {
     // A malformed Host header makes Deno synthesize a req.url that new URL()
     // rejects (e.g. `http:///`). The parse must be guarded and answer 400;
     // an escaping TypeError becomes Deno's own generic 500 with no structured
-    // log line and no drain tracking (veryfront-issue-inbox#828).
+    // log line and no drain tracking.
     const parseIndex = source.indexOf("url = new URL(req.url);");
     const guardIndex = source.lastIndexOf("try {", parseIndex);
     assertEquals(
@@ -53,10 +53,21 @@ describe("proxy main request URL parsing", () => {
 
     // An absolute-form target with an empty Host header parses as a URL but
     // fails Host validation downstream, so the guard on the parse alone would
-    // only move the crash (veryfront-issue-inbox#828).
-    const catchIndex = source.indexOf("proxyRequestDrainTracker.complete(requestId);");
+    // only move the crash.
+    // The router's catch, not the WebSocket upgrade's early completion.
+    const catchIndex = source.indexOf(
+      "} catch (error) {\n    proxyRequestDrainTracker.complete(requestId);",
+    );
     assertEquals(catchIndex >= 0, true);
-    const routerCatch = source.slice(catchIndex, catchIndex + 700);
+    // While draining, error responses close their connection too.
+    assertStringIncludes(
+      source.slice(catchIndex, catchIndex + 300),
+      "return drainAdmission.closeIfDraining(req, handleRouterError(req, url, error));",
+    );
+    const handlerIndex = source.indexOf("function handleRouterError(");
+    assertEquals(handlerIndex > catchIndex, true);
+    const routerCatch = source.slice(handlerIndex, handlerIndex + 1_200);
+    assertStringIncludes(routerCatch, "if (!drainAdmission.isDraining()) throw error;");
     assertStringIncludes(routerCatch, "error instanceof ProxyRequestHostError");
     assertStringIncludes(
       routerCatch,
@@ -99,7 +110,7 @@ describe("proxy main request URL parsing", () => {
   it("stamps the resolved project id on the proxy root span", async () => {
     const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
 
-    // Project trace search matches only `project.id` (veryfront-issue-inbox#1884).
+    // Project trace search matches only `project.id`.
     // The value must come from the proxy's own resolution, never from the
     // client request, or a caller could plant spans in another project's search.
     const resolveIndex = source.indexOf(
@@ -141,7 +152,32 @@ describe("proxy main request URL parsing", () => {
   it("drains tracked responses before closing the proxy server", async () => {
     const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
 
-    assertStringIncludes(source, "if (shuttingDown) return createProxyDrainingResponse()");
+    // Readiness is answered before the draining short-circuit so it can fail
+    // with 503 while liveness (/_proxy/health) stays a static 200. After the
+    // admission grace window (and for new WebSockets and SSE streams, which the
+    // admission decides per request) requests get the 503.
+    const readyIndex = source.indexOf(
+      "if (url.pathname === PROXY_READY_PATH) return createProxyReadinessResponse(shuttingDown);",
+    );
+    const refuseIndex = source.indexOf(
+      "if (shuttingDown && !drainAdmission.admits(req, url.pathname)) {\n    return createProxyDrainingResponse();",
+    );
+    const trackIndex = source.indexOf("proxyRequestDrainTracker.start(requestId");
+    assertEquals(readyIndex >= 0 && refuseIndex > readyIndex && trackIndex > refuseIndex, true);
+    // Admitted drain responses close their connection so the gateway reconnects
+    // through the Service, which no longer routes to this pod.
+    assertStringIncludes(
+      source,
+      "response = drainAdmission.closeIfDraining(req, response, admittedDuringDrain);\n    return proxyRequestDrainTracker.completeOnResponseEnd(requestId, req, response);",
+    );
+    // Admission time, not response time, decides whether an SSE response is
+    // swapped for the draining response.
+    const admittedIndex = source.indexOf(
+      "const admittedDuringDrain = drainAdmission.isDraining();",
+    );
+    assertEquals(admittedIndex > refuseIndex && trackIndex > admittedIndex, true);
+    // The signal decides the grace: SIGINT (Ctrl-C) gets none.
+    assertStringIncludes(source, "shuttingDown = true;\n  drainAdmission.begin(signal);");
     assertStringIncludes(
       source,
       "proxyRequestDrainTracker.start(requestId, req.method, url.pathname)",
@@ -155,7 +191,7 @@ describe("proxy main request URL parsing", () => {
     // close the server underneath in-flight responses.
     assertStringIncludes(
       source,
-      "await proxyRequestDrainTracker.waitForDrain(SHUTDOWN_DRAIN_TIMEOUT_MS)",
+      "await proxyRequestDrainTracker.waitForDrain(\n        drainAdmission.remainingDrainBudgetMs(SHUTDOWN_DRAIN_TIMEOUT_MS),",
       "shutdown must wait for the configured drain budget, not a zero timeout",
     );
     assertStringIncludes(
@@ -164,7 +200,14 @@ describe("proxy main request URL parsing", () => {
       "the default drain budget must stay a real waiting window",
     );
 
+    // The grace wait uses the timer captured before extensions load, never the
+    // live global setTimeout.
+    const graceIndex = source.indexOf("await drainAdmission.waitForWindow();");
+    assertEquals(source.includes("setTimeout(resolve, graceMs)"), false);
     const drainIndex = source.indexOf("await proxyRequestDrainTracker.waitForDrain");
+    assertEquals(graceIndex >= 0 && drainIndex > graceIndex, true);
+    // Operators can discover the setting next to the other shutdown variables.
+    assertStringIncludes(source, " * - SHUTDOWN_ADMISSION_GRACE_MS: ");
     const closeIndex = source.indexOf("await closeProxyServerWithin");
     const handlerCloseIndex = source.indexOf('name: "proxy_handler"');
     const shutdownHooksIndex = source.indexOf('name: "extension_owners"');
@@ -279,6 +322,36 @@ describe("proxy cancellation responses", () => {
       catchBlock.indexOf("if (req.signal.aborted)") <
         catchBlock.indexOf('proxyLogger.error("API proxy error"'),
       true,
+    );
+  });
+});
+
+describe("proxy main refused run dispatch", () => {
+  it("answers a refused run execute dispatch as not started before the generic 502", async () => {
+    const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+    const exhausted = source.indexOf("// All retries exhausted or non-retryable error");
+    const refused = source.indexOf(
+      "if (isRefusedRunExecuteDispatch(req, url.pathname, lastError))",
+      exhausted,
+    );
+    const notStarted = source.indexOf(
+      "return withProxyTiming(createUpstreamNotStartedResponse());",
+      refused,
+    );
+    const generic = source.indexOf(
+      "return withProxyTiming(createUpstreamFailureResponse(lastError));",
+      exhausted,
+    );
+
+    assertEquals(
+      exhausted >= 0 && refused > exhausted,
+      true,
+      "the refused check must follow the retry loop",
+    );
+    assertEquals(
+      notStarted > refused && notStarted < generic,
+      true,
+      "it must answer before the generic 502",
     );
   });
 });

@@ -55,6 +55,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront demo`      | Interactive guided tour of Veryfront CLI                      |
 | `veryfront init`      | Initialize a new Veryfront project                            |
 | `veryfront install`   | Install AI assistant integrations (Cursor, Claude Code, etc.) |
+| `veryfront link`      | Link this directory to an existing cloud project              |
 | `veryfront open`      | Open the Cloud dashboard, or the deployed site with --site    |
 | `veryfront project`   | Manage cloud projects and SDK-backed runs                     |
 | `veryfront start`     | Run the production dashboard with proxy and TUI               |
@@ -76,7 +77,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront eval`      | List, run, and export discovered eval definitions |
 | `veryfront issues`    | File-based issue tracking (SDLC conventions)      |
 | `veryfront mcp`       | Start MCP server for coding agents                |
-| `veryfront schedule`  | List or run source-defined schedules              |
+| `veryfront schedule`  | List, run, or activate source-defined schedules   |
 | `veryfront schedules` | List source-defined schedules                     |
 | `veryfront skills`    | List and inspect available agent skills           |
 | `veryfront task`      | Run a task from the tasks/ directory              |

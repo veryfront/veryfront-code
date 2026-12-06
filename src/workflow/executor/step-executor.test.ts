@@ -5,11 +5,13 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import type { ToolExecutionContext } from "#veryfront/tool";
+import { isWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import { FakeTime } from "#std/testing/time";
 import { step } from "../dsl/step.ts";
 import type { NodeState, RetryConfig, WorkflowContext, WorkflowNode } from "../types.ts";
 import { runWithWorkflowTenant, StepExecutor } from "./step-executor.ts";
-import { TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
+import { INVALID_ARGUMENT, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   runWithCacheKeyContext,
   tryGetCacheKeyContext,
@@ -343,6 +345,38 @@ describe("StepExecutor admission", () => {
 });
 
 describe("StepExecutor timeout isolation", () => {
+  it("keeps the timeout when a tool rejects with an unrelated error while cancelling", async () => {
+    let attempts = 0;
+    const executor = new StepExecutor({ cancellationGracePeriod: 1_000 });
+    const node = step("cancelling-step", {
+      tool: {
+        id: "cancelling-tool",
+        description: "Wraps its cancellation in a non-retryable framework error",
+        execute: (_input: unknown, context?: { abortSignal?: AbortSignal }) => {
+          attempts++;
+          return new Promise((_resolve, reject) => {
+            context?.abortSignal?.addEventListener(
+              "abort",
+              () => reject(INVALID_ARGUMENT.create({ detail: "cancelled" })),
+              { once: true },
+            );
+          });
+        },
+        // deno-lint-ignore no-explicit-any
+      } as any,
+      timeout: 5,
+      retry: { maxAttempts: 2, backoff: "fixed", initialDelay: 1, maxDelay: 1 },
+    });
+
+    const result = await executor.execute(node, makeContext());
+
+    // Only the dispatched integration-call refusal may replace the step timeout; a
+    // tool's own 4xx error must not suppress the timeout or its retry.
+    assertEquals(result.success, false);
+    assertEquals(attempts, 2);
+    assertEquals(result.error?.includes("timed out after 5ms"), true);
+  });
+
   it("stops waiting after the cancellation grace when a timed-out tool never settles", async () => {
     using time = new FakeTime();
     const operation = Promise.withResolvers<unknown>();
@@ -982,5 +1016,85 @@ describe("StepExecutor node states", () => {
     assertEquals(failure.status, "failed");
     assertEquals(failure.error, "new failure");
     assertEquals(Object.hasOwn(failure, "output"), false);
+  });
+});
+
+describe("StepExecutor tool context", () => {
+  /** A tool step that records the context the executor hands its tool. */
+  async function captureToolContext(
+    context: WorkflowContext,
+  ): Promise<ToolExecutionContext> {
+    let captured: ToolExecutionContext | undefined;
+    const node = step("capture", {
+      tool: {
+        id: "capture",
+        description: "Capture the tool context",
+        execute: (_input: unknown, toolContext: ToolExecutionContext) => {
+          captured = toolContext;
+          return Promise.resolve({ ok: true });
+        },
+        // deno-lint-ignore no-explicit-any
+      } as any,
+    });
+    const result = await new StepExecutor({}).execute(node, context);
+    assertEquals(result.success, true);
+    return captured!;
+  }
+
+  it("gives a tenantless tool step no own credential or project fields", async () => {
+    const context = await captureToolContext(makeContext());
+
+    assertEquals(context.agentId, "workflow");
+    assertEquals(isWorkflowToolStepContext(context), true);
+    assertEquals(
+      isWorkflowToolStepContext({ ...context }),
+      true,
+      "a tool that copies its context keeps the marker",
+    );
+    assertEquals(
+      Object.keys(context).includes("workflowStep"),
+      false,
+      "the marker is not a field application context can set",
+    );
+    for (
+      const key of [
+        "authToken",
+        "projectSlug",
+        "projectId",
+        "productionMode",
+        "releaseId",
+        "branch",
+        "environmentName",
+      ]
+    ) {
+      assertEquals(
+        Object.hasOwn(context, key),
+        false,
+        `an own "${key}" would claim the run's credential and block the runtime fallback`,
+      );
+    }
+  });
+
+  it("gives a tool step every field of the workflow context tenant", async () => {
+    const tenant: CapturedTenantContext = {
+      projectSlug: "tenant-project",
+      projectId: "tenant-project-id",
+      token: "tenant-token",
+      productionMode: true,
+      releaseId: "release-1",
+      branch: "main",
+      environmentName: "production",
+    };
+
+    const context = await captureToolContext({ ...makeContext(), _tenant: tenant });
+
+    assertEquals(isWorkflowToolStepContext(context), true);
+    assertEquals(context.authToken, "tenant-token");
+    assertEquals(context.projectSlug, "tenant-project");
+    assertEquals(context.projectId, "tenant-project-id");
+    assertEquals(context.productionMode, true);
+    assertEquals(context.releaseId, "release-1");
+    assertEquals(context.branch, "main");
+    assertEquals(context.environmentName, "production");
   });
 });

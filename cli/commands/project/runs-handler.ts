@@ -18,7 +18,7 @@ import {
 } from "../../shared/json-output.ts";
 import { resolveCliApiUrl } from "../../shared/constants.ts";
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess } from "#cli/utils";
+import { exitProcess, exitProcessAfterOutput } from "#cli/utils";
 import { parseRunsInvocation, runProjectRuns } from "./runs.ts";
 
 const COMMAND = "project runs";
@@ -130,7 +130,10 @@ async function reportRunsFailure(
   signal?: AbortSignal,
 ): Promise<void> {
   const problem = runsProblemOf(error);
-  if (!problem && !(stream && (isJsonMode() || ndjson))) throw error;
+  // Every machine-readable failure keeps the "project runs" command id, so a
+  // local or network failure is reported here like an API Problem. Only human
+  // output defers to the CLI error boundary.
+  if (!problem && !isJsonMode() && !(stream && ndjson)) throw error;
   const vfError = wrapUnknownError(error);
   const exitCode = runsExitCode(problem, vfError.exitCode);
   const usage = exitCode === 2;
@@ -159,7 +162,7 @@ async function reportRunsFailure(
   } else {
     await outputJson(createErrorEnvelope(COMMAND, safe));
   }
-  exitProcess(exitCode);
+  return exitProcessAfterOutput(exitCode);
 }
 
 /** Resolve host-owned credentials without executing project modules or requiring a user login for scoped calls. */

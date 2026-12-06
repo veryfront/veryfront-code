@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "0be910152d190467ec6c19092abaf08327ef46206a95c8dc00c442aeecf26f23",
-    "openapi.target.json": "59c7c4f51612b3eb9f29b98f19cb5f5636eff8c8bb67c2dc6698c56522116f6a",
+    "runs-api.generated.ts": "ea79f675bac5f26b53e7cfe212fbe7c9705d90b51316ff06e121e25173844292",
+    "openapi.target.json": "7c932af658542a730078541b27ef822430f526d5b6031243f8b3329e0c33aacd",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -33,5 +33,31 @@
     "sourceSha256": "2219881d7248feca13b589dfcb26ef2ae187f3715c61f87e72b0e626391b2ae1",
     "change": "Input requests carry kind, delivery, responder_rules and tool_call, so a tool approval is an ordinary form request.",
     "generatedBy": "the source's CreateInputRequestRequest, InputRequest and their new component schemas and examples, applied to this maintained 0.8.9 document; type blocks from the source's renderRunsTargetArtifacts output"
+  },
+  "providerOptionsCapture": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "288ace7b123036d924bd2091e5e79c6c1dd2f2f8",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "2aa389acb39a8a44eedce32735d12db11e14d779fd3cfe3aca524ae4bc174895",
+    "canonicalSourcePath": "src/usecases/runs/contract/canonical-v1-resources/control-payload-schemas.json",
+    "canonicalSourceSha256": "38ab404d0ced2aeb2c3b327a18bcd3c025420f352abe944b2eece0c09062567b",
+    "change": "Exact model call requests optionally retain every provider options JSON object bucket, bounded by depth 64, 65536 nodes, 8388608 serialized UTF-8 bytes and 16384 UTF-8 bytes per key.",
+    "generatedBy": "providerOptions properties applied to this maintained OpenAPI document; three affected component type blocks from veryfront-api renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "asciiRanges": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "591b279579cdec642da7fd18ad9b8b56c1933c73",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "ce73d77b37a6be2152ef128682c24a42a135571a3594ee12bc82bbb09df1e627",
+    "change": "Description ranges use ASCII wording: x-cutover expected_write_downtime_minutes reads \"10 to 15\" and the run event summary x-current-description reads \"1 to 500\" slices.",
+    "generatedBy": "the two range strings copied from the source, applied to this maintained document; deno task contracts:runs:fixtures"
+  },
+  "appendableEventTypes": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "8e2c853ba29d75ed594fe689a8e61bac5a0a5977",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "4869beebedbcb00ec33b63a931692f47a103aa1df7068aec1c93996b6f32177e",
+    "change": "The append request lists only producer-writable event types. RUN_STARTED, RUN_FINISHED, RUN_ERROR, MODEL_CALL_COMPLETED, RUN_PARKED and STREAM_HEARTBEAT_EMITTED are recorded or streamed by the API and rejected on append; read and stream unions keep them.",
+    "generatedBy": "the six payload references removed from AppendRunEventsRequest in this maintained document; its events union in runs-api.generated.ts matches the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
   }
 }

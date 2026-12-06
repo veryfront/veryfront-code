@@ -24,6 +24,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 
 import { rendererLogger as logger } from "#veryfront/utils";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
 import { profilePhase, SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -920,7 +921,7 @@ export class RenderPipeline {
         () =>
           withSpan(
             "render.collect_layouts",
-            () => this.config.layoutOrchestrator.collectLayouts(pageInfo),
+            () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
             { "render.slug": slug },
           ),
       );
@@ -929,6 +930,8 @@ export class RenderPipeline {
       const layoutPreloadPromise = !skipLayouts && layoutResult.nestedLayouts.length > 0
         ? this.preloadRenderLayouts(layoutResult, options)
         : Promise.resolve();
+      // An earlier failure leaves this unawaited; a cancelled preload rejects.
+      layoutPreloadPromise.catch(() => {});
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params
@@ -1012,6 +1015,7 @@ export class RenderPipeline {
       );
       timing.bundlePrep = Math.round(performance.now() - bundlePrepStart);
 
+      throwIfAborted(options?.abortSignal);
       if (pageBundleResult.scriptResult) {
         return mergeScriptRenderResponse(pageBundleResult, responseHeaders, responseCookies);
       }
@@ -1024,10 +1028,13 @@ export class RenderPipeline {
       }
 
       const { pageElement, pageBundle } = pageBundleResult;
-      const pageIslandPlan = await this.planClientPageIsland(
-        pageInfo,
-        layoutResult.nestedLayouts,
-        mergedOptions,
+      const pageIslandPlan = await awaitAbortable(
+        this.planClientPageIsland(
+          pageInfo,
+          layoutResult.nestedLayouts,
+          mergedOptions,
+        ),
+        options?.abortSignal,
       );
       const clientPageIsland = buildClientPageIslandOptions(pageIslandPlan);
       const serializedLayoutProps = serializeLayoutProps(
@@ -1048,7 +1055,7 @@ export class RenderPipeline {
 
       const headings = (pageBundle as PageBundle).headings || [];
 
-      await layoutPreloadPromise;
+      await awaitAbortable<unknown>(layoutPreloadPromise, options?.abortSignal);
 
       const layoutApplyStart = performance.now();
       const wrappedElement = await profilePhase(
@@ -1090,34 +1097,50 @@ export class RenderPipeline {
       // These are passed to the HTML generator to be included in the output.
       const collectedCSSImports = getCSSImportReferences();
 
+      // SSR work, including the module resolution it starts, stops when the
+      // request is aborted or when the SSR deadline fires.
+      const ssrAbort = new AbortController();
+      const requestSignal = renderOptions.abortSignal;
+      const abortSSRWithRequest = (): void => ssrAbort.abort(requestSignal?.reason);
+      if (requestSignal?.aborted) abortSSRWithRequest();
+      else requestSignal?.addEventListener("abort", abortSSRWithRequest, { once: true });
+      const ssrRenderOptions = { ...renderOptions, abortSignal: ssrAbort.signal };
+
       const ssrStart = performance.now();
-      const ssrResult = await profilePhase(
-        "render.ssr",
-        () =>
-          withSpan(
-            "render.ssr",
-            () =>
-              withTimeoutThrow(
-                this.config.ssrOrchestrator.performSSRRendering(
-                  wrappedElement,
-                  {
-                    pageInfo,
-                    pageBundle,
-                    layoutBundle: layoutResult.layoutBundle,
-                    nestedLayouts: layoutResult.nestedLayouts,
-                    collectedMetadata: pageBundleResult.collectedMetadata,
-                    slug,
-                    cssImports: collectedCSSImports,
-                    options: renderOptions,
-                  },
-                  renderOptions,
+      let ssrResult: Awaited<ReturnType<SSROrchestrator["performSSRRendering"]>>;
+      try {
+        ssrResult = await profilePhase(
+          "render.ssr",
+          () =>
+            withSpan(
+              "render.ssr",
+              () =>
+                withTimeoutThrow(
+                  this.config.ssrOrchestrator.performSSRRendering(
+                    wrappedElement,
+                    {
+                      pageInfo,
+                      pageBundle,
+                      layoutBundle: layoutResult.layoutBundle,
+                      nestedLayouts: layoutResult.nestedLayouts,
+                      collectedMetadata: pageBundleResult.collectedMetadata,
+                      slug,
+                      cssImports: collectedCSSImports,
+                      options: ssrRenderOptions,
+                    },
+                    ssrRenderOptions,
+                  ),
+                  SSR_RENDER_TIMEOUT_MS,
+                  `SSR rendering for ${slug}`,
+                  { signal: ssrAbort.signal, onTimeout: (error) => ssrAbort.abort(error) },
                 ),
-                SSR_RENDER_TIMEOUT_MS,
-                `SSR rendering for ${slug}`,
-              ),
-            { "render.slug": slug, "render.delivery": mergedOptions?.delivery || "full" },
-          ),
-      );
+              { "render.slug": slug, "render.delivery": mergedOptions?.delivery || "full" },
+            ),
+        );
+      } finally {
+        requestSignal?.removeEventListener("abort", abortSSRWithRequest);
+      }
+      throwIfAborted(requestSignal);
       timing.ssr = Math.round(performance.now() - ssrStart);
 
       if (collectedCSSImports.length > 0) {
@@ -1149,6 +1172,7 @@ export class RenderPipeline {
 
       return result;
     } catch (error) {
+      throwIfAborted(options?.abortSignal);
       throwRenderAttemptError(error, sourceFile, responseHeaders, responseCookies);
     }
   }
@@ -1161,18 +1185,23 @@ export class RenderPipeline {
       ...options,
       reactPeers,
       reactRuntimeCacheScope: reactPeers
-        ? await getSSRReactRuntimeCacheScope(reactPeers)
+        ? await awaitAbortable(getSSRReactRuntimeCacheScope(reactPeers), options?.abortSignal)
         : undefined,
     };
     const pipelineStartTime = performance.now();
     const timing: Record<string, number> = {};
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
-    const dependencySnapshot = await resolveDependencyPinningSnapshot(
-      dependencyPinningSource,
-      options?.dependencyPinningCacheKey,
-      options?.dependencyPinningDependencies,
-      options?.dependencyPinningConfiguredVersions,
+    // Package metadata reads may stall. Other renders can share that work, so
+    // an aborted request stops waiting without cancelling it.
+    const dependencySnapshot = await awaitAbortable(
+      resolveDependencyPinningSnapshot(
+        dependencyPinningSource,
+        options?.dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
+      ),
+      options?.abortSignal,
     );
     const dependencyPinningCacheKey = dependencySnapshot.cacheKey;
     options = {
@@ -1196,7 +1225,10 @@ export class RenderPipeline {
 
     if (shouldCache && !options?.skipCacheCheck) {
       const cacheCheckStart = performance.now();
-      cacheResult = await this.config.cacheCoordinator.checkCache(slug, cacheKey, options?.nonce);
+      cacheResult = await awaitAbortable(
+        this.config.cacheCoordinator.checkCache(slug, cacheKey, options?.nonce),
+        options?.abortSignal,
+      );
       timing.cacheCheck = Math.round(performance.now() - cacheCheckStart);
 
       if (cacheResult?.cachedResult) {
@@ -1238,6 +1270,7 @@ export class RenderPipeline {
     try {
       return await renderOnce();
     } catch (error) {
+      throwIfAborted(options?.abortSignal);
       if (isMdxEsmExportMismatchError(error)) {
         const recovered = await recoverStaleMdxEsmPreviewCaches({
           adapter: this.config.adapter,
@@ -1250,6 +1283,7 @@ export class RenderPipeline {
           mode: this.config.mode,
         });
 
+        throwIfAborted(options?.abortSignal);
         if (recovered) {
           cacheResult = null;
           renderPipelineLog.warn("Retrying page render after stale MDX ESM cache recovery", {
@@ -1271,11 +1305,16 @@ export class RenderPipeline {
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();
-    const dependencySnapshot = await resolveDependencyPinningSnapshot(
-      dependencyPinningSource,
-      options?.dependencyPinningCacheKey,
-      options?.dependencyPinningDependencies,
-      options?.dependencyPinningConfiguredVersions,
+    // Package metadata reads may stall. Other renders can share that work, so
+    // an aborted request stops waiting without cancelling it.
+    const dependencySnapshot = await awaitAbortable(
+      resolveDependencyPinningSnapshot(
+        dependencyPinningSource,
+        options?.dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
+      ),
+      options?.abortSignal,
     );
     options = {
       ...options,
@@ -1306,7 +1345,7 @@ export class RenderPipeline {
     });
     const layoutResult = skipLayouts ? EMPTY_LAYOUT_RESULT : await profilePhase(
       "page_data.collect_layouts",
-      () => this.config.layoutOrchestrator.collectLayouts(pageInfo),
+      () => this.config.layoutOrchestrator.collectLayouts(pageInfo, options?.abortSignal),
     );
 
     const pagePath = extractRelativePathShared(pageInfo.entity.path, this.config.projectDir);
@@ -1342,10 +1381,13 @@ export class RenderPipeline {
         ),
     );
 
-    const pageIslandPlan = await this.planClientPageIsland(
-      pageInfo,
-      layoutResult.nestedLayouts,
-      options,
+    const pageIslandPlan = await awaitAbortable(
+      this.planClientPageIsland(
+        pageInfo,
+        layoutResult.nestedLayouts,
+        options,
+      ),
+      options?.abortSignal,
     );
     const clientLayoutPaths = new Set(
       pageIslandPlan?.clientLayouts.map((layout) => layout.path) ?? [],
@@ -1361,9 +1403,10 @@ export class RenderPipeline {
 
     const projectUpdatedAt = this.resolveProjectUpdatedAt();
 
-    const appPath = pageIslandPlan
-      ? undefined
-      : await profilePhase("page_data.resolve_app_path", () => this.resolveAppPath());
+    const appPath = pageIslandPlan ? undefined : await awaitAbortable(
+      profilePhase("page_data.resolve_app_path", () => this.resolveAppPath()),
+      options?.abortSignal,
+    );
     const errorPath = await profilePhase(
       "page_data.resolve_error_path",
       async () => {
@@ -1401,6 +1444,7 @@ export class RenderPipeline {
       hasCssError: !!cssError,
     });
 
+    throwIfAborted(options?.abortSignal);
     return {
       slug,
       pagePath,
@@ -1462,6 +1506,8 @@ export class RenderPipeline {
           : [],
       };
     } catch (error) {
+      // A cancelled request must fail here, not continue with empty metadata.
+      throwIfAborted(options?.abortSignal);
       renderPipelineLog.error("Frontmatter/headings extraction failed", {
         slug,
         error: error instanceof Error ? error.message : String(error),
@@ -1570,9 +1616,12 @@ export class RenderPipeline {
         );
       }
 
+      throwIfAborted(options?.abortSignal);
       if (css) cachePageCss(cssCacheKey, css);
       return { css, cssAction, cssError: undefined };
     } catch (error) {
+      // A cancelled request must fail, not resolve with a CSS error.
+      throwIfAborted(options?.abortSignal);
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
       // This allows clients to show a warning or fall back gracefully.

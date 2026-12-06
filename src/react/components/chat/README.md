@@ -110,4 +110,3 @@ parts on the same pattern.
 
 - [`../README.md`](../README.md) — sibling framework components
 - [`../../README.md`](../../README.md) — the React module as a whole
-- [Chat API shape issue](https://github.com/veryfront/veryfront-issue-inbox/issues/739) — proposal history behind the composition surface

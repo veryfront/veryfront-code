@@ -247,7 +247,7 @@ async function resolveHostAddressesUncached(
         // resolution fails with NotCapable whatever the destination. Swallowing
         // that alongside genuine lookup failures made a permission problem
         // surface as "unable to resolve host" and sent investigations toward
-        // the network instead of the flags (veryfront-issue-inbox#744). The
+        // the network instead of the flags. The
         // caller stays fail-closed either way; only the diagnosis changes.
         if (isPermissionError(error)) {
           // The runtime's message names the nameserver it checked — an

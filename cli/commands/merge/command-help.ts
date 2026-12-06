@@ -11,6 +11,10 @@ export const mergeHelp: CommandHelp = {
       description: "Target branch to merge into (default: main)",
     },
     {
+      flag: "--project, -p <slug>",
+      description: "Project slug or ID (default: the project linked to this folder)",
+    },
+    {
       flag: "-f, --force",
       description: "Merge without confirmation",
     },
@@ -25,7 +29,7 @@ export const mergeHelp: CommandHelp = {
     "veryfront merge feature-header --dry-run",
   ],
   notes: [
-    "Requires VERYFRONT_API_TOKEN env var or veryfront.json config",
+    "Requires VERYFRONT_API_KEY or veryfront.json config",
     "A self-hosted apiUrl in veryfront.json or a project .env file needs a token from that same file, or VERYFRONT_API_URL set in your shell or CI environment to confirm the host",
     "Use --dry-run to preview which files would be merged",
     "--dry-run reports conflicting file paths; resolve those conflicts in Studio",

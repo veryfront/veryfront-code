@@ -9,6 +9,7 @@
 
 import { lstat, open, stat } from "node:fs/promises";
 import { relative, resolve } from "node:path";
+import { exitProcessAfterOutput } from "../utils/exit-after-output.ts";
 
 type FileIdentity = {
   dev: number | string;
@@ -266,9 +267,11 @@ async function createFile(request: Extract<WriterRequest, { operation: "create" 
   return identity(await lstat(request.name, { bigint: true }));
 }
 
-export async function runSecureScaffoldWriterProcess(): Promise<number> {
+export async function runSecureScaffoldWriterProcess(
+  read: () => Promise<WriterRequest> = readRequest,
+): Promise<number> {
   try {
-    const request = await readRequest();
+    const request = await read();
     await validatePinnedDirectory(request.rootGuard);
     const entered = await enterPinnedParent(
       request.parentParts,
@@ -309,4 +312,14 @@ export async function runSecureScaffoldWriterProcess(): Promise<number> {
   }
 }
 
-if (import.meta.main) Deno.exit(await runSecureScaffoldWriterProcess());
+/**
+ * Run the writer and exit once its response has left the process. The parent
+ * parses that response from a pipe, so an immediate exit on Node could cut it short.
+ */
+export async function exitSecureScaffoldWriterProcess(
+  read?: () => Promise<WriterRequest>,
+): Promise<void> {
+  await exitProcessAfterOutput(await runSecureScaffoldWriterProcess(read));
+}
+
+if (import.meta.main) await exitSecureScaffoldWriterProcess();

@@ -77,7 +77,7 @@ export const DEFAULT_INCLUDES = [
  * Compiled binaries ignore the DENO_V8_FLAGS environment variable at runtime,
  * so the production chart's `--max-old-space-size=4096` never reached the
  * release binary: every heap OOM over 30 days died at V8's ~2 GiB default
- * while the manifest verifiably set 4096 (veryfront-issue-inbox#269).
+ * while the manifest verifiably set 4096.
  * `deno compile --v8-flags` serializes the flags into the binary's trailer
  * (`"v8_flags":[...]`), which is the only channel through which a compiled
  * artifact gets them. The baked value is final -- a runtime DENO_V8_FLAGS
@@ -234,7 +234,7 @@ function workerVfsMarker(include: string): string {
  * compiled artifact, so a Deno release that reordered the trailer would fail
  * loudly there and here, never silently pass. Absence of the marker means
  * the compile invocation dropped the flags and the artifact runs at V8's
- * defaults (veryfront-issue-inbox#269: ~2 GiB instead of the configured
+ * defaults (~2 GiB instead of the configured
  * 4 GiB). Checked on the artifact rather than by running it because release
  * builds cross-compile targets the CI host cannot execute.
  */

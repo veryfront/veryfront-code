@@ -1,10 +1,19 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { exists, makeTempDir, remove } from "../fs.ts";
+import { exists, makeTempDir, remove, writeTextFile } from "../fs.ts";
 import { deleteEnv, execPath, getEnv, getOsType, runCommand, setEnv } from "../process.ts";
 import { isDeno } from "../runtime.ts";
-import { buildWindowsTaskkillArgs, type CommandOptions } from "./command.ts";
+import {
+  buildWindowsTaskkillArgs,
+  type CommandOptions,
+  createBunProbeRunner,
+  createDenoProbeRunner,
+  createNodeProbeRunner,
+  processHasVerifiablyExited,
+  type ProcessStateHost,
+  type SyncProbeRunner,
+} from "./command.ts";
 
 function runtimeEvalArgs(source: string): string[] {
   return isDeno ? ["eval", source] : ["-e", source];
@@ -41,6 +50,86 @@ function detachedDescendantParentScript(): string {
 
 function normalizeNewlines(output: string | undefined): string | undefined {
   return output?.replaceAll("\r\n", "\n");
+}
+
+/**
+ * Exits 0 at once while a process outside its process group keeps the capture
+ * pipes open: the shape of a pipe write end leaked into an unrelated process.
+ *
+ * With `holderWrites`, the parent writes its own output first, then the
+ * holder writes to the pipes every 50ms until `untilEpochMs`, and the parent
+ * exits only after the holder created `readyPath` following its first write.
+ * The holder is then provably holding and writing to the pipes when the
+ * command exits, however long it took to start.
+ */
+function exitedParentWithForeignPipeHolderScript(
+  holderLifetimeMs: number,
+  holderWrites?: { untilEpochMs: number; readyPath: string },
+): string {
+  const readyPath = holderWrites?.readyPath;
+  const writeHolderOutput = isDeno
+    ? 'console.log("holder-output");'
+    : 'process.stdout.write("holder-output\\n");';
+  const signalReady = readyPath === undefined
+    ? ""
+    : isDeno
+    ? `globalThis["Deno"].writeTextFileSync(${JSON.stringify(readyPath)}, "");`
+    : `require("node:fs").writeFileSync(${JSON.stringify(readyPath)}, "");`;
+  const holderSource = holderWrites === undefined ? `setTimeout(() => {}, ${holderLifetimeMs});` : `
+    ${writeHolderOutput}
+    ${signalReady}
+    const writing = setInterval(() => {
+      if (Date.now() >= ${holderWrites.untilEpochMs}) return clearInterval(writing);
+      ${writeHolderOutput}
+    }, 50);
+    setTimeout(() => {}, ${holderLifetimeMs});
+  `;
+  const waitForReady = readyPath === undefined ? "" : isDeno
+    ? `
+      while (true) {
+        try {
+          deno.statSync(${JSON.stringify(readyPath)});
+          break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
+    `
+    : `
+      const { existsSync } = require("node:fs");
+      while (!existsSync(${JSON.stringify(readyPath)})) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    `;
+  if (isDeno) {
+    return `
+      const deno = globalThis["Deno"];
+      console.log("parent-output");
+      const holder = new deno.Command(deno.execPath(), {
+        args: ["eval", ${JSON.stringify(holderSource)}],
+        detached: true,
+        stdin: "null",
+        stdout: "inherit",
+        stderr: "inherit",
+      }).spawn();
+      holder.unref();
+      ${waitForReady}
+      deno.exit(0);
+    `;
+  }
+  return `
+    (async () => {
+      const { spawn } = require("node:child_process");
+      await new Promise((resolve) => process.stdout.write("parent-output\\n", resolve));
+      const holder = spawn(process.execPath, ["-e", ${JSON.stringify(holderSource)}], {
+        detached: true,
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      holder.unref();
+      ${waitForReady}
+      process.exit(0);
+    })();
+  `;
 }
 
 describe("runCommand", () => {
@@ -373,6 +462,193 @@ describe("runCommand", () => {
     }
   });
 
+  it("does not time out a finished command for time its own event loop was blocked", async () => {
+    if (getOsType() === "windows") return;
+
+    // A synchronous spawn elsewhere on this thread can block the loop for
+    // seconds. The command below exits within milliseconds; its exit and its
+    // expired deadline are then both waiting when the loop resumes.
+    const pending = runCommand("sh", {
+      args: ["-c", "echo finished"],
+      capture: true,
+      timeoutMs: 300,
+    });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+    const result = await pending;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.stdout, "finished\n");
+  });
+
+  it("still times out a running command after its event loop was blocked past the deadline", async () => {
+    if (getOsType() === "windows") return;
+
+    const startedAt = performance.now();
+    const pending = runCommand("sleep", { args: ["30"], capture: true, timeoutMs: 200 });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+    const result = await pending;
+
+    assertEquals(result.code, 124);
+    assertEquals(performance.now() - startedAt < 3_000, true);
+  });
+
+  it("times out a command that is still running when a late deadline callback observes it", async () => {
+    if (getOsType() === "windows") return;
+
+    // The command runs until the release file appears. A timer due after the
+    // deadline creates it, so when the blocked loop resumes the deadline
+    // callback runs first, against a live command, and the command would then
+    // finish well inside any grace period that callback granted.
+    const dir = await makeTempDir({ prefix: "vf-command-late-deadline-" });
+    const started = `${dir}/started`;
+    const release = `${dir}/release`;
+    try {
+      const pending = runCommand("sh", {
+        args: [
+          "-c",
+          'touch "$1"; while [ ! -e "$2" ]; do sleep 0.02; done',
+          "sh",
+          started,
+          release,
+        ],
+        capture: true,
+        timeoutMs: 300,
+      });
+      while (!(await exists(started))) await new Promise((resolve) => setTimeout(resolve, 5));
+      let released: Promise<void> | undefined;
+      setTimeout(() => {
+        released = writeTextFile(release, "");
+      }, 600);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 900);
+      const result = await pending;
+      await released;
+
+      assertEquals(result.code, 124);
+    } finally {
+      await remove(dir, { recursive: true });
+    }
+  });
+
+  it("still times out a running command while its event loop keeps stalling", async () => {
+    if (getOsType() === "windows") return;
+
+    // Every deadline callback runs late. Deferring each one would let a loop
+    // that never runs on schedule postpone the deadline until the command ends.
+    let stalling = true;
+    const stall = () => {
+      if (!stalling) return;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      setTimeout(stall, 0);
+    };
+    const startedAt = performance.now();
+    const pending = runCommand("sleep", { args: ["4"], capture: true, timeoutMs: 300 });
+    setTimeout(stall, 0);
+    try {
+      const result = await pending;
+      const elapsedMs = performance.now() - startedAt;
+
+      assertEquals(result.code, 124);
+      assertEquals(elapsedMs < 3_000, true, `returned after ${elapsedMs}ms`);
+    } finally {
+      stalling = false;
+    }
+  });
+
+  it("reports the exit of a command whose capture pipes an unrelated process still holds", async () => {
+    // Deno creates stdio pipes without an atomic close-on-exec on macOS, so a
+    // child that another thread spawns in that window inherits the write ends
+    // and withholds end-of-file for its own lifetime. The command has exited;
+    // its deadline bounds the command, not that stranger.
+    if (getOsType() === "windows" || !isDeno) return;
+
+    const startedAt = performance.now();
+    const result = await runCommand(execPath(), {
+      args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(4_000)),
+      capture: true,
+      timeoutMs: 2_000,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.success, true);
+    assertEquals(result.stdout, "parent-output\n");
+    assertEquals(elapsedMs < 2_000, true, `returned after ${elapsedMs}ms`);
+  });
+
+  it("reports a timely exit when draining held capture pipes crosses the deadline", async () => {
+    if (getOsType() === "windows" || !isDeno) return;
+
+    // The command exits as soon as the holder is writing, well before its
+    // deadline. The holder keeps writing past the deadline, so the capture
+    // cannot be released as idle until after the deadline has fired.
+    const dir = await makeTempDir({ prefix: "vf-command-drain-deadline-" });
+    try {
+      const startedAt = performance.now();
+      const result = await runCommand(execPath(), {
+        args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(6_000, {
+          untilEpochMs: Date.now() + 2_500,
+          readyPath: `${dir}/holder-ready`,
+        })),
+        capture: true,
+        timeoutMs: 1_500,
+      });
+      const elapsedMs = performance.now() - startedAt;
+
+      assertEquals(result.code, 0, result.stderr);
+      assertEquals(result.success, true);
+      assertEquals(
+        result.stdout?.startsWith("parent-output\nholder-output\n"),
+        true,
+        result.stdout,
+      );
+      assertEquals(elapsedMs >= 1_500, true, `returned after ${elapsedMs}ms`);
+      assertEquals(elapsedMs < 4_000, true, `returned after ${elapsedMs}ms`);
+    } finally {
+      await remove(dir, { recursive: true });
+    }
+  });
+
+  it("returns once a command exits when an unrelated process holds its capture pipes and no deadline is set", async () => {
+    if (getOsType() === "windows" || !isDeno) return;
+
+    const startedAt = performance.now();
+    const result = await runCommand(execPath(), {
+      args: runtimeEvalArgs(exitedParentWithForeignPipeHolderScript(4_000)),
+      capture: true,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.stdout, "parent-output\n");
+    assertEquals(elapsedMs < 3_000, true, `returned after ${elapsedMs}ms`);
+  });
+
+  it("keeps capturing a background descendant in the command's own process group after the parent exits", async () => {
+    if (getOsType() === "windows") return;
+
+    const result = await runCommand("sh", {
+      args: ["-c", "(sleep 0.7; echo late) & echo early"],
+      capture: true,
+    });
+
+    assertEquals(result.code, 0);
+    assertEquals(result.stdout, "early\nlate\n");
+  });
+
+  it("captures all output a command buffered before it exited", async () => {
+    if (getOsType() === "windows") return;
+
+    // Larger than one pipe read, smaller than the pipe buffer: the bytes sit
+    // in the kernel when the exit is observed.
+    const result = await runCommand("sh", {
+      args: ["-c", "head -c 60000 /dev/zero | tr '\\0' x"],
+      capture: true,
+    });
+
+    assertEquals(result.code, 0);
+    assertEquals(result.stdout?.length, 60_000);
+  });
+
   it("bounds return latency when a detached POSIX descendant retains capture pipes", async () => {
     if (getOsType() === "windows") return;
 
@@ -387,5 +663,195 @@ describe("runCommand", () => {
     assertEquals(result.code, 124);
     assertEquals(result.stdout?.includes("escaped-descendant"), false);
     assertEquals(elapsedMs < 600, true);
+  });
+});
+
+/** A host whose signal-0 probe succeeds, or throws an error with `killCode`. */
+function fakeProcessStateHost(
+  platform: string,
+  killCode?: string,
+): ProcessStateHost {
+  return {
+    platform: platform as ProcessStateHost["platform"],
+    kill: () => {
+      if (killCode !== undefined) throw Object.assign(new Error(killCode), { code: killCode });
+      return true;
+    },
+  };
+}
+
+function recordingProbe(output: string | undefined): {
+  runProbe: SyncProbeRunner;
+  calls: Array<[string, string[]]>;
+} {
+  const calls: Array<[string, string[]]> = [];
+  return {
+    calls,
+    runProbe: (cmd, args) => {
+      calls.push([cmd, args]);
+      return output;
+    },
+  };
+}
+
+describe("processHasVerifiablyExited", () => {
+  const notWindows = () => false;
+
+  it("never reports an exit on Windows or for an invalid pid", () => {
+    const { runProbe, calls } = recordingProbe("1 (x) Z");
+    const host = () => fakeProcessStateHost("linux");
+    assertEquals(processHasVerifiablyExited(42, runProbe, host, () => true), false);
+    for (const pid of [undefined, 0, -1, 1.5, Number.NaN]) {
+      assertEquals(processHasVerifiablyExited(pid, runProbe, host, notWindows), false);
+    }
+    assertEquals(calls, []);
+  });
+
+  it("reports a running process when no host process can be inspected", () => {
+    const { runProbe, calls } = recordingProbe("1 (x) Z");
+    assertEquals(processHasVerifiablyExited(42, runProbe, () => null, notWindows), false);
+    assertEquals(calls, []);
+  });
+
+  it("reports an exit only when signal 0 finds no such process", () => {
+    const { runProbe, calls } = recordingProbe("1 (x) Z");
+    assertEquals(
+      processHasVerifiablyExited(
+        42,
+        runProbe,
+        () => fakeProcessStateHost("linux", "ESRCH"),
+        notWindows,
+      ),
+      true,
+    );
+    assertEquals(
+      processHasVerifiablyExited(
+        42,
+        runProbe,
+        () => fakeProcessStateHost("linux", "EPERM"),
+        notWindows,
+      ),
+      false,
+    );
+    assertEquals(calls, []);
+  });
+
+  it("reads the Linux process state after the last parenthesis of /proc/<pid>/stat", () => {
+    const host = () => fakeProcessStateHost("linux");
+    const zombie = recordingProbe("42 (odd) name) Z 1 42");
+    assertEquals(processHasVerifiablyExited(42, zombie.runProbe, host, notWindows), true);
+    assertEquals(zombie.calls, [["cat", ["/proc/42/stat"]]]);
+
+    for (const stat of ["42 (Z) S 1 42", "42 no-parenthesis Z", "", undefined]) {
+      const probe = recordingProbe(stat);
+      assertEquals(processHasVerifiablyExited(42, probe.runProbe, host, notWindows), false);
+    }
+  });
+
+  it("reads the process state from ps on other POSIX platforms", () => {
+    const host = () => fakeProcessStateHost("darwin");
+    const zombie = recordingProbe(" Z+\n");
+    assertEquals(processHasVerifiablyExited(42, zombie.runProbe, host, notWindows), true);
+    assertEquals(zombie.calls, [["ps", ["-o", "stat=", "-p", "42"]]]);
+
+    for (const stat of ["S+\n", "", undefined]) {
+      const probe = recordingProbe(stat);
+      assertEquals(processHasVerifiablyExited(42, probe.runProbe, host, notWindows), false);
+    }
+  });
+
+  it("reports a running process when the state probe cannot run", () => {
+    const throwingProbe: SyncProbeRunner = () => {
+      throw new Error("probe unavailable");
+    };
+    for (const platform of ["linux", "darwin"]) {
+      assertEquals(
+        processHasVerifiablyExited(
+          42,
+          throwingProbe,
+          () => fakeProcessStateHost(platform),
+          notWindows,
+        ),
+        false,
+      );
+    }
+  });
+});
+
+describe("process-state probe runners", () => {
+  const encoder = new TextEncoder();
+
+  it("runs a Deno probe and returns stdout only on success", () => {
+    const seen: Array<{ cmd: string; options: unknown }> = [];
+    let success = true;
+    const fakeDeno = {
+      Command: class {
+        constructor(cmd: string, options: unknown) {
+          seen.push({ cmd, options });
+        }
+        outputSync() {
+          return { success, stdout: encoder.encode("Z+") };
+        }
+      },
+    } as unknown as Pick<typeof Deno, "Command">;
+    const runProbe = createDenoProbeRunner(fakeDeno);
+
+    assertEquals(runProbe("ps", ["-o", "stat="]), "Z+");
+    assertEquals(seen, [{
+      cmd: "ps",
+      options: { args: ["-o", "stat="], stdin: "null", stdout: "piped", stderr: "null" },
+    }]);
+    success = false;
+    assertEquals(runProbe("ps", ["-o", "stat="]), undefined);
+  });
+
+  it("runs a Bun probe and returns stdout only on a zero exit with output", () => {
+    const seen: unknown[] = [];
+    let result: { exitCode: number | null; stdout?: Uint8Array } = {
+      exitCode: 0,
+      stdout: encoder.encode("Z"),
+    };
+    const runProbe = createBunProbeRunner({
+      spawnSync: (options) => {
+        seen.push(options);
+        return result;
+      },
+    });
+
+    assertEquals(runProbe("cat", ["/proc/1/stat"]), "Z");
+    assertEquals(seen, [{
+      cmd: ["cat", "/proc/1/stat"],
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    }]);
+    result = { exitCode: 1, stdout: encoder.encode("Z") };
+    assertEquals(runProbe("cat", ["/proc/1/stat"]), undefined);
+    result = { exitCode: 0 };
+    assertEquals(runProbe("cat", ["/proc/1/stat"]), undefined);
+  });
+
+  it("reports nothing from a Bun runtime without spawnSync", () => {
+    assertEquals(createBunProbeRunner({})("ps", []), undefined);
+  });
+
+  it("runs a Node probe and returns stdout only on a zero exit", () => {
+    const seen: unknown[] = [];
+    let status: number | null = 0;
+    const runProbe = createNodeProbeRunner((cmd, args, options) => {
+      seen.push({ cmd, args, options });
+      return { status, stdout: "Z" };
+    });
+
+    assertEquals(runProbe("ps", ["-p", "1"]), "Z");
+    assertEquals(seen, [{
+      cmd: "ps",
+      args: ["-p", "1"],
+      options: { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true },
+    }]);
+    status = 1;
+    assertEquals(runProbe("ps", ["-p", "1"]), undefined);
+    status = null;
+    assertEquals(runProbe("ps", ["-p", "1"]), undefined);
   });
 });

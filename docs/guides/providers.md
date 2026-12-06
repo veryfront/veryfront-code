@@ -31,11 +31,14 @@ link. `veryfront dev` and `veryfront eval` load the stored login and linked
 project automatically.
 
 To authenticate without an interactive browser (CI, a container, a remote
-shell), set `VERYFRONT_API_TOKEN` instead. The environment variable takes
+shell), set `VERYFRONT_API_KEY` instead. The environment variable takes
 precedence over a stored login, so it also works as a temporary override on a
 machine that is already signed in. `veryfront whoami` reports which credential
 is active. This is a separate credential from a model provider key: it selects
 the AI Gateway, it does not authenticate you to a vendor.
+
+`VERYFRONT_API_TOKEN` still works for existing setups and takes precedence when
+both variables are set.
 
 Model selection follows these rules:
 
@@ -70,8 +73,8 @@ is refused.
 
 The key starts with `vf_` and is bound to its project.
 
-The examples read it from `VERYFRONT_API_KEY`, a name for your own code only.
-The Veryfront CLI and SDK read `VERYFRONT_API_TOKEN`, described above.
+The examples read it from `VERYFRONT_API_KEY`, the same variable the Veryfront
+CLI and SDK read, described above.
 
 For a one-snippet setup per tool, including Claude Code, Codex, and the Vercel
 AI SDK, see the [AI Gateway quickstart](./ai-gateway-quickstart.md).
@@ -171,6 +174,16 @@ Inside a Veryfront agent, use a `veryfront-cloud/<provider>/<model>` string
 instead. The SDK routes through Veryfront's project runtime gateway for the
 selected provider and model.
 
+For a `veryfront-cloud/*` model on the OpenAI chat surface, pass raw request
+fields in the `veryfront-cloud` provider options bucket, for example
+`providerOptions: { "veryfront-cloud": { seed: 7 } }`. The `openai` bucket is
+also read. Other buckets, including `openai-compatible`, are ignored. A provider
+other than OpenAI receives no default reasoning on Chat Completions or
+Responses, whatever its model ID looks like and whether or not the catalog
+serves it natively; set `reasoning` to request it. OpenAI models receive OpenAI's
+default `reasoning_effort` on every path, including when the catalog serves them
+only on chat completions.
+
 ## Runtime conventions (recommended)
 
 For most projects, omit `model` to use the default for your inference path. Set
@@ -254,7 +267,7 @@ envconsul -secret secret/veryfront -- veryfront dev   # HashiCorp Vault
 
 Veryfront does not resolve `op://` or similar references itself. An unresolved reference is treated as a literal value and reaches the provider as an invalid key, so run the wrapper rather than the bare command.
 
-The same applies to `VERYFRONT_API_TOKEN` if you keep the platform credential in a manager too.
+The same applies to `VERYFRONT_API_KEY` if you keep the platform credential in a manager too.
 
 If you would rather not manage a provider key at all, use the [Veryfront Cloud AI Gateway](#veryfront-cloud-ai-gateway) instead.
 
@@ -407,6 +420,10 @@ port, but do not include `/v1` or another path. Other internal destinations
 remain blocked. Only the runtime operator can set this policy. A project
 environment cannot grant itself access.
 
+This list applies to model and embedding providers only. For a remote MCP
+server on a private network, see
+[MCP servers on a private network](./agents.md#mcp-servers-on-a-private-network).
+
 ### Ollama
 
 Start Ollama and download a model. This example uses a model with tool-use
@@ -467,6 +484,56 @@ Veryfront still requires a non-empty `OPENAI_API_KEY`. See
 
 Model behavior varies in both runtimes. Select a model with native tool-use
 support when the agent uses tools.
+
+## Per-agent provider credentials
+
+Agents in one process share the provider key from the environment. When a
+gateway in front of the model identifies callers by their credential, return a
+`credential` from the agent's `resolveModelTransport` hook. That agent's model
+calls then present it instead of the environment key:
+
+```ts
+// agents/policies.ts
+import { agent } from "veryfront/agent";
+
+export default agent({
+  id: "policies",
+  model: "openai/gpt-5.4-nano",
+  system: "Answer questions about company policies.",
+  resolveModelTransport: () => ({
+    credential: process.env.GATEWAY_KEY_POLICIES,
+  }),
+});
+```
+
+The credential applies to that call only. Agents whose hook returns no
+credential keep using the environment key. The base URL still comes from the
+provider's base URL variable.
+
+- The built-in `openai`, `anthropic`, `google`, and `mistral` providers accept a
+  credential. A provider registered with `registerModelProvider()` does not.
+- A hook cannot return both `credential` and `model`.
+- The credential must be a non-empty string of visible ASCII characters without
+  surrounding whitespace. An invalid value fails the call. It does not fall
+  back to the environment key. That includes a `credential` property whose
+  value is `undefined`, such as an unset environment variable in the example
+  above.
+- An `authorization` or API-key header in the hook's `headers` does not replace
+  the credential.
+- A credential calls the provider directly. With Veryfront Cloud enabled and no
+  provider key in the environment, an explicit model such as
+  `openai/gpt-5.4-nano` normally routes through the AI Gateway; a hook
+  credential keeps that call on the provider instead. An omitted, `auto`, or
+  `veryfront-cloud/*` model cannot take a credential.
+- A per-call model override may pick another model of the agent's provider. An
+  override that selects a different provider fails the call, so a caller
+  cannot redirect the credential.
+- With Veryfront Cloud enabled and no provider key in the environment, the
+  runtime still loads the Cloud model catalog before the hook runs, waiting up
+  to three seconds. Routing for a hook that returns no credential depends on
+  it.
+- The hook does not run for calls that a platform-managed project run resolves
+  through Veryfront Cloud, so a credential has no effect there.
 
 ## Custom provider registration
 
@@ -589,6 +656,16 @@ its compatible server implements Responses. Select a model that supports the fil
 not add model capabilities. The check covers stored chat history too, so a
 conversation with a document attachment needs a document-capable model on every
 later turn.
+
+The provider fetches a file URL from its own network, so a document or image
+URL on a loopback or private-network host, such as `localhost`, `127.0.0.1`,
+`10.0.0.5`, or a `.internal` name, also fails before inference. This covers
+Anthropic `messages` and Google `contents` passed in `providerOptions`. Send
+such a file as inline data with `fileFromBytes`. When a provider runtime that you
+create calls an endpoint on the network that serves those URLs, set
+`allowPrivateNetworkFileUrls: true` in the provider config passed to
+`createModel`, `createResponses`, or `createDecisions`. Only the value `true`
+turns the check off.
 
 `maxBytes` limits one file before encoding. Hosted durable runs record each
 model call, and a record over 10 MiB refuses the call, so keep inline files well

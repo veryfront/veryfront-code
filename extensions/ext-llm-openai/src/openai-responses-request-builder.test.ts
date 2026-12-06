@@ -392,6 +392,35 @@ describe("ext-llm-openai/openai-responses-request-builder", () => {
     assertEquals(warnings.drain().map((warning) => warning.setting), ["temperature"]);
   });
 
+  it("applies no default reasoning when the provider turns it off", () => {
+    const prompt = [{
+      role: "user",
+      content: [{ type: "text", text: "Think carefully." }],
+    }] as ModelRuntimePromptMessage[];
+
+    const defaulted = buildOpenAIResponsesRequest(
+      "gpt-5.5",
+      "veryfront-cloud",
+      { prompt },
+      true,
+      createWarningCollector(),
+      {},
+      { defaultReasoning: false },
+    );
+    assertEquals(defaulted.reasoning, undefined);
+
+    const requested = buildOpenAIResponsesRequest(
+      "gpt-5.5",
+      "veryfront-cloud",
+      { prompt, reasoning: { enabled: true, effort: "high" } },
+      true,
+      createWarningCollector(),
+      {},
+      { defaultReasoning: false },
+    );
+    assertEquals(requested.reasoning?.effort, "high");
+  });
+
   it("omits reasoning summaries for direct OpenAI default reasoning requests", () => {
     const warnings = createWarningCollector();
 

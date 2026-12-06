@@ -5,6 +5,8 @@ import type { Agent } from "#veryfront/agent/types.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import type { HandlerContext } from "#veryfront/types/server.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
+import { promptRegistry } from "#veryfront/prompt/registry.ts";
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import {
   privateByteLength,
@@ -12,7 +14,7 @@ import {
   setPrivateBytes,
 } from "#veryfront/security/private-bytes.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
-import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import {
   CONTROL_PLANE_RUN_OPERATION_PATH,
   CONTROL_PLANE_RUN_PATH,
@@ -54,6 +56,15 @@ const hostImportKey = hostSubtle.importKey.bind(hostSubtle);
 
 /** Shared control plane agents list path value. */
 export const CONTROL_PLANE_AGENTS_LIST_PATH = "/api/control-plane/agents/list";
+/** Host-owned metadata; this operation never discovers or evaluates project code. */
+export const CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH = "/api/control-plane/runtime/capabilities";
+
+export function isControlPlaneRuntimeCapabilitiesRequest(
+  method: string,
+  pathname: string | undefined,
+): boolean {
+  return method.toUpperCase() === "POST" && pathname === CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH;
+}
 /** Shared control plane runs path prefix value. */
 export const CONTROL_PLANE_RUNS_PATH_PREFIX = "/api/control-plane/runs/";
 /** Shared control plane run stream path value. */
@@ -79,6 +90,7 @@ export const CHANNEL_INVOKE_PATH = "/channels/invoke";
  * operation envelope through `verifyControlPlaneRequest`:
  *
  * - `POST /api/control-plane/agents/list`
+ * - `POST /api/control-plane/runtime/capabilities`
  * - `POST /api/control-plane/runs/{runId}/execute`
  * - `POST /api/control-plane/runs/{runId}/stream`
  * - `POST /api/control-plane/runs/{runId}/resume`
@@ -103,6 +115,7 @@ export function isControlPlaneSurfaceRoute(
 
   if (normalizedMethod === "POST") {
     return requestPath === CONTROL_PLANE_AGENTS_LIST_PATH ||
+      isControlPlaneRuntimeCapabilitiesRequest(normalizedMethod, requestPath) ||
       CONTROL_PLANE_RUN_OPERATION_PATH.test(requestPath);
   }
   if (normalizedMethod === "DELETE") {
@@ -242,6 +255,15 @@ export function isConfigOptionalControlPlaneRunRequest(
   ).test(requestPath);
 }
 
+/** Host metadata and exact-source run handlers authenticate before loading tenant configuration. */
+export function isConfigOptionalControlPlaneRequest(
+  method: string,
+  pathname: string | undefined,
+): boolean {
+  return isControlPlaneRuntimeCapabilitiesRequest(method, pathname) ||
+    isConfigOptionalControlPlaneRunRequest(method, pathname);
+}
+
 const getCompactJwsHeaderSchema = defineSchema((v) =>
   v.object({
     alg: v.literal("EdDSA"),
@@ -260,13 +282,18 @@ export const getControlPlaneSurfaceSchema = defineSchema((v) => v.enum(CONTROL_P
 export const ControlPlaneSurfaceSchema = lazySchema(getControlPlaneSurfaceSchema);
 
 /** Zod schema for get control plane agents list request. */
-export const getControlPlaneAgentsListRequestSchema = defineSchema((v) =>
+export const getControlPlaneProjectMetadataRequestSchema = defineSchema((v) =>
   v.object({
     requestId: v.string().min(1),
     projectId: v.string().min(1),
     surface: getControlPlaneSurfaceSchema(),
   })
 );
+export const ControlPlaneProjectMetadataRequestSchema = lazySchema(
+  getControlPlaneProjectMetadataRequestSchema,
+);
+/** Compatibility name for the agents-list metadata envelope. */
+export const getControlPlaneAgentsListRequestSchema = getControlPlaneProjectMetadataRequestSchema;
 /** Zod schema for control plane agents list request. */
 export const ControlPlaneAgentsListRequestSchema = lazySchema(
   getControlPlaneAgentsListRequestSchema,
@@ -285,22 +312,44 @@ export const getRuntimeAgentSkillSchema = defineSchema((v) =>
 /** Zod schema for runtime agent skill. */
 export const RuntimeAgentSkillSchema = lazySchema(getRuntimeAgentSkillSchema);
 
-/** Zod schema for get runtime suggestion. */
+/** Suggestion shape shared by the wire and configured schemas: inline prompt. */
+const suggestionInlinePromptShape = (v: SchemaValidator) =>
+  v.object({
+    type: v.literal("prompt"),
+    title: v.string().min(1),
+    prompt: v.string().min(1),
+  }).strict();
+
+/** Suggestion shape shared by the wire and configured schemas: prompt reference. */
+const suggestionPromptReferenceShape = (v: SchemaValidator) =>
+  v.object({
+    id: v.string().min(1),
+    type: v.literal("prompt"),
+  }).strict();
+
+/** Suggestion shape shared by the wire and configured schemas: task reference. */
+const suggestionTaskShape = (v: SchemaValidator) =>
+  v.object({
+    type: v.literal("task"),
+    id: v.string().min(1),
+  }).strict();
+
+/**
+ * Zod schema for get runtime suggestion. A prompt reference (`{ type: "prompt", id }`)
+ * is served resolved, carrying the prompt's `title` and `prompt` text. The bare
+ * reference stays valid for metadata from runtimes that do not resolve it.
+ */
 export const getRuntimeSuggestionSchema = defineSchema((v) =>
   v.union([
+    suggestionInlinePromptShape(v),
     v.object({
+      id: v.string().min(1),
       type: v.literal("prompt"),
       title: v.string().min(1),
       prompt: v.string().min(1),
     }).strict(),
-    v.object({
-      id: v.string().min(1),
-      type: v.literal("prompt"),
-    }).strict(),
-    v.object({
-      type: v.literal("task"),
-      id: v.string().min(1),
-    }).strict(),
+    suggestionPromptReferenceShape(v),
+    suggestionTaskShape(v),
   ])
 );
 /** Zod schema for runtime suggestion. */
@@ -323,14 +372,17 @@ export const getRuntimeAgentSchema = defineSchema((v) =>
     name: v.string().min(1),
     description: v.string().nullable().optional(),
     avatar_url: v.string().url().nullable().optional(),
+    /** Authored `visibility`; absent means the `"account"` default. */
+    visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
+    /** Authored `listed`; absent means `true`. `false` marks a sub-agent. */
+    listed: v.boolean().optional(),
     model: v.string().nullable().optional(),
     version: v.string().nullable().optional(),
     skills: v.array(getRuntimeAgentSkillSchema()).optional(),
     suggestions: getRuntimeSuggestionsSchema().optional(),
     /**
      * The JSON Schema document of the agent's declared `outputSchema`, absent when it declares
-     * none. The API hashes it into the run's `output_schema_sha256` when it admits the run
-     * (veryfront-issue-inbox#2108).
+     * none. The API hashes it into the run's `output_schema_sha256` when it admits the run.
      */
     output_schema: v.record(v.string(), v.unknown()).optional(),
     schema_snapshot: v.object({
@@ -428,6 +480,7 @@ export interface RuntimeAgentDiscoveryDeps {
   ensureProjectDiscovery: (
     ctx: HandlerContext,
     assertCurrent?: () => Promise<void>,
+    options?: { agentEntrypoint?: { path: string } },
   ) => Promise<DiscoveryResult>;
   getAgent: (id: string) => Agent | undefined;
   getAllAgentIds: () => string[];
@@ -888,18 +941,155 @@ function normalizeConfiguredSuggestions(value: unknown): unknown {
   };
 }
 
-/** Get browser-safe runtime metadata for an agent. */
-export function getRuntimeAgentPublicMetadata(
+/**
+ * What an agent may configure for one starter, after normalization. Unlike the
+ * wire schema it has no `{ type: "prompt", id, title, prompt }` shape: that is
+ * what the runtime serves for a resolved reference. Accepting it from config
+ * would replace the configured title and text with the registered prompt's.
+ */
+const getConfiguredSuggestionSchema = defineSchema((v) =>
+  v.union([
+    suggestionInlinePromptShape(v),
+    suggestionPromptReferenceShape(v),
+    suggestionTaskShape(v),
+  ])
+);
+const ConfiguredSuggestionSchema = lazySchema(getConfiguredSuggestionSchema);
+
+const suggestionLogger = agentLogger.component("agent-suggestions");
+
+/**
+ * Skips already logged, per agent instance, as prompt id to reason. The public
+ * metadata routes resolve starters on every request, so without this a skipped
+ * starter would log on each one. Keyed by the agent object so entries go away
+ * with it and a rediscovered project warns again.
+ */
+const loggedPromptSuggestionSkips = new WeakMap<Agent, Map<string, PromptSuggestionSkipReason>>();
+
+type PromptSuggestionSkipReason =
+  | "prompt-not-found"
+  | "prompt-requires-arguments"
+  | "prompt-no-suggestion";
+
+function skipPromptSuggestion(
+  agent: Agent,
+  agentId: string,
+  promptId: string,
+  reason: PromptSuggestionSkipReason,
+): undefined {
+  let logged = loggedPromptSuggestionSkips.get(agent);
+  if (logged?.get(promptId) === reason) return undefined;
+  if (!logged) {
+    logged = new Map();
+    loggedPromptSuggestionSkips.set(agent, logged);
+  }
+  logged.set(promptId, reason);
+
+  const detail = reason === "prompt-not-found"
+    ? "no prompt with this id is registered"
+    : reason === "prompt-requires-arguments"
+    ? "the prompt has a required argument"
+    : "the prompt has no suggestion";
+  suggestionLogger.warn(
+    `Agent "${agentId}" suggestion skipped: prompt "${promptId}" is not shown because ${detail}`,
+    { agentId, promptId, reason },
+  );
+  return undefined;
+}
+
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+/**
+ * Resolve a `{ type: "prompt", id }` suggestion against the current project's
+ * prompt registry. The chip sends the prompt's static `suggestion` text; the
+ * label is `mcp.title`, else `description`, else the id. The prompt is never
+ * rendered: the agent metadata routes are public, and a prompt's content can
+ * run project code and depend on the request.
+ */
+function resolvePromptSuggestion(
+  agent: Agent,
+  agentId: string,
+  promptId: string,
+): RuntimeSuggestion | undefined {
+  const registered = promptRegistry.get(promptId);
+  if (!registered) return skipPromptSuggestion(agent, agentId, promptId, "prompt-not-found");
+  if (registered.mcp?.arguments?.some((argument) => argument.required === true)) {
+    return skipPromptSuggestion(agent, agentId, promptId, "prompt-requires-arguments");
+  }
+  const text = nonBlank(registered.suggestion);
+  if (text === undefined) {
+    return skipPromptSuggestion(agent, agentId, promptId, "prompt-no-suggestion");
+  }
+  // Resolved, so a later skip of this starter is new and logs again.
+  loggedPromptSuggestionSkips.get(agent)?.delete(promptId);
+
+  return {
+    id: promptId,
+    type: "prompt",
+    title: nonBlank(registered.mcp?.title) ?? nonBlank(registered.description) ?? promptId,
+    prompt: text,
+  };
+}
+
+/**
+ * The wire schema only requires non-empty strings, but the browser rejects a
+ * whitespace-only id, title or prompt, and with it the whole agent response.
+ */
+function hasBlankField(suggestion: RuntimeSuggestion): boolean {
+  return Object.values(suggestion).some((value) =>
+    typeof value === "string" && value.trim().length === 0
+  );
+}
+
+/**
+ * Parse an agent's configured suggestions one entry at a time, so one bad
+ * entry is left out instead of dropping every suggestion the agent has.
+ */
+function resolveRuntimeSuggestions(
+  agent: Agent,
+  agentId: string,
+  configured: unknown,
+): RuntimeSuggestions | undefined {
+  const normalized = normalizeConfiguredSuggestions(configured);
+  if (!isRecord(normalized) || !Array.isArray(normalized.suggestions)) return undefined;
+  const envelope = RuntimeSuggestionsSchema.safeParse({ ...normalized, suggestions: [] });
+  if (!envelope.success) return undefined;
+
+  const entries = normalized.suggestions;
+  const resolved = entries.map((entry) => {
+    const parsed = ConfiguredSuggestionSchema.safeParse(entry);
+    if (!parsed.success || hasBlankField(parsed.data)) return undefined;
+    const suggestion = parsed.data;
+    if (suggestion.type === "prompt" && "id" in suggestion && suggestion.id !== undefined) {
+      return resolvePromptSuggestion(agent, agentId, suggestion.id);
+    }
+    return suggestion;
+  });
+  const suggestions = resolved.filter((entry): entry is RuntimeSuggestion => entry !== undefined);
+  if (
+    suggestions.length === 0 && entries.length > 0 && envelope.data.welcomeMessage === undefined
+  ) {
+    return undefined;
+  }
+
+  return { ...envelope.data, suggestions };
+}
+
+/**
+ * Get browser-safe runtime metadata for an agent. Prompt-reference suggestions
+ * resolve against the prompt registry of the current project scope, so call it
+ * inside the request's project context after project discovery.
+ */
+export async function getRuntimeAgentPublicMetadata(
   id: string,
   agent: Agent,
-): RuntimeAgentPublicMetadata {
+): Promise<RuntimeAgentPublicMetadata> {
   const rawConfig = agent.config;
-  const suggestionsParseResult = rawConfig.suggestions === undefined
-    ? null
-    : RuntimeSuggestionsSchema.safeParse(
-      normalizeConfiguredSuggestions(rawConfig.suggestions),
-    );
-  const suggestions = suggestionsParseResult?.success ? suggestionsParseResult.data : undefined;
+  const suggestions = rawConfig.suggestions === undefined
+    ? undefined
+    : resolveRuntimeSuggestions(agent, id, rawConfig.suggestions);
   const avatarUrl = typeof rawConfig.avatarUrl === "string" && rawConfig.avatarUrl.trim().length > 0
     ? rawConfig.avatarUrl
     : typeof rawConfig.avatar_url === "string" && rawConfig.avatar_url.trim().length > 0
@@ -920,7 +1110,7 @@ export function getRuntimeAgentPublicMetadata(
 async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<RuntimeAgent> {
   const config = agent.config;
   const rawConfig = config as { version?: unknown };
-  const publicMetadata = getRuntimeAgentPublicMetadata(id, agent);
+  const publicMetadata = await getRuntimeAgentPublicMetadata(id, agent);
   // Detach each declaration before either hash awaits. A failed input conversion
   // must not remove the legacy output document from an otherwise usable listing.
   const inputCapture = snapshotRunSchemaPair({});
@@ -933,6 +1123,8 @@ async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<Runtim
   const outputSchema = outputPair.state === "captured" ? outputPair.output?.schema : undefined;
   return RuntimeAgentSchema.parse({
     ...publicMetadata,
+    ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
+    ...(config.listed === undefined ? {} : { listed: config.listed }),
     model: config.model ?? null,
     version: typeof rawConfig.version === "string" ? rawConfig.version : null,
     skills: resolveAgentSkills(agent),

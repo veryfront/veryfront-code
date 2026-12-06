@@ -1,3 +1,5 @@
+import { getRuntimeConfigurationReferenceSchema } from "./runtime-configuration-reference.ts";
+import { isNormalizedAgentEntrypointPath } from "#veryfront/discovery/agent-entrypoint-path.ts";
 import { snapshotHostedTaskInput } from "../hosted/task-input.ts";
 import { encodePrivateText, PrivateTextEncoder } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
@@ -23,6 +25,21 @@ const encoder = new PrivateTextEncoder();
 const IntrinsicReflectApply = Reflect.apply;
 const RegExpPrototypeTest = RegExp.prototype.test;
 const INFERENCE_CREDENTIAL_PATTERN = /^[\x21-\x7e]+$/;
+const parseDeadlineDate = Date.parse;
+const replaceDeadlineOffset = String.prototype.replace;
+
+/** API-issued absolute deadline; preserve explicit offsets as well as UTC. */
+export const getRuntimeAgentDeadlineSchema = defineSchema((v) => {
+  const utc = v.string().datetime();
+  const validateUtc = utc.safeParse.bind(utc);
+  return v.string().max(64).refine(
+    (value) =>
+      validateUtc(IntrinsicReflectApply(replaceDeadlineOffset, value, [/[+-]\d{2}:\d{2}$/, "Z"]))
+        .success &&
+      Number.isFinite(IntrinsicReflectApply(parseDeadlineDate, undefined, [value])),
+    "Invalid runtime deadline",
+  );
+});
 
 function isWithinJsonSizeLimit(value: unknown, maxBytes: number): boolean {
   try {
@@ -208,9 +225,11 @@ export function validateRuntimeAgentTargetSelection(
   input: RuntimeAgentTargetSelectionInput,
   ctx: RefinementCtx,
 ) {
-  const kind = input.runtimeTargetKind;
+  const kind = ownField(input, "runtimeTargetKind");
+  const environmentId = ownField(input, "runtimeTargetEnvironmentId");
+  const branchId = ownField(input, "runtimeTargetBranchId");
   if (!kind || kind === "main_branch") {
-    if (input.runtimeTargetEnvironmentId || input.runtimeTargetBranchId) {
+    if (environmentId || branchId) {
       ctx.addIssue({
         code: "custom",
         message: "main_branch target does not accept environment or branch identifiers",
@@ -221,7 +240,7 @@ export function validateRuntimeAgentTargetSelection(
   }
 
   if (kind === "environment") {
-    if (!input.runtimeTargetEnvironmentId || input.runtimeTargetBranchId) {
+    if (!environmentId || branchId) {
       ctx.addIssue({
         code: "custom",
         message:
@@ -232,7 +251,7 @@ export function validateRuntimeAgentTargetSelection(
     return;
   }
 
-  if (!input.runtimeTargetBranchId || input.runtimeTargetEnvironmentId) {
+  if (!branchId || environmentId) {
     ctx.addIssue({
       code: "custom",
       message:
@@ -247,9 +266,11 @@ export function validateRuntimeAgentSourceTargetBinding(
   input: RuntimeAgentTargetSelectionInput & { agentSource: RuntimeAgentSourceContext },
   ctx: RefinementCtx,
 ) {
+  const kind = ownField(input, "runtimeTargetKind");
+  const sourceEnvironmentId = ownField(input, "sourceTargetEnvironmentId");
   if (
-    input.agentSource.type === "branch" && input.runtimeTargetKind === "environment" &&
-    input.sourceTargetBranchId === undefined
+    input.agentSource.type === "branch" && kind === "environment" &&
+    ownField(input, "sourceTargetBranchId") === undefined
   ) {
     ctx.addIssue({
       code: "custom",
@@ -259,10 +280,9 @@ export function validateRuntimeAgentSourceTargetBinding(
     });
   }
   if (input.agentSource.type === "environment") {
-    const environmentId =
-      input.sourceTargetEnvironmentId === undefined && input.runtimeTargetKind === "environment"
-        ? input.runtimeTargetEnvironmentId
-        : input.sourceTargetEnvironmentId;
+    const environmentId = sourceEnvironmentId === undefined && kind === "environment"
+      ? ownField(input, "runtimeTargetEnvironmentId")
+      : sourceEnvironmentId;
     if (!environmentId) {
       ctx.addIssue({
         code: "custom",
@@ -315,7 +335,14 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
     runId: getRuntimeAgentRunIdSchema(),
     messageId: v.string().uuid(),
     inputAnchorMessageId: v.string().uuid(),
+    // Canonical admission state, carried inside the signed invocation.
+    eventCursor: v.object({
+      canonicalRunId: v.string().uuid(),
+      latestEventId: v.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      latestExternalEventSequence: v.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    }).strict().optional(),
     requestedByUserId: v.string().uuid(),
+    effectiveDeadlineAt: getRuntimeAgentDeadlineSchema().optional(),
     project: getRuntimeAgentProjectContextSchema(),
     parentConversationId: v.string().uuid().nullable().optional(),
     parentRunId: getRuntimeAgentRunIdSchema().nullable().optional(),
@@ -323,7 +350,11 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
     spawnedFromToolCallId: getRuntimeAgentToolCallIdSchema().nullable().optional(),
     validatedClaims: getRuntimeAgentValidatedClaimsSchema().optional(),
   }).superRefine((input, ctx) => {
-    if (input.parentRunId && input.parentRunId === input.runId) {
+    const parentRunId = ownField(input, "parentRunId");
+    const validatedClaims = ownField(input, "validatedClaims");
+    const claimedProjectId = validatedClaims && ownField(validatedClaims, "projectId");
+    const claimedProjectSlug = validatedClaims && ownField(validatedClaims, "projectSlug");
+    if (parentRunId && parentRunId === input.runId) {
       ctx.addIssue({
         code: "custom",
         message: "parentRunId cannot match runId",
@@ -331,7 +362,7 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
       });
     }
 
-    if (!input.parentRunId && input.spawnedFromMessageId) {
+    if (!parentRunId && ownField(input, "spawnedFromMessageId")) {
       ctx.addIssue({
         code: "custom",
         message: "spawnedFromMessageId requires parentRunId",
@@ -339,7 +370,7 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
       });
     }
 
-    if (!input.parentRunId && input.spawnedFromToolCallId) {
+    if (!parentRunId && ownField(input, "spawnedFromToolCallId")) {
       ctx.addIssue({
         code: "custom",
         message: "spawnedFromToolCallId requires parentRunId",
@@ -347,10 +378,7 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
       });
     }
 
-    if (
-      input.validatedClaims?.projectId &&
-      input.validatedClaims.projectId !== input.project.projectId
-    ) {
+    if (claimedProjectId && claimedProjectId !== input.project.projectId) {
       ctx.addIssue({
         code: "custom",
         message: "validatedClaims.projectId must match project.projectId",
@@ -358,10 +386,7 @@ export const getRuntimeAgentRunContextSchema = defineSchema((v) =>
       });
     }
 
-    if (
-      input.validatedClaims?.projectSlug &&
-      input.validatedClaims.projectSlug !== input.project.projectSlug
-    ) {
+    if (claimedProjectSlug && claimedProjectSlug !== input.project.projectSlug) {
       ctx.addIssue({
         code: "custom",
         message: "validatedClaims.projectSlug must match project.projectSlug",
@@ -413,10 +438,21 @@ export const getRuntimeAgentRuntimeOverridesSchema = defineSchema((v) =>
   }).strip()
 );
 
+/** Exact release-relative agent source selected by the signed control-plane invocation. */
+export const getRuntimeAgentEntrypointSchema = defineSchema((v) =>
+  v.object({
+    path: v.string().min(1).max(1000).refine(isNormalizedAgentEntrypointPath, {
+      message: "Expected a normalized agent source file",
+    }),
+  }).strict()
+);
+
 export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
   v.object({
     run: getRuntimeAgentRunContextSchema(),
     sourceProject: getRuntimeAgentProjectContextSchema().optional(),
+    runtimeConfiguration: getRuntimeConfigurationReferenceSchema().optional(),
+    agentEntrypoint: getRuntimeAgentEntrypointSchema().optional(),
     taskId: getRuntimeAgentTaskIdSchema().optional(),
     taskInput: v.unknown().optional().refine((value) => {
       if (value === undefined) return true;
@@ -448,13 +484,35 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
     serverResolvedTrustedHostedHistoryMessageIds: v.array(v.string()).optional(),
     resumeToolCall: getRuntimeAgentResumeToolCallSchema().optional(),
   }).superRefine((input, ctx) => {
-    if (input.sourceProject) {
-      const executionTarget = input.run.project;
+    // Optional fields are read as own properties: one the invocation leaves
+    // out is undefined here too.
+    const sourceProject = ownField(input, "sourceProject");
+    const configuration = ownField(input, "runtimeConfiguration");
+    if (configuration) {
+      const source = sourceProject ?? input.run.project;
       if (
-        (executionTarget.runtimeTargetKind === "environment" &&
-          !executionTarget.runtimeTargetEnvironmentName) ||
-        (executionTarget.runtimeTargetKind !== "environment" &&
-          !executionTarget.runtimeTargetBranchName)
+        configuration.projectId !== source.projectId ||
+        configuration.environmentId !== source.runtimeTargetEnvironmentId ||
+        source.runtimeTargetKind !== "environment" || input.agentSource.type === "branch" ||
+        configuration.releaseId !== input.agentSource.releaseId
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Captured configuration does not match source scope",
+          path: ["runtimeConfiguration"],
+        });
+      }
+    }
+    const agentConfig = ownField(input, "agentConfig");
+    const credentials = ownField(input, "credentials");
+    if (sourceProject) {
+      const executionTarget = input.run.project;
+      const executionTargetKind = ownField(executionTarget, "runtimeTargetKind");
+      if (
+        (executionTargetKind === "environment" &&
+          !ownField(executionTarget, "runtimeTargetEnvironmentName")) ||
+        (executionTargetKind !== "environment" &&
+          !ownField(executionTarget, "runtimeTargetBranchName"))
       ) {
         ctx.addIssue({
           code: "custom",
@@ -469,7 +527,7 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
           path: ["agentSource"],
         });
       }
-      if (!input.credentials?.sourceAuthToken) {
+      if (!credentials || !ownField(credentials, "sourceAuthToken")) {
         ctx.addIssue({
           code: "custom",
           message: "Shared agent source requires a source credential",
@@ -477,7 +535,7 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
         });
       }
     }
-    if (input.agentConfig && input.agentConfig.id !== input.run.agentId) {
+    if (agentConfig && agentConfig.id !== input.run.agentId) {
       ctx.addIssue({
         code: "custom",
         message: "agentConfig.id must match run.agentId",
@@ -488,7 +546,7 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
     // invocation must carry it in the normalized deny-all wire shape produced
     // by parseRuntimeAgentRunInvocationValue (tools: [] plus generated
     // allowlists). A raw `tools: false` would skip those safeguards.
-    if (input.agentConfig?.tools === false) {
+    if (agentConfig && ownField(agentConfig, "tools") === false) {
       ctx.addIssue({
         code: "custom",
         message: "agentConfig.tools: false must be parsed with parseRuntimeAgentRunInvocationValue",
@@ -498,7 +556,7 @@ export const getRuntimeAgentRunInvocationSchema = defineSchema((v) =>
 
     validateRuntimeAgentSourceTargetBinding(
       {
-        ...(input.sourceProject ?? input.run.project),
+        ...(sourceProject ?? input.run.project),
         agentSource: input.agentSource,
       },
       ctx,
@@ -517,11 +575,17 @@ const ObjectKeys = Object.keys;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectDefineProperty = Object.defineProperty;
 const ObjectCreate = Object.create;
+const ObjectGetPrototypeOf = Object.getPrototypeOf;
+const ObjectPrototype = Object.prototype;
 const ArrayIsArray = Array.isArray;
 const StringPrototypeStartsWith = String.prototype.startsWith;
+const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
 const IntrinsicSet = Set;
 const SetPrototypeHas = Set.prototype.has;
 const SetPrototypeAdd = Set.prototype.add;
+const IntrinsicMap = Map;
+const MapPrototypeGet = Map.prototype.get;
+const MapPrototypeSet = Map.prototype.set;
 const MALFORMED = Symbol("malformed");
 
 /**
@@ -584,7 +648,20 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 function readOwn(source: OwnDataContainer, key: string | number): unknown {
   if (!ObjectHasOwn(source, key)) return undefined;
   const descriptor = ObjectGetOwnPropertyDescriptor(source, key);
-  return descriptor && "value" in descriptor ? descriptor.value : undefined;
+  return descriptor && ObjectHasOwn(descriptor, "value") ? descriptor.value : undefined;
+}
+
+/**
+ * Read a schema field as an own data property. A field the value leaves out
+ * reads as undefined, whatever its prototypes define under that name.
+ *
+ * @internal
+ */
+export function ownField<T extends object, K extends keyof T & string>(
+  source: T,
+  key: K,
+): T[K] | undefined {
+  return readOwn(source as Record<string, unknown>, key) as T[K] | undefined;
 }
 
 /**
@@ -630,9 +707,173 @@ function copyOwnDataRecord(
     }
     if (omitted) continue;
     const descriptor = ObjectGetOwnPropertyDescriptor(source, key);
-    if (descriptor && "value" in descriptor) defineOwnData(copy, key, descriptor.value);
+    if (descriptor && ObjectHasOwn(descriptor, "value")) {
+      defineOwnData(copy, key, descriptor.value);
+    }
   }
   return copy;
+}
+
+/** Arrays and plain records; a copy rebuilds these and keeps every other value. */
+function isOwnDataContainer(value: unknown): value is OwnDataContainer {
+  if (value === null || typeof value !== "object") return false;
+  if (ArrayIsArray(value)) return true;
+  const prototype = ObjectGetPrototypeOf(value);
+  return prototype === ObjectPrototype || prototype === null;
+}
+
+/** A container whose entries still have to be copied. */
+interface PendingOwnDataCopy {
+  source: OwnDataContainer;
+  copy: OwnDataContainer;
+  next: PendingOwnDataCopy | undefined;
+}
+
+/**
+ * Copy a value into arrays and null-prototype records that hold own data
+ * properties only. A field the source leaves out is absent from the copy, so
+ * reading it never continues to `Object.prototype`.
+ *
+ * Accessors are dropped without being read. Shared and cyclic references keep
+ * their shape, and nesting depth is not limited: the copy walks a work list
+ * instead of recursing. Values that are neither arrays nor plain records are
+ * kept as they are; JSON does not produce them.
+ *
+ * With `keepNullPrototypeRecords`, a record that already has no prototype is
+ * kept without being copied again.
+ */
+function copyOwnDataValue(root: unknown, keepNullPrototypeRecords = false): unknown {
+  if (!isOwnDataContainer(root)) return root;
+  const copies = new IntrinsicMap<OwnDataContainer, OwnDataContainer>();
+  let pending: PendingOwnDataCopy | undefined;
+
+  function copyOf(value: unknown): unknown {
+    if (!isOwnDataContainer(value)) return value;
+    const array = ArrayIsArray(value);
+    if (keepNullPrototypeRecords && !array && ObjectGetPrototypeOf(value) === null) return value;
+    const existing = IntrinsicReflectApply(MapPrototypeGet, copies, [value]) as
+      | OwnDataContainer
+      | undefined;
+    if (existing !== undefined) return existing;
+    const copy: OwnDataContainer = array ? [] : createNullPrototypeRecord();
+    IntrinsicReflectApply(MapPrototypeSet, copies, [value, copy]);
+    const entry = ObjectCreate(null) as PendingOwnDataCopy;
+    entry.source = value;
+    entry.copy = copy;
+    entry.next = pending;
+    pending = entry;
+    return copy;
+  }
+
+  const result = copyOf(root);
+  while (pending !== undefined) {
+    const { source, copy }: PendingOwnDataCopy = pending;
+    pending = pending.next;
+    if (ArrayIsArray(source)) {
+      // Every index becomes an own element, so a hole cannot read as inherited.
+      for (let index = 0; index < source.length; index++) {
+        defineOwnData(copy, index, copyOf(readOwn(source, index)));
+      }
+      continue;
+    }
+    const keys = ObjectKeys(source);
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]!;
+      const descriptor = ObjectGetOwnPropertyDescriptor(source, key);
+      if (descriptor && ObjectHasOwn(descriptor, "value")) {
+        // The record has no prototype, so assignment defines an own property.
+        (copy as Record<string, unknown>)[key] = copyOf(descriptor.value);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * A string with the length, UTF-8 size and visible-ASCII outcome of `value`
+ * that keeps none of its code units, so the credential checks reach the same
+ * result for both. Each code unit maps to a fixed one of the same UTF-8 size.
+ */
+function credentialPlaceholder(value: string): string {
+  let placeholder = "";
+  for (let index = 0; index < value.length; index++) {
+    const unit = IntrinsicReflectApply(StringPrototypeCharCodeAt, value, [index]) as number;
+    if (unit >= 0x21 && unit <= 0x7e) placeholder += "x";
+    else if (unit < 0x80) placeholder += " ";
+    else if (unit < 0x800) placeholder += "\u00e9";
+    else if (unit < 0xd800 || unit > 0xdfff) placeholder += "\u20ac";
+    else {
+      const next = unit <= 0xdbff && index + 1 < value.length
+        ? IntrinsicReflectApply(StringPrototypeCharCodeAt, value, [index + 1]) as number
+        : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        // A surrogate pair is one four-byte character.
+        placeholder += "\ud83d\ude00";
+        index++;
+      } else {
+        // A lone surrogate encodes as the three-byte replacement character.
+        placeholder += "\ufffd";
+      }
+    }
+  }
+  return placeholder;
+}
+
+/**
+ * Replace each credential string of a copied invocation with a placeholder and
+ * return the replaced values by field name. The schema then validates the
+ * placeholders, and no step of validation holds a credential value.
+ */
+function replaceCredentialValuesWithPlaceholders(
+  input: unknown,
+): Record<string, unknown> | undefined {
+  if (!isPlainRecord(input)) return undefined;
+  const source = readOwn(input, "credentials");
+  if (!isPlainRecord(source)) return undefined;
+  // A new record, so a value that was kept rather than copied is never changed.
+  const credentials = copyOwnDataRecord(source);
+  defineOwnData(input, "credentials", credentials);
+  const values = createNullPrototypeRecord();
+  const keys = ObjectKeys(credentials);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    const value = readOwn(credentials, key);
+    if (typeof value !== "string") continue;
+    defineOwnData(values, key, value);
+    defineOwnData(credentials, key, credentialPlaceholder(value));
+  }
+  return values;
+}
+
+/**
+ * Copy a value for validation. An object that is not a plain record is read
+ * through its own data properties as well, so the result is always a new value.
+ */
+function copyInvocationInput(value: unknown): unknown {
+  const copy = copyOwnDataValue(value);
+  return copy === value && isPlainRecord(value) ? copyOwnDataRecord(value) : copy;
+}
+
+/**
+ * Return a parsed invocation in null-prototype records, with the credential
+ * values the schema validated as placeholders put back.
+ */
+function ownDataInvocation(
+  parsed: unknown,
+  credentialValues: Record<string, unknown> | undefined,
+): unknown {
+  const invocation = copyOwnDataValue(parsed, true);
+  if (credentialValues === undefined || !isPlainRecord(invocation)) return invocation;
+  const credentials = readOwn(invocation, "credentials");
+  if (!isPlainRecord(credentials)) return invocation;
+  const keys = ObjectKeys(credentials);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    if (ObjectHasOwn(credentialValues, key)) {
+      defineOwnData(credentials, key, readOwn(credentialValues, key));
+    }
+  }
+  return invocation;
 }
 
 function copyStringArray(entries: readonly string[]): string[] {
@@ -907,14 +1148,16 @@ const getDenyAllRuntimeAgentRunInvocationSchema = defineSchema(() =>
     // Normalization leaves the authored selector in place when the raw config
     // fails validation. The Markdown schema also accepts false, so reject it
     // explicitly here instead of allowing an invalid config through.
-    if (input.agentConfig?.tools === false) {
+    const agentConfig = ownField(input, "agentConfig");
+    if (agentConfig && ownField(agentConfig, "tools") === false) {
       ctx.addIssue({
         code: "custom",
         message: "tools: false requires a valid bounded agentConfig",
         path: ["agentConfig", "tools"],
       });
     }
-    const runtimeOverrides = input.forwardedProps?.runtimeOverrides;
+    const forwardedProps = ownField(input, "forwardedProps");
+    const runtimeOverrides = forwardedProps && readOwn(forwardedProps, "runtimeOverrides");
     // Captured parser: replacing the live schema method after module load
     // cannot approve an invalid generated override.
     const parsed = IntrinsicReflectApply(
@@ -926,7 +1169,7 @@ const getDenyAllRuntimeAgentRunInvocationSchema = defineSchema(() =>
       ? readOwnStrictStringArray(runtimeOverrides, "toolAllowlist")
       : MALFORMED;
     if (
-      !parsed.success || parsed.data.allowedTools === undefined ||
+      !parsed.success || ownField(parsed.data, "allowedTools") === undefined ||
       toolAllowlist === undefined || toolAllowlist === MALFORMED
     ) {
       ctx.addIssue({
@@ -948,12 +1191,23 @@ const TrustedDenyAllRuntimeAgentRunInvocationSafeParse =
  * Trusted ingress parse. Unlike `getRuntimeAgentRunInvocationSchema()`, which
  * rejects `agentConfig.tools: false`, this accepts an authored deny-all and
  * maps it to the runtime wire shape (see the deny-all normalizer above).
+ *
+ * The value is validated as a copy made of null-prototype records, and the
+ * parsed invocation is returned in null-prototype records too. Validation and
+ * every later reader therefore see a field the value leaves out as undefined.
  */
 export function parseRuntimeAgentRunInvocationValue(
   value: unknown,
+  ingressCredentials?: RuntimeAgentIngressCredentials,
 ): InferSchema<ReturnType<typeof getRuntimeAgentRunInvocationSchema>> {
-  const normalized = normalizeDenyAllRuntimeAgentInvocationValue(value);
-  return normalized.denyAll
+  const input = copyInvocationInput(value);
+  const conflict = ingressCredentials === undefined
+    ? undefined
+    : mergeIngressCredentials(input, ingressCredentials);
+  if (conflict !== undefined) throw new RuntimeAgentIngressCredentialConflictError(conflict);
+  const credentialValues = replaceCredentialValuesWithPlaceholders(input);
+  const normalized = normalizeDenyAllRuntimeAgentInvocationValue(input);
+  const parsed = normalized.denyAll
     ? IntrinsicReflectApply(
       TrustedDenyAllRuntimeAgentRunInvocationParse,
       trustedDenyAllRuntimeAgentRunInvocationSchema,
@@ -964,13 +1218,118 @@ export function parseRuntimeAgentRunInvocationValue(
       trustedRuntimeAgentRunInvocationSchema,
       [normalized.value],
     );
+  return ownDataInvocation(parsed, credentialValues) as InferSchema<
+    ReturnType<typeof getRuntimeAgentRunInvocationSchema>
+  >;
 }
 
+/**
+ * Host credentials the runtime took off sealed ingress headers, null when the
+ * request did not carry the header.
+ */
+export interface RuntimeAgentIngressCredentials {
+  readonly inferenceAuthToken: string | null;
+  readonly sourceAuthToken: string | null;
+}
+
+/** Fields of `credentials` that may also arrive as ingress headers. */
+const INGRESS_CREDENTIAL_FIELDS = ["inferenceAuthToken", "sourceAuthToken"] as const;
+
+/**
+ * An invocation whose body credential differs from the same credential sent
+ * as an ingress header. The message names the field only, never a value.
+ */
+export class RuntimeAgentIngressCredentialConflictError extends Error {
+  constructor(readonly field: IngressCredentialField) {
+    super(`credentials.${field} does not match its ingress header`);
+    this.name = "RuntimeAgentIngressCredentialConflictError";
+  }
+}
+
+type IngressCredentialField = (typeof INGRESS_CREDENTIAL_FIELDS)[number];
+
+/**
+ * Put the ingress header credentials into the copied invocation, where the
+ * schema validates them like body credentials. A header is used when the body
+ * leaves the field out or carries the same value; a body field that differs
+ * from its header is returned as a conflict, and nothing is merged for it. An
+ * invocation without a `credentials` record is left as it is: the header
+ * credentials only accompany the body's `authToken`.
+ */
+function mergeIngressCredentials(
+  input: unknown,
+  ingressCredentials: RuntimeAgentIngressCredentials,
+): IngressCredentialField | undefined {
+  if (!isPlainRecord(input)) return undefined;
+  const source = readOwn(input, "credentials");
+  if (!isPlainRecord(source)) return undefined;
+  // A new record, so a value that was kept rather than copied is never changed.
+  const credentials = copyOwnDataRecord(source);
+  defineOwnData(input, "credentials", credentials);
+  for (let index = 0; index < INGRESS_CREDENTIAL_FIELDS.length; index++) {
+    const field = INGRESS_CREDENTIAL_FIELDS[index]!;
+    const header = ingressCredentials[field];
+    if (header === null) continue;
+    const body = readOwn(credentials, field);
+    if (body !== undefined && body !== header) return field;
+    defineOwnData(credentials, field, header);
+  }
+  return undefined;
+}
+
+/**
+ * Parse a value that carries invocation fields with own-data reads: `parse`
+ * receives a copy made of null-prototype records whose credential strings are
+ * placeholders, and its result is returned in null-prototype records with the
+ * credential values put back. `parse` must throw when the copy is invalid.
+ *
+ * @internal
+ */
+export function parseInvocationOwnData<T>(value: unknown, parse: (input: unknown) => T): T {
+  const input = copyInvocationInput(value);
+  const credentialValues = replaceCredentialValuesWithPlaceholders(input);
+  return ownDataInvocation(parse(input), credentialValues) as T;
+}
+
+/** A failed parse whose body credential differs from its ingress header. */
+export interface RuntimeAgentIngressCredentialConflict {
+  readonly success: false;
+  readonly error: RuntimeAgentIngressCredentialConflictError;
+}
+
+/** Non-throwing form of `parseRuntimeAgentRunInvocationValue`, with the same own-data reads. */
 export function safeParseRuntimeAgentRunInvocationValue(
   value: unknown,
-): ReturnType<typeof trustedRuntimeAgentRunInvocationSchema.safeParse> {
-  const normalized = normalizeDenyAllRuntimeAgentInvocationValue(value);
-  return normalized.denyAll
+): ReturnType<typeof trustedRuntimeAgentRunInvocationSchema.safeParse>;
+/** As above, with the credentials taken off ingress headers merged into the validated copy. */
+export function safeParseRuntimeAgentRunInvocationValue(
+  value: unknown,
+  ingressCredentials: RuntimeAgentIngressCredentials,
+):
+  | ReturnType<typeof trustedRuntimeAgentRunInvocationSchema.safeParse>
+  | RuntimeAgentIngressCredentialConflict;
+export function safeParseRuntimeAgentRunInvocationValue(
+  value: unknown,
+  ingressCredentials?: RuntimeAgentIngressCredentials,
+):
+  | ReturnType<typeof trustedRuntimeAgentRunInvocationSchema.safeParse>
+  | RuntimeAgentIngressCredentialConflict {
+  const input = copyInvocationInput(value);
+  const conflict = ingressCredentials === undefined
+    ? undefined
+    : mergeIngressCredentials(input, ingressCredentials);
+  if (conflict !== undefined) {
+    const failure = ObjectCreate(null) as {
+      success: false;
+      error: RuntimeAgentIngressCredentialConflictError;
+    };
+    failure.success = false;
+    failure.error = new RuntimeAgentIngressCredentialConflictError(conflict);
+    return failure;
+  }
+  const credentialValues = replaceCredentialValuesWithPlaceholders(input);
+  const normalized = normalizeDenyAllRuntimeAgentInvocationValue(input);
+  const parsed = normalized.denyAll
     ? IntrinsicReflectApply(
       TrustedDenyAllRuntimeAgentRunInvocationSafeParse,
       trustedDenyAllRuntimeAgentRunInvocationSchema,
@@ -981,6 +1340,12 @@ export function safeParseRuntimeAgentRunInvocationValue(
       trustedRuntimeAgentRunInvocationSchema,
       [normalized.value],
     );
+  // The result record always carries its own `success`, and `data` on success.
+  if (!parsed.success) return parsed;
+  const result = ObjectCreate(null) as Extract<typeof parsed, { success: true }>;
+  result.success = true;
+  result.data = ownDataInvocation(parsed.data, credentialValues) as typeof parsed.data;
+  return result;
 }
 
 /** Schema for runtime agent run invocation.
@@ -1032,6 +1397,7 @@ export type RuntimeAgentControlPlaneStreamRequest = {
   agentId: RuntimeAgentRunContext["agentId"];
   threadId: RuntimeAgentRunContext["conversationId"];
   runId: RuntimeAgentRunContext["runId"];
+  effectiveDeadlineAt?: RuntimeAgentRunContext["effectiveDeadlineAt"];
   messageId?: RuntimeAgentRunContext["messageId"];
   taskId?: string;
   parentRunId?: Exclude<RuntimeAgentRunContext["parentRunId"], null | undefined>;
@@ -1048,6 +1414,7 @@ export type RuntimeAgentControlPlaneStreamRequest = {
   credentials?: RuntimeAgentRunInvocation["credentials"];
   agentSource: RuntimeAgentRunInvocation["agentSource"];
   sourceProject?: RuntimeAgentRunInvocation["sourceProject"];
+  agentEntrypoint?: RuntimeAgentRunInvocation["agentEntrypoint"];
   executionProject?: RuntimeAgentProjectContext;
   agentConfig?: RuntimeAgentRunInvocation["agentConfig"];
   forwardedProps?: RuntimeAgentRunInvocation["forwardedProps"];
@@ -1067,8 +1434,12 @@ export function buildRuntimeAgentControlPlaneStreamRequestFromInvocation(
   const sourceProject = input.sourceProject ?? input.run.project;
   return {
     agentId: input.run.agentId,
+    ...(input.agentEntrypoint ? { agentEntrypoint: input.agentEntrypoint } : {}),
     threadId: input.run.conversationId,
     runId: input.run.runId,
+    ...(input.run.effectiveDeadlineAt
+      ? { effectiveDeadlineAt: input.run.effectiveDeadlineAt }
+      : {}),
     messageId: input.run.messageId,
     ...(input.taskId ? { taskId: input.taskId } : {}),
     ...(input.run.parentRunId ? { parentRunId: input.run.parentRunId } : {}),

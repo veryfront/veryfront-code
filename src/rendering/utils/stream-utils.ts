@@ -1,5 +1,6 @@
 import { SSR_MAX_BUFFERED_BYTES, SSR_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
+import { createAbortError } from "#veryfront/utils/abort.ts";
 
 const STREAM_YIELD_INTERVAL_BYTES = 256 * 1024;
 
@@ -265,6 +266,7 @@ export async function streamToString(
   stream: ReadableStream,
   timeoutMs: number = SSR_TIMEOUT_MS,
   maxBytes: number = SSR_MAX_BUFFERED_BYTES,
+  signal?: AbortSignal,
 ): Promise<string> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new RangeError("Stream timeout must be a positive safe integer");
@@ -284,6 +286,7 @@ export async function streamToString(
   let cancelRequested = false;
   let failure: unknown;
   let timeoutFailure: StreamTimeoutError | undefined;
+  let abortFailure: Error | undefined;
   const requestCancel = (reason: unknown): void => {
     if (cancelRequested) return;
     cancelRequested = true;
@@ -302,7 +305,12 @@ export async function streamToString(
     );
     return timeoutFailure;
   };
+  const abort = (): void => {
+    abortFailure ??= createAbortError(signal?.reason);
+    requestCancel(abortFailure);
+  };
   const throwIfExpired = (): void => {
+    if (abortFailure) throw abortFailure;
     if (!timeoutFailure && performance.now() < expiresAt) return;
     const error = getTimeoutFailure();
     requestCancel(error);
@@ -312,6 +320,8 @@ export async function streamToString(
     const error = getTimeoutFailure();
     requestCancel(error);
   }, timeoutMs);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
 
   try {
     while (true) {
@@ -344,6 +354,8 @@ export async function streamToString(
 
     return decoder.decode(concatUint8Arrays(binaryChunks, totalBytes));
   } catch (error) {
+    // Cancelling can make the pending read fail first with the stream's own error.
+    if (abortFailure) throw abortFailure;
     failure = error;
     if (error instanceof StreamTimeoutError) {
       logger.error("STREAM_TIMEOUT stream read timed out", {
@@ -354,6 +366,7 @@ export async function streamToString(
     throw error;
   } finally {
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", abort);
     if (!completed) requestCancel(failure);
     try {
       reader.releaseLock();

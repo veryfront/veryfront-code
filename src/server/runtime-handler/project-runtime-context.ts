@@ -1,5 +1,9 @@
 import { getBaseLogger } from "#veryfront/utils";
-import { isConfigOptionalControlPlaneRunRequest } from "#veryfront/channels/control-plane.ts";
+import {
+  isConfigOptionalControlPlaneRunRequest,
+  isControlPlaneRuntimeCapabilitiesRequest,
+  isSignedControlPlaneDispatch,
+} from "#veryfront/channels/control-plane.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -115,6 +119,10 @@ export interface ResolveProjectRuntimeContextInput {
   isProxyMode: boolean;
   /** Host-owned capability for dedicated single-project runtime execution. */
   allowHostProjectCodeExecution?: boolean;
+  /** Project the operator pinned this runtime to, fixed when the server starts. */
+  dedicatedProjectId?: string;
+  /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
+  sharedAccountAgents?: boolean;
   proxyTrust: {
     proxyTrusted: boolean | undefined;
   };
@@ -532,6 +540,8 @@ export async function resolveProjectRuntimeContext(
     routeRegistry: input.routeRegistry,
     isLocalProject: adapterRes.isLocalProject,
     allowHostProjectCodeExecution: input.allowHostProjectCodeExecution,
+    dedicatedProjectId: input.dedicatedProjectId,
+    sharedAccountAgents: input.sharedAccountAgents,
     isProxyMode: input.isProxyMode,
     moduleServerUrl: input.moduleServerUrl,
     environmentId: input.environmentId ?? input.headers.environmentId,
@@ -559,6 +569,7 @@ export async function resolveProjectRuntimeContext(
   if (
     !hostedConfigLoadPromise &&
     // Exact-source handlers authenticate and select their own environment before loading secrets.
+    !isControlPlaneRuntimeCapabilitiesRequest(input.req.method, input.url.pathname) &&
     !(input.isProxyMode &&
       isConfigOptionalControlPlaneRunRequest(input.req.method, input.url.pathname)) &&
     !adapterRes.isLocalProject &&
@@ -645,7 +656,13 @@ function createProxyGuard(
       error: "Missing project context",
       detail: "x-project-slug header is required in proxy mode",
     };
-  } else if (!token) {
+  } else if (
+    !token &&
+    // This exact host-owned endpoint verifies its signed envelope before any
+    // project configuration is loaded. A capability probe has no user token.
+    !(isControlPlaneRuntimeCapabilitiesRequest(req.method, new URL(req.url).pathname) &&
+      isSignedControlPlaneDispatch(req))
+  ) {
     body = {
       error: "Missing authentication context",
       detail: "x-token header is required in proxy mode",

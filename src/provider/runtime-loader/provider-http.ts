@@ -610,6 +610,38 @@ function createProviderErrorBodyContext(
   };
 }
 
+const AI_PROVIDER_SPEND_CHECK_UNAVAILABLE_CODE = "ai_provider_spend_check_unavailable";
+const GOOGLE_ERROR_INFO_TYPE = "type.googleapis.com/google.rpc.ErrorInfo";
+/** The ErrorInfo domain the gateway uses for its own refusals, not relayed provider ones. */
+const VERYFRONT_ERROR_INFO_DOMAIN = "veryfront.com";
+
+/**
+ * The code of a gateway-originated refusal, wherever its envelope puts it: a
+ * top-level `code` on the gateway's own routes, `error.code` in the OpenAI and
+ * Anthropic envelopes, and a veryfront.com ErrorInfo `reason` in the Gemini one.
+ * The OpenAI and Anthropic `error.code` also carries relayed upstream codes, so
+ * only gateway-specific codes should be matched against it.
+ */
+function readGatewayRefusalCode(context: ProviderErrorBodyContext): string | undefined {
+  const topLevel = readOwnBodyField(context.parsedBody, "code");
+  if (typeof topLevel === "string") return topLevel;
+  const nested = readOwnBodyField(context.errorRecord, "code");
+  if (typeof nested === "string") return nested;
+  const details = readOwnBodyField(context.errorRecord, "details");
+  if (!Array.isArray(details)) return undefined;
+  for (const detail of details) {
+    const record = readRecord(detail);
+    if (
+      readOwnBodyField(record, "@type") === GOOGLE_ERROR_INFO_TYPE &&
+      readOwnBodyField(record, "domain") === VERYFRONT_ERROR_INFO_DOMAIN
+    ) {
+      const reason = readOwnBodyField(record, "reason");
+      if (typeof reason === "string") return reason;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Classify a Veryfront Cloud gateway refusal under the EU-only inference
  * policy. Older gateways sent it as a 503, which the status rules below would
@@ -858,7 +890,7 @@ function buildProviderErrorFromBody(
   // Preserve platform admission failures before generic provider overload classification.
   if (
     isVeryfrontGatewayResponse(response) && !context.truncated && context.status === 503 &&
-    context.parsedBody?.code === "ai_provider_spend_check_unavailable"
+    readGatewayRefusalCode(context) === AI_PROVIDER_SPEND_CHECK_UNAVAILABLE_CODE
   ) {
     return preserveStructuredResponseBody(
       new ProviderRequestError({
@@ -868,7 +900,8 @@ function buildProviderErrorFromBody(
         retryable: true,
         ...(context.retryAfterMs !== undefined ? { retryAfterMs: context.retryAfterMs } : {}),
       }),
-      rawBody,
+      // The gateway's own text stays out; chat classification reads the code.
+      JSON.stringify({ code: AI_PROVIDER_SPEND_CHECK_UNAVAILABLE_CODE }),
     );
   }
 
@@ -1628,7 +1661,7 @@ export async function requestStream(options: {
       // Ownership transfers only once the wrapped stream exists: a throw from
       // `streamWithCleanup` (getReader() on an unreadable body) leaves nothing
       // to call deadline.dispose(), so the finally below must still do it or
-      // the caller-signal abort listener leaks (veryfront-issue-inbox#750).
+      // the caller-signal abort listener leaks.
       streamOwnsDeadline = true;
       return stream;
     } catch (error) {
@@ -1649,8 +1682,8 @@ export async function requestStream(options: {
           // an internal clamp no configuration contains. Always report the
           // configured deadline (the first attempt runs on it unchanged), and
           // once a replay has happened report the whole wait. Reporting the
-          // clamp instead reintroduces the undiagnosable error that
-          // veryfront-issue-inbox#710 was filed to remove.
+          // clamp instead reintroduces the undiagnosable error this report
+          // exists to remove.
           timeoutMs: headersTimeoutMs,
           elapsedMs: retryCount === 0
             ? monotonicMilliseconds() - startedAt

@@ -1,7 +1,15 @@
+export { createCanonicalManagedBrokerService } from "./canonical-managed-service.ts";
+export { createCanonicalBrokerAuthorizer } from "./canonical-broker-authorization.ts";
+export {
+  createManagedAgentBrokerIngress,
+  type ManagedAgentBrokerIngressOptions,
+} from "./managed-broker-ingress.ts";
 /** Managed broker composition without project runtime or application imports. */
+export { createCanonicalManagedBrokerHandler } from "./canonical-managed-broker.ts";
 export {
   createManagedExecutorBroker,
   type ManagedExecutorBrokerOptions,
+  type ManagedExecutorPreparedSource,
   type ManagedExecutorRuntime,
   type ManagedExecutorStartInput,
 } from "../hosted/managed-executor-broker.ts";
@@ -10,6 +18,7 @@ export {
   createManagedBrokerPersistenceFromCapability,
   createManagedBrokerTerminal,
   type ManagedBrokerOutput,
+  type ManagedBrokerRunSnapshot,
   type ManagedBrokerTerminal,
 } from "../hosted/managed-broker-persistence.ts";
 export { createManagedBrokerProjectState } from "../hosted/managed-broker-project-state.ts";

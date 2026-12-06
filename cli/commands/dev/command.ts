@@ -6,7 +6,7 @@ import { compileAllMDX, watchMDX } from "veryfront/build";
 import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/errors";
 import { join } from "veryfront/platform/path";
 import { runtime } from "#cli/runtime-adapter";
-import { privateTextTrim } from "#veryfront/security/private-text.ts";
+import { privateTextTrim } from "#cli/private-text";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
@@ -34,7 +34,13 @@ import { createStagedPushOptions, pushCommand, type PushOptions } from "../push/
 import { createProjectSelector } from "./project-selector.ts";
 import { createDevLogController } from "./log-controller.ts";
 import { findAvailablePort, isPortAvailable, isPortInUseError } from "./port-fallback.ts";
-import { advertisesCloudGateway, listInferenceOptions } from "./inference-status.ts";
+import {
+  advertisesCloudGateway,
+  devInferenceHintLines,
+  listInferenceOptions,
+  readProviderKeys,
+} from "./inference-status.ts";
+import { defaultModelMismatchWarning, registeredAgentModels } from "./default-model-check.ts";
 import {
   findUnconnectedIntegrationLines,
   type IntegrationDiagnosticSnapshot,
@@ -55,6 +61,13 @@ import {
   resolveConnectedDevProject,
   stopDevServices,
 } from "./connected-dev.ts";
+import {
+  accountStatusHint,
+  announceNoSync,
+  connectedDevDisabled,
+  devSessionShortcuts,
+  guardSyncShortcuts,
+} from "./no-sync.ts";
 import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
 import { chooseCloudProject } from "../../shared/cloud-project.ts";
 import { createCloudOnboardingTransport } from "../../shared/cloud-onboarding-transport.ts";
@@ -83,6 +96,11 @@ export interface DevOptions {
   environment?: string;
   hmr?: boolean;
   open?: boolean;
+  /**
+   * Start a Cloud-linked project local-only: no startup source sync and no
+   * Cloud connection. Set by `--no-sync` or `VERYFRONT_DEV_NO_SYNC`.
+   */
+  noSync?: boolean;
   /** Demo mode: don't exit process on shutdown, resolve done promise instead */
   demoMode?: boolean;
   /**
@@ -295,6 +313,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
         open = false,
         demoMode = false,
         clearLocalCaches = false,
+        noSync = false,
       } = options;
 
       const displayOptions = captureDevDisplayOptions();
@@ -341,12 +360,14 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
         projectDir,
         config?.projectSlug ?? config?.fs?.veryfront?.projectSlug ?? env.projectSlug,
       );
-      if (!linkedProjectSlug && !isProxyMode && isTTY() && isInteractive()) {
+      const connectedDisabled = connectedDevDisabled({ proxyMode: isProxyMode, noSync });
+      if (!linkedProjectSlug && !connectedDisabled && isTTY() && isInteractive()) {
         await chooseCloudProject(projectDir);
         linkedProjectSlug = await resolveLinkedProjectSlug(projectDir);
       }
       let preflightIdentity: AuthIdentity | null = null;
       let runtimeAuth = await applyQualifiedRuntimeAuth(projectDir, linkedProjectSlug);
+      const localOnly = announceNoSync({ noSync, proxyMode: isProxyMode, linkedProjectSlug });
       const connectedTarget = await prepareConnectedDev(
         linkedProjectSlug,
         options.environment ?? "preview",
@@ -402,7 +423,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             };
           },
         },
-        isProxyMode,
+        connectedDisabled,
       );
       const studioBase = connectedTarget
         ? connectedDevStudioBaseUrl(
@@ -592,21 +613,20 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
               }?panels=runs`,
             }
             : undefined,
+          localOnlyProject: localOnly ? linkedProjectSlug : undefined,
         })
       ) console.log(line);
       if (isVerbose()) {
         const runtimeId = getConnectedLocalRuntime()?.runtimeId;
         if (runtimeId) console.log(`    ${dim("Runtime")} ${runtimeId}`);
       }
-      const inferenceOptions = listInferenceOptions({
+      const inferenceEnvironment = {
         apiToken: runtimeAuth.apiToken,
         projectSlug: runtimeAuth.projectSlug,
-        openaiApiKey: getEnv("OPENAI_API_KEY"),
-        openaiBaseUrl: getEnv("OPENAI_BASE_URL"),
-        anthropicApiKey: getEnv("ANTHROPIC_API_KEY"),
-        googleApiKey: getEnv("GOOGLE_API_KEY") ?? getEnv("GOOGLE_GENERATIVE_AI_API_KEY"),
-        mistralApiKey: getEnv("MISTRAL_API_KEY"),
-      });
+        ...readProviderKeys(getEnv),
+        agentModels: registeredAgentModels(),
+      };
+      const inferenceOptions = listInferenceOptions(inferenceEnvironment);
       if (inferenceOptions.length > 0) {
         console.log(
           `  ${dim("Inference")} ${
@@ -628,6 +648,11 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
           );
         }
       }
+      const mismatchWarning = defaultModelMismatchWarning(inferenceEnvironment);
+      if (mismatchWarning) console.log(`  ${warning("!")} ${mismatchWarning}`);
+      const [hintHeading, ...hintLines] = devInferenceHintLines(inferenceOptions);
+      if (hintHeading) console.log(`  ${warning("!")} ${hintHeading}`);
+      for (const line of hintLines) console.log(`    ${line}`);
       // The banner reports configured paths, and it must not block Ready on a
       // network round-trip (see `void authReady` above). But an expired stored
       // session still has a nonempty token, so the gateway would be advertised
@@ -676,10 +701,10 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
 
       if (!demoMode) {
         const logs = createDevLogController();
-        keyboardHandler = createKeyboardHandler({
+        keyboardHandler = createKeyboardHandler(guardSyncShortcuts(noSync, {
           onHelp: () => {
             console.log();
-            console.log(shortcutsBlock(DEV_SHORTCUTS));
+            console.log(shortcutsBlock(devSessionShortcuts(DEV_SHORTCUTS, noSync)));
             console.log();
           },
           onOpen: () => void openBrowser(serverUrl),
@@ -693,7 +718,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             await authReady;
             if (identity) {
               console.log(
-                `  ${dim(authStatus(identity))}${dim(", press s to select a project")}`,
+                `  ${dim(authStatus(identity))}${dim(accountStatusHint(noSync))}`,
               );
               return;
             }
@@ -761,7 +786,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
               `Pushed to ${pushOptions.branch} ${dim("- merge in Studio")}`,
             );
           },
-        });
+        }));
 
         keyboardHandler.start();
       }

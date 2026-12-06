@@ -36,6 +36,8 @@ if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.re
 
 The CLA workflow uses `pull_request_target` so it can comment on external pull requests. It must not check out or execute contributor code.
 
+The pull request auto-merge workflow also uses `pull_request_target`. It checks out no code, and its job runs only for pull requests whose branch is in this repository, so fork pull requests never reach its App token and are never queued automatically. A maintainer queues a fork pull request by hand after review. It uses its own App, installed on this repository only, never the release App, whose key can mint tokens for other repositories.
+
 ## npm supply-chain release controls
 
 Recent npm compromises have used maintainer account takeover, malicious pull requests, new transitive dependencies, and install-time payloads to steal CI and registry credentials. Veryfront release automation must avoid long-lived npm publish tokens and must not execute npm dependency lifecycle scripts during package assembly.
@@ -52,6 +54,7 @@ Required controls:
 - Keep `scripts/build/build-npm-dnt.ts` npm install calls on `--ignore-scripts`.
 - Keep first-party extension implementation dependencies out of the root `veryfront` package. Feature-specific runtime packages such as `jose`, `esbuild`, `bash-tool`, `better-sqlite3`, `@kreuzberg/*`, `tailwindcss`, `@mdx-js/*`, Babel, and OpenTelemetry packages must live in the matching generated `@veryfront/ext-*` package.
 - Keep `deno task lint:deps` and `deno task audit` in CI.
+- Exempt a Storybook advisory only in `scripts/security/audit-storybook.ts`, pinned to its advisory id, package, vulnerable range and the latest release it still covers, and only while no patched version exists. The shipped-dependency audit takes no exemptions.
 
 ## GitHub App release credentials
 
@@ -59,10 +62,12 @@ Release automation must use short-lived GitHub App installation tokens instead o
 
 Configure these GitHub Apps before the first release after this checklist lands:
 
-| Purpose                               | Repository access                                                            | Required permissions                  | Variables and secrets                                                  |
-| ------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
-| Release artifacts and deploy dispatch | `veryfront`, `veryfront-server`, `veryfront-job-runner`, `veryfront-sandbox` | Contents: write                       | `VERYFRONT_RELEASE_APP_CLIENT_ID`, `VERYFRONT_RELEASE_APP_PRIVATE_KEY` |
-| Homebrew tap                          | `homebrew-tap`                                                               | Contents: write, Pull requests: write | `HOMEBREW_TAP_APP_CLIENT_ID`, `HOMEBREW_TAP_APP_PRIVATE_KEY`           |
+| Purpose                               | Repository access                                                                             | Required permissions                  | Variables and secrets                                                  |
+| ------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------- |
+| Release artifacts and deploy dispatch | `veryfront`, `veryfront-server`, `veryfront-job-runner`, `veryfront-sandbox`                  | Contents: write                       | `VERYFRONT_RELEASE_APP_CLIENT_ID`, `VERYFRONT_RELEASE_APP_PRIVATE_KEY` |
+| Framework pin dispatch                | `veryfront-api`, `veryfront-studio`, `veryfront-agent`, `veryfront-operator`                  | Contents: write                       | Same release App and credentials as the row above                      |
+| Homebrew tap                          | `homebrew-tap`                                                                                | Contents: write, Pull requests: write | `HOMEBREW_TAP_APP_CLIENT_ID`, `HOMEBREW_TAP_APP_PRIVATE_KEY`           |
+| Pull request auto-merge               | `veryfront-code` only, and no ruleset bypass                                                  | Contents: write, Pull requests: write | `VERYFRONT_AUTO_MERGE_APP_CLIENT_ID`, `VERYFRONT_AUTO_MERGE_APP_PRIVATE_KEY` in the `pull-request-auto-merge` environment, deployable from `main` only |
 
 The release App private key must only be used on fresh public-upload and downstream-dispatch runners. These runners must never check out repository code, invoke local actions, run package code, or execute downloaded assets. npm publishers and SBOM preparation pass inert assets through a SHA-addressed artifact and never receive the release App identity or key. Limiting the repositories on one installation token does not limit what its private key can mint.
 

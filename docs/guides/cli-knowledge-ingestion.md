@@ -19,8 +19,11 @@ it ready. Failed-source results retain the canonical publication receipt so you
 can inspect the persisted document and retry. A source is successful only after
 its complete index commits on the destination branch.
 
-Atomic indexing accepts at most 500 chunks and a 10 MiB request. Larger indexes
-fail with a useful error; split the source into smaller documents and retry.
+Atomic indexing accepts at most 500 chunks and a 32 MiB request. Which limit
+applies first depends on the embedding dimension. With the default 3,072-dimension
+model, the chunk cap applies first, at about 450 pages of prose. Wider embeddings
+reach the byte limit sooner. Larger indexes fail with a useful error; split the
+source into smaller documents and retry.
 Content is never truncated to fit the limit.
 
 Ingest one uploaded file:
@@ -62,7 +65,7 @@ veryfront knowledge ingest --path ./bundle --all --okf-bundle --project my-proje
 Authenticate with the CLI and set the target project:
 
 ```bash
-export VERYFRONT_API_TOKEN=<TOKEN>
+export VERYFRONT_API_KEY=<API_KEY>
 export VERYFRONT_PROJECT_SLUG=my-project
 ```
 
@@ -73,8 +76,30 @@ veryfront login
 ```
 
 `veryfront knowledge ingest` parses PDF, Office, EPUB, HTML, and RTF sources
-through the built-in Kreuzberg document extension. Plain text, Markdown, JSON,
-CSV, TSV, and common code files are converted directly by the CLI.
+through the Kreuzberg document extension. The standalone binary includes it.
+The `veryfront` npm package does not: install
+`@veryfront/ext-document-kreuzberg` at the same version as `veryfront`, with your
+project's package manager. For npm:
+
+```bash
+npm install veryfront @veryfront/ext-document-kreuzberg
+```
+
+For a `veryfront` installed globally with npm, install the extension the same way
+(with another package manager, use its global install command):
+
+```bash
+npm install -g veryfront @veryfront/ext-document-kreuzberg
+```
+
+With npx, outside a project that already installs `veryfront`, add both packages:
+
+```bash
+npx -p veryfront -p @veryfront/ext-document-kreuzberg veryfront knowledge ingest ./book.pdf --json
+```
+
+Plain text, Markdown, JSON, CSV, TSV, and common code files are converted
+directly by the CLI and need no extra package.
 
 ## Import an OKF bundle
 
@@ -167,12 +192,47 @@ To recurse through a local directory:
 veryfront knowledge ingest --path ./contracts --all --recursive --json
 ```
 
-Each source document becomes its own markdown file in the project knowledge
-tree.
+Each source becomes a Markdown document. Its title comes from the first top-level H1 (a `#` heading or Setext underline) outside code and HTML blocks, with the filename as the fallback. An empty authored H1 keeps the filename title without adding another heading. In canonical knowledge
+directories, a new document gets a stable path derived from its source identity.
+Re-ingesting that source updates its existing document after a title change.
+Automatic custom destinations use a bounded source-derived prefix and the full
+source identity hash: `<SOURCE_STEM>-source-<SOURCE_HASH>.md`. This path stays
+stable when other documents are added or removed. Re-ingestion retains an
+existing custom path when its metadata identifies one owner and its current
+version is available. Local files and uploads have separate source identities;
+temporary Studio upload batch prefixes do not change the uploaded source identity.
+Automatic local ingestion resolves the source path against the working directory
+for its identity and, in canonical knowledge directories, its resource. Relative and absolute paths to the same
+source share an identity; the same relative path in different directories does
+not. The ingestion result retains the source path you supplied. Native OKF bundle
+ingestion preserves authored resources and document bytes.
+Pass `--slug` to set the path for a single source yourself.
 
 Use `--path ... --all` only when you want everything under that uploads prefix
 or local directory. For an exact file list, pass the file paths as positional
 arguments instead.
+
+For local output, re-ingesting a source reuses its existing generated document,
+even when its title changes. Other programs must not change the output directory
+during ingestion. Compatible CLI writers coordinate through output reservations;
+start a new ingestion run after external changes. An older generated document
+with a relative local source key, a relative source without a key, or an untyped
+relative resource has no recorded working directory. For a local source that
+could match it, automatic allocation refuses to guess its owner. A staged upload
+does not adopt an untyped relative resource merely because their names match;
+it receives a separate output.
+Verify that document, then use `--slug` to select its existing local output name
+for a one-time migration. Keep that output directory for automatic reuse of the
+custom destination. With a fresh output directory, select the verified destination
+with `--slug` again.
+
+On Linux and macOS, the CLI can recover an abandoned reservation only when it
+can prove that its owner process has exited on the same host and boot. A
+reservation never expires merely because it is old. Older reservations and
+reservations from an unverifiable host or platform remain busy. Before inspecting
+or manually recovering reservation metadata, stop all writers sharing that
+output directory. If you cannot establish that every writer has stopped, leave
+the reservation in place.
 
 ## What the JSON output looks like
 
@@ -201,8 +261,8 @@ With `--json`, the command returns a machine-readable run result with
       "source": "uploads/demo/notes.txt",
       "localSourcePath": "<LOCAL_SOURCE_PATH>",
       "outputPath": "<OUTPUT_PATH>",
-      "remotePath": "knowledge/demo-notes.md",
-      "slug": "demo-notes",
+      "remotePath": "knowledge/source-<SOURCE_HASH>.md",
+      "slug": "source-<SOURCE_HASH>",
       "sourceType": "txt",
       "summary": "Converted document to markdown (87 chars).",
       "stats": {
@@ -219,6 +279,12 @@ With `--json`, the command returns a machine-readable run result with
 
 The exact `stats` shape varies by source type, but the top-level result fields
 are stable.
+
+The command exits `1` when `failed` has at least one entry, with or without
+`--json`, including when other sources in the same run were ingested. It prints
+the result first, so the output still names every source. Skipped sources do not
+change the exit code. A failed entry with a `published` receipt means the
+document was written before a later step failed.
 
 `metadata.okf_bundle` is `true` when you use `--okf-bundle`; otherwise it is
 `false`. `metadata.pending_acceptance` lists acceptance checks that the command
@@ -260,6 +326,20 @@ download step, while local paths skip it.
 
 ## Troubleshooting
 
+### Custom destination ownership conflicts
+
+The CLI stops rather than overwriting a document or creating a second copy when
+it cannot establish a unique source owner. This includes incomplete path
+listings, multiple matching documents, missing version information, and older
+upload documents without a typed source identity. A filename or an upload-shaped
+path alone does not prove that a document came from an upload.
+
+Inspect the conflicting documents and verify their original sources before
+removing duplicates or migrating metadata. Do not assign an upload identity to a
+local document. If the bounded historical lookup is incomplete, narrow the
+custom destination or migrate the verified documents before retrying. An
+explicit `--slug` pins the single-source destination you specify.
+
 ### `Unknown command: knowledge`
 
 Your installed CLI is older than the branch or release that added the command.
@@ -270,10 +350,22 @@ cd veryfront-code
 deno run -A cli/main.ts knowledge ingest uploads/contracts/q1.pdf --json
 ```
 
-### `Missing API token`
+### `authentication-required`
 
-Set `VERYFRONT_API_TOKEN`, run `veryfront login`, or use a local CLI config with
+Set `VERYFRONT_API_KEY`, run `veryfront login`, or use a local CLI config with
 a saved token.
+
+### `No project is linked to this folder`
+
+The folder has no `.veryfront/project.json` link and no project in
+`veryfront.json` or `VERYFRONT_PROJECT_SLUG`. The CLI does not use the folder
+name as the project. Pass the project explicitly:
+
+```bash
+veryfront knowledge ingest uploads/contracts/q1.pdf --project my-project --json
+```
+
+Or link the folder to the project once with `veryfront pull my-project`.
 
 ### `Could not determine project slug`
 
@@ -286,8 +378,10 @@ veryfront knowledge ingest uploads/contracts/q1.pdf --project my-project --json
 ### Document extraction errors
 
 Use a supported document type and ensure the source file is readable. Rich
-document formats use the built-in Kreuzberg extension, while text-like formats
-are converted directly by the CLI.
+document formats use the Kreuzberg document extension. If the error says
+`@veryfront/ext-document-kreuzberg` is missing, run the install command the
+error prints; it uses your project's package manager and the running
+`veryfront` version. Text-like formats are converted directly by the CLI.
 
 ## Verify it worked
 

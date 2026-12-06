@@ -21,7 +21,10 @@ import {
   type PreparedHostedConfigContext,
 } from "#veryfront/config/loader.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { isConfigOptionalControlPlaneRunRequest } from "#veryfront/channels/control-plane.ts";
+import {
+  isConfigOptionalControlPlaneRunRequest,
+  isControlPlaneRuntimeCapabilitiesRequest,
+} from "#veryfront/channels/control-plane.ts";
 import { isWithinDirectory, joinPath } from "#veryfront/utils/path-utils.ts";
 import { timeAsync } from "./request-lifecycle.ts";
 import {
@@ -371,6 +374,17 @@ export async function resolveAdapter(
 
   const isLocalProject = !!localProjectPath;
 
+  // This host metadata operation needs no source token, tenant configuration or local adapter bootstrap.
+  if (isControlPlaneRuntimeCapabilitiesRequest(opts.req.method, opts.pathname)) {
+    return {
+      projectDir: localProjectPath ?? effectiveProjectDir,
+      adapter: effectiveAdapter,
+      config: undefined,
+      configOutcome: "deferred",
+      isLocalProject,
+    };
+  }
+
   if (isLocalProject && localProjectPath) {
     effectiveProjectDir = localProjectPath;
 
@@ -580,7 +594,7 @@ export async function resolveAdapter(
               // runInProjectFilesystemContext. The preview source context carries no
               // environment name, and reading only it selected a second concrete adapter
               // whose per-instance snapshot generation could never match the
-              // config-bound marker (veryfront-issue-inbox#861).
+              // config-bound marker.
               environmentName: hosted.sourceContext.environmentName ??
                 opts.environmentName ?? null,
             },

@@ -51,6 +51,8 @@ export function createRuntimeAgentFromMarkdownDefinition(
     id: definition.id,
     name: definition.name,
     description: definition.description,
+    ...(definition.visibility === undefined ? {} : { visibility: definition.visibility }),
+    ...(definition.listed === undefined ? {} : { listed: definition.listed }),
     ...(definition.avatarUrl ? { avatarUrl: definition.avatarUrl } : {}),
     system: definition.system ?? definition.instructions,
     ...(definition.model ? { model: definition.model } : {}),

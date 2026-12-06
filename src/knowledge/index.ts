@@ -21,6 +21,8 @@ export {
   type OkfDocumentInspection,
 } from "./okf-document.ts";
 
+import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
+import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
@@ -37,6 +39,12 @@ import { extract } from "#veryfront/compat/std/front-matter-yaml.ts";
 import { isAbsolute, join, relative } from "#veryfront/platform/compat/path/index.ts";
 import { cwd, getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import {
+  claimHostedKnowledgeSourceReader,
+  type HostedKnowledgeSourceScope,
+  isFrameworkKnowledgeOptions,
+  type SourceReleaseKnowledgeFile,
+} from "./hosted-source-scope.ts";
 import { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { compileGlobMatcher } from "#veryfront/utils/glob-matcher.ts";
@@ -168,6 +176,8 @@ export interface ProjectKnowledgeLookupItem {
   path: string;
   matched_fields: string[];
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
+  /** Document text around the best match, present when the query matched the document text. */
+  passages?: { text: string }[];
   content?: string;
 }
 
@@ -238,6 +248,48 @@ interface HostedKnowledgeContext {
   branch?: string | null;
   environmentName?: string | null;
 }
+
+// Framework knowledge:true does not offer model-controlled retargeting. The
+// same immutable contract also fits legacy hosted and local search execution.
+const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
+  type: "object",
+  properties: {
+    query: {
+      type: "string",
+      maxLength: 500,
+      description:
+        "Words to find in knowledge file paths and frontmatter, and in Veryfront Cloud also in document text.",
+    },
+    cursor: {
+      type: "string",
+      minLength: 1,
+      maxLength: 13_334,
+      description: "Opaque cursor from the preceding response.",
+    },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 12,
+      default: 8,
+      description: "Maximum entries to return; defaults to 8.",
+    },
+    shard_count: {
+      type: "integer",
+      minimum: 1,
+      maximum: 8,
+      description:
+        "Split a large knowledge base into this many shards. Omit it to search everything. " +
+        "Each shard holds only some files, so when you set it, search every shard_index from 0 to shard_count - 1.",
+    },
+    shard_index: {
+      type: "integer",
+      minimum: 0,
+      maximum: 7,
+      description: "Zero-based shard to search, below shard_count. Use only with shard_count.",
+    },
+  },
+  additionalProperties: false,
+};
 
 const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
   type: "object",
@@ -1127,6 +1179,13 @@ async function getHostedProjectKnowledgeManifest(
     sortOrder: "asc",
   });
 
+  return buildHostedKnowledgeManifest(contentDir, files);
+}
+
+function buildHostedKnowledgeManifest(
+  contentDir: string,
+  files: readonly { path: string; content?: unknown }[],
+): ProjectKnowledgeManifestEntry[] {
   const manifest: ProjectKnowledgeManifestEntry[] = [];
   for (const file of files) {
     const manifestPath = buildHostedManifestPath(contentDir, file.path);
@@ -1322,19 +1381,65 @@ export async function searchProjectKnowledge(
   return lookupKnowledgeManifest(applyKnowledgeScope(manifest, config.scope), input);
 }
 
+const readHostedKnowledgeSource = claimHostedKnowledgeSourceReader();
+
+/**
+ * Search a shared agent's pinned source release. The signed agent's selection
+ * and the default folder bound every read, whatever the tool's own scope says.
+ */
+async function searchSourceReleaseKnowledge(
+  input: ProjectKnowledgeLookupInput,
+  config: ProjectKnowledgeConfig,
+  source: Readonly<HostedKnowledgeSourceScope>,
+): Promise<ProjectKnowledgeLookupOutput> {
+  if (
+    !projectKnowledgeScopeSelectorGrantsAnyPath(source.knowledge) ||
+    !projectKnowledgeScopeSelectorGrantsAnyPath(config.scope)
+  ) {
+    return lookupKnowledgeManifest([], input);
+  }
+
+  const files: readonly SourceReleaseKnowledgeFile[] = await source.listKnowledgeFiles();
+  const manifest = buildHostedKnowledgeManifest(DEFAULT_CONTENT_DIR, files);
+  return lookupKnowledgeManifest(
+    applyKnowledgeScope(applyKnowledgeScope(manifest, source.knowledge), config.scope),
+    input,
+  );
+}
+
 /** Create a project-authored knowledge tool with a configurable ID and hosted-compatible response shape. */
 export function createSearchKnowledgeTool(
   options: CreateSearchKnowledgeToolOptions = {},
 ): SearchKnowledgeTool {
+  const frameworkOwned = isFrameworkKnowledgeOptions(options);
   const { id = "search_knowledge", description, ...config } = options;
+  const frameworkSearch = frameworkOwned && config.scope === true;
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
     description: description ??
-      "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target.",
-    inputSchema: SEARCH_KNOWLEDGE_INPUT_SCHEMA,
-    execute: (input, context) =>
-      searchProjectKnowledge(coerceSearchKnowledgeInput(input), config, context),
+      (frameworkSearch
+        ? "Search authorized knowledge by path and frontmatter, and in Veryfront Cloud by document text. " +
+          "A document-text match returns the matching passage. Use the opaque next cursor to continue."
+        : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
+    inputSchema: frameworkSearch
+      ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
+      : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+    execute: (input, context) => {
+      if (frameworkSearch) validateBoundedFrameworkInput(input);
+      const lookup = coerceSearchKnowledgeInput(input);
+      // Only the framework's own tool may read a shared agent's source release.
+      const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
+      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
+      if (frameworkOwned && !config.projectDir && config.scope === true) {
+        const hosted = getHostedKnowledgeLookupScope();
+        if (hosted) return hosted(lookup, config.scope, context?.abortSignal);
+        if (hosted === null) {
+          throw new Error("Verified hosted knowledge binding is required");
+        }
+      }
+      return searchProjectKnowledge(lookup, config, context);
+    },
   });
 }
 

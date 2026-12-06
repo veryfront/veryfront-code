@@ -513,6 +513,9 @@ export class SSRDependencyValidator {
     signal?: AbortSignal,
     importChain: ImportChain = [filePath],
     importerNode: string = importGraphNode(filePath, code),
+    // The load's graph. A fresh one per call would hide what the load has
+    // already walked from every module below this one.
+    dependencyHashCache: DependencyHashCache = createDependencyHashCache(),
   ): Promise<ResolvedCachedDependencies> {
     throwIfAborted(signal);
     // Returning no dependencies here would let a cached module pass
@@ -545,7 +548,7 @@ export class SSRDependencyValidator {
       filePath,
       depth,
       localFs,
-      createDependencyHashCache(),
+      dependencyHashCache,
       signal,
       undefined,
       importChain,

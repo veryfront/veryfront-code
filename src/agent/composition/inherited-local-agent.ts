@@ -79,6 +79,7 @@ import {
 } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
 import {
   type LocalChildResult,
+  toolCallDeclaresAgent,
   withLocalChildExecution,
 } from "#veryfront/agent/composition/local-child-execution.ts";
 import {
@@ -156,6 +157,8 @@ export async function runInheritedLocalAgent(
   transport: {
     projectId: string;
     apiUrl: string;
+    /** Host-configured origin for model calls, when it differs from the run API origin. */
+    inferenceApiUrl?: string;
     fetch: typeof globalThis.fetch;
     restoreAgentResponse?: boolean;
   },
@@ -207,13 +210,13 @@ export async function runInheritedLocalAgent(
   const canonicalRunId = hostedRunCanonicalId(writer, child.runId);
   if (!canonicalRunId) throw new Error("Inherited child canonical identity is unavailable");
   let observedText = "";
-  const appendObservedEvents: typeof mirror.appendEvents = async (events) => {
+  const appendObservedEvents: typeof mirror.appendEvents = async (events, options) => {
     for (const event of events) {
       if (event.type === "TEXT_MESSAGE_CONTENT" && typeof event.delta === "string") {
         observedText += event.delta;
       }
     }
-    await mirror.appendEvents(events);
+    await mirror.appendEvents(events, options);
   };
   const modelSink = createDurableRunEventSink({
     mirror: { ...mirror, appendEvents: appendObservedEvents },
@@ -365,14 +368,12 @@ export async function runInheritedLocalAgent(
                   async (onAdmitted) => {
                     const name = startedTools.get(toolCallId);
                     const input = toolInputs.get(toolCallId);
-                    const declaredTarget =
-                      (name === "invoke_agent" || name === "veryfront__invoke_agent") &&
-                        typeof input === "string"
-                        ? input
-                        : name?.startsWith("agent_")
-                        ? name.slice(6)
-                        : undefined;
-                    if (name !== invocation.toolName || declaredTarget !== invocation.agentId) {
+                    // An agent id the call's input declared decides on its own.
+                    const declaresTarget = typeof input === "string"
+                      ? input === invocation.agentId
+                      : name !== undefined &&
+                        toolCallDeclaresAgent(name, undefined, invocation.agentId);
+                    if (name !== invocation.toolName || !declaresTarget) {
                       throw ORCHESTRATION_ERROR.create({
                         detail: "Local child has no matching admitted tool invocation",
                       });
@@ -403,6 +404,7 @@ export async function runInheritedLocalAgent(
                             : hostedInheritedInferenceModelResolver(delegated, {
                               projectModels: resolveProjectModels,
                               signal: childSignal,
+                              inferenceApiBaseUrl: transport.inferenceApiUrl,
                             }),
                         });
                         return { success: output.status !== "error", output, executionTime: 0 };

@@ -269,14 +269,16 @@ platform. Keep stable project structure in `veryfront.config.ts`.
 
 Common groups:
 
-- **Cloud bootstrap**: `VERYFRONT_API_TOKEN`, `VERYFRONT_PROJECT_ID`,
+- **Cloud bootstrap**: `VERYFRONT_API_KEY`, `VERYFRONT_PROJECT_ID`,
   `VERYFRONT_PROJECT_SLUG`, `VERYFRONT_API_URL`, and
   `VERYFRONT_PUBLIC_API_BASE_URL` for HTTPS inference gateway traffic when the
   control-plane URL is an internal HTTP service.
 - **Agent services**: `VERYFRONT_AGENT_SERVICE_NAME`,
   `VERYFRONT_AGENT_SERVICE_URL`, `VERYFRONT_AGENT_SERVICE_KEY`,
   `VERYFRONT_AGENT_SERVICE_REGISTRATION`, and
-  `VERYFRONT_AGENT_SERVICE_REGION`.
+  `VERYFRONT_AGENT_SERVICE_REGION`. Set `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+  `VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` together to let the service obtain and
+  renew its own registration token.
 - **Provider keys**: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
   and provider-specific base URLs.
 - **Runtime**: `PORT`, `NODE_ENV`, `REDIS_URL` (backs the SSR transform cache,
@@ -312,8 +314,8 @@ To reach a self-hosted API host, pair the host and the credential from one
 source:
 
 - Put both `apiUrl` and `apiToken` in `veryfront.json`.
-- Or set both `VERYFRONT_API_URL` and `VERYFRONT_API_TOKEN` in the same project
-  `.env` file. A token that `$NAME` expansion copied out of your shell does not
+- Or set both `VERYFRONT_API_URL` and `VERYFRONT_API_KEY` in the same project
+  `.env` file. A key that `$NAME` expansion copied out of your shell does not
   count as coming from the file, because the secret is still yours.
 - Or confirm the host yourself: set `VERYFRONT_API_URL` in your shell for
   GraphQL commands, or set `VERYFRONT_API_BASE_URL` for REST consumers such as
@@ -325,9 +327,13 @@ source:
 Naming the default `https://api.veryfront.com` needs no confirmation, in any
 equivalent spelling.
 
-Veryfront blocks private network destinations by default. CLI API transports
-permit the exact API origin configured by the operator. Hosted runtimes and
-`veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
+Veryfront blocks private network destinations by default. The interactive
+shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
+commands permit the exact API origin set through `VERYFRONT_API_URL` or
+`VERYFRONT_API_BASE_URL` in your shell. The `task` and `workflow` commands do
+not trust a private HTTPS origin this way, because hosted runs execute them
+too.
+Hosted runtimes and `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
 cannot authorize HTTP origins. Canonical file mutation tools use the same
 host-configured origin policy and require the exact API `/mcp` endpoint.
@@ -335,12 +341,33 @@ Origin-bound API transports reject redirects; other outbound requests keep their
 is on a private network you control.
 
 In CI, set the API URL variable used by the command next to
-`VERYFRONT_API_TOKEN` in the job environment whenever the project uses a
+`VERYFRONT_API_KEY` in the job environment whenever the project uses a
 self-hosted API host, so a non-interactive run has a confirmed host. See
 [Deploy from CI](./deploy-from-ci.md) for the surrounding workflow.
 
-Use an API key as the `VERYFRONT_API_TOKEN` value in CI. See
+Set `VERYFRONT_API_KEY` to an API key in CI. See
 [API keys](https://veryfront.com/docs/cloud/apis/identity-and-access#api-keys) to create one.
+
+#### Reach a private-network API over HTTPS (staging, VPN, self-hosted)
+
+A command that fails with `Outbound network egress blocked for host` for your
+API host reached it through the egress guard, because the host resolves to a
+private address. Trust the exact API origin in the shell, CI job, or Deployment
+environment that runs the command:
+
+```bash
+export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
+```
+
+Use the exact origin: scheme, host, and port, with no path, credentials, query
+string, or fragment. Separate several origins with commas. A project `.env`
+file cannot set this variable. An HTTP API origin set through
+`VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` before startup is already
+trusted and needs no entry.
+
+The `vf_remote_*` MCP file tools check a separate list for HTTPS API hosts:
+add the API's DNS hostname, such as `api.example.com`, to
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`.
 
 ### Provider stream idle deadline
 

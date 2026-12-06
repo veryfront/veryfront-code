@@ -1,3 +1,4 @@
+import type { EmbeddingCallDescriptor } from "./embedding-model-call-context.ts";
 import type { AgentRunModelCallCaptureReceipt } from "./model-call-capture-receipt.ts";
 
 /** Provider-agnostic message supplied to a model runtime. */
@@ -67,8 +68,26 @@ export type ModelCallResponseFormat =
     strict?: boolean;
   };
 
-/** Provider-neutral generation controls that materially affect one model call. */
+/** Data-only JSON value retained by exact model call capture. */
+export type ModelCallRequestProviderOptionValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly ModelCallRequestProviderOptionValue[]
+  | { readonly [key: string]: ModelCallRequestProviderOptionValue };
+
+/** Complete native provider buckets retained by exact model call capture. */
+export type ModelCallRequestProviderOptions = Readonly<
+  Record<string, {
+    readonly [key: string]: ModelCallRequestProviderOptionValue;
+  }>
+>;
+
+/** Generation controls that materially affect one model call. */
 export interface ModelCallRequest {
+  /** Exact native JSON options, including buckets not selected by the provider. */
+  providerOptions?: ModelCallRequestProviderOptions;
   maxOutputTokens?: number;
   temperature?: number;
   parallelToolCalls?: boolean;
@@ -104,6 +123,17 @@ export type AgentRunModelCallContextEvent = {
   emittedAt?: number;
 };
 
+/** Exact private input persisted before one native embedding provider send. */
+export type AgentRunEmbeddingCallContextEvent = {
+  type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
+  kind: "embedding";
+  modelCallId: string;
+  model: { id: string; modelProvider: "google" | "openai" };
+  embedding: EmbeddingCallDescriptor;
+  elapsedMs?: number;
+  emittedAt?: number;
+};
+
 /** Nonterminal runtime observation produced by an agent run runtime boundary. */
 export type AgentRunRuntimeEventRecordedEvent = {
   type: "RUNTIME_EVENT_RECORDED";
@@ -115,7 +145,10 @@ export type AgentRunRuntimeEventRecordedEvent = {
 };
 
 /** Event produced by an agent run runtime boundary. */
-export type AgentRunEvent = AgentRunModelCallContextEvent | AgentRunRuntimeEventRecordedEvent;
+export type AgentRunEvent =
+  | AgentRunModelCallContextEvent
+  | AgentRunEmbeddingCallContextEvent
+  | AgentRunRuntimeEventRecordedEvent;
 
 /** Receives events produced within one scoped agent run execution. */
 export type AgentRunEventSink = (

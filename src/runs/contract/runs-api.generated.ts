@@ -851,6 +851,12 @@ export interface components {
                 parallelToolCalls?: boolean;
                 /** Format: double */
                 presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
                 reasoning?: {
                     /** Format: int64 */
                     budgetTokens?: number;
@@ -970,6 +976,12 @@ export interface components {
                 parallelToolCalls?: boolean;
                 /** Format: double */
                 presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
                 reasoning?: {
                     /** Format: int64 */
                     budgetTokens?: number;
@@ -1080,6 +1092,12 @@ export interface components {
                 parallelToolCalls?: boolean;
                 /** Format: double */
                 presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
                 reasoning?: {
                     /** Format: int64 */
                     budgetTokens?: number;
@@ -1191,6 +1209,12 @@ export interface components {
                 parallelToolCalls?: boolean;
                 /** Format: double */
                 presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
                 reasoning?: {
                     /** Format: int64 */
                     budgetTokens?: number;
@@ -1399,7 +1423,7 @@ export interface components {
             type: "AGENT_RUN_TOOL_RESULT_SUBMITTED";
         };
         AppendRunEventsRequest: {
-            events: (components["schemas"]["TextMessageStartPayload"] | components["schemas"]["TextMessageContentPayload"] | components["schemas"]["TextMessageEndPayload"] | components["schemas"]["ToolCallStartPayload"] | components["schemas"]["ToolCallArgsPayload"] | components["schemas"]["ToolCallChunkPayload"] | components["schemas"]["ToolCallEndPayload"] | components["schemas"]["ToolCallResultPayload"] | components["schemas"]["MessagesSnapshotPayload"] | components["schemas"]["StateSnapshotPayload"] | components["schemas"]["StateDeltaPayload"] | components["schemas"]["RunStartedPayload"] | components["schemas"]["RunFinishedPayload"] | components["schemas"]["RunErrorPayload"] | components["schemas"]["StepStartedPayload"] | components["schemas"]["StepFinishedPayload"] | components["schemas"]["ReasoningStartPayload"] | components["schemas"]["ReasoningMessageStartPayload"] | components["schemas"]["ReasoningMessageContentPayload"] | components["schemas"]["ReasoningMessageEndPayload"] | components["schemas"]["ReasoningContentPayload"] | components["schemas"]["ReasoningEndPayload"] | components["schemas"]["ActivitySnapshotPayload"] | components["schemas"]["ActivityDeltaPayload"] | components["schemas"]["ToolCallStatusChangedPayload"] | components["schemas"]["InputRequestCreatedPayload"] | components["schemas"]["InputRequestUpdatedPayload"] | components["schemas"]["ChildRunStatusChangedPayload"] | components["schemas"]["ModelCallCompletedPayload"] | components["schemas"]["RunParkedPayload"] | components["schemas"]["RunLogCapturedPayload"] | components["schemas"]["StreamHeartbeatEmittedPayload"] | components["schemas"]["UrlCitedPayload"] | components["schemas"]["DocumentCitedPayload"] | components["schemas"]["FileAttachedPayload"] | components["schemas"]["FilesChangedPayload"] | components["schemas"]["RuntimeEventRecordedPayload"] | components["schemas"]["AgentRunContextCompactedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchAcceptedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchReceiptPayload"] | components["schemas"]["AgentRunToolExposureCheckpointedPayload"] | components["schemas"]["AgentRunToolExposureCheckpointPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointedPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointPayload"] | components["schemas"]["AgentRunModelCallContextRecordedPayload"] | components["schemas"]["AgentRunModelCallContextPayload"])[];
+            events: (components["schemas"]["TextMessageStartPayload"] | components["schemas"]["TextMessageContentPayload"] | components["schemas"]["TextMessageEndPayload"] | components["schemas"]["ToolCallStartPayload"] | components["schemas"]["ToolCallArgsPayload"] | components["schemas"]["ToolCallChunkPayload"] | components["schemas"]["ToolCallEndPayload"] | components["schemas"]["ToolCallResultPayload"] | components["schemas"]["MessagesSnapshotPayload"] | components["schemas"]["StateSnapshotPayload"] | components["schemas"]["StateDeltaPayload"] | components["schemas"]["StepStartedPayload"] | components["schemas"]["StepFinishedPayload"] | components["schemas"]["ReasoningStartPayload"] | components["schemas"]["ReasoningMessageStartPayload"] | components["schemas"]["ReasoningMessageContentPayload"] | components["schemas"]["ReasoningMessageEndPayload"] | components["schemas"]["ReasoningContentPayload"] | components["schemas"]["ReasoningEndPayload"] | components["schemas"]["ActivitySnapshotPayload"] | components["schemas"]["ActivityDeltaPayload"] | components["schemas"]["ToolCallStatusChangedPayload"] | components["schemas"]["InputRequestCreatedPayload"] | components["schemas"]["InputRequestUpdatedPayload"] | components["schemas"]["ChildRunStatusChangedPayload"] | components["schemas"]["RunLogCapturedPayload"] | components["schemas"]["UrlCitedPayload"] | components["schemas"]["DocumentCitedPayload"] | components["schemas"]["FileAttachedPayload"] | components["schemas"]["FilesChangedPayload"] | components["schemas"]["RuntimeEventRecordedPayload"] | components["schemas"]["AgentRunContextCompactedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchAcceptedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchReceiptPayload"] | components["schemas"]["AgentRunToolExposureCheckpointedPayload"] | components["schemas"]["AgentRunToolExposureCheckpointPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointedPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointPayload"] | components["schemas"]["AgentRunModelCallContextRecordedPayload"] | components["schemas"]["AgentRunModelCallContextPayload"])[];
             expected_previous_event_id?: number | null;
             expected_previous_external_event_sequence?: number | null;
             /** @enum {string} */

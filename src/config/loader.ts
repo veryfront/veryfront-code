@@ -1614,11 +1614,10 @@ function isDeterministicHostedConfigRejection(
  * Warn when an evaluated hosted snapshot carries extension declarations.
  *
  * The evaluator accepts a first-party declaration as an inert `{ name }`
- * marker (veryfront-issue-inbox#688); the hosted runtime provides the
- * capability itself and never activates the extension. Emitted here, on a
- * fresh evaluation only, because per-project hosted configs never reach
- * extension orchestration -- this is the one hosted-path boundary that sees
- * every accepted declaration.
+ * marker; the hosted runtime provides the capability itself and never activates
+ * the extension. Emitted here, on a fresh evaluation only, because per-project
+ * hosted configs never reach extension orchestration -- this is the one
+ * hosted-path boundary that sees every accepted declaration.
  */
 function warnIgnoredExtensionDeclarations(
   snapshot: Record<string, unknown>,

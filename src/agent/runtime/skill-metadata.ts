@@ -286,7 +286,7 @@ export type RuntimeSkillDefinition = {
   /**
    * `allowed-tools` frontmatter, recorded verbatim. The Agent Skills spec
    * defines this as pre-approval metadata, so the runtime carries it but never
-   * enforces it. See veryfront/veryfront-issue-inbox#406.
+   * enforces it.
    */
   allowedTools?: string[];
   metadata?: Record<string, string>;

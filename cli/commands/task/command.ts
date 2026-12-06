@@ -6,7 +6,7 @@
  */
 
 import { cliLogger } from "#cli/utils";
-import { exitProcess } from "#cli/utils";
+import { exitProcessAfterOutput } from "#cli/utils";
 import { INVALID_ARGUMENT, RESOURCE_NOT_FOUND } from "veryfront/errors";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import {
@@ -155,7 +155,7 @@ export async function taskCommand(options: TaskOptions): Promise<void> {
       }
 
       cliLogger.error(`Task failed after ${result.durationMs}ms: ${result.error}`);
-      exitProcess(1);
+      return exitProcessAfterOutput(1);
     },
   );
 }

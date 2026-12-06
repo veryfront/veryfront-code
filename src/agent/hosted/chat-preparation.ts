@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
 import {
@@ -12,7 +13,10 @@ import type {
   ChatUiMessage,
 } from "#veryfront/chat/types.ts";
 import { registerHostedAgentPauseCreationOptions } from "./manual-pause-credential.ts";
-import type { HistoricalToolInputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
+import type {
+  HistoricalToolInputCompactionDiagnostic,
+  HistoricalToolOutputCompactionDiagnostic,
+} from "#veryfront/chat/message-prep.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
 import type {
@@ -431,6 +435,7 @@ export type HostedChatExecutionPreparationResult<
   finalMessages: AgentRuntimeMessage[];
   contextBudgetDiagnostics?: ContextBudgetDiagnostics;
   historicalToolInputCompactions?: HistoricalToolInputCompactionDiagnostic[];
+  historicalToolOutputCompactions?: HistoricalToolOutputCompactionDiagnostic[];
   steering: HostedChatRuntimeCreationPreparationResult<
     TRuntimeAgentDefinition
   >["steering"];
@@ -831,6 +836,7 @@ export async function prepareHostedChatExecution<
     trustedHostedHistoryMessageIds: input.request.serverResolvedTrustedHostedHistoryMessageIds,
   });
   const historicalToolInputCompactions: HistoricalToolInputCompactionDiagnostic[] = [];
+  const historicalToolOutputCompactions: HistoricalToolOutputCompactionDiagnostic[] = [];
   const providerReplayCheckpointMessageIds = input.serverResolvedProviderReplayCheckpoints?.map(
     (checkpoint) => checkpoint.messageId,
   );
@@ -853,6 +859,7 @@ export async function prepareHostedChatExecution<
       legacyLoadSkillReplayAllowed: input.legacyLoadSkillReplayAllowed,
       historicalToolInputRetention: {
         diagnostics: historicalToolInputCompactions,
+        outputDiagnostics: historicalToolOutputCompactions,
       },
       onUnresolvableAttachment: ({ uploadId, error }) => {
         // Deliberately narrow: the filename is user-controlled, and a provider
@@ -876,6 +883,11 @@ export async function prepareHostedChatExecution<
       toolInputCompactions: historicalToolInputCompactions,
     });
   }
+  if (historicalToolOutputCompactions.length > 0) {
+    input.contextBudget?.logger?.debug?.("Hosted chat historical tool outputs compacted", {
+      toolOutputCompactions: historicalToolOutputCompactions,
+    });
+  }
   let budgetedContext: Awaited<ReturnType<typeof applyContextBudget>> | undefined;
   if (input.contextBudget) {
     try {
@@ -896,6 +908,12 @@ export async function prepareHostedChatExecution<
     }
   }
 
+  if (budgetedContext?.droppedActiveSkill) {
+    historicalToolOutputCompactions.push(budgetedContext.droppedActiveSkill);
+    input.contextBudget?.logger?.debug?.("Hosted chat active skill dropped by compaction", {
+      toolOutputCompactions: [budgetedContext.droppedActiveSkill],
+    });
+  }
   if (budgetedContext?.eventPayload) {
     input.contextBudget?.logger?.debug?.("Hosted chat context compacted", {
       ...budgetedContext.diagnostics,
@@ -938,6 +956,7 @@ export async function prepareHostedChatExecution<
     finalMessages: budgetedContext?.messages ?? finalMessages,
     contextBudgetDiagnostics: budgetedContext?.diagnostics,
     ...(historicalToolInputCompactions.length > 0 ? { historicalToolInputCompactions } : {}),
+    ...(historicalToolOutputCompactions.length > 0 ? { historicalToolOutputCompactions } : {}),
     steering: runtimePreparation.steering,
     runtimeConfig: runtimePreparation.runtimeConfig,
   };
@@ -956,7 +975,9 @@ export function restoreTrustedHostedPolicyMetadataFromUiMessages(
     for (let index = 0; index < ids.length; index++) {
       if (!Object.hasOwn(ids, index)) continue;
       const messageId = ids[index];
-      if (typeof messageId === "string") trustedSourceIds.set(messageId, true);
+      if (typeof messageId === "string" && !isActiveSkillContextId(messageId)) {
+        trustedSourceIds.set(messageId, true);
+      }
     }
     const sourceById = createPrivateMap<string, ChatUiMessage | null>();
     for (let index = 0; index < sourceMessages.length; index++) {

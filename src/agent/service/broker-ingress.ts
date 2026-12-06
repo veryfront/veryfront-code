@@ -1,9 +1,20 @@
+import { snapshotRuntimeConfigurationReference } from "../runtime/runtime-configuration-reference.ts";
+import {
+  getProjectEventPersistenceSchema,
+  type ProjectEventPersistence,
+} from "../hosted/event-persistence-contract.ts";
 import {
   createRunBoundAgentManualPause,
   registerHostedAgentPauseFactory,
 } from "../hosted/manual-pause-credential.ts";
 import { resolveHostOwnedSourceApiBaseUrl } from "#veryfront/config/host-api-base.ts";
-import { INGRESS_RUN_STOP_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
+import {
+  INGRESS_DELEGATED_USER_TOKEN_HEADER,
+  INGRESS_RUN_STOP_TOKEN_HEADER,
+  INGRESS_RUN_TERMINAL_TOKEN_HEADER,
+  readIngressCredential,
+  readInvocationIngressCredentials,
+} from "#veryfront/security/http/ingress-credentials.ts";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "../conversation/run-event-limits.ts";
 import { parseBrokerSignedRunPath } from "./broker-run-route.ts";
 import { containsBrokerCredential } from "#veryfront/agent/service/broker-credentials.ts";
@@ -43,15 +54,18 @@ const BROKER_INGRESS_MAX_BODY_BYTES = DEFAULT_MAX_BODY_SIZE_BYTES;
 const RUN_EVENT_APPEND_TOKEN_HEADER = "x-veryfront-run-event-token";
 const DEFAULT_BODY_READ_TIMEOUT_MS = 30_000;
 const MAX_BODY_READ_TIMEOUT_MS = 60_000;
+const ownDescriptor = Object.getOwnPropertyDescriptor;
 const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
 const forbiddenForwardedAuthorityFields = new Set([
   "authorization",
   "authtoken",
   "inferenceauthtoken",
   "sourceauthtoken",
+  "terminalauthtoken",
   "credential",
   "credentials",
   "runeventtoken",
+  "runtimeconfiguration",
 ]);
 
 /** Fixed, credential-free ingress failure identifiers. */
@@ -65,6 +79,8 @@ export type BrokerIngressErrorCode =
   | "BROKER_INGRESS_SCOPE_DENIED"
   | "BROKER_INGRESS_SCOPE_FAILED"
   | "BROKER_INGRESS_TARGET_MISMATCH"
+  | "BROKER_RUN_NOT_ACTIVE"
+  | "BROKER_UNAVAILABLE"
   | "CONTROL_PLANE_RUN_ID_MISMATCH"
   | "CONTROL_PLANE_AGENT_SOURCE_UNBOUND"
   | "CONTROL_PLANE_AGENT_SOURCE_UNSUPPORTED"
@@ -88,8 +104,11 @@ export interface BrokerRuntimeAgentExecutorInput {
   readonly run: Omit<RuntimeAgentRunContext, "validatedClaims"> & {
     validatedClaims?: RuntimeAgentRunContext["validatedClaims"];
   };
+  readonly runtimeConfiguration?: RuntimeAgentRunInvocation["runtimeConfiguration"];
   readonly taskId?: string;
   readonly agentSource: RuntimeAgentRunInvocation["agentSource"];
+  readonly sourceProject?: Readonly<NonNullable<RuntimeAgentRunInvocation["sourceProject"]>>;
+  readonly agentEntrypoint?: RuntimeAgentRunInvocation["agentEntrypoint"];
   readonly agentConfig?: RuntimeAgentRunInvocation["agentConfig"];
   readonly input: RuntimeRunAgentInput;
 }
@@ -102,17 +121,25 @@ export interface BrokerRuntimeAgentPrivateAuthority<TAuthorization> {
   readonly apiAuthToken: string;
   readonly runEventToken: string;
   readonly inferenceAuthToken?: string;
+  readonly sourceAuthToken?: string;
+  readonly terminalAuthToken?: string;
   readonly authorization: TAuthorization;
   readonly rawBody: string;
+  /** Signed API negotiation; never part of executor data. */
+  readonly projectEventPersistence?: Readonly<ProjectEventPersistence>;
 }
 
 /** Signed identity and credentials supplied to the trusted scope verifier. */
 export interface BrokerIngressScopeInput {
+  /** Source owner; consuming execution authority must also be checked against run.project. */
   readonly owner: HostedExecutorOwner;
   readonly claims: Readonly<ControlPlaneClaims>;
   readonly run: RuntimeAgentRunContext;
+  readonly sourceProject?: Readonly<NonNullable<RuntimeAgentRunInvocation["sourceProject"]>>;
   readonly authorization: string;
   readonly apiAuthToken: string;
+  readonly sourceAuthToken?: string;
+  readonly terminalAuthToken?: string;
   readonly runEventToken: string;
 }
 
@@ -120,16 +147,26 @@ export interface BrokerIngressScopeInput {
 export interface BrokerRuntimeAgentIngressOptions<TAuthorization> {
   publicKeyPem: string;
   audience: string;
+  /** Source runtime project verified by the signature, independent of a shared run's consuming project. */
   projectId: string;
   expectedRunId: string;
   expectedSurface: ControlPlaneSurface;
   boundSource: HostedRuntimeSourceIdentity | undefined;
+  /** Host registry lookup after signature and source-namespace verification; a fixed binding takes precedence. */
+  resolveBoundSource?(input: {
+    sourceProject: Readonly<RuntimeAgentRunContext["project"]>;
+    requestedSource: RuntimeAgentRunInvocation["agentSource"];
+    runtimeConfiguration?: RuntimeAgentRunInvocation["runtimeConfiguration"];
+  }): HostedRuntimeSourceIdentity | undefined;
   expectedOwner: HostedExecutorOwner;
   authorizeScope(
     input: BrokerIngressScopeInput,
   ): TAuthorization | undefined | Promise<TAuthorization | undefined>;
   signal?: AbortSignal;
   readTimeoutMs?: number;
+  /** Trusted host destination and transport for private run pause control. Never read from the invocation. */
+  pauseApiBaseUrl?: string;
+  pauseFetch?: typeof fetch;
 }
 
 /** Separate private authority and executor-safe invocation data. */
@@ -148,11 +185,20 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
   if (request.method !== "POST" || parseBrokerSignedRunPath(actualPath) !== expectedRunId) {
     throw new BrokerIngressError(400, "BROKER_INGRESS_TARGET_MISMATCH");
   }
-  const inboundAuthorization = request.headers.get("authorization");
+  const inboundAuthorization = readIngressCredential(request, "authorization");
   const signature = request.headers.get(CONTROL_PLANE_JWS_HEADER);
-  const runEventToken = request.headers.get(RUN_EVENT_APPEND_TOKEN_HEADER);
-  const stopToken = request.headers.get(INGRESS_RUN_STOP_TOKEN_HEADER);
-  if (stopToken && stopToken.length > 16 * 1024) {
+  const runEventToken = readIngressCredential(request, RUN_EVENT_APPEND_TOKEN_HEADER);
+  const stopToken = readIngressCredential(request, INGRESS_RUN_STOP_TOKEN_HEADER);
+  const terminalAuthToken = readIngressCredential(request, INGRESS_RUN_TERMINAL_TOKEN_HEADER);
+  // Never handed to the executor; read only so a reflected copy is refused.
+  const delegatedUserToken = readIngressCredential(request, INGRESS_DELEGATED_USER_TOKEN_HEADER);
+  // A header credential takes the place of its body field; a differing body
+  // field fails validation below.
+  const ingressCredentials = readInvocationIngressCredentials(request);
+  if (
+    (stopToken && stopToken.length > 16 * 1024) ||
+    (terminalAuthToken && terminalAuthToken.length > 16 * 1024)
+  ) {
     throw new BrokerIngressError(401, "BROKER_INGRESS_AUTH_REQUIRED");
   }
   if (
@@ -218,21 +264,60 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
   } catch {
     throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
   }
-  const invocationResult = safeParseRuntimeAgentRunInvocationValue(bodyValue);
+  const invocationResult = safeParseRuntimeAgentRunInvocationValue(
+    bodyValue,
+    ingressCredentials,
+  );
   if (!invocationResult.success) {
     throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
   }
   const invocation = invocationResult.data;
+  // These are operator-signed transport fields, not forwarded project properties.
+  if (ownDescriptor(bodyValue as object, "managedRecoveryAdmission")?.value !== undefined) {
+    // This broker does not implement durable native recovery ownership.
+    throw new BrokerIngressError(503, "BROKER_UNAVAILABLE");
+  }
+  const negotiation = ownDescriptor(bodyValue as object, "projectEventPersistence");
+  let projectEventPersistence: Readonly<ProjectEventPersistence> | undefined;
+  if (negotiation) {
+    const parsed = getProjectEventPersistenceSchema().safeParse(negotiation.value);
+    if (!parsed.success) throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+    const cursor = invocation.run.eventCursor;
+    if (
+      cursor && (
+        parsed.data.canonicalRunId.toLowerCase() !== cursor.canonicalRunId.toLowerCase() ||
+        parsed.data.latestEventId < cursor.latestEventId ||
+        parsed.data.latestExternalEventSequence < cursor.latestExternalEventSequence
+      )
+    ) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+    projectEventPersistence = Object.freeze(parsed.data);
+  }
+
   if (invocation.run.runId !== expectedRunId) {
     throw new BrokerIngressError(400, "CONTROL_PLANE_RUN_ID_MISMATCH");
   }
+  const sourceProject = invocation.sourceProject ?? invocation.run.project;
   if (
-    invocation.run.project.projectId !== options.projectId ||
-    invocation.run.project.projectSlug !== options.audience ||
-    claims.project_id !== invocation.run.project.projectId ||
-    claims.aud !== invocation.run.project.projectSlug
+    sourceProject.projectId !== options.projectId ||
+    sourceProject.projectSlug !== options.audience ||
+    claims.project_id !== sourceProject.projectId ||
+    claims.aud !== sourceProject.projectSlug
   ) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
-  const sourceError = verifyHostedRuntimeSourceBinding(options.boundSource, invocation.agentSource);
+  let boundSource = options.boundSource;
+  if (boundSource === undefined && options.resolveBoundSource) {
+    try {
+      boundSource = options.resolveBoundSource({
+        sourceProject: Object.freeze({ ...sourceProject }),
+        requestedSource: Object.freeze({ ...invocation.agentSource }),
+        ...(invocation.runtimeConfiguration
+          ? { runtimeConfiguration: Object.freeze({ ...invocation.runtimeConfiguration }) }
+          : {}),
+      });
+    } catch {
+      throw new BrokerIngressError(500, "BROKER_INGRESS_SCOPE_FAILED");
+    }
+  }
+  const sourceError = verifyHostedRuntimeSourceBinding(boundSource, invocation.agentSource);
   if (sourceError) throw new BrokerIngressError(sourceError.status, sourceError.errorCode);
 
   const inbound = buildRuntimeAgentControlPlaneStreamRequestFromInvocation(invocation);
@@ -250,8 +335,15 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       owner,
       claims: Object.freeze({ ...claims }),
       run: invocation.run,
+      ...(invocation.sourceProject
+        ? { sourceProject: Object.freeze({ ...invocation.sourceProject }) }
+        : {}),
       authorization: inboundAuthorization,
       apiAuthToken,
+      ...(invocation.credentials?.sourceAuthToken
+        ? { sourceAuthToken: invocation.credentials.sourceAuthToken }
+        : {}),
+      ...(terminalAuthToken ? { terminalAuthToken } : {}),
       runEventToken,
     });
   } catch {
@@ -267,10 +359,23 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       run: invocation.run,
       ...(invocation.taskId ? { taskId: invocation.taskId } : {}),
       agentSource: invocation.agentSource,
+      ...(invocation.runtimeConfiguration
+        ? { runtimeConfiguration: invocation.runtimeConfiguration }
+        : {}),
+      ...(invocation.sourceProject ? { sourceProject: invocation.sourceProject } : {}),
+      ...(invocation.agentEntrypoint ? { agentEntrypoint: invocation.agentEntrypoint } : {}),
       ...(invocation.agentConfig ? { agentConfig: invocation.agentConfig } : {}),
       input: toRuntimeRunAgentInput(parsedInbound.data),
     } satisfies BrokerRuntimeAgentExecutorInput,
   );
+  if (executorValue.runtimeConfiguration) {
+    Object.defineProperty(executorValue, "runtimeConfiguration", {
+      value: snapshotRuntimeConfigurationReference(executorValue.runtimeConfiguration),
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+  }
   if (
     containsBrokerCredential(executorValue, [
       inboundAuthorization,
@@ -279,6 +384,8 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       invocation.credentials?.inferenceAuthToken,
       invocation.credentials?.sourceAuthToken,
       stopToken,
+      terminalAuthToken,
+      delegatedUserToken,
     ])
   ) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
@@ -293,8 +400,13 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       ...(invocation.credentials?.inferenceAuthToken
         ? { inferenceAuthToken: invocation.credentials.inferenceAuthToken }
         : {}),
+      ...(invocation.credentials?.sourceAuthToken
+        ? { sourceAuthToken: invocation.credentials.sourceAuthToken }
+        : {}),
+      ...(terminalAuthToken ? { terminalAuthToken } : {}),
       authorization,
       rawBody,
+      ...(projectEventPersistence ? { projectEventPersistence } : {}),
     }),
     executor: executorValue,
   };
@@ -303,7 +415,8 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       ingress,
       (signal, settlementSignal) =>
         createRunBoundAgentManualPause({
-          apiUrl: resolveHostOwnedSourceApiBaseUrl(),
+          apiUrl: options.pauseApiBaseUrl ?? resolveHostOwnedSourceApiBaseUrl(),
+          fetch: options.pauseFetch,
           runId: expectedRunId,
           token: stopToken,
           signal,

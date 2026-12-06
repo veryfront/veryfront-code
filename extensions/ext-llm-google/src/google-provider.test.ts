@@ -7,6 +7,7 @@ import {
   ProviderQuotaError,
   ProviderRateLimitError,
   ProviderRequestError,
+  readRecord,
 } from "veryfront/provider/shared";
 import type { ModelRuntimeCallOptions } from "veryfront/provider/shared";
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
@@ -1358,18 +1359,39 @@ describe("ext-llm-google/google-provider", () => {
       assertEquals("usage" in result, false);
     });
 
-    it("aborts a never-settling embedding sibling after the first response fails validation", async () => {
+    it("caps parallel embedContent calls for a large batch", async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const runtime = createGoogleEmbeddingRuntime({
+        apiKey: "k",
+        fetch: () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          return new Promise<Response>((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve(googleJsonResponse({ embedding: { values: [1, 2] } }));
+            }, 0);
+          });
+        },
+      }, "gemini-embedding-001");
+
+      const values = Array.from({ length: 100 }, (_, index) => `chunk ${index}`);
+      const result = await runtime.doEmbed({ values });
+
+      assertEquals(result.embeddings.length, 100);
+      assertEquals(maxInFlight, 4);
+    });
+
+    it("lets in-flight embedding calls finish and starts no new ones after a failure", async () => {
+      const values = ["invalid", "beta", "gamma", "delta", "epsilon", "zeta"];
+      const siblingSignals: Array<AbortSignal | undefined> = [];
+      const releaseSiblings: Array<() => void> = [];
+      let notifySiblingsStarted!: () => void;
+      const siblingsStarted = new Promise<void>((resolve) => {
+        notifySiblingsStarted = resolve;
+      });
       let requestCount = 0;
-      let siblingSignal: AbortSignal | undefined;
-      let siblingAbortReason: unknown;
-      let notifySiblingStarted!: () => void;
-      const siblingStarted = new Promise<void>((resolve) => {
-        notifySiblingStarted = resolve;
-      });
-      let notifySiblingAborted!: () => void;
-      const siblingAborted = new Promise<void>((resolve) => {
-        notifySiblingAborted = resolve;
-      });
 
       const runtime = createGoogleEmbeddingRuntime({
         apiKey: "k",
@@ -1378,37 +1400,32 @@ describe("ext-llm-google/google-provider", () => {
           if (requestCount === 1) {
             return Promise.resolve(googleJsonResponse({ embedding: { values: [] } }));
           }
-
-          siblingSignal = readRequestSignal(init);
-          notifySiblingStarted();
-          return new Promise<Response>((_resolve, reject) => {
-            const onAbort = () => {
-              siblingAbortReason = siblingSignal?.reason;
-              notifySiblingAborted();
-              reject(siblingSignal?.reason);
-            };
-            if (siblingSignal?.aborted) {
-              onAbort();
-            } else {
-              siblingSignal?.addEventListener("abort", onAbort, { once: true });
-            }
+          siblingSignals.push(readRequestSignal(init));
+          return new Promise<Response>((resolve) => {
+            releaseSiblings.push(() => resolve(googleJsonResponse({ embedding: { values: [1] } })));
+            if (releaseSiblings.length === 3) notifySiblingsStarted();
           });
         },
-      }, "text-embedding-004");
+      }, "gemini-embedding-001");
 
-      const embeddingPromise = Promise.resolve(
-        runtime.doEmbed({ values: ["invalid", "never settles"] }),
-      );
-      await waitWithin(siblingStarted);
-      const error = await assertRejects(
+      let settled = false;
+      const embeddingPromise = Promise.resolve(runtime.doEmbed({ values })).finally(() => {
+        settled = true;
+      });
+      await waitWithin(siblingsStarted);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      assertEquals(settled, false);
+      assertEquals(siblingSignals.some((signal) => signal?.aborted === true), false);
+
+      for (const release of releaseSiblings) release();
+      await assertRejects(
         () => embeddingPromise,
         ProviderRequestError,
         "embedding vector missing or invalid",
       );
-      await waitWithin(siblingAborted);
-
-      assertEquals(siblingSignal?.aborted, true);
-      assertEquals(siblingAbortReason === error, true);
+      assertEquals(requestCount, 4);
+      assertEquals(siblingSignals.some((signal) => signal?.aborted === true), false);
     });
 
     it("preserves the caller abort reason across embedding fan-out", async () => {
@@ -2205,5 +2222,87 @@ describe("ext-llm-google/google-provider", () => {
       });
       assertEquals("cachedContent" in (captured ?? {}), false);
     });
+  });
+});
+
+describe("Google managed gateway billing", () => {
+  const nativeUsage = {
+    promptTokenCount: 8,
+    candidatesTokenCount: 2,
+    totalTokenCount: 10,
+    cachedContentTokenCount: 3,
+    thoughtsTokenCount: 1,
+  };
+  const gatewayUsage = {
+    cost_source: "gateway",
+    billing_mode: "direct",
+    usage_capture_status: "complete",
+    cost_credits: "0.25",
+    provider_cost_usd: "0.01",
+    veryfront_billed_usd: "0.025",
+    billable_input_tokens: 5,
+    billable_output_tokens: 2,
+  };
+  const expectedUsage = {
+    inputTokens: 8,
+    outputTokens: 2,
+    totalTokens: 10,
+    cacheReadInputTokens: 3,
+    cachedInputTokens: 3,
+    reasoningTokens: 1,
+    costSource: "gateway",
+    billingMode: "direct",
+    usageCaptureStatus: "complete",
+    costCredits: 0.25,
+    billableInputTokens: 5,
+    billableOutputTokens: 2,
+  };
+
+  it("retains gateway billing beside native JSON usage through the real provider", async () => {
+    const runtime = createGoogleModelRuntime({
+      apiKey: "test-google-key",
+      baseURL: "https://example.google.test/v1beta",
+      fetch: () =>
+        Promise.resolve(googleJsonResponse({
+          candidates: [{ content: { parts: [{ text: "OK" }] }, finishReason: "STOP" }],
+          usageMetadata: { ...nativeUsage, veryfront: gatewayUsage },
+        })),
+    }, "gemini-2.5-flash");
+    const result = await runtime.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Say OK" }] }],
+    });
+    assertEquals(result.usage, expectedUsage);
+  });
+
+  it("merges a sparse billing tail after native SSE completion without adding cumulative tokens", async () => {
+    const events = [
+      { candidates: [{ content: { parts: [{ text: "OK" }] } }], usageMetadata: nativeUsage },
+      { candidates: [{ finishReason: "STOP" }], usageMetadata: nativeUsage },
+      { usageMetadata: { veryfront: gatewayUsage } },
+    ];
+    const wire = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+    const bytes = new TextEncoder().encode(wire);
+    const runtime = createGoogleModelRuntime({
+      apiKey: "test-google-key",
+      baseURL: "https://example.google.test/v1beta",
+      fetch: () =>
+        Promise.resolve(
+          new Response(
+            ReadableStream.from([
+              bytes.slice(0, 17),
+              bytes.slice(17, 91),
+              bytes.slice(91),
+            ]),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        ),
+    }, "gemini-2.5-flash");
+    const result = await runtime.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "Say OK" }] }],
+    });
+    const parts = await collectAsync(result.stream);
+    const finishes = parts.map(readRecord).filter((part) => part?.type === "finish");
+    assertEquals(finishes.length, 1);
+    assertEquals(finishes[0]?.usage, expectedUsage);
   });
 });

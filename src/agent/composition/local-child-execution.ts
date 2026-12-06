@@ -109,6 +109,22 @@ export function withLocalChildRuntime<T>(runtime: AgentRuntime, operation: () =>
   return apply(run, scopes, [ownedScope, operation]) as T;
 }
 
+/**
+ * Whether a model's tool call declares `agentId` as the agent it delegates to.
+ *
+ * An `agent_id` in the call's input decides on its own. Otherwise the tool name
+ * must be the agent's id or the scoped `agent_{id}` name, compared exactly, so
+ * an agent whose own id starts with `agent_` is matched as well.
+ */
+export function toolCallDeclaresAgent(name: string, input: unknown, agentId: string): boolean {
+  if (
+    input && typeof input === "object" && "agent_id" in input && typeof input.agent_id === "string"
+  ) {
+    return input.agent_id.trim() === agentId;
+  }
+  return name === agentId || name === `agent_${agentId}`;
+}
+
 export function executeLocalChild(input: LocalChildInvocation): Promise<LocalChildResult> {
   const scope: Scope | undefined = apply(getStore, scopes, []);
   if (!scope) return input.execute();

@@ -924,7 +924,7 @@ describe("agent/conversation-run-chunk-mirror", () => {
       globalThis.fetch = originalFetch;
     }
   });
-  // veryfront-issue-inbox#743: deleting a project cancels its in-flight runs, so
+  // Deleting a project cancels its in-flight runs, so
   // the next append is rejected with `Cannot append external events to a terminal
   // run`. That is a clean stop: warn once, record the reason finalization keys on,
   // and never log at error level.
@@ -1240,14 +1240,13 @@ describe("agent/conversation-run-chunk-mirror", () => {
     );
   });
 
-  // VERYFRONT-AGENT-3 (veryfront-issue-inbox#821): the threshold added for the
-  // first incident stopped the first four retries from paging, but every
-  // attempt at or past the threshold still logged at error level. Retry
-  // backoff caps at ~5s, so one persistent append outage resumes emitting a
-  // Sentry error every ~5s per active run once the streak reaches five.
-  // Escalation must fire once per failure streak; the remaining attempts in
-  // the same streak stay at warn. A successful flush ends the streak, so the
-  // next persistent outage must escalate again.
+  // The threshold added for the first incident stopped the first four retries
+  // from paging, but every attempt at or past the threshold still logged at
+  // error level. Retry backoff caps at ~5s, so one persistent append outage
+  // resumes emitting a Sentry error every ~5s per active run once the streak
+  // reaches five. Escalation must fire once per failure streak; the remaining
+  // attempts in the same streak stay at warn. A successful flush ends the
+  // streak, so the next persistent outage must escalate again.
   it("escalates a persistent retry streak to error once, not on every attempt", async () => {
     const logs: Array<{ level: "warn" | "error"; message: string; consecutiveFailures: unknown }> =
       [];
@@ -1328,4 +1327,67 @@ describe("agent/conversation-run-chunk-mirror", () => {
         "resets the streak so the next persistent outage escalates again",
     );
   });
+});
+
+Deno.test("producer flush waits for preparation and dispose prevents late enqueue", async () => {
+  for (const dispose of [false, true]) {
+    const queueController = createQueueController();
+    const preparing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const mirror = createConversationRunChunkMirror({
+      queueController,
+      flushDelayMs: 10_000,
+      prepareExternalEvents: async ({ defaultPrepare }) => {
+        preparing.resolve();
+        await release.promise;
+        return defaultPrepare();
+      },
+    });
+    const append = mirror.appendEvents([{
+      type: "RUNTIME_EVENT_RECORDED",
+      runtime: "test",
+      kind: "public",
+      value: {},
+    }]);
+    await preparing.promise;
+    let flushed = false;
+    const flush = mirror.flush().then(() => {
+      flushed = true;
+    });
+    await Promise.resolve();
+    assertEquals(flushed, false);
+    if (dispose) mirror.dispose();
+    release.resolve();
+    await Promise.all([append, flush]);
+    assertEquals(queueController.enqueued.length, 0);
+    mirror.dispose();
+  }
+});
+
+Deno.test("preparation hooks refuse reentrant producers and flush without deadlock", async () => {
+  for (const operation of ["append", "flush"]) {
+    const queueController = createQueueController();
+    const mirror = createConversationRunChunkMirror({
+      queueController,
+      onExternalEventsPrepared: async () => {
+        await (operation === "flush" ? mirror.flush() : mirror.appendEvents([]));
+      },
+    });
+    try {
+      await assertRejects(
+        () =>
+          mirror.appendEvents([{
+            type: "RUNTIME_EVENT_RECORDED",
+            runtime: "test",
+            kind: "public",
+            value: {},
+          }]),
+        Error,
+        "cannot reenter",
+      );
+      assertEquals(queueController.enqueued.length, 0);
+    } finally {
+      mirror.dispose();
+    }
+  }
 });

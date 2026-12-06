@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertInstanceOf,
   assertRejects,
   assertStrictEquals,
   assertStringIncludes,
@@ -253,7 +254,7 @@ describe("Deno HTTP server lifecycle", () => {
   it("names the address when the port is already bound", async () => {
     // Deno.serve() throws synchronously when the address is taken. The raw
     // `AddrInUse: Address already in use (os error 98)` reached Sentry with no
-    // hostname or port in it (veryfront-issue-inbox#806).
+    // hostname or port in it.
     const addrInUse = new Error("Address already in use (os error 98)");
     addrInUse.name = "AddrInUse";
 
@@ -348,8 +349,7 @@ describe("Deno HTTP server lifecycle", () => {
     // A deployment bound through a DNS name that does not resolve made
     // Deno.serve() throw the raw getaddrinfo error, which reached Sentry as an
     // unhandled `Error: failed to lookup address information: Name or service
-    // not known` with no port and no classification
-    // (veryfront-issue-inbox#810, Sentry VERYFRONT-STUDIO-5J).
+    // not known` with no port and no classification.
     const lookupFailure = new Error(
       "failed to lookup address information: Name or service not known",
     );
@@ -377,6 +377,48 @@ describe("Deno HTTP server lifecycle", () => {
     // The raw OS-level signature is preserved for Sentry correlation rather
     // than swallowed.
     assertStrictEquals(error.cause, lookupFailure);
+  });
+
+  it("sanitizes the selected transport getaddrinfo failure without exposing its cause", async () => {
+    const hostname = "private-bind-regression.invalid";
+    const error = await assertRejects(
+      () =>
+        createDenoServerWithRuntime({
+          serve() {
+            throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), {
+              code: "ENOTFOUND",
+              syscall: "getaddrinfo",
+            });
+          },
+        }, () =>
+          new Response("ok"), { hostname, port: 4321 }),
+      Error,
+      "could not be resolved",
+    );
+    assertInstanceOf(error, Error);
+    assertEquals("slug" in error && error.slug, "initialization-error");
+    assertEquals(error.message.includes(hostname), false);
+    assertEquals(String(error.cause).includes(hostname), false);
+  });
+
+  it("sanitizes the selected transport address-in-use cause", async () => {
+    const hostname = "private-bind-regression.invalid";
+    const error = await assertRejects(
+      () =>
+        createDenoServerWithRuntime({
+          serve() {
+            throw Object.assign(new Error(`listen EADDRINUSE ${hostname}:4321`), {
+              code: "EADDRINUSE",
+            });
+          },
+        }, () =>
+          new Response("ok"), { hostname, port: 4321 }),
+      Error,
+      "Address already in use: port 4321",
+    );
+    assertInstanceOf(error, Error);
+    assertEquals(error.message.includes(hostname), false);
+    assertEquals(String(error.cause).includes(hostname), false);
   });
 
   it("names a loopback bind host that fails DNS resolution", async () => {

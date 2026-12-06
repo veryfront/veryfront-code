@@ -13,8 +13,18 @@ const STUB_TRANSPORT_OPTIONS = {
 function stubTransport(mockFetch: typeof globalThis.fetch) {
   return {
     fetch: mockFetch,
-    pinnedFetch: (url: URL, _addresses: readonly string[], init: RequestInit) =>
-      mockFetch(url, init),
+    // Like the host's pinned transport, report dispatch once the request is handed over.
+    pinnedFetch: (
+      url: URL,
+      _addresses: readonly string[],
+      init: RequestInit,
+      _tls?: unknown,
+      onRequestDispatched?: () => void,
+    ) => {
+      const response = mockFetch(url, init);
+      onRequestDispatched?.();
+      return response;
+    },
     resolveHost: () => Promise.resolve([STUB_PINNED_ADDRESS]),
   };
 }

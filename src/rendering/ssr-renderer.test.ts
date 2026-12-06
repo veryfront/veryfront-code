@@ -382,6 +382,132 @@ describe("rendering/ssr-renderer", () => {
     assertEquals(secondHtml.includes('nonce="first-nonce"'), false);
   });
 
+  for (
+    const { name, mode, pipeable } of [
+      { name: "a buffered production render", mode: "production", pipeable: false },
+      { name: "a string development render", mode: "development", pipeable: false },
+      { name: "a buffered pipeable render", mode: "production", pipeable: true },
+    ]
+  ) {
+    it(`stops ${name} and rejects with the abort reason`, async () => {
+      const pipeableServer = pipeable ? await import("node:stream") : undefined;
+      let pipeableAborted = false;
+      __injectReactDOMServerForTests(
+        pipeableServer
+          ? {
+            ...actualReactDOMServer,
+            renderToReadableStream: undefined,
+            renderToPipeableStream: (_element, options) => {
+              queueMicrotask(() => {
+                suspended.resolve();
+                options?.onShellReady?.();
+              });
+              return createPipeableSSRStream(
+                (writable) => writable.write("<p>partial</p>"),
+                () => {
+                  pipeableAborted = true;
+                },
+              );
+            },
+          }
+          : actualReactDOMServer,
+        React.version,
+      );
+      __injectProjectReactForTests(React, React.version);
+      const renderer = new SSRRenderer(
+        mode,
+        undefined,
+        undefined,
+        undefined,
+        { react: { version: React.version } } as VeryfrontConfig,
+      );
+      const suspended = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let childRenders = 0;
+      function Child() {
+        childRenders += 1;
+        return React.createElement("p", null, "late");
+      }
+      async function Suspended() {
+        suspended.resolve();
+        await release.promise;
+        return React.createElement(Child);
+      }
+      const owner = new AbortController();
+      const reason = new Error("request cancelled during the React render");
+      const listeners = new Set<unknown>();
+      const { signal } = owner;
+      const add = signal.addEventListener.bind(signal);
+      const remove = signal.removeEventListener.bind(signal);
+      signal.addEventListener = (...args: Parameters<typeof add>) => {
+        listeners.add(args[1]);
+        add(...args);
+      };
+      signal.removeEventListener = (...args: Parameters<typeof remove>) => {
+        listeners.delete(args[1]);
+        remove(...args);
+      };
+
+      let settled = false;
+      const rendered = renderer.renderToHTML(
+        React.createElement(
+          React.Suspense,
+          { fallback: React.createElement("p", null, "loading") },
+          React.createElement(Suspended),
+        ),
+        { mode, wantsStream: false, signal },
+      );
+      const outcome = rendered.then((value) => value, (error: unknown) => error)
+        .finally(() => settled = true);
+      await suspended.promise;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      owner.abort(reason);
+      const deadline = performance.now() + 500;
+      while (!settled && performance.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      const settledBeforeRelease = settled;
+      release.resolve();
+      if (settledBeforeRelease) assertStrictEquals(await outcome, reason);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      assertEquals(settledBeforeRelease, true, "the render must not wait for the cancelled work");
+      assertEquals(childRenders, 0, "React must not continue the cancelled tree");
+      if (pipeable) assertEquals(pipeableAborted, true, "the React render must be aborted");
+      assertEquals(listeners.size, 0, "the render must remove its abort listeners");
+    });
+  }
+
+  it("keeps a handed-over stream alive and owned by its consumer", async () => {
+    __injectReactDOMServerForTests(actualReactDOMServer, React.version);
+    __injectProjectReactForTests(React, React.version);
+    const renderer = new SSRRenderer(
+      "production",
+      undefined,
+      undefined,
+      undefined,
+      { react: { version: React.version } } as VeryfrontConfig,
+    );
+    const release = Promise.withResolvers<void>();
+    async function Suspended() {
+      await release.promise;
+      return React.createElement("p", null, "streamed content");
+    }
+    const owner = new AbortController();
+    const result = await renderer.renderToHTML(
+      React.createElement(
+        React.Suspense,
+        { fallback: React.createElement("p", null, "loading") },
+        React.createElement(Suspended),
+      ),
+      { mode: "production", wantsStream: true, signal: owner.signal },
+    );
+
+    owner.abort(new Error("setup owner finished"));
+    release.resolve();
+    assertStringIncludes(await new Response(result.stream).text(), "streamed content");
+  });
+
   it("applies Web Stream backpressure to a pipeable producer", async () => {
     const chunkSize = 4_096;
     const totalChunks = 256;

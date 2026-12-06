@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
   assertInstanceOf,
+  assertStrictEquals,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
@@ -17,6 +18,10 @@ import {
   parseRuntimeAgentRunInvocationValue,
   safeParseRuntimeAgentRunInvocationValue,
 } from "./agent-invocation-contract.ts";
+import {
+  getInternalAgentStreamRequestSchema,
+  toRuntimeRunAgentInput,
+} from "../../internal-agents/schema.ts";
 import { DEFAULT_LIMITS } from "#veryfront/security/input-validation/types.ts";
 
 const conversationId = "10000000-1000-4000-8000-100000000001";
@@ -77,6 +82,69 @@ function createInvocation(overrides: Record<string, unknown> = {}) {
 }
 
 describe("agent/runtime-agent-invocation-contract", () => {
+  it("retains canonical admission cursors and rejects incomplete or unsafe counters", () => {
+    const invocation = createInvocation();
+    const eventCursor = {
+      canonicalRunId: "30000000-3000-4000-8000-300000000001",
+      latestEventId: 42,
+      latestExternalEventSequence: 17,
+    };
+    const parsed = RuntimeAgentRunInvocationSchema.parse({
+      ...invocation,
+      run: { ...invocation.run, eventCursor },
+    });
+    assertEquals(parsed.run.eventCursor, eventCursor);
+    const initialCursor = { ...eventCursor, latestEventId: 0, latestExternalEventSequence: 0 };
+    assertEquals(
+      RuntimeAgentRunInvocationSchema.parse({
+        ...invocation,
+        run: { ...invocation.run, eventCursor: initialCursor },
+      }).run.eventCursor,
+      initialCursor,
+    );
+    for (const latestExternalEventSequence of [undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assertThrows(() =>
+        RuntimeAgentRunInvocationSchema.parse({
+          ...invocation,
+          run: { ...invocation.run, eventCursor: { ...eventCursor, latestExternalEventSequence } },
+        })
+      );
+    }
+  });
+
+  it("preserves an exact agent entrypoint through the signed invocation and stream adapter", () => {
+    const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
+      agentEntrypoint: { path: "agents/shared/selected.ts" },
+    }));
+    assertEquals(parsed.agentEntrypoint, { path: "agents/shared/selected.ts" });
+    assertEquals(buildRuntimeAgentControlPlaneStreamRequestFromInvocation(parsed).agentEntrypoint, {
+      path: "agents/shared/selected.ts",
+    });
+  });
+
+  it("rejects entrypoint traversal, ambiguous separators and extra selector fields", () => {
+    for (
+      const path of [
+        "../agents/selected.ts",
+        "agents/../private.ts",
+        "agents//selected.ts",
+        "agents/./selected.ts",
+        "agents/child\\selected.ts",
+        "/agents/selected.ts",
+        "agents/",
+      ]
+    ) {
+      assertThrows(() =>
+        RuntimeAgentRunInvocationSchema.parse(createInvocation({ agentEntrypoint: { path } }))
+      );
+    }
+    assertThrows(() =>
+      RuntimeAgentRunInvocationSchema.parse(createInvocation({
+        agentEntrypoint: { path: "agents/selected.ts", agentId: "another" },
+      }))
+    );
+  });
+
   it("keeps an exact pending tool invocation in the trusted envelope", () => {
     const parsed = RuntimeAgentRunInvocationSchema.parse(createInvocation({
       resumeToolCall: {
@@ -283,6 +351,62 @@ describe("agent/runtime-agent-invocation-contract", () => {
         },
       }))
     );
+  });
+
+  it("reaches the schema result for each credential and returns the given values", () => {
+    const credentials = {
+      authToken: "é€ 😀\ud800".repeat(1_000),
+      inferenceAuthToken: "run-scoped-inference-token",
+      sourceAuthToken: "source-scoped-token",
+    };
+    const parsed = parseRuntimeAgentRunInvocationValue(createInvocation({ credentials }));
+    assertEquals(parsed.credentials, credentials);
+
+    const invalid = [
+      "é",
+      "has space",
+      "",
+      "\u0001",
+      "\ud800",
+      "x".repeat(16_385),
+      "é".repeat(8_193),
+      "€".repeat(5_462),
+      "😀".repeat(4_097),
+      7,
+    ];
+    for (const inferenceAuthToken of invalid) {
+      const invocation = createInvocation({
+        credentials: { authToken: "request-scoped-user-token", inferenceAuthToken },
+      });
+      const expected = RuntimeAgentRunInvocationSchema.safeParse(invocation);
+      const actual = safeParseRuntimeAgentRunInvocationValue(invocation);
+
+      assertEquals(expected.success, false);
+      assertEquals(actual.success, false);
+      if (expected.success || actual.success) continue;
+      assertEquals(actual.issues, expected.issues);
+    }
+  });
+
+  it("parses a copy and leaves the given value unchanged", () => {
+    const shared = { role: "user", content: "shared" };
+    const cyclic: Record<string, unknown> = { role: "user" };
+    cyclic.self = cyclic;
+    const invocation = createInvocation({
+      credentials: { authToken: "request-scoped-user-token" },
+      messages: [shared, shared, cyclic],
+    });
+    const givenCredentials = invocation.credentials;
+
+    const parsed = parseRuntimeAgentRunInvocationValue(invocation);
+    const messages = parsed.messages as Record<string, unknown>[];
+
+    assertStrictEquals(invocation.credentials, givenCredentials);
+    assertEquals(invocation.credentials, { authToken: "request-scoped-user-token" });
+    assertEquals(messages[0], shared);
+    assertEquals(messages[0] === shared, false);
+    assertStrictEquals(messages[0], messages[1]);
+    assertStrictEquals(messages[2]?.self, messages[2]);
   });
 
   it("preserves explicit delegation denial across the control-plane transform", () => {
@@ -1159,4 +1283,43 @@ describe("agent/runtime-agent-invocation-contract", () => {
     assertEquals(body.error, "Invalid runtime agent invocation");
     assertEquals(Array.isArray(body.details), true);
   });
+});
+
+describe("signed run deadlines", () => {
+  for (const deadline of ["2026-05-01T00:05:00.000Z", "2026-05-01T05:35:00+05:30"]) {
+    it(`preserves ${deadline} through invocation and runtime adapters`, () => {
+      const base = createInvocation();
+      const parsed = parseRuntimeAgentRunInvocationValue({
+        ...base,
+        run: { ...base.run, effectiveDeadlineAt: deadline },
+      });
+      assertEquals(parsed.run.effectiveDeadlineAt, deadline);
+      const request = buildRuntimeAgentControlPlaneStreamRequestFromInvocation(parsed);
+      assertEquals(request.effectiveDeadlineAt, deadline);
+      assertEquals(
+        toRuntimeRunAgentInput(getInternalAgentStreamRequestSchema().parse(request))
+          .effectiveDeadlineAt,
+        deadline,
+      );
+    });
+  }
+  for (
+    const deadline of [
+      "tomorrow",
+      "2026-05-01T00:05:00",
+      "2026-02-30T00:00:00Z",
+      "2026-05-01T00:05:00+25:00",
+    ]
+  ) {
+    it(`rejects malformed absolute deadline ${deadline}`, () => {
+      const base = createInvocation();
+      assertEquals(
+        safeParseRuntimeAgentRunInvocationValue({
+          ...base,
+          run: { ...base.run, effectiveDeadlineAt: deadline },
+        }).success,
+        false,
+      );
+    });
+  }
 });

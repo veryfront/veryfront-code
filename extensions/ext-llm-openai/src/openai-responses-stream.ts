@@ -8,6 +8,7 @@ import {
   readGatewayBillingMode,
   readGatewayUsageCosts,
   readRecord,
+  recordProviderErrorDiagnostic,
   stringifyJsonValue,
 } from "veryfront/provider/shared";
 import type { RuntimeUsage } from "veryfront/provider/shared";
@@ -101,6 +102,16 @@ export const MAX_OPENAI_RESPONSES_STREAM_OUTPUT_ITEMS = 4_096;
 export const MAX_OPENAI_RESPONSES_STREAM_CONTENT_PARTS = 4_096;
 const MAX_OPENAI_STREAM_MESSAGE_DELTA_BATCH_BYTES = 64 * 1024;
 const MAX_OPENAI_STREAM_MESSAGE_DELTA_BATCH_FRAGMENTS = 256;
+const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const ObjectHasOwn = Object.hasOwn;
+
+/** Read diagnostic fields without invoking inherited or accessor values. */
+function readOwnDiagnosticField(record: Record<string, unknown>, key: string): unknown {
+  const descriptor = ObjectGetOwnPropertyDescriptor(record, key);
+  return descriptor !== undefined && ObjectHasOwn(descriptor, "value")
+    ? descriptor.value
+    : undefined;
+}
 
 function invalidOpenAIResponsesStream(
   context: OpenAIResponsesStreamContext,
@@ -115,6 +126,12 @@ function invalidOpenAIResponsesStream(
     } request failed: invalid successful stream (${issue})`,
     retryable: false,
   });
+}
+
+function isOpenAIResponsesTerminalEventType(type: string | undefined): boolean {
+  return type === "response.completed" ||
+    type === "response.failed" ||
+    type === "response.incomplete";
 }
 
 function mergeOpenAIResponsesUsage(
@@ -252,6 +269,7 @@ export async function* streamOpenAIResponsesParts(
   let usage: RuntimeUsage | undefined;
   let reasoningCounter = 0;
   let sawTerminalEvent = false;
+  let sawFailedTerminalEvent = false;
   let sawDone = false;
   let contentPartCount = 0;
   let retainedMessageSnapshotBytes = 0;
@@ -762,32 +780,43 @@ export async function* streamOpenAIResponsesParts(
     if (sawDone) {
       throw invalidOpenAIResponsesStream(context, "stream contained data after its done marker");
     }
-    if (sawTerminalEvent) {
-      throw invalidOpenAIResponsesStream(context, "stream contained data after its terminal event");
-    }
     const record = readRecord(event);
+    const type = record && typeof record.type === "string" && record.type.length > 0
+      ? record.type
+      : undefined;
+
+    if (type === "keepalive") {
+      // Azure OpenAI interleaves these during quiet reasoning spans; they carry
+      // no output, so one that trails the terminal event is ignored as well.
+      return;
+    }
+    // Azure can follow response.failed with a typed error event. Preserve its
+    // classification while still rejecting output, replays, and data after DONE.
+    if (sawTerminalEvent && !(sawFailedTerminalEvent && type === "error")) {
+      // A repeated terminal is a replay; anything else is a trailing event.
+      // The two have different owners, so each keeps its own classification.
+      throw invalidOpenAIResponsesStream(
+        context,
+        isOpenAIResponsesTerminalEventType(type)
+          ? "stream contained multiple terminal events"
+          : "stream contained data after its terminal event",
+      );
+    }
     if (!record) {
       throw invalidOpenAIResponsesStream(context, "event was not an object");
     }
-    const type = typeof record.type === "string" && record.type.length > 0
-      ? record.type
-      : undefined;
     if (!type) {
       throw invalidOpenAIResponsesStream(context, "event type was missing");
-    }
-
-    if (type === "keepalive") {
-      // Azure OpenAI interleaves these during quiet reasoning spans; they carry no output.
-      return;
     }
 
     if (type === "error") {
       // The service also emits a nested error object after accepting HTTP 200.
       // An explicitly malformed nested envelope must not fall back to flat fields.
       const error = Object.hasOwn(record, "error") ? readRecord(record.error) : record;
+      const code = error ? readOwnDiagnosticField(error, "code") : undefined;
       if (
         !error ||
-        (error.code !== null && typeof error.code !== "string") ||
+        (code !== null && typeof code !== "string") ||
         typeof error.message !== "string"
       ) {
         throw invalidOpenAIResponsesStream(context, "provider error event was malformed");
@@ -800,14 +829,23 @@ export async function* streamOpenAIResponsesParts(
         message: "Provider declared a response stream failure",
         retryable: false,
       };
-      if (error.code === "server_error") {
-        throw new ProviderOverloadedError({ ...options, retryable: true });
+      let failure: Error;
+      if (code === "server_error") {
+        failure = new ProviderOverloadedError({ ...options, retryable: true });
+      } else if (code === "rate_limit_exceeded") {
+        failure = new ProviderRateLimitError({ ...options, retryable: true });
+      } else if (code === "insufficient_quota") {
+        failure = new ProviderQuotaError(options);
+      } else {
+        failure = new ProviderRequestError(options);
       }
-      if (error.code === "rate_limit_exceeded") {
-        throw new ProviderRateLimitError({ ...options, retryable: true });
-      }
-      if (error.code === "insufficient_quota") throw new ProviderQuotaError(options);
-      throw new ProviderRequestError(options);
+      recordProviderErrorDiagnostic(
+        failure,
+        readOwnDiagnosticField(error, "type"),
+        code,
+        readOwnDiagnosticField(error, "param"),
+      );
+      throw failure;
     }
 
     if (type === "response.output_item.added") {
@@ -1636,14 +1674,7 @@ export async function* streamOpenAIResponsesParts(
       return;
     }
 
-    if (
-      type === "response.completed" ||
-      type === "response.failed" ||
-      type === "response.incomplete"
-    ) {
-      if (sawTerminalEvent) {
-        throw invalidOpenAIResponsesStream(context, "stream contained multiple terminal events");
-      }
+    if (isOpenAIResponsesTerminalEventType(type)) {
       if (outputItems.size > 0) {
         throw invalidOpenAIResponsesStream(
           context,
@@ -1664,6 +1695,7 @@ export async function* streamOpenAIResponsesParts(
       finishReason = normalizeOpenAIResponsesFinishReason(responseRecord.status);
       usage = mergeOpenAIResponsesUsage(usage, record);
       sawTerminalEvent = true;
+      sawFailedTerminalEvent = type === "response.failed";
       return;
     }
 

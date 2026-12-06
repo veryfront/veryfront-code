@@ -1,4 +1,10 @@
 import {
+  MAX_STEPS_REACHED_ERROR_CODE,
+  MAX_STEPS_REACHED_ERROR_MESSAGE,
+  MAX_STEPS_REACHED_METADATA_KEY,
+  RUN_STEP_BUDGET_FINISH_REASON,
+} from "../runtime/run-step-budget.ts";
+import {
   primordialArrayFilter,
   primordialArrayFlatMap,
   primordialArrayMap,
@@ -2058,7 +2064,25 @@ function finalizeAgUiEventsUnstamped(
     return [];
   }
 
-  if (!state.sawVisibleOutput) {
+  const structured = response ? readStructuredAgentOutput(response) : undefined;
+
+  // A run stopped by its step budget while the model still asked for tools has
+  // no final answer. Unless it parsed a structured result, that is a failure.
+  const stoppedAtStepBudget = state.metadata.finishReason === RUN_STEP_BUDGET_FINISH_REASON ||
+    response?.metadata?.[MAX_STEPS_REACHED_METADATA_KEY] === true;
+  if (stoppedAtStepBudget && state.finishObject === undefined && !structured) {
+    state.sawTerminalError = true;
+    return [{
+      event: "RunError",
+      payload: {
+        code: MAX_STEPS_REACHED_ERROR_CODE,
+        message: MAX_STEPS_REACHED_ERROR_MESSAGE,
+      },
+    }];
+  }
+
+  // A step-budget exit that reaches here parsed a structured result.
+  if (!state.sawVisibleOutput && !stoppedAtStepBudget) {
     state.sawTerminalError = true;
     return [{
       event: "RunError",
@@ -2074,7 +2098,6 @@ function finalizeAgUiEventsUnstamped(
   appendEncodedEvents(events, closeOpenReasoningEvent(state));
 
   let finishObject = state.finishObject;
-  const structured = response ? readStructuredAgentOutput(response) : undefined;
   if (finishObject === undefined && structured) {
     let value = createMessageFinishObjectObservation(structured.data);
     if (!isMessageFinishMetadataValueWithinDurableBudget({ object: value })) {

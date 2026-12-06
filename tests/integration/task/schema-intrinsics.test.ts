@@ -1,6 +1,6 @@
 /**
- * Warning-phase schema handling after task code changed shared built-ins
- * (veryfront/veryfront-issue-inbox#2108). These cases replace intrinsics and prototypes of the
+ * Warning-phase schema handling after task code changed shared built-ins.
+ * These cases replace intrinsics and prototypes of the
  * shared realm on purpose, so they live here rather than in hermetic unit tests.
  */
 import "#veryfront/schemas/_test-setup.ts";

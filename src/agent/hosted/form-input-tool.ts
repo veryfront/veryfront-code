@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../input/request-protocol.ts";
 import { executeDurableHumanInputFlow, type HumanInputResult } from "../input/human-input.ts";
 import { CANONICAL_FORM_INPUT_TOOL_ID, FORM_INPUT_TOOL_ID } from "../platform-tool-names.ts";
+import { waitForControlPlaneReplay } from "./control-plane-replay.ts";
 
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 
@@ -85,24 +87,11 @@ export function createHostedFormInputTool(
         });
       }
       pendingControlPlaneForm = true;
-      return waitForControlPlaneFormReplay(execOptions?.abortSignal);
+      return waitForControlPlaneReplay(
+        execOptions?.abortSignal,
+        "Durable form suspension requires execution cancellation",
+      );
     },
-  });
-}
-
-function waitForControlPlaneFormReplay(signal: AbortSignal | undefined): Promise<never> {
-  if (!signal) {
-    throw INVALID_ARGUMENT.create({
-      detail: "Durable form suspension requires execution cancellation",
-    });
-  }
-  // The owning API parks from the persisted tool call and cancels this turn.
-  // Its next dispatch contains the private tool result in replay messages.
-  return new Promise((_resolve, reject) => {
-    const abort = () =>
-      reject(signal.reason ?? new DOMException("Execution suspended", "AbortError"));
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -324,7 +313,9 @@ export function findSubmittedFormInputResult(
   const trustedIds = createPrivateMap<string, true>();
   const ids = options.trustedHostedHistoryMessageIds ?? [];
   forEachPrivateArray(ids, (id) => {
-    if (typeof id === "string") trustedIds.set(id, true);
+    if (typeof id === "string" && !isActiveSkillContextId(id)) {
+      trustedIds.set(id, true);
+    }
   });
   const sourceCounts = createPrivateMap<string, number>();
   forEachPrivateArray(messages, (message) => {

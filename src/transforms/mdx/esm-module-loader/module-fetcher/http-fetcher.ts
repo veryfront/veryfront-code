@@ -34,6 +34,8 @@ export interface FetchModuleViaHttpOptions {
   moduleServerOrigin?: string;
   strictMissingModules?: boolean;
   timeoutMs?: number;
+  /** Cancels the fetch when the module resolution that needs it is cancelled. */
+  signal?: AbortSignal;
 }
 
 function discardResponseBody(response: Response): void {
@@ -190,6 +192,10 @@ export async function fetchModuleViaHTTP(
     moduleUrl.searchParams.set("pins", dependencyPinningCacheKey);
   }
   const moduleUrlString = moduleUrl.toString();
+  const parentSignal = options.signal;
+  parentSignal?.throwIfAborted();
+  // The fetch stops at its own timeout or when the resolution that needs it is
+  // cancelled, which includes that resolution's deadline.
   const controller = new AbortController();
   const timeout = setTimeout(
     () =>
@@ -201,6 +207,8 @@ export async function fetchModuleViaHTTP(
       ),
     timeoutMs,
   );
+  const abortWithParent = (): void => controller.abort(parentSignal?.reason);
+  parentSignal?.addEventListener("abort", abortWithParent, { once: true });
 
   let response: Response;
   try {
@@ -332,5 +340,6 @@ export async function fetchModuleViaHTTP(
     return replaceSourceSpans(moduleCode, replacements);
   } finally {
     clearTimeout(timeout);
+    parentSignal?.removeEventListener("abort", abortWithParent);
   }
 }

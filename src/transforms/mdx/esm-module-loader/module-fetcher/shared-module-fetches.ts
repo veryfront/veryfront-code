@@ -150,20 +150,29 @@ export interface SharedModuleFetchOptions {
    * belong to the leading caller, such as its own deadline.
    */
   retryAloneOn?: (error: unknown) => boolean;
+  /**
+   * Lets this caller stop waiting. The shared resolution keeps running for the
+   * other callers and is cancelled only once no caller waits for it.
+   */
+  signal?: AbortSignal;
 }
 
 /**
  * Run `resolve` once per key across concurrent callers in this process.
+ *
+ * `resolve` receives the signal its work must observe: the shared signal that
+ * aborts after every caller detached, or the caller's own signal when it runs
+ * alone.
  *
  * A call made from inside a shared resolution runs `resolve` directly, so a
  * shared resolution never waits on another one.
  */
 export async function runSharedModuleFetch(
   key: string | Promise<string>,
-  resolve: () => Promise<string | null>,
+  resolve: (signal?: AbortSignal) => Promise<string | null>,
   options: SharedModuleFetchOptions = {},
 ): Promise<string | null> {
-  if (sharedResolutionScope.getStore()) return await resolve();
+  if (sharedResolutionScope.getStore()) return await resolve(options.signal);
   // Capture the pool before asynchronous key preparation. Invalidation swaps
   // the pool, so a request already started cannot join the replacement pool.
   const flights = sharedModuleFetches;
@@ -174,7 +183,7 @@ export async function runSharedModuleFetch(
   try {
     result = await flights.do(
       resolvedKey,
-      () => {
+      (control) => {
         leading = true;
         const recordedModules = new Set<string>();
         const admittedModules = new Set<string>();
@@ -185,18 +194,23 @@ export async function runSharedModuleFetch(
               admittedModules,
               () =>
                 runWithModuleRecorder(recordedModules, async () => ({
-                  path: await resolve(),
+                  path: await resolve(control.signal),
                   recordedModules,
                   admittedModules,
                 })),
             ),
         );
       },
-      { staleAfterMs: SHARED_MODULE_FETCH_STALE_AFTER_MS },
+      {
+        staleAfterMs: SHARED_MODULE_FETCH_STALE_AFTER_MS,
+        signal: options.signal,
+        cancelWhenUnobserved: true,
+      },
     );
   } catch (error) {
-    if (leading || !options.retryAloneOn?.(error)) throw error;
-    return await resolve();
+    // A caller that detached never retries: its own abort or deadline ended it.
+    if (leading || options.signal?.aborted || !options.retryAloneOn?.(error)) throw error;
+    return await resolve(options.signal);
   }
 
   options.onResolved?.(result.admittedModules);

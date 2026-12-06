@@ -93,6 +93,7 @@ const MAX_TEMPLATE_LITERAL_DEPTH = 512;
 const MAX_RAW_JSX_TEXT_CLOSING_LOOKAHEAD = 64 * 1024;
 const IntrinsicMap = Map;
 const IntrinsicSet = Set;
+const IntrinsicInt32Array = Int32Array;
 const ReflectApply = Reflect.apply;
 const ArrayPrototypeIncludes = Array.prototype.includes;
 const MapPrototypeGet = Map.prototype.get;
@@ -151,6 +152,61 @@ const TYPESCRIPT_AMBIENT_DECLARATION_PREFIX_PATTERN = new RegExp(
   "u",
 );
 const COMMENT_PATTERN = /\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*/g;
+/**
+ * Sticky patterns for the keyword head every match of a declaration prefix
+ * pattern starts with, read straight from the source at a statement start.
+ * Where a prefix pattern has `\s+`, a head allows whitespace or comments,
+ * since the prefix replaces each comment with a space before matching. A head
+ * may accept more than its prefix pattern does, never less, so a statement
+ * whose head fails cannot match at any of its braces.
+ */
+// Each comment alternative can end in only one place (a block comment at its
+// first `*/`, a line comment at its line end), so a run of separators splits
+// one way. With a lazy `[\s\S]*?` body, `/**//**/...` could split
+// exponentially many ways and a failing head would backtrack through them all.
+const DECLARATION_HEAD_SEPARATOR_SOURCE = String
+  .raw`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/|\/\/[^\r\n\u2028\u2029]*(?![^\r\n\u2028\u2029]))`;
+const DECLARATION_HEAD_LEAD_SOURCE = `${DECLARATION_HEAD_SEPARATOR_SOURCE}*`;
+const DECLARATION_HEAD_GAP_SOURCE = `${DECLARATION_HEAD_SEPARATOR_SOURCE}+`;
+const DECLARATION_HEAD_WORD_END_SOURCE = String.raw`(?![$\p{ID_Continue}\u200C\u200D\\])`;
+const DECLARATION_HEAD_EXPORT_SOURCE =
+  `(?:export${DECLARATION_HEAD_GAP_SOURCE}(?:default${DECLARATION_HEAD_GAP_SOURCE})?)?`;
+
+interface DeclarationPrefixShape {
+  /** Matches the whole normalized prefix of a declaration. */
+  prefix: RegExp;
+  /** Sticky; matches the start of every source statement `prefix` can match. */
+  head: RegExp;
+}
+
+const TYPESCRIPT_FUNCTION_DECLARATION_SHAPE: DeclarationPrefixShape = {
+  prefix: TYPESCRIPT_FUNCTION_DECLARATION_PREFIX_PATTERN,
+  head: new RegExp(
+    `${DECLARATION_HEAD_LEAD_SOURCE}${DECLARATION_HEAD_EXPORT_SOURCE}` +
+      `(?:async${DECLARATION_HEAD_GAP_SOURCE})?function${DECLARATION_HEAD_WORD_END_SOURCE}`,
+    "uy",
+  ),
+};
+const CLASS_DECLARATION_SHAPE: DeclarationPrefixShape = {
+  prefix: CLASS_DECLARATION_PREFIX_PATTERN,
+  head: new RegExp(
+    `${DECLARATION_HEAD_LEAD_SOURCE}(?:@|${DECLARATION_HEAD_EXPORT_SOURCE}` +
+      `(?:declare${DECLARATION_HEAD_GAP_SOURCE})?(?:abstract${DECLARATION_HEAD_GAP_SOURCE})?` +
+      `class${DECLARATION_HEAD_WORD_END_SOURCE})`,
+    "uy",
+  ),
+};
+const TYPESCRIPT_DECLARATION_SHAPE: DeclarationPrefixShape = {
+  prefix: TYPESCRIPT_DECLARATION_PREFIX_PATTERN,
+  head: new RegExp(
+    `${DECLARATION_HEAD_LEAD_SOURCE}${DECLARATION_HEAD_EXPORT_SOURCE}` +
+      `(?:declare${DECLARATION_HEAD_GAP_SOURCE})?` +
+      `(?:interface${DECLARATION_HEAD_GAP_SOURCE}|(?:const${DECLARATION_HEAD_GAP_SOURCE})?enum` +
+      `${DECLARATION_HEAD_GAP_SOURCE}|global${DECLARATION_HEAD_WORD_END_SOURCE}|` +
+      `(?:namespace|module)${DECLARATION_HEAD_GAP_SOURCE})`,
+    "uy",
+  ),
+};
 const JSX_TEXT_BREAK_STATEMENT_KEYWORDS = new IntrinsicSet([
   "async",
   "await",
@@ -179,6 +235,20 @@ const JSX_TEXT_BREAK_STATEMENT_KEYWORDS = new IntrinsicSet([
   "yield",
 ]);
 
+/**
+ * Work the scanners have done since module load, in characters visited: one
+ * unit per loop iteration, plus the span each native string or regex helper
+ * below had to walk. Scaling tests compare this count across input sizes
+ * instead of timing the scan, because a count is the same on an idle host, a
+ * loaded one, and under coverage instrumentation.
+ */
+const scanWork = { units: 0 };
+
+/** Test seam for the scanner work counter. */
+export const __sourceSpanScanInternals = {
+  workUnits: (): number => scanWork.units,
+};
+
 function mapGet<K, V>(map: ReadonlyMap<K, V>, key: K): V | undefined {
   return ReflectApply(MapPrototypeGet, map, [key]) as V | undefined;
 }
@@ -200,30 +270,40 @@ function stringStartsWith(value: string, search: string, position?: number): boo
 }
 
 function stringIncludes(value: string, search: string): boolean {
+  scanWork.units += value.length;
   return ReflectApply(StringPrototypeIncludes, value, [search]) as boolean;
 }
 
 function stringIndexOf(value: string, search: string, position?: number): number {
-  return ReflectApply(StringPrototypeIndexOf, value, [search, position]) as number;
+  const found = ReflectApply(StringPrototypeIndexOf, value, [search, position]) as number;
+  scanWork.units += MathMax(0, (found < 0 ? value.length : found) - (position ?? 0));
+  return found;
 }
 
 function stringLastIndexOf(value: string, search: string, position?: number): number {
-  return ReflectApply(StringPrototypeLastIndexOf, value, [search, position]) as number;
+  const found = ReflectApply(StringPrototypeLastIndexOf, value, [search, position]) as number;
+  scanWork.units += MathMax(0, (position ?? value.length) - found);
+  return found;
 }
 
 function stringSlice(value: string, start: number, end?: number): string {
-  return ReflectApply(StringPrototypeSlice, value, [start, end]) as string;
+  const slice = ReflectApply(StringPrototypeSlice, value, [start, end]) as string;
+  scanWork.units += slice.length;
+  return slice;
 }
 
 function stringTrim(value: string): string {
+  scanWork.units += value.length;
   return ReflectApply(StringPrototypeTrim, value, []) as string;
 }
 
 function stringTrimStart(value: string): string {
+  scanWork.units += value.length;
   return ReflectApply(StringPrototypeTrimStart, value, []) as string;
 }
 
 function regexpTest(pattern: RegExp, value: string): boolean {
+  scanWork.units += value.length;
   return ReflectApply(RegExpPrototypeExec, pattern, [value]) !== null;
 }
 
@@ -231,8 +311,10 @@ function regexpReplaceAll(pattern: RegExp, value: string, replacement: string): 
   let result = "";
   let cursor = 0;
   pattern.lastIndex = 0;
+  scanWork.units += value.length;
   try {
     for (;;) {
+      scanWork.units++;
       const match = ReflectApply(RegExpPrototypeExec, pattern, [value]) as RegExpExecArray | null;
       if (match === null) return result + stringSlice(value, cursor);
       result += stringSlice(value, cursor, match.index) + replacement;
@@ -278,6 +360,7 @@ export function replaceSourceSpans(
   // second would be applied to already-mutated text while `expected` is still
   // validated against the original `source`, silently producing garbled output.
   for (let i = 0; i + 1 < sorted.length; i++) {
+    scanWork.units++;
     const later = sorted[i]!; // larger start (rightmost)
     const earlier = sorted[i + 1]!; // smaller start
     if (earlier.end > later.start) {
@@ -288,6 +371,7 @@ export function replaceSourceSpans(
   }
 
   for (const { start, end, replacement, expected } of primordialArrayValues(sorted)) {
+    scanWork.units++;
     if (start < 0 || end < start || end > source.length) {
       throw new RangeError(`Invalid source replacement span: ${start}-${end}`);
     }
@@ -348,7 +432,10 @@ function identifierEscapeCodePoint(source: string, start: number): {
 
   if (source[start + 2] === "{") {
     let cursor = start + 3;
-    while (isHexDigit(source[cursor])) cursor++;
+    while (isHexDigit(source[cursor])) {
+      scanWork.units++;
+      cursor++;
+    }
     if (cursor === start + 3 || source[cursor] !== "}") return undefined;
 
     const codePoint = NumberParseInt(stringSlice(source, start + 3, cursor), 16);
@@ -359,6 +446,7 @@ function identifierEscapeCodePoint(source: string, start: number): {
   }
 
   for (let offset = 2; offset < 6; offset++) {
+    scanWork.units++;
     if (!isHexDigit(source[start + offset])) return undefined;
   }
   return {
@@ -384,7 +472,10 @@ function identifierEscapeStartEndingAt(source: string, end: number): number | un
 
   if (source[end - 1] !== "}") return undefined;
   let cursor = end - 2;
-  while (cursor >= 0 && isHexDigit(source[cursor])) cursor--;
+  while (cursor >= 0 && isHexDigit(source[cursor])) {
+    scanWork.units++;
+    cursor--;
+  }
   if (source[cursor] !== "{" || source[cursor - 1] !== "u" || source[cursor - 2] !== "\\") {
     return undefined;
   }
@@ -409,7 +500,10 @@ function isIdentifierBoundaryAfter(source: string, index: number): boolean {
 
 function skipLineComment(source: string, index: number): number {
   let cursor = index + 2;
-  while (cursor < source.length && !isLineTerminator(source[cursor]!)) cursor++;
+  while (cursor < source.length && !isLineTerminator(source[cursor]!)) {
+    scanWork.units++;
+    cursor++;
+  }
   if (cursor >= source.length) return source.length;
   return source[cursor] === "\r" && source[cursor + 1] === "\n" ? cursor + 2 : cursor + 1;
 }
@@ -443,6 +537,7 @@ function skipIgnored(source: string, index: number): number {
   if (char === '"' || char === "'" || char === "`") {
     let cursor = index + 1;
     while (cursor < source.length) {
+      scanWork.units++;
       if (source[cursor] === "\\") {
         cursor += 2;
         continue;
@@ -458,12 +553,16 @@ function skipIgnored(source: string, index: number): number {
 
 function skipWhitespace(source: string, index: number): number {
   let cursor = index;
-  while (regexpTest(/\s/, source[cursor] ?? "")) cursor++;
+  while (regexpTest(/\s/, source[cursor] ?? "")) {
+    scanWork.units++;
+    cursor++;
+  }
   return cursor;
 }
 
 function hasLineTerminatorBetween(source: string, start: number, end: number): boolean {
   for (let cursor = start; cursor < end; cursor++) {
+    scanWork.units++;
     if (isLineTerminator(source[cursor]!)) return true;
   }
   return false;
@@ -476,6 +575,7 @@ function skipWhitespaceAndComments(source: string, index: number): number {
   let cursor = index;
 
   while (cursor < source.length) {
+    scanWork.units++;
     const afterWhitespace = skipWhitespace(source, cursor);
     const char = source[afterWhitespace];
     const next = source[afterWhitespace + 1];
@@ -492,6 +592,7 @@ function skipWhitespaceAndComments(source: string, index: number): number {
 function nextStatementCursor(source: string, index: number): number {
   let cursor = index;
   while (cursor < source.length) {
+    scanWork.units++;
     if (source[cursor] === ";") return cursor + 1;
     if (isLineTerminator(source[cursor]!)) {
       return source[cursor] === "\r" && source[cursor + 1] === "\n" ? cursor + 2 : cursor + 1;
@@ -513,6 +614,7 @@ function hexDigitValue(char: string | undefined): number {
 function decodeHexEscape(source: string, start: number, length: number): number | null {
   let value = 0;
   for (let offset = 0; offset < length; offset++) {
+    scanWork.units++;
     const digit = hexDigitValue(source[start + offset]);
     if (digit === -1) return null;
     value = value * 16 + digit;
@@ -561,6 +663,7 @@ function appendUnicodeLiteralEscape(
     let value = 0;
     let digitCount = 0;
     while (escapeEnd < end && source[escapeEnd] !== "}") {
+      scanWork.units++;
       const digit = hexDigitValue(source[escapeEnd]);
       if (digit === -1) invalidEscapedSpecifier();
       value = value * 16 + digit;
@@ -641,6 +744,7 @@ function decodeLiteralContents(
 ): string {
   const state: LiteralDecodeState = { result: "", cursor: start };
   while (state.cursor < end) {
+    scanWork.units++;
     const char = source[state.cursor]!;
     if (char !== "\\") {
       appendLiteralCharacter(source, char, allowLineTerminators, state);
@@ -660,6 +764,7 @@ function readQuotedSpecifier(
 
   let cursor = quoteIndex + 1;
   while (cursor < source.length) {
+    scanWork.units++;
     if (source[cursor] === "\\") {
       cursor += 2;
       continue;
@@ -687,6 +792,7 @@ function readLiteralSpecifier(
 
   let cursor = literalIndex + 1;
   while (cursor < source.length) {
+    scanWork.units++;
     if (source[cursor] === "\\") {
       cursor += 2;
       continue;
@@ -715,6 +821,7 @@ function skipFullTemplateLiteral(
   let cursor = templateIndex + 1;
 
   while (cursor < source.length) {
+    scanWork.units++;
     if (source[cursor] === "\\") {
       cursor += 2;
       continue;
@@ -737,7 +844,10 @@ function skipFullTemplateLiteral(
 
 function previousSignificantIndex(source: string, index: number): number {
   let cursor = index - 1;
-  while (cursor >= 0 && regexpTest(/\s/, source[cursor] ?? "")) cursor--;
+  while (cursor >= 0 && regexpTest(/\s/, source[cursor] ?? "")) {
+    scanWork.units++;
+    cursor--;
+  }
   return cursor;
 }
 
@@ -763,7 +873,10 @@ let lineCommentScan: LineCommentScan | null = null;
 
 function startLineCommentScan(source: string, index: number): LineCommentScan {
   let lineStart = index;
-  while (lineStart > 0 && !isLineTerminator(source[lineStart - 1] ?? "")) lineStart--;
+  while (lineStart > 0 && !isLineTerminator(source[lineStart - 1] ?? "")) {
+    scanWork.units++;
+    lineStart--;
+  }
   return { source, lineStart, scannedTo: lineStart, quote: null, commentStart: null };
 }
 
@@ -781,6 +894,7 @@ function advanceLineCommentScan(scan: LineCommentScan, index: number): void {
   let cursor = scan.scannedTo;
   const end = MathMin(index, source.length - 1);
   while (cursor <= end) {
+    scanWork.units++;
     const char = source[cursor]!;
     if (isLineTerminator(char)) {
       scan.lineStart = cursor + 1;
@@ -825,6 +939,7 @@ function previousSignificantIndexBeforeIgnored(source: string, index: number): n
   let cursor = index;
 
   while (cursor >= 0) {
+    scanWork.units++;
     cursor = previousSignificantIndex(source, cursor);
     if (cursor < 0) return cursor;
 
@@ -855,7 +970,10 @@ function keywordBefore(
 ): string | null {
   const end = previousTokenIndex + 1;
   let start = end;
-  while (start > 0 && isIdentifierPartAt(source, start - 1)) start--;
+  while (start > 0 && isIdentifierPartAt(source, start - 1)) {
+    scanWork.units++;
+    start--;
+  }
   if (start === end) return null;
   return stringSlice(source, start, end);
 }
@@ -879,7 +997,10 @@ export function isMemberNameBefore(
 ): boolean {
   const end = previousTokenIndex + 1;
   let start = end;
-  while (start > 0 && isIdentifierPartAt(source, start - 1)) start--;
+  while (start > 0 && isIdentifierPartAt(source, start - 1)) {
+    scanWork.units++;
+    start--;
+  }
   if (start === end) return false;
 
   const immediateBefore = previousSignificantIndex(source, start);
@@ -917,7 +1038,10 @@ function restrictedStatementKeywordBeforeLabel(
 ): "break" | "continue" | null {
   const labelEnd = previousTokenIndex + 1;
   let labelStart = labelEnd;
-  while (labelStart > rangeStart && isIdentifierPartAt(source, labelStart - 1)) labelStart--;
+  while (labelStart > rangeStart && isIdentifierPartAt(source, labelStart - 1)) {
+    scanWork.units++;
+    labelStart--;
+  }
   if (labelStart === labelEnd) return null;
 
   const beforeLabel = previousSignificantIndexBeforeIgnored(source, labelStart);
@@ -984,10 +1108,52 @@ function normalizedDeclarationPrefix(source: string, start: number, end: number)
   return regexpReplaceAll(COMMENT_PATTERN, stringTrimStart(stringSlice(source, start, end)), " ");
 }
 
+/** Whether `pattern` (sticky) matches `source` at `position`. */
+function regexpMatchesAt(pattern: RegExp, source: string, position: number): boolean {
+  pattern.lastIndex = position;
+  try {
+    const match = ReflectApply(RegExpPrototypeExec, pattern, [source]) as RegExpExecArray | null;
+    scanWork.units += 1 + (match === null ? 0 : match[0].length);
+    return match !== null;
+  } finally {
+    pattern.lastIndex = 0;
+  }
+}
+
+/**
+ * Whether the statement prefix `[start, end)` matches `shape`. Each brace of
+ * a statement asks this with the same `start`, so whether the statement opens
+ * with a declaration head at all is decided once and cached in the
+ * `StatementIndex`. Only statements with that head pay for normalizing and
+ * matching their prefix.
+ */
+function isDeclarationPrefix(
+  source: string,
+  start: number,
+  end: number,
+  shape: DeclarationPrefixShape,
+): boolean {
+  const index = statementIndexFor(source, end - 1);
+  let heads = mapGet(index.declarationHeads, shape);
+  if (heads === undefined) {
+    heads = new IntrinsicMap<number, boolean>();
+    mapSet(index.declarationHeads, shape, heads);
+  }
+  let hasHead = mapGet(heads, start);
+  if (hasHead === undefined) {
+    hasHead = regexpMatchesAt(shape.head, source, start);
+    mapSet(heads, start, hasHead);
+  }
+  if (!hasHead) return false;
+
+  return regexpTest(shape.prefix, normalizedDeclarationPrefix(source, start, end));
+}
+
 function statementSeparatorStartBefore(source: string, index: number): number {
   // Stop at the nearest boundary instead of searching the entire prefix for
   // each separator kind, which is quadratic when a kind never occurs.
   for (let cursor = index - 1; cursor >= 0; cursor--) {
+    scanWork.units++;
     const char = source[cursor];
     if (char === ";" || char === "{" || char === "}") return cursor + 1;
   }
@@ -1068,37 +1234,45 @@ function retreatDelimiterDepth(depth: DelimiterDepth, char: string | undefined):
   }
 }
 
+/**
+ * Start of the declaration statement holding `index`: one past the nearest
+ * `;` or `{` before it with no unclosed `)`, `}` or `]` in between, moved
+ * forward to the last line that starts with one of `keywords` after an ASI
+ * boundary. Both parts come from the per-source `StatementIndex`, so the many
+ * braces of one long statement share the work instead of each walking back
+ * through the statement.
+ */
 function balancedDeclarationStatementStartBefore(
   source: string,
   index: number,
   keywords: readonly string[],
 ): number {
-  let cursor = index - 1;
-  const depth: DelimiterDepth = { paren: 0, brace: 0, bracket: 0 };
-
-  while (cursor >= 0) {
-    const char = source[cursor];
-    if (!retreatDelimiterDepth(depth, char) && atDelimiterTopLevel(depth)) {
-      if (char === ";" || char === "{" || char === "}") {
-        const separatorStart = cursor + 1;
-        return declarationAsiBoundaryBefore(source, separatorStart, index, keywords) ??
-          separatorStart;
-      }
-    }
-
-    cursor--;
-  }
-
-  return declarationAsiBoundaryBefore(source, 0, index, keywords) ?? 0;
+  const separatorStart = balancedSeparatorStartBefore(source, index);
+  return cachedDeclarationAsiBoundaryBefore(source, separatorStart, index, keywords) ??
+    separatorStart;
 }
 
 function classDeclarationStatementStartBefore(source: string, index: number): number {
-  return balancedDeclarationStatementStartBefore(source, index, [
-    "class",
-    "declare",
-    "export",
-  ]);
+  return balancedDeclarationStatementStartBefore(source, index, CLASS_DECLARATION_KEYWORDS);
 }
+
+const TYPESCRIPT_FUNCTION_DECLARATION_KEYWORDS: readonly string[] = [
+  "async",
+  "export",
+  "function",
+];
+const CLASS_DECLARATION_KEYWORDS: readonly string[] = ["class", "declare", "export"];
+const TYPESCRIPT_DECLARATION_KEYWORDS: readonly string[] = [
+  "const",
+  "declare",
+  "enum",
+  "export",
+  "interface",
+  "module",
+  "namespace",
+];
+const TYPE_ALIAS_DECLARATION_KEYWORDS: readonly string[] = ["export", "type"];
+const AMBIENT_DECLARATION_KEYWORDS: readonly string[] = ["declare", "export"];
 
 function startsWithDeclarationKeywordAt(
   source: string,
@@ -1106,6 +1280,7 @@ function startsWithDeclarationKeywordAt(
   keywords: readonly string[],
 ): boolean {
   for (const keyword of primordialArrayValues(keywords)) {
+    scanWork.units++;
     if (
       stringStartsWith(source, keyword, index) &&
       !isIdentifierBoundaryBefore(source, index) &&
@@ -1115,6 +1290,257 @@ function startsWithDeclarationKeywordAt(
   return false;
 }
 
+/**
+ * Keywords whose bounded occurrences the statement scan indexes. Declaration
+ * checks pass subsets of this list.
+ */
+const INDEXED_DECLARATION_KEYWORDS: readonly string[] = [
+  "async",
+  "class",
+  "const",
+  "declare",
+  "enum",
+  "export",
+  "function",
+  "interface",
+  "module",
+  "namespace",
+  "type",
+];
+
+/**
+ * Forward index of the `;` characters and declaration keywords in the most
+ * recently scanned source. Every `{` asks whether it opens a declaration
+ * block, and each of those checks used to search back to the previous `;`
+ * and re-read the statement prefix for keywords. Inside one long statement
+ * with many braces (an unterminated JSX-like line, say) that is quadratic.
+ * The index grows once over the source, and each check becomes a binary
+ * search, so the scan stays linear while the queries move forward.
+ */
+interface StatementIndex {
+  source: string;
+  /** First position not yet indexed. */
+  scannedTo: number;
+  /** Positions of every `;` in `[0, scannedTo)`, ascending. */
+  semicolons: number[];
+  /** Start positions of bounded keyword occurrences in `[0, scannedTo)`, ascending. */
+  keywords: Map<string, number[]>;
+  /** Positions of the `(`, `{` and `[` in `[0, scannedTo)` that no closer has matched yet. */
+  unclosedParens: number[];
+  unclosedBraces: number[];
+  unclosedBrackets: number[];
+  /**
+   * The `;` and `{` positions in `[0, scannedTo)` with no unclosed closer
+   * after them, ascending. A closer removes every candidate from its opener
+   * on, and a closer with no opener removes them all, so each position joins
+   * and leaves at most once.
+   */
+  separatorCandidates: number[];
+  /**
+   * For each indexed position `p`, one past the last separator candidate at
+   * or before `p`, or 0 when there is none: the balanced statement start of a
+   * token at `p + 1`.
+   */
+  balancedSeparatorStarts: Int32Array;
+  /** Resumable ASI-boundary scans, by keyword list and then by statement start. */
+  asiScans: Map<readonly string[], Map<number, AsiBoundaryScan>>;
+  /** Whether a declaration prefix can start at a statement start, by shape. */
+  declarationHeads: Map<DeclarationPrefixShape, Map<number, boolean>>;
+}
+
+let statementIndex: StatementIndex | null = null;
+
+function statementIndexFor(source: string, through: number): StatementIndex {
+  let index = statementIndex;
+  if (index?.source !== source) {
+    const keywords = new IntrinsicMap<string, number[]>();
+    for (const keyword of primordialArrayValues(INDEXED_DECLARATION_KEYWORDS)) {
+      mapSet(keywords, keyword, []);
+    }
+    index = {
+      source,
+      scannedTo: 0,
+      semicolons: [],
+      keywords,
+      unclosedParens: [],
+      unclosedBraces: [],
+      unclosedBrackets: [],
+      separatorCandidates: [],
+      balancedSeparatorStarts: new IntrinsicInt32Array(source.length),
+      asiScans: new IntrinsicMap(),
+      declarationHeads: new IntrinsicMap(),
+    };
+    statementIndex = index;
+  }
+
+  const end = MathMin(through, source.length - 1);
+  let cursor = index.scannedTo;
+  while (cursor <= end) {
+    scanWork.units++;
+    const char = source[cursor];
+    if (char === ";") {
+      primordialArrayPush(index.semicolons, cursor);
+    } else if (
+      char !== undefined && char >= "a" && char <= "z" &&
+      !isIdentifierBoundaryBefore(source, cursor)
+    ) {
+      for (const keyword of primordialArrayValues(INDEXED_DECLARATION_KEYWORDS)) {
+        scanWork.units++;
+        if (
+          stringStartsWith(source, keyword, cursor) &&
+          !isIdentifierBoundaryAfter(source, cursor + keyword.length)
+        ) {
+          primordialArrayPush(mapGet(index.keywords, keyword)!, cursor);
+          break;
+        }
+      }
+    }
+    advanceSeparatorCandidates(index, char, cursor);
+    const candidates = index.separatorCandidates;
+    index.balancedSeparatorStarts[cursor] = candidates.length === 0
+      ? 0
+      : candidates[candidates.length - 1]! + 1;
+    cursor++;
+  }
+  if (cursor > index.scannedTo) index.scannedTo = cursor;
+  return index;
+}
+
+/**
+ * Track the balanced statement separators as `char` at `cursor` joins the
+ * index. This is the forward form of walking back from a token while counting
+ * closers per delimiter kind and stopping at a `;` or `{` with every count at
+ * zero: a candidate survives exactly while no closer after it reaches back
+ * past it.
+ */
+function advanceSeparatorCandidates(
+  index: StatementIndex,
+  char: string | undefined,
+  cursor: number,
+) {
+  const candidates = index.separatorCandidates;
+  let openers: number[];
+  switch (char) {
+    case ";":
+      primordialArrayPush(candidates, cursor);
+      return;
+    case "{":
+      primordialArrayPush(index.unclosedBraces, cursor);
+      primordialArrayPush(candidates, cursor);
+      return;
+    case "(":
+      primordialArrayPush(index.unclosedParens, cursor);
+      return;
+    case "[":
+      primordialArrayPush(index.unclosedBrackets, cursor);
+      return;
+    case ")":
+      openers = index.unclosedParens;
+      break;
+    case "}":
+      openers = index.unclosedBraces;
+      break;
+    case "]":
+      openers = index.unclosedBrackets;
+      break;
+    default:
+      return;
+  }
+
+  // An unmatched closer stays unclosed for every later token, so no
+  // separator before it can start their statement.
+  const opener = openers.length === 0 ? -1 : primordialArrayPop(openers)!;
+  while (candidates.length > 0 && candidates[candidates.length - 1]! >= opener) {
+    scanWork.units++;
+    primordialArrayPop(candidates);
+  }
+}
+
+/** One past the nearest balanced `;` or `{` before `index`, or 0. */
+function balancedSeparatorStartBefore(source: string, index: number): number {
+  if (index <= 0) return 0;
+  const position = MathMin(index, source.length) - 1;
+  return statementIndexFor(source, position).balancedSeparatorStarts[position]!;
+}
+
+/**
+ * A `declarationAsiBoundaryBefore` scan from one statement start that later
+ * queries with a larger end resume. The cursor path from a start does not
+ * depend on the end, so the boundaries found so far stay valid.
+ */
+interface AsiBoundaryScan {
+  cursor: number;
+  /** Declaration starts after each qualifying line break, non-decreasing. */
+  boundaries: number[];
+}
+
+function cachedDeclarationAsiBoundaryBefore(
+  source: string,
+  start: number,
+  end: number,
+  keywords: readonly string[],
+): number | null {
+  const index = statementIndexFor(source, end - 1);
+  let scans = mapGet(index.asiScans, keywords);
+  if (scans === undefined) {
+    scans = new IntrinsicMap<number, AsiBoundaryScan>();
+    mapSet(index.asiScans, keywords, scans);
+  }
+  let scan = mapGet(scans, start);
+  if (scan === undefined) {
+    scan = { cursor: start, boundaries: [] };
+    mapSet(scans, start, scan);
+  }
+
+  let cursor = scan.cursor;
+  while (cursor < end) {
+    scanWork.units++;
+    const char = source[cursor];
+    if (char !== undefined && isLineTerminator(char)) {
+      const afterLine = char === "\r" && source[cursor + 1] === "\n" ? cursor + 2 : cursor + 1;
+      const previousTokenIndex = previousSignificantIndexBeforeIgnored(source, cursor);
+      const declarationStart = skipWhitespaceAndComments(source, afterLine);
+      if (
+        previousTokenIndex >= start &&
+        canEndStatementBeforeLineTerminator(source, previousTokenIndex) &&
+        startsWithDeclarationKeywordAt(source, declarationStart, keywords)
+      ) {
+        primordialArrayPush(scan.boundaries, declarationStart);
+      }
+      cursor = afterLine;
+      continue;
+    }
+
+    const skipped = skipIgnored(source, cursor);
+    cursor = skipped !== cursor ? skipped : cursor + 1;
+  }
+  if (cursor > scan.cursor) scan.cursor = cursor;
+
+  // A boundary counts only when its declaration starts before `end`.
+  const boundary = lastPositionAtMost(scan.boundaries, end - 1);
+  return boundary < 0 ? null : boundary;
+}
+
+/** The last entry of the ascending `positions` that is at most `limit`, or -1. */
+function lastPositionAtMost(positions: readonly number[], limit: number): number {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    scanWork.units++;
+    const middle = MathFloor((low + high) / 2);
+    if (positions[middle]! <= limit) low = middle + 1;
+    else high = middle;
+  }
+  return low === 0 ? -1 : positions[low - 1]!;
+}
+
+/** Start of the statement holding `index`: one past the last `;` before it. */
+function semicolonStatementStartBefore(source: string, index: number): number {
+  // Matches `source.lastIndexOf(";", index - 1)`, which clamps a negative position to 0.
+  const position = MathMax(0, index - 1);
+  return lastPositionAtMost(statementIndexFor(source, position).semicolons, position) + 1;
+}
+
 function hasDeclarationKeywordBefore(
   source: string,
   start: number,
@@ -1122,15 +1548,28 @@ function hasDeclarationKeywordBefore(
   keywords: readonly string[],
 ): boolean {
   for (const keyword of primordialArrayValues(keywords)) {
-    let index = stringIndexOf(source, keyword, start);
-    while (index >= 0 && index < end) {
+    scanWork.units++;
+    if (ReflectApply(ArrayPrototypeIncludes, INDEXED_DECLARATION_KEYWORDS, [keyword])) {
+      // A keyword occurrence counts when it starts in `[start, end)`.
+      const positions = mapGet(statementIndexFor(source, end - 1).keywords, keyword)!;
+      if (lastPositionAtMost(positions, end - 1) >= start) return true;
+      continue;
+    }
+    // Search a window that ends where a match may last start. Searching the
+    // whole source walks to its end whenever the keyword is absent, which is
+    // quadratic across the statements of a large module.
+    const window = stringSlice(source, start, end + keyword.length - 1);
+    let offset = stringIndexOf(window, keyword);
+    while (offset >= 0) {
+      scanWork.units++;
+      const index = start + offset;
       if (
         !isIdentifierBoundaryBefore(source, index) &&
         !isIdentifierBoundaryAfter(source, index + keyword.length)
       ) {
         return true;
       }
-      index = stringIndexOf(source, keyword, index + keyword.length);
+      offset = stringIndexOf(window, keyword, offset + keyword.length);
     }
   }
   return false;
@@ -1146,6 +1585,7 @@ function declarationAsiBoundaryBefore(
   let cursor = start;
 
   while (cursor < end) {
+    scanWork.units++;
     const char = source[cursor];
     if (char !== undefined && isLineTerminator(char)) {
       const afterLine = char === "\r" && source[cursor + 1] === "\n" ? cursor + 2 : cursor + 1;
@@ -1205,24 +1645,19 @@ function isTypeScriptFunctionDeclarationBlockOpenBrace(
     return false;
   }
 
-  const separatorStart = stringLastIndexOf(source, ";", index - 1) + 1;
-  if (
-    !hasDeclarationKeywordBefore(source, separatorStart, index, [
-      "async",
-      "export",
-      "function",
-    ])
-  ) {
+  const keywords = TYPESCRIPT_FUNCTION_DECLARATION_KEYWORDS;
+  const separatorStart = semicolonStatementStartBefore(source, index);
+  if (!hasDeclarationKeywordBefore(source, separatorStart, index, keywords)) {
     return false;
   }
 
-  const declarationStart = balancedDeclarationStatementStartBefore(source, index, [
-    "async",
-    "export",
-    "function",
-  ]);
-  const prefix = normalizedDeclarationPrefix(source, declarationStart, index);
-  return regexpTest(TYPESCRIPT_FUNCTION_DECLARATION_PREFIX_PATTERN, prefix);
+  const declarationStart = balancedDeclarationStatementStartBefore(source, index, keywords);
+  return isDeclarationPrefix(
+    source,
+    declarationStart,
+    index,
+    TYPESCRIPT_FUNCTION_DECLARATION_SHAPE,
+  );
 }
 
 function isClassDeclarationBlockOpenBrace(
@@ -1242,7 +1677,7 @@ function isClassDeclarationBlockOpenBrace(
     return false;
   }
 
-  const separatorStart = stringLastIndexOf(source, ";", index - 1) + 1;
+  const separatorStart = semicolonStatementStartBefore(source, index);
   if (!hasDeclarationKeywordBefore(source, separatorStart, index, ["class", "export"])) {
     return false;
   }
@@ -1250,8 +1685,7 @@ function isClassDeclarationBlockOpenBrace(
   const declarationStart = classDeclarationStatementStartBefore(source, index);
   if (currentParen !== undefined && currentParen.index >= declarationStart) return false;
 
-  const prefix = normalizedDeclarationPrefix(source, declarationStart, index);
-  return regexpTest(CLASS_DECLARATION_PREFIX_PATTERN, prefix);
+  return isDeclarationPrefix(source, declarationStart, index, CLASS_DECLARATION_SHAPE);
 }
 
 function isTypeScriptDeclarationBlockOpenBrace(
@@ -1270,28 +1704,20 @@ function isTypeScriptDeclarationBlockOpenBrace(
     return false;
   }
 
-  const keywords = [
-    "const",
-    "declare",
-    "enum",
-    "export",
-    "interface",
-    "module",
-    "namespace",
-  ];
-  const separatorStart = stringLastIndexOf(source, ";", index - 1) + 1;
+  const keywords = TYPESCRIPT_DECLARATION_KEYWORDS;
+  const separatorStart = semicolonStatementStartBefore(source, index);
   if (!hasDeclarationKeywordBefore(source, separatorStart, index, keywords)) {
     return false;
   }
 
   const declarationStart = balancedDeclarationStatementStartBefore(source, index, keywords);
-  const prefix = normalizedDeclarationPrefix(source, declarationStart, index);
-  return regexpTest(TYPESCRIPT_DECLARATION_PREFIX_PATTERN, prefix);
+  return isDeclarationPrefix(source, declarationStart, index, TYPESCRIPT_DECLARATION_SHAPE);
 }
 
 function identifierStartBefore(source: string, end: number, rangeStart: number): number {
   let start = end;
   while (start > rangeStart) {
+    scanWork.units++;
     const escapeStart = identifierEscapeStartEndingAt(source, start);
     if (escapeStart !== undefined && escapeStart >= rangeStart) {
       start = escapeStart;
@@ -1319,6 +1745,7 @@ function switchClauseStartBeforeColon(
   const depth: DelimiterDepth = { paren: 0, brace: 0, bracket: 0 };
 
   while (cursor < colonIndex) {
+    scanWork.units++;
     const skipped = skipIgnored(source, cursor);
     if (skipped !== cursor) {
       cursor = skipped;
@@ -1406,10 +1833,11 @@ function isTypeAliasDeclarationBeforeRegex(
     return false;
   }
 
-  const declarationStart = balancedDeclarationStatementStartBefore(source, regexIndex, [
-    "export",
-    "type",
-  ]);
+  const declarationStart = balancedDeclarationStatementStartBefore(
+    source,
+    regexIndex,
+    TYPE_ALIAS_DECLARATION_KEYWORDS,
+  );
   if (declarationStart < rangeStart) return false;
 
   const prefix = normalizedDeclarationPrefix(source, declarationStart, regexIndex);
@@ -1434,10 +1862,11 @@ function isTypeScriptAmbientDeclarationBeforeRegex(
     return false;
   }
 
-  const declarationStart = balancedDeclarationStatementStartBefore(source, regexIndex, [
-    "declare",
-    "export",
-  ]);
+  const declarationStart = balancedDeclarationStatementStartBefore(
+    source,
+    regexIndex,
+    AMBIENT_DECLARATION_KEYWORDS,
+  );
   if (declarationStart < rangeStart) return false;
 
   const prefix = normalizedDeclarationPrefix(source, declarationStart, regexIndex);
@@ -1446,6 +1875,7 @@ function isTypeScriptAmbientDeclarationBeforeRegex(
 
 function isCompletedRegexLiteralEnd(source: string, endIndex: number): boolean {
   for (let start = endIndex - 1; start >= 0; start--) {
+    scanWork.units++;
     if (source[start] !== "/") continue;
     const before = previousSignificantIndexBeforeIgnored(source, start);
     const beforeChar = source[before];
@@ -1600,6 +2030,7 @@ function isForOfKeywordBefore(
   const keywordEnd = previousTokenIndex + 1;
   let keywordStart = keywordEnd;
   while (keywordStart > rangeStart && regexpTest(/[A-Za-z_$]/, source[keywordStart - 1] ?? "")) {
+    scanWork.units++;
     keywordStart--;
   }
   if (stringSlice(source, keywordStart, keywordEnd) !== "of") return false;
@@ -1665,6 +2096,7 @@ function createModuleDeclarationTracker(
 
   return (end: number) => {
     while (cursor <= end) {
+      scanWork.units++;
       const skipped = skipIgnored(source, cursor);
       if (skipped !== cursor) {
         atStatementStart = ignoredTextEndsStatement(source, cursor, skipped);
@@ -1781,6 +2213,7 @@ function isCompletedTypeArgumentListBefore(
   let sawTypeContent = false;
 
   while (cursor >= rangeStart) {
+    scanWork.units++;
     const char = source[cursor];
 
     if (retreatDelimiterDepth(depth, char)) {
@@ -1929,6 +2362,7 @@ function skipRegexLiteral(source: string, regexIndex: number): number {
   let inCharacterClass = false;
 
   while (cursor < source.length) {
+    scanWork.units++;
     const char = source[cursor];
 
     if (char === "\\") {
@@ -1950,7 +2384,10 @@ function skipRegexLiteral(source: string, regexIndex: number): number {
 
     if (char === "/" && !inCharacterClass) {
       cursor++;
-      while (regexpTest(/[A-Za-z]/, source[cursor] ?? "")) cursor++;
+      while (regexpTest(/[A-Za-z]/, source[cursor] ?? "")) {
+        scanWork.units++;
+        cursor++;
+      }
       return cursor;
     }
 
@@ -1979,6 +2416,7 @@ function rawJsxTagName(source: string, index: number): { name: string | null; en
 
   let cursor = index;
   while (cursor < source.length) {
+    scanWork.units++;
     const char = source[cursor];
     if (
       char === "." ||
@@ -2001,6 +2439,7 @@ function findParenEnd(source: string, index: number): number | null {
   let depth = 1;
 
   while (cursor < source.length) {
+    scanWork.units++;
     const skipped = skipIgnored(source, cursor);
     if (skipped !== cursor) {
       cursor = skipped;
@@ -2035,6 +2474,7 @@ function cachedStatementEndBefore(
   let low = 0;
   let high = rangeIndex;
   while (low <= high) {
+    scanWork.units++;
     const mid = MathFloor((low + high) / 2);
     const range = ranges[mid]!;
     if (start < range.start) high = mid - 1;
@@ -2053,7 +2493,10 @@ function cachedStatementEndAtOrAfter(
   rangeIndex: number,
   cache: RawJsxLookaheadCache,
 ): number | undefined {
-  while (rangeIndex < ranges.length && start >= ranges[rangeIndex]!.end) rangeIndex++;
+  while (rangeIndex < ranges.length && start >= ranges[rangeIndex]!.end) {
+    scanWork.units++;
+    rangeIndex++;
+  }
   if (
     rangeIndex < ranges.length &&
     start >= ranges[rangeIndex]!.start &&
@@ -2121,6 +2564,7 @@ function indexRawJsxClosingTags(
   const tags = new IntrinsicMap<string, number[]>();
   let closing = stringIndexOf(source, "<", start);
   while (closing >= 0 && closing < statementEnd) {
+    scanWork.units++;
     if (source[closing + 1] === "/") {
       const tag = rawJsxTagName(source, closing + 2);
       const afterName = source[tag.end];
@@ -2144,7 +2588,10 @@ function indexRawJsxClosingTags(
 function identifierAt(source: string, index: number): string | null {
   if (!isIdentifierStartAt(source, index)) return null;
   let cursor = index + 1;
-  while (cursor < source.length && isIdentifierPartAt(source, cursor)) cursor++;
+  while (cursor < source.length && isIdentifierPartAt(source, cursor)) {
+    scanWork.units++;
+    cursor++;
+  }
   return stringSlice(source, index, cursor);
 }
 
@@ -2183,6 +2630,7 @@ function hasRawJsxClosingTagAcrossText(
   let cursor = start;
 
   while (cursor < limit) {
+    scanWork.units++;
     const char = source[cursor];
     if (char === "<") return isNamedRawJsxClosingTagAt(source, cursor, name);
 
@@ -2206,6 +2654,7 @@ function hasPositionAtOrAfter(positions: readonly number[], start: number): bool
   let low = 0;
   let high = positions.length;
   while (low < high) {
+    scanWork.units++;
     const mid = MathFloor((low + high) / 2);
     if (positions[mid]! < start) low = mid + 1;
     else high = mid;
@@ -2279,6 +2728,7 @@ function readRawJsxAttributes(
   const state: RawJsxAttributeCursor = { cursor: nameStart, quote: null };
   const expressionRanges: RawJsxTagSkip["expressionRanges"] = [];
   while (state.cursor < source.length) {
+    scanWork.units++;
     const char = source[state.cursor];
     if (advanceRawJsxAttributeQuote(char, state)) continue;
     if (char === "{") {
@@ -2339,11 +2789,17 @@ function skipRawJsxTag(
 }
 
 function skipRawJsxText(source: string, index: number): number {
-  const nextTag = stringIndexOf(source, "<", index);
-  const nextExpression = stringIndexOf(source, "{", index);
-  if (nextTag === -1) return nextExpression === -1 ? source.length : nextExpression;
-  if (nextExpression === -1) return nextTag;
-  return MathMin(nextTag, nextExpression);
+  // Stop at whichever delimiter comes first. Searching for each one separately
+  // walks to the end of the source whenever the other is the only one left,
+  // which is quadratic across the text runs of a large module.
+  let cursor = index;
+  while (cursor < source.length) {
+    scanWork.units++;
+    const char = source[cursor];
+    if (char === "<" || char === "{") return cursor;
+    cursor++;
+  }
+  return source.length;
 }
 
 function skipExpressionIgnored(
@@ -2676,6 +3132,7 @@ function findTemplateExpressionEnd(
   };
 
   while (state.cursor < source.length) {
+    scanWork.units++;
     const jsxTag = rawJsxTagAtCursor(source, state);
     if (jsxTag !== null) {
       advancePastRawJsxTag(jsxTag, state);
@@ -2817,6 +3274,7 @@ function findFromSpan(
     result: undefined,
   };
   while (state.cursor < source.length) {
+    scanWork.units++;
     advanceFromSpanSearch(source, statementStart, matcher, isExportDeclaration, state);
     if (state.result !== undefined) return state.result;
   }
@@ -2844,6 +3302,7 @@ function tokenAt(source: string, index: number, token: string): boolean {
 
 function typeSpecifierEnd(source: string, cursor: number, end: number): number {
   while (cursor < end) {
+    scanWork.units++;
     const skipped = skipIgnored(source, cursor);
     if (skipped !== cursor) {
       cursor = skipped;
@@ -2877,6 +3336,7 @@ function isTypeOnlyModuleClause(source: string, start: number, end: number): boo
 
   let foundTypeSpecifier = false;
   while (cursor < end) {
+    scanWork.units++;
     cursor = skipWhitespaceAndComments(source, cursor);
     if (source[cursor] === "}") return foundTypeSpecifier;
     if (!tokenAt(source, cursor, "type")) return false;
@@ -2975,6 +3435,7 @@ export function findStaticImportFromSpans(
   const spans: StaticImportSpan[] = [];
   const state = createSourceWalkState(source, 0);
   while (state.cursor < source.length) {
+    scanWork.units++;
     const char = source[state.cursor];
     if (advanceStaticImportTrivia(source, char, state)) continue;
     if (advanceStaticFromImport(source, matcher, maxMatches, spans, state)) break;
@@ -2993,6 +3454,7 @@ function scanTemplateExpressionDynamicImports(
   let cursor = templateIndex + 1;
 
   while (cursor < rangeEnd && cursor < source.length) {
+    scanWork.units++;
     if (source[cursor] === "\\") {
       cursor += 2;
       continue;
@@ -3158,6 +3620,7 @@ function scanRawJsxAttributeImports(
   spans: StaticImportSpan[],
 ): boolean {
   for (const range of primordialArrayValues(tag.expressionRanges)) {
+    scanWork.units++;
     scanDynamicImportRange(source, range.start, range.end, matcher, maxMatches, spans);
     if (spans.length >= maxMatches) return true;
   }
@@ -3226,6 +3689,7 @@ function scanDynamicImportRange(
   const state = createSourceWalkState(source, rangeStart);
 
   while (state.cursor < rangeEnd) {
+    scanWork.units++;
     if (
       advanceDynamicImportRange(source, rangeStart, rangeEnd, matcher, maxMatches, spans, state)
     ) return;
@@ -3319,6 +3783,7 @@ export function findStaticSideEffectImportSpans(
   const spans: StaticImportSpan[] = [];
   const state = createSourceWalkState(source, 0);
   while (state.cursor < source.length) {
+    scanWork.units++;
     const char = source[state.cursor];
     if (advanceStaticImportTrivia(source, char, state)) continue;
     if (advanceStaticSideEffectImport(source, matcher, maxMatches, spans, state)) break;

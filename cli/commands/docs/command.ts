@@ -1,6 +1,7 @@
 import denoConfig from "../../../deno.json" with { type: "json" };
 import { readGlobalBooleanFlag } from "../../shared/global-flags.ts";
 import { docsHelp } from "./command-help.ts";
+import { exitProcessAfterOutput } from "../../utils/exit-after-output.ts";
 
 export const DOCUMENTATION_URL = "https://veryfront.com/docs/code";
 
@@ -180,4 +181,9 @@ export async function runDocsCommand(
     );
   }
   return 0;
+}
+
+/** Run `veryfront docs` and exit once its output has left the process. */
+export async function runDocsCommandAndExit(args: readonly string[]): Promise<void> {
+  await exitProcessAfterOutput(await runDocsCommand(args));
 }

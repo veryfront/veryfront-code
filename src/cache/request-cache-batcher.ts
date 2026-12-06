@@ -40,6 +40,8 @@ const MapPrototypeHas = Map.prototype.has;
 const MapPrototypeSet = Map.prototype.set;
 const MapSizeGetter = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const NumberPrototypeToFixed = Number.prototype.toFixed;
+const StringPrototypeEndsWith = String.prototype.endsWith;
+const StringPrototypeStartsWith = String.prototype.startsWith;
 const PromiseAll = IntrinsicPromise.all;
 const PromiseResolve = IntrinsicPromise.resolve;
 const AsyncLocalStoragePrototype = AsyncLocalStorage.prototype;
@@ -113,6 +115,14 @@ function mapSet<K, V>(map: Map<K, V>, key: K, value: V): void {
 
 function mapSize<K, V>(map: Map<K, V>): number {
   return IntrinsicReflectApply(MapSizeGetter, map, []) as number;
+}
+
+function stringStartsWith(value: string, prefix: string): boolean {
+  return IntrinsicReflectApply(StringPrototypeStartsWith, value, [prefix]) as boolean;
+}
+
+function stringEndsWith(value: string, suffix: string): boolean {
+  return IntrinsicReflectApply(StringPrototypeEndsWith, value, [suffix]) as boolean;
 }
 
 function pushArray<T>(values: T[], value: T): void {
@@ -338,6 +348,34 @@ export function setInRequestCache(key: string, value: string | null): void {
   if (!ctx) return;
   mapSet(ctx.mutationVersions, key, (mapGet(ctx.mutationVersions, key) ?? 0) + 1);
   mapSet(ctx.cache, key, value);
+}
+
+/**
+ * Mark every key this request has cached or is still reading, that starts with
+ * `prefix` (and, when `suffix` is given, ends with `:${suffix}`), as deleted.
+ *
+ * A prefix deletion in a lower tier does not reach entries this request
+ * already holds, and a read still in flight would store the pre-deletion value
+ * when it settles. Each matching key is published as a miss, which also
+ * advances its mutation version so a pending read returns that miss instead.
+ */
+export function invalidateRequestCacheByPrefix(prefix: string, suffix?: string): void {
+  const ctx = getRequestCacheContextStore();
+  if (!ctx) return;
+  const suffixWithColon = suffix === undefined ? undefined : `:${suffix}`;
+  const matching: string[] = [];
+  const collect = (_value: unknown, key: string): void => {
+    if (!stringStartsWith(key, prefix)) return;
+    if (suffixWithColon !== undefined && !stringEndsWith(key, suffixWithColon)) return;
+    pushArray(matching, key);
+  };
+  IntrinsicReflectApply(MapPrototypeForEach, ctx.cache, [collect]);
+  IntrinsicReflectApply(MapPrototypeForEach, ctx.pending, [collect]);
+  for (let index = 0; index < matching.length; index++) {
+    const key = matching[index]!;
+    mapSet(ctx.mutationVersions, key, (mapGet(ctx.mutationVersions, key) ?? 0) + 1);
+    mapSet(ctx.cache, key, null);
+  }
 }
 
 export function getRequestCacheStats(): { hits: number; stored: number } | null {

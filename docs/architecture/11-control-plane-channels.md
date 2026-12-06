@@ -18,7 +18,9 @@ Project runtimes expose these signed control-plane paths:
 | `DELETE /api/control-plane/runs/:runId`      | Cancel a project agent run.                               |
 
 Each `agents/list` entry carries `id`, `name`, `description`, `avatar_url`,
-`model`, `version`, `skills` and `suggestions`. A successful schema conversion
+`model`, `version`, `skills` and `suggestions`. An authored `visibility`
+(`"account"` or `"project"`) or `listed` (boolean) is passed through; when absent,
+consumers apply the defaults `"account"` and `true`. A successful schema conversion
 also includes the authoritative complete `schema_snapshot` pair:
 `{ version: 1, state: "captured", input: Identity | null, output: Identity | null }`.
 Each identity contains `schema` (a boolean or JSON Schema object) and `sha256`

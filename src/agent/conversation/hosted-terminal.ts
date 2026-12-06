@@ -1,9 +1,12 @@
 import {
   type BoundConversationAgentRunFinalizer,
+  ControlPlaneResponseError,
   type ConversationAgentRunUsage,
   type ConversationRunProjection,
+  FINALIZE_CANONICAL_RUN_OPERATION,
   requireBoundConversationAgentRunFinalizer,
 } from "./durable.ts";
+import { AppendConversationRunEventsError } from "./durable-append-errors.ts";
 import type { HostedLifecycleTerminalState } from "../hosted/lifecycle.ts";
 import { resolveKnownProviderTerminalError } from "#veryfront/agent/streaming/stream-outcome.ts";
 import { ExecutorAgentError } from "#veryfront/agent/hosted/executor-agent-schema.ts";
@@ -31,6 +34,55 @@ const DEFAULT_CONVERSATION_HOSTED_INCOMPLETE_TOOL_CALLS_TERMINAL_ERROR_MESSAGE =
   "Assistant completed before tool execution completed";
 const EMPTY_RESPONSE_TERMINAL_ERROR_CODE = "EMPTY_RESPONSE";
 const EMPTY_RESPONSE_TERMINAL_ERROR_MESSAGE = "Assistant completed without producing a response";
+
+/**
+ * Fixed user-facing errors for rejected control-plane requests. The response
+ * body can carry problem detail meant for the runtime, never for users.
+ */
+function resolveControlPlaneTerminalError(
+  error: unknown,
+): { code: string; message: string } | null {
+  if (error instanceof AppendConversationRunEventsError) {
+    return {
+      code: "RUN_EVENTS_APPEND_FAILED",
+      message: "The run's progress could not be saved. Try again.",
+    };
+  }
+  if (!(error instanceof ControlPlaneResponseError)) return null;
+  return error.operation === FINALIZE_CANONICAL_RUN_OPERATION
+    ? { code: "RUN_FINALIZE_FAILED", message: "The run could not be saved. Try again." }
+    : {
+      code: "CONTROL_PLANE_REQUEST_FAILED",
+      message: "The run could not be completed. Try again.",
+    };
+}
+
+/** Log-safe description of a rejected control-plane request. */
+export interface ControlPlaneRejection {
+  operation: string;
+  status: number;
+}
+
+/**
+ * Describes a rejected control-plane request for logs: operation and HTTP
+ * status only. Nothing derived from the response body is included, since any
+ * field of it can carry text meant for neither users nor logs.
+ */
+export function describeControlPlaneRejection(error: unknown): ControlPlaneRejection | null {
+  if (error instanceof ControlPlaneResponseError) {
+    return {
+      operation: error.operation,
+      status: error.responseStatus,
+    };
+  }
+  if (error instanceof AppendConversationRunEventsError) {
+    return {
+      operation: "Append conversation run events",
+      status: error.status,
+    };
+  }
+  return null;
+}
 
 function isExecutorEmptyResponseError(error: unknown): boolean {
   try {
@@ -95,6 +147,14 @@ export function resolveConversationHostedStreamErrorState(
       status: "failed",
       terminalErrorCode: "AGENT_CONTEXT_WINDOW_EXCEEDED",
       terminalErrorMessage: AGENT_CONTEXT_WINDOW_EXCEEDED.title,
+    };
+  }
+  const controlPlaneError = resolveControlPlaneTerminalError(error);
+  if (controlPlaneError) {
+    return {
+      status: "failed",
+      terminalErrorCode: controlPlaneError.code,
+      terminalErrorMessage: controlPlaneError.message,
     };
   }
   const knownProviderError = resolveKnownProviderTerminalError(error);
@@ -304,9 +364,19 @@ export function toConversationHostedTerminalState(input: {
   };
 }
 
+type HostedTerminalIdentityOptions = Omit<CreateConversationHostedTerminalAdapterOptions, "run"> & {
+  run: Pick<ConversationRunProjection, "runId" | "conversationId"> | null;
+};
+
 /** Create conversation hosted terminal adapter. */
 export function createConversationHostedTerminalAdapter(
+  options: HostedTerminalIdentityOptions,
+): ConversationHostedTerminalAdapter;
+export function createConversationHostedTerminalAdapter(
   options: CreateConversationHostedTerminalAdapterOptions,
+): ConversationHostedTerminalAdapter;
+export function createConversationHostedTerminalAdapter(
+  options: HostedTerminalIdentityOptions,
 ): ConversationHostedTerminalAdapter {
   let durableRunFinalized = false;
 

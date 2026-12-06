@@ -2770,7 +2770,7 @@ describe("workflow/executor/workflow-executor", () => {
   });
 });
 
-// veryfront-issue-inbox#2107: a workflow can select its final output from its
+// A workflow can select its final output from its
 // context; a declared outputSchema checks the selected value and the parsed
 // value is stored; steps see the parsed input.
 describe("workflow/executor/workflow-executor manual pause (#2588)", () => {

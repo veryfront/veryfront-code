@@ -29,8 +29,10 @@ import {
   DEPLOYMENT_ERROR,
   ENVIRONMENT_NOT_FOUND,
   ENVIRONMENT_NOT_ROUTABLE,
+  INVALID_ARGUMENT,
   PREVIEW_DEPLOYMENT_NOT_ALLOWED,
   PROJECT_LINK_STALE,
+  PROJECT_SLUG_TAKEN,
   RELEASE_MISSING_VERSION,
   SOURCE_DIGEST_MISMATCH,
   VeryfrontError,
@@ -47,18 +49,25 @@ import {
   validatePushReceipt,
 } from "../deployment-provenance.ts";
 import { normalizeProjectSlug } from "../slug.ts";
-import { reserveProjectSlug } from "../reserve-slug.ts";
+import { ProjectSlugConflictError, reserveProjectSlug } from "../reserve-slug.ts";
+import { readProjectLink } from "../project-link.ts";
+import { describeRelinkNextStep } from "../project-relink.ts";
 import {
   describeStaleProjectReference,
   getErrorStatus,
   inferProjectSlugFromDirectory,
+  type InferredProjectPolicy,
+  isLocalLinkReference,
   projectApiReference,
   ProjectReferenceNotFoundError,
   type ProjectResolutionClient,
   type ProjectResolutionOutcome,
   resolveOrCreateProject,
   shouldPersistProjectLink,
+  slugConflictAction,
   staleProjectReferenceContext,
+  UnlinkedProjectError,
+  unlinkedProjectMessage,
 } from "../project-resolution.ts";
 import {
   isRetryableApiReadError,
@@ -78,6 +87,7 @@ import {
   type EnvironmentAccessTarget,
 } from "./control-plane.ts";
 import type { DeployResult, LiveSourceResult } from "./result.ts";
+import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 
 export interface DeployProjectRequest {
   projectDir: string;
@@ -89,6 +99,13 @@ export interface DeployProjectRequest {
    * pushes local sources on the caller's behalf.
    */
   projectSlug?: string;
+  /**
+   * How a project reference inferred from the folder or package name is
+   * settled: `"create"` (only `veryfront up`, which exists to create the
+   * project), a confirmation callback (an interactive `veryfront deploy`), or
+   * unset to refuse with the unlinked-folder error.
+   */
+  inferredProject?: InferredProjectPolicy;
   branch?: string;
   environment: string;
   releaseName?: string;
@@ -316,11 +333,14 @@ async function ensureProjectLinkedForDeploy(
   mode: DeployProjectRequest["mode"],
   controlPlaneFactory: (config: ResolvedConfig) => DeployControlPlane,
   explicitProjectSlug?: string,
+  inferredProject?: InferredProjectPolicy,
 ): Promise<{
   config: ResolvedConfig;
   controlPlane: DeployControlPlane;
   project: ProjectTarget | null;
   plannedProjectSlug: string;
+  /** Whether an inferred reference was settled, so the bootstrap push may use it. */
+  inferredReferenceSettled: boolean;
 }> {
   const details = await resolveConfigWithAuthDetails(projectDir, env);
   const initial = details.config;
@@ -368,8 +388,27 @@ async function ensureProjectLinkedForDeploy(
       client: resolutionClient,
       createMissingReference: false,
       dryRun: mode === "dry-run",
+      ...(inferredProject ? { inferredProject } : {}),
     });
   } catch (error) {
+    if (error instanceof UnlinkedProjectError) {
+      throw INVALID_ARGUMENT.create({
+        detail: unlinkedProjectMessage("deploy"),
+        context: { inferredSlug: error.inferredSlug, declined: error.declined },
+        cause: error,
+      });
+    }
+    // A confirmed folder name is created under exactly that slug, so a slug
+    // another project already holds fails here, as it does for push.
+    if (error instanceof ProjectSlugConflictError) {
+      throw PROJECT_SLUG_TAKEN.create({
+        detail: `${error.message} ${
+          slugConflictAction(projectReferenceSource)
+        }, then run veryfront deploy again.`,
+        context: { projectSlug: error.slug },
+        cause: error,
+      });
+    }
     if (error instanceof ProjectReferenceNotFoundError) {
       // Only the local link owns `.veryfront/project.json`, and that file is
       // what PROJECT_LINK_STALE's title and suggestion talk about. Deploy's
@@ -381,7 +420,7 @@ async function ensureProjectLinkedForDeploy(
       // and a fresh clone with no link at all would be pointed at a file that
       // does not exist.
       // Those sources keep the generic, source-neutral message instead.
-      if (error.source.kind === "local-link") {
+      if (isLocalLinkReference(error.source)) {
         throw PROJECT_LINK_STALE.create({
           detail: describeStaleProjectReference(error),
           context: staleProjectReferenceContext(error),
@@ -389,7 +428,7 @@ async function ensureProjectLinkedForDeploy(
         });
       }
       throw new Error(
-        `Project "${projectReference}" was not found. Check the project reference or remove it to let deploy create a project for this directory.`,
+        `Project "${projectReference}" was not found. Check the project reference, or remove it and run veryfront up to create a project for this directory.`,
       );
     }
     if (isInferredReference || error instanceof VeryfrontError) throw error;
@@ -407,6 +446,7 @@ async function ensureProjectLinkedForDeploy(
       controlPlane: controlPlaneFactory(dryRunConfig),
       project: null,
       plannedProjectSlug: outcome.plannedSlug,
+      inferredReferenceSettled: isInferredReference,
     };
   }
 
@@ -420,6 +460,7 @@ async function ensureProjectLinkedForDeploy(
     controlPlane: controlPlaneFactory(resolvedConfig),
     project: outcome.project,
     plannedProjectSlug: outcome.project.slug,
+    inferredReferenceSettled: isInferredReference,
   };
 }
 
@@ -486,11 +527,11 @@ function receiptTargetsDeploy(receipt: PushReceipt, target: BootstrapPushTarget)
  * different: the receipt targets this deploy and merely predates committed
  * work, so a refreshing caller pushes that work the same way it pushes
  * uncommitted edits. Refusing it sent `veryfront up` operators to a separate
- * `veryfront push` before the preview showed what they had committed
- * (veryfront/veryfront-issue-inbox#1470). The push finds the files those
- * commits deleted by comparing the paths the receipt recorded against the
- * tree, so a receipt written before push recorded paths cannot direct those
- * deletions: it keeps the refusal, and one `veryfront push` replaces it.
+ * `veryfront push` before the preview showed what they had committed. The push
+ * finds the files those commits deleted by comparing the paths the receipt
+ * recorded against the tree, so a receipt written before push recorded paths
+ * cannot direct those deletions: it keeps the refusal, and one `veryfront push`
+ * replaces it.
  *
  * Only a source that asked for it is refreshed. Without
  * `refreshStaleSource`, a stale receipt selects `"none"` and reaches
@@ -562,6 +603,29 @@ function resolveStaleSourceRefresh(
   }
   if (!receipt.clean) return "refresh";
   return gitSource.clean ? "none" : "refresh";
+}
+
+/**
+ * Refuse the receipt-less first push when the local link was pointed at an
+ * existing project by `veryfront link` or the stale-link recovery in `up`.
+ *
+ * That push writes the branch outright, which is right only for a project this
+ * directory created. A linked project has source of its own, so the first
+ * upload has to go through `veryfront push` and its remote-conflict checks.
+ */
+async function refuseBootstrapPushToRelinkedProject(
+  projectDir: string,
+  project: { id: string; slug: string },
+): Promise<void> {
+  const link = await readProjectLink(projectDir);
+  if (link?.requiresPush !== true || link.projectId !== project.id) return;
+  throw DEPLOYMENT_ERROR.create({
+    detail: `This directory was linked to ${project.slug}, which already has source of its ` +
+      `own, and nothing has been pushed to it from here yet. ${
+        describeRelinkNextStep(project.slug)
+      }`,
+    context: { projectId: project.id, projectSlug: project.slug },
+  });
 }
 
 export function resolveBootstrapPush(
@@ -1576,6 +1640,93 @@ async function cancelResponseBody(response: Response): Promise<void> {
   }
 }
 
+const PROBE_FAILURE_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+const PROBE_FAILURE_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+function probeFailureField(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+/** First transport code on the error, its cause chain, or an aggregated connect attempt. */
+function findProbeFailureCode(error: unknown, depth = 0): string | undefined {
+  if (depth > 4 || typeof error !== "object" || error === null) return undefined;
+  const code = probeFailureField(error, "code");
+  if (typeof code === "string" && PROBE_FAILURE_CODE_PATTERN.test(code)) return code;
+  const attempts = probeFailureField(error, "errors");
+  if (Array.isArray(attempts)) {
+    for (const attempt of attempts.slice(0, 8)) {
+      const found = findProbeFailureCode(attempt, depth + 1);
+      if (found) return found;
+    }
+  }
+  return findProbeFailureCode(probeFailureField(error, "cause"), depth + 1);
+}
+
+function isProbeDeadlineAbort(error: unknown): boolean {
+  const name = probeFailureField(error, "name");
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function probeFailureMessages(error: unknown): string {
+  const messages: string[] = [];
+  let current = error;
+  for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
+    const message = probeFailureField(current, "message");
+    // Deno repeats the request URL in the message; a slug such as `tls-demo`
+    // must not decide the reason.
+    if (typeof message === "string") messages.push(message.replace(/\bhttps?:\/\/\S*/gi, ""));
+    current = probeFailureField(current, "cause");
+  }
+  return messages.join(" ");
+}
+
+function probeFailureReason(name: string | undefined, code: string | undefined, text: string) {
+  if (name === "TimeoutError" || name === "AbortError") return "no response before the deadline";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "DNS lookup failed";
+  if (code === "ECONNREFUSED") return "connection refused";
+  if (code === "ECONNRESET" || code === "EPIPE" || code === "UND_ERR_SOCKET") {
+    return "connection reset";
+  }
+  if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") return "connection timed out";
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return "host unreachable";
+  if (code !== undefined && /CERT|TLS|SSL|SIGNATURE/.test(code)) return "TLS failure";
+  if (code !== undefined) return undefined;
+  // Deno's fetch carries the failed phase only in its message.
+  if (/dns error|failed to lookup address/i.test(text)) return "DNS lookup failed";
+  if (/connection refused/i.test(text)) return "connection refused";
+  if (/connection reset|broken pipe/i.test(text)) return "connection reset";
+  if (/certificate|tls|handshake/i.test(text)) return "TLS failure";
+  if (/unreachable/i.test(text)) return "host unreachable";
+  if (/timed out/i.test(text)) return "connection timed out";
+  return undefined;
+}
+
+/**
+ * Why a readiness probe produced no HTTP response.
+ *
+ * Only the error name, an allow-listed shape of transport code and a fixed
+ * reason reach the operator. The thrown message is read to classify a Deno
+ * failure and never echoed: it can carry hosts and addresses that the readiness
+ * step has no business printing.
+ */
+function describeProbeFailure(error: unknown): string {
+  const rawName = probeFailureField(error, "name");
+  const name = typeof rawName === "string" && PROBE_FAILURE_NAME_PATTERN.test(rawName)
+    ? rawName
+    : undefined;
+  const code = findProbeFailureCode(error);
+  const reason = probeFailureReason(name, code, probeFailureMessages(error));
+  const evidence = [name === "Error" && code ? undefined : name, code]
+    .filter((part) => part !== undefined)
+    .join(" ");
+  return `network error${reason ? `: ${reason}` : ""}${evidence ? ` (${evidence})` : ""}`;
+}
+
 /**
  * What the readiness step actually established about the environment URL.
  *
@@ -1623,8 +1774,13 @@ export async function waitForEnvironmentReady(
           headers,
           signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         });
-      } catch {
-        lastResponse = "network error";
+      } catch (error) {
+        // The last poll sleeps up to the deadline, so its fetch gets almost no
+        // time and aborts. That abort says nothing new and must not replace the
+        // cause an earlier attempt of this probe already recorded.
+        if (!isProbeDeadlineAbort(error) || lastResponse === "no response") {
+          lastResponse = describeProbeFailure(error);
+        }
       }
 
       if (response) {
@@ -1710,7 +1866,7 @@ function getProbeCredentialRemedy(
 ): string {
   const again = retryInstruction(retry);
   if (source === "env") {
-    return `VERYFRONT_API_TOKEN is set in this shell and is resolved ahead of any stored session, so veryfront login does not change what the probe sends. Open the URL signed in, or unset that variable, run veryfront login, and ${again}, to confirm the app responds.`;
+    return `${veryfrontApiCredentialEnvName()} is set in this shell and is resolved ahead of any stored session, so veryfront login does not change what the probe sends. Open the URL signed in, or unset that variable, run veryfront login, and ${again}, to confirm the app responds.`;
   }
   if (source === "config-file") {
     return `The apiToken in veryfront.json is resolved ahead of any stored session, so veryfront login does not change what the probe sends. Open the URL signed in, or remove that token, run veryfront login, and ${again}, to confirm the app responds.`;
@@ -1909,6 +2065,7 @@ export function createDeployProject(options: {
         request.mode,
         createControlPlane,
         request.projectSlug,
+        request.inferredProject,
       );
       let { config, controlPlane, project } = setup;
       // Whether this directory is the source of the project being deployed.
@@ -1931,6 +2088,9 @@ export function createDeployProject(options: {
           projectSlug: project?.slug ?? null,
         },
       );
+      if (bootstrapPushKind === "bootstrap" && project) {
+        await refuseBootstrapPushToRelinkedProject(request.projectDir, project);
+      }
       const bootstrapPush = bootstrapPushKind !== "none";
 
       if (request.mode === "dry-run" && !project) {
@@ -1976,6 +2136,12 @@ export function createDeployProject(options: {
               : undefined,
             dryRun: request.mode === "dry-run",
             quiet: true,
+            // This deploy already settled the inferred reference (created,
+            // confirmed, or linked it). A dry run links nothing, so the push
+            // would otherwise meet the same folder name and refuse it.
+            ...(setup.inferredReferenceSettled
+              ? { inferredProject: () => Promise.resolve(true) }
+              : {}),
           });
         });
         config = await resolveConfigWithAuth(request.projectDir, environmentConfig);
@@ -2134,8 +2300,8 @@ export function createDeployProject(options: {
             url: environmentUrl,
             // A 2xx proves the Preview answers, not that it serves this push:
             // nothing yet ties the response to source.sourceDigest.
-            // TODO(veryfront/veryfront-issue-inbox#1457): verify the served
-            // revision once the platform exposes it.
+            // Once Preview responses expose the served revision, compare it
+            // against source.sourceDigest here.
             urlVerification: readiness.kind === "served" ? "responded" : readiness.kind,
             protected: environment.protected,
             commitSha: source.commitSha,

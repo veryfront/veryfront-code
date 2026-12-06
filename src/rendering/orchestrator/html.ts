@@ -35,6 +35,7 @@ import {
   resolveProdHydrationModulePath,
 } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { StreamTimeoutError, streamToString } from "../utils/stream-utils.ts";
 import {
   extractProjectClassesForRoute,
@@ -322,7 +323,12 @@ export class HTMLGenerator {
   ): Promise<ReadableStream> {
     let reactContent: string;
     try {
-      reactContent = (await streamToString(reactStream)).trim();
+      reactContent = (await streamToString(
+        reactStream,
+        undefined,
+        undefined,
+        context.options?.abortSignal,
+      )).trim();
     } catch (error) {
       if (!(error instanceof StreamTimeoutError)) throw error;
 
@@ -668,31 +674,39 @@ export class HTMLGenerator {
     if (!loaded) return null;
 
     try {
-      const reactVersion = await resolveProjectReactVersion({
-        adapter: this.config.adapter,
-        projectDir: this.config.projectDir,
-        config: this.config.config,
-        dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
-        dependencyPinningDependencies: context.options?.dependencyPinningDependencies,
-        dependencyPinningConfiguredVersions: context.options?.dependencyPinningConfiguredVersions,
-        dependencyPinningSource: context.options?.dependencyPinningSource,
-        reactPeers: context.options?.reactPeers,
-      });
+      const reactVersion = await awaitAbortable(
+        resolveProjectReactVersion({
+          adapter: this.config.adapter,
+          projectDir: this.config.projectDir,
+          config: this.config.config,
+          dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
+          dependencyPinningDependencies: context.options?.dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: context.options?.dependencyPinningConfiguredVersions,
+          dependencyPinningSource: context.options?.dependencyPinningSource,
+          reactPeers: context.options?.reactPeers,
+        }),
+        context.options?.abortSignal,
+      );
       const { getProjectReact } = await import(
         "#veryfront/react/compat/ssr-adapter/index.ts"
       );
-      const React = await getProjectReact(
-        reactVersion,
-        this.config.adapter,
-        context.options?.reactPeers,
+      const React = await awaitAbortable(
+        getProjectReact(
+          reactVersion,
+          this.config.adapter,
+          context.options?.reactPeers,
+        ),
+        context.options?.abortSignal,
       );
       const createElement = React.createElement as (
         component: unknown,
         props: unknown,
       ) => unknown;
       const element = createElement(loaded.component, { error, reset: () => {} });
+      throwIfAborted(context.options?.abortSignal);
       return { element, path: loaded.path };
     } catch (_) {
+      throwIfAborted(context.options?.abortSignal);
       return null;
     }
   }
@@ -706,9 +720,13 @@ export class HTMLGenerator {
         this.config.config?.directories?.app ?? "app",
       );
       try {
-        const st = await this.config.adapter.fs.stat(appRoot);
+        const st = await awaitAbortable(
+          this.config.adapter.fs.stat(appRoot),
+          context.options?.abortSignal,
+        );
         if (!st.isDirectory) return null;
       } catch (_) {
+        throwIfAborted(context.options?.abortSignal);
         return null; // no app directory
       }
 
@@ -723,16 +741,19 @@ export class HTMLGenerator {
         : appRoot;
       const segmentDir = matchedPath ? dirname(absolutePagePath) : appRoot;
       const dirs = await collectAncestorDirs(segmentDir, appRoot);
-      const reactVersion = await resolveProjectReactVersion({
-        adapter: this.config.adapter,
-        projectDir: this.config.projectDir,
-        config: this.config.config,
-        dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
-        dependencyPinningDependencies: context.options?.dependencyPinningDependencies,
-        dependencyPinningConfiguredVersions: context.options?.dependencyPinningConfiguredVersions,
-        dependencyPinningSource: context.options?.dependencyPinningSource,
-        reactPeers: context.options?.reactPeers,
-      });
+      const reactVersion = await awaitAbortable(
+        resolveProjectReactVersion({
+          adapter: this.config.adapter,
+          projectDir: this.config.projectDir,
+          config: this.config.config,
+          dependencyPinningCacheKey: context.options?.dependencyPinningCacheKey,
+          dependencyPinningDependencies: context.options?.dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: context.options?.dependencyPinningConfiguredVersions,
+          dependencyPinningSource: context.options?.dependencyPinningSource,
+          reactPeers: context.options?.reactPeers,
+        }),
+        context.options?.abortSignal,
+      );
       const { computeContentSourceId } = await import("#veryfront/cache/keys.ts");
       const { environment, contentSourceEnvironment, releaseId } =
         resolveErrorContentSourceParameters(
@@ -765,7 +786,7 @@ export class HTMLGenerator {
         context.options?.dependencyPinningSource,
         context.options?.url?.origin,
         this.config.config?.build?.serverExternalPackages,
-        undefined,
+        context.options?.abortSignal,
         undefined,
         context.options?.dependencyPinningConfiguredVersions,
         context.options?.reactPeers,
@@ -774,6 +795,8 @@ export class HTMLGenerator {
 
       return { component: loaded.component, path: loaded.filePath };
     } catch (_) {
+      // A cancelled request must fail here, not continue without error.tsx.
+      throwIfAborted(context.options?.abortSignal);
       return null; // error.tsx resolution is best-effort
     }
   }

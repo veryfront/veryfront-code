@@ -1,7 +1,7 @@
 import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { cliLogger, exitProcess, isVerbose } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput, isVerbose } from "#cli/utils";
 import { cwd } from "veryfront/platform";
 import { createFileSystem } from "veryfront/platform";
 import { brand, createNoopSpinner, dim } from "#cli/ui";
@@ -16,12 +16,13 @@ import {
   resolveConfigWithAuthDetails,
   type ResolvedConfig,
 } from "#cli/shared/config";
-import { reserveProjectSlug } from "#cli/shared/reserve-slug";
+import { ProjectSlugConflictError, reserveProjectSlug } from "#cli/shared/reserve-slug";
 import { normalizeProjectSlug } from "#cli/shared/slug";
 import {
   inferProjectSlugFromDirectory,
   resolveOrCreateProject,
 } from "#cli/shared/project-resolution";
+import { offerStaleLinkRecovery } from "./stale-link-recovery.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
   createDeployProject,
@@ -38,6 +39,7 @@ import { createStreamErrorResult, isJsonMode, streamJsonLine } from "../../share
 import {
   AUTHENTICATION_REQUIRED,
   DEPLOYMENT_ERROR,
+  PROJECT_SLUG_TAKEN,
   PROJECT_SOURCE_EMPTY,
   VeryfrontError,
 } from "veryfront/errors";
@@ -45,6 +47,9 @@ import {
 export const getUpArgsSchema = defineSchema((v) =>
   v.object({
     projectDir: v.string().optional(),
+    name: v.string()
+      .regex(/[a-z0-9]/i, "--name must contain at least one letter (a to z) or digit")
+      .optional(),
     force: v.boolean().default(false),
     dryRun: v.boolean().default(false),
   })
@@ -56,6 +61,7 @@ export type UpOptions = InferSchema<ReturnType<typeof getUpArgsSchema>>;
 
 export const parseUpArgs = createArgParser(UpArgsSchema, {
   projectDir: CommonArgs.projectDir,
+  name: { keys: ["name"], type: "string" },
   force: CommonArgs.force,
   dryRun: CommonArgs.dryRun,
 });
@@ -109,6 +115,13 @@ async function analyzeDirectory(
 export interface UpDependencies {
   /** Deploy Execution override for tests; production uses createDeployProject(). */
   deployProject?: DeployProject;
+  /**
+   * Whether a person can answer a question right now. Production asks only in
+   * an interactive terminal; tests stand in for that terminal.
+   */
+  canPrompt?: () => boolean;
+  /** Reads one answer from that person; production uses promptUser(). */
+  prompt?: (question: string) => Promise<string>;
 }
 
 /**
@@ -237,7 +250,7 @@ export async function upCommand(
   const userInfo = await ensureAuthenticated(env, projectDir);
   if (!userInfo) {
     if (jsonOutput) {
-      const message = "Not authenticated. Set VERYFRONT_API_TOKEN or run veryfront login.";
+      const message = "Not authenticated. Set VERYFRONT_API_KEY or run veryfront login.";
       const authError = AUTHENTICATION_REQUIRED.create({ detail: message });
       streamJsonLine(
         createStreamErrorResult({
@@ -247,8 +260,7 @@ export async function upCommand(
         }),
       );
     }
-    exitProcess(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   const spinner = jsonOutput ? createNoopSpinner() : createSpinner("Analyzing project...");
@@ -273,8 +285,7 @@ export async function upCommand(
       cliLogger.info(`  ${brand("veryfront init")}`);
       console.log();
     }
-    exitProcess(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   let projectSlug: string;
@@ -288,12 +299,16 @@ export async function upCommand(
       console.log("  Creating project...");
     }
 
-    let slug = context.suggestedSlug;
+    let projectName = options.name?.trim() || undefined;
+    let slug = projectName ? normalizeProjectSlug(projectName) : context.suggestedSlug;
 
-    if (!jsonOutput && isInteractive() && isTTY() && !force) {
+    if (!projectName && !jsonOutput && isInteractive() && isTTY() && !force) {
       const response = await promptUser(`Project name [${slug}]:`);
       const trimmed = response.trim();
-      if (trimmed) slug = normalizeProjectSlug(trimmed);
+      if (trimmed) {
+        projectName = trimmed;
+        slug = normalizeProjectSlug(trimmed);
+      }
     }
 
     const projectSpinner = dryRun || jsonOutput
@@ -322,13 +337,15 @@ export async function upCommand(
               context.config.apiToken,
               env,
               context.config.apiUrl,
-              options,
+              { ...options, ...(projectName ? { name: projectName } : {}) },
             );
             return { slug: reserved.slug, projectId: reserved.projectId };
           },
         },
         allowAlternativeSlug: false,
         dryRun,
+        // up exists to create the project for this folder.
+        inferredProject: "create",
       });
       projectSpinner.stop();
 
@@ -343,6 +360,14 @@ export async function upCommand(
       }
     } catch (error) {
       projectSpinner.stop();
+      if (error instanceof ProjectSlugConflictError) {
+        throw PROJECT_SLUG_TAKEN.create({
+          detail:
+            `${error.message} Project slugs are unique across Veryfront. Run veryfront up --name <name> to create the project under a different name.`,
+          context: { projectSlug: error.slug },
+          cause: error,
+        });
+      }
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Project creation failed: ${message}`, { cause: error });
     }
@@ -372,6 +397,9 @@ export async function upCommand(
       environment: LIVE_PREVIEW_ENVIRONMENT,
       publish: "live-source",
       mode: dryRun ? "dry-run" : "apply",
+      // A dry run creates and links nothing above, so Deploy Execution still
+      // sees the folder name. up owns that project, so it may plan it.
+      inferredProject: "create",
       // up publishes what is on disk, so a receipt that no longer describes
       // this directory is refreshed rather than refused: refusing would leave
       // the preview serving source the operator already replaced.
@@ -396,6 +424,22 @@ export async function upCommand(
     });
   } catch (error) {
     deploySpinner.stop();
+    const recovery = await offerStaleLinkRecovery(error, {
+      projectDir,
+      config: context.type === "has-project" ? context.config : null,
+      sourceUploaded,
+      unattended: jsonOutput || dryRun || force,
+    }, {
+      canPrompt: dependencies.canPrompt ?? (() => isInteractive() && isTTY()),
+      prompt: dependencies.prompt ?? promptUser,
+    });
+    if (recovery === "linked") return;
+    if (recovery === "unlinked") {
+      console.log();
+      // The rerun creates a project for the unlinked folder. Recovery is
+      // offered once per invocation, so it never asks again.
+      return await upCommand(options, env, { ...dependencies, canPrompt: () => false });
+    }
     throw describeUpFailure(error, { projectSlug, projectCreated, sourceUploaded });
   }
   deploySpinner.stop();
@@ -450,9 +494,8 @@ export async function upCommand(
     return;
   }
 
-  // The probe cannot yet tell the pushed source from the previous one
-  // (veryfront/veryfront-issue-inbox#1457), so the output never claims the
-  // new code is live.
+  // The probe cannot yet tell the pushed source from the previous one, so the
+  // output never claims the new code is live.
   logSuccess(`Pushed ${result.projectSlug} to Preview`);
   console.log();
   console.log(`  Studio:  ${brand(studioUrl)}`);

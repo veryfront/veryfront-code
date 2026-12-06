@@ -41,7 +41,7 @@ const SONAR_REQUIRED_CONDITION =
   "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')";
 const SONAR_REQUIRED_EXPRESSION = `\${{ ${SONAR_REQUIRED_CONDITION} }}`;
 const SONAR_COVERAGE_JOB_EXPRESSION =
-  `\${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && (needs.tested-run.outputs.reuse == 'true' || (needs.coverage-shards.result == 'success' && needs.coverage-node-executor.result == 'success' && needs.coverage-integration-client.result == 'success')) && (${SONAR_REQUIRED_CONDITION}) }}`;
+  `\${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && (needs.tested-run.outputs.reuse == 'true' || (needs.coverage-shards.result == 'success' && needs.coverage-node-executor.result == 'success' && needs.coverage-integration-client.result == 'success')) && needs.source-coverage-context-ownership.result == 'success' && needs.source-coverage-connected-local.result == 'success' && (${SONAR_REQUIRED_CONDITION}) }}`;
 const SONAR_JOB_EXPRESSION =
   `\${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && needs.sonar-coverage.result == 'success' && (${SONAR_REQUIRED_CONDITION}) }}`;
 const MAIN = "github.ref == 'refs/heads/main'";
@@ -58,6 +58,8 @@ const TESTED_RUN_DOWNLOAD = {
 };
 const SONAR_GATE_JOB_EXPRESSION = `\${{ always() && ${SONAR_REQUIRED_CONDITION} }}`;
 const SONAR_JOB_TIMEOUT_MINUTES = 28;
+const SONAR_JOB_TIMEOUT_EXPRESSION =
+  "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 85 || 28 }}";
 const SONAR_QUALITY_GATE_TIMEOUT_SECONDS = 1200;
 const SONAR_CHECK_NAME = "SonarQube Cloud quality gate";
 const SONAR_SCAN_CHECK_NAME = "SonarQube Cloud scan";
@@ -133,7 +135,10 @@ function longestJobPathMinutes(
   );
 
   const job = asRecord(jobs[jobName], `${jobName} job`);
-  const configuredTimeout = Number(job["timeout-minutes"]);
+  // This traversal models merge-queue execution, never the main-only scan budget.
+  const configuredTimeout = job["timeout-minutes"] === SONAR_JOB_TIMEOUT_EXPRESSION
+    ? SONAR_JOB_TIMEOUT_MINUTES
+    : Number(job["timeout-minutes"]);
   assert(
     Number.isFinite(configuredTimeout) && configuredTimeout > 0,
     `${jobName} must have a positive timeout-minutes value`,
@@ -285,6 +290,12 @@ describe("merge quality gate workflow", () => {
     try {
       await Deno.writeTextFile(`${dir}/node`, '#!/bin/sh\nprintf "%s" "$INPUT_ARGS"\n');
       await Deno.chmod(`${dir}/node`, 0o755);
+      await Deno.writeTextFile(
+        `${dir}/timeout`,
+        '#!/bin/sh\nlimit=1590s\ncase "$SONAR_EVENT_NAME" in push|workflow_dispatch) limit=2280s;; esac\n[ "$1" = "--signal=TERM" ] && [ "$2" = "--kill-after=30s" ] && [ "$3" = "$limit" ] || exit 99\nshift 3\nexec "$@"\n',
+      );
+      await Deno.chmod(`${dir}/timeout`, 0o755);
+      await Deno.writeTextFile(`${dir}/uptime`, "1000.00 0.00\n");
       const ref = "gh-readonly-queue/main/pr-4910-abcdef012345";
       for (
         const [event, branch, expected, code] of [
@@ -296,6 +307,7 @@ describe("merge quality gate workflow", () => {
           ],
           ["pull_request", "feature/test", "", 0],
           ["push", "main", "", 0],
+          ["workflow_dispatch", "maintenance/rc.123", "", 0],
           ["merge_group", "main", "Invalid merge queue ref", 1],
           [
             "merge_group",
@@ -306,11 +318,16 @@ describe("merge quality gate workflow", () => {
         ] as const
       ) {
         const output = await new Deno.Command("bash", {
-          args: ["-c", 'PATH="$FIXTURE_BIN_DIR:$PATH"\n' + String(step.run)],
+          args: [
+            "-c",
+            'PATH="$FIXTURE_BIN_DIR:$PATH"\n' +
+            String(step.run).replaceAll("/proc/uptime", `${dir}/uptime`),
+          ],
           env: {
             FIXTURE_BIN_DIR: dir,
             RUNNER_TEMP: dir,
             SONAR_EVENT_NAME: event,
+            SONAR_JOB_DEADLINE: ["push", "workflow_dispatch"].includes(event) ? "6040" : "2620",
             SONAR_REF_NAME: branch,
             INPUT_ARGS: "",
           },
@@ -422,7 +439,11 @@ describe("merge quality gate workflow", () => {
       await readRepoFile("sonar-project.properties"),
     );
 
-    assertEquals(sonar["timeout-minutes"], SONAR_JOB_TIMEOUT_MINUTES);
+    assertEquals(sonar["timeout-minutes"], SONAR_JOB_TIMEOUT_EXPRESSION);
+    assertEquals(
+      asRecord(jobs["sonar-main"], "reused main Sonar job")["timeout-minutes"],
+      SONAR_JOB_TIMEOUT_EXPRESSION,
+    );
     assertEquals(
       sonarProperties.get("sonar.qualitygate.wait"),
       "true",
@@ -488,6 +509,8 @@ describe("merge quality gate workflow", () => {
       "coverage-shards",
       "coverage-node-executor",
       "coverage-integration-client",
+      "source-coverage-context-ownership",
+      "source-coverage-connected-local",
     ]);
     assert(
       downloadIndex >= 0,
@@ -617,6 +640,25 @@ describe("merge quality gate workflow", () => {
     assert(Array.isArray(sonar.steps), "sonar steps must be an array");
     const steps = sonar.steps.map((step) => asRecord(step, "sonar step"));
     assertEquals(sonar.needs, ["sonar-coverage", "tested-run", "version-check"]);
+    const clock = steps[0];
+    assertEquals(clock.name, "Record the monotonic Sonar job deadline");
+    assertEquals(clock.id, "sonar-clock");
+    assertEquals(clock.shell, "bash");
+    assertEquals(clock.uses, undefined);
+    assertEquals(clock.env, { SONAR_EVENT_NAME: "${{ github.event_name }}" });
+    assertEquals(
+      clock.run,
+      `set -euo pipefail
+read -r uptime _ < /proc/uptime
+job_started=\${uptime%%.*}
+case "$SONAR_EVENT_NAME" in
+  push|workflow_dispatch) job_seconds=$((85 * 60)) ;;
+  *) job_seconds=$((28 * 60)) ;;
+esac
+# Leave one minute for the gate fold, action post steps and job cleanup.
+echo "deadline=$((job_started + job_seconds - 60))" >> "$GITHUB_OUTPUT"
+`,
+    );
     const sonarDownloadIndex = steps.findIndex((step) =>
       step.name === "Download merged Sonar coverage"
     );
@@ -688,31 +730,76 @@ if [ "$SONAR_EVENT_NAME" = "merge_group" ]; then
   export INPUT_ARGS="-Dsonar.pullrequest.key=\${BASH_REMATCH[1]} -Dsonar.pullrequest.branch=$SONAR_REF_NAME -Dsonar.pullrequest.base=main"
 fi
 # Preserve the official action and its signature verification. Only a
-# failed Compute Engine task may retry; a red quality gate never does.
+# failed Compute Engine task or a scanner exit 3 from a report upload
+# that timed out (or got a 502/503/504 from api/ce/submit) before any
+# quality gate result may retry; a red quality gate, crash, OOM or
+# other exit never does.
+write_sonar_summary() {
+  [ -n "\${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  {
+    echo '### Sonar scanner output (last 200 non-DEBUG lines)'
+    echo '\`\`\`text'
+    cat "$RUNNER_TEMP"/sonar-attempt-*.log 2>/dev/null | grep -Ev '(^|[[:space:]])DEBUG[[:space:]]' | tail -n 200 || true
+    echo '\`\`\`'
+  } >> "$GITHUB_STEP_SUMMARY" || true
+}
+trap write_sonar_summary EXIT
+attempt_seconds=$((27 * 60))
+case "$SONAR_EVENT_NAME" in
+  push|workflow_dispatch) attempt_seconds=$((38 * 60)) ;;
+esac
+[[ "$SONAR_JOB_DEADLINE" =~ ^[0-9]{1,12}$ ]] || exit 1
+status=124
 for attempt in 1 2; do
+  read -r uptime _ < /proc/uptime
+  remaining_seconds=$((SONAR_JOB_DEADLINE - \${uptime%%.*}))
+  if [ "$attempt" -gt 1 ] && [ "$remaining_seconds" -lt "$((attempt_seconds + 30))" ]; then
+    echo "::error::Insufficient budget for a complete Sonar attempt; refusing an automatic retry"
+    exit "$status"
+  fi
+  timeout_seconds=$((remaining_seconds - 30))
+  if [ "$timeout_seconds" -gt "$attempt_seconds" ]; then timeout_seconds=$attempt_seconds; fi
+  if [ "$timeout_seconds" -le 0 ]; then
+    echo "::error::Sonar job budget exhausted during setup; refusing to start a scanner"
+    exit "$status"
+  fi
   log="$RUNNER_TEMP/sonar-attempt-$attempt.log"
   echo "Sonar scan attempt $attempt of 2"
   set +e
-  node "$RUNNER_TEMP/sonarqube-scan-action/dist/index.js" 2>&1 | tee "$log"
+  timeout --signal=TERM --kill-after=30s "\${timeout_seconds}s" node "$RUNNER_TEMP/sonarqube-scan-action/dist/index.js" 2>&1 | tee "$log"
   statuses=("\${PIPESTATUS[@]}")
   set -e
   if [ "\${statuses[1]}" -ne 0 ]; then
     exit "\${statuses[1]}"
   fi
   status="\${statuses[0]}"
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    echo "::error::Sonar attempt exceeded its \${timeout_seconds}-second bound; refusing an automatic retry"
+    exit "$status"
+  fi
   if [ "$status" -eq 0 ] || [ "$attempt" -eq 2 ]; then
     exit "$status"
   fi
-  if ! grep -Fq 'CE Task finished abnormally' "$log" || grep -Fq 'QUALITY GATE STATUS: FAILED' "$log"; then
-    exit "$status"
+  if grep -Fq 'CE Task finished abnormally' "$log" && ! grep -Fq 'QUALITY GATE STATUS: FAILED' "$log"; then
+    echo "::warning::Retrying Sonar once after CE Task finished abnormally"
+    continue
   fi
-  echo "::warning::Retrying Sonar once after CE Task finished abnormally"
+  # The action exits 1 and reports the scanner's own exit 3 in its log.
+  if { [ "$status" -eq 3 ] || grep -Eq "sonar-scanner' failed with exit code 3([^0-9]|$)" "$log"; } \\
+    && grep -Fq 'ReportPublisher.upload' "$log" \\
+    && { grep -Fq 'HttpTimeoutException' "$log" || grep -Eq '(api/ce/submit[]:[:space:]]+(HTTP[[:space:]]+)?50[234]([^0-9]|$))|((Error|HTTP|status)[[:space:]:]+50[234][^0-9].*api/ce/submit)' "$log"; } \\
+    && ! grep -Fq 'QUALITY GATE STATUS' "$log"; then
+    echo "::warning::Retrying Sonar once after report upload timeout"
+    continue
+  fi
+  exit "$status"
 done
 `,
       "the secret-bearing shell may execute only the pinned upstream scanner and bounded classifier",
     );
     assertEquals(asRecord(scanStep.env, "Sonar scan environment"), {
       SONAR_TOKEN: "\${{ secrets.SONAR_TOKEN }}",
+      SONAR_JOB_DEADLINE: "${{ steps.sonar-clock.outputs.deadline }}",
       SONAR_EVENT_NAME: "${{ github.event_name }}",
       SONAR_REF_NAME: "${{ github.ref_name }}",
       INPUT_ARGS: "",
@@ -727,9 +814,9 @@ done
     );
     assertStringIncludes(retryContract, "mixed gate and server text");
     assertStringIncludes(retryContract, "failed log capture");
-    assertStringIncludes(retryContract, "wrapper], env=env");
+    assertStringIncludes(retryContract, "case_wrapper], env=env");
     for (const [index, step] of steps.entries()) {
-      if (index === fetchIndex || index === scanIndex) continue;
+      if (index === 0 || index === fetchIndex || index === scanIndex) continue;
       if (step.name === "Require server-side quality gate") {
         assertEquals(index, scanIndex + 1);
         assertEquals(step.run, sonarGateStep(await readSonarGate()).run);
@@ -828,17 +915,52 @@ done
     const sonar = asRecord(jobs["sonar-coverage"], "Sonar coverage");
     assert(Array.isArray(sonar.steps));
     const steps = sonar.steps.map((step) => asRecord(step, "Sonar coverage step"));
-    const collectorIndex = steps.findIndex((step) =>
+    const sourceJob = asRecord(
+      jobs["source-coverage-context-ownership"],
+      "source coverage producer",
+    );
+    assertEquals(sourceJob.needs, ["tested-run"]);
+    for (
+      const jobName of ["source-coverage-context-ownership", "source-coverage-connected-local"]
+    ) {
+      const job = asRecord(jobs[jobName], jobName);
+      assert(Array.isArray(job.steps));
+      const jobSteps = job.steps.map((step) => asRecord(step, "coverage producer step"));
+      const start = jobSteps.findIndex((step) => step.id === "host-resources-start");
+      const collect = jobSteps.findIndex((step) => String(step.name ?? "").startsWith("Collect "));
+      const finish = jobSteps.findIndex((step) =>
+        step.name === "Finish source coverage host observations"
+      );
+      const report = jobSteps.find((step) =>
+        step.name === "Preserve source coverage host observations"
+      );
+      assert(start >= 0 && start < collect && finish > collect);
+      assertEquals(
+        jobSteps[finish].if,
+        "always() && steps.host-resources-start.outcome == 'success'",
+      );
+      assert(report);
+      assertEquals(report.if, jobSteps[finish].if);
+      const upload = asRecord(report.with, "host report artifact");
+      assertEquals(upload.path, "${{ runner.temp }}/posture-host-observation/report.json");
+      assertEquals(upload.archive, true);
+      assertEquals(upload["if-no-files-found"], "error");
+      assertStringIncludes(String(upload.name), "ci-source-coverage-host-");
+    }
+
+    assert(Array.isArray(sourceJob.steps));
+    const sourceSteps = sourceJob.steps.map((step) => asRecord(step, "source coverage step"));
+    const collectorIndex = sourceSteps.findIndex((step) =>
       step.name === "Collect context ownership coverage from checked-out source"
     );
     const mergeIndex = steps.findIndex((step) =>
       step.name === "Merge coverage reports for SonarQube"
     );
     assert(
-      collectorIndex >= 0 && collectorIndex < mergeIndex,
-      "Head-owned tests must produce raw coverage before the final merge",
+      collectorIndex >= 0 && mergeIndex >= 0,
+      "Independent head-owned tests must produce coverage for the final merge",
     );
-    const collector = steps[collectorIndex];
+    const collector = sourceSteps[collectorIndex];
     const merge = steps[mergeIndex];
     assert(collector);
     assert(merge);
@@ -855,8 +977,19 @@ done
       const target of [
         "tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-probe.test.ts",
         "tests/integration/semantic-unit-boundary/cli/commands/knowledge/indexing.test.ts",
+        "src/provider/veryfront-cloud/embedding-capture.test.ts",
+        "src/embedding/veryfront-cloud/provider.test.ts",
+        "src/runtime/embedding-model-call-context.test.ts",
+        "src/runtime/model-call-capture-receipt.test.ts",
+        "src/agent/hosted/durable-run-event-sink.embedding.test.ts",
+        "src/agent/conversation/run-chunk-mirror.test.ts",
+        "src/agent/conversation/root-run-lifecycle.test.ts",
+        "src/agent/hosted/canonical-inherited-child.test.ts",
+        "tests/integration/agent/project-run-inference-embedding.test.ts",
+        "tests/integration/internal-agents/project-event-writer.test.ts",
         "tests/integration/agent/managed-recovery",
         "tests/integration/server/agent-stream.project-event-persistence.test.ts",
+        "tests/integration/knowledge/hosted-runtime-lookup.test.ts",
       ]
     ) assertStringIncludes(command, target);
     assertStringIncludes(
@@ -868,9 +1001,15 @@ done
       String(merge.run),
       "coverage-profiles/coverage-context-ownership",
     );
-    const onboarding = steps.find((step) =>
-      step.name === "Collect connected local CLI coverage from checked-out source"
+    const localJob = asRecord(
+      jobs["source-coverage-connected-local"],
+      "local source coverage producer",
     );
+    assertEquals(localJob.needs, ["tested-run"]);
+    assert(Array.isArray(localJob.steps));
+    const onboarding = localJob.steps.map((step) => asRecord(step, "local coverage step")).find((
+      step,
+    ) => step.name === "Collect connected local CLI coverage from checked-out source");
     assert(onboarding, "Relocated onboarding tests must contribute to the Sonar report");
     assertStringIncludes(String(onboarding.run), "--coverage-raw-data-only");
     assertEquals(
@@ -901,10 +1040,57 @@ done
       "scripts/test/coverage-ci.ts report coverage-profiles/coverage-connected-local",
     );
     assertStringIncludes(String(merge.run), "coverage-profiles/coverage-connected-local");
+    const selection = steps.findIndex((step) =>
+      step.name === "Verify and select current-source coverage receipts"
+    );
+    assert(
+      selection >= 0 && selection < mergeIndex,
+      "Both receipts must verify before merging coverage",
+    );
+    const sourceDownload = steps.find((step) =>
+      step.name === "Download current-source coverage receipts from this run"
+    );
+    assert(sourceDownload);
+    assertEquals(asRecord(sourceDownload.with, "source receipt download"), {
+      pattern: "coverage-source-*-attempt-*",
+      path: "source-coverage-receipts",
+    });
+    for (const name of ["sonar-coverage", "sonar-coverage-main"]) {
+      const consumer = asRecord(jobs[name], name);
+      assert(Array.isArray(consumer.needs));
+      for (const label of ["context-ownership", "connected-local"]) {
+        assert(consumer.needs.includes(`source-coverage-${label}`));
+        assertStringIncludes(
+          String(consumer.if),
+          `needs.source-coverage-${label}.result == 'success'`,
+        );
+      }
+    }
+
     assertEquals(
       steps.filter((step) => String(step.run ?? "").includes("coverage:ci:merge")).length,
       1,
     );
+  });
+
+  it("retains the reviewed shared host observer without source drift", async () => {
+    const provenance = JSON.parse(await readRepoFile(".github/ci-host-observer-source.json")) as {
+      revision: string;
+      files: { source_path: string; target_path: string; sha256: string }[];
+    };
+    assertEquals(provenance.revision, "e1d89778c879fa0487f9c06ceb79574fd5e4fff7");
+    assertEquals(provenance.files.map((file) => file.target_path), [
+      "scripts/ci/observe_ci_host.py",
+      "scripts/ci/test_observe_ci_host.py",
+    ]);
+    const results = await Promise.allSettled(provenance.files.map(async (file) => {
+      const bytes = new TextEncoder().encode(await readRepoFile(file.target_path));
+      const hash = await crypto.subtle.digest("SHA-256", bytes);
+      const digest = [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+      assertEquals(digest, file.sha256, file.target_path);
+    }));
+    for (const result of results) assertEquals(result.status, "fulfilled", String(result));
   });
 
   it("uploads raw shard reports so block ids are normalized only in the final merge", async () => {
@@ -1076,7 +1262,12 @@ done
     const codecovUpload = (codecov.steps as unknown[]).map((step) => asRecord(step, "codecov step"))
       .find((step) => step.name === "Upload coverage to Codecov");
     assert(codecovUpload, "Codecov must consume all coverage shards");
-    const paths = String(asRecord(codecovUpload.with, "codecov inputs").files).split(",");
+    const uploadInputs = asRecord(codecovUpload.with, "codecov inputs");
+    const filesTemplate = String(uploadInputs.files);
+    const optionalPrefix = "${{ steps.canonical-coverage.outputs.prefix }}";
+    assert(filesTemplate.startsWith(optionalPrefix));
+    assertEquals(uploadInputs.disable_search, true);
+    const paths = filesTemplate.slice(optionalPrefix.length).split(",");
     assertEquals(paths, [
       "coverage-profiles/coverage-shard-1/lcov.info",
       "coverage-profiles/coverage-shard-1/history/lcov.info",
@@ -1085,6 +1276,39 @@ done
         `coverage-profiles/coverage-shard-${shard}/lcov.info`
       ),
     ]);
+    const selector = (codecov.steps as unknown[]).map((step) => asRecord(step, "codecov step"))
+      .find((step) => step.id === "canonical-coverage");
+    assert(selector, "Codecov must select the optional report without omitting required shards");
+    for (const present of [false, true]) {
+      const directory = await makeTempDir();
+      try {
+        const report = "coverage-profiles/coverage-shard-1/canonical/lcov.info";
+        if (present) {
+          await Deno.mkdir(`${directory}/coverage-profiles/coverage-shard-1/canonical`, {
+            recursive: true,
+          });
+          await Deno.writeTextFile(`${directory}/${report}`, "");
+        }
+        const outputFile = `${directory}/outputs`;
+        const result = await new Deno.Command("bash", {
+          args: ["-e", "-c", String(selector.run)],
+          cwd: directory,
+          env: { GITHUB_OUTPUT: outputFile },
+          stdout: "piped",
+          stderr: "piped",
+          signal: AbortSignal.timeout(10_000),
+        }).output();
+        assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
+        const prefix = present ? `${report},` : "";
+        assertEquals(await Deno.readTextFile(outputFile), `prefix=${prefix}\n`);
+        assertEquals(
+          filesTemplate.replace(optionalPrefix, prefix).split(","),
+          present ? [report, ...paths] : paths,
+        );
+      } finally {
+        await Deno.remove(directory, { recursive: true });
+      }
+    }
     const testedRun = asRecord(jobs["tested-run"], "tested-run job");
     const decide = (testedRun.steps as unknown[])
       .map((step) => asRecord(step, "tested-run step"))

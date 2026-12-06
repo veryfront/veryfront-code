@@ -1,5 +1,5 @@
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess, logUsageError } from "#cli/utils";
+import { exitProcessAfterOutput, logUsageError } from "#cli/utils";
 import {
   generateBashCompletions,
   generateFishCompletions,
@@ -26,6 +26,6 @@ export async function handleCompletionsCommand(
         "Usage: veryfront completions <bash|zsh|fish>",
         'Example: eval "$(veryfront completions bash)"',
       );
-      exitProcess(2);
+      return exitProcessAfterOutput(2);
   }
 }

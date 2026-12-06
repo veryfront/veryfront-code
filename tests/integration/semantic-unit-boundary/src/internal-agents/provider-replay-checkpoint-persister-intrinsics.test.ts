@@ -5,7 +5,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ProviderReplayCheckpoint } from "#veryfront/agent/runtime/provider-replay.ts";
 import { createRunScopedProviderReplayCheckpointPersister } from "#veryfront/internal-agents/provider-replay-checkpoint-persister.ts";
 
-const RUN_ID = "run_checkpoint_1";
+const RUN_ID = "24ce3538-5ff2-4364-90af-1f174709ae78";
 const MESSAGE_ID = "10000000-1000-4000-8000-100000000001";
 const testApply = Reflect.apply;
 

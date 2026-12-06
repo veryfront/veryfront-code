@@ -1733,7 +1733,6 @@ describe("agent/hosted-durable-child-fork-execution", () => {
 describe("agent/hosted/durable-child-fork-execution result contract", () => {
   // Consumers read these envelopes back out of conversation history, so the
   // builders must keep matching the published contract.
-  // See veryfront/veryfront-issue-inbox#423.
   const targets: ConversationRunTargets = {
     sourceTargetKind: "project",
     runtimeTargetKind: "main_branch",

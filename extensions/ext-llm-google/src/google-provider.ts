@@ -30,6 +30,7 @@ import {
   ProviderRateLimitError,
   ProviderRequestError,
   readRecord,
+  readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
   stringifyJsonValue,
@@ -84,6 +85,12 @@ export interface GoogleRuntimeConfig {
   apiKey: string;
   baseURL?: string;
   name?: string;
+  /**
+   * Send image URLs on private-network or loopback hosts to the provider. Off
+   * by default; set `true` only when the provider endpoint runs on the network
+   * that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -590,6 +597,7 @@ export function createGoogleModelRuntime(
         providerLabel,
         options,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       return requestJson({
         url,
@@ -618,6 +626,7 @@ export function createGoogleModelRuntime(
         providerLabel,
         options,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const providerAbortScope = createGoogleProviderAbortScope(options.abortSignal);
       let responseStream: ReadableStream<Uint8Array>;
@@ -653,6 +662,16 @@ export function createGoogleModelRuntime(
   };
 }
 
+/**
+ * The most embedContent calls one doEmbed has in flight. Each input is its own
+ * call: the gateway's EU Vertex route refuses a batchEmbedContents with more
+ * than one request. The cap keeps a large batch from sending every call at
+ * once; it does not by itself prevent gateway admission contention
+ * (veryfront-issue-inbox#5130). After a failure doEmbed still waits for calls
+ * already sent; requestJson's deadline bounds that wait.
+ */
+const GOOGLE_EMBEDDING_CONCURRENCY = 4;
+
 export function createGoogleEmbeddingRuntime(
   config: GoogleRuntimeConfig,
   modelId: string,
@@ -674,68 +693,68 @@ export function createGoogleEmbeddingRuntime(
       }
 
       const url = getGoogleEmbeddingUrl(config.baseURL, modelId);
-      const providerAbortScope = createGoogleProviderAbortScope(abortSignal);
-      try {
-        providerAbortScope.controller.signal.throwIfAborted();
-        const requests = values.map((value) =>
-          requestJson({
-            url,
-            fetchImpl,
-            providerLabel,
-            providerKind: "google",
-            modelId,
-            init: createGoogleRequestInit({
-              apiKey: config.apiKey,
-              body: JSON.stringify({
-                content: {
-                  parts: [{ text: value }],
-                },
+      abortSignal?.throwIfAborted();
+      const results: Array<{ payload: unknown; embedding: number[] }> = [];
+      let failure: { error: unknown } | undefined;
+      let nextIndex = 0;
+      // After a failure no new call starts, but calls already sent run to the
+      // end: aborting them mid-flight leaves gateway usage with no recorded cost.
+      const embedNext = async () => {
+        while (failure === undefined && nextIndex < values.length) {
+          const index = nextIndex++;
+          try {
+            const payload = await requestJson({
+              url,
+              fetchImpl,
+              providerLabel,
+              providerKind: "google",
+              modelId,
+              init: createGoogleRequestInit({
+                apiKey: config.apiKey,
+                body: JSON.stringify({
+                  content: {
+                    parts: [{ text: values[index] }],
+                  },
+                }),
+                signal: abortSignal,
               }),
-              signal: providerAbortScope.controller.signal,
-            }),
-          }).then((payload) => ({
-            payload,
-            embedding: extractGoogleEmbedding(payload, responseContext),
-          })).catch((error) => {
-            if (!providerAbortScope.controller.signal.aborted) {
-              providerAbortScope.controller.abort(error);
-            }
-            throw error;
-          })
-        );
-
-        let results: Array<{ payload: unknown; embedding: number[] }>;
-        try {
-          results = await Promise.all(requests);
-        } catch (error) {
-          if (abortSignal?.aborted) {
-            throw abortSignal.reason;
+            });
+            results[index] = {
+              payload,
+              embedding: extractGoogleEmbedding(payload, responseContext),
+            };
+          } catch (error) {
+            failure ??= { error };
           }
-          throw error;
         }
-
-        const payloads = results.map((result) => result.payload);
-        const tokens = sumGoogleUsageTokens(payloads);
-        const embeddings = results.map((result) => result.embedding);
-        const dimensions = embeddings[0]?.length;
-        if (
-          dimensions !== undefined &&
-          embeddings.some((embedding) => embedding.length !== dimensions)
-        ) {
-          throw invalidGoogleResponse(
-            responseContext,
-            "embedding vectors had inconsistent dimensions",
-          );
-        }
-        return {
-          embeddings,
-          ...(tokens !== undefined ? { usage: { tokens } } : {}),
-          rawResponse: payloads,
-          warnings: [],
-        };
-      } finally {
-        providerAbortScope.dispose();
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(GOOGLE_EMBEDDING_CONCURRENCY, values.length) }, embedNext),
+      );
+      if (failure !== undefined) {
+        if (abortSignal?.aborted) throw abortSignal.reason;
+        throw failure.error;
       }
+
+      const payloads = results.map((result) => result.payload);
+      const tokens = sumGoogleUsageTokens(payloads);
+      const embeddings = results.map((result) => result.embedding);
+      const dimensions = embeddings[0]?.length;
+      if (
+        dimensions !== undefined &&
+        embeddings.some((embedding) => embedding.length !== dimensions)
+      ) {
+        throw invalidGoogleResponse(
+          responseContext,
+          "embedding vectors had inconsistent dimensions",
+        );
+      }
+      return {
+        embeddings,
+        ...(tokens !== undefined ? { usage: { tokens } } : {}),
+        rawResponse: payloads,
+        warnings: [],
+      };
     },
   };
 }
@@ -752,6 +771,7 @@ export class GoogleProvider implements LLMProvider {
         apiKey: config.credential,
         baseURL: config.baseURL,
         name: config.name ?? "google",
+        allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },
       modelId,

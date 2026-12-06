@@ -14,6 +14,7 @@ import {
   privateTextTrimStart,
 } from "#veryfront/security/private-text.ts";
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
+import { clearWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import type { AgentConfig, AgentSystem, Message } from "../types.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
@@ -54,6 +55,7 @@ import {
 import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
+import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -290,6 +292,10 @@ export async function prepareAgentRuntimeStep(
       resolveModelProviderOptionKey(input.effectiveModel ?? input.config.model, input.modelRuntime),
   );
   const toolContext: ToolExecutionContext = { ...input.toolContextBase, ...runtimeState.context };
+  // An agent run started from a workflow tool step can be handed that step's
+  // context. Its own tool calls are agent calls: a refused integration call returns
+  // the error result (with its connect action) to the model instead of throwing.
+  clearWorkflowToolStepContext(toolContext);
   if (hasTrustedBranch) {
     toolContext.branch = trustedBranch;
   }
@@ -409,7 +415,14 @@ export async function prepareAgentRuntimeStep(
   // bootstrap the loader the skill catalog names, chosen by trusted
   // provenance; a project tool owning a loader spelling is never bootstrapped.
   let bootstrapToolNames = getRuntimeToolBootstrapNames(input.config);
+  // Hosted runs fold knowledge search into the names they supply. A direct run
+  // shows the agent's own knowledge search up front, chosen by provenance.
+  let trustedKnowledgeToolName: string | undefined;
   if (bootstrapToolNames === undefined) {
+    trustedKnowledgeToolName = resolveTrustedKnowledgeToolName(
+      input.config.tools,
+      input.remoteToolSources,
+    );
     const trustedSkillLoaderToolName = resolveTrustedSkillLoaderToolName(input.config.tools);
     const provenanceBootstrapToolNames = new IntrinsicSet<string>();
     if (trustedSkillLoaderToolName !== undefined) {
@@ -454,10 +467,17 @@ export async function prepareAgentRuntimeStep(
     input.reservedToolSlots,
   );
   const toolLoadingMode = resolveRuntimeToolLoading(input.config).mode;
-  if (optionalBootstrapNames.length > 0) {
+  // Knowledge search joins the optional startup names, so it is shown only when
+  // this step still authorizes it and the provider schema limit leaves room.
+  const startupOptionalBootstrapNames = toolLoadingMode === "deferred" &&
+      trustedKnowledgeToolName !== undefined &&
+      !somePrivateArray(optionalBootstrapNames, (name) => name === trustedKnowledgeToolName)
+    ? concatPrivateArrays(optionalBootstrapNames, [trustedKnowledgeToolName])
+    : optionalBootstrapNames;
+  if (startupOptionalBootstrapNames.length > 0) {
     const candidates = [...bootstrapToolNames];
-    for (let index = 0; index < optionalBootstrapNames.length; index++) {
-      const name = optionalBootstrapNames[index]!;
+    for (let index = 0; index < startupOptionalBootstrapNames.length; index++) {
+      const name = startupOptionalBootstrapNames[index]!;
       if (
         setHas(existingToolNames, name) &&
         somePrivateArray(

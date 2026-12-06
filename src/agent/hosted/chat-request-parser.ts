@@ -50,13 +50,20 @@ import {
 import { getHostedChatUiToolIdentity } from "./chat-request-tool-part.ts";
 import { registerHostedRunEventWriterToken } from "./child-run-event-writer-token.ts";
 import { registerHostedInferenceCredential } from "./inference-credential.ts";
+import {
+  DELEGATED_USER_TOKEN_HEADER,
+  registerHostedDelegatedUserCredential,
+  requireDelegatedUserToken,
+} from "./delegated-user-credential.ts";
 import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
 import {
+  INGRESS_DELEGATED_USER_TOKEN_HEADER,
   INGRESS_INFERENCE_TOKEN_HEADER,
   INGRESS_RUN_EVENT_TOKEN_HEADER,
   INGRESS_RUN_STOP_TOKEN_HEADER,
   INGRESS_RUN_TERMINAL_TOKEN_HEADER,
   readIngressCredential,
+  readInvocationIngressCredentials,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { assertNativeBodyProcessing } from "#veryfront/security/http/native-body-processing.ts";
 import {
@@ -83,7 +90,8 @@ function readRequestHeaderRaw(request: Request, name: string): string | undefine
   const lowerName = IntrinsicReflectApply(StringToLowerCase, name, []) as string;
   if (
     lowerName === INGRESS_INFERENCE_TOKEN_HEADER || lowerName === INGRESS_RUN_EVENT_TOKEN_HEADER ||
-    lowerName === INGRESS_RUN_TERMINAL_TOKEN_HEADER
+    lowerName === INGRESS_RUN_TERMINAL_TOKEN_HEADER ||
+    lowerName === INGRESS_DELEGATED_USER_TOKEN_HEADER
   ) {
     // The runtime takes these credentials off the request at ingress.
     return readIngressCredential(request, lowerName) ?? undefined;
@@ -120,6 +128,25 @@ function readInferenceTokenHeader(request: Request): string | undefined | Respon
   if (value === undefined) return undefined;
   try {
     return requireInferenceProviderCredential(value, "Inference token header");
+  } catch (error) {
+    return createValidationErrorResponse({
+      messagePrefix: "Invalid request",
+      validationMessage: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Reads and validates the delegated user token header. Like the inference
+ * header it is read raw, so edge whitespace fails the visible-ASCII check
+ * instead of disappearing, and a malformed value is a 400 here rather than a
+ * failure at the first delegated API call.
+ */
+function readDelegatedUserTokenHeader(request: Request): string | undefined | Response {
+  const value = readRequestHeaderRaw(request, DELEGATED_USER_TOKEN_HEADER);
+  if (value === undefined) return undefined;
+  try {
+    return requireDelegatedUserToken(value);
   } catch (error) {
     return createValidationErrorResponse({
       messagePrefix: "Invalid request",
@@ -478,6 +505,12 @@ async function withVerifiedRunEventAppendToken(
   if (inferenceAuthToken !== undefined && typeof inferenceAuthToken !== "string") {
     return inferenceAuthToken;
   }
+  // Bound only behind a verified run-event token: the grant acts as a person,
+  // so a request the control plane did not sign for this run never binds one.
+  const delegatedUserToken = readDelegatedUserTokenHeader(request);
+  if (delegatedUserToken !== undefined && typeof delegatedUserToken !== "string") {
+    return delegatedUserToken;
+  }
 
   // The grant rides on the verified token, so it is trusted on every path that
   // presents one — including the durable-chat path, whose body stays untrusted.
@@ -543,6 +576,13 @@ async function withVerifiedRunEventAppendToken(
     },
   );
   registerHostedInferenceCredential(verifiedRequest, inferenceAuthToken);
+  registerHostedDelegatedUserCredential(
+    verifiedRequest,
+    delegatedUserToken,
+    runId,
+    // The run invocation token: the renewal route accepts it while the run is live.
+    parsedRequest.authToken,
+  );
   registerHostedTerminalCredential(
     verifiedRequest,
     readRequestHeader(request, RUN_TERMINAL_TOKEN_HEADER),
@@ -1048,6 +1088,7 @@ function finishVerifiedRuntimeInvocation(
   if (verifiedRequest.serverEnvelopeVerified === true && invocation.resumeToolCall) {
     verifiedRequest.serverResolvedResumeToolCall = invocation.resumeToolCall;
   }
+  // The parsed invocation holds the header credential when one was sent.
   registerHostedInferenceCredential(
     verifiedRequest,
     verifiedRequest.serverEnvelopeVerified === true
@@ -1091,13 +1132,20 @@ export async function parseRuntimeAgentRunInvocationHostedChatRequestFromRequest
     return authenticatedRequest;
   }
 
+  // The inference and source credentials may arrive as ingress headers, which
+  // the runtime took off the request before any await. A header takes the
+  // place of the body field; a body field that differs from it is rejected.
+  const ingressCredentials = readInvocationIngressCredentials(request);
   // Validate native body processing before and after reading the body.
   assertNativeBodyProcessing();
   const requestBody = await parseRequestJson(request, DEFAULT_MAX_BODY_SIZE_BYTES);
   assertNativeBodyProcessing();
   if (requestBody instanceof Response) return requestBody;
 
-  const invocation = safeParseRuntimeAgentRunInvocationValue(requestBody.value);
+  const invocation = safeParseRuntimeAgentRunInvocationValue(
+    requestBody.value,
+    ingressCredentials,
+  );
   if (!invocation.success) {
     return createValidationErrorResponse({
       messagePrefix: "Invalid runtime agent invocation",

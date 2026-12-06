@@ -94,6 +94,21 @@ export const PUSH_RECEIPT_MISSING = defineError({
   suggestion: "Run: veryfront push --branch main first",
 });
 
+/**
+ * The push receipt in this directory names a different branch than the one the
+ * deploy targets, so the source the deploy would promote was never pushed from
+ * here. `veryfront merge` leaves this state when it cannot prove the target
+ * branch now holds the pushed source. The detail names both branches and the
+ * push that fixes it.
+ */
+export const PUSH_BRANCH_MISMATCH = defineError({
+  slug: "push-branch-mismatch",
+  category: "DEPLOY",
+  status: 409,
+  title: "Latest push is for a different branch",
+  suggestion: "Run veryfront push --branch <branch> for the branch you deploy, then deploy again",
+});
+
 export const PUSH_CONFLICT = defineError({
   slug: "push-conflict",
   category: "DEPLOY",
@@ -139,13 +154,13 @@ export const BRANCH_NOT_FOUND = defineError({
  * The local link in `.veryfront/project.json` names a project the control
  * plane will not hand back. The link records no owning account, so a deleted
  * project and one owned by a different account are indistinguishable here, so
- * the CLI's detail names both. Reserved for the local link: any other project
- * reference is misdirected by a suggestion to delete this file.
+ * the CLI's detail names both. Reserved for the local link, including a
+ * veryfront.json projectSlug that `up` or `push` wrote with it: any other
+ * project reference is misdirected by a suggestion to delete this file.
  *
- * This classifies the dead-end; it does not recover from it. Teaching
- * `veryfront up` to re-link or create a project for the signed-in account, and
- * adding `veryfront link <slug>` so the remedy is not "delete a dotfile", is
- * veryfront-issue-inbox#1551.
+ * In an interactive terminal `veryfront up` recovers by asking whether to link
+ * an existing project or create a new one. Everywhere else, including CI, the
+ * command fails with this error, and `veryfront link <slug>` is the remedy.
  */
 export const PROJECT_LINK_STALE = defineError({
   slug: "project-link-stale",
@@ -160,8 +175,12 @@ export const PROJECT_LINK_STALE = defineError({
   // so one static string serves every raise site; unlinking is what is true at
   // all of them, and `push` completes the remedy on its own
   // (createMissingReference: true, then shouldPersistProjectLink re-links).
+  // `veryfront link` only rewrites the link, so it is safe to name here too.
+  // Removing the link alone is not enough: `up` and `push` write the same slug
+  // to veryfront.json, which outranks the link, so the next push would look up
+  // the dead slug again. The remedy names both files.
   suggestion:
-    "Run veryfront whoami to check which account is signed in, or remove .veryfront/project.json to unlink this directory and let veryfront push create and link a project for the signed-in account",
+    "Run veryfront whoami to check which account is signed in, then run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, delete .veryfront/project.json and the matching projectSlug in veryfront.json, then run veryfront push",
   exitCode: 1,
 });
 
@@ -182,6 +201,22 @@ export const CONFIG_NOT_DEPLOYABLE = defineError({
   exitCode: 2,
 });
 
+/**
+ * The project slug the CLI tried to create is already in use. Project slugs are
+ * unique across Veryfront, so another account often already owns the slug of a
+ * common folder name. The detail names the slug and the fix for the command that
+ * raised it.
+ */
+export const PROJECT_SLUG_TAKEN = defineError({
+  slug: "project-slug-taken",
+  category: "DEPLOY",
+  status: 409,
+  title: "Project slug already in use",
+  suggestion:
+    "Choose a slug no other project uses, then run the command again. With veryfront up, pass --name <name>",
+  exitCode: 1,
+});
+
 /** Registry fragment for DEPLOY errors (slug → definition). */
 export const DEPLOY_REGISTRY = {
   "config-not-deployable": CONFIG_NOT_DEPLOYABLE,
@@ -196,10 +231,12 @@ export const DEPLOY_REGISTRY = {
   "release-build-timeout": RELEASE_BUILD_TIMEOUT,
   "deployment-verification-timeout": DEPLOYMENT_VERIFICATION_TIMEOUT,
   "push-receipt-missing": PUSH_RECEIPT_MISSING,
+  "push-branch-mismatch": PUSH_BRANCH_MISMATCH,
   "push-conflict": PUSH_CONFLICT,
   "sync-state-invalid": SYNC_STATE_INVALID,
   "source-digest-mismatch": SOURCE_DIGEST_MISMATCH,
   "preview-hostname-too-long": PREVIEW_HOSTNAME_TOO_LONG,
   "branch-not-found": BRANCH_NOT_FOUND,
   "project-link-stale": PROJECT_LINK_STALE,
+  "project-slug-taken": PROJECT_SLUG_TAKEN,
 } as const;

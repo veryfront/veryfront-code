@@ -105,10 +105,13 @@
  */
 
 export type {
+  AgentRunEmbeddingCallContextEvent,
   AgentRunEvent,
   AgentRunEventSink,
   AgentRunModelCallContextEvent,
   ModelCallMessage,
+  ModelCallRequestProviderOptions,
+  ModelCallRequestProviderOptionValue,
   ModelCallTool,
 } from "../runtime/model-call-context.ts";
 

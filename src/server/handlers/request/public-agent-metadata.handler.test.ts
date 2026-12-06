@@ -91,6 +91,32 @@ describe("server/handlers/request/public-agent-metadata.handler", () => {
     });
   });
 
+  it("still serves a sub-agent marked listed: false by id", async () => {
+    const handler = new PublicAgentMetadataHandler({
+      ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+      getAgent: (id) =>
+        id === "case-ingest"
+          ? createAgentWithConfig("case-ingest", {
+            name: "Case Ingest",
+            description: null,
+            listed: false,
+          })
+          : undefined,
+      getAllAgentIds: () => ["case-ingest"],
+    });
+
+    const result = await handler.handle(
+      new Request("https://example.com/api/agents/case-ingest", { method: "GET" }),
+      createCtx(),
+    );
+
+    assertExists(result.response);
+    assertEquals(result.response.status, 200);
+    assertEquals(await result.response.json(), {
+      agent: { id: "case-ingest", name: "Case Ingest", description: null },
+    });
+  });
+
   it("returns 404 when the source-defined agent does not exist", async () => {
     const handler = new PublicAgentMetadataHandler({
       ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
@@ -140,8 +166,7 @@ describe("server/handlers/request/public-agent-metadata.handler", () => {
 
   describe("shared runtime without a host execution grant", () => {
     it("fails closed with project-execution-unavailable instead of leaking the discovery error", async () => {
-      // Regression for Sentry VERYFRONT-SERVER-Z (issue-inbox#854): in a
-      // shared proxy runtime the real discovery guard throws
+      // Regression: in a shared proxy runtime the real discovery guard throws
       // "Remote executable discovery requires an isolated project runtime and
       // cannot run in the shared host", and this handler let that raw 500
       // escape. Sibling surfaces (SSR, snippet, app-router) answer the same
