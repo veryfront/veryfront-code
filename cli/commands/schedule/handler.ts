@@ -77,6 +77,8 @@ function formatSchedule(schedule: ScheduleDefinition): string {
 }
 
 async function handleScheduleList(projectDir: string): Promise<void> {
+  // Listing reads local definitions only and makes no Cloud request, so an
+  // expired login must not stop it. Runs keep the check.
   await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
     const result = await discoverSchedules({
       projectDir,
@@ -90,7 +92,7 @@ async function handleScheduleList(projectDir: string): Promise<void> {
       errors: result.errors,
       formatItem: formatSchedule,
     });
-  });
+  }, { checkLinkedLogin: false });
 }
 
 interface RemoteSchedulePollOptions {

@@ -49,7 +49,11 @@ import {
   runWithVeryfrontCloudContextAsync,
 } from "../../../src/provider/veryfront-cloud/context.ts";
 import { readRuntimeAmount } from "../../../src/provider/runtime-usage.ts";
-import { applyQualifiedRuntimeAuth, resolveLinkedProjectSlug } from "#cli/shared/runtime-auth";
+import {
+  applyQualifiedRuntimeAuth,
+  assertLinkedLoginAccepted,
+  resolveLinkedProjectSlug,
+} from "#cli/shared/runtime-auth";
 import { getEnv } from "#cli/process-env";
 import { brand, dim } from "#cli/ui";
 import { cliLogger, exitProcessAfterOutput, isQuiet, VERSION } from "#cli/utils";
@@ -692,14 +696,17 @@ function resolveEvalRuntimeProjectSlug(
 export async function hydrateEvalRuntimeAuth(
   projectDir: string,
   config: EvalRuntimeAuthConfig | null | undefined,
+  { checkLinkedLogin = true }: { checkLinkedLogin?: boolean } = {},
 ) {
-  return await applyQualifiedRuntimeAuth(
+  const context = await applyQualifiedRuntimeAuth(
     projectDir,
     await resolveLinkedProjectSlug(
       projectDir,
       resolveEvalRuntimeProjectSlug(config),
     ),
   );
+  if (checkLinkedLogin) await assertLinkedLoginAccepted(context);
+  return context;
 }
 
 /**
@@ -726,10 +733,10 @@ export function formatMissingEvalProjectWarning(
 }
 
 /**
- * Whether running these evals might send a model request. The warning this
- * gates is advisory, so the check is deliberately coarse: only a dataset eval
- * with no metrics and no `check` callback is certainly model-free. Any metric
- * or check runs code that may call a model.
+ * Whether running these evals might send a model request. It gates the
+ * linked-login check and the missing-project warning, so it is deliberately
+ * coarse: only a dataset eval with no metrics and no `check` callback is
+ * certainly model-free. Any metric or check runs code that may call a model.
  */
 export function evalRunMayCallModel(definitions: readonly EvalDefinition[]): boolean {
   return definitions.some((definition) =>
@@ -1554,17 +1561,26 @@ async function runEvalCommandWithProgress(
   progress: EvalProgressReporter,
   dependencies: EvalCommandDependencies,
 ): Promise<number | undefined> {
+  // The linked-login check waits until the selected evals may call a model
+  // (`beforeEvalRun` below): listing, usage errors and model-free dataset evals
+  // make no Cloud request, so an expired login must not stop them.
+  const authOptions = { checkLinkedLogin: false };
   return await withProjectSourceContext(projectDir, async (context) => {
     const { adapter, config, configCacheKey } = context;
     const runtimeAuth = await (dependencies.hydrateEvalRuntimeAuth ?? hydrateEvalRuntimeAuth)(
       projectDir,
       config,
+      authOptions,
     );
-    // Emitted only once a run is certain and it can reach a model: listing,
+    // Runs only once a run is certain and it can reach a model: listing,
     // usage errors, and model-free dataset evals never send a model request.
-    const warnIfNoProject = (definitions: readonly EvalDefinition[]) => {
+    // A linked project's expired stored login stops the run here; otherwise a
+    // missing project is reported.
+    const beforeEvalRun = async (definitions: readonly EvalDefinition[]) => {
+      if (!evalRunMayCallModel(definitions)) return;
+      await assertLinkedLoginAccepted(runtimeAuth);
       // JSON output must stay machine-readable.
-      if (isJsonMode() || !evalRunMayCallModel(definitions)) return;
+      if (isJsonMode()) return;
       const warning = formatMissingEvalProjectWarning(runtimeAuth);
       if (warning) cliLogger.warn(warning);
     };
@@ -1643,7 +1659,7 @@ async function runEvalCommandWithProgress(
         return 0;
       }
 
-      warnIfNoProject(evals.map((item) => item.definition));
+      await beforeEvalRun(evals.map((item) => item.definition));
       const selectedExporterIds = resolveEvalExporterIds(options);
       const extensionSetup = await setupEvalCliExtensions(
         projectDir,
@@ -1765,7 +1781,7 @@ async function runEvalCommandWithProgress(
       if (toolId && !tool) {
         return await outputToolNotFound(toolId);
       }
-      warnIfNoProject([evalItem.definition]);
+      await beforeEvalRun([evalItem.definition]);
 
       if (modelComparisonConfig) {
         return await runWithProjectAgentRuntime(
@@ -1925,7 +1941,7 @@ async function runEvalCommandWithProgress(
     } finally {
       await releaseProjectCliExtensions(extensionSetup.loader);
     }
-  });
+  }, authOptions);
 }
 
 export async function evalCommand(options: EvalOptions): Promise<void> {

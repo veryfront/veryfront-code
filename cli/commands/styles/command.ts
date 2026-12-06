@@ -17,7 +17,7 @@ import {
 import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import type { StylesArgs } from "./handler.ts";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
-import { applyQualifiedRuntimeAuth } from "#cli/shared/runtime-auth";
+import { applyQualifiedRuntimeAuth, assertLinkedLoginAccepted } from "#cli/shared/runtime-auth";
 
 const getStyleArtifactBuildConfigSchema = defineSchema((v) =>
   v.object({
@@ -216,6 +216,9 @@ export async function stylesCommand(options: StylesArgs): Promise<void> {
   const projectId = getEnv("VERYFRONT_PROJECT_ID")?.trim();
   const projectDir = Deno.cwd();
   const runtimeAuth = await applyQualifiedRuntimeAuth(projectDir, projectSlug);
+  // The build reads the linked project through the Veryfront API, so a
+  // rejected stored login stops it here rather than as a bare API 401.
+  await assertLinkedLoginAccepted(runtimeAuth);
   const apiToken = runtimeAuth.apiToken ?? requireEnv("VERYFRONT_API_TOKEN");
   const apiBaseUrl = runtimeAuth.apiBaseUrl ?? getEnvironmentConfig().apiBaseUrl;
 

@@ -16,6 +16,18 @@ export const AUTHENTICATION_REQUIRED = defineError({
   suggestion: "Set VERYFRONT_API_KEY or run 'veryfront login'",
 });
 
+/**
+ * A linked project's stored Veryfront login was rejected. A linked project
+ * runs only through Veryfront Cloud, so logging in again is the only fix.
+ */
+export const LOGIN_EXPIRED = defineError({
+  slug: "login-expired",
+  category: "GENERAL",
+  status: 401,
+  title: "Login expired",
+  suggestion: "Run 'veryfront login' to sign in again",
+});
+
 export const PERMISSION_DENIED = defineError({
   slug: "permission-denied",
   category: "GENERAL",
@@ -136,6 +148,7 @@ export const NESTED_CWD_SCOPE = defineError({
 export const GENERAL_REGISTRY = {
   "unknown-error": UNKNOWN_ERROR,
   "authentication-required": AUTHENTICATION_REQUIRED,
+  "login-expired": LOGIN_EXPIRED,
   "permission-denied": PERMISSION_DENIED,
   "file-not-found": FILE_NOT_FOUND,
   "resource-not-found": RESOURCE_NOT_FOUND,

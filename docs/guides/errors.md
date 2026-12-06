@@ -972,6 +972,13 @@ Authentication required.
 - **HTTP status:** 401
 - **What to do:** Set VERYFRONT_API_KEY or run 'veryfront login'
 
+### login-expired
+
+Login expired.
+
+- **HTTP status:** 401
+- **What to do:** Run 'veryfront login' to sign in again
+
 ### permission-denied
 
 File/resource permission denied.
