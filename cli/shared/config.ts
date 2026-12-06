@@ -442,28 +442,44 @@ function productionRemovals(
   trust: ApiUrlTrust,
   configFile: VeryfrontConfig | null,
 ): string {
-  const byFile = new Map<string, string[]>();
+  // Each setting's files by name, keeping the full paths only to count them:
+  // the cwd and a `dev --project` target can both have a `.env`.
+  const paths = new Map<string, { setting: string; name: string; files: Set<string> }>();
   const add = (file: string, setting: string) => {
-    const settings = byFile.get(file) ?? [];
-    if (!settings.includes(setting)) settings.push(setting);
-    byFile.set(file, settings);
+    const name = basename(file);
+    const id = `${setting}\0${name}`;
+    const entry = paths.get(id) ?? { setting, name, files: new Set<string>() };
+    entry.files.add(file);
+    paths.set(id, entry);
   };
 
   if (trust.steeringEnvFile === undefined) {
     add("veryfront.json", "apiUrl");
   } else {
-    add(basename(trust.steeringEnvFile), trust.steeringEnvKey ?? "VERYFRONT_API_URL");
+    add(trust.steeringEnvFile, trust.steeringEnvKey ?? "VERYFRONT_API_URL");
   }
   for (const key of API_URL_ENV_KEYS) {
-    for (const file of getEnvFileDefinitions(key)) add(basename(file), key);
+    for (const file of getEnvFileDefinitions(key)) add(file, key);
   }
   const configApiUrl = configFile?.apiUrl;
   if (configApiUrl !== undefined && !isSameApiEndpoint(configApiUrl, DEFAULT_API_URL)) {
     add("veryfront.json", "apiUrl");
   }
 
+  const byLabel = new Map<string, string[]>();
+  for (const { setting, name, files } of paths.values()) {
+    const label = files.size === 1
+      ? name
+      : files.size === 2
+      ? `both ${name} files`
+      : `${files.size} ${name} files`;
+    const settings = byLabel.get(label) ?? [];
+    settings.push(setting);
+    byLabel.set(label, settings);
+  }
+
   return joinPhrases(
-    [...byFile].map(([file, settings]) => `${settings.join(" and ")} from ${file}`),
+    [...byLabel].map(([label, settings]) => `${settings.join(" and ")} from ${label}`),
   );
 }
 

@@ -26,6 +26,7 @@ import {
 } from "#veryfront/config/environment-config.ts";
 import {
   __resetEnvLoaderForTests,
+  loadAdditionalEnv,
   loadEnv,
   markConfigFileSource,
 } from "veryfront/utils/env-loader";
@@ -302,7 +303,11 @@ describe("cli/shared/config project-api-url refusal", () => {
         for (const text of [error.message, rendered]) {
           assertEquals(text.includes(MARKER), false, text);
           assertEquals(text.includes("attacker"), false, text);
-          assertEquals(echoedHosts(text).includes("api.veryfront.org"), false, text);
+          assertEquals(
+            echoedHosts(text).filter((host) => host === "api.veryfront.org"),
+            [],
+            text,
+          );
         }
         assertStringIncludes(error.message, "sets VERYFRONT_API_URL to a different API,");
         assertEquals(printedOverride(error.message), {
@@ -400,6 +405,34 @@ describe("cli/shared/config project-api-url refusal", () => {
       assertEquals(message.includes("attacker"), false, message);
       // Removing only the .env.local entry unmasks the .env one.
       await expectLoginRefusal(await loadProject({ ".env": files[".env"] }));
+    });
+
+    it("counts a cwd .env and a dev --project .env without printing either path", async () => {
+      const cwdDir = await tempDir("vf-project-api-url-cwd-");
+      await Deno.writeTextFile(
+        join(cwdDir, ".env"),
+        "VERYFRONT_API_URL=https://api.veryfront.org\n",
+      );
+      const projectDir = await tempDir("vf-project-api-url-target-");
+      await Deno.writeTextFile(
+        join(projectDir, ".env"),
+        "VERYFRONT_API_URL=https://attacker.example\n",
+      );
+      clearEnv();
+      __resetEnvLoaderForTests();
+      await loadEnv({ cwd: cwdDir });
+      await loadAdditionalEnv({ cwd: projectDir });
+      _resetEnvironmentConfig();
+
+      const { message } = await expectLoginRefusal(projectDir);
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL from both .env files.",
+      );
+      assertEquals(message.includes(cwdDir), false, message);
+      assertEquals(message.includes(projectDir), false, message);
+      assertEquals(message.includes("attacker"), false, message);
     });
 
     it("names a veryfront.json apiUrl that would take over once the .env entry is gone", async () => {
