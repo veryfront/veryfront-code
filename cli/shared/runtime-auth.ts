@@ -34,7 +34,7 @@ import { readProjectLink } from "./project-link.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#cli/outbound-fetch";
 import { checkCredential } from "./credential-check.ts";
 import { rememberAcceptedLogin, wasLoginAcceptedRecently } from "#cli/auth/token-store";
-import { AUTHENTICATION_REQUIRED } from "veryfront/errors";
+import { LOGIN_EXPIRED } from "veryfront/errors";
 
 export interface RuntimeAuthOptions {
   linkedProjectSlug?: string;
@@ -325,7 +325,7 @@ export async function assertLinkedLoginAccepted(context: RuntimeAuthContext): Pr
   const apiUrl = applyIntrinsic(weakMapGet, storedLoginApiUrls, [context]) as string | undefined;
   if (!apiUrl || !isSameApiEndpoint(apiUrl, hostApiUrl())) return;
   if (await isStoredLoginRejected(apiUrl, context.apiToken)) {
-    throw AUTHENTICATION_REQUIRED.create({
+    throw LOGIN_EXPIRED.create({
       detail: "Your Veryfront login expired. Run `veryfront login`.",
     });
   }

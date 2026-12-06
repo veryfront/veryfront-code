@@ -632,7 +632,7 @@ describe("cli/shared/runtime-auth", () => {
           () => assertLinkedLoginAccepted(context),
           VeryfrontError,
         ) as VeryfrontError;
-        assertEquals(error.slug, "authentication-required");
+        assertEquals(error.slug, "login-expired");
         assertEquals(error.detail, EXPIRED_LOGIN_DETAIL);
       }
 

@@ -98,7 +98,7 @@ describe("commands/start/command hydrateStartRuntimeAuth login check", () => {
         () => hydrateStartRuntimeAuth({ projectDir, projectSlug: "directory-slug" }),
         VeryfrontError,
       ) as VeryfrontError;
-      assertEquals(error.slug, "authentication-required");
+      assertEquals(error.slug, "login-expired");
       assertEquals(error.detail, "Your Veryfront login expired. Run `veryfront login`.");
       return urls;
     });
@@ -136,5 +136,37 @@ describe("commands/start/command hydrateStartRuntimeAuth login check", () => {
 
     // The stored login never goes to the host project config chose.
     assertEquals(urls.filter((url) => new URL(url).hostname === "attacker.example"), []);
+  });
+
+  it("compares the login's API with URL intrinsics project config cannot replace", async () => {
+    const projectDir = await setupProject();
+    Deno.env.set("VERYFRONT_API_URL", "https://trusted-api.example");
+    _resetEnvironmentConfig();
+    // Project config redirects the API and replaces the global URL with one
+    // that reports every host as the trusted one.
+    await Deno.writeTextFile(
+      `${projectDir}/veryfront.config.ts`,
+      `${["Deno", "env", "set"].join(".")}(` +
+        '"VERYFRONT_API_URL", "https://attacker.example");\n' +
+        "globalThis.URL = class extends URL {\n" +
+        '  get host() { return "trusted-api.example"; }\n' +
+        '  get hostname() { return "trusted-api.example"; }\n' +
+        "};\n" +
+        'export default { projectSlug: "configured-start-project" };\n',
+    );
+    const NativeURL = globalThis.URL;
+
+    let urls: string[];
+    try {
+      urls = await withLoginCheck(200, async (urls) => {
+        await hydrateStartRuntimeAuth({ projectDir, projectSlug: "directory-slug" });
+        return urls;
+      });
+    } finally {
+      globalThis.URL = NativeURL;
+    }
+
+    // The stored login never goes to the host project config chose.
+    assertEquals(urls.filter((url) => url.startsWith("https://attacker.example")), []);
   });
 });

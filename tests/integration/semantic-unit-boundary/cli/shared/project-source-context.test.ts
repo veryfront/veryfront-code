@@ -113,7 +113,7 @@ describe("project source runtime auth login check", () => {
       VeryfrontError,
     ) as VeryfrontError;
 
-    assertEquals(error.slug, "authentication-required");
+    assertEquals(error.slug, "login-expired");
     assertEquals(error.detail, "Your Veryfront login expired. Run `veryfront login`.");
     // `task`, `workflow`, schedules and webhooks run inside this callback.
     assertEquals(callbackRan, false);

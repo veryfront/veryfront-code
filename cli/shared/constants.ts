@@ -118,37 +118,54 @@ export function resolveCliApiUrl(
   return resolveCliApiUrlWithOrigin(env, configApiUrl).apiUrl;
 }
 
+// Captured at module load, before any project config executes: trust
+// comparisons below run after `veryfront.config.ts` may have replaced the
+// global `URL` constructor, its accessors, or `String.prototype.slice`.
+const NativeURL = URL;
+const applyIntrinsic = Reflect.apply;
+const stringSlice = String.prototype.slice;
+const urlProtocolGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "protocol")?.get;
+const urlHostGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "host")?.get;
+const urlUsernameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "username")?.get;
+const urlPasswordGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "password")?.get;
+const urlPathnameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "pathname")?.get;
+
+function readUrlPart(url: URL, getter: ((this: URL) => string) | undefined): string {
+  if (!getter) throw new TypeError("URL accessors are unavailable");
+  return applyIntrinsic(getter, url, []) as string;
+}
+
 /**
  * Compare two API URLs by their parsed components rather than their spelling.
  *
  * `https://API.VERYFRONT.COM`, `https://api.veryfront.com:443` and
  * `https://api.veryfront.com/` all address the same host, so none of them is a
- * redirect away from the endpoint the CLI would have used anyway.
+ * redirect away from the endpoint the CLI would have used anyway. Parsing uses
+ * URL intrinsics captured before project code runs, so a replaced global `URL`
+ * cannot make two hosts compare equal.
  */
 export function isSameApiEndpoint(a: string, b: string): boolean {
   if (a === b) return true;
 
-  let left: URL;
-  let right: URL;
   try {
-    left = new URL(a);
-    right = new URL(b);
+    const left = new NativeURL(a);
+    const right = new NativeURL(b);
+    return readUrlPart(left, urlProtocolGet) === readUrlPart(right, urlProtocolGet) &&
+      readUrlPart(left, urlHostGet) === readUrlPart(right, urlHostGet) &&
+      readUrlPart(left, urlUsernameGet) === readUrlPart(right, urlUsernameGet) &&
+      readUrlPart(left, urlPasswordGet) === readUrlPart(right, urlPasswordGet) &&
+      stripTrailingSlashes(readUrlPart(left, urlPathnameGet)) ===
+        stripTrailingSlashes(readUrlPart(right, urlPathnameGet));
   } catch {
     // An unparseable URL can only be treated as equal to itself.
     return false;
   }
-
-  return left.protocol === right.protocol &&
-    left.host === right.host &&
-    left.username === right.username &&
-    left.password === right.password &&
-    stripTrailingSlashes(left.pathname) === stripTrailingSlashes(right.pathname);
 }
 
 function stripTrailingSlashes(pathname: string): string {
   let end = pathname.length;
   while (end > 0 && pathname[end - 1] === "/") end--;
-  return pathname.slice(0, end);
+  return applyIntrinsic(stringSlice, pathname, [0, end]) as string;
 }
 
 export function getApiUrl(env: EnvironmentConfig = getEnvironmentConfig()): string {

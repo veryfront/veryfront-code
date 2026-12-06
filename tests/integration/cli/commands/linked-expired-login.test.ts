@@ -1,6 +1,6 @@
 /**
  * A linked project whose stored login expired: `veryfront task` must stop
- * before the task runs, with the authentication-required JSON envelope and
+ * before the task runs, with the login-expired JSON envelope and
  * exit code 1, instead of failing each model call with a bare gateway 401.
  * Drives the real CLI entry point in a subprocess against a local API stub.
  */
@@ -109,7 +109,7 @@ async function taskRan(projectDir: string): Promise<boolean> {
 }
 
 describe("veryfront task in a linked project with an expired stored login", () => {
-  it("stops before the task runs with the authentication-required envelope and exit 1", async () => {
+  it("stops before the task runs with the login-expired envelope and exit 1", async () => {
     await withLinkedProject(401, async (run, { projectDir, requests }) => {
       const output = await run(["task", "ping", "--json"]);
       const stdout = new TextDecoder().decode(output.stdout);
@@ -122,7 +122,7 @@ describe("veryfront task in a linked project with an expired stored login", () =
       // classification goes in `registrySlug`.
       assertEquals(envelope.error.code, "RUNTIME_ERROR");
       assertEquals(envelope.error.slug, "command-failed");
-      assertEquals(envelope.error.registrySlug, "authentication-required");
+      assertEquals(envelope.error.registrySlug, "login-expired");
       assertEquals(
         envelope.error.message,
         "Your Veryfront login expired. Run `veryfront login`.",
@@ -141,12 +141,16 @@ describe("veryfront task in a linked project with an expired stored login", () =
       const stderr = new TextDecoder().decode(output.stderr);
 
       assertEquals(output.code, 1);
-      assertEquals(stderr.includes("[authentication-required]"), true, stderr);
+      assertEquals(stderr.includes("[login-expired]"), true, stderr);
       assertEquals(
         stderr.includes("Your Veryfront login expired. Run `veryfront login`."),
         true,
         stderr,
       );
+      // A linked project cannot fall back to an API key, so logging in again
+      // is the only remedy offered.
+      assertEquals(stderr.includes("Run 'veryfront login' to sign in again"), true, stderr);
+      assertEquals(stderr.includes("API_KEY"), false, stderr);
       assertEquals(stderr.includes(STORED_LOGIN), false);
       assertEquals(await taskRan(projectDir), false);
     });

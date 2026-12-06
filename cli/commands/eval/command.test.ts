@@ -24,6 +24,7 @@ import {
   EVAL_REPORT_SCHEMA_VERSION,
   evalAgent,
   evalDataset,
+  type EvalDefinition,
   type EvalReport,
   evalTool,
   metrics,
@@ -780,6 +781,132 @@ describe("eval CLI command helpers", () => {
 
       assertEquals(warnings.filter((line) => line.includes(MISSING_PROJECT_NOTICE)), []);
     }, { prefix: "vf-eval-list-no-project-" });
+  });
+
+  describe("a linked project with an expired stored login", () => {
+    /** Stores a fresh login (a rejection is remembered per process) and links the project. */
+    async function useExpiredLinkedLogin(configHome: string): Promise<string[]> {
+      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+      Deno.env.delete("VERYFRONT_EVAL_EXPORT");
+      Deno.env.delete("VERYFRONT_EVAL_EXPORTERS");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "linked-eval-project");
+      Deno.env.set("XDG_CONFIG_HOME", configHome);
+      _resetEnvironmentConfig();
+      await saveToken(
+        `expired-${crypto.randomUUID()}`,
+        createTestEnvironmentConfig({ xdgConfigHome: configHome }),
+      );
+      return installStoredLoginCheck(401);
+    }
+
+    function runtimeWith(definition: EvalDefinition, projectDir: string) {
+      definition.source = {
+        filePath: `${projectDir}/evals/fixture.eval.ts`,
+        exportName: "default",
+      };
+      const runtime = createProjectRuntimeDiscovery(
+        normalizeSourceIntegrationPolicy({ allow: {} }),
+      );
+      runtime.evals.set(definition.id, definition);
+      return runtime;
+    }
+
+    async function runQuietly(run: () => Promise<number | undefined>) {
+      setJsonMode(true);
+      try {
+        let exitCode: number | undefined;
+        await captureConsoleOutput(async () => {
+          exitCode = await run();
+        });
+        return exitCode;
+      } finally {
+        setJsonMode(false);
+        restoreMockFetch();
+        Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+        Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+      }
+    }
+
+    it("runs a model-free dataset eval without checking the login", async () => {
+      await withTempDir(async (projectDir) => {
+        await withTempDir(async (configHome) => {
+          const definition = evalDataset({
+            id: "eval:model-free",
+            dataset: [{ id: "case", input: "value" }],
+          });
+          const runtime = runtimeWith(definition, projectDir);
+          const paths = await useExpiredLinkedLogin(configHome);
+
+          const exitCode = await runQuietly(() =>
+            runEvalCommand(createEvalOptions({ id: definition.id, projectDir }), {
+              discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+            })
+          );
+
+          assertEquals(exitCode, 0);
+          assertEquals(paths, []);
+        }, { prefix: "vf-eval-model-free-auth-" });
+      }, { prefix: "vf-eval-model-free-" });
+    });
+
+    it("reports a usage error without checking the login", async () => {
+      await withTempDir(async (projectDir) => {
+        await withTempDir(async (configHome) => {
+          const definition = evalDataset({
+            id: "eval:checked",
+            dataset: [{ id: "case", input: "value" }],
+            check: ({ expect }) => {
+              expect.completed().gate();
+            },
+          });
+          const runtime = runtimeWith(definition, projectDir);
+          const paths = await useExpiredLinkedLogin(configHome);
+
+          const exitCode = await runQuietly(() =>
+            runEvalCommand(
+              createEvalOptions({ id: definition.id, projectDir, requireExport: true }),
+              { discoverProjectAgentRuntime: () => Promise.resolve(runtime) },
+            )
+          );
+
+          assertEquals(exitCode, 2);
+          assertEquals(paths, []);
+        }, { prefix: "vf-eval-usage-auth-" });
+      }, { prefix: "vf-eval-usage-" });
+    });
+
+    it("stops an eval that may call a model before it runs", async () => {
+      await withTempDir(async (projectDir) => {
+        await withTempDir(async (configHome) => {
+          let checkRan = false;
+          const definition = evalDataset({
+            id: "eval:checked",
+            dataset: [{ id: "case", input: "value" }],
+            check: ({ expect }) => {
+              checkRan = true;
+              expect.completed().gate();
+            },
+          });
+          const runtime = runtimeWith(definition, projectDir);
+          const paths = await useExpiredLinkedLogin(configHome);
+
+          const error = await assertRejects(
+            () =>
+              runQuietly(() =>
+                runEvalCommand(createEvalOptions({ id: definition.id, projectDir }), {
+                  discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+                })
+              ),
+            VeryfrontError,
+          ) as VeryfrontError;
+
+          assertEquals(error.slug, "login-expired");
+          assertEquals(checkRan, false);
+          assertEquals(paths, ["/me"]);
+        }, { prefix: "vf-eval-model-auth-" });
+      }, { prefix: "vf-eval-model-" });
+    });
   });
 
   it("lists evals of a linked project without checking its expired stored login", async () => {
@@ -2820,7 +2947,7 @@ describe("eval CLI command helpers", () => {
         VeryfrontError,
       ) as VeryfrontError;
 
-      assertEquals(error.slug, "authentication-required");
+      assertEquals(error.slug, "login-expired");
       assertEquals(error.detail, "Your Veryfront login expired. Run `veryfront login`.");
       // Only the login check: no model or provider request is made.
       assertEquals(paths, ["/me"]);
