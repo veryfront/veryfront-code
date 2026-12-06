@@ -21,6 +21,8 @@ import type {
 } from "./delegated-user-approval.ts";
 import { ownValue } from "./delegated-user-http.ts";
 
+const ArrayIsArray = Array.isArray;
+
 /** The longest a key the agent asks for may live, as the API's body guard decides it. */
 export const DELEGATED_API_KEY_MAX_DAYS = 90;
 const DAY_MS = 24 * 60 * 60_000;
@@ -71,13 +73,29 @@ function pickKeyFields(source: unknown, keys: readonly string[]): Record<string,
   return picked;
 }
 
+/**
+ * The first `max` items of an array from an API body, read by index without an
+ * array method that code loaded later could replace: the body a created key
+ * comes in also carries its secret.
+ */
+function ownItems(value: unknown, max: number): unknown[] | undefined {
+  if (!ArrayIsArray(value)) return undefined;
+  const items: unknown[] = [];
+  const length = value.length < max ? value.length : max;
+  for (let index = 0; index < length; index++) items[index] = value[index];
+  return items;
+}
+
 /** The scope names of a key, strings only. */
 function pickScopes(source: unknown): string[] | undefined {
-  const scopes = ownValue(source, "scopes");
-  if (!Array.isArray(scopes)) return undefined;
-  return scopes.slice(0, MAX_API_KEY_SCOPES).filter((scope): scope is string =>
-    typeof scope === "string"
-  );
+  const scopes = ownItems(ownValue(source, "scopes"), MAX_API_KEY_SCOPES);
+  if (scopes === undefined) return undefined;
+  const names: string[] = [];
+  for (let index = 0; index < scopes.length; index++) {
+    const scope = scopes[index];
+    if (typeof scope === "string") names[names.length] = scope;
+  }
+  return names;
 }
 
 /** One key as the model sees it. */
@@ -136,11 +154,12 @@ export function apiKeysListPath(input: ApiKeysListInput): string {
 
 /** A listing page as the model sees it: named fields of each key and the page cursors. */
 export function apiKeysListResult(page: unknown): Record<string, unknown> {
-  const data = ownValue(page, "data");
-  const rows = Array.isArray(data) ? data.slice(0, MAX_API_KEY_PAGE_SIZE) : [];
-  const result: Record<string, unknown> = {
-    data: rows.map((row) => apiKeyResult(row, API_KEY_ROW_STRING_KEYS)),
-  };
+  const rows = ownItems(ownValue(page, "data"), MAX_API_KEY_PAGE_SIZE) ?? [];
+  const data: Record<string, unknown>[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    data[index] = apiKeyResult(rows[index], API_KEY_ROW_STRING_KEYS);
+  }
+  const result: Record<string, unknown> = { data };
   const pageInfo = ownValue(page, "page_info");
   if (pageInfo !== undefined) result.page_info = pickKeyFields(pageInfo, PAGE_INFO_KEYS);
   return result;

@@ -118,8 +118,9 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
  * `user_account_budget_update` (`account.budgets.update`, with
  * `account.budgets.read`), `user_account_api_keys_list`
  * (`account.api_keys.read`), `user_account_api_key_create`
- * (`account.api_keys.create`) and `user_account_api_key_revoke`
- * (`account.api_keys.revoke`). Each tool that waits on an approval card also
+ * (`account.api_keys.create`, with `account.api_keys.read`) and
+ * `user_account_api_key_revoke` (`account.api_keys.revoke`, with
+ * `account.api_keys.read`). Each tool that waits on an approval card also
  * needs `approvals.read` to follow the approval, and so do the sharing and
  * budget reads, which prepare those changes.
  */
@@ -2172,26 +2173,34 @@ function createCapabilityTools(
     });
   }
 
-  addApprovalTool<ApiKeyCreateInput, ApiKeyCreateExecuted>(
-    "user_account_api_key_create",
-    "account.api_keys.create",
-    { description: API_KEY_CREATE_DESCRIPTION, inputSchema: getApiKeyCreateSchema() },
-    (input, call) =>
-      callWithApproval(
-        api,
-        apiKeyCreateRequest(input, call.clock.now()),
-        describeApiKeyCreate(input),
-        call,
-      ),
-  );
+  // Each change tells the model to check the key list when its outcome is not
+  // known, so it is offered only with that list.
+  if (granted.has("account.api_keys.read")) {
+    addApprovalTool<ApiKeyCreateInput, ApiKeyCreateExecuted>(
+      "user_account_api_key_create",
+      "account.api_keys.create",
+      { description: API_KEY_CREATE_DESCRIPTION, inputSchema: getApiKeyCreateSchema() },
+      async (input, call) => {
+        requireStillGranted("account.api_keys.read");
+        return callWithApproval(
+          api,
+          apiKeyCreateRequest(input, call.clock.now()),
+          describeApiKeyCreate(input),
+          call,
+        );
+      },
+    );
 
-  addApprovalTool<ApiKeyRevokeInput, ApiKeyRevokeExecuted>(
-    "user_account_api_key_revoke",
-    "account.api_keys.revoke",
-    { description: API_KEY_REVOKE_DESCRIPTION, inputSchema: getApiKeyRevokeSchema() },
-    (input, call) =>
-      callWithApproval(api, apiKeyRevokeRequest(input), describeApiKeyRevoke(input), call),
-  );
+    addApprovalTool<ApiKeyRevokeInput, ApiKeyRevokeExecuted>(
+      "user_account_api_key_revoke",
+      "account.api_keys.revoke",
+      { description: API_KEY_REVOKE_DESCRIPTION, inputSchema: getApiKeyRevokeSchema() },
+      async (input, call) => {
+        requireStillGranted("account.api_keys.read");
+        return callWithApproval(api, apiKeyRevokeRequest(input), describeApiKeyRevoke(input), call);
+      },
+    );
+  }
 
   return tools;
 }

@@ -6,13 +6,20 @@
  * @module agent/hosted/delegated-user-http
  */
 
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 
 import {
+  delegatedPrivateResponseBody,
   delegatedResponseStatus,
   type HostedDelegatedUserApiClient,
 } from "./delegated-user-credential.ts";
+
+// Captured at load: an API body (a created key's secret among it) is parsed and
+// read without a method that code loaded later could replace.
+const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const ArrayIsArray = Array.isArray;
 
 /** The part of the delegated API client the tools use. */
 export type HostedDelegatedUserApi = Pick<
@@ -24,6 +31,15 @@ export type HostedDelegatedUserApi = Pick<
 const MAX_RESPONSE_BYTES = 512 * 1024;
 /** A refusal body is read only for its `detail`. */
 const MAX_REFUSAL_BYTES = 16 * 1024;
+
+/** Read up to `maxBytes` of an API body through the intrinsics captured at load. */
+function readPrivateText(
+  response: Response,
+  maxBytes: number,
+  abortSignal: AbortSignal | undefined,
+) {
+  return readResponseTextPrefix(delegatedPrivateResponseBody(response), maxBytes, abortSignal);
+}
 
 /** Drop a body nobody reads without waiting on the stream. */
 function cancelWithoutWaiting(response: Response): void {
@@ -54,14 +70,14 @@ export async function getJson(
     cancelWithoutWaiting(response);
     return { status, body: undefined };
   }
-  const prefix = await readResponseTextPrefix(response, MAX_RESPONSE_BYTES, abortSignal);
+  const prefix = await readPrivateText(response, MAX_RESPONSE_BYTES, abortSignal);
   if (prefix.truncated) {
     throw new Error(
       "The Veryfront API response is too large to return. Ask for fewer items with limit.",
     );
   }
   try {
-    return { status, body: JSON.parse(prefix.text) as unknown };
+    return { status, body: privateJsonParse(prefix.text) as unknown };
   } catch {
     throw new Error("The Veryfront API response was not valid JSON.");
   }
@@ -96,9 +112,9 @@ export async function readRefusalProblem(
   abortSignal: AbortSignal | undefined,
 ): Promise<unknown> {
   try {
-    const prefix = await readResponseTextPrefix(response, MAX_REFUSAL_BYTES, abortSignal);
+    const prefix = await readPrivateText(response, MAX_REFUSAL_BYTES, abortSignal);
     if (prefix.truncated) return undefined;
-    return JSON.parse(prefix.text) as unknown;
+    return privateJsonParse(prefix.text) as unknown;
   } catch {
     return undefined;
   }
@@ -196,9 +212,9 @@ export async function readAppliedBody(
   abortSignal: AbortSignal | undefined,
 ): Promise<unknown> {
   try {
-    const prefix = await readResponseTextPrefix(response, MAX_RESPONSE_BYTES, abortSignal);
+    const prefix = await readPrivateText(response, MAX_RESPONSE_BYTES, abortSignal);
     if (prefix.truncated || prefix.text.length === 0) return undefined;
-    return JSON.parse(prefix.text) as unknown;
+    return privateJsonParse(prefix.text) as unknown;
   } catch {
     return undefined;
   }
@@ -206,7 +222,7 @@ export async function readAppliedBody(
 
 /** A property the object itself holds, never one it inherits. */
 export function ownValue(source: unknown, key: string): unknown {
-  if (typeof source !== "object" || source === null || Array.isArray(source)) return undefined;
-  const descriptor = Object.getOwnPropertyDescriptor(source, key);
+  if (typeof source !== "object" || source === null || ArrayIsArray(source)) return undefined;
+  const descriptor = ObjectGetOwnPropertyDescriptor(source, key);
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
 }
