@@ -84,7 +84,8 @@ type BodyDependencyOwner =
   | ArrayBuffer
   | ArrayBufferConstructor
   | Uint8ArrayConstructor
-  | NodeBufferBinding;
+  | NodeBufferBinding
+  | IterableIterator<unknown>;
 
 /** `absent` members must stay undefined; the others must keep the captured value or getter. */
 type BodyDependencyKind = "value" | "get" | "absent";
@@ -194,6 +195,23 @@ const NodeBodyDependencies: readonly BodyDependency[] = isNode
   : [];
 
 /**
+ * Members Node's stream sink callbacks resolve with each written body chunk.
+ *
+ * Node forwards a sink's `write` arguments with array spread, so the array
+ * iteration members see each chunk a pipe delivers to a sink.
+ */
+const NodePipeWriteDependencies: readonly BodyDependency[] = isNode
+  ? [
+    ...captureMembers(Array.prototype, "Array.prototype", [Symbol.iterator]),
+    ...captureMembers(
+      GetPrototypeOf([][Symbol.iterator]()) as IterableIterator<unknown>,
+      "ArrayIteratorPrototype",
+      ["next"],
+    ),
+  ]
+  : [];
+
+/**
  * Validate native body processing before a runtime invocation body is cloned,
  * read or rebuilt.
  *
@@ -227,6 +245,7 @@ export function assertNativeBodyProcessing(): void {
     );
   }
   assertNativeAwait();
+  assertNativePipeWrite();
   for (let index = 0; index < BodyDependencies.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
     const dependency = BodyDependencies[index]!;
     if (!dependencyHolds(dependency)) {
@@ -256,5 +275,22 @@ export function assertNativeAwait(): void {
     throw new NativeTypeError(
       `Cannot process a request body with modified promises (${PromiseConstructorDependency[4]})`,
     );
+  }
+}
+
+/**
+ * Validate that a pipe hands body chunks to a sink without calling project code.
+ *
+ * Call it before a body is piped to a sink and before each chunk is accepted.
+ * Only Node resolves replaceable members while it forwards a chunk to a sink.
+ */
+export function assertNativePipeWrite(): void {
+  for (let index = 0; index < NodePipeWriteDependencies.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
+    const dependency = NodePipeWriteDependencies[index]!;
+    if (!dependencyHolds(dependency)) {
+      throw new NativeTypeError(
+        `Cannot process a request body with modified array iteration (${dependency[4]})`,
+      );
+    }
   }
 }

@@ -718,7 +718,8 @@ const bodyMutations: readonly BodyMutation[] = [
     name: "array iterator during credential removal",
     nodeOnly: false,
     phase: "verification",
-    rejects: "never",
+    // Node forwards each piped body chunk to the sink through array spread.
+    rejects: "node",
     install: (observe) =>
       replaceMethod(Array.prototype, Symbol.iterator, (original) =>
         function (this: unknown[]) {

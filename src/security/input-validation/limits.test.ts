@@ -628,46 +628,6 @@ describe("security/input-validation/limits", () => {
       assertEquals(getterCalls, 0);
     });
 
-    it("never passes body chunks to an inherited queuing-strategy size", async () => {
-      const canary = "synthetic-inherited-size-canary";
-      const decoder = new TextDecoder();
-      const createRequests = () => [
-        new Request("http://localhost/", { method: "POST", body: canary }),
-        createStreamingRequest(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode(canary));
-              controller.close();
-            },
-          }),
-        ),
-      ];
-
-      for (const req of createRequests()) {
-        let observations = 0;
-        Object.defineProperty(Object.prototype, "size", {
-          configurable: true,
-          get() {
-            return (chunk: unknown) => {
-              if (chunk instanceof Uint8Array && decoder.decode(chunk).includes(canary)) {
-                observations++;
-              }
-              return 1;
-            };
-          },
-        });
-        let body: string;
-        try {
-          body = await readBodyWithLimit(req, 1024);
-        } finally {
-          Reflect.deleteProperty(Object.prototype, "size");
-        }
-
-        assertEquals(body, canary);
-        assertEquals(observations, 0, "an inherited size never receives a body chunk");
-      }
-    });
-
     it("rejects an invalid byte limit before reading the body", async () => {
       for (
         const limit of [

@@ -1,4 +1,7 @@
-import { assertNativeAwait } from "#veryfront/security/http/native-body-processing.ts";
+import {
+  assertNativeAwait,
+  assertNativePipeWrite,
+} from "#veryfront/security/http/native-body-processing.ts";
 import { createValidationError, VeryfrontError } from "./errors.ts";
 import { DEFAULT_LIMITS, type RequestLimits } from "./types.ts";
 
@@ -547,6 +550,7 @@ async function readBodyBytesRecord(
     if (failed) throw failure;
     try {
       assertNativeAwait();
+      assertNativePipeWrite();
       const valueByteLength = validateChunk(value);
       if (valueByteLength > 0) appendChunk(value, valueByteLength);
     } catch (error) {
@@ -582,6 +586,7 @@ async function readBodyBytesRecord(
   try {
     // Checked before the first await of this read and of every caller awaiting it.
     assertNativeAwait();
+    assertNativePipeWrite();
   } catch (error) {
     cancelBody(requestBody, error);
     throw error;
