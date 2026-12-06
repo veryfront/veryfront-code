@@ -19,7 +19,8 @@ import {
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
-import { defineError, retryWithBackoff, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
+import { defineError, retryWithBackoff, TIMEOUT_ERROR } from "#veryfront/errors";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { getActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
@@ -625,11 +626,9 @@ async function fetchToolList(
  * response validation errors and request timeouts are not retried.
  */
 function isTransientToolListFailure(err: unknown): boolean {
-  if (
-    err instanceof VeryfrontError &&
-    err.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug
-  ) {
-    return typeof err.status === "number" && err.status >= 500;
+  const failure = snapshotVeryfrontError(err);
+  if (failure?.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug) {
+    return failure.status >= 500;
   }
   return err instanceof TypeError && !(err instanceof InvalidResponseBodyError);
 }
@@ -653,11 +652,11 @@ async function discoverRemoteIntegrationToolCatalog(
     // running on a `veryfront login` session — is rejected with 400. That is
     // the expected state for a project with no integrations, not a failure the
     // developer can act on, so it must not surface as an error.
+    const failure = snapshotVeryfrontError(err);
     if (
       projectSlug === undefined &&
-      err instanceof VeryfrontError &&
-      err.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug &&
-      err.status === 400
+      failure?.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug &&
+      failure.status === 400
     ) {
       logger.debug("Skipped remote integration tools: no project scope for this runtime", {
         error,
@@ -1010,7 +1009,9 @@ async function callRemoteTool(
 function isStepTimeout(signal: AbortSignal | undefined): boolean {
   if (signal?.aborted !== true) return false;
   const reason: unknown = signal.reason;
-  return reason instanceof VeryfrontError && reason.slug === TIMEOUT_ERROR.slug;
+  // The branded snapshot, not `instanceof`: project code in this realm can replace
+  // `VeryfrontError[Symbol.hasInstance]` to hide the timeout and get the call replayed.
+  return snapshotVeryfrontError(reason)?.slug === TIMEOUT_ERROR.slug;
 }
 
 /**
@@ -1029,7 +1030,7 @@ async function fenceDispatchedCallFailure(
   if (
     !dispatched || !context.throwOnRefusal ||
     (context.abortSignal?.aborted === true && !timedOut) ||
-    (error instanceof VeryfrontError && error.slug === INTEGRATION_TOOL_CALL_REFUSED.slug)
+    snapshotVeryfrontError(error)?.slug === INTEGRATION_TOOL_CALL_REFUSED.slug
   ) {
     return error;
   }
