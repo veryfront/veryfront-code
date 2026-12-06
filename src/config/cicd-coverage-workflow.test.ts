@@ -163,7 +163,7 @@ describe("cicd coverage workflow", () => {
     assertStringIncludes(workflow, "name: SonarQube Cloud scan");
     assertStringIncludes(
       await readRepoFile("sonar-project.properties"),
-      "sonar.javascript.node.maxspace=8192",
+      "sonar.javascript.node.maxspace=6144",
     );
     assertStringIncludes(
       workflow,
