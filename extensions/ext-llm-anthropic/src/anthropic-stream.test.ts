@@ -1262,6 +1262,30 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
     }
   });
 
+  it("preserves typed provider errors after an open-tool usage delta", async () => {
+    const parts: unknown[] = [];
+    const stream = streamFromText([
+      data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
+      data({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "tool_use", id: "toolu_error", name: "store_text", input: {} },
+      }),
+      data({ type: "message_delta", delta: {}, usage: { output_tokens: 8 } }),
+      data({
+        type: "error",
+        error: { type: "overloaded_error", message: "private upstream diagnostic" },
+      }),
+    ].join(""));
+    const error = await assertRejects(async () => {
+      for await (const part of streamAnthropicCompatibleParts(stream)) parts.push(part);
+    }, ProviderOverloadedError);
+    assertInstanceOf(error, ProviderOverloadedError);
+    assertEquals(error.message.includes("private upstream diagnostic"), false);
+    assertEquals(parts.some((part) => (part as { type?: string }).type === "tool-call"), false);
+    assertEquals(stream.locked, false);
+  });
+
   it("classifies a max_tokens-truncated tool_use as a provider output truncation", async () => {
     const truncatedToolStream = [
       data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),

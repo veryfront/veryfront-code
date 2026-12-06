@@ -1824,7 +1824,8 @@ export async function* streamAnthropicCompatibleParts(
       return undefined;
     }
     if (
-      awaitingTruncatedToolStopReason && eventType !== "message_delta" && eventType !== "ping"
+      awaitingTruncatedToolStopReason && eventType !== "message_delta" && eventType !== "ping" &&
+      eventType !== "error"
     ) {
       throw invalidAnthropicStream(providerLabel, "content followed an open-tool usage delta");
     }
