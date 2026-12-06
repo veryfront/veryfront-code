@@ -172,6 +172,25 @@ export function createCtx(publicKeyPem?: string): HandlerContext {
   return ctx as HandlerContext & typeof ctx;
 }
 
+/**
+ * A context whose project filesystem cannot be opened, as when the forwarded credential
+ * cannot read the project. Run control must not depend on it.
+ */
+export function createCtxWithUnreadableProject(publicKeyPem?: string) {
+  const projectContexts: string[] = [];
+  const ctx = createCtx(publicKeyPem);
+  (ctx.adapter as { fs: unknown }).fs = {
+    isMultiProjectMode: () => true,
+    isContextualMode: () => false,
+    isFixedProjectMode: () => false,
+    runWithContext: (slug: string) => {
+      projectContexts.push(slug);
+      return Promise.reject(new Error("API request failed: 404 Not Found"));
+    },
+  };
+  return { ctx: { ...ctx, proxyToken: "forwarded-token" } as HandlerContext, projectContexts };
+}
+
 export function createAgent(id = "agent-1"): Agent {
   return {
     id,
