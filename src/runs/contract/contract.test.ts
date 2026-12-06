@@ -7,6 +7,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { components, operations } from "./runs-api.generated.ts";
+import targetDocument from "./openapi.target.json" with { type: "json" };
 
 type Schemas = components["schemas"];
 type Lacks<T, K extends PropertyKey> = K extends keyof T ? false : true;
@@ -57,11 +58,8 @@ export type RunsContractTypeChecks = [
 ];
 
 describe("Runs target contract types", () => {
-  it("lists only producer-writable event types in the append request", async () => {
-    const document = JSON.parse(
-      await Deno.readTextFile(new URL("./openapi.target.json", import.meta.url)),
-    );
-    const schemas = document.components.schemas;
+  it("lists only producer-writable event types in the append request", () => {
+    const schemas = JSON.parse(JSON.stringify(targetDocument.components.schemas));
     const refs = (schemas.AppendRunEventsRequest.properties.events.items.oneOf as {
       $ref: string;
     }[]).map((entry) => entry.$ref.replace("#/components/schemas/", ""));
