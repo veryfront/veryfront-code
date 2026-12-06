@@ -709,7 +709,8 @@ raising. On that path the final assistant text is parsed best effort: a
 successful parse sets `response.data` and its `response.object` compatibility alias,
 while a parse or validation failure sets
 `response.metadata.outputSchemaError` next to the max-steps warning so the
-failure stays visible.
+failure stays visible. A hosted run is stricter: without a structured result,
+its AG-UI stream ends with `RunError` code `MAX_STEPS_REACHED` and the run fails.
 
 When the hosted runtime runs an agent, its SDK AG-UI SSE stream reports a JSON snapshot
 of the parsed value as `result` on the `RunFinished` event, and the Runs API
