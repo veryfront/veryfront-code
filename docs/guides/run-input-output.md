@@ -248,8 +248,8 @@ with a 4xx response and creates no run.
   text nor structured data.
 
 A hosted agent run that stops at its step limit while the model still asks for
-tools fails with `error.code: "MAX_STEPS_REACHED"`, and its stream ends with a
-`RUN_ERROR` of that code. Only a valid structured result lets it complete.
+tools fails with `error.code: "MAX_STEPS_REACHED"`, and its AG-UI stream ends with a
+`RunError` of that code. Only a valid structured result lets it complete.
 
 - A workflow's `output` selector returned `undefined`.
 
