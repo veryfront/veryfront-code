@@ -21,7 +21,17 @@ import type {
 } from "./delegated-user-approval.ts";
 import { ownValue } from "./delegated-user-http.ts";
 
+// Captured at load. A body the API answers can carry a created key's secret, and
+// a request names the account and the scopes the person approves, so neither
+// is handled with a global or prototype method that code loaded later could
+// replace: arrays are read and written by index through these, never iterated.
 const ArrayIsArray = Array.isArray;
+const ObjectDefineProperty = Object.defineProperty;
+const ReflectApply = Reflect.apply;
+const EncodeURIComponent = encodeURIComponent;
+const DateParse = Date.parse;
+const NumberIsFinite = Number.isFinite;
+const StringTrim = String.prototype.trim;
 
 /** The longest a key the agent asks for may live, as the API's body guard decides it. */
 export const DELEGATED_API_KEY_MAX_DAYS = 90;
@@ -32,15 +42,15 @@ const MAX_API_KEY_SCOPE_CHARS = 128;
 const MAX_API_KEY_PAGE_SIZE = 100;
 const API_KEY_STATUSES = ["active", "expired", "revoked", "all"] as const;
 
-/** Field names a result never carries, at any depth: a key's secret goes to Studio only. */
-const SECRET_FIELD_NAMES: ReadonlySet<string> = new Set(["key", "secret", "token"]);
+/** Field names a result never carries: a key's secret goes to Studio only. */
+const SECRET_FIELD_NAMES: readonly string[] = Object.freeze(["key", "secret", "token"]);
 
 /**
  * The key fields a listing row keeps. Never the secret, which the API does not
  * store in readable form, and never budgets or limits, which are not the
  * agent's to manage.
  */
-const API_KEY_ROW_STRING_KEYS = [
+const API_KEY_ROW_STRING_KEYS: readonly string[] = Object.freeze([
   "id",
   "account_id",
   "name",
@@ -51,49 +61,67 @@ const API_KEY_ROW_STRING_KEYS = [
   "last_used_at",
   "revoked_at",
   "created_at",
-] as const;
+]);
 /** The fields a create result keeps: the API's projected result for `account.api_keys.create`. */
-const API_KEY_CREATED_STRING_KEYS = [
+const API_KEY_CREATED_STRING_KEYS: readonly string[] = Object.freeze([
   "id",
   "name",
   "key_prefix",
   "expires_at",
   "created_at",
-] as const;
-const PAGE_INFO_KEYS = ["self", "next", "prev"] as const;
+]);
+const PAGE_INFO_KEYS: readonly string[] = Object.freeze(["self", "next", "prev"]);
+
+/** Set an own data property, never through an inherited setter. */
+function defineOwn(
+  target: Record<string, unknown> | unknown[],
+  key: string | number,
+  value: unknown,
+): void {
+  ObjectDefineProperty(target, key, {
+    __proto__: null,
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  } as PropertyDescriptor);
+}
+
+/** Whether `name` is a secret field, compared by index. */
+function isSecretFieldName(name: string): boolean {
+  for (let index = 0; index < SECRET_FIELD_NAMES.length; index++) {
+    if (SECRET_FIELD_NAMES[index] === name) return true;
+  }
+  return false;
+}
 
 /** Own string (or null) fields of `source` named in `keys`, never a secret field. */
 function pickKeyFields(source: unknown, keys: readonly string[]): Record<string, unknown> {
   const picked: Record<string, unknown> = {};
-  for (const key of keys) {
-    if (SECRET_FIELD_NAMES.has(key)) continue;
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (typeof key !== "string" || isSecretFieldName(key)) continue;
     const value = ownValue(source, key);
-    if (typeof value === "string" || value === null) picked[key] = value;
+    if (typeof value === "string" || value === null) defineOwn(picked, key, value);
   }
   return picked;
 }
 
-/**
- * The first `max` items of an array from an API body, read by index without an
- * array method that code loaded later could replace: the body a created key
- * comes in also carries its secret.
- */
-function ownItems(value: unknown, max: number): unknown[] | undefined {
+/** The length of an array, capped at `max`, or undefined for anything else. */
+function cappedLength(value: unknown, max: number): number | undefined {
   if (!ArrayIsArray(value)) return undefined;
-  const items: unknown[] = [];
-  const length = value.length < max ? value.length : max;
-  for (let index = 0; index < length; index++) items[index] = value[index];
-  return items;
+  return value.length < max ? value.length : max;
 }
 
-/** The scope names of a key, strings only. */
-function pickScopes(source: unknown): string[] | undefined {
-  const scopes = ownItems(ownValue(source, "scopes"), MAX_API_KEY_SCOPES);
-  if (scopes === undefined) return undefined;
+/** The string items of an array, read and copied by index. */
+function stringItems(value: unknown, max: number): string[] | undefined {
+  const length = cappedLength(value, max);
+  if (length === undefined) return undefined;
+  const items = value as readonly unknown[];
   const names: string[] = [];
-  for (let index = 0; index < scopes.length; index++) {
-    const scope = scopes[index];
-    if (typeof scope === "string") names[names.length] = scope;
+  for (let index = 0; index < length; index++) {
+    const item = items[index];
+    if (typeof item === "string") defineOwn(names, names.length, item);
   }
   return names;
 }
@@ -101,8 +129,8 @@ function pickScopes(source: unknown): string[] | undefined {
 /** One key as the model sees it. */
 function apiKeyResult(source: unknown, keys: readonly string[]): Record<string, unknown> {
   const result = pickKeyFields(source, keys);
-  const scopes = pickScopes(source);
-  if (scopes !== undefined) result.scopes = scopes;
+  const scopes = stringItems(ownValue(source, "scopes"), MAX_API_KEY_SCOPES);
+  if (scopes !== undefined) defineOwn(result, "scopes", scopes);
   return result;
 }
 
@@ -143,25 +171,42 @@ export const API_KEYS_LIST_DESCRIPTION =
 
 /** The account's key listing: only the status, cursor and page size the API's query guard admits. */
 export function apiKeysListPath(input: ApiKeysListInput): string {
-  const search = new URLSearchParams();
-  if (input.status !== undefined) search.set("status", input.status);
-  if (input.cursor !== undefined) search.set("cursor", input.cursor);
-  if (input.limit !== undefined) search.set("limit", String(input.limit));
-  const query = search.toString();
-  const path = `/accounts/${encodeURIComponent(input.account_id)}/api-keys`;
-  return query ? `${path}?${query}` : path;
+  let query = "";
+  const add = (name: string, value: string) => {
+    query = `${query}${query === "" ? "?" : "&"}${name}=${EncodeURIComponent(value)}`;
+  };
+  if (input.status !== undefined) add("status", input.status);
+  if (input.cursor !== undefined) add("cursor", input.cursor);
+  if (input.limit !== undefined) add("limit", `${input.limit}`);
+  return `/accounts/${EncodeURIComponent(input.account_id)}/api-keys${query}`;
 }
 
 /** A listing page as the model sees it: named fields of each key and the page cursors. */
 export function apiKeysListResult(page: unknown): Record<string, unknown> {
-  const rows = ownItems(ownValue(page, "data"), MAX_API_KEY_PAGE_SIZE) ?? [];
-  const data: Record<string, unknown>[] = [];
-  for (let index = 0; index < rows.length; index++) {
-    data[index] = apiKeyResult(rows[index], API_KEY_ROW_STRING_KEYS);
+  const rows = ownValue(page, "data");
+  const length = cappedLength(rows, MAX_API_KEY_PAGE_SIZE);
+  if (length === undefined) {
+    // Never an empty page: after a change whose outcome is not known, an
+    // empty list would read as "the key is not there" and invite a retry.
+    throw new Error(
+      "The Veryfront API answered the key list in a form the agent cannot read, so nothing is known about the account's keys. Do not treat this as an empty list.",
+    );
   }
-  const result: Record<string, unknown> = { data };
+  const data: Record<string, unknown>[] = [];
+  for (let index = 0; index < length; index++) {
+    // Each raw row is projected before it is placed anywhere.
+    defineOwn(
+      data,
+      index,
+      apiKeyResult((rows as readonly unknown[])[index], API_KEY_ROW_STRING_KEYS),
+    );
+  }
+  const result: Record<string, unknown> = {};
+  defineOwn(result, "data", data);
   const pageInfo = ownValue(page, "page_info");
-  if (pageInfo !== undefined) result.page_info = pickKeyFields(pageInfo, PAGE_INFO_KEYS);
+  if (pageInfo !== undefined) {
+    defineOwn(result, "page_info", pickKeyFields(pageInfo, PAGE_INFO_KEYS));
+  }
   return result;
 }
 
@@ -251,8 +296,8 @@ export function apiKeyCreateRequest(
   input: ApiKeyCreateInput,
   nowMs: number,
 ): DelegatedApprovalRequest {
-  const expiresAtMs = Date.parse(input.expires_at);
-  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+  const expiresAtMs = DateParse(input.expires_at);
+  if (!NumberIsFinite(expiresAtMs) || expiresAtMs <= nowMs) {
     throw INVALID_ARGUMENT.create({ detail: "expires_at must be in the future" });
   }
   if (expiresAtMs > nowMs + DELEGATED_API_KEY_MAX_DAYS * DAY_MS) {
@@ -260,13 +305,31 @@ export function apiKeyCreateRequest(
       detail: `expires_at must be at most ${DELEGATED_API_KEY_MAX_DAYS} days away`,
     });
   }
-  if (input.scopes.length === 0 || input.scopes.some((scope) => scope.trim() === "*")) {
+  // The scopes the person approves are exactly the validated ones, copied by
+  // index: never through an iterator or array method code loaded later could change.
+  const length = cappedLength(input.scopes, MAX_API_KEY_SCOPES + 1);
+  if (length === undefined || length === 0 || length > MAX_API_KEY_SCOPES) {
     throw INVALID_ARGUMENT.create({ detail: "scopes must name each scope, never *" });
   }
+  const scopes: string[] = [];
+  for (let index = 0; index < length; index++) {
+    const scope: unknown = input.scopes[index];
+    if (
+      typeof scope !== "string" || scope.length === 0 ||
+      ReflectApply(StringTrim, scope, []) !== scope || scope === "*"
+    ) {
+      throw INVALID_ARGUMENT.create({ detail: "scopes must name each scope, never *" });
+    }
+    defineOwn(scopes, index, scope);
+  }
+  const body: Record<string, unknown> = {};
+  defineOwn(body, "name", input.name);
+  defineOwn(body, "scopes", scopes);
+  defineOwn(body, "expires_at", input.expires_at);
   return {
     method: "POST",
-    path: `/accounts/${encodeURIComponent(input.account_id)}/api-keys`,
-    body: { name: input.name, scopes: [...input.scopes], expires_at: input.expires_at },
+    path: `/accounts/${EncodeURIComponent(input.account_id)}/api-keys`,
+    body,
   };
 }
 
@@ -322,8 +385,8 @@ export function describeApiKeyRevoke(
 export function apiKeyRevokeRequest(input: ApiKeyRevokeInput): DelegatedApprovalRequest {
   return {
     method: "DELETE",
-    path: `/accounts/${encodeURIComponent(input.account_id)}/api-keys/${
-      encodeURIComponent(input.api_key_id)
+    path: `/accounts/${EncodeURIComponent(input.account_id)}/api-keys/${
+      EncodeURIComponent(input.api_key_id)
     }`,
   };
 }

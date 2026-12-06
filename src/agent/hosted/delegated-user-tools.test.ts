@@ -3629,6 +3629,21 @@ describe("agent/hosted/delegated-user-tools account API key tools", () => {
     }
   });
 
+  it("fails a key list the API answers without a data array, never reading it as empty", async () => {
+    for (const body of [{}, { data: null }, { data: { id: API_KEY_ID } }, [], null]) {
+      const { client } = grantedApi(grantWith(ALL), () => Response.json(body));
+      const error = await assertRejects(() =>
+        execute(createHostedDelegatedUserTools(client), "user_account_api_keys_list", {
+          account_id: ACCOUNT_ID,
+        })
+      );
+      assert(
+        errorText(error).includes("Do not treat this as an empty list"),
+        JSON.stringify(body),
+      );
+    }
+  });
+
   it("creates with exactly name, scopes and expiry once approved, and never returns the secret", async () => {
     const { calls, tools } = approvalApi([
       () => approvalStatus("pending"),

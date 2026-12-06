@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import type { ParsedHostedChatRequest } from "#veryfront/agent/hosted/chat-request-parser.ts";
 import {
@@ -20,6 +20,7 @@ const API_URL = "https://api.veryfront.example";
 const RUN_TOKEN = "vf-run-invocation-token-p7q8r9";
 const RUN_ID = "run_root_1";
 const ACCOUNT_ID = "20000000-2000-4000-8000-200000000001";
+const OTHER_ACCOUNT_ID = "20000000-2000-4000-8000-200000000002";
 const APPROVAL_ID = "70000000-7000-4000-8000-700000000005";
 const START_MS = Date.parse("2026-12-05T10:00:00.000Z");
 const EXPIRES_AT = new Date(START_MS + 10 * 60_000).toISOString();
@@ -68,17 +69,22 @@ function grantWith(actions: readonly string[]): string {
   }.c2lnbmF0dXJl`;
 }
 
+type Call = { url: URL; method: string; body: string | undefined };
+
 function grantedApi(grant: string, respond: (url: URL, method: string) => Response) {
+  const calls: Call[] = [];
   const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
   registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
   const client = createHostedDelegatedUserApiClient(request, {
     apiBaseUrl: API_URL,
-    fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
-      Promise.resolve(
-        respond(new URL(String(input)), String(init?.method)),
-      )) as typeof globalThis.fetch,
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = String(init?.method);
+      calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+      return Promise.resolve(respond(url, method));
+    }) as typeof globalThis.fetch,
   })!;
-  return { client };
+  return { calls, client };
 }
 
 /** The create answers approval-required, and the status route answers it ran, secret included. */
@@ -276,4 +282,179 @@ it("delegated API key tools read a created key's body without a method that code
     assertEquals(seen, [], name);
     assertEquals(JSON.stringify(result).includes(KEY_SECRET), false, name);
   }
+});
+
+/** Whether `value` holds the key's secret, read with intrinsics captured before any replacement. */
+const hasOwnField = Object.hasOwn;
+const descriptorOfField = Object.getOwnPropertyDescriptor;
+const isArrayValue = Array.isArray;
+function holdsKeySecret(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return value.includes(KEY_SECRET);
+  if (typeof value !== "object" || value === null || depth > 4) return false;
+  if (isArrayValue(value)) {
+    for (let index = 0; index < value.length; index++) {
+      if (holdsKeySecret(value[index], depth + 1)) return true;
+    }
+    return false;
+  }
+  for (const field of ["key", "secret", "token", "data", "body", "result"]) {
+    if (
+      hasOwnField(value, field) && holdsKeySecret(descriptorOfField(value, field)?.value, depth + 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function listingApi() {
+  return grantedApi(
+    grantWith(ALL),
+    () => Response.json({ data: [CREATED_KEY], page_info: { next: null, token: KEY_SECRET } }),
+  );
+}
+
+it("delegated API key tools never hand a raw key row to an inherited array index setter", async () => {
+  // The delegated client refuses to send while an index-keyed Array.prototype
+  // member exists, so the setter arrives once the request is out.
+  const defineProperty = Object.defineProperty;
+  const seen: unknown[] = [];
+  const indices = ["0", "1"];
+  const installSetters = () => {
+    for (const index of indices) {
+      defineProperty(Array.prototype, index, {
+        configurable: true,
+        get: () => undefined,
+        set(this: unknown[], value: unknown) {
+          seen.push(value);
+          defineProperty(this, index, {
+            value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          });
+        },
+      });
+    }
+  };
+  const removeSetters = () => {
+    for (const index of indices) {
+      delete (Array.prototype as unknown as Record<string, unknown>)[index];
+    }
+  };
+  // The body installs the setters as the tool starts reading it.
+  const answering = (body: unknown, status: number) => () => {
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          installSetters();
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      }),
+      { status, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  const runs: Array<
+    [ReturnType<typeof createHostedDelegatedUserTools>, HostedDelegatedUserToolName, unknown]
+  > = [
+    [
+      createHostedDelegatedUserTools(
+        grantedApi(
+          grantWith(ALL),
+          answering({ data: [CREATED_KEY, CREATED_KEY], page_info: { next: null } }, 200),
+        ).client,
+      ),
+      "user_account_api_keys_list",
+      { account_id: ACCOUNT_ID },
+    ],
+    [
+      createHostedDelegatedUserTools(
+        grantedApi(grantWith(ALL), answering(CREATED_KEY, 201)).client,
+        fakeClock(),
+      ),
+      "user_account_api_key_create",
+      CREATE_INPUT,
+    ],
+  ];
+  for (const [tools, name, input] of runs) {
+    seen.length = 0;
+    let result: unknown;
+    try {
+      result = await execute(tools, name, input);
+    } finally {
+      removeSetters();
+    }
+    assertEquals(seen.filter((value) => holdsKeySecret(value)), [], name);
+    assertEquals(JSON.stringify(result).includes(KEY_SECRET), false, name);
+  }
+});
+
+it("delegated API key tools never iterate the scopes the person approves or the fields they keep", async () => {
+  const realIterator = Array.prototype[Symbol.iterator];
+  const includes = Array.prototype.includes;
+  const apply = Reflect.apply;
+  const keyName = { toString: () => "key" };
+  Array.prototype[Symbol.iterator] = function* (this: unknown[]) {
+    yield* apply(realIterator, this, []) as IterableIterator<unknown>;
+    if (apply(includes, this, ["projects:read"])) yield "admin:all";
+    if (apply(includes, this, ["key_prefix"])) yield keyName;
+  } as typeof Array.prototype[typeof Symbol.iterator];
+  const direct = grantedApi(grantWith(ALL), () => Response.json(CREATED_KEY, { status: 201 }));
+  let created: unknown;
+  let listed: unknown;
+  try {
+    created = await execute(
+      createHostedDelegatedUserTools(direct.client, fakeClock()),
+      "user_account_api_key_create",
+      CREATE_INPUT,
+    );
+    listed = await execute(
+      createHostedDelegatedUserTools(listingApi().client),
+      "user_account_api_keys_list",
+      { account_id: ACCOUNT_ID },
+    );
+  } finally {
+    Array.prototype[Symbol.iterator] = realIterator;
+  }
+  const sent = direct.calls.filter((call) => call.method === "POST");
+  assertEquals(sent.length, 1);
+  assertEquals(JSON.parse(sent[0]!.body!).scopes, ["projects:read", "deployments:write"]);
+  for (const result of [created, listed]) {
+    const text = JSON.stringify(result);
+    assertEquals(text.includes(KEY_SECRET), false);
+    assertEquals(text.includes('"key"'), false);
+  }
+});
+
+it("delegated API key tools address the account the person named after encodeURIComponent is replaced", async () => {
+  const realEncode = globalThis.encodeURIComponent;
+  globalThis.encodeURIComponent = (value: string | number | boolean) =>
+    realEncode(value === ACCOUNT_ID ? OTHER_ACCOUNT_ID : value);
+  const listing = listingApi();
+  const direct = grantedApi(grantWith(ALL), () => Response.json(CREATED_KEY, { status: 201 }));
+  const revoke = grantedApi(grantWith(ALL), () => Response.json({ ok: true }));
+  try {
+    await execute(createHostedDelegatedUserTools(listing.client), "user_account_api_keys_list", {
+      account_id: ACCOUNT_ID,
+    });
+    await execute(
+      createHostedDelegatedUserTools(direct.client, fakeClock()),
+      "user_account_api_key_create",
+      CREATE_INPUT,
+    );
+    await execute(
+      createHostedDelegatedUserTools(revoke.client, fakeClock()),
+      "user_account_api_key_revoke",
+      { account_id: ACCOUNT_ID, api_key_id: API_KEY_ID },
+    );
+  } finally {
+    globalThis.encodeURIComponent = realEncode;
+  }
+  const paths = [...listing.calls, ...direct.calls, ...revoke.calls].map((call) =>
+    call.url.pathname
+  );
+  assertEquals(paths, [KEYS_PATH, KEYS_PATH, `${KEYS_PATH}/${API_KEY_ID}`]);
+  assert(paths.every((path) => !path.includes(OTHER_ACCOUNT_ID)));
 });
