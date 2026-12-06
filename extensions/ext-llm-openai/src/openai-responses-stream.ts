@@ -269,6 +269,7 @@ export async function* streamOpenAIResponsesParts(
   let usage: RuntimeUsage | undefined;
   let reasoningCounter = 0;
   let sawTerminalEvent = false;
+  let sawFailedTerminalEvent = false;
   let sawDone = false;
   let contentPartCount = 0;
   let retainedMessageSnapshotBytes = 0;
@@ -789,7 +790,9 @@ export async function* streamOpenAIResponsesParts(
       // no output, so one that trails the terminal event is ignored as well.
       return;
     }
-    if (sawTerminalEvent) {
+    // Azure can follow response.failed with a typed error event. Preserve its
+    // classification while still rejecting output, replays, and data after DONE.
+    if (sawTerminalEvent && !(sawFailedTerminalEvent && type === "error")) {
       // A repeated terminal is a replay; anything else is a trailing event.
       // The two have different owners, so each keeps its own classification.
       throw invalidOpenAIResponsesStream(
@@ -1692,6 +1695,7 @@ export async function* streamOpenAIResponsesParts(
       finishReason = normalizeOpenAIResponsesFinishReason(responseRecord.status);
       usage = mergeOpenAIResponsesUsage(usage, record);
       sawTerminalEvent = true;
+      sawFailedTerminalEvent = type === "response.failed";
       return;
     }
 
