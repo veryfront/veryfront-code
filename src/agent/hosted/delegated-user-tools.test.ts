@@ -2636,15 +2636,17 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
   const SEATS_INPUT = { account_id: ACCOUNT_ID, quantity: 3 };
   const BUDGET_INPUT = { account_id: ACCOUNT_ID, budget_id: BUDGET_ID, monthly_limit_credits: 750 };
 
-  /** The person's billing reads: a paid monthly Pro plan with 5 seats, 2 in use. */
+  /** The person's billing read: a paid monthly Pro plan with 5 seats, 2 in use, billed at $20 a seat. */
   const SUBSCRIPTION = {
     plan_type: "pro",
     cycle: "monthly",
     seat_usage: { purchased: 5, active: 1, reserved: 1, used: 2, available: 3 },
+    billed_seat_price: { unit_amount: 2000, currency: "usd" },
   };
+  /** The configured add-on prices: not what the seats are billed at, so never what a seat change states. */
   const PRICES = {
-    seat: { unit_amount: 2000, currency: "usd", interval: "month", monthly_credits: 100 },
-    seat_yearly: { unit_amount: 20000, currency: "usd", interval: "year", monthly_credits: 100 },
+    seat: { unit_amount: 2500, currency: "usd", interval: "month", monthly_credits: 100 },
+    seat_yearly: { unit_amount: 25000, currency: "usd", interval: "year", monthly_credits: 100 },
   };
   const budget = (id: string, limit: number) => ({
     id,
@@ -2948,10 +2950,14 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
     }
   });
 
-  it("fills the seat change from the billing reads, with the yearly seat price on a yearly plan", async () => {
+  it("fills the seat change from the subscription read, with the price the seats are billed at", async () => {
     const yearly = (call: WriteCall) =>
       call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
-        ? Response.json({ ...SUBSCRIPTION, cycle: "yearly" })
+        ? Response.json({
+          ...SUBSCRIPTION,
+          cycle: "yearly",
+          billed_seat_price: { unit_amount: 20000, currency: "usd" },
+        })
         : read(call);
     const { calls, tools } = approvalApi(
       [() => approvalStatus("executed", { http_status: 200, body: {} })],
@@ -2964,6 +2970,95 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
       quantity: 2,
       expected_seat_price: { unit_amount: 20000, currency: "usd" },
     });
+    assertEquals(calls.some((call) => call.url.pathname === PRICES_PATH), false);
+  });
+
+  it("states the billed seat price, not the configured one, when they differ", async () => {
+    // A legacy price kept on the seat item after the configured one rotated: $15 billed, $25 configured.
+    const legacy = (call: WriteCall) =>
+      call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+        ? Response.json({
+          ...SUBSCRIPTION,
+          billed_seat_price: { unit_amount: 1500, currency: "usd" },
+        })
+        : read(call);
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: {} })],
+      { read: legacy },
+    );
+    await execute(tools, "user_account_seats_reduce", SEATS_INPUT);
+    assertEquals(JSON.parse(changes(calls)[0]!.body!).expected_seat_price, {
+      unit_amount: 1500,
+      currency: "usd",
+    });
+    assertEquals(calls.some((call) => call.url.pathname === PRICES_PATH), false);
+  });
+
+  it("refuses before sending and links Billing when the billed seat price is not served", async () => {
+    for (
+      const billed of [
+        null,
+        undefined,
+        { unit_amount: -1, currency: "usd" },
+        { unit_amount: 2000 },
+        { unit_amount: 2000, currency: "USD" },
+      ]
+    ) {
+      const { calls, tools } = approvalApi([() => approvalStatus("pending")], {
+        read: (call) =>
+          call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+            ? Response.json({ ...SUBSCRIPTION, billed_seat_price: billed })
+            : read(call),
+      });
+      const error = await rejection(
+        () => execute(tools, "user_account_seats_reduce", SEATS_INPUT),
+        Error,
+        "must be done on the Billing page",
+      );
+      assert(error.message.includes(BILLING_URL), error.message);
+      assert(error.message.includes("nothing changed"), error.message);
+      assertEquals(changes(calls).length, 0, JSON.stringify(billed));
+    }
+  });
+
+  it("sends the seat count already shown, to finish a reduction the provider has not confirmed", async () => {
+    // A pending 5-to-3 reduction: the read already shows 3 seats purchased.
+    const pending = (call: WriteCall) =>
+      call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+        ? Response.json({
+          ...SUBSCRIPTION,
+          seat_usage: { purchased: 3, active: 1, reserved: 1, used: 2, available: 1 },
+        })
+        : read(call);
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: { status: "seats_updated" } })],
+      { read: pending },
+    );
+    const result = await execute(tools, "user_account_seats_reduce", SEATS_INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(JSON.parse(changes(calls)[0]!.body!), {
+      type: "pro",
+      cycle: "monthly",
+      quantity: 3,
+      expected_seat_price: { unit_amount: 2000, currency: "usd" },
+    });
+    assert(/finished reducing/i.test(String(result.changed)), String(result.changed));
+    assertEquals(String(result.changed).includes("from 3 to 3"), false);
+
+    // With nothing pending, Veryfront refuses the same count before any card: the tool says so.
+    const unchanged = approvalApi([() => approvalStatus("pending")], {
+      read: pending,
+      change: () => problem(400, "The account already has 3 seats, so nothing was changed."),
+    });
+    const error = await rejection(
+      () => execute(unchanged.tools, "user_account_seats_reduce", SEATS_INPUT),
+      Error,
+      "no earlier reduction to 3 is waiting to finish",
+    );
+    assert(error.message.includes(BILLING_URL), error.message);
+    assertEquals(statusReads(unchanged.calls).length, 0);
   });
 
   it("finds the budget's current limit on a later page of the budgets read", async () => {
@@ -3088,10 +3183,9 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
     );
   });
 
-  it("refuses an increase, an unchanged count, too few seats or an unpaid plan before anything is sent", async () => {
+  it("refuses an increase, too few seats or an unpaid plan before anything is sent", async () => {
     const cases: Array<[number, Record<string, unknown>, string, boolean]> = [
       [6, SUBSCRIPTION, "Adding seats is a purchase", true],
-      [5, SUBSCRIPTION, "already has 5 seats", false],
       [1, SUBSCRIPTION, "uses 2 seats", false],
       [3, { ...SUBSCRIPTION, plan_type: "free" }, "Only the seats of a paid plan", true],
       [3, { ...SUBSCRIPTION, cycle: null }, "Only the seats of a paid plan", true],
@@ -3114,20 +3208,6 @@ describe("agent/hosted/delegated-user-tools account admin tools", () => {
       );
       assertEquals(error.message.includes(BILLING_URL), linksBilling, message);
       assertEquals(changes(calls).length, 0, message);
-    }
-    for (const prices of [{ seat: null, seat_yearly: null }, { seat: { unit_amount: 1 } }]) {
-      const { calls, tools } = approvalApi([() => approvalStatus("pending")], {
-        read: (call) =>
-          call.method === "GET" && call.url.pathname === PRICES_PATH
-            ? Response.json(prices)
-            : read(call),
-      });
-      await assertRejects(
-        () => execute(tools, "user_account_seats_reduce", SEATS_INPUT),
-        Error,
-        "seat price could not be read",
-      );
-      assertEquals(changes(calls).length, 0);
     }
     const unreadable = approvalApi([() => approvalStatus("pending")], {
       read: () => Response.json({}, { status: 403 }),

@@ -1338,7 +1338,7 @@ const getSeatsReduceSchema = defineSchema((v) =>
     account_id: v.string().uuid()
       .describe("UUID of the account. Required: never guess it."),
     quantity: v.number().int().min(1).max(MAX_SEAT_QUANTITY).describe(
-      "The new total seat count, the owner's seat included. It must be lower than the current count and no lower than the seats in use. The tool reads the plan, cycle and seat price itself.",
+      "The new total seat count, the owner's seat included. It must be lower than the current count, or equal to it only to finish an earlier unconfirmed reduction, and no lower than the seats in use. The tool reads the plan, cycle and billed seat price itself.",
     ),
   }).strict()
 );
@@ -1451,8 +1451,11 @@ const nonNegativeInteger = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 /**
- * Read the plan, cycle, seats and seat price of the account through the
- * `billing.read` routes, the reads the seat change's body is filled from.
+ * Read the plan, cycle, seats and billed seat price of the account through its
+ * `billing.read` subscription read, the read the seat change's body is filled from.
+ * The price is `billed_seat_price`: what the subscription bills each member seat at,
+ * which may be an earlier price than the one configured today, and what the
+ * `account.seats.update` preflight checks `expected_seat_price` against.
  */
 async function readSeatStanding(
   api: HostedDelegatedUserApi,
@@ -1461,25 +1464,21 @@ async function readSeatStanding(
   context: ToolExecutionContext | undefined,
 ): Promise<SeatStanding> {
   const abortSignal = context?.abortSignal;
-  const read = async (path: string) => {
-    let result: DelegatedJson;
-    try {
-      result = await getJson(api, path, abortSignal);
-    } catch (error) {
-      if (abortSignal?.aborted) throw error;
-      throw new Error(
-        "The account's plan and seats could not be read, so nothing changed. Try again later.",
-      );
-    }
-    if (result.status < 200 || result.status > 299) {
-      throw new Error(
-        `The account's plan and seats could not be read (${result.status}), so nothing changed.`,
-      );
-    }
-    return result.body;
-  };
-  const subscription = await read(`/accounts/${account}/subscription`);
-  const prices = await read(`/accounts/${account}/subscription/add-on-prices`);
+  let result: DelegatedJson;
+  try {
+    result = await getJson(api, `/accounts/${account}/subscription`, abortSignal);
+  } catch (error) {
+    if (abortSignal?.aborted) throw error;
+    throw new Error(
+      "The account's plan and seats could not be read, so nothing changed. Try again later.",
+    );
+  }
+  if (result.status < 200 || result.status > 299) {
+    throw new Error(
+      `The account's plan and seats could not be read (${result.status}), so nothing changed.`,
+    );
+  }
+  const subscription = result.body;
   const type = ownValue(subscription, "plan_type");
   const cycle = ownValue(subscription, "cycle");
   const usage = ownValue(subscription, "seat_usage");
@@ -1493,14 +1492,16 @@ async function readSeatStanding(
       `Only the seats of a paid plan can be reduced by the agent, so nothing changed. The person changes the plan or seats on ${billing}.`,
     );
   }
-  const price = ownValue(prices, cycle === "yearly" ? "seat_yearly" : "seat");
+  // Null when the provider bills no seat item the agent can lower: no paid plan it bills,
+  // seats carried on the plan itself, or a price Veryfront could not read.
+  const price = ownValue(subscription, "billed_seat_price");
   const unitAmount = ownValue(price, "unit_amount");
   const currency = ownValue(price, "currency");
   if (
     !nonNegativeInteger(unitAmount) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)
   ) {
     throw new Error(
-      `The current seat price could not be read, so nothing changed. The person changes seats on ${billing}.`,
+      `The price this account's seats are billed at could not be read, so nothing changed. This seat reduction must be done on the Billing page: ${billing}.`,
     );
   }
   return { type, cycle, purchased, used, seatPrice: { unit_amount: unitAmount, currency } };
@@ -1515,24 +1516,34 @@ function describeSeatsReduce(
   billing: string,
 ): DelegatedApprovalDescription<AdminChangeExecuted> {
   const target = `the seats of account ${input.account_id}`;
+  // The count already shown is only sent to finish an earlier, unconfirmed reduction.
+  const finishing = from === input.quantity;
   return {
     target,
-    action: `reducing ${target} from ${from} to ${input.quantity}`,
+    action: finishing
+      ? `finishing the reduction of ${target} to ${input.quantity}`
+      : `reducing ${target} from ${from} to ${input.quantity}`,
     done: "changed",
     checkFirst:
       "The seats may or may not have changed: read the plan with user_billing_read before you try again.",
     noRetry: "Do not ask again or change the seats another way unless the person asks for it.",
     executed: (change, approved) => ({
       status: "executed",
-      changed: `${
-        approved ? "After the person approved it, reduced" : "Reduced"
-      } ${target} from ${from} to ${input.quantity}.`,
+      changed: finishing
+        ? `${
+          approved ? "After the person approved it, finished" : "Finished"
+        } reducing ${target} to ${input.quantity}.`
+        : `${
+          approved ? "After the person approved it, reduced" : "Reduced"
+        } ${target} from ${from} to ${input.quantity}.`,
       undo:
         `The agent cannot add seats back: adding seats is a purchase the person makes on ${billing}.`,
       subscription: pickStrings(change, SEAT_CHANGE_RESULT_KEYS),
     }),
     refused: ({ status, approved }) =>
-      !approved && (status === 400 || status === 409 || status === 422)
+      !approved && finishing && (status === 400 || status === 422)
+        ? `Veryfront refused the seat change (${status}): the account already has ${from} seats and most likely no earlier reduction to ${from} is waiting to finish, or the plan or seat price changed since they were read. Nothing changed. Do not ask again for ${from} seats; read the plan again with user_billing_read, or the person changes seats on ${billing}.`
+        : !approved && (status === 400 || status === 409 || status === 422)
         ? `Veryfront refused the seat change (${status}): the plan, the seats in use or the seat price may have changed since they were read. Nothing changed. Read the plan again with user_billing_read before you ask again, or the person changes seats on ${billing}.`
         : undefined,
   };
@@ -2012,7 +2023,7 @@ function createCapabilityTools(
       {
         description:
           "Reduce the number of seats of one of the person's accounts on its current paid plan. Only a lower seat count: adding seats is a purchase, which the person makes on the Billing page. " +
-          "Use it only when the person asked in this chat for this seat count. The tool reads the plan, the billing cycle, the seats in use and the seat price, and refuses a count that is not lower than the current one or is below the seats in use. " +
+          "Use it only when the person asked in this chat for this seat count. The tool reads the plan, the billing cycle, the seats in use and the price the seats are billed at, and refuses a count above the current one or below the seats in use. Asking for the current count only finishes an earlier reduction the billing provider has not confirmed yet. " +
           rules,
         inputSchema: getSeatsReduceSchema(),
       },
@@ -2026,11 +2037,9 @@ function createCapabilityTools(
             `Adding seats is a purchase, which the agent never makes, so nothing changed. The account has ${standing.purchased} seats; the person adds seats on ${billing}.`,
           );
         }
-        if (input.quantity === standing.purchased) {
-          throw new Error(
-            `The account already has ${standing.purchased} seats, so nothing changed.`,
-          );
-        }
+        // The same count is sent on: a reduction the billing provider has not confirmed yet
+        // already shows its new count as the seats purchased, and asking for that count again
+        // finishes it. Veryfront refuses it when no such reduction is waiting, before any card.
         if (input.quantity < standing.used) {
           throw new Error(
             `The account uses ${standing.used} seats, so it cannot go down to ${input.quantity}. Nothing changed. Members or pending invitations must be removed first.`,
