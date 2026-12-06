@@ -520,6 +520,20 @@ const PHASE_3 = [
   "agents.audience.update",
   "agents.unshare",
 ];
+const PHASE_4 = [
+  "account.members.role.update",
+  "account.members.remove",
+  "account.seats.update",
+  "account.budgets.read",
+  "account.budgets.update",
+];
+const PHASE_4_TOOL_NAMES: readonly string[] = [
+  "user_account_member_role_update",
+  "user_account_member_remove",
+  "user_account_seats_reduce",
+  "user_account_budgets_list",
+  "user_account_budget_update",
+];
 const PHASE_2_TOOL_NAMES = [
   "user_schedules_list",
   "user_project_create",
@@ -624,7 +638,13 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
       [["schedules.activate"], ["user_schedule_set_status"]],
       [["input_requests.answer"], ["user_input_request_answer"]],
       [PHASE_2, [...PHASE_2_TOOL_NAMES]],
-      [[...PHASE_2, ...PHASE_3], [...HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES]],
+      [
+        [...PHASE_2, ...PHASE_3],
+        HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES.filter((name) =>
+          !PHASE_4_TOOL_NAMES.includes(name)
+        ),
+      ],
+      [[...PHASE_2, ...PHASE_3, ...PHASE_4], [...HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES]],
     ];
     for (const [capabilities, expected] of cases) {
       const { client } = grantedApi(
@@ -2583,6 +2603,756 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
       }
       const text = [...seen, ...console.output].join("\n");
       for (const secret of [grant, ...grant.split("."), RUN_TOKEN]) {
+        assertEquals(text.includes(secret), false);
+      }
+    } finally {
+      console.restore();
+    }
+  });
+});
+
+describe("agent/hosted/delegated-user-tools account admin tools", () => {
+  const APPROVAL_ID = "70000000-7000-4000-8000-700000000004";
+  const START_MS = Date.parse("2026-12-05T10:00:00.000Z");
+  const EXPIRES_AT = new Date(START_MS + 10 * 60_000).toISOString();
+  const STATUS_PATH = `/runs/${RUN_ID}/delegated-approvals/${APPROVAL_ID}`;
+  const MEMBER_ID = "64000000-6400-4000-8000-640000000001";
+  const BUDGET_ID = "65000000-6500-4000-8000-650000000001";
+  const OTHER_BUDGET_ID = "65000000-6500-4000-8000-650000000002";
+  const STUDIO = "https://studio.veryfront.example";
+  const BILLING_URL = `${STUDIO}/accounts/${ACCOUNT_ID}/settings/billing`;
+  const MEMBERS_URL = `${STUDIO}/accounts/${ACCOUNT_ID}/settings/members`;
+  const CHECKOUT_URL = "https://checkout.example/session-secret";
+  const ALL = [...PHASE_1, ...PHASE_2, ...PHASE_3, ...PHASE_4];
+
+  const MEMBER_PATH = `/accounts/${ACCOUNT_ID}/members/${MEMBER_ID}`;
+  const SUBSCRIPTION_PATH = `/accounts/${ACCOUNT_ID}/subscription`;
+  const PRICES_PATH = `/accounts/${ACCOUNT_ID}/subscription/add-on-prices`;
+  const BUDGETS_PATH = `/accounts/${ACCOUNT_ID}/budgets`;
+  const BUDGET_PATH = `${BUDGETS_PATH}/${BUDGET_ID}`;
+
+  const ROLE_INPUT = { account_id: ACCOUNT_ID, user_id: MEMBER_ID, role: "member" };
+  const REMOVE_INPUT = { account_id: ACCOUNT_ID, user_id: MEMBER_ID };
+  const SEATS_INPUT = { account_id: ACCOUNT_ID, quantity: 3 };
+  const BUDGET_INPUT = { account_id: ACCOUNT_ID, budget_id: BUDGET_ID, monthly_limit_credits: 750 };
+
+  /** The person's billing read: a paid monthly Pro plan with 5 seats, 2 in use, billed at $20 a seat. */
+  const SUBSCRIPTION = {
+    plan_type: "pro",
+    cycle: "monthly",
+    seat_usage: { purchased: 5, active: 1, reserved: 1, used: 2, available: 3 },
+    billed_seat_price: { unit_amount: 2000, currency: "usd" },
+  };
+  /** The configured add-on prices: not what the seats are billed at, so never what a seat change states. */
+  const PRICES = {
+    seat: { unit_amount: 2500, currency: "usd", interval: "month", monthly_credits: 100 },
+    seat_yearly: { unit_amount: 25000, currency: "usd", interval: "year", monthly_credits: 100 },
+  };
+  const budget = (id: string, limit: number) => ({
+    id,
+    scope: { kind: "project", project_id: PROJECT_ID, user_id: null, api_key_id: null },
+    monthly_limit_usd: limit / 100,
+    monthly_limit_credits: limit,
+    status: { used: 10, remaining: limit - 10, resets_at: "2027-01-01T00:00:00.000Z" },
+    created_at: "2026-11-01T00:00:00.000Z",
+    updated_at: "2026-11-01T00:00:00.000Z",
+  });
+
+  /** Each change tool, its capability, an input and the one request it sends. */
+  const TOOLS: Array<
+    [HostedDelegatedUserToolName, string, unknown, string, string, string, unknown]
+  > = [
+    [
+      "user_account_member_role_update",
+      "account.members.role.update",
+      ROLE_INPUT,
+      "PATCH",
+      MEMBER_PATH,
+      "",
+      {
+        role: "member",
+      },
+    ],
+    [
+      "user_account_member_remove",
+      "account.members.remove",
+      REMOVE_INPUT,
+      "DELETE",
+      MEMBER_PATH,
+      "?require_project_lead_reassignment=true",
+      undefined,
+    ],
+    [
+      "user_account_seats_reduce",
+      "account.seats.update",
+      SEATS_INPUT,
+      "PATCH",
+      SUBSCRIPTION_PATH,
+      "",
+      {
+        type: "pro",
+        cycle: "monthly",
+        quantity: 3,
+        expected_seat_price: { unit_amount: 2000, currency: "usd" },
+      },
+    ],
+    [
+      "user_account_budget_update",
+      "account.budgets.update",
+      BUDGET_INPUT,
+      "PATCH",
+      BUDGET_PATH,
+      "",
+      {
+        monthly_limit_credits: 750,
+        expected_monthly_limit_credits: 500,
+      },
+    ],
+  ];
+
+  /** What each change answers once it ran, with fields the result must not keep. */
+  const EXECUTED_BODIES: Record<string, unknown> = {
+    user_account_member_role_update: {
+      user_id: MEMBER_ID,
+      name: "Ada",
+      email: "ada@example.com",
+      role: "member",
+      internal: "x",
+    },
+    user_account_member_remove: { ok: true, internal: "x" },
+    user_account_seats_reduce: {
+      status: "seats_updated",
+      amount: null,
+      currency: null,
+      checkout_url: CHECKOUT_URL,
+    },
+    user_account_budget_update: { ...budget(BUDGET_ID, 750), internal: "x" },
+  };
+
+  function approvalRequired(): Response {
+    return new Response(
+      JSON.stringify({
+        type: "https://api.veryfront.com/errors/approval-required",
+        title: "Approval Required",
+        status: 403,
+        slug: "approval-required",
+        detail: "This action needs the person's approval.",
+        approval_id: APPROVAL_ID,
+        expires_at: EXPIRES_AT,
+      }),
+      { status: 403, headers: { "Content-Type": "application/problem+json" } },
+    );
+  }
+
+  function approvalStatus(status: string, result: unknown = null): Response {
+    return Response.json({ approval_id: APPROVAL_ID, status, expires_at: EXPIRES_AT, result });
+  }
+
+  function fakeClock() {
+    let now = START_MS;
+    return {
+      now: () => now,
+      sleep: (ms: number, signal: AbortSignal | undefined) => {
+        signal?.throwIfAborted();
+        now += ms;
+        return Promise.resolve();
+      },
+    };
+  }
+
+  const isChange = (call: WriteCall) =>
+    TOOLS.some(([, , , method, path]) => call.method === method && call.url.pathname === path);
+
+  /** The billing and budget reads the seats and budget tools fill their bodies from. */
+  function read(call: WriteCall): Response | undefined {
+    if (call.method !== "GET") return undefined;
+    if (call.url.pathname === SUBSCRIPTION_PATH) return Response.json(SUBSCRIPTION);
+    if (call.url.pathname === PRICES_PATH) return Response.json(PRICES);
+    if (call.url.pathname === BUDGETS_PATH) {
+      return Response.json({ data: [budget(BUDGET_ID, 500)], page_info: { next: null } });
+    }
+    return undefined;
+  }
+
+  /** Each change answers `change()`; each status read answers the next scripted response. */
+  function approvalApi(
+    statuses: Array<() => Response>,
+    options: {
+      grant?: string;
+      change?: () => Response;
+      read?: (call: WriteCall) => Response | undefined;
+      studioOrigin?: string;
+    } = {},
+  ) {
+    let reads = 0;
+    const api = grantedApi(options.grant ?? grantWith(ALL), (call) => {
+      if (isChange(call)) return (options.change ?? approvalRequired)();
+      if (call.method === "GET" && call.url.pathname === STATUS_PATH) {
+        const next = statuses[Math.min(reads, statuses.length - 1)]!;
+        reads++;
+        return next();
+      }
+      return (options.read ?? read)(call) ?? Response.json({}, { status: 500 });
+    });
+    const tools = createHostedDelegatedUserTools(api.client, {
+      ...fakeClock(),
+      studioOrigin: "studioOrigin" in options ? options.studioOrigin : STUDIO,
+    });
+    return { ...api, tools };
+  }
+
+  const changes = (calls: WriteCall[]) => calls.filter(isChange);
+
+  /** The error a call rejects with, which must include `message`. */
+  async function rejection(
+    fn: () => Promise<unknown>,
+    type: ErrorConstructor,
+    message: string,
+  ): Promise<Error> {
+    return await assertRejects(fn, type, message) as Error;
+  }
+  const statusReads = (calls: WriteCall[]) =>
+    calls.filter((call) => call.url.pathname === STATUS_PATH);
+
+  it("offers each admin tool only with its capability, approvals.read and the read it fills from", () => {
+    const needs: Array<[HostedDelegatedUserToolName, string[]]> = [
+      ["user_account_member_role_update", ["account.members.role.update", "approvals.read"]],
+      ["user_account_member_remove", ["account.members.remove", "approvals.read"]],
+      ["user_account_seats_reduce", ["account.seats.update", "approvals.read", "billing.read"]],
+      ["user_account_budgets_list", ["account.budgets.read", "approvals.read"]],
+      [
+        "user_account_budget_update",
+        ["account.budgets.update", "approvals.read", "account.budgets.read"],
+      ],
+    ];
+    for (const [name, required] of needs) {
+      const { client } = grantedApi(grantWith(required), () => Response.json({}));
+      assertEquals(name in createHostedDelegatedUserTools(client), true, name);
+      for (const missing of required) {
+        const { client } = grantedApi(
+          grantWith([...PHASE_1, ...PHASE_2, ...PHASE_3, ...PHASE_4].filter((c) => c !== missing)),
+          () => Response.json({}),
+        );
+        assertEquals(name in createHostedDelegatedUserTools(client), false, `${name} - ${missing}`);
+      }
+      // An unbound grant carries no phase 4 capability, so it offers none of these tools.
+      for (const grant of [TOKEN, grantWith([...PHASE_1, ...PHASE_2, ...PHASE_3])]) {
+        const { client } = grantedApi(grant, () => Response.json({}));
+        assertEquals(name in createHostedDelegatedUserTools(client), false, name);
+      }
+    }
+  });
+
+  it("gives each admin change and its alias the approval cap, and not the budgets read", () => {
+    for (const [name] of TOOLS) {
+      for (const offered of [name, `veryfront__${name}`]) {
+        assert(
+          (HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES as readonly string[]).includes(offered),
+          offered,
+        );
+        assertEquals(
+          HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME[offered],
+          HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
+          offered,
+        );
+      }
+    }
+    assertEquals(
+      (HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES as readonly string[]).includes(
+        "user_account_budgets_list",
+      ),
+      false,
+    );
+  });
+
+  it("tells the model where the person approves, never to retry, and what stays with the person", () => {
+    const { tools } = approvalApi([() => approvalStatus("pending")]);
+    for (const [name] of TOOLS) {
+      const description = tools[name]?.description ?? "";
+      assert(description.includes("only in Veryfront Studio after a recent sign-in"), name);
+      assert(description.includes("never ask the person to type an approval"), name);
+      assert(description.includes("After a denial or an expiry, stop"), name);
+      assert(description.includes("never adds seats, buys credits or pays"), name);
+      assert(description.includes(`${STUDIO}/accounts/{account_id}/settings/billing`), name);
+      assert(description.includes("leads projects"), name);
+      assert(description.includes(`${STUDIO}/accounts/{account_id}/settings/members`), name);
+      assert(description.includes("Use it only when the person asked in this chat"), name);
+    }
+    assert((tools.user_account_budgets_list?.description ?? "").includes("no approval card"));
+    // Without a Studio origin the pages are named, not linked.
+    const unlinked = approvalApi([() => approvalStatus("pending")], { studioOrigin: undefined });
+    const description = unlinked.tools.user_account_seats_reduce?.description ?? "";
+    assert(description.includes("the Billing page of the account in Veryfront Studio"));
+    assertEquals(description.includes("https://"), false);
+  });
+
+  it("sends exactly the guarded request once the person approves, and keeps only the projected result", async () => {
+    const expected: Record<string, unknown> = {
+      user_account_member_role_update: {
+        status: "executed",
+        changed:
+          `After the person approved it, changed the role of member ${MEMBER_ID} in account ${ACCOUNT_ID} to Member.`,
+        undo:
+          `To undo, the person sets the previous role on the members page of the account in Veryfront Studio (${MEMBERS_URL}). A Developer or Member role can also be set back with user_account_member_role_update (another card).`,
+        member: { user_id: MEMBER_ID, name: "Ada", email: "ada@example.com", role: "member" },
+      },
+      user_account_member_remove: {
+        status: "executed",
+        changed:
+          `After the person approved it, removed member ${MEMBER_ID} of account ${ACCOUNT_ID}. They lost access to the account and its projects.`,
+        undo:
+          "The agent cannot add a member back. To undo, the person invites them again in Studio, and gives their project access back there.",
+      },
+      user_account_seats_reduce: {
+        status: "executed",
+        changed:
+          `After the person approved it, reduced the seats of account ${ACCOUNT_ID} from 5 to 3.`,
+        undo:
+          `The agent cannot add seats back: adding seats is a purchase the person makes on the Billing page of the account in Veryfront Studio (${BILLING_URL}).`,
+        subscription: { status: "seats_updated" },
+      },
+      user_account_budget_update: {
+        status: "executed",
+        changed:
+          `After the person approved it, changed the monthly AI budget ${BUDGET_ID} in account ${ACCOUNT_ID} from 500 to 750 credits.`,
+        undo: "To undo, set it back to 500 credits with user_account_budget_update (another card).",
+        budget: {
+          id: BUDGET_ID,
+          monthly_limit_credits: 750,
+          monthly_limit_usd: 7.5,
+          scope: { kind: "project", project_id: PROJECT_ID, user_id: null, api_key_id: null },
+          status: { used: 10, remaining: 740, resets_at: "2027-01-01T00:00:00.000Z" },
+        },
+      },
+    };
+    for (const [name, , input, method, path, search, body] of TOOLS) {
+      const { calls, tools } = approvalApi([
+        () => approvalStatus("pending"),
+        () => approvalStatus("executed", { http_status: 200, body: EXECUTED_BODIES[name] }),
+      ]);
+      const result = await execute(tools, name, input, {
+        toolCallId: `call_${name}`,
+      } as { abortSignal?: AbortSignal });
+      assertEquals(result, expected[name], name);
+      const sent = changes(calls);
+      assertEquals(sent.length, 1, name);
+      assertEquals([sent[0]!.method, sent[0]!.url.pathname, sent[0]!.url.search], [
+        method,
+        path,
+        search,
+      ]);
+      assertEquals(sent[0]!.body === undefined ? undefined : JSON.parse(sent[0]!.body), body, name);
+      assertEquals(sent[0]!.headers.get("x-veryfront-tool-call-id"), `call_${name}`);
+      assert((sent[0]!.headers.get("idempotency-key") ?? "").length > 0, name);
+      for (const hidden of ["internal", CHECKOUT_URL, "created_at"]) {
+        assertEquals(JSON.stringify(result).includes(hidden), false, `${name} ${hidden}`);
+      }
+    }
+  });
+
+  it("fills the seat change from the subscription read, with the price the seats are billed at", async () => {
+    const yearly = (call: WriteCall) =>
+      call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+        ? Response.json({
+          ...SUBSCRIPTION,
+          cycle: "yearly",
+          billed_seat_price: { unit_amount: 20000, currency: "usd" },
+        })
+        : read(call);
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: {} })],
+      { read: yearly },
+    );
+    await execute(tools, "user_account_seats_reduce", { account_id: ACCOUNT_ID, quantity: 2 });
+    assertEquals(JSON.parse(changes(calls)[0]!.body!), {
+      type: "pro",
+      cycle: "yearly",
+      quantity: 2,
+      expected_seat_price: { unit_amount: 20000, currency: "usd" },
+    });
+    assertEquals(calls.some((call) => call.url.pathname === PRICES_PATH), false);
+  });
+
+  it("states the billed seat price, not the configured one, when they differ", async () => {
+    // A legacy price kept on the seat item after the configured one rotated: $15 billed, $25 configured.
+    const legacy = (call: WriteCall) =>
+      call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+        ? Response.json({
+          ...SUBSCRIPTION,
+          billed_seat_price: { unit_amount: 1500, currency: "usd" },
+        })
+        : read(call);
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: {} })],
+      { read: legacy },
+    );
+    await execute(tools, "user_account_seats_reduce", SEATS_INPUT);
+    assertEquals(JSON.parse(changes(calls)[0]!.body!).expected_seat_price, {
+      unit_amount: 1500,
+      currency: "usd",
+    });
+    assertEquals(calls.some((call) => call.url.pathname === PRICES_PATH), false);
+  });
+
+  it("refuses before sending and links Billing when the billed seat price is not served", async () => {
+    for (
+      const billed of [
+        null,
+        undefined,
+        { unit_amount: -1, currency: "usd" },
+        { unit_amount: 2000 },
+        { unit_amount: 2000, currency: "USD" },
+      ]
+    ) {
+      const { calls, tools } = approvalApi([() => approvalStatus("pending")], {
+        read: (call) =>
+          call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+            ? Response.json({ ...SUBSCRIPTION, billed_seat_price: billed })
+            : read(call),
+      });
+      const error = await rejection(
+        () => execute(tools, "user_account_seats_reduce", SEATS_INPUT),
+        Error,
+        "must be done on the Billing page",
+      );
+      assert(error.message.includes(BILLING_URL), error.message);
+      assert(error.message.includes("nothing changed"), error.message);
+      assertEquals(changes(calls).length, 0, JSON.stringify(billed));
+    }
+  });
+
+  it("sends the seat count already shown, to finish a reduction the provider has not confirmed", async () => {
+    // A pending 5-to-3 reduction: the read already shows 3 seats purchased.
+    const pending = (call: WriteCall) =>
+      call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+        ? Response.json({
+          ...SUBSCRIPTION,
+          seat_usage: { purchased: 3, active: 1, reserved: 1, used: 2, available: 1 },
+        })
+        : read(call);
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: { status: "seats_updated" } })],
+      { read: pending },
+    );
+    const result = await execute(tools, "user_account_seats_reduce", SEATS_INPUT) as Record<
+      string,
+      unknown
+    >;
+    assertEquals(JSON.parse(changes(calls)[0]!.body!), {
+      type: "pro",
+      cycle: "monthly",
+      quantity: 3,
+      expected_seat_price: { unit_amount: 2000, currency: "usd" },
+    });
+    assert(/finished reducing/i.test(String(result.changed)), String(result.changed));
+    assertEquals(String(result.changed).includes("from 3 to 3"), false);
+
+    // With nothing pending, Veryfront refuses the same count before any card: the tool says so.
+    const unchanged = approvalApi([() => approvalStatus("pending")], {
+      read: pending,
+      change: () => problem(400, "The account already has 3 seats, so nothing was changed."),
+    });
+    const error = await rejection(
+      () => execute(unchanged.tools, "user_account_seats_reduce", SEATS_INPUT),
+      Error,
+      "no earlier reduction to 3 is waiting to finish",
+    );
+    assert(error.message.includes(BILLING_URL), error.message);
+    assertEquals(statusReads(unchanged.calls).length, 0);
+  });
+
+  it("finds the budget's current limit on a later page of the budgets read", async () => {
+    const paged = (call: WriteCall) => {
+      if (call.method !== "GET" || call.url.pathname !== BUDGETS_PATH) return read(call);
+      return call.url.searchParams.get("cursor") === "c2"
+        ? Response.json({ data: [budget(BUDGET_ID, 1200)], page_info: { next: null } })
+        : Response.json({ data: [budget(OTHER_BUDGET_ID, 500)], page_info: { next: "c2" } });
+    };
+    const { calls, tools } = approvalApi(
+      [() => approvalStatus("executed", { http_status: 200, body: budget(BUDGET_ID, 750) })],
+      { read: paged },
+    );
+    await execute(tools, "user_account_budget_update", BUDGET_INPUT);
+    assertEquals(JSON.parse(changes(calls)[0]!.body!), {
+      monthly_limit_credits: 750,
+      expected_monthly_limit_credits: 1200,
+    });
+  });
+
+  it("returns the approval refusal on a denial or an expiry, and does not try again", async () => {
+    const noRetry: Record<string, string> = {
+      user_account_member_role_update: "Do not ask again or change the role another way",
+      user_account_member_remove: "Do not ask again or remove them another way",
+      user_account_seats_reduce: "Do not ask again or change the seats another way",
+      user_account_budget_update: "Do not ask again or change the budget another way",
+    };
+    for (const [name, , input] of TOOLS) {
+      for (const outcome of ["denied", "expired"]) {
+        const { calls, tools } = approvalApi([
+          () => approvalStatus("pending"),
+          () => approvalStatus(outcome),
+        ]);
+        const result = await execute(tools, name, input) as Record<string, unknown>;
+        assertEquals([result.status, result.outcome, result.tool], ["not_approved", outcome, name]);
+        assert(String(result.message).includes("Nothing was"), String(result.message));
+        assert(String(result.message).includes(noRetry[name]!), String(result.message));
+        assertEquals(changes(calls).length, 1, `${name} ${outcome}`);
+        assertEquals(statusReads(calls).length, 2, `${name} ${outcome}`);
+      }
+    }
+  });
+
+  it("names the alias it was called under in a refusal", async () => {
+    for (const [name, , input] of TOOLS) {
+      const { tools } = approvalApi([() => approvalStatus("denied")]);
+      const aliased = withPlatformHostToolAliases(tools, { [name]: tools[name]! });
+      const alias = aliased[`veryfront__${name}`] as RunnableTool;
+      const result = await Promise.resolve(alias.execute(input, undefined)) as Record<
+        string,
+        unknown
+      >;
+      assertEquals(result.tool, `veryfront__${name}`);
+    }
+  });
+
+  it("says to check first when the outcome is not known", async () => {
+    const checks: Record<string, string> = {
+      user_account_member_role_update: "The role may or may not have changed",
+      user_account_member_remove: "may or may not have been removed",
+      user_account_seats_reduce: "The seats may or may not have changed",
+      user_account_budget_update: "The limit may or may not have changed",
+    };
+    for (const [name, , input] of TOOLS) {
+      for (
+        const answer of [
+          () => approvalStatus("unknown"),
+          () => approvalStatus("failed", { http_status: 409 }),
+          () => Response.json({}, { status: 404 }),
+        ]
+      ) {
+        const { calls, tools } = approvalApi([() => approvalStatus("approved"), answer]);
+        await assertRejects(() => execute(tools, name, input), Error, checks[name]);
+        assertEquals(changes(calls).length, 1);
+      }
+    }
+  });
+
+  it("sends a member who leads projects to the members page, before or after the card", async () => {
+    const leads = () =>
+      new Response(
+        JSON.stringify({
+          type: "about:blank",
+          status: 409,
+          slug: "account-member-lead-reassignment-required",
+          detail: "This member leads projects.",
+        }),
+        { status: 409, headers: { "Content-Type": "application/problem+json" } },
+      );
+    const opened = approvalApi([() => approvalStatus("pending")], { change: leads });
+    const error = await rejection(
+      () => execute(opened.tools, "user_account_member_remove", REMOVE_INPUT),
+      Error,
+      "still lead projects",
+    );
+    assert(error.message.includes(MEMBERS_URL), error.message);
+    assert(error.message.includes("Nothing was removed"), error.message);
+    assertEquals(statusReads(opened.calls).length, 0);
+
+    const replayed = approvalApi([
+      () =>
+        approvalStatus("failed", {
+          http_status: 409,
+          body: { slug: "account-member-lead-reassignment-required" },
+        }),
+    ]);
+    const late = await rejection(
+      () => execute(replayed.tools, "user_account_member_remove", REMOVE_INPUT),
+      Error,
+      "still lead projects",
+    );
+    assert(late.message.includes(MEMBERS_URL), late.message);
+
+    // Another 409 keeps the plain refusal.
+    const other = approvalApi([() => approvalStatus("pending")], {
+      change: () => problem(409, "Conflict"),
+    });
+    await assertRejects(
+      () => execute(other.tools, "user_account_member_remove", REMOVE_INPUT),
+      Error,
+      "rejected this change (409)",
+    );
+  });
+
+  it("refuses an increase, too few seats or an unpaid plan before anything is sent", async () => {
+    const cases: Array<[number, Record<string, unknown>, string, boolean]> = [
+      [6, SUBSCRIPTION, "Adding seats is a purchase", true],
+      [1, SUBSCRIPTION, "uses 2 seats", false],
+      [3, { ...SUBSCRIPTION, plan_type: "free" }, "Only the seats of a paid plan", true],
+      [3, { ...SUBSCRIPTION, cycle: null }, "Only the seats of a paid plan", true],
+      [3, { ...SUBSCRIPTION, seat_usage: null }, "Only the seats of a paid plan", true],
+    ];
+    for (const [quantity, subscription, message, linksBilling] of cases) {
+      const { calls, tools } = approvalApi([() => approvalStatus("pending")], {
+        read: (call) =>
+          call.method === "GET" && call.url.pathname === SUBSCRIPTION_PATH
+            ? Response.json(subscription)
+            : read(call),
+      });
+      const error = await rejection(
+        () => execute(tools, "user_account_seats_reduce", { account_id: ACCOUNT_ID, quantity }),
+        Error,
+        message,
+      );
+      assert(
+        error.message.includes("nothing changed") || error.message.includes("Nothing changed"),
+      );
+      assertEquals(error.message.includes(BILLING_URL), linksBilling, message);
+      assertEquals(changes(calls).length, 0, message);
+    }
+    const unreadable = approvalApi([() => approvalStatus("pending")], {
+      read: () => Response.json({}, { status: 403 }),
+    });
+    await assertRejects(
+      () => execute(unreadable.tools, "user_account_seats_reduce", SEATS_INPUT),
+      Error,
+      "could not be read (403)",
+    );
+    assertEquals(changes(unreadable.calls).length, 0);
+  });
+
+  it("says a refused seat change changed nothing and links Billing", async () => {
+    const { tools } = approvalApi([() => approvalStatus("pending")], {
+      change: () => problem(400, "The seat price changed."),
+    });
+    const error = await rejection(
+      () => execute(tools, "user_account_seats_reduce", SEATS_INPUT),
+      Error,
+      "Veryfront refused the seat change (400)",
+    );
+    assert(error.message.includes(BILLING_URL), error.message);
+    assertEquals(error.message.includes("The seat price changed."), false);
+  });
+
+  it("refuses a budget it cannot find or a limit it already has, before anything is sent", async () => {
+    for (
+      const [input, message] of [
+        [{ ...BUDGET_INPUT, budget_id: OTHER_BUDGET_ID }, "is not among the budgets"],
+        [{ ...BUDGET_INPUT, monthly_limit_credits: 500 }, "already has a monthly limit of 500"],
+      ] as const
+    ) {
+      const { calls, tools } = approvalApi([() => approvalStatus("pending")]);
+      await assertRejects(
+        () => execute(tools, "user_account_budget_update", input),
+        Error,
+        message,
+      );
+      assertEquals(changes(calls).length, 0, message);
+    }
+    const stale = approvalApi([() => approvalStatus("pending")], {
+      change: () => problem(409, "The limit is 600 credits, not 500."),
+    });
+    await assertRejects(
+      () => execute(stale.tools, "user_account_budget_update", BUDGET_INPUT),
+      Error,
+      "its limit changed since it was read",
+    );
+  });
+
+  it("refuses input the API guards would refuse before anything is sent", () => {
+    const { calls, tools } = approvalApi([() => approvalStatus("pending")]);
+    for (const [name, , input] of TOOLS) {
+      assert(accepts(tools, name, input), name);
+      const base = input as Record<string, unknown>;
+      for (
+        const bad of [
+          { ...base, account_id: "my-account" },
+          { ...base, extra: true },
+        ]
+      ) {
+        assert(!accepts(tools, name, bad), `${name} ${JSON.stringify(bad)}`);
+      }
+    }
+    for (const role of ["admin", "owner", "Admin", "viewer", undefined]) {
+      assert(!accepts(tools, "user_account_member_role_update", { ...ROLE_INPUT, role }), role);
+    }
+    assert(!accepts(tools, "user_account_member_role_update", { ...ROLE_INPUT, user_id: "ada" }));
+    assert(!accepts(tools, "user_account_member_remove", { ...REMOVE_INPUT, user_id: "ada" }));
+    assert(
+      !accepts(tools, "user_account_member_remove", {
+        ...REMOVE_INPUT,
+        require_project_lead_reassignment: false,
+      }),
+    );
+    for (
+      const bad of [
+        { ...SEATS_INPUT, quantity: 0 },
+        { ...SEATS_INPUT, quantity: 2.5 },
+        { ...SEATS_INPUT, quantity: "3" },
+        { ...SEATS_INPUT, type: "pro" },
+        { ...SEATS_INPUT, cycle: "yearly" },
+        { ...SEATS_INPUT, expected_seat_price: { unit_amount: 1, currency: "usd" } },
+        { ...SEATS_INPUT, server_quantity: 1 },
+        { ...SEATS_INPUT, success_url: "https://example.com" },
+      ]
+    ) {
+      assert(!accepts(tools, "user_account_seats_reduce", bad), JSON.stringify(bad));
+    }
+    for (
+      const bad of [
+        { ...BUDGET_INPUT, monthly_limit_credits: -1 },
+        { ...BUDGET_INPUT, monthly_limit_credits: 1.0000001 },
+        { ...BUDGET_INPUT, monthly_limit_credits: 9_000_000_000 },
+        { ...BUDGET_INPUT, expected_monthly_limit_credits: 500 },
+        { ...BUDGET_INPUT, budget_id: "budget-1" },
+      ]
+    ) {
+      assert(!accepts(tools, "user_account_budget_update", bad), JSON.stringify(bad));
+    }
+    assert(
+      accepts(tools, "user_account_budget_update", { ...BUDGET_INPUT, monthly_limit_credits: 0 }),
+    );
+    assertEquals(calls.length, 0);
+  });
+
+  it("lists the account's budgets without a card", async () => {
+    const { calls, tools } = approvalApi([() => approvalStatus("pending")]);
+    assertEquals(
+      await execute(tools, "user_account_budgets_list", { account_id: ACCOUNT_ID, limit: 20 }),
+      { data: [budget(BUDGET_ID, 500)], page_info: { next: null } },
+    );
+    assertEquals(calls.map((call) => [call.method, call.url.pathname, call.url.search]), [
+      ["GET", BUDGETS_PATH, "?limit=20"],
+    ]);
+    assert(!accepts(tools, "user_account_budgets_list", { account_id: ACCOUNT_ID, q: "x" }));
+  });
+
+  it("never puts the grant or the run token in output, errors or logs", async () => {
+    const grant = grantWith(ALL);
+    const console = captureConsole();
+    try {
+      const seen: string[] = [];
+      for (const [name, , input] of TOOLS) {
+        for (
+          const answers of [
+            [() => approvalStatus("executed", { http_status: 200, body: EXECUTED_BODIES[name] })],
+            [() => approvalStatus("denied")],
+            [() => approvalStatus("expired")],
+            [() => approvalStatus("unknown")],
+            [() => Response.json({}, { status: 401 })],
+          ]
+        ) {
+          const { tools } = approvalApi(answers, { grant });
+          const definition = tools[name] as unknown as SchemaTool;
+          seen.push(definition.description ?? "", JSON.stringify(definition.inputSchemaJson ?? {}));
+          try {
+            seen.push(JSON.stringify(await execute(tools, name, input)));
+          } catch (error) {
+            seen.push(errorText(error));
+          }
+        }
+      }
+      const text = [...seen, ...console.output].join("\n");
+      for (const secret of [grant, ...grant.split("."), RUN_TOKEN, CHECKOUT_URL]) {
         assertEquals(text.includes(secret), false);
       }
     } finally {

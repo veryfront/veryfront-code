@@ -14,8 +14,8 @@
  * and how the person can undo it.
  *
  * `user_agent_create`, `user_deployment_promote`, `user_account_invite`,
- * `user_agent_share`, `user_agent_audience_update` and `user_agent_unshare`
- * need the person's approval. The API answers `approval-required` and shows
+ * `user_agent_share`, `user_agent_audience_update`, `user_agent_unshare` and
+ * the phase 4 account admin changes need the person's approval. The API answers `approval-required` and shows
  * the person a card; the tool waits on the run's approval status route until
  * the person decides or the card lapses, and never treats chat text as an
  * approval.
@@ -91,9 +91,15 @@ export const HOSTED_DELEGATED_USER_TOOL_NAMES = [
  * (`account.invitations.create`), `user_agent_sharing_read`
  * (`agents.sharing.read`), `user_agent_share` (`agents.share`),
  * `user_agent_audience_update` (`agents.audience.update`) and
- * `user_agent_unshare` (`agents.unshare`). Each tool that waits on an
- * approval card also needs `approvals.read` to follow the approval, and so
- * does the sharing read, which prepares those changes.
+ * `user_agent_unshare` (`agents.unshare`). Phase 4, on grants bound to the
+ * run's key: `user_account_member_role_update` (`account.members.role.update`),
+ * `user_account_member_remove` (`account.members.remove`),
+ * `user_account_seats_reduce` (`account.seats.update`, with `billing.read`),
+ * `user_account_budgets_list` (`account.budgets.read`) and
+ * `user_account_budget_update` (`account.budgets.update`, with
+ * `account.budgets.read`). Each tool that waits on an approval card also needs
+ * `approvals.read` to follow the approval, and so do the sharing and budget
+ * reads, which prepare those changes.
  */
 export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_schedules_list",
@@ -107,6 +113,11 @@ export const HOSTED_DELEGATED_USER_CAPABILITY_TOOL_NAMES = [
   "user_agent_share",
   "user_agent_audience_update",
   "user_agent_unshare",
+  "user_account_member_role_update",
+  "user_account_member_remove",
+  "user_account_seats_reduce",
+  "user_account_budgets_list",
+  "user_account_budget_update",
 ] as const;
 
 /** The platform tool a grant with `deployments.promote` closes, so a deployment waits on the card. */
@@ -137,10 +148,15 @@ export function withDelegatedUserPlatformToolPolicy(
   });
 }
 
-/** Clock and timer of the approval wait. Tests replace them. */
+/** Clock and timer of the approval wait, which tests replace, and the Studio origin. */
 export type HostedDelegatedUserToolsOptions = {
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+  /**
+   * The Studio origin the admin tools link the account's Billing and members
+   * pages at. Without it they name the pages instead of linking them.
+   */
+  studioOrigin?: string;
 };
 
 /** Name of one delegated tool. */
@@ -1213,6 +1229,438 @@ function agentUnshareRequest(input: AgentUnshareInput): DelegatedApprovalRequest
 }
 
 /**
+ * Phase 4: the account admin tools. Each change waits on an approval card
+ * that the person approves only in Veryfront Studio, after a recent sign-in
+ * there. The agent never adds seats, buys credits or pays, and never moves
+ * the projects a member leads: those stay with the person, on the Billing and
+ * members pages of the account in Studio, which the tools link to.
+ */
+
+/** The account roles a role change may set: never Admin or Owner (decision 9). */
+const MEMBER_ROLES = ["developer", "member"] as const;
+type MemberRole = typeof MEMBER_ROLES[number];
+const MEMBER_ROLE_NAMES: Readonly<Record<MemberRole, string>> = {
+  developer: "Developer",
+  member: "Member",
+};
+/** The problem slug of a removal the API refuses because the member still leads projects. */
+const LEAD_REASSIGNMENT_REQUIRED_SLUG = "account-member-lead-reassignment-required";
+/** The largest seat count a reduction names. Any real decrease is far below it. */
+const MAX_SEAT_QUANTITY = 100_000;
+/** The API's largest exact credit amount, with at most six decimal places. */
+const MAX_BUDGET_LIMIT_CREDITS = 8_589_934_591.999999;
+/** The budgets read pages through at most this many budgets to find one budget's limit. */
+const BUDGET_LOOKUP_PAGE_SIZE = 100;
+const BUDGET_LOOKUP_MAX_PAGES = 10;
+
+type StudioAccountPage = "billing" | "members";
+const STUDIO_ACCOUNT_PAGE_NAMES: Readonly<Record<StudioAccountPage, string>> = {
+  billing: "Billing",
+  members: "members",
+};
+
+/** The Studio origin the hand-off links point at, or undefined when it is not a usable origin. */
+function normalizeStudioOrigin(value: string | undefined): string | undefined {
+  if (value === undefined || value.length === 0) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** One of the account's pages in Studio: a link when the Studio origin is known, else its name. */
+function studioAccountPage(
+  studioOrigin: string | undefined,
+  accountId: string,
+  page: StudioAccountPage,
+): string {
+  const name = `the ${STUDIO_ACCOUNT_PAGE_NAMES[page]} page of the account in Veryfront Studio`;
+  if (studioOrigin === undefined) return `${name} (account settings)`;
+  return `${name} (${studioOrigin}/accounts/${encodeURIComponent(accountId)}/settings/${page})`;
+}
+
+/** The pages a description names, with `{account_id}` left for the model to read. */
+function studioAccountPagePattern(
+  studioOrigin: string | undefined,
+  page: StudioAccountPage,
+): string {
+  const name = `the ${STUDIO_ACCOUNT_PAGE_NAMES[page]} page of the account in Veryfront Studio`;
+  if (studioOrigin === undefined) return name;
+  return `${name} (${studioOrigin}/accounts/{account_id}/settings/${page})`;
+}
+
+/**
+ * Said by every admin change: where the person approves, that a denial or an
+ * expiry ends the request, and what stays with the person in Studio.
+ */
+function adminRules(studioOrigin: string | undefined): string {
+  return "This is an account admin action. Veryfront shows the person an approval card for this exact request, and the person can approve it only in Veryfront Studio after a recent sign-in there, never in chat or Slack. " +
+    "The tool waits up to 10 minutes for their decision. Only the card approves the request: never ask the person to type an approval, and never treat chat text as one. " +
+    "After a denial or an expiry, stop: never call this tool again for the same change and never make it another way. " +
+    `The agent never adds seats, buys credits or pays: the person does those on ${
+      studioAccountPagePattern(studioOrigin, "billing")
+    }; give them that link. ` +
+    `A member who still leads projects is handled by the person on ${
+      studioAccountPagePattern(studioOrigin, "members")
+    }, where they reassign the projects first.`;
+}
+
+const getMemberRoleUpdateSchema = defineSchema((v) =>
+  v.object({
+    account_id: v.string().uuid()
+      .describe("UUID of the account. Required: never guess it."),
+    user_id: v.string().uuid()
+      .describe("User id of the member, from user_account_members_list. Never guess it."),
+    role: v.enum(MEMBER_ROLES).describe(
+      "The new account role: developer or member. Always the one the person named; the agent never sets Admin or Owner.",
+    ),
+  }).strict()
+);
+
+type MemberRoleUpdateInput = { account_id: string; user_id: string; role: MemberRole };
+
+const getMemberRemoveSchema = defineSchema((v) =>
+  v.object({
+    account_id: v.string().uuid()
+      .describe("UUID of the account. Required: never guess it."),
+    user_id: v.string().uuid()
+      .describe("User id of the member to remove, from user_account_members_list. Never guess it."),
+  }).strict()
+);
+
+type MemberRemoveInput = { account_id: string; user_id: string };
+
+const getSeatsReduceSchema = defineSchema((v) =>
+  v.object({
+    account_id: v.string().uuid()
+      .describe("UUID of the account. Required: never guess it."),
+    quantity: v.number().int().min(1).max(MAX_SEAT_QUANTITY).describe(
+      "The new total seat count, the owner's seat included. It must be lower than the current count, or equal to it only to finish an earlier unconfirmed reduction, and no lower than the seats in use. The tool reads the plan, cycle and billed seat price itself.",
+    ),
+  }).strict()
+);
+
+type SeatsReduceInput = { account_id: string; quantity: number };
+
+const getBudgetsListSchema = defineSchema((v) =>
+  v.object({
+    account_id: v.string().uuid()
+      .describe("UUID of the account. Required: never guess it."),
+    ...pageFields(v),
+  }).strict()
+);
+
+type BudgetsListInput = PageInput & { account_id: string };
+
+const getBudgetUpdateSchema = defineSchema((v) =>
+  v.object({
+    account_id: v.string().uuid()
+      .describe("UUID of the account. Required: never guess it."),
+    budget_id: v.string().uuid()
+      .describe("UUID of the budget, from user_account_budgets_list. Never guess it."),
+    monthly_limit_credits: v.number().nonnegative().max(MAX_BUDGET_LIMIT_CREDITS)
+      .refine(
+        (value) => Number.isFinite(value) && Number(value.toFixed(6)) === value,
+        "Must have at most 6 decimal places",
+      )
+      .describe(
+        "The new monthly limit in credits. 0 blocks all AI spend in the budget's scope. The tool reads the current limit itself.",
+      ),
+  }).strict()
+);
+
+type BudgetUpdateInput = { account_id: string; budget_id: string; monthly_limit_credits: number };
+
+/** The member fields a role change keeps: who it is and the role it now has. */
+const MEMBER_RESULT_KEYS = ["user_id", "name", "email", "role"] as const;
+
+/** The result an admin change that ran returns to the model. */
+type AdminChangeExecuted = {
+  status: "executed";
+  changed: string;
+  undo: string;
+  [key: string]: unknown;
+};
+
+function describeMemberRoleUpdate(
+  input: MemberRoleUpdateInput,
+  studioOrigin: string | undefined,
+): DelegatedApprovalDescription<AdminChangeExecuted> {
+  const target = `the role of member ${input.user_id} in account ${input.account_id}`;
+  const members = studioAccountPage(studioOrigin, input.account_id, "members");
+  return {
+    target,
+    action: `changing ${target} to ${MEMBER_ROLE_NAMES[input.role]}`,
+    done: "changed",
+    checkFirst:
+      "The role may or may not have changed: read the members with user_account_members_list before you try again.",
+    noRetry: "Do not ask again or change the role another way unless the person asks for it.",
+    executed: (member, approved) => ({
+      status: "executed",
+      changed: `${approved ? "After the person approved it, changed" : "Changed"} ${target} to ${
+        MEMBER_ROLE_NAMES[input.role]
+      }.`,
+      undo:
+        `To undo, the person sets the previous role on ${members}. A Developer or Member role can also be set back with user_account_member_role_update (another card).`,
+      member: pickStrings(member, MEMBER_RESULT_KEYS),
+    }),
+  };
+}
+
+function describeMemberRemove(
+  input: MemberRemoveInput,
+  studioOrigin: string | undefined,
+): DelegatedApprovalDescription<AdminChangeExecuted> {
+  const target = `member ${input.user_id} of account ${input.account_id}`;
+  const members = studioAccountPage(studioOrigin, input.account_id, "members");
+  return {
+    target,
+    action: `removing ${target}`,
+    done: "removed",
+    checkFirst:
+      "The member may or may not have been removed: read the members with user_account_members_list before you try again.",
+    noRetry: "Do not ask again or remove them another way unless the person asks for it.",
+    executed: (_body, approved) => ({
+      status: "executed",
+      changed: `${
+        approved ? "After the person approved it, removed" : "Removed"
+      } ${target}. They lost access to the account and its projects.`,
+      undo:
+        "The agent cannot add a member back. To undo, the person invites them again in Studio, and gives their project access back there.",
+    }),
+    refused: ({ slug }) =>
+      slug === LEAD_REASSIGNMENT_REQUIRED_SLUG
+        ? `Veryfront did not remove ${target} because they still lead projects in the account. Nothing was removed. The agent never moves a member's projects: the person reassigns the projects and removes the member on ${members}. Give them that link and do not try again.`
+        : undefined,
+  };
+}
+
+/** A paid plan's seats as the person's billing read shows them, or why they cannot be reduced here. */
+type SeatStanding = {
+  type: "pro" | "enterprise";
+  cycle: "monthly" | "yearly";
+  purchased: number;
+  used: number;
+  seatPrice: { unit_amount: number; currency: string };
+};
+
+const nonNegativeInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Read the plan, cycle, seats and billed seat price of the account through its
+ * `billing.read` subscription read, the read the seat change's body is filled from.
+ * The price is `billed_seat_price`: what the subscription bills each member seat at,
+ * which may be an earlier price than the one configured today, and what the
+ * `account.seats.update` preflight checks `expected_seat_price` against.
+ */
+async function readSeatStanding(
+  api: HostedDelegatedUserApi,
+  account: string,
+  billing: string,
+  context: ToolExecutionContext | undefined,
+): Promise<SeatStanding> {
+  const abortSignal = context?.abortSignal;
+  let result: DelegatedJson;
+  try {
+    result = await getJson(api, `/accounts/${account}/subscription`, abortSignal);
+  } catch (error) {
+    if (abortSignal?.aborted) throw error;
+    throw new Error(
+      "The account's plan and seats could not be read, so nothing changed. Try again later.",
+    );
+  }
+  if (result.status < 200 || result.status > 299) {
+    throw new Error(
+      `The account's plan and seats could not be read (${result.status}), so nothing changed.`,
+    );
+  }
+  const subscription = result.body;
+  const type = ownValue(subscription, "plan_type");
+  const cycle = ownValue(subscription, "cycle");
+  const usage = ownValue(subscription, "seat_usage");
+  const purchased = ownValue(usage, "purchased");
+  const used = ownValue(usage, "used");
+  if (
+    (type !== "pro" && type !== "enterprise") || (cycle !== "monthly" && cycle !== "yearly") ||
+    !nonNegativeInteger(purchased) || !nonNegativeInteger(used)
+  ) {
+    throw new Error(
+      `Only the seats of a paid plan can be reduced by the agent, so nothing changed. The person changes the plan or seats on ${billing}.`,
+    );
+  }
+  // Null when the provider bills no seat item the agent can lower: no paid plan it bills,
+  // seats carried on the plan itself, or a price Veryfront could not read.
+  const price = ownValue(subscription, "billed_seat_price");
+  const unitAmount = ownValue(price, "unit_amount");
+  const currency = ownValue(price, "currency");
+  if (
+    !nonNegativeInteger(unitAmount) || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)
+  ) {
+    throw new Error(
+      `The price this account's seats are billed at could not be read, so nothing changed. This seat reduction must be done on the Billing page: ${billing}.`,
+    );
+  }
+  return { type, cycle, purchased, used, seatPrice: { unit_amount: unitAmount, currency } };
+}
+
+/** The fields a seat change keeps: what it did and any amount, never a checkout link. */
+const SEAT_CHANGE_RESULT_KEYS = ["status", "amount", "currency"] as const;
+
+function describeSeatsReduce(
+  input: SeatsReduceInput,
+  from: number,
+  billing: string,
+): DelegatedApprovalDescription<AdminChangeExecuted> {
+  const target = `the seats of account ${input.account_id}`;
+  // The count already shown is only sent to finish an earlier, unconfirmed reduction.
+  const finishing = from === input.quantity;
+  return {
+    target,
+    action: finishing
+      ? `finishing the reduction of ${target} to ${input.quantity}`
+      : `reducing ${target} from ${from} to ${input.quantity}`,
+    done: "changed",
+    checkFirst:
+      "The seats may or may not have changed: read the plan with user_billing_read before you try again.",
+    noRetry: "Do not ask again or change the seats another way unless the person asks for it.",
+    executed: (change, approved) => ({
+      status: "executed",
+      changed: finishing
+        ? `${
+          approved ? "After the person approved it, finished" : "Finished"
+        } reducing ${target} to ${input.quantity}.`
+        : `${
+          approved ? "After the person approved it, reduced" : "Reduced"
+        } ${target} from ${from} to ${input.quantity}.`,
+      undo:
+        `The agent cannot add seats back: adding seats is a purchase the person makes on ${billing}.`,
+      subscription: pickStrings(change, SEAT_CHANGE_RESULT_KEYS),
+    }),
+    refused: ({ status, approved }) =>
+      !approved && finishing && (status === 400 || status === 422)
+        ? `Veryfront refused the seat change (${status}): the account already has ${from} seats and most likely no earlier reduction to ${from} is waiting to finish, or the plan or seat price changed since they were read. Nothing changed. Do not ask again for ${from} seats; read the plan again with user_billing_read, or the person changes seats on ${billing}.`
+        : !approved && (status === 400 || status === 409 || status === 422)
+        ? `Veryfront refused the seat change (${status}): the plan, the seats in use or the seat price may have changed since they were read. Nothing changed. Read the plan again with user_billing_read before you ask again, or the person changes seats on ${billing}.`
+        : undefined,
+  };
+}
+
+/** The budget fields a budget change keeps: what it caps, its limit and this month's use. */
+function budgetResult(budget: unknown): Record<string, unknown> {
+  const result: Record<string, unknown> = pickStrings(budget, ["id"]);
+  for (const key of ["monthly_limit_credits", "monthly_limit_usd"]) {
+    const value = ownValue(budget, key);
+    if (typeof value === "number") result[key] = value;
+  }
+  const scope = ownValue(budget, "scope");
+  if (typeof scope === "object" && scope !== null) {
+    const picked: Record<string, string | null> = {};
+    for (const key of ["kind", "project_id", "user_id", "api_key_id"]) {
+      const value = ownValue(scope, key);
+      if (typeof value === "string" || value === null) picked[key] = value;
+    }
+    result.scope = picked;
+  }
+  const status = ownValue(budget, "status");
+  if (typeof status === "object" && status !== null) {
+    const picked: Record<string, unknown> = {};
+    for (const key of ["used", "remaining"]) {
+      const value = ownValue(status, key);
+      if (typeof value === "number") picked[key] = value;
+    }
+    const resets = ownValue(status, "resets_at");
+    if (typeof resets === "string") picked.resets_at = resets;
+    result.status = picked;
+  }
+  return result;
+}
+
+/**
+ * The current monthly limit of one budget of the account, read through the
+ * `account.budgets.read` route. Refuses when the budget is not among the
+ * budgets the person may manage in that account.
+ */
+async function readBudgetLimit(
+  api: HostedDelegatedUserApi,
+  account: string,
+  budgetId: string,
+  context: ToolExecutionContext | undefined,
+): Promise<number> {
+  const abortSignal = context?.abortSignal;
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < BUDGET_LOOKUP_MAX_PAGES; page++) {
+    let result: DelegatedJson;
+    try {
+      result = await getJson(
+        api,
+        buildPath(`/accounts/${account}/budgets`, { limit: BUDGET_LOOKUP_PAGE_SIZE, cursor }),
+        abortSignal,
+      );
+    } catch (error) {
+      if (abortSignal?.aborted) throw error;
+      throw new Error("The account's budgets could not be read, so nothing changed.");
+    }
+    if (result.status < 200 || result.status > 299) {
+      throw new Error(
+        `The account's budgets could not be read (${result.status}), so nothing changed.`,
+      );
+    }
+    const data = ownValue(result.body, "data");
+    if (!Array.isArray(data)) {
+      throw new Error("The account's budgets could not be read, so nothing changed.");
+    }
+    for (const item of data) {
+      if (ownValue(item, "id") !== budgetId) continue;
+      const limit = ownValue(item, "monthly_limit_credits");
+      if (typeof limit !== "number" || !Number.isFinite(limit)) {
+        throw new Error("The budget's current limit could not be read, so nothing changed.");
+      }
+      return limit;
+    }
+    const next = ownValue(ownValue(result.body, "page_info"), "next");
+    if (typeof next !== "string" || next.length === 0 || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
+  }
+  throw new Error(
+    `The budget ${budgetId} is not among the budgets the person can manage in account ${account}, so nothing changed. Find the budget with user_account_budgets_list.`,
+  );
+}
+
+function describeBudgetUpdate(
+  input: BudgetUpdateInput,
+  from: number,
+): DelegatedApprovalDescription<AdminChangeExecuted> {
+  const target = `the monthly AI budget ${input.budget_id} in account ${input.account_id}`;
+  return {
+    target,
+    action: `changing ${target} from ${from} to ${input.monthly_limit_credits} credits`,
+    done: "changed",
+    checkFirst:
+      "The limit may or may not have changed: read the budgets with user_account_budgets_list before you try again.",
+    noRetry: "Do not ask again or change the budget another way unless the person asks for it.",
+    executed: (budget, approved) => ({
+      status: "executed",
+      changed: `${
+        approved ? "After the person approved it, changed" : "Changed"
+      } ${target} from ${from} to ${input.monthly_limit_credits} credits.`,
+      undo:
+        `To undo, set it back to ${from} credits with user_account_budget_update (another card).`,
+      budget: budgetResult(budget),
+    }),
+    refused: ({ status, approved }) =>
+      !approved && status === 409
+        ? `Veryfront refused the budget change (409): its limit changed since it was read, or it already has this limit. Nothing changed. Read the budgets again with user_account_budgets_list before you ask again.`
+        : undefined,
+  };
+}
+
+/**
  * The capability tools the grant's capabilities allow. Each write's body has
  * exactly the keys the API's guard for its capability admits.
  */
@@ -1506,6 +1954,185 @@ function createCapabilityTools(
     (input, call) =>
       callWithApproval(api, agentUnshareRequest(input), describeAgentUnshare(input), call),
   );
+
+  const studioOrigin = normalizeStudioOrigin(options.studioOrigin);
+  const rules = adminRules(studioOrigin);
+
+  addApprovalTool<MemberRoleUpdateInput, AdminChangeExecuted>(
+    "user_account_member_role_update",
+    "account.members.role.update",
+    {
+      description:
+        "Change the account role of a member of one of the person's accounts to Developer or Member. " +
+        "Use it only when the person asked in this chat to give this member this role. The agent never sets Admin or Owner, and never changes an Owner's role or the person's own. " +
+        rules,
+      inputSchema: getMemberRoleUpdateSchema(),
+    },
+    (input, call) => {
+      const account = requirePathSegment(input.account_id, "account_id");
+      const member = requirePathSegment(input.user_id, "user_id");
+      // Exactly { role }: the account.members.role.update guard admits nothing else.
+      return callWithApproval(
+        api,
+        {
+          method: "PATCH",
+          path: `/accounts/${account}/members/${member}`,
+          body: { role: input.role },
+        },
+        describeMemberRoleUpdate(input, studioOrigin),
+        call,
+      );
+    },
+  );
+
+  addApprovalTool<MemberRemoveInput, AdminChangeExecuted>(
+    "user_account_member_remove",
+    "account.members.remove",
+    {
+      description:
+        "Remove a member from one of the person's accounts. They lose access to the account and its projects. " +
+        "Use it only when the person asked in this chat to remove this member. The agent never removes an Owner or the person themselves. " +
+        "A member who still leads projects is never removed here: Veryfront refuses, and the person reassigns their projects and removes them on the members page. " +
+        rules,
+      inputSchema: getMemberRemoveSchema(),
+    },
+    (input, call) => {
+      const account = requirePathSegment(input.account_id, "account_id");
+      const member = requirePathSegment(input.user_id, "user_id");
+      // No body, and always require_project_lead_reassignment=true: the projects a member
+      // leads never move silently, so the API refuses a removal of a project lead.
+      return callWithApproval(
+        api,
+        {
+          method: "DELETE",
+          path: buildPath(`/accounts/${account}/members/${member}`, {
+            require_project_lead_reassignment: "true",
+          }),
+        },
+        describeMemberRemove(input, studioOrigin),
+        call,
+      );
+    },
+  );
+
+  // The seat change's plan, cycle and price come from the billing reads.
+  if (granted.has("billing.read")) {
+    addApprovalTool<SeatsReduceInput, AdminChangeExecuted>(
+      "user_account_seats_reduce",
+      "account.seats.update",
+      {
+        description:
+          "Reduce the number of seats of one of the person's accounts on its current paid plan. Only a lower seat count: adding seats is a purchase, which the person makes on the Billing page. " +
+          "Use it only when the person asked in this chat for this seat count. The tool reads the plan, the billing cycle, the seats in use and the price the seats are billed at, and refuses a count above the current one or below the seats in use. Asking for the current count only finishes an earlier reduction the billing provider has not confirmed yet. " +
+          rules,
+        inputSchema: getSeatsReduceSchema(),
+      },
+      async (input, call) => {
+        requireStillGranted("billing.read");
+        const account = requirePathSegment(input.account_id, "account_id");
+        const billing = studioAccountPage(studioOrigin, input.account_id, "billing");
+        const standing = await readSeatStanding(api, account, billing, call.context);
+        if (input.quantity > standing.purchased) {
+          throw new Error(
+            `Adding seats is a purchase, which the agent never makes, so nothing changed. The account has ${standing.purchased} seats; the person adds seats on ${billing}.`,
+          );
+        }
+        // The same count is sent on: a reduction the billing provider has not confirmed yet
+        // already shows its new count as the seats purchased, and asking for that count again
+        // finishes it. Veryfront refuses it when no such reduction is waiting, before any card.
+        if (input.quantity < standing.used) {
+          throw new Error(
+            `The account uses ${standing.used} seats, so it cannot go down to ${input.quantity}. Nothing changed. Members or pending invitations must be removed first.`,
+          );
+        }
+        // Exactly { type, cycle, quantity, expected_seat_price }: the account.seats.update guard
+        // admits nothing else, and the plan and cycle are the current ones, so it is a decrease only.
+        return callWithApproval(
+          api,
+          {
+            method: "PATCH",
+            path: `/accounts/${account}/subscription`,
+            body: {
+              type: standing.type,
+              cycle: standing.cycle,
+              quantity: input.quantity,
+              expected_seat_price: standing.seatPrice,
+            },
+          },
+          describeSeatsReduce(input, standing.purchased, billing),
+          call,
+        );
+      },
+    );
+  }
+
+  // A read, with no card. Offered with approvals.read like the budget change it prepares.
+  if (granted.has("account.budgets.read") && granted.has("approvals.read")) {
+    tools.user_account_budgets_list = tool<BudgetsListInput, unknown>({
+      id: "user_account_budgets_list",
+      description:
+        "List the monthly AI budgets of one of the person's accounts that the person can manage: those of its projects, of members on its projects and of its API keys, with each budget's id, limit in credits and use this month. Read only, no approval card. " +
+        "Use it to find the budget_id and the current limit before user_account_budget_update. " +
+        `Creating or deleting a budget, buying credits and paying stay with the person in Studio (${
+          studioAccountPagePattern(studioOrigin, "billing")
+        }).`,
+      inputSchema: getBudgetsListSchema(),
+      execute: (input, context) => {
+        requireStillGranted("account.budgets.read");
+        requireStillGranted("approvals.read");
+        return readJson(
+          api,
+          buildPath(`/accounts/${requirePathSegment(input.account_id, "account_id")}/budgets`, {
+            limit: input.limit,
+            cursor: input.cursor,
+          }),
+          context,
+        );
+      },
+    });
+  }
+
+  // The change's expected limit comes from the budgets read.
+  if (granted.has("account.budgets.read")) {
+    addApprovalTool<BudgetUpdateInput, AdminChangeExecuted>(
+      "user_account_budget_update",
+      "account.budgets.update",
+      {
+        description:
+          "Change the monthly limit, in credits, of an existing AI budget of one of the person's accounts. It never creates or deletes a budget, and raising a limit buys no credits. " +
+          "Use it only when the person asked in this chat for this limit on this budget. The tool reads the budget's current limit, and the card shows the limit before and after. " +
+          rules,
+        inputSchema: getBudgetUpdateSchema(),
+      },
+      async (input, call) => {
+        requireStillGranted("account.budgets.read");
+        const account = requirePathSegment(input.account_id, "account_id");
+        const budget = requirePathSegment(input.budget_id, "budget_id");
+        const from = await readBudgetLimit(api, account, input.budget_id, call.context);
+        if (from === input.monthly_limit_credits) {
+          throw new Error(
+            `The budget ${input.budget_id} already has a monthly limit of ${from} credits, so nothing changed.`,
+          );
+        }
+        // Exactly { monthly_limit_credits, expected_monthly_limit_credits }: the
+        // account.budgets.update guard admits nothing else, and the API changes the
+        // limit only while it is still the one read here.
+        return callWithApproval(
+          api,
+          {
+            method: "PATCH",
+            path: `/accounts/${account}/budgets/${budget}`,
+            body: {
+              monthly_limit_credits: input.monthly_limit_credits,
+              expected_monthly_limit_credits: from,
+            },
+          },
+          describeBudgetUpdate(input, from),
+          call,
+        );
+      },
+    );
+  }
 
   return tools;
 }

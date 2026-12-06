@@ -23,6 +23,8 @@ import {
 import { withPlatformHostToolAliases } from "../platform-host-tools.ts";
 import { CANONICAL_FORM_INPUT_TOOL_ID } from "../platform-tool-names.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
+import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
+import { resolveStudioOrigin } from "#veryfront/integrations/studio-origin.ts";
 import {
   buildAgentRunTraceAttributes,
   buildExecuteToolTraceAttributes,
@@ -368,7 +370,10 @@ export async function createAgentRuntime(
   const projectRuntime = getProjectAgentRuntime(context);
   const refreshSystem = createProjectSteeringRefresh(context);
   const delegatedUserTools = delegatedUserApi
-    ? createHostedDelegatedUserTools(delegatedUserApi)
+    ? createHostedDelegatedUserTools(delegatedUserApi, {
+      // The admin tools link the account's Billing and members pages in Studio.
+      studioOrigin: resolveStudioOrigin(config.VERYFRONT_API_URL, getHostBootEnv("STUDIO_URL")),
+    })
     : undefined;
   let turnEndRequested = false;
   const localToolRuntime = createHostedRootLocalToolRuntime({

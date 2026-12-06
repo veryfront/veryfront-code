@@ -85,8 +85,8 @@ const ArrayIncludes = Array.prototype.includes;
 const RegExpTest = RegExp.prototype.test;
 const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
 const MAX_IDEMPOTENCY_KEY_CHARS = 255;
-/** The only methods the JSON write helper sends. */
-const JSON_WRITE_METHODS: readonly string[] = ObjectFreeze(["POST", "PATCH", "PUT"]);
+/** The only methods the JSON write helper sends. A `DELETE` sends no body. */
+const JSON_WRITE_METHODS: readonly string[] = ObjectFreeze(["POST", "PATCH", "PUT", "DELETE"]);
 const AbortSignalAbortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!
   .get!;
 const ResponseStatusGetter = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
@@ -279,8 +279,11 @@ export type HostedDelegatedUserApiRequestInit = {
 
 /** A JSON write the delegated API client sends. */
 export type HostedDelegatedUserApiJsonWrite = {
-  method: "POST" | "PATCH" | "PUT";
-  /** Serialized once, before the grant enters any request. */
+  method: "POST" | "PATCH" | "PUT" | "DELETE";
+  /**
+   * Serialized once, before the grant enters any request. A `DELETE` takes
+   * none and is sent without a body or a `Content-Type`.
+   */
   body: unknown;
   /**
    * Sent as `Idempotency-Key` on every attempt, the 401 retry included. Use
@@ -308,10 +311,11 @@ export type HostedDelegatedUserApiClient = Readonly<{
    */
   request(path: string, init?: HostedDelegatedUserApiRequestInit): Promise<Response>;
   /**
-   * Send a JSON `POST` or `PATCH` as the person. The body is serialized once,
-   * here, before the grant exists in any request, and the bytes are sent with
-   * `Content-Type: application/json` through {@link request}, so the 401 retry
-   * replays the same method and bytes.
+   * Send a JSON `POST`, `PATCH` or `PUT`, or a body-less `DELETE`, as the
+   * person. The body is serialized once, here, before the grant exists in any
+   * request, and the bytes are sent with `Content-Type: application/json`
+   * through {@link request}, so the 401 retry replays the same method and
+   * bytes.
    */
   sendJson(path: string, write: HostedDelegatedUserApiJsonWrite): Promise<Response>;
   /**
@@ -792,8 +796,23 @@ export function createHostedDelegatedUserApiClient(
     }
     if (typeof method !== "string" || !apply(ArrayIncludes, JSON_WRITE_METHODS, [method])) {
       return PromiseReject(
-        new NativeTypeError("Delegated API JSON write method must be POST, PATCH or PUT"),
+        new NativeTypeError("Delegated API JSON write method must be POST, PATCH, PUT or DELETE"),
       );
+    }
+    if (method === "DELETE") {
+      // A DELETE sends no body: an API that opens an approval for one refuses a body.
+      if (value !== undefined) {
+        return PromiseReject(new NativeTypeError("Delegated API DELETE sends no body"));
+      }
+      return requestAsPerson(path, {
+        method,
+        headers: {
+          Accept: "application/json",
+          ...(idempotencyKey === undefined ? {} : { "Idempotency-Key": idempotencyKey }),
+          ...(toolCallId === undefined ? {} : { [DELEGATED_TOOL_CALL_ID_HEADER]: toolCallId }),
+        },
+        ...(signal === undefined ? {} : { signal }),
+      });
     }
     let body: unknown;
     try {
