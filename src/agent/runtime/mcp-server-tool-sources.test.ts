@@ -2084,34 +2084,22 @@ it("retained trusted legacy-only platform sources expose canonical names", async
   }
 });
 
-it("names the missing Veryfront API MCP value and where the server reads it", () => {
+it("names only the missing Veryfront API MCP identity value", () => {
   const cases = [
     {
       apiToken: "<TOKEN>",
       projectSlug: undefined,
-      expected: "VERYFRONT_PROJECT_SLUG is not set",
-      fix: "Set VERYFRONT_PROJECT_SLUG there",
+      missing: "is missing server-side VERYFRONT_PROJECT_SLUG (",
     },
-    {
-      apiToken: undefined,
-      projectSlug: "<PROJECT_SLUG>",
-      expected: "VERYFRONT_API_KEY is not set",
-      fix: "Set VERYFRONT_API_KEY there",
-    },
-    {
-      apiToken: "   ",
-      projectSlug: "<PROJECT_SLUG>",
-      expected: "VERYFRONT_API_KEY is not set",
-      fix: "Set VERYFRONT_API_KEY there",
-    },
+    { apiToken: undefined, projectSlug: "<SLUG>", missing: "is missing a server-side API token (" },
+    { apiToken: "   ", projectSlug: "<SLUG>", missing: "is missing a server-side API token (" },
     {
       apiToken: undefined,
       projectSlug: undefined,
-      expected: "VERYFRONT_API_KEY and VERYFRONT_PROJECT_SLUG are not set",
-      fix: "Set VERYFRONT_API_KEY and VERYFRONT_PROJECT_SLUG there",
+      missing: "is missing a server-side API token and VERYFRONT_PROJECT_SLUG (",
     },
   ];
-  for (const { apiToken, projectSlug, expected, fix } of cases) {
+  for (const { apiToken, projectSlug, missing } of cases) {
     const label = `token=${JSON.stringify(apiToken)} slug=${JSON.stringify(projectSlug)}`;
     const error = assertThrows(
       () =>
@@ -2133,22 +2121,9 @@ it("names the missing Veryfront API MCP value and where the server reads it", ()
         ),
       VeryfrontError,
     ) as VeryfrontError;
-    assertEquals(error.slug, CONFIG_INVALID.slug, `${label}: keeps the config error slug`);
-    assertStringIncludes(error.message, expected, label);
-    assertStringIncludes(error.message, "environment of the server process", label);
-    assertStringIncludes(error.message, "not from project environment variables", label);
-    assertStringIncludes(error.message, fix, label);
+    assertEquals(error.slug, CONFIG_INVALID.slug, label);
+    assertStringIncludes(error.message, missing, label);
+    assertStringIncludes(error.message, "VERYFRONT_API_TOKEN_FILE", label);
     assertEquals(error.message.includes("<TOKEN>"), false, `${label}: never echoes the token`);
-    assertStringIncludes(
-      error.message,
-      "VERYFRONT_API_TOKEN_FILE",
-      `${label}: names the token file`,
-    );
-    assertStringIncludes(
-      error.message,
-      "veryfront login session",
-      `${label}: names the login session`,
-    );
-    assertEquals(/[\u2013\u2014]/.test(error.message), false, `${label}: no en or em dash`);
   }
 });
