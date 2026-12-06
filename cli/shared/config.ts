@@ -510,7 +510,8 @@ function productionRemovals(
       byName.set(name, [...(byName.get(name) ?? []), file]);
     }
     for (const [name, files] of byName) {
-      const id = [...files].sort().join("\0");
+      // Ordinal order: the key only has to be the same for the same set of paths.
+      const id = [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\0");
       const group = groups.get(id) ??
         { label: fileLabel(name, files.length, pathsByName.get(name)!.size), settings: [] };
       group.settings.push(setting);
