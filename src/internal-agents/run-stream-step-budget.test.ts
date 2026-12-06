@@ -71,15 +71,26 @@ describe("internal-agents/run-stream run-wide step budget", () => {
     assertEquals(model.callCount, 1);
   });
 
-  it("finishes with max_steps and no model call once the run used its budget", async () => {
+  it("fails with MAX_STEPS_REACHED and no model call once the run used its budget", async () => {
     const { model, runtimeAgent } = setup(2);
 
     const body = await run(runtimeAgent, { runStepsUsed: 2 });
 
     assertEquals(model.callCount, 0, body);
-    assert(body.includes("event: RunFinished"), body);
-    assert(!body.includes("event: RunError"), body);
-    assert(body.includes('"finishReason":"max_steps"'), body);
+    assert(body.includes("event: RunError"), body);
+    assert(body.includes('"code":"MAX_STEPS_REACHED"'), body);
+    assert(!body.includes("event: RunFinished"), body);
+  });
+
+  it("fails with MAX_STEPS_REACHED when the model is still calling tools at the step limit", async () => {
+    const { model, runtimeAgent } = setup(2);
+
+    const body = await run(runtimeAgent, {});
+
+    assertEquals(model.callCount, 2, body);
+    assert(body.includes("event: RunError"), body);
+    assert(body.includes('"code":"MAX_STEPS_REACHED"'), body);
+    assert(!body.includes("event: RunFinished"), body);
   });
 
   it("keeps the per-execution default for an agent without its own maxSteps", async () => {
