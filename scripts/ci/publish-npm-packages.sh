@@ -37,7 +37,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|preflight|release-publish|core-release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle|preflight|release-publish|core-release-assets <dir>>" >&2
   exit 2
 }
 
@@ -669,6 +669,20 @@ lookup_npm_rc_tag() {
   printf '%s\n' "${tags}" | sed -n 's/^rc: //p'
 }
 
+# The same rc_key as rc_tag_for_package and the dispatch guard; a test keeps
+# the three copies identical.
+RC_KEY_JQ='
+  def rc_key:
+    capture("^(?<major>0|[1-9][0-9]*)\\.(?<minor>0|[1-9][0-9]*)\\.(?<patch>0|[1-9][0-9]*)-(?<pre>[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)$") as $version
+    | ([$version.major, $version.minor, $version.patch] | map([length, .]))
+      + [($version.pre | split(".") | map(
+          if test("^[0-9]+$") then
+            if test("^(0|[1-9][0-9]*)$") then [0, length, .]
+            else error("Numeric prerelease identifiers cannot have leading zeroes") end
+          else [1, .] end
+        ))];
+'
+
 rc_tag_for_package() {
   local current_rc
   current_rc="$(lookup_npm_rc_tag "$1")" || return 1
@@ -717,6 +731,111 @@ run_rc_publish() {
     scripts/ci/publish-rc-packages.ts $(package_dirs)
   # The required read-only registry validator checks immutable identities and
   # RC tags after propagation, before the locked dispatch gate can deploy.
+}
+
+# The publisher lock serializes RC runs, but npm can acknowledge a publish
+# minutes before the version and its rc tag become visible. A run that
+# released the lock on the acknowledgement let the next run read a stale rc
+# tag, publish an older version with --tag rc, and move rc backwards when that
+# write landed last (veryfront-issue-inbox#4564). Hold the lock until every
+# package of this run is visible in its uncached abbreviated packument with rc
+# at or above the highest RC of the same line, on two consecutive reads.
+# Trusted publishing cannot write dist-tags, so this only waits; it never
+# moves a tag, and validation stays read-only.
+NPM_RC_TAG_SETTLE_ROUNDS="${NPM_RC_TAG_SETTLE_ROUNDS:-72}"
+NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
+
+# Prints "wait", "settled" or "lagging <version>" for one packument document.
+rc_tag_settle_decision() {
+  jq -er --arg candidate "${VERSION}" "${RC_KEY_JQ}"'
+    # Same release line: the prerelease identifiers before the final run number.
+    def line_prefix:
+      (capture("^[0-9]+\\.[0-9]+\\.[0-9]+-(?<prefix>.*?)[0-9]+$") | .prefix)? // null;
+    ($candidate | line_prefix) as $prefix
+    | [(.versions // {} | keys[]) | select(line_prefix == $prefix)] as $line
+    | (."dist-tags".rc // "") as $rc
+    | if ($line | index($candidate)) == null then "wait"
+      else ($line | max_by(rc_key)) as $highest
+      | if $rc != "" and ($rc | rc_key) >= ($highest | rc_key) then "settled"
+        else "lagging \($highest)" end
+      end
+  '
+}
+
+fetch_npm_abbreviated_packument() {
+  local package_name="$1" registry path response status
+  registry="$(npm config get registry 2>/dev/null)" || return 1
+  [[ -n "${registry}" ]] || return 1
+  path="$(jq -nr --arg name "${package_name}" '$name | @uri')" || return 1
+  response="$(curl --silent --max-time "$(( (NPM_GIT_HEAD_LOOKUP_TIMEOUT_MS + 999) / 1000 ))" \
+    --header 'Cache-Control: no-cache' \
+    --header 'Accept: application/vnd.npm.install-v1+json' \
+    --write-out $'\n%{http_code}' "${registry%/}/${path}" 2>/dev/null)" || return 1
+  status="${response##*$'\n'}"
+  if [[ "${status}" != 200 ]]; then return 1; fi
+  printf '%s' "${response%$'\n'*}"
+}
+
+run_rc_tag_settle() {
+  require_env VERSION
+  validate_npm_core_publish_suspended
+  if [[ "${NPM_MAINTENANCE_RELEASE:-false}" == "true" ]]; then
+    echo "Maintenance releases never move the rc tag; skipping the rc tag settle wait."
+    return 0
+  fi
+  # Each pending entry is "<settled reads>:<package name>" (bash 3 has no
+  # associative arrays, and package names never contain a colon).
+  local -a pending=() remaining=()
+  local package_dir entry package_name settled round document decision target
+  while IFS= read -r package_dir; do
+    pending+=("0:$(jq -r '.name' "${package_dir}/package.json")")
+  done < <(package_dirs)
+  for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
+    remaining=()
+    for entry in "${pending[@]}"; do
+      settled="${entry%%:*}"
+      package_name="${entry#*:}"
+      if ! document="$(fetch_npm_abbreviated_packument "${package_name}")"; then
+        echo "::warning::Could not read the npm packument for ${package_name}; retrying."
+        remaining+=("0:${package_name}")
+        continue
+      fi
+      if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision)"; then
+        echo "::error::Could not evaluate the rc tag for ${package_name}@${VERSION}." >&2
+        return 1
+      fi
+      case "${decision}" in
+        settled)
+          if [[ "$((settled + 1))" -lt 2 ]]; then
+            remaining+=("$((settled + 1)):${package_name}")
+          fi
+          ;;
+        wait)
+          echo "${package_name}@${VERSION} is not visible on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+          remaining+=("0:${package_name}")
+          ;;
+        lagging\ *)
+          target="${decision#lagging }"
+          echo "${package_name} rc is behind ${target}; waiting for npm to apply the rc tag (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+          remaining+=("0:${package_name}")
+          ;;
+        *)
+          echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
+          return 1
+          ;;
+      esac
+    done
+    if [[ "${#remaining[@]}" -eq 0 ]]; then
+      echo "rc tags are at or above ${VERSION} for every published package."
+      return 0
+    fi
+    pending=("${remaining[@]}")
+    if [[ "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]]; then
+      sleep "${NPM_RC_TAG_SETTLE_DELAY_SECONDS}"
+    fi
+  done
+  echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]#*:}" >&2
+  return 1
 }
 
 # Each child uses its own shell state and the parent's verified canonical artifact.
@@ -914,6 +1033,7 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
   MODE="${1:-}"
   case "${MODE}" in
     rc-publish) run_rc_publish ;;
+    rc-tag-settle) run_rc_tag_settle ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;
     core-release-assets) run_core_release_assets "${2:-}" ;;

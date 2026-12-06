@@ -1,4 +1,4 @@
-import { assertEquals, assertNotEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertNotEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { parse } from "#std/yaml/parse";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
@@ -232,6 +232,133 @@ describe("npm package publishing", () => {
           "publish candidate-0.1.2-rc.200.tgz --provenance --access public --tag rc-history",
         ],
       );
+    });
+  });
+
+  // veryfront-issue-inbox#4564: npm acknowledged the newer run's publish
+  // minutes before its version and rc tag were visible. The newer run released
+  // the publisher lock on the acknowledgement, the older run read the stale rc,
+  // published with --tag rc, and its write landed last. Each entry of $READS is
+  // the packument the next uncached read returns (the last one repeats).
+  async function runRcTagSettle(
+    reads: Array<{ rc?: string; versions: string[] }>,
+    env: Record<string, string> = {},
+  ) {
+    return await withTempDir(async (stateDir) => {
+      const packageDir = `${stateDir}/package`;
+      const readsFile = `${stateDir}/reads.json`;
+      const readCount = `${stateDir}/read-count`;
+      await Deno.mkdir(packageDir);
+      await Deno.writeTextFile(
+        `${packageDir}/package.json`,
+        JSON.stringify({ name: "@veryfront/ext-yaml" }),
+      );
+      await Deno.writeTextFile(readsFile, JSON.stringify(reads));
+      await Deno.writeTextFile(readCount, "0");
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "sleep() { :; }",
+          'package_dirs() { echo "$PACKAGE_DIR"; }',
+          "curl() {",
+          '  local n; n=$(cat "$READ_COUNT"); echo $((n + 1)) > "$READ_COUNT"',
+          '  jq -c --argjson n "$n" \'(.[$n] // .[-1]) | {"dist-tags": (if .rc then {rc: .rc} else {} end), versions: (.versions | map({key: ., value: {}}) | from_entries)}\' "$READS_FILE"',
+          "  printf '\\n200'",
+          "}",
+          "npm() {",
+          '  if [ "$1" = config ]; then echo https://registry.npmjs.org/; return 0; fi',
+          "  return 91",
+          "}",
+          "run_rc_tag_settle",
+        ].join("\n"),
+        {
+          PACKAGE_DIR: packageDir,
+          READS_FILE: readsFile,
+          READ_COUNT: readCount,
+          VERSION: "0.1.1289-rc.26376",
+          NPM_RC_TAG_SETTLE_ROUNDS: "6",
+          ...env,
+        },
+      );
+      return { output, reads: Number(await Deno.readTextFile(readCount)) };
+    });
+  }
+
+  it("holds the publisher lock until this run's version and rc tag are visible", async () => {
+    const { output, reads } = await runRcTagSettle([
+      // npm acknowledged the publish, but nothing is visible yet
+      { rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] },
+      // the version is visible before its rc tag
+      { rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"] },
+      { rc: "0.1.1289-rc.26376", versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"] },
+    ]);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    // two lagging reads, then two consecutive settled reads
+    assertEquals(reads, 4);
+  });
+
+  it("settles an older run's publish once rc stays on the newer RC", async () => {
+    const { output, reads } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26376", versions: ["0.1.1289-rc.26375", "0.1.1289-rc.26376"] }],
+      { VERSION: "0.1.1289-rc.26375" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 2);
+  });
+
+  it("fails loudly when this run's version never becomes visible", async () => {
+    const { output } = await runRcTagSettle([
+      { rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] },
+    ]);
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "did not settle");
+  });
+
+  it("never waits on rc for a maintenance release", async () => {
+    const { output, reads } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      { NPM_MAINTENANCE_RELEASE: "true" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 0);
+  });
+
+  it("settles with the same rc_key comparator as the publisher", async () => {
+    const script = await Deno.readTextFile(scriptPath);
+    const normalize = (value: string | undefined) =>
+      value?.split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+    const shared = script.match(/RC_KEY_JQ='\n([\s\S]*?)\n'/)?.[1];
+    const inline = script.match(/rc_tag_for_package\(\) \{[\s\S]*?\n(\s*def rc_key:[\s\S]*?\)\)\];)/)
+      ?.[1];
+    assert(shared && inline, "both rc_key copies must exist");
+    assertEquals(normalize(shared), normalize(inline));
+  });
+
+  it("lets the next run see the settled rc and publish an older RC as rc-history", async () => {
+    // The newer run (26376) waited for its rc tag above, so when the older run
+    // (26375) takes the lock its tag lookup reads the newer rc.
+    await withPackageFixture("@veryfront/ext-yaml", async ({ packageDir, npmLog }) => {
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "npm() {",
+          LOG_NPM_CALL,
+          '  if [ "$1" = dist-tag ]; then echo "rc: 0.1.1289-rc.26376"; return 0; fi',
+          "  return 91",
+          "}",
+          'rc_tag_for_package "$PACKAGE_NAME"',
+        ].join("\n"),
+        {
+          NPM_LOG: npmLog,
+          PACKAGE_DIR: packageDir,
+          PACKAGE_NAME: "@veryfront/ext-yaml",
+          VERSION: "0.1.1289-rc.26375",
+        },
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout).trim(), "rc-history");
     });
   });
 

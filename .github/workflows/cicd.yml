@@ -1935,7 +1935,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Publish tested RC npm artifact
-        timeout-minutes: 10
+        timeout-minutes: 23
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -1954,7 +1954,17 @@ jobs:
           if [[ "$publish_status" == 124 || "$publish_status" == 137 ]]; then
             echo "::error::RC npm publication exceeded its eight-minute deadline; inspect npm publish and registry metadata progress before starting another release." >&2
           fi
-          exit "$publish_status"
+          if [[ "$publish_status" != 0 ]]; then
+            exit "$publish_status"
+          fi
+          # Keep the publisher lock until npm shows this run's versions and rc
+          # tags, so the next run never reads a stale rc (issue-inbox#4564).
+          settle_status=0
+          timeout --signal=TERM --kill-after=10s 14m scripts/ci/publish-npm-packages.sh rc-tag-settle || settle_status=$?
+          if [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
+            echo "::error::npm did not show this run's RC versions and rc tags within fourteen minutes." >&2
+          fi
+          exit "$settle_status"
 
   github-prerelease:
     name: GitHub prerelease
