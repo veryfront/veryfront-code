@@ -64,7 +64,8 @@ API's HTTP status, or a tool error's validated `_meta.condition` status, when
 that status is not transient (408, 425, 429, 500, 502, 503, 504); otherwise it
 is 401 for a connect refusal and 422 for any other, and the message of a
 transient HTTP failure names the status. A call that fails after it was sent
-(for example a reset connection or a broken response) gets status 422. A call
+(for example a reset connection or a broken response, or the step timing out
+while it waits) gets status 422. A call
 that fails before it is sent (for example a DNS failure) throws its original
 error, so the step retry policy may retry it. When the token is missing, the
 message names the credential that owns the call: the run's project credential,

@@ -12,7 +12,7 @@ import { deleteHostSecret, setHostSecret } from "#veryfront/platform/compat/proc
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { runRemoteIntegrationTool } from "#veryfront/integrations/remote-tools.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 import { tool } from "#veryfront/tool/factory.ts";
 import { step } from "#veryfront/workflow/dsl/step.ts";
@@ -56,10 +56,12 @@ describe("StepExecutor integration tool calls", () => {
   /** A workflow step whose tool calls `salesforce__list_cases` with the step context. */
   function runListCasesStep(
     retry?: RetryConfig,
+    timeout?: number,
   ): Promise<{ success: boolean; output?: unknown; error?: string }> {
     const executor = new StepExecutor({});
     const node = step("list-cases", {
       ...(retry ? { retry } : {}),
+      ...(timeout !== undefined ? { timeout } : {}),
       tool: {
         id: "list-cases",
         description: "List Salesforce cases",
@@ -164,6 +166,37 @@ describe("StepExecutor integration tool calls", () => {
 
     assertEquals(result.success, false);
     assertEquals(calls, 1);
+  });
+
+  it("never replays a sent call when the step times out", async () => {
+    setIntegrationEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+
+    let calls = 0;
+    const result = await withMockFetch(
+      (_input, init) => {
+        calls++;
+        // The request is sent and never answered; it settles only when the step aborts it.
+        const signal = observeFetchRequestInit(init).signal;
+        return new Promise<Response>((_resolve, reject) => {
+          if (!signal) return reject(new Error("the call carried no abort signal"));
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+      // A timeout is transient to the default retry policy, so without the fence
+      // the second attempt would send the call again.
+      () => runListCasesStep({ maxAttempts: 2, backoff: "fixed", initialDelay: 1 }, 20),
+    );
+
+    assertEquals(calls, 1, "a call that may have run must not be sent again");
+    assertEquals(result.success, false);
+    assertEquals(
+      result.error,
+      "Salesforce did not return a result for list_cases before the step timed out in this " +
+        "workflow run: the call was sent and may have run, so it is not retried automatically",
+    );
   });
 
   it("never replays a call the API failed after it was sent", async () => {

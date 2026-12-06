@@ -19,7 +19,7 @@ import {
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
-import { defineError, retryWithBackoff, VeryfrontError } from "#veryfront/errors";
+import { defineError, retryWithBackoff, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { getActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
@@ -1001,6 +1001,16 @@ async function callRemoteTool(
 }
 
 /**
+ * Whether the signal was aborted by a step timeout rather than by run cancellation.
+ * A timed-out attempt may be retried, so a call it already sent must still be fenced.
+ */
+function isStepTimeout(signal: AbortSignal | undefined): boolean {
+  if (signal?.aborted !== true) return false;
+  const reason: unknown = signal.reason;
+  return reason instanceof VeryfrontError && reason.slug === TIMEOUT_ERROR.slug;
+}
+
+/**
  * A workflow tool step's call that failed after dispatch (a reset connection, a broken
  * or oversized response) may have run, so it must not reach the step retry policy as a
  * transient error. Refusals, failures before dispatch and cancellation pass through.
@@ -1012,8 +1022,10 @@ async function fenceDispatchedCallFailure(
   toolId: string,
   context: RemoteIntegrationExecutionContext,
 ): Promise<unknown> {
+  const timedOut = isStepTimeout(context.abortSignal);
   if (
-    !dispatched || !context.throwOnRefusal || context.abortSignal?.aborted === true ||
+    !dispatched || !context.throwOnRefusal ||
+    (context.abortSignal?.aborted === true && !timedOut) ||
     (error instanceof VeryfrontError && error.slug === INTEGRATION_TOOL_CALL_REFUSED.slug)
   ) {
     return error;
@@ -1021,8 +1033,8 @@ async function fenceDispatchedCallFailure(
   const { integrationDisplayName } = await import("./unconnected.ts");
   return INTEGRATION_TOOL_CALL_REFUSED.create({
     message: `${integrationDisplayName(integration)} did not return a result for ${toolId} ` +
-      "in this workflow run: the call was sent and may have run, so it is not retried " +
-      "automatically",
+      `${timedOut ? "before the step timed out " : ""}in this workflow run: the call was ` +
+      "sent and may have run, so it is not retried automatically",
     status: 422,
     cause: error,
   });

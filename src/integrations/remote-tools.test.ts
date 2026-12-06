@@ -8,7 +8,7 @@ import {
   setHostSecret,
 } from "#veryfront/platform/compat/process/env.ts";
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import type { ToolExecutionContext } from "#veryfront/tool";
 import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
@@ -1942,6 +1942,35 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
           "sent and may have run, so it is not retried automatically",
       );
     }
+  });
+
+  it("fences a sent call aborted by the step timeout but not by run cancellation", async () => {
+    useApiToken();
+    const abortedAfterSend = async (reason: unknown): Promise<unknown> => {
+      const controller = new AbortController();
+      const context = markWorkflowToolStepContext({
+        agentId: "workflow",
+        abortSignal: controller.signal,
+      });
+      return await withMockFetch(
+        () => {
+          // Abort once the request is on its way, as the step timeout would.
+          queueMicrotask(() => controller.abort(reason));
+          return new Promise<Response>(() => {});
+        },
+        () => assertRejects(() => runRemoteIntegrationTool("github__list_repos", {}, context)),
+      );
+    };
+
+    const timedOut = await abortedAfterSend(TIMEOUT_ERROR.create({ detail: "step timed out" }));
+    assertEquals(
+      timedOut instanceof VeryfrontError ? timedOut.slug : timedOut,
+      "integration-tool-call-refused",
+    );
+    assertEquals((timedOut as VeryfrontError).status, 422);
+
+    const cancellation = new Error("run cancelled");
+    assertStrictEquals(await abortedAfterSend(cancellation), cancellation);
   });
 
   it("lets a step retry a call that failed before the transport sent it", async () => {

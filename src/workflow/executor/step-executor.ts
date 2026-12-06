@@ -18,6 +18,7 @@ import {
   RESOURCE_NOT_FOUND,
   TIMEOUT_ERROR,
 } from "#veryfront/errors";
+import { isVeryfrontErrorInstance } from "#veryfront/errors/types.ts";
 import { sleep } from "#veryfront/utils";
 import {
   calculateRetryDelay,
@@ -411,6 +412,11 @@ export class StepExecutor {
       () => nodeOperations?.delete(operation),
       () => nodeOperations?.delete(operation),
     );
+    // Recorded before the grace wait observes settlement, so it is set when that wait ends.
+    let operationRejection: { error: unknown } | undefined;
+    void operation.then(undefined, (error: unknown) => {
+      operationRejection = { error };
+    });
     const fencedOperation = operation.then((value) => {
       attemptController.signal.throwIfAborted();
       return value;
@@ -433,6 +439,17 @@ export class StepExecutor {
       if (attemptController.signal.aborted) {
         const settled = await this.waitForCancellationGrace(fencedOperation);
         if (!settled && error instanceof Error) this.nonCooperativeErrors.add(error);
+        // A step that stopped cooperatively after its own timeout may know more than
+        // "timed out": an integration call that was already sent reports a refusal
+        // the retry policy must not replay. Its typed error decides the retry.
+        // Run cancellation keeps its reason.
+        const rejection = operationRejection?.error;
+        if (
+          settled && attemptController.signal.reason === timeoutError &&
+          rejection !== timeoutError && isVeryfrontErrorInstance(rejection)
+        ) {
+          throw rejection;
+        }
       }
       throw error;
     } finally {
