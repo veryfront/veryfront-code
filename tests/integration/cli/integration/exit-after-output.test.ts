@@ -385,4 +385,22 @@ describe("CLI commands exit only after their printed output has left", () => {
       0,
     );
   });
+
+  // The two cases above call the exit wrappers directly. These entry points
+  // must keep calling them rather than exiting on their own.
+  for (
+    const entryPoint of [
+      "../../../../cli/main.ts",
+      "../../../../cli/scaffold/secure-writer.ts",
+      "../../../../cli/commands/docs/command.ts",
+    ]
+  ) {
+    it(`${entryPoint.replace(/^(\.\.\/)+/, "")} never exits without waiting for output`, async () => {
+      const source = await Deno.readTextFile(new URL(entryPoint, import.meta.url));
+      const immediateExits = source.split("\n").filter((line) =>
+        /\b(?:Deno|process)\.exit\s*\(/.test(line)
+      );
+      assertEquals(immediateExits, []);
+    });
+  }
 });
