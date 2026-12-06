@@ -561,6 +561,38 @@ function buildHostedChatFinalizationState(
   };
 }
 
+/**
+ * A detached run may resolve its abort and stream-error state late (after the
+ * stream settled); a response run carries both on the input.
+ */
+function resolveFinalizationTerminalContext(
+  input: FinalizeHostedChatRunInput,
+): HostedDetachedTerminalContext {
+  if (input.kind === "detached" && input.resolveTerminalContext) {
+    return input.resolveTerminalContext();
+  }
+  return { isAborted: input.isAborted, streamError: input.streamError };
+}
+
+/** Terminal state for a run that neither failed nor stopped at a pause boundary. */
+function buildFinalTerminalState(input: {
+  isAborted: boolean;
+  hasIncompleteToolParts: boolean;
+  output?: ChatUiMessage;
+  metadata?: HostedLifecycleTerminalState["metadata"];
+}): HostedLifecycleTerminalState {
+  const terminalState = resolveTerminalState({
+    isAborted: input.isAborted,
+    hasIncompleteToolParts: input.hasIncompleteToolParts,
+  });
+  const { output } = input;
+  return {
+    ...terminalState,
+    ...(terminalState.status === "completed" && output !== undefined ? { output } : {}),
+    ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+  };
+}
+
 async function finalizePausedHostedChatRun(
   input: FinalizeHostedChatRunInput,
   terminalContext: { streamError?: unknown } = input,
@@ -588,11 +620,7 @@ export async function finalizeHostedChatRun(
     return;
   }
   const finalStep = await getLastStreamStep(input.streamResult);
-  const terminalContext = input.kind === "detached" && input.resolveTerminalContext
-    ? input.resolveTerminalContext()
-    : { isAborted: input.isAborted, streamError: input.streamError };
-  const isAborted = terminalContext.isAborted;
-  const streamError = terminalContext.streamError;
+  const { isAborted, streamError } = resolveFinalizationTerminalContext(input);
 
   if (hasHostedAgentPauseStopped(input.lifecycleAdapter)) {
     await finalizePausedHostedChatRun(input, { streamError });
@@ -665,17 +693,14 @@ export async function finalizeHostedChatRun(
     return;
   }
 
-  const terminalState = resolveTerminalState({
-    isAborted,
-    hasIncompleteToolParts,
-  });
   await dispatchTerminalState({
     lifecycleAdapter: input.lifecycleAdapter,
-    terminalState: {
-      ...terminalState,
-      ...(terminalState.status === "completed" && output !== undefined ? { output } : {}),
-      ...(metadata !== undefined ? { metadata } : {}),
-    },
+    terminalState: buildFinalTerminalState({
+      isAborted,
+      hasIncompleteToolParts,
+      output,
+      metadata,
+    }),
   });
   await cleanupAfterFinalization({ cleanup: input.cleanup, logger: input.logger });
 }

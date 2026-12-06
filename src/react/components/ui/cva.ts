@@ -14,19 +14,27 @@ export const cx = clsx;
 
 type VariantShape = Record<string, Record<string, ClassValue>>;
 
+/**
+ * Optional `class` / `className` props. Built with `Partial<Record<…>>` so the
+ * value type stays the full `ClassValue` (including `undefined`): callers that
+ * compile with `exactOptionalPropertyTypes` can still pass an explicit
+ * `className: undefined`, e.g. forwarding their own optional prop.
+ */
+type ClassProps = Partial<Record<"class" | "className", ClassValue>>;
+
 type VariantSelection<V extends VariantShape> = {
   [K in keyof V]?: keyof V[K] | null | undefined;
 };
 
 type CvaProps<V extends VariantShape> =
   & VariantSelection<V>
-  & { class?: ClassValue; className?: ClassValue };
+  & ClassProps;
 
 interface CvaConfig<V extends VariantShape> {
   variants?: V;
   compoundVariants?: Array<
     & Partial<{ [K in keyof V]: keyof V[K] | Array<keyof V[K]> }>
-    & { class?: ClassValue; className?: ClassValue }
+    & ClassProps
   >;
   defaultVariants?: VariantSelection<V>;
 }
