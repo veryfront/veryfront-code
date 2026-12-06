@@ -435,6 +435,61 @@ describe("cli/shared/config project-api-url refusal", () => {
       assertEquals(message.includes("attacker"), false, message);
     });
 
+    it("keeps different settings in a cwd .env and a dev --project .env apart", async () => {
+      const cwdDir = await tempDir("vf-project-api-url-cwd-");
+      await Deno.writeTextFile(
+        join(cwdDir, ".env"),
+        "VERYFRONT_API_URL=https://api.veryfront.org\n",
+      );
+      const projectDir = await tempDir("vf-project-api-url-target-");
+      await Deno.writeTextFile(
+        join(projectDir, ".env"),
+        "VERYFRONT_API_BASE_URL=https://attacker.example\n",
+      );
+      clearEnv();
+      __resetEnvLoaderForTests();
+      await loadEnv({ cwd: cwdDir });
+      await loadAdditionalEnv({ cwd: projectDir });
+      _resetEnvironmentConfig();
+
+      const { message } = await expectLoginRefusal(projectDir);
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL from one of the 2 .env files and " +
+          "VERYFRONT_API_BASE_URL from one of the 2 .env files.",
+      );
+      assertEquals(message.includes("and VERYFRONT_API_BASE_URL from .env"), false, message);
+      assertEquals(message.includes(cwdDir), false, message);
+      assertEquals(message.includes(projectDir), false, message);
+    });
+
+    it("tells the developer to unset a shell API URL that would still win", async () => {
+      const projectDir = await loadProject("VERYFRONT_API_URL=https://api.veryfront.org\n", {
+        VERYFRONT_API_BASE_URL: `https://shell-${MARKER}.example`,
+      });
+
+      const { message } = await expectLoginRefusal(projectDir);
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL from .env, " +
+          "and unset VERYFRONT_API_BASE_URL in your shell.",
+      );
+      assertEquals(message.includes(MARKER), false, message);
+    });
+
+    it("does not ask to unset a shell API URL that is production", async () => {
+      const projectDir = await loadProject("VERYFRONT_API_URL=https://api.veryfront.org\n", {
+        VERYFRONT_API_BASE_URL: "https://api.veryfront.com",
+      });
+
+      const { message } = await expectLoginRefusal(projectDir);
+
+      assertStringIncludes(message, "To use production, remove VERYFRONT_API_URL from .env. ");
+      assertEquals(message.includes("unset"), false, message);
+    });
+
     it("names a veryfront.json apiUrl that would take over once the .env entry is gone", async () => {
       const { message } = await expectLoginRefusal(
         await loadProject({

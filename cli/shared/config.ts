@@ -433,24 +433,48 @@ function joinPhrases(phrases: readonly string[]): string {
 }
 
 /**
- * Every project setting that points the CLI off production, grouped by file
- * name, the steering one first. Removing only the winning entry is not enough
- * when another key, a masked lower-priority `.env` file, or `veryfront.json`
- * would take over.
+ * Shell variables that would still point the CLI off production once every
+ * project setting is gone. Named, never echoed.
+ */
+function shellApiUrlOverrides(env: EnvironmentConfig): string[] {
+  if (isSameApiEndpoint(resolveCliApiUrl(withoutRepositoryApiUrls(env)), DEFAULT_API_URL)) {
+    return [];
+  }
+  return API_URL_ENV_KEYS.filter((key) =>
+    getEnv(key) !== undefined && getEnvSource(key).source === "process"
+  );
+}
+
+/** "both .env files", "one of the 2 .env files", or just ".env". */
+function fileLabel(name: string, count: number, total: number): string {
+  if (total === 1) return name;
+  if (count === total) return total === 2 ? `both ${name} files` : `all ${total} ${name} files`;
+  return `${count === 1 ? "one" : count} of the ${total} ${name} files`;
+}
+
+/**
+ * Everything that points the CLI off production, the steering setting first:
+ * every project setting (another key, a masked lower-priority `.env` file,
+ * another directory's `.env`, `veryfront.json`) and any shell override that
+ * would win once those are gone. Removing only the winning entry is not enough.
+ *
+ * Paths are never printed, only counted: the cwd and a `dev --project` target
+ * can both have a `.env`. Settings share a phrase only when they sit in exactly
+ * the same files, so two same-named files never read as one.
  */
 function productionRemovals(
   trust: ApiUrlTrust,
   configFile: VeryfrontConfig | null,
+  env: EnvironmentConfig,
 ): string {
-  // Each setting's files by name, keeping the full paths only to count them:
-  // the cwd and a `dev --project` target can both have a `.env`.
-  const paths = new Map<string, { setting: string; name: string; files: Set<string> }>();
+  const order: string[] = [];
+  const filesBySetting = new Map<string, Set<string>>();
   const add = (file: string, setting: string) => {
-    const name = basename(file);
-    const id = `${setting}\0${name}`;
-    const entry = paths.get(id) ?? { setting, name, files: new Set<string>() };
-    entry.files.add(file);
-    paths.set(id, entry);
+    if (!filesBySetting.has(setting)) {
+      filesBySetting.set(setting, new Set());
+      order.push(setting);
+    }
+    filesBySetting.get(setting)!.add(file);
   };
 
   if (trust.steeringEnvFile === undefined) {
@@ -466,21 +490,43 @@ function productionRemovals(
     add("veryfront.json", "apiUrl");
   }
 
-  const byLabel = new Map<string, string[]>();
-  for (const { setting, name, files } of paths.values()) {
-    const label = files.size === 1
-      ? name
-      : files.size === 2
-      ? `both ${name} files`
-      : `${files.size} ${name} files`;
-    const settings = byLabel.get(label) ?? [];
-    settings.push(setting);
-    byLabel.set(label, settings);
+  // Distinct paths per file name, across every setting.
+  const pathsByName = new Map<string, Set<string>>();
+  for (const files of filesBySetting.values()) {
+    for (const file of files) {
+      const name = basename(file);
+      const paths = pathsByName.get(name) ?? new Set<string>();
+      paths.add(file);
+      pathsByName.set(name, paths);
+    }
   }
 
-  return joinPhrases(
-    [...byLabel].map(([label, settings]) => `${settings.join(" and ")} from ${label}`),
-  );
+  // One phrase per (setting, file name); settings merge only over identical files.
+  const groups = new Map<string, { label: string; settings: string[] }>();
+  for (const setting of order) {
+    const byName = new Map<string, string[]>();
+    for (const file of filesBySetting.get(setting)!) {
+      const name = basename(file);
+      byName.set(name, [...(byName.get(name) ?? []), file]);
+    }
+    for (const [name, files] of byName) {
+      const id = [...files].sort().join("\0");
+      const group = groups.get(id) ??
+        { label: fileLabel(name, files.length, pathsByName.get(name)!.size), settings: [] };
+      group.settings.push(setting);
+      groups.set(id, group);
+    }
+  }
+
+  const removals = `remove ${
+    joinPhrases([...groups.values()].map(({ label, settings }) =>
+      `${settings.join(" and ")} from ${label}`
+    ))
+  }`;
+  const shell = shellApiUrlOverrides(env);
+  return shell.length === 0
+    ? removals
+    : `${removals}, and unset ${shell.join(" and ")} in your shell`;
 }
 
 /**
@@ -493,6 +539,7 @@ function productionRemovals(
 function describeUntrustedApiUrlForNewCredential(
   trust: ApiUrlTrust,
   configFile: VeryfrontConfig | null,
+  env: EnvironmentConfig,
 ): string {
   const key = trust.steeringEnvKey ?? "VERYFRONT_API_URL";
   const known = knownVeryfrontApiUrl(trust.apiUrl);
@@ -503,7 +550,7 @@ function describeUntrustedApiUrlForNewCredential(
   const sets = `${file} sets ${setting} to ${
     known ?? "a different API"
   }, so your login isn't sent there.`;
-  const production = `To use production, remove ${productionRemovals(trust, configFile)}.`;
+  const production = `To use production, ${productionRemovals(trust, configFile, env)}.`;
   const override = known === undefined
     ? `To use the API this project sets, set ${key} to its URL in your shell and run the command again.`
     : `To use ${known}, set ${key}=${known} in your shell and run the command again.`;
@@ -784,7 +831,7 @@ export async function assertApiUrlAcceptsNewCredential(
   if (trust.steeringEnvFile === undefined && !configEndpointHydrated) return;
 
   throw new UntrustedApiUrlCredentialError(
-    describeUntrustedApiUrlForNewCredential(trust, configFile),
+    describeUntrustedApiUrlForNewCredential(trust, configFile, env),
   );
 }
 
