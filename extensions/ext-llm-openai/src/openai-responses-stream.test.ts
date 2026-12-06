@@ -202,6 +202,99 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     }
   });
 
+  it("preserves typed Azure errors following a failed terminal response", async () => {
+    for (
+      const [code, ErrorClass, retryable] of [
+        ["rate_limit_exceeded", ProviderRateLimitError, true],
+        ["server_error", ProviderOverloadedError, true],
+        ["insufficient_quota", ProviderQuotaError, false],
+        ["invalid_request_error", ProviderRequestError, false],
+      ] as const
+    ) {
+      const providerError = {
+        type: "provider_error",
+        code,
+        message: "private provider diagnostic <TOKEN>",
+        param: null,
+        headers: { "private-provider-header": "private header value" },
+      };
+      const events = [
+        data({
+          type: "response.created",
+          sequence_number: 0,
+          response: { status: "in_progress" },
+        }),
+        data({
+          type: "response.failed",
+          sequence_number: 1,
+          response: { status: "failed", error: providerError },
+        }),
+        data({ type: "error", sequence_number: 2, error: providerError }),
+      ];
+      for (const chunks of [events, [events.join("")]]) {
+        const stream = streamFromTexts(chunks);
+        const parts: unknown[] = [];
+        const error = await assertRejects(async () => {
+          for await (const part of streamOpenAIResponsesParts(stream)) parts.push(part);
+        }, ErrorClass);
+        assert(error instanceof ProviderError);
+        assert(!(error instanceof ProviderStreamProtocolError));
+        assertEquals(error.retryable, retryable);
+        assertEquals(error.status, 200);
+        assertEquals(parts, []);
+        assertEquals(stream.locked, false);
+        assert(!error.message.includes("private"));
+        const causes = summarizeErrorCausesForLog(createRuntimeProviderStreamFailure(error));
+        assertExists(causes);
+        assert(!JSON.stringify(causes).includes("private"));
+      }
+    }
+  });
+
+  it("keeps terminal ordering guards around failed-response error handling", async () => {
+    const declaredError = data({
+      type: "error",
+      error: { code: "rate_limit_exceeded", message: "private provider diagnostic" },
+    });
+    for (
+      const [status, tail, issue] of [
+        ["completed", declaredError, "stream contained data after its terminal event"],
+        ["incomplete", declaredError, "stream contained data after its terminal event"],
+        [
+          "failed",
+          data({ type: "response.output_text.delta", delta: "late" }),
+          "stream contained data after its terminal event",
+        ],
+        [
+          "failed",
+          `data: [DONE]\r\n\r\n${declaredError}`,
+          "stream contained data after its done marker",
+        ],
+        [
+          "failed",
+          data({ type: "error", error: { code: 77, message: "private diagnostic" } }),
+          "provider error event was malformed",
+        ],
+        [
+          "failed",
+          data({ type: "response.failed", response: { status: "failed" } }),
+          "stream contained multiple terminal events",
+        ],
+      ] as const
+    ) {
+      const error = await assertRejects(
+        () =>
+          collectParts(streamFromTexts([
+            data({ type: `response.${status}`, response: { status } }),
+            tail,
+          ])),
+        ProviderStreamProtocolError,
+      );
+      assert(error instanceof ProviderStreamProtocolError);
+      assert(error.message.includes(`(${issue})`));
+    }
+  });
+
   it("still rejects an unknown event type", async () => {
     await assertRejects(
       () => collectParts(streamFromText(data({ type: "response.unheard_of" }))),
