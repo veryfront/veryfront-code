@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { VeryfrontError } from "veryfront/errors";
 import { deleteHostSecret } from "#cli/process-env";
@@ -48,8 +49,8 @@ async function withLoginCheck<T>(
 
 /** A project with a stored login of its own: a rejection is remembered per process. */
 async function setupProject(token = `login-${crypto.randomUUID()}`): Promise<string> {
-  const projectDir = await Deno.makeTempDir({ prefix: "vf-start-project-" });
-  const configHome = await Deno.makeTempDir({ prefix: "vf-start-config-" });
+  const projectDir = await makeTempDirWithOptions({ prefix: "vf-start-project-" });
+  const configHome = await makeTempDirWithOptions({ prefix: "vf-start-config-" });
   tempDirs.push(projectDir, configHome);
   for (const key of ENV_KEYS) Deno.env.delete(key);
   Deno.env.set("XDG_CONFIG_HOME", configHome);

@@ -6,6 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { AUTHENTICATION_REQUIRED, VeryfrontError } from "veryfront/errors";
 import { deleteHostSecret, getHostEnv } from "#cli/process-env";
 import { rememberAcceptedLogin, saveToken } from "../../auth/token-store.ts";
@@ -191,8 +192,8 @@ describe("commands/start/command", () => {
 
   describe("hydrateStartRuntimeAuth", () => {
     async function setupProject(): Promise<string> {
-      const projectDir = await Deno.makeTempDir({ prefix: "vf-start-project-" });
-      const configHome = await Deno.makeTempDir({ prefix: "vf-start-config-" });
+      const projectDir = await makeTempDirWithOptions({ prefix: "vf-start-project-" });
+      const configHome = await makeTempDirWithOptions({ prefix: "vf-start-config-" });
       tempDirs.push(projectDir, configHome);
       for (const key of ENV_KEYS) Deno.env.delete(key);
       Deno.env.set("XDG_CONFIG_HOME", configHome);
@@ -245,7 +246,7 @@ describe("commands/start/command", () => {
 
   describe("startCommand startup failure", () => {
     it("restores the console when the login check stops startup", async () => {
-      const projectDir = await Deno.makeTempDir({ prefix: "vf-start-console-" });
+      const projectDir = await makeTempDirWithOptions({ prefix: "vf-start-console-" });
       tempDirs.push(projectDir);
       const loginExpired = AUTHENTICATION_REQUIRED.create({
         detail: "Your Veryfront login expired. Run `veryfront login`.",
