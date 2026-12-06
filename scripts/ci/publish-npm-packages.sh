@@ -11,6 +11,13 @@
 #                    $VERSION. Requires: VERSION, GITHUB_SHA, NPM_PACK_DIR.
 #                    NPM_MAINTENANCE_RELEASE=true requires an older RC for every
 #                    package before publishing; only rc-history can move.
+#   rc-tag-settle [own|prior]
+#                    own: wait until npm shows $VERSION with rc at or above it.
+#                    prior: refuse while an earlier RC's rc write is landing.
+#   rc-unsettled-check
+#                    Refuse while a version named by an earlier run's
+#                    rc-publication-unsettled artifact has not landed.
+#                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   preflight        Runs BEFORE the build: enumerate package names from the
 #                    deno.json workspace and fail if any name@$VERSION already
 #                    exists on npm. Requires: VERSION.
@@ -37,7 +44,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|preflight|release-publish|core-release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|preflight|release-publish|core-release-assets <dir>>" >&2
   exit 2
 }
 
@@ -775,6 +782,8 @@ fetch_npm_abbreviated_packument() {
     --header 'Accept: application/vnd.npm.install-v1+json' \
     --write-out $'\n%{http_code}' "${registry%/}/${path}" 2>/dev/null)" || return 1
   status="${response##*$'\n'}"
+  # 2 means npm confirmed the package has never been published.
+  if [[ "${status}" == 404 ]]; then return 2; fi
   if [[ "${status}" != 200 ]]; then return 1; fi
   printf '%s' "${response%$'\n'*}"
 }
@@ -802,14 +811,25 @@ run_rc_tag_settle() {
   # package stays under observation until two consecutive rounds find the
   # whole batch settled.
   local -a names=() unsettled=()
-  local package_dir package_name round document decision target settled_rounds=0
+  local package_dir package_name round document decision target fetch_status settled_rounds=0
   while IFS= read -r package_dir; do
     names+=("$(jq -r '.name' "${package_dir}/package.json")")
   done < <(package_dirs)
   for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
     unsettled=()
     for package_name in "${names[@]}"; do
-      if ! document="$(fetch_npm_abbreviated_packument "${package_name}")"; then
+      fetch_status=0
+      document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+      if [[ "${fetch_status}" -eq 2 && "${scope}" == prior ]]; then
+        # A package npm has never seen has no earlier rc write to wait for.
+        continue
+      fi
+      if [[ "${fetch_status}" -eq 2 ]]; then
+        echo "${package_name} is not on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+        unsettled+=("${package_name}")
+        continue
+      fi
+      if [[ "${fetch_status}" -ne 0 ]]; then
         echo "::warning::Could not read the npm packument for ${package_name}; retrying."
         unsettled+=("${package_name}")
         continue
@@ -858,6 +878,54 @@ run_rc_tag_settle() {
     echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}" >&2
   fi
   return 1
+}
+
+# A publisher that fails or is cancelled after it starts writing to npm
+# uploads an rc-publication-unsettled artifact naming its version, because a
+# write npm has not shown yet can still land and move rc backwards
+# (issue-inbox#4564). Refuse to publish until every such version is visible
+# with rc at or above it. To clear one, re-run that run's prerelease job, or
+# delete the artifact once you have checked that its version will never land.
+RC_UNSETTLED_ARTIFACT="rc-publication-unsettled"
+
+run_rc_unsettled_check() {
+  require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
+  local listing artifact_id run_id workdir pending_version settle_status
+  if ! listing="$(gh api --paginate \
+    "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_UNSETTLED_ARTIFACT}&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')"; then
+    echo "::error::Could not list ${RC_UNSETTLED_ARTIFACT} artifacts; refusing to publish ${VERSION}." >&2
+    return 1
+  fi
+  if [[ -z "${listing}" ]]; then
+    echo "No earlier RC publication is unsettled."
+    return 0
+  fi
+  workdir="$(mktemp -d)"
+  while read -r artifact_id run_id; do
+    if [[ "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+      continue
+    fi
+    if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
+      ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${workdir}/${artifact_id}.zip" ||
+      ! pending_version="$(unzip -p "${workdir}/${artifact_id}.zip" version)"; then
+      echo "::error::Could not read ${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id}; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
+    pending_version="${pending_version%$'\n'}"
+    if ! [[ "${pending_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
+      echo "::error::${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
+    echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
+    settle_status=0
+    (VERSION="${pending_version}" NPM_MAINTENANCE_RELEASE=false run_rc_tag_settle own) || settle_status=$?
+    if [[ "${settle_status}" -ne 0 ]]; then
+      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+      return 1
+    fi
+  done <<< "${listing}"
+  echo "Every earlier unsettled RC publication has landed."
 }
 
 # Each child uses its own shell state and the parent's verified canonical artifact.
@@ -1056,6 +1124,7 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
   case "${MODE}" in
     rc-publish) run_rc_publish ;;
     rc-tag-settle) run_rc_tag_settle "${2:-own}" ;;
+    rc-unsettled-check) run_rc_unsettled_check ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;
     core-release-assets) run_core_release_assets "${2:-}" ;;

@@ -960,7 +960,10 @@ printf '%064d  %s\n' 0 "$1"
     const jobs = await readJobs();
     const npm = asRecord(jobs.prerelease, "npm prerelease job");
     const npmSteps = steps(npm, "npm prerelease job");
-    assertEquals(npmSteps.at(-1)?.name, "Publish tested RC npm artifact");
+    assertEquals(npmSteps.at(-2)?.name, "Publish tested RC npm artifact");
+    // Only the unsettled-publication marker may follow, and only on failure.
+    assertEquals(npmSteps.at(-1)?.name, "Record an unsettled RC publication");
+    assertEquals(npmSteps.at(-1)?.if, "${{ failure() || cancelled() }}");
     assertEquals(npmSteps.some((step) => step.id === "release-app-token"), false);
 
     const github = asRecord(jobs["github-prerelease"], "GitHub prerelease job");

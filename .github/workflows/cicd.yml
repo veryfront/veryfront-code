@@ -1944,6 +1944,9 @@ jobs:
           # While npm refuses the core package, publish extensions only and
           # ship the core as release assets.
           NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          # Lists and reads rc-publication-unsettled artifacts (actions: read).
+          GH_TOKEN: ${{ github.token }}
+          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication/version
         run: |
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=tar \
             scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
@@ -1958,6 +1961,18 @@ jobs:
           if [[ "$prior_status" != 0 ]]; then
             echo "::error::An earlier RC's rc tag did not settle; refusing to publish this RC." >&2
             exit "$prior_status"
+          fi
+          # A run that failed after it started writing to npm left its version
+          # in an rc-publication-unsettled artifact; wait for it to land.
+          unsettled_status=0
+          NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 8m \
+            scripts/ci/publish-npm-packages.sh rc-unsettled-check || unsettled_status=$?
+          if [[ "$unsettled_status" != 0 ]]; then
+            exit "$unsettled_status"
+          fi
+          if [[ "$NPM_MAINTENANCE_RELEASE" != true ]]; then
+            mkdir -p "$(dirname "$RC_PUBLICATION_MARKER")"
+            printf '%s\n' "$VERSION" > "$RC_PUBLICATION_MARKER"
           fi
           publish_status=0
           timeout --signal=TERM --kill-after=10s 8m scripts/ci/publish-npm-packages.sh rc-publish || publish_status=$?
@@ -1977,6 +1992,18 @@ jobs:
             echo "::error::npm did not show this run's RC versions and rc tags within an hour." >&2
           fi
           exit "$settle_status"
+
+      # The marker exists only once this run may have written to npm, so the
+      # next publisher waits for this version to land (issue-inbox#4564).
+      - name: Record an unsettled RC publication
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-unsettled
+          path: ${{ runner.temp }}/rc-publication/version
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
 
   github-prerelease:
     name: GitHub prerelease

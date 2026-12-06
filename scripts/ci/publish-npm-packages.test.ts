@@ -249,10 +249,11 @@ describe("npm package publishing", () => {
   // the publisher lock on the acknowledgement, the older run read the stale rc,
   // published with --tag rc, and its write landed last. Each entry of $READS is
   // the packument the next uncached read returns (the last one repeats).
-  type Packument = { rc?: string; versions: string[] };
+  type Packument = { rc?: string; versions: string[] } | { missing: true };
   async function runRcTagSettle(
     reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
+    markers: Array<{ id: number; run: string; version: string }> = [],
   ) {
     const byPackage = Array.isArray(reads)
       ? { "@veryfront/ext-yaml": reads }
@@ -280,6 +281,8 @@ describe("npm package publishing", () => {
         ),
       );
       await Deno.writeTextFile(`${stateDir}/read-count`, "0");
+      const markersFile = `${stateDir}/markers.json`;
+      await Deno.writeTextFile(markersFile, JSON.stringify(markers));
       const output = await runBash(
         [
           "set -euo pipefail",
@@ -291,19 +294,31 @@ describe("npm package publishing", () => {
           '  local counter="$STATE_DIR/count-$key" n total',
           '  n=$(cat "$counter" 2>/dev/null || echo 0); echo $((n + 1)) > "$counter"',
           '  total=$(cat "$STATE_DIR/read-count"); echo $((total + 1)) > "$STATE_DIR/read-count"',
-          '  jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1]) | {"dist-tags": (if .rc then {rc: .rc} else {} end), versions: (.versions | map({key: ., value: {}}) | from_entries)}\' "$READS_FILE"',
+          '  local doc; doc=$(jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1])\' "$READS_FILE")',
+          '  if [ "$(jq -r \'.missing // false\' <<< "$doc")" = true ]; then printf \'{"error":"Not found"}\\n404\'; return 0; fi',
+          '  jq -c \'{"dist-tags": (if .rc then {rc: .rc} else {} end), versions: (.versions | map({key: ., value: {}}) | from_entries)}\' <<< "$doc"',
           "  printf '\\n200'",
           "}",
           "npm() {",
           '  if [ "$1" = config ]; then echo https://registry.npmjs.org/; return 0; fi',
           "  return 91",
           "}",
-          'run_rc_tag_settle "${SETTLE_SCOPE:-own}"',
+          "gh() {",
+          '  case "$*" in',
+          '    *"artifacts?name="*) jq -r \'.[] | "\\(.id) \\(.run)"\' "$MARKERS_FILE" ;;',
+          '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && zip -q - version) ;;',
+          "    *) return 1 ;;",
+          "  esac",
+          "}",
+          '${SETTLE_COMMAND:-run_rc_tag_settle "${SETTLE_SCOPE:-own}"}',
         ].join("\n"),
         {
           PACKAGE_DIRS: packageDirs.join(" "),
           STATE_DIR: stateDir,
           READS_FILE: readsFile,
+          MARKERS_FILE: markersFile,
+          GITHUB_REPOSITORY: "veryfront/veryfront-code",
+          GITHUB_RUN_ID: "500",
           VERSION: "0.1.1289-rc.26376",
           NPM_RC_TAG_SETTLE_ROUNDS: "6",
           ...env,
@@ -443,6 +458,65 @@ describe("npm package publishing", () => {
     assertEquals(output.code, 0, decoder.decode(output.stderr));
     // round 3 lags ext-yaml, so rounds 4 and 5 are the settled pair
     assertEquals(reads, 10);
+  });
+
+  it("lets a package npm has never seen be published for the first time", async () => {
+    const { output, reads } = await runRcTagSettle(
+      [{ missing: true }],
+      { SETTLE_SCOPE: "prior", VERSION: "0.1.1289-rc.26377" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 2);
+  });
+
+  it("keeps waiting while a just-published package is still missing on npm", async () => {
+    const { output } = await runRcTagSettle([{ missing: true }]);
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stdout), "is not on npm yet");
+  });
+
+  it("refuses to publish while an earlier run's unsettled version has not landed", async () => {
+    // Run 400 timed out before npm showed 0.1.1289-rc.26376 at all.
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      { SETTLE_COMMAND: "run_rc_unsettled_check", VERSION: "0.1.1289-rc.26377" },
+      [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "Run 400 may still land 0.1.1289-rc.26376 on npm. Refusing to publish 0.1.1289-rc.26377",
+    );
+  });
+
+  it("publishes once an earlier run's unsettled version has landed", async () => {
+    const { output } = await runRcTagSettle(
+      [{
+        rc: "0.1.1289-rc.26376",
+        versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"],
+      }],
+      { SETTLE_COMMAND: "run_rc_unsettled_check", VERSION: "0.1.1289-rc.26377" },
+      [
+        { id: 7, run: "400", version: "0.1.1289-rc.26376" },
+        // this run's own marker from an earlier attempt is ignored
+        { id: 8, run: "500", version: "0.1.1289-rc.26377" },
+      ],
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertStringIncludes(
+      decoder.decode(output.stdout),
+      "Every earlier unsettled RC publication has landed.",
+    );
+  });
+
+  it("refuses to publish when an unsettled marker names an invalid version", async () => {
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26376", versions: ["0.1.1289-rc.26376"] }],
+      { SETTLE_COMMAND: "run_rc_unsettled_check", VERSION: "0.1.1289-rc.26377" },
+      [{ id: 7, run: "400", version: "$(touch pwned)" }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "names an invalid version");
   });
 
   it("settles with the same rc_key comparator as the publisher", async () => {
@@ -3147,9 +3221,18 @@ describe("RC publication deadline", () => {
           {
             PUBLISH_STATUS: String(status),
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
+            VERSION: "0.1.1289-rc.26376",
+            NPM_MAINTENANCE_RELEASE: "false",
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication/version`,
           },
         );
         assertEquals(output.code, status, decoder.decode(output.stderr));
+        // The marker is written before the first npm write, so a failed or
+        // cancelled run leaves the version for the next publisher to check.
+        assertEquals(
+          await Deno.readTextFile(`${stateDir}/rc-publication/version`),
+          "0.1.1289-rc.26376\n",
+        );
         const stderr = decoder.decode(output.stderr);
         if (status === 124 || status === 137) {
           assertStringIncludes(
