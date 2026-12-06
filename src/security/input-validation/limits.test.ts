@@ -400,6 +400,54 @@ describe("security/input-validation/limits", () => {
       assertEquals(outcome, "rejected");
     });
 
+    it("should release the body stream when its cancellation hook never settles", async () => {
+      let cancelled = false;
+      const req = createStreamingRequest(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("too large"));
+          },
+          cancel() {
+            cancelled = true;
+            return new Promise<void>(() => {});
+          },
+        }),
+      );
+
+      await assertRejects(
+        () => readBodyBytesWithLimit(req, 4),
+        VeryfrontError,
+        "exceeds size limit",
+      );
+
+      assertEquals(cancelled, true);
+      assertEquals(req.body?.locked, false, "the rejected read leaves no lock on the body");
+    });
+
+    it("should release the body stream when an abort cancels a pending read", async () => {
+      const controller = new AbortController();
+      const reason = new Error("body read deadline");
+      let cancelReason: unknown;
+      const req = createStreamingRequest(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            return new Promise<void>(() => {});
+          },
+          cancel(receivedReason) {
+            cancelReason = receivedReason;
+            return new Promise<void>(() => {});
+          },
+        }),
+      );
+
+      const pending = readBodyBytesWithLimit(req, 10, { signal: controller.signal });
+      setTimeout(() => controller.abort(reason), 0);
+
+      assertStrictEquals(await assertRejects(() => pending), reason);
+      assertStrictEquals(cancelReason, reason);
+      assertEquals(req.body?.locked, false, "the aborted read leaves no lock on the body");
+    });
+
     it("should preserve binary request bytes", async () => {
       const expected = new Uint8Array([0, 255, 1, 128, 42]);
       const req = new Request("http://localhost/", {

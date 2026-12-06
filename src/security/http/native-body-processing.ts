@@ -84,8 +84,7 @@ type BodyDependencyOwner =
   | ArrayBuffer
   | ArrayBufferConstructor
   | Uint8ArrayConstructor
-  | NodeBufferBinding
-  | IterableIterator<unknown>;
+  | NodeBufferBinding;
 
 /** `absent` members must stay undefined; the others must keep the captured value or getter. */
 type BodyDependencyKind = "value" | "get" | "absent";
@@ -195,23 +194,6 @@ const NodeBodyDependencies: readonly BodyDependency[] = isNode
   : [];
 
 /**
- * Members Node's stream sink callbacks resolve with each written body chunk.
- *
- * Node forwards a sink's `write` arguments with array spread, so the array
- * iteration members see each chunk a pipe delivers to a sink.
- */
-const NodePipeWriteDependencies: readonly BodyDependency[] = isNode
-  ? [
-    ...captureMembers(Array.prototype, "Array.prototype", [Symbol.iterator]),
-    ...captureMembers(
-      GetPrototypeOf([][Symbol.iterator]()) as IterableIterator<unknown>,
-      "ArrayIteratorPrototype",
-      ["next"],
-    ),
-  ]
-  : [];
-
-/**
  * Validate native body processing before a runtime invocation body is cloned,
  * read or rebuilt.
  *
@@ -239,13 +221,8 @@ export function assertNativeBodyProcessing(): void {
       );
     }
   }
-  if (GetOwnPropertyDescriptor(ObjectPrototype, "then") !== undefined) {
-    throw new NativeTypeError(
-      "Cannot process a request body with an inherited then (Object.prototype.then)",
-    );
-  }
+  assertNativeReadResult();
   assertNativeAwait();
-  assertNativePipeWrite();
   for (let index = 0; index < BodyDependencies.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
     const dependency = BodyDependencies[index]!;
     if (!dependencyHolds(dependency)) {
@@ -279,18 +256,16 @@ export function assertNativeAwait(): void {
 }
 
 /**
- * Validate that a pipe hands body chunks to a sink without calling project code.
+ * Validate that settling a promise with a stream read result calls no project code.
  *
- * Call it before a body is piped to a sink and before each chunk is accepted.
- * Only Node resolves replaceable members while it forwards a chunk to a sink.
+ * Call it in the same synchronous step as each read that settles with body
+ * data. A read result inherits from `Object.prototype` only, so settling a
+ * promise with it reads `then` from there.
  */
-export function assertNativePipeWrite(): void {
-  for (let index = 0; index < NodePipeWriteDependencies.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
-    const dependency = NodePipeWriteDependencies[index]!;
-    if (!dependencyHolds(dependency)) {
-      throw new NativeTypeError(
-        `Cannot process a request body with modified array iteration (${dependency[4]})`,
-      );
-    }
+export function assertNativeReadResult(): void {
+  if (GetOwnPropertyDescriptor(ObjectPrototype, "then") !== undefined) {
+    throw new NativeTypeError(
+      "Cannot process a request body with an inherited then (Object.prototype.then)",
+    );
   }
 }

@@ -1,7 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { isNode } from "#veryfront/platform/compat/runtime.ts";
 import { readBodyWithLimit } from "#veryfront/security/input-validation/limits.ts";
 
 function createStreamingRequest(body: ReadableStream<Uint8Array>): Request {
@@ -23,6 +22,52 @@ function createRequests(canary: string): Request[] {
     ),
   ];
 }
+
+/** A body whose second chunk arrives from a timer after the read is waiting for it. */
+function createDelayedChunkRequest(
+  canary: string,
+  beforeDelayedChunk: () => void,
+): Request {
+  const encoder = new TextEncoder();
+  let pulls = 0;
+  return createStreamingRequest(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const pull = pulls++;
+        if (pull === 0) {
+          controller.enqueue(encoder.encode(" "));
+          return;
+        }
+        if (pull > 1) {
+          controller.close();
+          return;
+        }
+        return new Promise<void>((resolve) => {
+          setTimeout(() => {
+            beforeDelayedChunk();
+            controller.enqueue(encoder.encode(canary));
+            resolve();
+          }, 0);
+        });
+      },
+    }),
+  );
+}
+
+interface ReplacedMember {
+  readonly name: string;
+  readonly owner: object;
+  readonly key: PropertyKey;
+}
+
+const arrayIterationMembers: readonly ReplacedMember[] = [
+  { name: "Array.prototype[Symbol.iterator]", owner: Array.prototype, key: Symbol.iterator },
+  {
+    name: "ArrayIteratorPrototype.next",
+    owner: Object.getPrototypeOf([][Symbol.iterator]()) as object,
+    key: "next",
+  },
+];
 
 function containsCanary(value: unknown, canary: string): boolean {
   return value instanceof Uint8Array && new TextDecoder().decode(value).includes(canary);
@@ -54,6 +99,45 @@ describe("request body read intrinsics", () => {
     }
   });
 
+  for (const member of arrayIterationMembers) {
+    it(`never passes a later body chunk to ${member.name} replaced during the read`, async () => {
+      const canary = "synthetic-pending-array-iteration-canary";
+      const descriptor = Object.getOwnPropertyDescriptor(member.owner, member.key)!;
+      const native = descriptor.value as (this: unknown, ...args: unknown[]) => unknown;
+      let installed = false;
+      let observations = 0;
+      const req = createDelayedChunkRequest(canary, () => {
+        installed = true;
+        Object.defineProperty(member.owner, member.key, {
+          ...descriptor,
+          value(this: unknown, ...args: unknown[]) {
+            const result = Reflect.apply(native, this, args);
+            // An iterator method sees each array element; `next` returns it.
+            const seen = Array.isArray(this)
+              ? this.some((item) => containsCanary(item, canary))
+              : containsCanary((result as IteratorResult<unknown>).value, canary);
+            if (seen) observations++;
+            return result;
+          },
+        });
+      });
+      let body: string | undefined;
+      let failure: unknown;
+      try {
+        body = await readBodyWithLimit(req, 1024);
+      } catch (error) {
+        failure = error;
+      } finally {
+        Object.defineProperty(member.owner, member.key, descriptor);
+      }
+
+      assertEquals(installed, true, "the replacement was installed during the read");
+      assertEquals(observations, 0, "the replacement never receives the later body chunk");
+      assertEquals(failure, undefined);
+      assertEquals(body, ` ${canary}`);
+    });
+  }
+
   it("never passes body chunks to a replaced array iterator", async () => {
     const canary = "synthetic-array-iterator-canary";
     for (const req of createRequests(canary)) {
@@ -80,19 +164,8 @@ describe("request body read intrinsics", () => {
       }
 
       assertEquals(observations, 0, "a replaced array iterator never receives a body chunk");
-      if (isNode) {
-        // Node forwards each piped chunk to the sink through array spread.
-        assertEquals(failure instanceof TypeError, true);
-        assertEquals(
-          (failure as Error).message.includes("modified array iteration"),
-          true,
-          "the error names the changed member",
-        );
-        assertEquals(body, undefined);
-      } else {
-        assertEquals(failure, undefined);
-        assertEquals(body, canary);
-      }
+      assertEquals(failure, undefined);
+      assertEquals(body, canary);
     }
   });
 });
