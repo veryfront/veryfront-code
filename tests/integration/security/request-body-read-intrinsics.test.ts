@@ -138,6 +138,39 @@ describe("request body read intrinsics", () => {
     });
   }
 
+  it("reads a later body chunk without passing it to an inherited then installed during the read", async () => {
+    const canary = "synthetic-pending-then-canary";
+    let installed = false;
+    let observations = 0;
+    const req = createDelayedChunkRequest(canary, () => {
+      installed = true;
+      Object.defineProperty(Object.prototype, "then", {
+        configurable: true,
+        get(this: unknown) {
+          if (this !== null && typeof this === "object") {
+            const values = Object.values(this);
+            if (values.some((value) => containsCanary(value, canary))) observations++;
+          }
+          return undefined;
+        },
+      });
+    });
+    let body: string | undefined;
+    let failure: unknown;
+    try {
+      body = await readBodyWithLimit(req, 1024);
+    } catch (error) {
+      failure = error;
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "then");
+    }
+
+    assertEquals(installed, true, "the getter was installed during the read");
+    assertEquals(observations, 0, "the inherited then never receives the later body chunk");
+    assertEquals(failure, undefined, "the read does not fail because of the getter");
+    assertEquals(body, ` ${canary}`);
+  });
+
   it("never passes body chunks to a replaced array iterator", async () => {
     const canary = "synthetic-array-iterator-canary";
     for (const req of createRequests(canary)) {

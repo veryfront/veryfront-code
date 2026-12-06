@@ -221,7 +221,11 @@ export function assertNativeBodyProcessing(): void {
       );
     }
   }
-  assertNativeReadResult();
+  if (GetOwnPropertyDescriptor(ObjectPrototype, "then") !== undefined) {
+    throw new NativeTypeError(
+      "Cannot process a request body with an inherited then (Object.prototype.then)",
+    );
+  }
   assertNativeAwait();
   for (let index = 0; index < BodyDependencies.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
     const dependency = BodyDependencies[index]!;
@@ -251,21 +255,6 @@ export function assertNativeAwait(): void {
   if (!dependencyHolds(PromiseConstructorDependency)) {
     throw new NativeTypeError(
       `Cannot process a request body with modified promises (${PromiseConstructorDependency[4]})`,
-    );
-  }
-}
-
-/**
- * Validate that settling a promise with a stream read result calls no project code.
- *
- * Call it in the same synchronous step as each read that settles with body
- * data. A read result inherits from `Object.prototype` only, so settling a
- * promise with it reads `then` from there.
- */
-export function assertNativeReadResult(): void {
-  if (GetOwnPropertyDescriptor(ObjectPrototype, "then") !== undefined) {
-    throw new NativeTypeError(
-      "Cannot process a request body with an inherited then (Object.prototype.then)",
     );
   }
 }
