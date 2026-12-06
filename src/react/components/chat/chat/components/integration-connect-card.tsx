@@ -17,6 +17,11 @@ export interface IntegrationConnectCardProps {
   message?: string;
   /** Project the connection belongs to; fills `--project` in the connect command. */
   projectReference?: string;
+  /**
+   * Who the connection belongs to. `project` adds `--scope project` to the command,
+   * for a connection shared by the project; the CLI defaults to `user`.
+   */
+  scope?: "user" | "project";
   /** The app was connected but its connection expired. */
   reconnect?: boolean;
   /**
@@ -42,13 +47,26 @@ function integrationDisplayName(integration: string, message: string | undefined
     .join(" ");
 }
 
-/** The command that connects the app from the project's folder. */
+/** A value safe to place in a shell command unquoted: the CLI's identifier shape. */
+const COMMAND_ARGUMENT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/**
+ * The command that connects the app from the project's folder, or `undefined` when
+ * the integration or project is not a plain identifier. The values often come from
+ * tool output, so anything that could change the pasted command is refused, not quoted.
+ */
 export function integrationConnectCommand(
   integration: string,
   projectReference?: string,
-): string {
+  scope?: "user" | "project",
+): string | undefined {
+  if (!COMMAND_ARGUMENT.test(integration)) return undefined;
+  if (projectReference && !COMMAND_ARGUMENT.test(projectReference)) {
+    return undefined;
+  }
   const project = projectReference ? ` --project ${projectReference}` : "";
-  return `npx veryfront integration connect ${integration}${project}`;
+  const shared = scope === "project" ? " --scope project" : "";
+  return `npx veryfront integration connect ${integration}${project}${shared}`;
 }
 
 /**
@@ -59,6 +77,7 @@ export function IntegrationConnectCard({
   integration,
   message,
   projectReference,
+  scope,
   reconnect = false,
   onConnect,
   onRetry,
@@ -66,6 +85,9 @@ export function IntegrationConnectCard({
   ref,
 }: IntegrationConnectCardProps): React.JSX.Element {
   const name = integrationDisplayName(integration, message);
+  const command = onConnect
+    ? undefined
+    : integrationConnectCommand(integration, projectReference, scope);
   return (
     <div
       ref={ref}
@@ -94,12 +116,7 @@ export function IntegrationConnectCard({
           )
           : null}
       </div>
-      {onConnect ? null : (
-        <CodeBlock
-          code={integrationConnectCommand(integration, projectReference)}
-          language="bash"
-        />
-      )}
+      {command ? <CodeBlock code={command} language="bash" /> : null}
       {onRetry
         ? (
           <Button size="sm" variant="outline" onClick={onRetry}>

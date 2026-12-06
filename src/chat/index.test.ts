@@ -6,11 +6,13 @@ import * as chatUI from "#veryfront/react/components/chat/chat.tsx";
 import * as componentsChatModule from "veryfront/components/chat";
 import * as reactComponentsChatModule from "veryfront/react/components/chat";
 import type {
+  IntegrationConnectCardProps as ComponentsConnectCardProps,
   UseConversationChatOptions as ComponentsChatOptions,
   UseConversationChatResult as ComponentsChatResult,
 } from "veryfront/components/chat";
 import type { ChatSidebarItemTitleProps, ConversationStorageLimits } from "./index.ts";
 import type {
+  IntegrationConnectCardProps as ReactComponentsConnectCardProps,
   UseConversationChatOptions as ReactComponentsChatOptions,
   UseConversationChatResult as ReactComponentsChatResult,
 } from "veryfront/react/components/chat";
@@ -254,6 +256,14 @@ describe("chat/index.ts exports", () => {
       assertEquals(componentsChatModule[name], chatUI[name]);
       assertEquals(reactComponentsChatModule[name], chatUI[name]);
     }
+  });
+
+  it("exports the Connect card and its props through both component aliases", () => {
+    assertEquals(componentsChatModule.IntegrationConnectCard, chatUI.IntegrationConnectCard);
+    assertEquals(reactComponentsChatModule.IntegrationConnectCard, chatUI.IntegrationConnectCard);
+    const props: ComponentsConnectCardProps = { integration: "salesforce", scope: "project" };
+    const sameProps: ReactComponentsConnectCardProps = props;
+    assertEquals(sameProps.integration, "salesforce");
   });
 
   it("exposes only canonical render-or-compose component names", () => {

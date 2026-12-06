@@ -5,40 +5,20 @@ import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import {
   IntegrationConnectCard,
   integrationConnectCommand,
 } from "#veryfront/react/components/chat/chat/components/integration-connect-card.tsx";
 
-function installDom(): { host: HTMLElement; restore: () => void } {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
-  const window = dom.window;
-  const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
-  const previous: Record<string, unknown> = {};
-  for (const key of keys) previous[key] = (globalThis as Record<string, unknown>)[key];
-  Object.assign(globalThis, {
-    window,
-    document: window.document,
-    navigator: window.navigator,
-    Node: window.Node,
-    Element: window.Element,
-    HTMLElement: window.HTMLElement,
-  });
-  return {
-    host: window.document.getElementById("root") as unknown as HTMLElement,
-    restore: () => {
-      Object.assign(globalThis, previous);
-      dom.window.close();
-    },
-  };
-}
-
 async function withMountedCard(
   card: React.ReactElement,
   run: (host: HTMLElement) => void,
 ): Promise<void> {
-  const { host, restore } = installDom();
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+  const restore = installComponentDom(dom);
+  const host = dom.window.document.getElementById("root") as unknown as HTMLElement;
   const root = createRoot(host);
   try {
     flushSync(() => root.render(card));
@@ -70,9 +50,52 @@ describe("integrationConnectCommand", () => {
       "npx veryfront integration connect salesforce",
     );
   });
+
+  it("adds --scope project for a connection the project shares, and nothing for user scope", () => {
+    assertEquals(
+      integrationConnectCommand("salesforce", "proj_123", "project"),
+      "npx veryfront integration connect salesforce --project proj_123 --scope project",
+    );
+    assertEquals(
+      integrationConnectCommand("salesforce", undefined, "user"),
+      "npx veryfront integration connect salesforce",
+    );
+  });
+
+  it("refuses an integration or project that could change the pasted command", () => {
+    for (
+      const unsafe of [
+        "salesforce; rm -rf ~",
+        "$(whoami)",
+        "`id`",
+        "a b",
+        "-x",
+        "a|b",
+        "a\nb",
+        "x".repeat(129),
+      ]
+    ) {
+      assertEquals(integrationConnectCommand(unsafe), undefined, unsafe);
+      assertEquals(integrationConnectCommand("salesforce", unsafe), undefined, unsafe);
+    }
+  });
 });
 
 describe("IntegrationConnectCard", () => {
+  it("shows no command when a value passed to the card is unsafe", () => {
+    const html = renderToString(
+      <IntegrationConnectCard integration="salesforce" projectReference="proj; rm -rf ~" />,
+    );
+    assertStringIncludes(html, "Not connected");
+    assertEquals(html.includes("npx veryfront"), false);
+    assertEquals(html.includes("rm -rf"), false);
+
+    const badIntegration = renderToString(
+      <IntegrationConnectCard integration="salesforce; rm -rf ~" />,
+    );
+    assertEquals(badIntegration.includes("npx veryfront"), false);
+  });
+
   it("names the app from the tool message and shows the command with a copy control", async () => {
     await withMountedCard(
       <IntegrationConnectCard

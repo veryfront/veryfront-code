@@ -17,7 +17,12 @@ import { Alert, AlertContent, AlertIcon } from "../../../ui/alert.tsx";
 import { Avatar } from "../../../ui/avatar.tsx";
 import { Status } from "../../../ui/status.tsx";
 import { createStrictContext } from "../../../create-strict-context.ts";
-import type { ChatDynamicToolPart, ChatStatus, ChatToolPart } from "#veryfront/agent/react";
+import type {
+  ChatDynamicToolPart,
+  ChatMessage,
+  ChatStatus,
+  ChatToolPart,
+} from "#veryfront/agent/react";
 import { type ChatJsonValue, toChatJsonValue } from "#veryfront/chat/json-value.ts";
 import { escapeHtml } from "#veryfront/utils/html-escape.ts";
 import { isSkillToolPart } from "../utils/message-parts.ts";
@@ -664,6 +669,7 @@ interface IntegrationConnectAction {
   integration: string;
   message?: string;
   projectReference?: string;
+  scope?: "project";
   reconnect: boolean;
 }
 
@@ -680,8 +686,11 @@ function readIntegrationConnectAction(output: unknown): IntegrationConnectAction
   const connectUrl = ownStringValue(output, "connectUrl");
   if (!integration || !connectUrl) return undefined;
   let projectReference: string | undefined;
+  let scope: string | undefined;
   try {
-    projectReference = new URL(connectUrl).searchParams.get("project_reference") ?? undefined;
+    const params = new URL(connectUrl).searchParams;
+    projectReference = params.get("project_reference") ?? undefined;
+    scope = params.get("scope") ?? undefined;
   } catch {
     projectReference = undefined;
   }
@@ -692,8 +701,36 @@ function readIntegrationConnectAction(output: unknown): IntegrationConnectAction
     projectReference: projectReference && /^[A-Za-z0-9_-]{1,128}$/.test(projectReference)
       ? projectReference
       : undefined,
+    // A shared connection needs `--scope project`; the CLI otherwise connects the user.
+    scope: scope === "project" ? "project" : undefined,
     reconnect: ownStringValue(output, "error") === "reconnect_required",
   };
+}
+
+/** Whether a part of `message` names this tool call, directly or as a sub-agent stream event. */
+function messageHasToolCall(message: ChatMessage, toolCallId: string): boolean {
+  return message.parts.some((part) => {
+    const record = part as { toolCallId?: unknown; data?: unknown };
+    if (record.toolCallId === toolCallId) return true;
+    const event = (record.data as { event?: { toolCallId?: unknown } } | undefined)?.event;
+    return event?.toolCallId === toolCallId;
+  });
+}
+
+/**
+ * Reloading resends the last user message, so Try again only belongs to the latest
+ * turn. A tool in an older message, or one the chat's messages don't contain, offers
+ * none. Without a message list there is nothing to compare, so the caller decides.
+ */
+function isInLatestMessage(
+  messages: readonly ChatMessage[] | undefined,
+  messageId: string | undefined,
+  toolCallId: string,
+): boolean {
+  const latest = messages?.at(-1);
+  if (!latest) return true;
+  if (messageId !== undefined) return latest.id === messageId;
+  return messageHasToolCall(latest, toolCallId);
 }
 
 /** Props accepted by `ToolCall` / `ToolCall.Root`. */
@@ -728,8 +765,11 @@ function ToolCallRoot(
   { tool, className, icon, variant, defaultExpanded, onToggle, children, ref }: ToolCallProps,
 ): React.ReactElement {
   // Try again reruns the turn the way the message's Regenerate action does.
-  const chatReload = useChatContextOptional()?.onReload;
-  const retry = useMessageContextOptional()?.onRegenerate ?? chatReload;
+  const chat = useChatContextOptional();
+  const messageContext = useMessageContextOptional();
+  const retry = isInLatestMessage(chat?.messages, messageContext?.message.id, tool.toolCallId)
+    ? messageContext?.onRegenerate ?? chat?.onReload
+    : undefined;
   const hasOutput = hasVisibleToolOutput(tool.output);
   const hasError = Boolean(tool.errorText);
   const usesDefaultInvokeRenderer = variant === undefined && children === undefined &&
@@ -778,6 +818,7 @@ function ToolCallRoot(
           integration={connectAction.integration}
           message={connectAction.message}
           projectReference={connectAction.projectReference}
+          scope={connectAction.scope}
           reconnect={connectAction.reconnect}
           onRetry={retry}
         />

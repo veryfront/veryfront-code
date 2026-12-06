@@ -199,6 +199,60 @@ describe("ToolCall", () => {
     }
   });
 
+  it("adds --scope project when the connect URL is for a connection the project shares", () => {
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: {
+        ...(authRequiredTool.output as Record<string, unknown>),
+        error: "reconnect_required",
+        connectUrl:
+          "https://api.veryfront.org/oauth/connect/salesforce?project_reference=proj_123&scope=project",
+      },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(
+      html,
+      "npx veryfront integration connect salesforce --project proj_123 --scope project",
+    );
+  });
+
+  it("offers Try again only on the card in the latest message, since reload reruns that turn", () => {
+    const olderTool: ChatDynamicToolPart = { ...authRequiredTool, toolCallId: "older-call" };
+    const latestTool: ChatDynamicToolPart = { ...authRequiredTool, toolCallId: "latest-call" };
+    const older = { id: "older", role: "assistant" as const, metadata: {}, parts: [olderTool] };
+    const latest = { id: "latest", role: "assistant" as const, metadata: {}, parts: [latestTool] };
+    const messages = [
+      older,
+      { id: "ask", role: "user" as const, metadata: {}, parts: [{ type: "text", text: "again" }] },
+      latest,
+    ] as ChatContextValue["messages"];
+    const render = (node: React.ReactNode) =>
+      renderToString(
+        <ChatContextProvider value={chatContext({ messages, onReload: () => {} })}>
+          {node}
+        </ChatContextProvider>,
+      );
+
+    const inOlder = render(
+      <Message.Root message={older}>
+        <ToolCall tool={olderTool} />
+      </Message.Root>,
+    );
+    assertStringIncludes(inOlder, "Not connected");
+    assertEquals(inOlder.includes("Try again"), false);
+
+    const inLatest = render(
+      <Message.Root message={latest}>
+        <ToolCall tool={latestTool} />
+      </Message.Root>,
+    );
+    assertStringIncludes(inLatest, "Try again");
+
+    // Rendered outside a Message, the tool call id finds its message.
+    assertEquals(render(<ToolCall tool={olderTool} />).includes("Try again"), false);
+    assertStringIncludes(render(<ToolCall tool={latestTool} />), "Try again");
+  });
+
   it("leaves Try again out when no chat can run the turn again", () => {
     const html = renderToString(<ToolCall tool={authRequiredTool} />);
     assertStringIncludes(html, "Not connected");
