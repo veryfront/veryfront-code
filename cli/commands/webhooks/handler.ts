@@ -7,8 +7,12 @@ function formatWebhook(webhook: WebhookDefinition): string {
   return `${webhook.id} -> ${webhook.target.kind}:${webhook.target.id}`;
 }
 
-export async function handleWebhooksCommand(_args: ParsedArgs): Promise<void> {
-  const projectDir = Deno.cwd();
+export async function handleWebhooksCommand(
+  _args: ParsedArgs,
+  projectDir: string = Deno.cwd(),
+): Promise<void> {
+  // This command only lists local definitions and makes no Cloud request, so
+  // an expired login must not stop it.
   await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
     const result = await discoverWebhooks({
       projectDir,
@@ -22,5 +26,5 @@ export async function handleWebhooksCommand(_args: ParsedArgs): Promise<void> {
       errors: result.errors,
       formatItem: formatWebhook,
     });
-  });
+  }, { checkLinkedLogin: false });
 }

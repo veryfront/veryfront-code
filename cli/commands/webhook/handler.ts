@@ -103,6 +103,8 @@ function formatWebhook(webhook: WebhookDefinition): string {
 }
 
 async function handleWebhookList(projectDir: string): Promise<void> {
+  // Listing reads local definitions only and makes no Cloud request, so an
+  // expired login must not stop it. Runs keep the check.
   await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
     const result = await discoverWebhooks({
       projectDir,
@@ -116,7 +118,7 @@ async function handleWebhookList(projectDir: string): Promise<void> {
       errors: result.errors,
       formatItem: formatWebhook,
     });
-  });
+  }, { checkLinkedLogin: false });
 }
 
 export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
