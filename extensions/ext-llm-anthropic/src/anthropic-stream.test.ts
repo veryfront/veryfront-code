@@ -1166,6 +1166,33 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
     );
   });
 
+  it("classifies Vertex max_tokens with an open tool block without dispatching it", async () => {
+    for (const partialJson of ['{"text":"truncated', '{"text":"complete"}']) {
+      const parts: unknown[] = [];
+      const stream = streamFromText([
+        data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
+        data({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: "toolu_cut", name: "store_text", input: {} },
+        }),
+        data({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: partialJson },
+        }),
+        // Vertex omits content_block_stop when the tool exceeds max_tokens.
+        data({ type: "message_delta", delta: { stop_reason: "max_tokens" } }),
+        data({ type: "message_stop" }),
+      ].join(""));
+      await assertRejects(async () => {
+        for await (const part of streamAnthropicCompatibleParts(stream)) parts.push(part);
+      }, ProviderOutputTruncatedError);
+      assertEquals(parts.some((part) => (part as { type?: string }).type === "tool-call"), false);
+      assertEquals(stream.locked, false);
+    }
+  });
+
   it("classifies a max_tokens-truncated tool_use as a provider output truncation", async () => {
     const truncatedToolStream = [
       data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
