@@ -365,4 +365,24 @@ describe("CLI commands exit only after their printed output has left", () => {
       );
     });
   });
+
+  it("docs on the early path that runs before CLI startup", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/commands/docs/command.ts")).runDocsCommandAndExit([
+          "--json",
+        ]),
+      0,
+    );
+  });
+
+  it("the internal scaffold writer, whose parent parses its stdout as JSON", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/scaffold/secure-writer.ts")).exitSecureScaffoldWriterProcess(
+          () => Promise.reject(new TypeError("unsafe-directory")),
+        ),
+      0,
+    );
+  });
 });
