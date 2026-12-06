@@ -6,7 +6,10 @@ import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
-import { IntegrationConnectCard, integrationConnectCommand } from "./integration-connect-card.tsx";
+import {
+  IntegrationConnectCard,
+  integrationConnectCommand,
+} from "#veryfront/react/components/chat/chat/components/integration-connect-card.tsx";
 
 function installDom(): { host: HTMLElement; restore: () => void } {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
