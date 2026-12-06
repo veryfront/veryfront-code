@@ -65,7 +65,7 @@ export function buildNativeCoverageGroups() {
     {
       testFiles: TEST_FILES.filter((file) => file !== bootstrap),
       pattern: "",
-      expectedTests: 201,
+      expectedTests: 202,
     },
     ...executorBootstrapTestGroups().map(({ pattern, expectedTests }) => ({
       testFiles: [bootstrap],

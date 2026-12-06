@@ -19,7 +19,10 @@ const IntrinsicReflectApply = Reflect.apply;
 const NativeRequest = Request;
 const NativeHeaders = Headers;
 const NativeReadableStream = ReadableStream;
-const NativeReadableStreamDefaultReader = ReadableStreamDefaultReader;
+const NativeWritableStream = WritableStream;
+const NativeTransformStream = TransformStream;
+const NativeAbortController = AbortController;
+const NativePromise = Promise;
 const RequestBodyGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get;
 const RequestBodyUsedGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "bodyUsed")
   ?.get;
@@ -28,14 +31,26 @@ const RequestSignalGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype
 const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
 const HeadersGet = NativeHeaders.prototype.get;
 const ReadableStreamCancel = NativeReadableStream.prototype.cancel;
-const ReadableStreamGetReader = NativeReadableStream.prototype.getReader;
+const ReadableStreamPipeTo = NativeReadableStream.prototype.pipeTo;
 const ReadableStreamLockedGet = Object.getOwnPropertyDescriptor(
   NativeReadableStream.prototype,
   "locked",
 )?.get;
-const ReaderCancel = NativeReadableStreamDefaultReader.prototype.cancel;
-const ReaderRead = NativeReadableStreamDefaultReader.prototype.read;
-const ReaderReleaseLock = NativeReadableStreamDefaultReader.prototype.releaseLock;
+const TransformReadableGet = Object.getOwnPropertyDescriptor(
+  NativeTransformStream.prototype,
+  "readable",
+)!.get!;
+const TransformWritableGet = Object.getOwnPropertyDescriptor(
+  NativeTransformStream.prototype,
+  "writable",
+)!.get!;
+const TransformControllerError = TransformStreamDefaultController.prototype.error;
+const AbortControllerAbort = NativeAbortController.prototype.abort;
+const AbortControllerSignalGet = Object.getOwnPropertyDescriptor(
+  NativeAbortController.prototype,
+  "signal",
+)!.get!;
+const PromisePrototypeThen = NativePromise.prototype.then;
 // Copy, measure and decode body bytes with methods captured at load.
 const TypedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as Uint8Array;
 const TypedArraySet = TypedArrayPrototype.set;
@@ -124,14 +139,6 @@ function getRequestHeadersForValidation(request: Request): Headers {
 
 function getNativeHeader(headers: Headers, name: string): string | null {
   return IntrinsicReflectApply(HeadersGet, headers, [name]);
-}
-
-function getNativeReader(
-  stream: ReadableStream<Uint8Array>,
-): ReadableStreamDefaultReader<Uint8Array> {
-  return IntrinsicReflectApply(ReadableStreamGetReader, stream, []) as ReadableStreamDefaultReader<
-    Uint8Array
-  >;
 }
 
 function requireByteLimit(name: string, value: unknown): number {
@@ -295,16 +302,13 @@ function cancelBody(
   }
 }
 
-function cancelReader(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  reason: unknown,
+/** Attach handlers with the captured `then`, so a replaced method is never called. */
+function observeSettlement(
+  promise: Promise<unknown>,
+  onFulfilled: () => void,
+  onRejected: (reason: unknown) => void,
 ): void {
-  if (!ReaderCancel) return;
-  try {
-    void IntrinsicReflectApply(ReaderCancel, reader, [reason]).catch(() => undefined);
-  } catch {
-    // The rejection reason remains authoritative if cancellation itself fails.
-  }
+  void IntrinsicReflectApply(PromisePrototypeThen, promise, [onFulfilled, onRejected]);
 }
 
 function yieldToTaskQueue(): Promise<void> {
@@ -391,8 +395,7 @@ async function readBodyBytesRecord(
   const contentLength = getNativeHeader(requestHeaders, "content-length");
   validateDeclaredSize();
 
-  const reader = requestBody ? getNativeReader(requestBody) : null;
-  if (!reader) throw createValidationError("No request body");
+  if (!requestBody) throw createValidationError("No request body");
 
   // Null prototype: index writes never reach inherited setters.
   const blocks = ObjectCreate(null) as Record<number, Uint8Array>;
@@ -403,15 +406,58 @@ async function readBodyBytesRecord(
   let totalSize = 0;
   let chunksSinceYield = 0;
   let consecutiveEmptyChunks = 0;
-  let abortReason: unknown;
+  let failed = false;
+  let failure: unknown;
+  let wake: (() => void) | undefined;
+  // The body pipes into a private transform for the whole read, so the body
+  // stays locked until the read ends. A second pipe carries chunks from the
+  // transform to the sink; it stops after each batch of chunks so timers can
+  // run, and the transform's backpressure holds the body pipe meanwhile.
+  let transformController: TransformStreamDefaultController<Uint8Array> | undefined;
+  let bodyPipeSettled = false;
+  // Aborting the body pipe after erroring the transform stops it reading at once.
+  const bodyPipeAbort = new NativeAbortController();
+  let batchAbort: AbortController | undefined;
+  let batchSettled = true;
+  let completed = false;
+  const pauseReason = ObjectCreate(null) as object;
   const optionSignal = optionSnapshot.signal as AbortSignal | undefined;
   const signal = optionSignal && optionSignal !== requestSignal
     ? AbortSignal.any([requestSignal, optionSignal])
     : requestSignal;
   const abort = (): void => {
-    abortReason = signal?.reason ?? new DOMException("The operation was aborted", "AbortError");
-    cancelReader(reader, abortReason);
+    failRead(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
   };
+
+  function notify(): void {
+    const resolve = wake;
+    wake = undefined;
+    resolve?.();
+  }
+  function waitForProgress(): Promise<void> {
+    return new NativePromise<void>((resolve) => {
+      wake = resolve;
+    });
+  }
+  /**
+   * Record the first failure, error the transform and abort the body pipe.
+   * Both pipes then stop without waiting for the body stream, and the body
+   * pipe releases the body, which the read loop then cancels.
+   */
+  function failRead(error: unknown): void {
+    if (failed) return;
+    failed = true;
+    failure = error;
+    try {
+      if (transformController) {
+        IntrinsicReflectApply(TransformControllerError, transformController, [error]);
+      }
+      IntrinsicReflectApply(AbortControllerAbort, bodyPipeAbort, [error]);
+    } catch {
+      // The rejection reason remains authoritative if stopping the pipes fails.
+    }
+    notify();
+  }
 
   function validateReadOptions(): void {
     if (optionSnapshot.signal !== undefined && !(optionSnapshot.signal instanceof AbortSignal)) {
@@ -421,9 +467,6 @@ async function readBodyBytesRecord(
     if (getNativeRequestBodyUsed(request)) {
       throw createValidationError("Request body has already been consumed");
     }
-  }
-  function throwIfReadAborted(): void {
-    if (abortReason !== undefined) throw abortReason;
   }
   function validateDeclaredSize(): void {
     if (contentLength !== null) {
@@ -441,15 +484,11 @@ async function readBodyBytesRecord(
       }
     }
   }
-  function validateChunk(
-    value: Uint8Array,
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-  ): number {
+  function validateChunk(value: Uint8Array): number {
     if (!IntrinsicReflectApply(FunctionHasInstance, NativeUint8Array, [value])) {
       const error = createValidationError(
         "Request body stream produced a non-byte chunk",
       );
-      cancelReader(reader, error);
       throw error;
     }
     const valueByteLength = byteLengthOf(value);
@@ -457,7 +496,6 @@ async function readBodyBytesRecord(
     if (valueByteLength > maxSize - totalSize) {
       const actualSize = totalSize + valueByteLength;
       const error = createBodyTooLargeError(maxSize, actualSize, "stream");
-      cancelReader(reader, error);
       throw error;
     }
 
@@ -469,7 +507,6 @@ async function readBodyBytesRecord(
           "Request body stream made no progress",
           { consecutiveEmptyChunks },
         );
-        cancelReader(reader, error);
         throw error;
       }
     } else {
@@ -529,43 +566,134 @@ async function readBodyBytesRecord(
     record.bytes = combined;
     return record;
   }
+  /**
+   * Validate and copy each chunk as the batch pipe writes it.
+   *
+   * The sink has no `write`; each chunk reaches only the queuing strategy
+   * `size`. Runtimes call `size` with the chunk directly, without settling a
+   * promise with it or iterating an array that holds it, and the chunk is
+   * never read back out. No replaceable member sees a body chunk.
+   */
+  function acceptChunk(value: Uint8Array): number {
+    if (failed) throw failure;
+    try {
+      const valueByteLength = validateChunk(value);
+      if (valueByteLength > 0) appendChunk(value, valueByteLength);
+    } catch (error) {
+      failRead(error);
+      throw error;
+    }
+    // Stop the batch here, while its pipe is writing this chunk and has no
+    // read pending, so the pipe settles without waiting for another chunk.
+    if (chunksSinceYield >= BODY_READ_YIELD_CHUNKS) abortBatch();
+    return 1;
+  }
+  function abortBatch(): void {
+    if (batchSettled || !batchAbort) return;
+    try {
+      IntrinsicReflectApply(AbortControllerAbort, batchAbort, [pauseReason]);
+    } catch (error) {
+      failRead(error);
+    }
+  }
+
+  // Null prototypes: stream setup never reads inherited transformer, sink,
+  // strategy or pipe options. An omitted strategy would be read from an
+  // ordinary dictionary, so an inherited `size` could receive every chunk.
+  function createStrategy(size: (chunk: Uint8Array) => number): QueuingStrategy<Uint8Array> {
+    const strategy = ObjectCreate(null) as QueuingStrategy<Uint8Array>;
+    strategy.highWaterMark = 1;
+    strategy.size = size;
+    return strategy;
+  }
+  function createPipeOptions(signal?: AbortSignal): StreamPipeOptions {
+    const options = ObjectCreate(null) as StreamPipeOptions;
+    // A pipe never cancels its source: a body cancel hook that never settles
+    // would keep the body locked. The read cancels the body once released.
+    options.preventAbort = true;
+    options.preventCancel = true;
+    options.preventClose = false;
+    if (signal) options.signal = signal;
+    return options;
+  }
+  const countChunk = (): number => 1;
+
+  function startBatch(source: ReadableStream<Uint8Array>, sink: WritableStream<Uint8Array>): void {
+    const controller = new NativeAbortController();
+    batchAbort = controller;
+    batchSettled = false;
+    const pipe = IntrinsicReflectApply(ReadableStreamPipeTo, source, [
+      sink,
+      createPipeOptions(IntrinsicReflectApply(AbortControllerSignalGet, controller, [])),
+    ]) as Promise<void>;
+    observeSettlement(pipe, () => {
+      completed = true;
+      batchSettled = true;
+      notify();
+    }, (error) => {
+      batchSettled = true;
+      if (error !== pauseReason) failRead(error);
+      notify();
+    });
+  }
+
+  try {
+    // Checked before the first await of this read and of every caller awaiting it.
+    assertNativeAwait();
+  } catch (error) {
+    cancelBody(requestBody, error);
+    throw error;
+  }
+
+  const transformer = ObjectCreate(null) as Transformer<Uint8Array, Uint8Array>;
+  transformer.start = (controller) => {
+    transformController = controller;
+  };
+  const transform = new NativeTransformStream<Uint8Array, Uint8Array>(
+    transformer,
+    createStrategy(countChunk),
+    createStrategy(countChunk),
+  );
+  const batchSource = IntrinsicReflectApply(TransformReadableGet, transform, []) as ReadableStream<
+    Uint8Array
+  >;
+  const sink = new NativeWritableStream<Uint8Array>(
+    ObjectCreate(null) as UnderlyingSink<Uint8Array>,
+    createStrategy(acceptChunk),
+  );
+  const bodyPipe = IntrinsicReflectApply(ReadableStreamPipeTo, requestBody, [
+    IntrinsicReflectApply(TransformWritableGet, transform, []),
+    createPipeOptions(IntrinsicReflectApply(AbortControllerSignalGet, bodyPipeAbort, [])),
+  ]) as Promise<void>;
+  const bodyPipeSettledHandler = (): void => {
+    bodyPipeSettled = true;
+    notify();
+  };
+  observeSettlement(bodyPipe, bodyPipeSettledHandler, (error) => {
+    failRead(error);
+    bodyPipeSettledHandler();
+  });
+
   if (signal?.aborted) abort();
   else signal?.addEventListener("abort", abort, { once: true });
 
   try {
-    while (true) {
-      throwIfReadAborted();
-      const pendingRead = IntrinsicReflectApply(ReaderRead, reader, []) as Promise<
-        ReadableStreamReadResult<Uint8Array>
-      >;
-      // Checked after the read starts and before it is awaited. The first read
-      // is also the first await of every caller awaiting this read.
-      try {
-        assertNativeAwait();
-      } catch (error) {
-        cancelReader(reader, error);
-        throw error;
-      }
-      const { done, value } = await pendingRead;
-      throwIfReadAborted();
-      if (done) break;
-      const valueByteLength = validateChunk(value, reader);
-
+    while (!failed) {
+      startBatch(batchSource, sink);
+      while (!batchSettled && !failed) await waitForProgress();
+      if (failed || completed) break;
       // A synchronously produced stream can otherwise monopolize the
       // microtask queue and prevent its own abort/deadline timer from firing.
-      if (chunksSinceYield >= BODY_READ_YIELD_CHUNKS) {
-        chunksSinceYield = 0;
-        await yieldToTaskQueue();
-        throwIfReadAborted();
-      }
-
-      if (valueByteLength === 0) continue;
-
-      appendChunk(value, valueByteLength);
+      chunksSinceYield = 0;
+      await yieldToTaskQueue();
+    }
+    if (failed) {
+      while (!bodyPipeSettled || !batchSettled) await waitForProgress();
+      cancelBody(requestBody, failure);
+      throw failure;
     }
   } finally {
     signal?.removeEventListener("abort", abort);
-    IntrinsicReflectApply(ReaderReleaseLock, reader, []);
   }
 
   return combineBlocks();

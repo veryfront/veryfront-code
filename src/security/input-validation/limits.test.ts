@@ -400,6 +400,102 @@ describe("security/input-validation/limits", () => {
       assertEquals(outcome, "rejected");
     });
 
+    it("should release the body stream when its cancellation hook never settles", async () => {
+      let cancelled = false;
+      const req = createStreamingRequest(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("too large"));
+          },
+          cancel() {
+            cancelled = true;
+            return new Promise<void>(() => {});
+          },
+        }),
+      );
+
+      await assertRejects(
+        () => readBodyBytesWithLimit(req, 4),
+        VeryfrontError,
+        "exceeds size limit",
+      );
+
+      assertEquals(cancelled, true);
+      assertEquals(req.body?.locked, false, "the rejected read leaves no lock on the body");
+    });
+
+    it("should release the body stream when an abort cancels a pending read", async () => {
+      const controller = new AbortController();
+      const reason = new Error("body read deadline");
+      let cancelReason: unknown;
+      const req = createStreamingRequest(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            return new Promise<void>(() => {});
+          },
+          cancel(receivedReason) {
+            cancelReason = receivedReason;
+            return new Promise<void>(() => {});
+          },
+        }),
+      );
+
+      const pending = readBodyBytesWithLimit(req, 10, { signal: controller.signal });
+      setTimeout(() => controller.abort(reason), 0);
+
+      assertStrictEquals(await assertRejects(() => pending), reason);
+      assertStrictEquals(cancelReason, reason);
+      assertEquals(req.body?.locked, false, "the aborted read leaves no lock on the body");
+    });
+
+    it("should keep the body locked while a long read yields to timers", async () => {
+      const chunkCount = 300;
+      let pulls = 0;
+      const req = createStreamingRequest(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (pulls === chunkCount) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array([pulls++ % 251]));
+          },
+        }),
+      );
+      let stolenChunks = 0;
+      let lockedChecks = 0;
+      let reading = true;
+      // Another holder of the same Request tries to take chunks whenever the
+      // read yields to the task queue.
+      const steal = async (): Promise<void> => {
+        while (reading) {
+          const body = req.body!;
+          if (body.locked) {
+            lockedChecks++;
+          } else {
+            const reader = body.getReader();
+            const result = await reader.read();
+            if (!result.done) stolenChunks++;
+            reader.releaseLock();
+          }
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      };
+      const pending = readBodyBytesWithLimit(req, 1024);
+      const stealing = steal();
+      let bytes: Uint8Array | undefined;
+      try {
+        bytes = await pending;
+      } finally {
+        reading = false;
+        await stealing;
+      }
+
+      assertEquals(stolenChunks, 0, "no other reader takes a chunk during the read");
+      assertEquals(bytes.byteLength, chunkCount, "the body is never silently truncated");
+      assertEquals(lockedChecks > 0, true, "the body stays locked while the read yields");
+    });
+
     it("should preserve binary request bytes", async () => {
       const expected = new Uint8Array([0, 255, 1, 128, 42]);
       const req = new Request("http://localhost/", {
