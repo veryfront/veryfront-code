@@ -45,6 +45,27 @@ returns a `Promise`. Await it, and call it inside the request's project context
 after project discovery, so the reference resolves against that project's
 prompts.
 
+### Breaking: refused integration calls in workflow tool steps throw
+
+`runRemoteIntegrationTool` called with a workflow tool step's context now
+throws when the call does not return a result: the API refuses it, the
+integration answers with a tool error, or no Veryfront API token is available.
+The message names the integration, the tool, and the reason, for example
+`Salesforce refused list_cases for this workflow run: <reason>`, so the step and
+the run fail. When the integration is not connected, the message says to
+connect it in Veryfront Studio; the single-use connect URL is never put in the
+error. A refused call is never retried by the step retry policy, because the
+request was already sent and the tool may have run. The error's `status` is the
+API's HTTP status, or a tool error's validated `_meta.condition` status, when
+that status is not transient (408, 425, 429, 500, 502, 503, 504); otherwise it
+is 401 for a connect refusal and 422 for any other, and the message of a
+transient HTTP failure names the status. To retry such a call, set the step's
+`retry.retryIf`. Before, the call returned
+an error object and the run completed with nothing done. Agent tool calls still
+return the error object. A local
+`veryfront workflow run` now authenticates these calls with
+`VERYFRONT_API_KEY` or the `veryfront login` token.
+
 ### Added: attachment budgets with explicit omissions
 
 `planFileParts` from `veryfront/llm` applies per-file, total, and count byte

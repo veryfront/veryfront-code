@@ -1,7 +1,8 @@
 import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentResponse } from "#veryfront/agent/types.ts";
-import type { Tool } from "#veryfront/tool/types.ts";
+import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import {
   type CacheKeyContext,
   runWithCacheKeyContext,
@@ -551,18 +552,31 @@ export class StepExecutor {
     const resolvedTool = typeof tool === "string" ? this.getTool(tool) : tool;
     const tenant = context._tenant ?? getWorkflowTenant();
 
-    return resolvedTool.execute(input as Record<string, unknown>, {
+    // An own `authToken` claims the credential, even when it is undefined:
+    // integration calls then never fall back to the runtime's token. A run with
+    // no tenant (a local `veryfront workflow run`) has no credential to claim.
+    const toolContext: ToolExecutionContext = {
       agentId: "workflow",
       blobStorage: this.config.blobStorage,
-      projectId: tenant?.projectId,
-      projectSlug: tenant?.projectSlug,
-      authToken: tenant?.token,
-      productionMode: tenant?.productionMode,
-      releaseId: tenant?.releaseId,
-      branch: tenant?.branch,
-      environmentName: tenant?.environmentName,
+      ...(tenant
+        ? {
+          projectId: tenant.projectId,
+          projectSlug: tenant.projectSlug,
+          authToken: tenant.token,
+          productionMode: tenant.productionMode,
+          releaseId: tenant.releaseId,
+          branch: tenant.branch,
+          environmentName: tenant.environmentName,
+        }
+        : {}),
       abortSignal,
-    });
+    };
+    // A refused integration call then throws with the reason instead of returning
+    // an error result that a step would read as empty output.
+    return resolvedTool.execute(
+      input as Record<string, unknown>,
+      markWorkflowToolStepContext(toolContext),
+    );
   }
 
   private formatAvailableItems(items: string[]): string {
