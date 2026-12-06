@@ -562,13 +562,18 @@ async function readBodyBytesRecord(
     return undefined;
   }
 
-  // Null prototypes: stream setup never reads inherited sink or pipe options.
+  // Null prototypes: stream setup never reads inherited sink, strategy or pipe
+  // options. An omitted strategy would be read from an ordinary dictionary,
+  // so an inherited `size` could receive every chunk.
   const sink = ObjectCreate(null) as UnderlyingSink<Uint8Array>;
   sink.start = (controller) => {
     sinkController = controller;
   };
   sink.write = writeChunk;
   sink.close = () => resolveRead();
+  const strategy = ObjectCreate(null) as QueuingStrategy<Uint8Array>;
+  strategy.highWaterMark = 1;
+  strategy.size = () => 1;
   const pipeOptions = ObjectCreate(null) as StreamPipeOptions;
   pipeOptions.preventAbort = false;
   pipeOptions.preventCancel = false;
@@ -582,7 +587,7 @@ async function readBodyBytesRecord(
     throw error;
   }
   const pipe = IntrinsicReflectApply(ReadableStreamPipeTo, requestBody, [
-    new NativeWritableStream<Uint8Array>(sink),
+    new NativeWritableStream<Uint8Array>(sink, strategy),
     pipeOptions,
   ]) as Promise<void>;
   IntrinsicReflectApply(PromisePrototypeThen, pipe, [undefined, failRead]);
