@@ -11,6 +11,7 @@ import { setJsonMode } from "#cli/shared/json-output";
 import { resetInteractiveMode } from "../../../../cli/shared/interactive.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import { withCwd } from "#veryfront/testing/cwd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { parseCliArgs } from "#cli/shared/args";
 
 // Command modules load inside each test, after the test harness has set up
@@ -143,8 +144,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   });
 
   it("skills validate in --json mode with an invalid skill", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       setJsonMode(true);
       await assertExitWaitsForOutput(
         async () =>
@@ -153,14 +153,11 @@ describe("CLI commands exit only after their printed output has left", () => {
           ),
         1,
       );
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 
   it("skills validate in text mode with an invalid skill", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       await assertExitWaitsForOutput(
         async () =>
           (await import("../../../../cli/commands/skills/validate.ts")).validateSkill(
@@ -168,9 +165,7 @@ describe("CLI commands exit only after their printed output has left", () => {
           ),
         1,
       );
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 
   it("skills info in --json mode without a name", async () => {
@@ -214,18 +209,45 @@ describe("CLI commands exit only after their printed output has left", () => {
     );
   });
 
+  it("skills create with an invalid name", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/commands/skills/create.ts")).createSkill(
+          args("skills", "create", "Not_A_Valid_Name"),
+        ),
+      2,
+    );
+  });
+
+  it("extension init without a name", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/commands/extension/handler.ts")).handleExtensionCommand(
+          args("extension", "init"),
+        ),
+      2,
+    );
+  });
+
+  it("extension init with an invalid name", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/commands/extension/handler.ts")).handleExtensionCommand(
+          args("extension", "init", "Not_A_Valid_Name"),
+        ),
+      2,
+    );
+  });
+
   it("extension validate with an invalid extension", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       await assertExitWaitsForOutput(
         async () =>
           (await import("../../../../cli/commands/extension/validate-command.ts"))
             .runExtensionValidate(dir),
         1,
       );
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 
   it("--version in --json mode", async () => {
@@ -276,8 +298,7 @@ describe("CLI commands exit only after their printed output has left", () => {
   });
 
   it("test in --json mode in a project without tests", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       setJsonMode(true);
       await withCwd(dir, () =>
         assertExitWaitsForOutput(
@@ -287,14 +308,11 @@ describe("CLI commands exit only after their printed output has left", () => {
             ),
           1,
         ));
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 
   it("build in --json mode when the build fails", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       await Deno.mkdir(join(dir, "app"));
       await Deno.writeTextFile(join(dir, "app/page.mdx"), "# Home\n");
       setJsonMode(true);
@@ -306,14 +324,11 @@ describe("CLI commands exit only after their printed output has left", () => {
             ),
           1,
         ));
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 
   it("build --preset embedded in --json mode when the build fails", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       await Deno.mkdir(join(dir, "app"));
       await Deno.writeTextFile(join(dir, "app/page.mdx"), "# Home\n");
       await Deno.writeTextFile(join(dir, "not-a-directory"), "");
@@ -333,14 +348,11 @@ describe("CLI commands exit only after their printed output has left", () => {
             ),
           1,
         ));
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 
   it("analyze-chunks when the manifest cannot be written", async () => {
-    const dir = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (dir) => {
       await assertExitWaitsForOutput(
         async () =>
           (await import("../../../../cli/commands/analyze-chunks/command.ts")).analyzeChunksCommand(
@@ -351,8 +363,6 @@ describe("CLI commands exit only after their printed output has left", () => {
           ),
         1,
       );
-    } finally {
-      await Deno.remove(dir, { recursive: true });
-    }
+    });
   });
 });
