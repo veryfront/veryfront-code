@@ -37,7 +37,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|rc-tag-settle|preflight|release-publish|core-release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|preflight|release-publish|core-release-assets <dir>>" >&2
   exit 2
 }
 
@@ -746,15 +746,18 @@ NPM_RC_TAG_SETTLE_ROUNDS="${NPM_RC_TAG_SETTLE_ROUNDS:-72}"
 NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
 
 # Prints "wait", "settled" or "lagging <version>" for one packument document.
+# With "prior", this run has not published yet: only require rc at the line's
+# highest visible RC, so an earlier run whose write is still landing blocks it.
 rc_tag_settle_decision() {
-  jq -er --arg candidate "${VERSION}" "${RC_KEY_JQ}"'
+  jq -er --arg candidate "${VERSION}" --arg scope "${1:-own}" "${RC_KEY_JQ}"'
     # Same release line: the prerelease identifiers before the final run number.
     def line_prefix:
       (capture("^[0-9]+\\.[0-9]+\\.[0-9]+-(?<prefix>.*?)[0-9]+$") | .prefix)? // null;
     ($candidate | line_prefix) as $prefix
     | [(.versions // {} | keys[]) | select(line_prefix == $prefix)] as $line
     | (."dist-tags".rc // "") as $rc
-    | if ($line | index($candidate)) == null then "wait"
+    | if $scope == "own" and ($line | index($candidate)) == null then "wait"
+      elif ($line | length) == 0 then "settled"
       else ($line | max_by(rc_key)) as $highest
       | if $rc != "" and ($rc | rc_key) >= ($highest | rc_key) then "settled"
         else "lagging \($highest)" end
@@ -776,10 +779,22 @@ fetch_npm_abbreviated_packument() {
   printf '%s' "${response%$'\n'*}"
 }
 
+# own: after publishing, wait for this run's versions and rc tags.
+# prior: before choosing any tag, refuse to publish while an earlier run's rc
+# write is still landing. A publisher that timed out in its own settle wait
+# releases the lock, so this check must not trust that it held (#4564).
 run_rc_tag_settle() {
+  local scope="${1:-own}"
   require_env VERSION
   validate_npm_core_publish_suspended
-  if [[ "${NPM_MAINTENANCE_RELEASE:-false}" == "true" ]]; then
+  case "${scope}" in
+    own | prior) ;;
+    *)
+      echo "::error::Unknown rc tag settle scope \"${scope}\"." >&2
+      return 1
+      ;;
+  esac
+  if [[ "${NPM_MAINTENANCE_RELEASE:-false}" == "true" && "${scope}" == own ]]; then
     echo "Maintenance releases never move the rc tag; skipping the rc tag settle wait."
     return 0
   fi
@@ -800,7 +815,7 @@ run_rc_tag_settle() {
         remaining+=("0:${package_name}")
         continue
       fi
-      if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision)"; then
+      if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision "${scope}")"; then
         echo "::error::Could not evaluate the rc tag for ${package_name}@${VERSION}." >&2
         return 1
       fi
@@ -826,7 +841,7 @@ run_rc_tag_settle() {
       esac
     done
     if [[ "${#remaining[@]}" -eq 0 ]]; then
-      echo "rc tags are at or above ${VERSION} for every published package."
+      echo "rc tags are settled for every published package (${scope})."
       return 0
     fi
     pending=("${remaining[@]}")
@@ -834,7 +849,11 @@ run_rc_tag_settle() {
       sleep "${NPM_RC_TAG_SETTLE_DELAY_SECONDS}"
     fi
   done
-  echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]#*:}" >&2
+  if [[ "${scope}" == prior ]]; then
+    echo "::error::An earlier RC's rc tag has not settled after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]#*:}. Refusing to publish ${VERSION}, because a stale rc would let it move rc backwards." >&2
+  else
+    echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]#*:}" >&2
+  fi
   return 1
 }
 
@@ -1033,7 +1052,7 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
   MODE="${1:-}"
   case "${MODE}" in
     rc-publish) run_rc_publish ;;
-    rc-tag-settle) run_rc_tag_settle ;;
+    rc-tag-settle) run_rc_tag_settle "${2:-own}" ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;
     core-release-assets) run_core_release_assets "${2:-}" ;;

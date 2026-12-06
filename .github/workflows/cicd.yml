@@ -1935,7 +1935,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Publish tested RC npm artifact
-        timeout-minutes: 23
+        timeout-minutes: 78
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -1949,6 +1949,16 @@ jobs:
             scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
           deno run --allow-read --allow-run=npm scripts/build/report-artifact-sizes.ts --npm-package npm \
             | tee -a "$GITHUB_STEP_SUMMARY"
+          # Refuse to publish while an earlier RC's rc write is still landing:
+          # a publisher whose own settle wait timed out has released the lock
+          # (issue-inbox#4564).
+          prior_status=0
+          NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 6m \
+            scripts/ci/publish-npm-packages.sh rc-tag-settle prior || prior_status=$?
+          if [[ "$prior_status" != 0 ]]; then
+            echo "::error::An earlier RC's rc tag did not settle; refusing to publish this RC." >&2
+            exit "$prior_status"
+          fi
           publish_status=0
           timeout --signal=TERM --kill-after=10s 8m scripts/ci/publish-npm-packages.sh rc-publish || publish_status=$?
           if [[ "$publish_status" == 124 || "$publish_status" == 137 ]]; then
@@ -1959,10 +1969,12 @@ jobs:
           fi
           # Keep the publisher lock until npm shows this run's versions and rc
           # tags, so the next run never reads a stale rc (issue-inbox#4564).
+          # npm has landed publishes close to an hour after acknowledging them.
           settle_status=0
-          timeout --signal=TERM --kill-after=10s 14m scripts/ci/publish-npm-packages.sh rc-tag-settle || settle_status=$?
+          NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
+            scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
           if [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
-            echo "::error::npm did not show this run's RC versions and rc tags within fourteen minutes." >&2
+            echo "::error::npm did not show this run's RC versions and rc tags within an hour." >&2
           fi
           exit "$settle_status"
 

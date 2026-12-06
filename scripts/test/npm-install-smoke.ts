@@ -1411,6 +1411,8 @@ module.exports = {
 // last, whose esm.sh outages are reported as such and never fail the smoke.
 const CDN_MARKDOWN_ROUTE = "npm-cdn-markdown";
 const CDN_MARKDOWN_TEXT = "cdn markdown smoke";
+const ESM_SH_OUTAGE =
+  /Failed to fetch https?:\/\/esm\.sh\/[^\s"]*: (?:5\d\d|429|[A-Z][A-Za-z]*Error)\b/;
 
 async function isolateStarterCdnImports(workDir: string): Promise<void> {
   const rendererPath = `${workDir}/app/markdown-renderer.tsx`;
@@ -1455,7 +1457,9 @@ async function checkStarterCdnMarkdown(
   try {
     const page = await fetchWithTimeout(
       `${devUrl}${CDN_MARKDOWN_ROUTE}`,
-      60_000,
+      // Long enough for every module fetch to finish its bounded retries, so
+      // an outage reaches its terminal error before this request gives up.
+      120_000,
       {
         headers: { accept: "text/html" },
       },
@@ -1472,7 +1476,10 @@ async function checkStarterCdnMarkdown(
     return;
   }
   const requestLog = server.log().slice(logStart);
-  if (/HTTP module fetch failed[^\n]*esm\.sh/.test(requestLog)) {
+  // Only the terminal fetch error proves an outage: a retry warning can be
+  // followed by a successful retry and an unrelated failure. A 4xx other than
+  // 429 means the resolver asked for a wrong URL, which is a real regression.
+  if (ESM_SH_OUTAGE.test(requestLog)) {
     console.log(
       `::warning::esm.sh did not serve the starter's Markdown modules (status ${
         status || error
