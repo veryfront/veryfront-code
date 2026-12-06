@@ -9,7 +9,6 @@ import {
   getModelCallCaptureReceiptSchema,
   getModelCallCaptureWireReceiptSchema,
   readModelCallCaptureReceipt,
-  readModelCallCaptureWireReceipt,
 } from "./model-call-capture-receipt.ts";
 
 const receipt = {
@@ -103,46 +102,4 @@ it("copies and freezes the embedding request binding in the private capture scop
     assertEquals(Object.isFrozen(stored), true);
   });
   assertEquals(getCurrentVeryfrontCloudModelCallCapture(), undefined);
-});
-
-it("host wire parser preserves bindings while array intrinsics are replaced", () => {
-  const originalIterator = Array.prototype[Symbol.iterator];
-  const originalMap = Array.prototype.map;
-  const wire = {
-    event_id: receipt.eventId,
-    project_id: receipt.projectId,
-    run_id: receipt.runId,
-    model_call_id: receipt.modelCallId,
-    kind: "embedding",
-    request_sha256: "a".repeat(64),
-  };
-  let parsed: unknown;
-  try {
-    Array.prototype[Symbol.iterator] = function () {
-      return originalIterator.call([]);
-    };
-    Array.prototype.map = () => [];
-    parsed = readModelCallCaptureWireReceipt(wire);
-    const internal = readModelCallCaptureReceipt(embeddingReceipt);
-    if (
-      internal === undefined || !("kind" in internal) || internal.requestSha256 !== "a".repeat(64)
-    ) {
-      throw new Error("Internal receipt reader lost embedding request binding");
-    }
-  } finally {
-    Array.prototype[Symbol.iterator] = originalIterator;
-    Array.prototype.map = originalMap;
-  }
-  assertEquals(parsed, embeddingReceipt);
-  assertEquals(readModelCallCaptureWireReceipt({ ...wire, extra: true }), undefined);
-  let getterCalls = 0;
-  Object.defineProperty(wire, "request_sha256", {
-    enumerable: true,
-    get() {
-      getterCalls++;
-      return "a".repeat(64);
-    },
-  });
-  assertEquals(readModelCallCaptureWireReceipt(wire), undefined);
-  assertEquals(getterCalls, 0);
 });

@@ -701,6 +701,9 @@ jobs:
             src/agent/conversation/run-chunk-mirror.test.ts \
             src/agent/conversation/root-run-lifecycle.test.ts \
             src/agent/hosted/canonical-inherited-child.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/hosted/canonical-inherited-child-embedding-capture.test.ts \
+            tests/integration/semantic-unit-boundary/src/runtime/embedding-model-call-context-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/src/runtime/model-call-capture-receipt-intrinsics.test.ts \
             tests/integration/agent/project-run-inference-embedding.test.ts \
             tests/integration/internal-agents/project-event-writer.test.ts \
             tests/integration/knowledge/hosted-runtime-lookup.test.ts \
