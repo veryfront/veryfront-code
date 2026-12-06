@@ -1976,7 +1976,7 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
   it("lets a step retry a call that failed before the transport sent it", async () => {
     useApiToken();
     let sent = 0;
-    const fetch: typeof globalThis.fetch = () => {
+    const fetch: typeof globalThis.fetch = (_input, _init) => {
       sent++;
       return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
     };
