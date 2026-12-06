@@ -11,7 +11,7 @@ import { FakeTime } from "#std/testing/time";
 import { step } from "../dsl/step.ts";
 import type { NodeState, RetryConfig, WorkflowContext, WorkflowNode } from "../types.ts";
 import { runWithWorkflowTenant, StepExecutor } from "./step-executor.ts";
-import { TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
+import { INVALID_ARGUMENT, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   runWithCacheKeyContext,
   tryGetCacheKeyContext,
@@ -345,6 +345,38 @@ describe("StepExecutor admission", () => {
 });
 
 describe("StepExecutor timeout isolation", () => {
+  it("keeps the timeout when a tool rejects with an unrelated error while cancelling", async () => {
+    let attempts = 0;
+    const executor = new StepExecutor({ cancellationGracePeriod: 1_000 });
+    const node = step("cancelling-step", {
+      tool: {
+        id: "cancelling-tool",
+        description: "Wraps its cancellation in a non-retryable framework error",
+        execute: (_input: unknown, context?: { abortSignal?: AbortSignal }) => {
+          attempts++;
+          return new Promise((_resolve, reject) => {
+            context?.abortSignal?.addEventListener(
+              "abort",
+              () => reject(INVALID_ARGUMENT.create({ detail: "cancelled" })),
+              { once: true },
+            );
+          });
+        },
+        // deno-lint-ignore no-explicit-any
+      } as any,
+      timeout: 5,
+      retry: { maxAttempts: 2, backoff: "fixed", initialDelay: 1, maxDelay: 1 },
+    });
+
+    const result = await executor.execute(node, makeContext());
+
+    // Only the dispatched integration-call refusal may replace the step timeout; a
+    // tool's own 4xx error must not suppress the timeout or its retry.
+    assertEquals(result.success, false);
+    assertEquals(attempts, 2);
+    assertEquals(result.error?.includes("timed out after 5ms"), true);
+  });
+
   it("stops waiting after the cancellation grace when a timed-out tool never settles", async () => {
     using time = new FakeTime();
     const operation = Promise.withResolvers<unknown>();

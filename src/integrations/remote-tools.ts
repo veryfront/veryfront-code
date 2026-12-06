@@ -64,7 +64,10 @@ import {
 import type { ToolDefinition, ToolDiscoveryMetadata, ToolExecutionContext } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { isIntegrationAuthenticationActionResult } from "#veryfront/tool/result.ts";
-import { isWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
+import {
+  isWorkflowToolStepContext,
+  WORKFLOW_TOOL_CALL_REFUSED_SLUG,
+} from "#veryfront/tool/workflow-step-context.ts";
 import {
   INTEGRATION_REQUEST_TIMEOUT_MS,
   INTEGRATION_TOOL_LIST_RETRY_DELAY_MS,
@@ -107,7 +110,7 @@ const INTEGRATION_TOOL_LIST_REQUEST_FAILED = defineError({
 
 /** A workflow tool step's integration call that did not return a result. */
 const INTEGRATION_TOOL_CALL_REFUSED = defineError({
-  slug: "integration-tool-call-refused",
+  slug: WORKFLOW_TOOL_CALL_REFUSED_SLUG,
   category: "RUNTIME",
   status: 422,
   title: "Integration tool call refused",

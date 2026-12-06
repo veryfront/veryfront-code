@@ -8,6 +8,13 @@ const reflectDeleteProperty = Reflect.deleteProperty;
 const objectHasOwn = Object.hasOwn;
 
 /**
+ * Slug of the refusal an integration call in a workflow tool step reports once it was
+ * sent and did not return a result. After a step timeout only this error may replace
+ * the executor's timeout: the call may have run, so the retry policy must not replay it.
+ */
+export const WORKFLOW_TOOL_CALL_REFUSED_SLUG = "integration-tool-call-refused";
+
+/**
  * Marks a tool context that the workflow step executor built for a `tool()` step.
  * The key is a module-private symbol: project code, application runtime context and
  * serialized state cannot name it, so only the executor can set the marker.

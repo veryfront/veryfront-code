@@ -2,7 +2,10 @@ import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentResponse } from "#veryfront/agent/types.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
-import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
+import {
+  markWorkflowToolStepContext,
+  WORKFLOW_TOOL_CALL_REFUSED_SLUG,
+} from "#veryfront/tool/workflow-step-context.ts";
 import {
   type CacheKeyContext,
   runWithCacheKeyContext,
@@ -439,14 +442,15 @@ export class StepExecutor {
       if (attemptController.signal.aborted) {
         const settled = await this.waitForCancellationGrace(fencedOperation);
         if (!settled && error instanceof Error) this.nonCooperativeErrors.add(error);
-        // A step that stopped cooperatively after its own timeout may know more than
-        // "timed out": an integration call that was already sent reports a refusal
-        // the retry policy must not replay. Its typed error decides the retry.
-        // Run cancellation keeps its reason.
+        // An integration call that was already sent when its step timed out reports a
+        // refusal the retry policy must not replay, so that one error replaces the
+        // timeout. Any other error a tool raises while cancelling keeps the timeout,
+        // and run cancellation keeps its reason.
         const rejection = operationRejection?.error;
         if (
           settled && attemptController.signal.reason === timeoutError &&
-          rejection !== timeoutError && isVeryfrontErrorInstance(rejection)
+          isVeryfrontErrorInstance(rejection) &&
+          rejection.slug === WORKFLOW_TOOL_CALL_REFUSED_SLUG
         ) {
           throw rejection;
         }
