@@ -16,7 +16,10 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { HOST_INTERNAL_EGRESS_OVERRIDE_ENV } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  __runWithOutboundFetchTransportForTests,
+  HOST_INTERNAL_EGRESS_OVERRIDE_ENV,
+} from "#veryfront/security/http/outbound-fetch.ts";
 import { MAX_INTEGRATION_TOOL_LIST_ATTEMPTS } from "./limits.ts";
 import {
   __subscribeLogRecordEmitter,
@@ -1941,6 +1944,34 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     }
   });
 
+  it("lets a step retry a call that failed before the transport sent it", async () => {
+    useApiToken();
+    let sent = 0;
+    const fetch: typeof globalThis.fetch = () => {
+      sent++;
+      return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+    };
+    const preSendFailures = [
+      // DNS resolution fails before any connection opens.
+      () => Promise.reject(Object.assign(new Error("dns lookup failed"), { code: "ENOTFOUND" })),
+      // The answer is a private address the egress guard refuses to connect to.
+      () => Promise.resolve(["10.0.0.7"]),
+    ];
+    for (const resolveHost of preSendFailures) {
+      const error = await __runWithOutboundFetchTransportForTests(
+        { fetch, pinnedFetch: (url, _addresses, init) => fetch(url, init), resolveHost },
+        () =>
+          assertRejects(() => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP)),
+      );
+      assertEquals(
+        error instanceof VeryfrontError && error.slug === "integration-tool-call-refused",
+        false,
+        "a request that never left the host must not be fenced as one that may have run",
+      );
+    }
+    assertEquals(sent, 0);
+  });
+
   it("names only a validated reason and the status when the API refuses the call", async () => {
     useApiToken();
     const cases: Array<{ response: () => Response; reason: string; status: number }> = [
@@ -2045,6 +2076,25 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       "GitHub refused list_repos for this workflow run: the integration answered provider-failed",
     );
     assertEquals(structuredError.status, 422, "the typed failure condition status carries over");
+
+    // A provider's own `{slug, status}` is not a validated condition: it could
+    // carry an account or customer identifier into persisted run state.
+    const providerProblem = { slug: "customer-acme-4821", status: 409 };
+    for (
+      const body of [
+        { isError: true, content: [], structuredContent: providerProblem },
+        {
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify(providerProblem) }],
+        },
+      ]
+    ) {
+      const providerError = await refusalFor(() => Response.json(body));
+      assertEquals(
+        providerError.message,
+        "GitHub refused list_repos for this workflow run: the integration returned an error",
+      );
+    }
 
     const bareError = await refusalFor(() => Response.json({ isError: true, content: [] }));
     assertEquals(
@@ -2277,6 +2327,45 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       error.message,
       "GitHub list_repos did not run for this workflow run: no Veryfront API token. " +
         "Set VERYFRONT_API_KEY or run `veryfront login`.",
+    );
+  });
+
+  it("names the credential that owns the call when its token is missing", async () => {
+    // A usable environment token is set, but neither an explicit nor a request-scoped
+    // credential falls back to it, so telling the operator to set it cannot help.
+    useApiToken();
+    const refusalWithoutToken = async (call: () => Promise<unknown>) => {
+      let fetchCalls = 0;
+      const error = await withMockFetch(() => {
+        fetchCalls++;
+        return Promise.resolve(Response.json({}));
+      }, () => assertRejects(call, VeryfrontError)) as VeryfrontError;
+      assertEquals(fetchCalls, 0);
+      assertEquals(error.slug, "integration-tool-call-refused");
+      assertEquals(error.status, 401);
+      return error.message;
+    };
+
+    const tenantStep = markWorkflowToolStepContext({ agentId: "workflow", authToken: "" });
+    assertEquals(
+      await refusalWithoutToken(() =>
+        runRemoteIntegrationTool("github__list_repos", {}, tenantStep)
+      ),
+      "GitHub list_repos did not run for this workflow run: the Veryfront API token this run " +
+        "was started with is missing or invalid. Restore or reauthenticate that project " +
+        "credential, then retry the run.",
+    );
+
+    assertEquals(
+      await refusalWithoutToken(() =>
+        runWithRequestContext(
+          { projectSlug: "request-project", token: "", productionMode: false },
+          () => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP),
+        )
+      ),
+      "GitHub list_repos did not run for this workflow run: the request that started this " +
+        "run carried no valid Veryfront API token. Send the request again with a valid " +
+        "project token.",
     );
   });
 

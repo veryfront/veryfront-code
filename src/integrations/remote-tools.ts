@@ -765,16 +765,16 @@ function readNonBlankText(record: Record<string, unknown>, key: string): string 
 /**
  * The reason a refused call gives, from validated identity fields only. The message
  * is stored in run state, and provider or API text can carry secrets or customer data.
+ * A slug comes from the call's validated `_meta.condition`, or from the API's own
+ * non-2xx Problem body; a tool error's content is the provider's and never names one.
  */
 function readSafeRefusalReason(
-  payloads: unknown[],
-  provenance: { httpStatus?: number; conditionSlug?: string },
+  provenance: { httpStatus?: number; conditionSlug?: string; apiProblem?: unknown },
 ): string {
-  let slug = provenance.conditionSlug;
-  for (const payload of payloads) {
-    if (slug !== undefined) break;
-    slug = readIntegrationHttpProblem(payload)?.slug;
-  }
+  const slug = provenance.conditionSlug ??
+    (provenance.httpStatus !== undefined
+      ? readIntegrationHttpProblem(provenance.apiProblem)?.slug
+      : undefined);
   if (slug !== undefined) return `the integration answered ${slug}`;
   return provenance.httpStatus !== undefined
     ? `the API answered ${provenance.httpStatus}`
@@ -850,11 +850,13 @@ async function refuseIntegrationToolCall(
   context: RemoteIntegrationExecutionContext,
   /** Where the status may come from: the API's own HTTP refusal, or the call's
    * `_meta.condition` after validation. A payload's own fields never set it.
-   * `rawPayloads` are the payloads as the API sent them, before decoding. */
+   * `apiProblem` is the API's own non-2xx body, parsed. `rawPayloads` are the
+   * payloads as the API sent them, before decoding. */
   provenance: {
     httpStatus?: number;
     conditionStatus?: number;
     conditionSlug?: string;
+    apiProblem?: unknown;
     rawPayloads?: unknown[];
   } = {},
 ): Promise<unknown> {
@@ -878,7 +880,7 @@ async function refuseIntegrationToolCall(
     reason = `${displayName} is not connected for this project. ` +
       "Connect it in Veryfront Studio, then retry the run.";
   } else {
-    reason = readSafeRefusalReason([result, ...(provenance.rawPayloads ?? [])], provenance);
+    reason = readSafeRefusalReason(provenance);
     const { httpStatus } = provenance;
     if (httpStatus !== undefined && isTransientStatus(httpStatus)) {
       const answered = reason === `the API answered ${httpStatus}` ? "" : `HTTP ${httpStatus}; `;
@@ -893,6 +895,23 @@ async function refuseIntegrationToolCall(
     message: `${displayName} refused ${toolId} for this workflow run: ${reason}`,
     status: nonRetryableRefusalStatus(reportedStatus, authentication),
   });
+}
+
+/**
+ * How to restore the credential that owns a call made without a usable token. Only
+ * a call with no explicit or request-scoped credential falls back to the
+ * environment or a stored login, so only that call is told to set them.
+ */
+function missingApiTokenGuidance(context: RemoteIntegrationExecutionContext): string {
+  if (context.hasExplicitCredential) {
+    return "the Veryfront API token this run was started with is missing or invalid. " +
+      "Restore or reauthenticate that project credential, then retry the run.";
+  }
+  if (getRuntimeRequestContext() || getEnvironmentConfig().proxyMode) {
+    return "the request that started this run carried no valid Veryfront API token. " +
+      "Send the request again with a valid project token.";
+  }
+  return "no Veryfront API token. Set VERYFRONT_API_KEY or run `veryfront login`.";
 }
 
 async function callRemoteTool(
@@ -913,14 +932,20 @@ async function callRemoteTool(
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
-    dispatched = true;
     const response = await dispatchIntegrationApiRequest({
       requestUrl,
       token,
       serializedBody,
       projectSlug,
       signal: requestScope.signal,
+      // Set only once the transport sends: an origin, DNS or other pre-send
+      // failure never ran the tool, so the step may retry it.
+      onRequestDispatched: () => {
+        dispatched = true;
+      },
     });
+    // A response proves the request was sent, whatever transport answered it.
+    dispatched = true;
 
     if (!response.ok) {
       const { text } = await readResponseTextPrefix(
@@ -929,12 +954,13 @@ async function callRemoteTool(
         requestScope.signal,
         { fatalUtf8: true },
       );
+      const apiProblem = parseJsonText(text);
       return await refuseIntegrationToolCall(
         integration,
         toolId,
         { error: "api_error", status: response.status, message: text },
         context,
-        { httpStatus: response.status, rawPayloads: [parseJsonText(text)] },
+        { httpStatus: response.status, apiProblem, rawPayloads: [apiProblem] },
       );
     }
 
@@ -1150,8 +1176,8 @@ export async function runRemoteIntegrationTool(
         message:
           `${
             integrationDisplayName(identity.integration)
-          } ${identity.toolId} did not run for this workflow run: no Veryfront API token. ` +
-          "Set VERYFRONT_API_KEY or run `veryfront login`.",
+          } ${identity.toolId} did not run for this workflow run: ` +
+          missingApiTokenGuidance(requestContext),
         status: 401,
       });
     }

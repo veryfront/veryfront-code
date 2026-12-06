@@ -1,4 +1,11 @@
+import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { ToolExecutionContext } from "./types.ts";
+
+// Captured at module load: steps run after project modules load in this realm, and a
+// replaced global must neither drop the marker nor stop a tool step from starting.
+const reflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
+const reflectDeleteProperty = Reflect.deleteProperty;
+const objectHasOwn = Object.hasOwn;
 
 /**
  * Marks a tool context that the workflow step executor built for a `tool()` step.
@@ -12,19 +19,18 @@ const WORKFLOW_TOOL_STEP_CONTEXT = Symbol("veryfront.workflow-tool-step-context"
  * that copies its context before calling an integration keeps it.
  */
 export function markWorkflowToolStepContext(context: ToolExecutionContext): ToolExecutionContext {
-  Object.defineProperty(context, WORKFLOW_TOOL_STEP_CONTEXT, {
-    value: true,
+  return defineOwnDataProperty(context, WORKFLOW_TOOL_STEP_CONTEXT, true, {
     enumerable: true,
     configurable: true,
     writable: false,
   });
-  return context;
 }
 
 /** Whether the workflow step executor marked this context, read as an own data property. */
 export function isWorkflowToolStepContext(context: ToolExecutionContext): boolean {
-  const descriptor = Reflect.getOwnPropertyDescriptor(context, WORKFLOW_TOOL_STEP_CONTEXT);
-  return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
+  const descriptor = reflectGetOwnPropertyDescriptor(context, WORKFLOW_TOOL_STEP_CONTEXT);
+  return descriptor !== undefined && objectHasOwn(descriptor, "value") &&
+    descriptor.value === true;
 }
 
 /**
@@ -32,5 +38,5 @@ export function isWorkflowToolStepContext(context: ToolExecutionContext): boolea
  * never a workflow tool step's, even when it was copied from one.
  */
 export function clearWorkflowToolStepContext(context: ToolExecutionContext): void {
-  Reflect.deleteProperty(context, WORKFLOW_TOOL_STEP_CONTEXT);
+  reflectDeleteProperty(context, WORKFLOW_TOOL_STEP_CONTEXT);
 }

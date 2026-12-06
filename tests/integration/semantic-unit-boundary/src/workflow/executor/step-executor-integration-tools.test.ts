@@ -341,7 +341,10 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, false);
     assertEquals(
       result.error,
-      "Salesforce list_cases did not run for this workflow run: no Veryfront API token. Set VERYFRONT_API_KEY or run `veryfront login`.",
+      "Salesforce list_cases did not run for this workflow run: the Veryfront API token this " +
+        "run was started with is missing or invalid. Restore or reauthenticate that project " +
+        "credential, then retry the run.",
+      "the environment token cannot fix a tenant run, so the message must not point to it",
     );
   });
 
