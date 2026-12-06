@@ -1,3 +1,4 @@
+import type { EmbeddingCallDescriptor } from "./embedding-model-call-context.ts";
 import type { AgentRunModelCallCaptureReceipt } from "./model-call-capture-receipt.ts";
 
 /** Provider-agnostic message supplied to a model runtime. */
@@ -122,6 +123,17 @@ export type AgentRunModelCallContextEvent = {
   emittedAt?: number;
 };
 
+/** Exact private input persisted before one native embedding provider send. */
+export type AgentRunEmbeddingCallContextEvent = {
+  type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
+  kind: "embedding";
+  modelCallId: string;
+  model: { id: string; modelProvider: "google" | "openai" };
+  embedding: EmbeddingCallDescriptor;
+  elapsedMs?: number;
+  emittedAt?: number;
+};
+
 /** Nonterminal runtime observation produced by an agent run runtime boundary. */
 export type AgentRunRuntimeEventRecordedEvent = {
   type: "RUNTIME_EVENT_RECORDED";
@@ -133,7 +145,10 @@ export type AgentRunRuntimeEventRecordedEvent = {
 };
 
 /** Event produced by an agent run runtime boundary. */
-export type AgentRunEvent = AgentRunModelCallContextEvent | AgentRunRuntimeEventRecordedEvent;
+export type AgentRunEvent =
+  | AgentRunModelCallContextEvent
+  | AgentRunEmbeddingCallContextEvent
+  | AgentRunRuntimeEventRecordedEvent;
 
 /** Receives events produced within one scoped agent run execution. */
 export type AgentRunEventSink = (

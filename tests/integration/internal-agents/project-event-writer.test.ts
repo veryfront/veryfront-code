@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
@@ -351,6 +351,132 @@ it("cancellation revokes an already resolved tool admission even with poisoned a
       assertEquals(effects, 0);
     } finally {
       AbortSignal.prototype.throwIfAborted = original;
+      result.close();
+    }
+  });
+});
+
+it("serializes buffered deltas around a pure embedding capture and retains both cursors", async () => {
+  const { buildEmbeddingCallDescriptor } = await import(
+    "#veryfront/runtime/embedding-model-call-context.ts"
+  );
+  const descriptor = buildEmbeddingCallDescriptor(
+    "google",
+    "gemini-embedding-001",
+    JSON.stringify({ content: { parts: [{ text: "Synthetic project embedding" }] } }),
+  );
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  await withMockFetch(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const body = JSON.parse(String(init?.body));
+    requests.push({ path, body });
+    if (path.endsWith("/embedding-contexts")) {
+      assertEquals(body.expected_previous_event_id, 1);
+      assertEquals("expected_previous_external_event_sequence" in body, false);
+      assertEquals(body.events.length, 1);
+      assertEquals(body.events[0].kind, "embedding");
+      return Response.json({
+        run_id: id,
+        latest_event_id: 2,
+        latest_external_event_sequence: 1,
+        appended_count: 1,
+        model_call_captures: [{
+          event_id: "2",
+          project_id: id,
+          run_id: id,
+          model_call_id: id,
+          kind: "embedding",
+          request_sha256: descriptor.requestSha256,
+        }],
+      });
+    }
+    assertEquals(path, `/runs/${id}/events`);
+    assertEquals(body.events.length, 1);
+    assertEquals(body.expected_previous_external_event_sequence, requests.length === 1 ? 0 : 1);
+    return Response.json({
+      run_id: id,
+      latest_event_id: requests.length === 1 ? 1 : 3,
+      latest_external_event_sequence: requests.length === 1 ? 1 : 2,
+      appended_count: 1,
+    });
+  }, async () => {
+    const { result } = writer();
+    try {
+      await result.appendMappedEvent(delta("before"));
+      const capture = result.persistRunEvent({
+        type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+        kind: "embedding",
+        modelCallId: id,
+        model: { id: descriptor.model, modelProvider: descriptor.provider },
+        embedding: descriptor,
+      });
+      const following = result.appendMappedEvent(delta("after"));
+      assertEquals(await capture, {
+        eventId: "2",
+        projectId: id,
+        runId: id,
+        modelCallId: id,
+        kind: "embedding",
+        requestSha256: descriptor.requestSha256,
+      });
+      await following;
+      await result.flush();
+      assertEquals(requests.map((value) => value.path), [
+        `/runs/${id}/events`,
+        `/runs/${id}/embedding-contexts`,
+        `/runs/${id}/events`,
+      ]);
+      const before = requests[0], after = requests[2];
+      assertExists(before);
+      assertExists(after);
+      assertEquals((before.body.events as Array<{ delta: string }>)[0]?.delta, "before");
+      assertEquals((after.body.events as Array<{ delta: string }>)[0]?.delta, "after");
+    } finally {
+      result.close();
+    }
+  });
+});
+
+it("does not resume serialized public or capture writes after a permanent acknowledgement stop", async () => {
+  const { buildEmbeddingCallDescriptor } = await import(
+    "#veryfront/runtime/embedding-model-call-context.ts"
+  );
+  const descriptor = buildEmbeddingCallDescriptor(
+    "google",
+    "gemini-embedding-001",
+    JSON.stringify({ content: { parts: [{ text: "Synthetic project embedding" }] } }),
+  );
+  let requests = 0;
+  await withMockFetch(() => {
+    requests++;
+    return Promise.resolve(
+      Response.json({
+        run_id: id,
+        latest_event_id: 1,
+        latest_external_event_sequence: 0,
+        appended_count: 1,
+        model_call_captures: [{ event_id: "1", project_id: id, run_id: id, model_call_id: id }],
+      }),
+    );
+  }, async () => {
+    const { result } = writer();
+    const event = {
+      type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" as const,
+      kind: "embedding" as const,
+      modelCallId: id,
+      model: { id: descriptor.model, modelProvider: descriptor.provider },
+      embedding: descriptor,
+    };
+    try {
+      await assertRejects(() => result.persistRunEvent(event));
+      await assertRejects(
+        () => result.appendMappedEvent(delta("must not resume")),
+        Error,
+        "Project event writer is closed",
+      );
+      await assertRejects(() => result.persistRunEvent(event));
+      assertEquals(requests, 1);
+    } finally {
       result.close();
     }
   });

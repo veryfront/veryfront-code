@@ -1,3 +1,4 @@
+import { getModelCallCaptureRawWireReceiptSchema } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { getToolCallAdmissionWireReceiptSchema } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
@@ -29,14 +30,7 @@ export const getRecoveryAppendAcknowledgementSchema = defineSchema((v) =>
       snapshot_external_sequence: v.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
       checkpoint_event_id: v.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     }).strict().optional(),
-    model_call_captures: v.array(
-      v.object({
-        event_id: v.string().min(1),
-        project_id: v.string().uuid(),
-        run_id: v.string().uuid(),
-        model_call_id: v.string().uuid(),
-      }).strict(),
-    ).optional(),
+    model_call_captures: v.array(getModelCallCaptureRawWireReceiptSchema()).optional(),
     tool_call_admissions: v.array(getToolCallAdmissionWireReceiptSchema()).min(1).max(100)
       .optional(),
   }).strict()

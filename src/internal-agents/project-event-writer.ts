@@ -1,3 +1,4 @@
+import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { createConversationRunMirror } from "#veryfront/agent/conversation/run-mirror.ts";
 import { createConversationRunEventQueueController } from "#veryfront/agent/conversation/durable.ts";
 import {
@@ -22,7 +23,11 @@ import {
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
+import {
+  chainPrivatePromise,
+  createPrivateDeferred,
+  resolvePrivatePromise,
+} from "#veryfront/security/private-promise.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 export { getProjectEventPersistenceSchema } from "#veryfront/agent/hosted/event-persistence-contract.ts";
 import type { RuntimeRunAgentInput } from "./schema.ts";
@@ -79,7 +84,7 @@ export function createProjectEventWriter(input: {
   >();
   let active = true, closed = false, signal: AbortSignal | undefined;
   const assertActive = () => {
-    if (!active) throw new Error("Project event writer is closed");
+    if (!active || mirror.getSnapshot().disabled) throw new Error("Project event writer is closed");
     if (signal) checkSignal(signal);
   };
   const observationWriter = createRuntimeObservationWriterCapability({
@@ -172,6 +177,12 @@ export function createProjectEventWriter(input: {
       admit,
     );
   };
+  let persistenceTail = resolvePrivatePromise();
+  const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
+    const current = chainPrivatePromise(persistenceTail, operation, operation);
+    persistenceTail = chainPrivatePromise(current, () => {}, () => {});
+    return current;
+  };
   return ObjectFreeze({
     bindObservationSink(sink: AgentRunEventSink) {
       bindRuntimeObservationWriterCapability(sink, observationWriter);
@@ -188,33 +199,41 @@ export function createProjectEventWriter(input: {
       if (Apply(IsAborted, value, [])) abort();
     },
     executeTool,
-    flush,
-    async persistRunEvent(event: AgentRunEvent) {
-      await append(event, undefined, true);
-      const id = "modelCallId" in event ? event.modelCallId : undefined;
-      return typeof id === "string" ? queue.takeModelCallCaptureReceipt?.(id) : undefined;
+    flush: () => serialize(flush),
+    persistRunEvent(event: AgentRunEvent): Promise<AgentRunModelCallCaptureReceipt | undefined> {
+      return serialize<AgentRunModelCallCaptureReceipt | undefined>(async () => {
+        if (
+          event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" && "kind" in event &&
+          event.kind === "embedding"
+        ) await flush();
+        await append(event, undefined, true);
+        const id = "modelCallId" in event ? event.modelCallId : undefined;
+        return typeof id === "string" ? queue.takeModelCallCaptureReceipt?.(id) : undefined;
+      });
     },
     async appendMappedEvent(
       mapped: { event: string; payload: Record<string, unknown> },
       occurrenceId?: string,
       observed = false,
     ) {
-      assertActive();
-      const event = coerceWireEvent(mapped.event, mapped.payload);
-      if (
-        event.type === "RUN_STARTED" || event.type === "RUN_FINISHED" ||
-        event.type === "RUN_ERROR" || event.type === "MODEL_CALL_COMPLETED"
-      ) {
-        if (event.type !== "RUN_STARTED") await flush();
-        return;
-      }
-      if (event.type === "TOOL_CALL_START" && !observed && !occurrenceId) {
-        throw new Error("Project tool start lacks private occurrence");
-      }
-      await append(
-        event as ConversationRunEvent,
-        event.type === "TOOL_CALL_START" && !observed ? occurrenceId : undefined,
-      );
+      return serialize(async () => {
+        assertActive();
+        const event = coerceWireEvent(mapped.event, mapped.payload);
+        if (
+          event.type === "RUN_STARTED" || event.type === "RUN_FINISHED" ||
+          event.type === "RUN_ERROR" || event.type === "MODEL_CALL_COMPLETED"
+        ) {
+          if (event.type !== "RUN_STARTED") await flush();
+          return;
+        }
+        if (event.type === "TOOL_CALL_START" && !observed && !occurrenceId) {
+          throw new Error("Project tool start lacks private occurrence");
+        }
+        await append(
+          event as ConversationRunEvent,
+          event.type === "TOOL_CALL_START" && !observed ? occurrenceId : undefined,
+        );
+      });
     },
     close() {
       revokeRuntimeObservationWriterCapability(observationWriter);

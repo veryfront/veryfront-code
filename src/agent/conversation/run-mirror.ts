@@ -11,7 +11,9 @@ export type ConversationRunMirrorDisableReason =
   | "ignorable_append_rejection"
   | "run_terminal"
   | "payload_too_large"
-  | "auth_rejected";
+  | "auth_rejected"
+  | "invalid_acknowledgement"
+  | "invalid_event_batch";
 
 /** Public API contract for conversation run mirror snapshot. */
 export interface ConversationRunMirrorSnapshot {

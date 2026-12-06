@@ -1,3 +1,4 @@
+import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { getCanonicalRunStatus } from "#veryfront/agent/conversation/durable.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
@@ -502,4 +503,84 @@ describe("agent/conversation-root-run-lifecycle", () => {
       context.durableRunMirror?.dispose();
     }
   });
+});
+
+Deno.test("root private mirror retains the embedding retry deadline through its wrapper", async () => {
+  const runId = "22222222-2222-4222-a222-222222222222";
+  const canonicalRunId = "33333333-3333-4333-8333-333333333333";
+  const projectId = "44444444-4444-4444-8444-444444444444";
+  const modelCallId = "55555555-5555-4555-8555-555555555555";
+  const embedding = buildEmbeddingCallDescriptor(
+    "google",
+    "gemini-embedding-001",
+    JSON.stringify({ content: { parts: [{ text: "Synthetic retry" }] } }),
+  );
+  let requests = 0;
+  const context = await runWithHostedRunEventWriterCapability(
+    createHostedRunEventWriterCapability({
+      apiUrl: "https://api.example.test",
+      runId,
+      canonicalRunId,
+      runEventAppendToken: "synthetic-token",
+      fetch: async (input, init) => {
+        requests++;
+        assertEquals(
+          String(input),
+          `https://api.example.test/runs/${canonicalRunId}/embedding-contexts`,
+        );
+        assertEquals(JSON.parse(String(init?.body)).expected_previous_event_id, 91);
+        if (requests === 1) return new Response("Transient append failure", { status: 503 });
+        return Response.json({
+          run_id: canonicalRunId,
+          latest_event_id: 92,
+          latest_external_event_sequence: 1,
+          appended_count: 1,
+          model_call_captures: [{
+            event_id: "private-1",
+            project_id: projectId,
+            run_id: canonicalRunId,
+            model_call_id: modelCallId,
+            kind: "embedding",
+            request_sha256: embedding.requestSha256,
+          }],
+        });
+      },
+    }),
+    () =>
+      prepareHostedConversationRootRunContext({
+        authToken: "synthetic-token",
+        apiUrl: "https://api.example.test",
+        conversationId: "11111111-1111-4111-a111-111111111111",
+        projectId,
+        agentId: "synthetic-agent",
+        messages: [],
+        providedRun: {
+          runId,
+          messageId: "msg-1",
+          latestEventId: 91,
+          latestExternalEventSequence: 1,
+        },
+        persistLatestUserMessageBeforeRun: false,
+        runtimeObservationCaptureOptIn: createRuntimeObservationCaptureOptIn(),
+      }, { abortSignal: new AbortController().signal }),
+  );
+  assertExists(context.privateDurableRunMirror);
+  try {
+    const receipt = await createDurableRunEventSink({
+      mirror: context.privateDurableRunMirror,
+      timeoutMs: 5000,
+    })({
+      type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
+      kind: "embedding",
+      modelCallId,
+      model: { id: embedding.model, modelProvider: embedding.provider },
+      embedding,
+    });
+    assertEquals(requests, 2);
+    assertEquals(receipt?.eventId, "private-1");
+    assertEquals(context.privateDurableRunMirror.getSnapshot().latestEventId, 92);
+    assertEquals(context.privateDurableRunMirror.getSnapshot().latestExternalEventSequence, 1);
+  } finally {
+    context.durableRunMirror?.dispose();
+  }
 });

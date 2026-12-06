@@ -12,6 +12,7 @@ import {
   resolveVeryfrontCloudGatewayRoute,
 } from "#veryfront/provider/veryfront-cloud/shared.ts";
 import { createVeryfrontCloudOpenAIEmbeddingModel } from "#veryfront/provider/veryfront-cloud/openai.ts";
+import { createVeryfrontCloudEmbeddingCaptureFetch } from "#veryfront/provider/veryfront-cloud/embedding-capture.ts";
 
 const randomUUID = crypto.randomUUID.bind(crypto);
 
@@ -43,7 +44,7 @@ function createCloudEmbeddingModel(
     apiBaseUrl,
     provider,
   );
-  const fetch = createVeryfrontCloudFetch(
+  const cloudFetch = createVeryfrontCloudFetch(
     apiToken,
     baseURL,
     projectSlug,
@@ -60,6 +61,18 @@ function createCloudEmbeddingModel(
         : {}),
     },
   );
+  const fetch = provider === "google" || provider === "openai"
+    ? createVeryfrontCloudEmbeddingCaptureFetch({
+      provider: provider === "google" ? "google" : "openai",
+      model: upstreamModelId,
+      baseURL,
+      captureRequired: inferenceCredential !== undefined,
+      ...(options
+        ? { assertInferenceCredentialActive: options.assertInferenceCredentialActive }
+        : {}),
+      transport: cloudFetch,
+    })
+    : cloudFetch;
   const usesHostPrivateCredential = getHostSecret("VERYFRONT_API_TOKEN") === apiToken;
   const usesPrivateCredential = inferenceCredential !== undefined || usesHostPrivateCredential;
   const providerCredential = usesPrivateCredential ? `vf-placeholder-${randomUUID()}` : apiToken;

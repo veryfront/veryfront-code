@@ -1,3 +1,8 @@
+import {
+  readEmbeddingCallDescriptor,
+  selectRunEventAppendEndpoint,
+} from "#veryfront/runtime/embedding-model-call-context.ts";
+import { readModelCallCaptureWireReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 import {
   bindHostedToolCallAdmissionWriter,
@@ -316,7 +321,12 @@ export function createManagedRecoveryHttpTransport(
       }
       let eventCursor = initial.acknowledgedEventId;
       let externalCursor = initial.acknowledgedExternalSequence;
+      let appendOutcomeUnknown = false;
       return async (event, occurrenceId, recoveryCheckpoint) => {
+        if (appendOutcomeUnknown) {
+          throw new Error("Recovery append outcome is unknown; original cursor remains unverified");
+        }
+        const appendEndpoint = selectRunEventAppendEndpoint([event]);
         const isPrivate = isPrivateConversationRunEvent(event);
         if (occurrenceId && event.type !== "TOOL_CALL_START") {
           throw new Error("Recovery occurrence lacks its original tool start");
@@ -349,8 +359,9 @@ export function createManagedRecoveryHttpTransport(
           body,
         });
         assertNativeRequestProcessing();
+        appendOutcomeUnknown = true;
         const response = await fetchCaptured(
-          new NativeURL(`/runs/${canonicalRunId}/events`, origin),
+          new NativeURL(`/runs/${canonicalRunId}/${appendEndpoint}`, origin),
           init,
         );
         const acknowledgement = await readRecoveryAppendAcknowledgement(
@@ -358,6 +369,11 @@ export function createManagedRecoveryHttpTransport(
           canonicalRunId,
           isPrivate ? externalCursor : undefined,
         );
+        for (const capture of acknowledgement.model_call_captures ?? []) {
+          if ((appendEndpoint === "embedding-contexts") !== ("kind" in capture)) {
+            throw new Error("Recovery capture kind differs from its append endpoint");
+          }
+        }
         if (acknowledgement.acknowledged_event_ids?.length !== 1) {
           throw new Error("Recovery append lacks the exact accepted event row");
         }
@@ -367,8 +383,30 @@ export function createManagedRecoveryHttpTransport(
         ) {
           throw new Error("Recovery append cursor regressed");
         }
+        if (appendEndpoint === "embedding-contexts") {
+          const captures = acknowledgement.model_call_captures;
+          const capture = captures?.length === 1
+            ? readModelCallCaptureWireReceipt(captures[0])
+            : undefined;
+          const embedding = readEmbeddingCallDescriptor(event.embedding);
+          if (
+            event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || event.kind !== "embedding" ||
+            !capture || !("kind" in capture) || capture.kind !== "embedding" ||
+            capture.projectId !== admission.identity.projectId ||
+            capture.runId !== canonicalRunId || capture.modelCallId !== event.modelCallId ||
+            !("requestSha256" in capture) || !embedding ||
+            capture.requestSha256 !== embedding.requestSha256 ||
+            capture.eventId !== String(acknowledgement.acknowledged_event_ids[0]) ||
+            acknowledgement.latest_external_event_sequence !== externalCursor
+          ) {
+            throw new Error(
+              "Recovery embedding capture acknowledgement differs; outcome is unknown",
+            );
+          }
+        }
         eventCursor = acknowledgement.latest_event_id;
         externalCursor = acknowledgement.latest_external_event_sequence;
+        appendOutcomeUnknown = false;
         return {
           eventId: acknowledgement.acknowledged_event_ids[0]!,
           ...(acknowledgement.recovery_checkpoint
@@ -382,6 +420,9 @@ export function createManagedRecoveryHttpTransport(
               projectId: capture.project_id,
               runId: capture.run_id,
               modelCallId: capture.model_call_id,
+              ...("kind" in capture
+                ? { kind: capture.kind, requestSha256: capture.request_sha256 }
+                : {}),
             }))
             : undefined,
         };

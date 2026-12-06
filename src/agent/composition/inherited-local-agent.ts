@@ -210,13 +210,13 @@ export async function runInheritedLocalAgent(
   const canonicalRunId = hostedRunCanonicalId(writer, child.runId);
   if (!canonicalRunId) throw new Error("Inherited child canonical identity is unavailable");
   let observedText = "";
-  const appendObservedEvents: typeof mirror.appendEvents = async (events) => {
+  const appendObservedEvents: typeof mirror.appendEvents = async (events, options) => {
     for (const event of events) {
       if (event.type === "TEXT_MESSAGE_CONTENT" && typeof event.delta === "string") {
         observedText += event.delta;
       }
     }
-    await mirror.appendEvents(events);
+    await mirror.appendEvents(events, options);
   };
   const modelSink = createDurableRunEventSink({
     mirror: { ...mirror, appendEvents: appendObservedEvents },
