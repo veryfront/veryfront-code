@@ -102,22 +102,6 @@ const normalizedDefinitions = Object.fromEntries(
 let validatorVersion = -1;
 const compiledValidators = new Map<string, JsonSchemaValidationFunction<unknown>>();
 const sourceValidators = new Map<Record<string, unknown>, JsonSchemaValidationFunction<unknown>>();
-function definitionsForRead(definition: string, documentId: string): typeof normalizedDefinitions {
-  if (definition !== "page" || documentId !== descendants.$id) return normalizedDefinitions;
-  const definitions = structuredClone(normalizedDefinitions);
-  // Members are validated individually; continuation identity enforces nonempty pages.
-  const resource = definitions[`resource${keys.indexOf(descendants.$id)}`];
-  if (!resource || typeof resource !== "object" || !("$defs" in resource)) return definitions;
-  const resourceDefinitions = resource.$defs;
-  if (
-    !resourceDefinitions || typeof resourceDefinitions !== "object" ||
-    !("page" in resourceDefinitions)
-  ) return definitions;
-  const page = resourceDefinitions.page;
-  if (page && typeof page === "object" && "allOf" in page) delete page.allOf;
-  return definitions;
-}
-
 async function decode<T>(input: unknown, definition: string, documentId = reads.$id): Promise<T> {
   const adapter = assertEventSchemaValidator();
   const version = getEventSchemaValidatorVersion();
@@ -133,11 +117,10 @@ async function decode<T>(input: unknown, definition: string, documentId = reads.
   if (!validate) {
     const compiler = adapter.compileJsonSchema;
     if (!compiler) throw new TypeError("canonical-v1 needs compileJsonSchema support");
-    const definitions = definitionsForRead(definition, documentId);
     const schema = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $ref: `#/$defs/resource${keys.indexOf(documentId)}/$defs/${definition}`,
-      $defs: definitions,
+      $defs: normalizedDefinitions,
     } as JsonSchema;
     validate = compiler(
       schema,
@@ -339,7 +322,10 @@ export async function parseRunReadPageV1(input: unknown): Promise<RunReadPageV1>
   }
   if (value.next_cursor !== null) {
     safeCursor(value.next_cursor);
-    if (String(value.entries.at(-1)?.metadata.event_id) !== value.next_cursor) {
+    // A page with no entries continues after events the read scanned but did not
+    // return; a page with entries continues after its last entry.
+    const last = value.entries.at(-1);
+    if (last && String(last.metadata.event_id) !== value.next_cursor) {
       throw new TypeError("canonical-v1 cursor must identify the last returned entry");
     }
   }
@@ -415,10 +401,14 @@ export async function parseDescendantRunReadPageV1(
   }
   if (value.next_cursor !== null) {
     const position = await decodeDescendantCursorV1(value.next_cursor);
+    // A page with no entries continues after events the read scanned but did not
+    // return; a page with entries continues after its last entry.
     const last = value.entries.at(-1)?.metadata;
     if (
-      !last || position.event_id !== String(last.event_id) ||
-      position.producing_run_id !== last.run_id || position.view !== last.view
+      last && (
+        position.event_id !== String(last.event_id) ||
+        position.producing_run_id !== last.run_id || position.view !== last.view
+      )
     ) throw new TypeError("Descendant cursor must identify the last returned entry");
   }
   return value;

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:veryfront:events:1:descendant-read-contracts",
-  "$comment": "Additive descendant pagination profile. Runtime validates canonical cursor encoding and last member identity; contextual authorization and filter binding are caller responsibilities.",
+  "$comment": "Additive descendant pagination profile. Runtime validates canonical cursor encoding and, on a page with entries, last member identity. A page with has_more and no entries continues after a stored event it did not serve. Contextual authorization and filter binding are caller responsibilities.",
   "$defs": {
     "cursor": {
       "type": "string",
@@ -55,9 +55,6 @@
             "properties": {
               "next_cursor": {
                 "$ref": "#/$defs/cursor"
-              },
-              "entries": {
-                "minItems": 1
               }
             }
           },

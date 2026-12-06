@@ -194,6 +194,28 @@ async function validateListPage(
   const identities = new Set<string>();
   if (position) identities.add(JSON.stringify([position.producing_run_id, position.event_id]));
   validateListEntries(page, query, previous, identities);
+  if (page.entries.length === 0 && page.next_cursor !== null) {
+    await validateEmptyPageProgress(page.next_cursor, query, previous, identities);
+  }
+}
+
+/** A page that ends a scan budget without a match must still move the read forward. */
+async function validateEmptyPageProgress(
+  nextCursor: string,
+  query: CanonicalEventsV1ListOptions,
+  previous: number | undefined,
+  identities: Set<string>,
+): Promise<void> {
+  const next = query.include_descendants === true
+    ? await decodeDescendantCursorV1(nextCursor)
+    : undefined;
+  const id = Number(next ? next.event_id : nextCursor);
+  const identity = next ? JSON.stringify([next.producing_run_id, next.event_id]) : undefined;
+  if (
+    (query.after_event_id !== undefined && id <= query.after_event_id) ||
+    (previous !== undefined && eventOrderRegresses(id, previous, query)) ||
+    (identity !== undefined && identities.has(identity))
+  ) throw new TypeError("An empty page cursor must advance in the requested order");
 }
 
 function validateListEntries(

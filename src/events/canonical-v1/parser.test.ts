@@ -209,3 +209,92 @@ it("enforces descendant page item bounds and continuation condition after split 
     ]
   ) await assertRejects(() => parseDescendantRunReadPageV1(input));
 });
+
+describe("empty pages that end a scan budget", () => {
+  const payload = {
+    version: 1,
+    root_run_id: "run_demo",
+    producing_run_id: "run_child",
+    view: "public",
+    sort_order: "asc",
+    filters_digest: "b".repeat(64),
+    event_id: "77",
+    store: "agent_run_event",
+  };
+  const cursor = "vfd1." +
+    btoa(JSON.stringify(payload)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  const profile = "run-events-descendants-v1";
+
+  it("accepts an empty run page that continues from a scanned event", async () => {
+    const page = await parseRunReadPageV1({ entries: [], next_cursor: "77", has_more: true });
+    assertEquals(page, { entries: [], next_cursor: "77", has_more: true });
+  });
+  it("accepts an empty descendant page with any valid descendant cursor", async () => {
+    const page = await parseDescendantRunReadPageV1({
+      cursor_profile: profile,
+      entries: [],
+      next_cursor: cursor,
+      has_more: true,
+    });
+    assertEquals(page.entries, []);
+    assertEquals(page.next_cursor, cursor);
+  });
+  it("still requires a page with entries to continue from its last entry", async () => {
+    await assertRejects(
+      () => parseRunReadPageV1({ entries: [row], next_cursor: "77", has_more: true }),
+      TypeError,
+    );
+    await assertRejects(
+      () =>
+        parseDescendantRunReadPageV1({
+          cursor_profile: profile,
+          entries: [row],
+          next_cursor: cursor,
+          has_more: true,
+        }),
+      TypeError,
+    );
+  });
+  it("refuses an empty run page whose continuation is inconsistent or malformed", async () => {
+    for (
+      const input of [
+        { entries: [], next_cursor: "77", has_more: false },
+        { entries: [], next_cursor: null, has_more: true },
+        { entries: [], next_cursor: "077", has_more: true },
+        { entries: [], next_cursor: "0", has_more: true },
+        { entries: [], next_cursor: "9007199254740992", has_more: true },
+        { entries: [], next_cursor: cursor, has_more: true },
+      ]
+    ) await assertRejects(() => parseRunReadPageV1(input), TypeError);
+  });
+  it("refuses an empty descendant page whose continuation is inconsistent or malformed", async () => {
+    for (
+      const input of [
+        { cursor_profile: profile, entries: [], next_cursor: cursor, has_more: false },
+        { cursor_profile: profile, entries: [], next_cursor: null, has_more: true },
+        { cursor_profile: profile, entries: [], next_cursor: "77", has_more: true },
+        {
+          cursor_profile: profile,
+          entries: [],
+          next_cursor: cursor.slice(0, -1),
+          has_more: true,
+        },
+      ]
+    ) await assertRejects(() => parseDescendantRunReadPageV1(input));
+  });
+  it("accepts an empty final page", async () => {
+    assertEquals(
+      await parseRunReadPageV1({ entries: [], next_cursor: null, has_more: false }),
+      { entries: [], next_cursor: null, has_more: false },
+    );
+    assertEquals(
+      (await parseDescendantRunReadPageV1({
+        cursor_profile: profile,
+        entries: [],
+        next_cursor: null,
+        has_more: false,
+      })).entries,
+      [],
+    );
+  });
+});
