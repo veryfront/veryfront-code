@@ -365,4 +365,42 @@ describe("CLI commands exit only after their printed output has left", () => {
       );
     });
   });
+
+  it("docs on the early path that runs before CLI startup", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/commands/docs/command.ts")).runDocsCommandAndExit([
+          "--json",
+        ]),
+      0,
+    );
+  });
+
+  it("the internal scaffold writer, whose parent parses its stdout as JSON", async () => {
+    await assertExitWaitsForOutput(
+      async () =>
+        (await import("../../../../cli/scaffold/secure-writer.ts")).exitSecureScaffoldWriterProcess(
+          () => Promise.reject(new TypeError("unsafe-directory")),
+        ),
+      0,
+    );
+  });
+
+  // The two cases above call the exit wrappers directly. These entry points
+  // must keep calling them rather than exiting on their own.
+  for (
+    const entryPoint of [
+      "../../../../cli/main.ts",
+      "../../../../cli/scaffold/secure-writer.ts",
+      "../../../../cli/commands/docs/command.ts",
+    ]
+  ) {
+    it(`${entryPoint.replace(/^(\.\.\/)+/, "")} never exits without waiting for output`, async () => {
+      const source = await Deno.readTextFile(new URL(entryPoint, import.meta.url));
+      const immediateExits = source.split("\n").filter((line) =>
+        /\b(?:Deno|process)\.exit\s*\(/.test(line)
+      );
+      assertEquals(immediateExits, []);
+    });
+  }
 });

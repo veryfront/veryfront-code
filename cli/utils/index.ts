@@ -3,7 +3,6 @@ import { exit, onSignal } from "#cli/process-lifecycle";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import {
   getEnv,
-  isDeno,
   isStdoutTTY,
   promptSync,
   readStdinByteSync,
@@ -290,70 +289,9 @@ export function exitProcess(code: number): void {
   exit(code);
 }
 
-/** A standard stream that reports when the writes queued before a marker have left the process. */
-export interface QueuedOutputStream {
-  write(chunk: string, callback: (error?: Error | null) => void): unknown;
-}
-
-interface StandardStreams {
-  stdout?: unknown;
-  stderr?: unknown;
-}
-
-/**
- * The standard streams of a process that can still hold queued output.
- *
- * Deno writes console output synchronously. Node queues writes to a pipe, so
- * output can still be in memory after `console.log` returns.
- */
-export function queuedOutputStreams(
-  runtime: { isDeno: boolean; process?: StandardStreams } = { isDeno },
-): QueuedOutputStream[] {
-  if (runtime.isDeno) return [];
-  const { stdout, stderr } = runtime.process ??
-    (globalThis as { process?: StandardStreams }).process ?? {};
-  return [stdout, stderr].filter((stream): stream is QueuedOutputStream =>
-    typeof (stream as QueuedOutputStream | undefined)?.write === "function"
-  );
-}
-
-let queuedOutputStreamsOverride: QueuedOutputStream[] | undefined;
-
-/**
- * Make {@link exitProcessAfterOutput} wait on the given streams instead of the
- * ones of the running process. Tests use it to check that a command exits only
- * after its output has left; call it without streams to restore the default.
- */
-export function setQueuedOutputStreamsForTesting(streams?: QueuedOutputStream[]): void {
-  queuedOutputStreamsOverride = streams;
-}
-
-function waitForQueuedOutput(stream: QueuedOutputStream): Promise<void> {
-  return new Promise((resolve) => {
-    // A stream completes writes in order, so this empty write completes after
-    // everything queued before it. A stream that can no longer be written
-    // reports an error or throws: there is nothing left to wait for, and the
-    // exit code still reports the result.
-    try {
-      stream.write("", () => resolve());
-    } catch {
-      resolve();
-    }
-  });
-}
-
-/**
- * Exit the process with the given code after the output already written to
- * stdout and stderr has left the process.
- *
- * Use this instead of {@link exitProcess} when the command has just printed a
- * result that a consumer reads through a pipe. An immediate exit drops the part
- * of the output that is still queued.
- */
-export async function exitProcessAfterOutput(
-  code: number,
-  streams: QueuedOutputStream[] = queuedOutputStreamsOverride ?? queuedOutputStreams(),
-): Promise<void> {
-  await Promise.all(streams.map(waitForQueuedOutput));
-  exitProcess(code);
-}
+export {
+  exitProcessAfterOutput,
+  type QueuedOutputStream,
+  queuedOutputStreams,
+  setQueuedOutputStreamsForTesting,
+} from "./exit-after-output.ts";

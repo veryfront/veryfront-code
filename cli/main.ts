@@ -10,8 +10,8 @@
  */
 
 if (Deno.args[0] === "__veryfront_internal_scaffold_writer") {
-  const { runSecureScaffoldWriterProcess } = await import("./scaffold/secure-writer.ts");
-  Deno.exit(await runSecureScaffoldWriterProcess());
+  const { exitSecureScaffoldWriterProcess } = await import("./scaffold/secure-writer.ts");
+  await exitSecureScaffoldWriterProcess();
 }
 
 // Set the CLI logger preset before importing modules that may log during initialization.
@@ -25,8 +25,8 @@ setLoggerStderrOnly(true);
 const { earlyDocsArguments } = await import("./commands/docs/arguments.ts");
 const docsArgs = earlyDocsArguments(Deno.args);
 if (docsArgs) {
-  const { runDocsCommand } = await import("./commands/docs/command.ts");
-  Deno.exit(await runDocsCommand(docsArgs));
+  const { runDocsCommandAndExit } = await import("./commands/docs/command.ts");
+  await runDocsCommandAndExit(docsArgs);
 }
 
 // Establish machine-output mode before startup modules can emit diagnostics.
