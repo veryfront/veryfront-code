@@ -222,21 +222,44 @@ describe("internal agent run stream structured result (#2117)", () => {
     assertEquals(runFinished.data.result, null);
   });
 
-  it("emits no result for a step-budget exit whose output did not parse", async () => {
+  it("fails a step-budget exit whose output did not parse with MAX_STEPS_REACHED", async () => {
     const frames = await streamOverrideRunFrames("run_issue_2117_max_steps", (callbacks) => {
       callbacks?.onFinish?.(completedResponse({
         text: "Still working on it",
         metadata: {
           warning: "Max steps (2) reached",
+          maxStepsReached: true,
+          finishReason: "tool-calls",
           outputSchemaError: "is not valid JSON for its outputSchema",
         },
       }));
       return textStream("Still working on it");
     });
+    const runError = frames.find((frame) => frame.event === "RunError");
+
+    assertExists(runError);
+    assertEquals(runError.data.code, "MAX_STEPS_REACHED");
+    assertEquals(frames.some((frame) => frame.event === "RunFinished"), false);
+    assertEquals(frames.some((frame) => Object.hasOwn(frame.data, "result")), false);
+  });
+
+  it("finishes a step-budget exit whose output parsed with its result", async () => {
+    const frames = await streamOverrideRunFrames("run_issue_2117_max_steps_parsed", (callbacks) => {
+      callbacks?.onFinish?.(completedResponse({
+        object: { category: "billing", confidence: 0.93 },
+        metadata: {
+          warning: "Max steps (2) reached",
+          maxStepsReached: true,
+          finishReason: "tool-calls",
+        },
+      }));
+      return textStream(CLASSIFICATION_TEXT);
+    });
     const runFinished = frames.find((frame) => frame.event === "RunFinished");
 
     assertExists(runFinished);
-    assertEquals(Object.hasOwn(runFinished.data, "result"), false);
+    assertEquals(runFinished.data.result, { category: "billing", confidence: 0.93 });
+    assertEquals(frames.some((frame) => frame.event === "RunError"), false);
   });
 
   it("emits no result when the runtime fails after reporting an object", async () => {

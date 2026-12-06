@@ -1,5 +1,6 @@
 import { MAX_RUNTIME_PROVIDER_STREAM_RETRIES } from "./provider-stream-retry-policy.ts";
 import {
+  MAX_STEPS_REACHED_METADATA_KEY,
   normalizeRunStepCount,
   planRunStepBudget,
   RUN_STEP_BUDGET_FINISH_REASON,
@@ -7826,6 +7827,8 @@ export class AgentRuntime {
         usage: totalUsage,
         metadata: withAgentRunRuntimeContextMetadata(runRuntimeContext, {
           warning: `Max steps (${runMaxSteps}) reached`,
+          // The last turn asked for more tools: this exit has no final answer.
+          [MAX_STEPS_REACHED_METADATA_KEY]: true,
           ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
           ...(!parsedOutput.parsed && parsedOutput.outputSchemaError !== undefined
             ? { outputSchemaError: parsedOutput.outputSchemaError }

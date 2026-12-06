@@ -9,6 +9,20 @@
 /** Finish reason of an execution stopped because the run used its step budget. */
 export const RUN_STEP_BUDGET_FINISH_REASON = "max_steps";
 
+/**
+ * Response metadata key set when an execution stopped at its step budget while
+ * the model still asked for tools. `finishReason` keeps the last turn's value,
+ * which step-wise callers read to continue.
+ */
+export const MAX_STEPS_REACHED_METADATA_KEY = "maxStepsReached";
+
+/** Error code of a run stopped by its step budget before a final answer. */
+export const MAX_STEPS_REACHED_ERROR_CODE = "MAX_STEPS_REACHED";
+
+/** User-safe message for {@link MAX_STEPS_REACHED_ERROR_CODE}. */
+export const MAX_STEPS_REACHED_ERROR_MESSAGE =
+  "The agent reached its step limit before it gave a final answer. Increase max_steps or simplify the request.";
+
 /** A reported step count: a positive safe integer, else zero. */
 export function normalizeRunStepCount(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
