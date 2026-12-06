@@ -365,10 +365,14 @@ describe("cli/router helpers", () => {
     let infoMessages: string[];
     let consoleOutput: string[];
     let consoleErrorOutput: string[];
+    /** Every exit code requested, in order: a command's own exit comes first. */
+    let exitCodes: number[];
 
     function stubExit() {
+      exitCodes = [];
       // deno-lint-ignore no-explicit-any
       (Deno as any).exit = (code: number) => {
+        exitCodes.push(code ?? 0);
         throw new ExitSentinel(code ?? 0);
       };
     }
@@ -590,6 +594,73 @@ describe("cli/router helpers", () => {
         restoreAll();
       }
     });
+
+    for (const args of [{ _: ["deploy"], help: true }, { _: ["help", "deploy"] }]) {
+      it(`prints command help for ${JSON.stringify(args)} and exits 0`, async () => {
+        stubExit();
+        stubConsole();
+        try {
+          const code = await runAndCaptureExit(args as ParsedArgs);
+          assertEquals(code, 0);
+          assertStringIncludes(consoleOutput.join("\n"), "deploy");
+        } finally {
+          restoreAll();
+        }
+      });
+    }
+
+    it("reports an unknown JSON help topic from a help flag as a usage error", async () => {
+      stubExit();
+      stubConsole();
+      setJsonMode(true);
+      try {
+        const code = await runAndCaptureExit(
+          { _: ["does-not-exist"], help: true, json: true } as ParsedArgs,
+        );
+        assertEquals(code, 2);
+        const parsed = JSON.parse(consoleOutput[0]!);
+        assertEquals(parsed.success, false);
+        assertEquals(parsed.error.registrySlug, "unknown-command");
+      } finally {
+        restoreAll();
+      }
+    });
+
+    it("login with an explicit method and --json exits 2 with a usage error", async () => {
+      stubExit();
+      stubConsole();
+      setJsonMode(true);
+      try {
+        await runAndCaptureExit({ _: ["login"], github: true, json: true } as ParsedArgs);
+        assertEquals(exitCodes[0], 2);
+        const parsed = JSON.parse(consoleOutput[0]!);
+        assertEquals(parsed.command, "login");
+        assertEquals(parsed.error.code, "USAGE_ERROR");
+        assertEquals(
+          parsed.error.message,
+          "Explicit login methods are not supported with --json.",
+        );
+      } finally {
+        restoreAll();
+      }
+    });
+
+    for (const command of ["login", "logout"]) {
+      it(`${command} --provider explains the removal and exits 2`, async () => {
+        stubExit();
+        stubConsole();
+        try {
+          await runAndCaptureExit({ _: [command], provider: "openai" } as ParsedArgs);
+          assertEquals(exitCodes[0], 2);
+          assertStringIncludes(
+            consoleOutput.join("\n"),
+            "Set OPENAI_API_KEY in your environment or .env file instead.",
+          );
+        } finally {
+          restoreAll();
+        }
+      });
+    }
 
     it("reports unknown JSON help topics as usage errors", async () => {
       stubExit();

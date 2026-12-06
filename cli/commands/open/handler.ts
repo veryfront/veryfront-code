@@ -100,8 +100,7 @@ export async function handleOpenCommand(args: ParsedArgs): Promise<void> {
 
   if (!projectSlug) {
     await reportProjectNotFound();
-    await exitProcessAfterOutput(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   const url = buildUrl(projectSlug, opts, await resolveOpenCloudDomain(cwd()));

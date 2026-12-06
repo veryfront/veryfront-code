@@ -73,8 +73,7 @@ async function handleSkillInfo(args: ParsedArgs): Promise<void> {
     } else {
       logUsageError("Usage: veryfront skills info <name>");
     }
-    await exitProcessAfterOutput(2);
-    return;
+    return exitProcessAfterOutput(2);
   }
 
   const skill = await getSkillInfo(name);
@@ -89,8 +88,7 @@ async function handleSkillInfo(args: ParsedArgs): Promise<void> {
     } else {
       logUsageError(`Skill not found: ${name}`, "Try: veryfront skills list");
     }
-    await exitProcessAfterOutput(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   if (isJsonMode()) {

@@ -23,10 +23,9 @@ export async function handleLintCommand(_args: ParsedArgs): Promise<void> {
         args: ["lint"],
         inherit: true,
       });
-      await exitProcessAfterOutput(humanResult.code);
-      return;
+      return exitProcessAfterOutput(humanResult.code);
     }
   }
 
-  await exitProcessAfterOutput(result.code);
+  return exitProcessAfterOutput(result.code);
 }

@@ -32,7 +32,7 @@ export async function outputTriggerList<T>(input: {
       items: input.items,
       errors: input.errors,
     }));
-    if (input.errors.length > 0) await exitProcessAfterOutput(1);
+    if (input.errors.length > 0) return exitProcessAfterOutput(1);
     return;
   }
 
@@ -50,7 +50,7 @@ export async function outputTriggerList<T>(input: {
     for (const error of input.errors) {
       cliLogger.error(`  - ${error.sourcePath}: ${error.message}`);
     }
-    await exitProcessAfterOutput(1);
+    return exitProcessAfterOutput(1);
   }
 }
 

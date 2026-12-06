@@ -543,8 +543,7 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
   }
   if (opts.remote) {
     await runRemoteSchedule(projectDir, opts as ScheduleArgs & { id: string });
-    await exitProcessAfterOutput(0);
-    return;
+    return exitProcessAfterOutput(0);
   }
 
   await withProjectSourceContext(projectDir, async (context) => {
@@ -603,5 +602,5 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
     });
   });
 
-  await exitProcessAfterOutput(0);
+  return exitProcessAfterOutput(0);
 }

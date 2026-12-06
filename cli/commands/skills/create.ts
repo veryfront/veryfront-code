@@ -16,16 +16,14 @@ export async function createSkill(args: ParsedArgs, projectDir = Deno.cwd()): Pr
   const name = args._[2] as string | undefined;
   if (!name) {
     logUsageError("Usage: veryfront skills create <name>");
-    await exitProcessAfterOutput(2);
-    return;
+    return exitProcessAfterOutput(2);
   }
 
   if (!VALID_SKILL_NAME.test(name)) {
     logUsageError(
       `Invalid skill name "${name}". Use lowercase letters, numbers, and hyphens (e.g. "my-skill").`,
     );
-    await exitProcessAfterOutput(2);
-    return;
+    return exitProcessAfterOutput(2);
   }
 
   const result = await scaffoldProjectFile({

@@ -1935,6 +1935,6 @@ export async function evalCommand(options: EvalOptions): Promise<void> {
   trustOperatorConfiguredVeryfrontApiOrigins();
   const exitCode = await runEvalCommand(options);
   if (typeof exitCode === "number") {
-    await exitProcessAfterOutput(exitCode);
+    return exitProcessAfterOutput(exitCode);
   }
 }

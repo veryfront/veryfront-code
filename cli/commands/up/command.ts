@@ -260,8 +260,7 @@ export async function upCommand(
         }),
       );
     }
-    await exitProcessAfterOutput(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   const spinner = jsonOutput ? createNoopSpinner() : createSpinner("Analyzing project...");
@@ -286,8 +285,7 @@ export async function upCommand(
       cliLogger.info(`  ${brand("veryfront init")}`);
       console.log();
     }
-    await exitProcessAfterOutput(1);
-    return;
+    return exitProcessAfterOutput(1);
   }
 
   let projectSlug: string;

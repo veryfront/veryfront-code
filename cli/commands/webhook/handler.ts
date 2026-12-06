@@ -190,5 +190,5 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
     });
   });
 
-  await exitProcessAfterOutput(0);
+  return exitProcessAfterOutput(0);
 }

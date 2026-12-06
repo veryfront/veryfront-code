@@ -74,5 +74,5 @@ export async function handleTestCommand(args: ParsedArgs): Promise<void> {
     }
   }
 
-  await exitProcessAfterOutput(parsed.success ? 0 : result.code);
+  return exitProcessAfterOutput(parsed.success ? 0 : result.code);
 }

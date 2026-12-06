@@ -84,7 +84,7 @@ async function outputResults(
         issues,
       }),
     );
-    if (hasErrors) await exitProcessAfterOutput(1);
+    if (hasErrors) return exitProcessAfterOutput(1);
     return;
   }
 
@@ -101,5 +101,5 @@ async function outputResults(
     }
   }
 
-  if (hasErrors) await exitProcessAfterOutput(1);
+  if (hasErrors) return exitProcessAfterOutput(1);
 }

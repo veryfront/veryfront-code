@@ -85,6 +85,6 @@ export async function analyzeChunksCommand(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     cliLogger.error(`Failed to analyze chunks: ${message}`);
-    await exitProcessAfterOutput(1);
+    return exitProcessAfterOutput(1);
   }
 }

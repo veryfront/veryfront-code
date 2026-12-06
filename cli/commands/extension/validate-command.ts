@@ -72,6 +72,6 @@ export async function runExtensionValidate(extensionPath: string): Promise<void>
     for (const issue of report.issues) {
       logError(issue);
     }
-    await exitProcessAfterOutput(1);
+    return exitProcessAfterOutput(1);
   }
 }

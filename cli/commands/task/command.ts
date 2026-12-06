@@ -155,7 +155,7 @@ export async function taskCommand(options: TaskOptions): Promise<void> {
       }
 
       cliLogger.error(`Task failed after ${result.durationMs}ms: ${result.error}`);
-      await exitProcessAfterOutput(1);
+      return exitProcessAfterOutput(1);
     },
   );
 }

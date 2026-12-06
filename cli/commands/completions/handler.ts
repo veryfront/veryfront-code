@@ -26,6 +26,6 @@ export async function handleCompletionsCommand(
         "Usage: veryfront completions <bash|zsh|fish>",
         'Example: eval "$(veryfront completions bash)"',
       );
-      await exitProcessAfterOutput(2);
+      return exitProcessAfterOutput(2);
   }
 }

@@ -674,5 +674,5 @@ export async function demoCommand(options: DemoOptions = {}): Promise<void> {
     write(SHOW_CURSOR);
   }
 
-  await exitProcessAfterOutput(failed ? 1 : 0);
+  return exitProcessAfterOutput(failed ? 1 : 0);
 }

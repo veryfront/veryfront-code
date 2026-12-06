@@ -225,7 +225,7 @@ async function handleEmbeddedBuild(projectDir: string, outputDir?: string): Prom
       error: error instanceof Error ? error.message : String(error),
     });
     // The result line ends the NDJSON stream; it may still be queued for a pipe.
-    await exitProcessAfterOutput(1);
+    return exitProcessAfterOutput(1);
   }
 }
 

@@ -17,14 +17,12 @@ export async function handleExtensionCommand(args: ParsedArgs): Promise<void> {
       const name = args._[2] as string;
       if (!name) {
         logUsageError("Usage: veryfront extension init <name>");
-        await exitProcessAfterOutput(2);
-        return;
+        return exitProcessAfterOutput(2);
       }
       const nameError = validateExtensionName(name);
       if (nameError) {
         logUsageError(nameError);
-        await exitProcessAfterOutput(2);
-        return;
+        return exitProcessAfterOutput(2);
       }
       await runExtensionInit(name, Deno.cwd());
       logSuccess(`Extension scaffolded at extensions/${name}/`);
@@ -37,6 +35,6 @@ export async function handleExtensionCommand(args: ParsedArgs): Promise<void> {
     }
     default:
       logUsageError("Usage: veryfront extension <init|validate> [args]");
-      await exitProcessAfterOutput(2);
+      return exitProcessAfterOutput(2);
   }
 }

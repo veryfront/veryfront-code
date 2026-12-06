@@ -162,7 +162,7 @@ async function reportRunsFailure(
   } else {
     await outputJson(createErrorEnvelope(COMMAND, safe));
   }
-  await exitProcessAfterOutput(exitCode);
+  return exitProcessAfterOutput(exitCode);
 }
 
 /** Resolve host-owned credentials without executing project modules or requiring a user login for scoped calls. */
