@@ -151,6 +151,7 @@ const RUNTIME_PATTERNS = {
     "tests/integration/agent/executor-project-policy-intrinsics.test.ts",
     "tests/integration/agent/executor-discovery-request-intrinsics.test.ts",
     "tests/integration/security/application-request.test.ts",
+    "tests/integration/security/request-body-read-intrinsics.test.ts",
     HOSTED_EXECUTOR_MODEL_DISPATCH_INTRINSICS,
     RUN_STREAM_PREVIEW_CONTEXT,
     SSR_PIPELINE_RUNTIME_FIXTURE,
