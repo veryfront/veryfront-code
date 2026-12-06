@@ -1416,7 +1416,9 @@ async function isolateStarterCdnImports(workDir: string): Promise<void> {
   const rendererPath = `${workDir}/app/markdown-renderer.tsx`;
   const renderer = await Deno.readTextFile(rendererPath);
   if (!renderer.includes("react-markdown@")) {
-    fail("the ai-agent starter's Markdown renderer no longer imports react-markdown");
+    fail(
+      "the ai-agent starter's Markdown renderer no longer imports react-markdown",
+    );
   }
   await writeFixtureTree({
     [`${workDir}/app/${CDN_MARKDOWN_ROUTE}/markdown-renderer.tsx`]: renderer,
@@ -1443,21 +1445,29 @@ async function checkStarterCdnMarkdown(
   server: DevServer,
   devUrl: string,
 ): Promise<void> {
-  console.log("== 8c. starter Markdown renderer through esm.sh (CDN availability reported separately)");
+  console.log(
+    "== 8c. starter Markdown renderer through esm.sh (CDN availability reported separately)",
+  );
   const logStart = server.log().length;
   let status = 0;
   let body = "";
   let error = "";
   try {
-    const page = await fetchWithTimeout(`${devUrl}${CDN_MARKDOWN_ROUTE}`, 60_000, {
-      headers: { accept: "text/html" },
-    });
+    const page = await fetchWithTimeout(
+      `${devUrl}${CDN_MARKDOWN_ROUTE}`,
+      60_000,
+      {
+        headers: { accept: "text/html" },
+      },
+    );
     status = page.status;
     body = page.body;
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   }
-  if (status === 200 && body.includes(`<strong>${CDN_MARKDOWN_TEXT}</strong>`)) {
+  if (
+    status === 200 && body.includes(`<strong>${CDN_MARKDOWN_TEXT}</strong>`)
+  ) {
     console.log("esm.sh served the starter's Markdown modules.");
     return;
   }
@@ -1471,7 +1481,9 @@ async function checkStarterCdnMarkdown(
     return;
   }
   fail(
-    `starter Markdown page failed without an esm.sh fetch failure (status ${status || error})`,
+    `starter Markdown page failed without an esm.sh fetch failure (status ${
+      status || error
+    })`,
     requestLog,
   );
 }
