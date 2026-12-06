@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "5b685d2eaea47c862cf78557fa937ea939831b22280d9ae02eb3db0b9d51c67b",
-    "openapi.target.json": "df4f8a6ed8c60a41ca7082d2c45dd6d5232389267b4ca4dde159806b7adb58ea",
+    "runs-api.generated.ts": "ea79f675bac5f26b53e7cfe212fbe7c9705d90b51316ff06e121e25173844292",
+    "openapi.target.json": "7c932af658542a730078541b27ef822430f526d5b6031243f8b3329e0c33aacd",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -51,5 +51,13 @@
     "sourceSha256": "ce73d77b37a6be2152ef128682c24a42a135571a3594ee12bc82bbb09df1e627",
     "change": "Description ranges use ASCII wording: x-cutover expected_write_downtime_minutes reads \"10 to 15\" and the run event summary x-current-description reads \"1 to 500\" slices.",
     "generatedBy": "the two range strings copied from the source, applied to this maintained document; deno task contracts:runs:fixtures"
+  },
+  "appendableEventTypes": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "8e2c853ba29d75ed594fe689a8e61bac5a0a5977",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "4869beebedbcb00ec33b63a931692f47a103aa1df7068aec1c93996b6f32177e",
+    "change": "The append request lists only producer-writable event types. RUN_STARTED, RUN_FINISHED, RUN_ERROR, MODEL_CALL_COMPLETED, RUN_PARKED and STREAM_HEARTBEAT_EMITTED are recorded or streamed by the API and rejected on append; read and stream unions keep them.",
+    "generatedBy": "the six payload references removed from AppendRunEventsRequest in this maintained document; its events union in runs-api.generated.ts matches the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
   }
 }

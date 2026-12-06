@@ -13869,15 +13869,6 @@
                   "$ref": "#/components/schemas/StateDeltaPayload"
                 },
                 {
-                  "$ref": "#/components/schemas/RunStartedPayload"
-                },
-                {
-                  "$ref": "#/components/schemas/RunFinishedPayload"
-                },
-                {
-                  "$ref": "#/components/schemas/RunErrorPayload"
-                },
-                {
                   "$ref": "#/components/schemas/StepStartedPayload"
                 },
                 {
@@ -13920,16 +13911,7 @@
                   "$ref": "#/components/schemas/ChildRunStatusChangedPayload"
                 },
                 {
-                  "$ref": "#/components/schemas/ModelCallCompletedPayload"
-                },
-                {
-                  "$ref": "#/components/schemas/RunParkedPayload"
-                },
-                {
                   "$ref": "#/components/schemas/RunLogCapturedPayload"
-                },
-                {
-                  "$ref": "#/components/schemas/StreamHeartbeatEmittedPayload"
                 },
                 {
                   "$ref": "#/components/schemas/UrlCitedPayload"
