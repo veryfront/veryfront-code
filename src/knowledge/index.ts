@@ -23,6 +23,7 @@ export {
 
 import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
+import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
@@ -912,9 +913,13 @@ function toSearchableEntry(
   };
 }
 
-function getLookupTargetPath(lookupTarget: unknown): string | null {
+function getLookupTargetPath(lookupTarget: unknown, preserveRaw = false): string | null {
+  const targetPath = (path: string) => {
+    const normalized = validateKnowledgeLookupTargetPath(path);
+    return preserveRaw ? path : normalized;
+  };
   if (typeof lookupTarget === "string" && trimString(lookupTarget)) {
-    return validateKnowledgeLookupTargetPath(lookupTarget);
+    return targetPath(lookupTarget);
   }
   if (!lookupTarget || typeof lookupTarget !== "object" || arrayIsArray(lookupTarget)) {
     return null;
@@ -924,7 +929,7 @@ function getLookupTargetPath(lookupTarget: unknown): string | null {
   for (const key of ["path", "source", "id", "documentCode", "document_code"]) {
     const value = record[key];
     if (typeof value === "string" && trimString(value)) {
-      return validateKnowledgeLookupTargetPath(value);
+      return targetPath(value);
     }
   }
 
@@ -1414,6 +1419,13 @@ export function createSearchKnowledgeTool(
   const frameworkOwned = isFrameworkKnowledgeOptions(options);
   const { id = "search_knowledge", description, ...config } = options;
   const frameworkSearch = frameworkOwned && config.scope === true;
+  // Validate local semantics first, then snapshot the original selector shape.
+  if (frameworkOwned && config.scope !== undefined) {
+    normalizeProjectKnowledgeScopeSelector(config.scope);
+  }
+  const hostedScope = frameworkOwned && config.scope !== undefined
+    ? snapshotHostedKnowledgeSelector(config.scope)
+    : undefined;
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
@@ -1422,22 +1434,53 @@ export function createSearchKnowledgeTool(
         ? "Search authorized knowledge by path and frontmatter, and in Veryfront Cloud by document text. " +
           "A document-text match returns the matching passage. Use the opaque next cursor to continue."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
-    inputSchema: frameworkSearch
-      ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
+    inputSchema: frameworkSearch ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA : frameworkOwned
+      ? {
+        ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+        properties: {
+          ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA.properties,
+          query: {
+            type: "string",
+            maxLength: 4096,
+            description:
+              "Search query (at most 500 characters), or an exact-document query (at most 4096).",
+          },
+          lookup_target: {
+            type: "object",
+            additionalProperties: true,
+            description:
+              "Optional target such as { path } for retrieving a specific knowledge document.",
+          },
+        },
+      }
       : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
     execute: (input, context) => {
       if (frameworkSearch) validateBoundedFrameworkInput(input);
       const lookup = coerceSearchKnowledgeInput(input);
       // Only the framework's own tool may read a shared agent's source release.
-      const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
-      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
-      if (frameworkOwned && !config.projectDir && config.scope === true) {
+      if (frameworkOwned && !config.projectDir) {
         const hosted = getHostedKnowledgeLookupScope();
-        if (hosted) return hosted(lookup, config.scope, context?.abortSignal);
+        if (hosted) {
+          const path = lookup.cursor ? null : getLookupTargetPath(lookup.lookup_target, true);
+          return hosted(
+            {
+              ...lookup,
+              lookup_target: lookup.cursor
+                ? undefined
+                : path === null
+                ? lookup.lookup_target
+                : { path },
+            },
+            hostedScope,
+            context?.abortSignal,
+          );
+        }
         if (hosted === null) {
           throw new Error("Verified hosted knowledge binding is required");
         }
       }
+      const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
+      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
       return searchProjectKnowledge(lookup, config, context);
     },
   });
