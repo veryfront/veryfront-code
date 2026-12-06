@@ -1349,7 +1349,10 @@ describe("agent/agent-service-auth", () => {
         name: "persist_attachment",
         input: {},
       }],
-    }], { provider: "internal-dependency-fixture", only: "stream" });
+    }, { text: "Attachment persisted." }], {
+      provider: "internal-dependency-fixture",
+      only: "stream",
+    });
     const unregister = registerModelProvider("internal-dependency-fixture", () => model);
     try {
       const response = await createRuntimeAgentStreamResponse(
@@ -1359,7 +1362,7 @@ describe("agent/agent-service-auth", () => {
           model: "internal-dependency-fixture/test",
           system: "Persist attachment",
           skills: false,
-          maxSteps: 1,
+          maxSteps: 2,
           tools,
         }),
         {
