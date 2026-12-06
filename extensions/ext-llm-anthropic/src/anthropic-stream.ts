@@ -983,7 +983,10 @@ export async function* streamAnthropicCompatibleParts(
     usage = mergeUsage(usage, extractAnthropicUsage(record));
   };
 
-  const assertMessageDeltaSequence = (delta: Record<string, unknown> | undefined): void => {
+  const assertMessageDeltaSequence = (
+    delta: Record<string, unknown> | undefined,
+    record: Record<string, unknown>,
+  ): void => {
     if (
       !sawMessageStart || openContentBlocks.size > 0 ||
       reasoningBlocks.size > 0 || toolCalls.size > 0
@@ -992,11 +995,12 @@ export async function* streamAnthropicCompatibleParts(
       // Report truncation without parsing or dispatching the unfinished tool.
       if (
         sawMessageStart && !sawStopReason && !sawMessageStop && !sawDoneMarker &&
-        delta?.stop_reason === "max_tokens" && reasoningBlocks.size === 0 &&
+        delta && reasoningBlocks.size === 0 &&
         openContentBlocks.size > 0 &&
         [...openContentBlocks].every((index) => toolCalls.has(index))
       ) {
-        throw truncatedAnthropicOutput(providerLabel);
+        if (delta.stop_reason === "max_tokens") throw truncatedAnthropicOutput(providerLabel);
+        if (Object.keys(delta).length === 0 && readRecord(record.usage)) return;
       }
       throw invalidAnthropicStream(providerLabel, "message_delta was out of sequence");
     }
@@ -1087,7 +1091,7 @@ export async function* streamAnthropicCompatibleParts(
       mergeRecordUsage(record);
       return;
     }
-    assertMessageDeltaSequence(delta);
+    assertMessageDeltaSequence(delta, record);
     applyTrailingStopReason(delta);
     mergeRecordUsage(record);
   };
@@ -1745,7 +1749,7 @@ export async function* streamAnthropicCompatibleParts(
 
   function applyAnthropicMessageDelta(record: Record<string, unknown>): void {
     const delta = readRecord(record.delta);
-    assertMessageDeltaSequence(delta);
+    assertMessageDeltaSequence(delta, record);
     if (!delta) {
       throw invalidAnthropicStream(providerLabel, "message delta was malformed");
     }

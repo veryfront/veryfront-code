@@ -1168,26 +1168,55 @@ describe("ext-llm-anthropic/anthropic-stream", () => {
 
   it("classifies Vertex max_tokens with an open tool block without dispatching it", async () => {
     for (const partialJson of ['{"text":"truncated', '{"text":"complete"}']) {
+      for (const usageFirst of [false, true]) {
+        const parts: unknown[] = [];
+        const stream = streamFromText([
+          data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
+          data({
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "toolu_cut", name: "store_text", input: {} },
+          }),
+          data({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: partialJson },
+          }),
+          ...(usageFirst
+            ? [data({ type: "message_delta", delta: {}, usage: { output_tokens: 8 } })]
+            : []),
+          // Vertex omits content_block_stop when the tool exceeds max_tokens.
+          data({ type: "message_delta", delta: { stop_reason: "max_tokens" } }),
+          data({ type: "message_stop" }),
+        ].join(""));
+        await assertRejects(async () => {
+          for await (const part of streamAnthropicCompatibleParts(stream)) parts.push(part);
+        }, ProviderOutputTruncatedError);
+        assertEquals(parts.some((part) => (part as { type?: string }).type === "tool-call"), false);
+        assertEquals(stream.locked, false);
+      }
+    }
+  });
+
+  it("does not dispatch an open tool after usage without a truncation stop reason", async () => {
+    for (const stopReason of [undefined, "end_turn"]) {
       const parts: unknown[] = [];
       const stream = streamFromText([
         data({ type: "message_start", message: { usage: { input_tokens: 1 } } }),
         data({
           type: "content_block_start",
           index: 0,
-          content_block: { type: "tool_use", id: "toolu_cut", name: "store_text", input: {} },
+          content_block: { type: "tool_use", id: "toolu_open", name: "store_text", input: {} },
         }),
-        data({
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "input_json_delta", partial_json: partialJson },
-        }),
-        // Vertex omits content_block_stop when the tool exceeds max_tokens.
-        data({ type: "message_delta", delta: { stop_reason: "max_tokens" } }),
+        data({ type: "message_delta", delta: {}, usage: { output_tokens: 8 } }),
+        ...(stopReason
+          ? [data({ type: "message_delta", delta: { stop_reason: stopReason } })]
+          : []),
         data({ type: "message_stop" }),
       ].join(""));
       await assertRejects(async () => {
         for await (const part of streamAnthropicCompatibleParts(stream)) parts.push(part);
-      }, ProviderOutputTruncatedError);
+      }, ProviderStreamProtocolError);
       assertEquals(parts.some((part) => (part as { type?: string }).type === "tool-call"), false);
       assertEquals(stream.locked, false);
     }
