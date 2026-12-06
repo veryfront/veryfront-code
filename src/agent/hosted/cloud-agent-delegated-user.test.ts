@@ -332,6 +332,32 @@ describe("hosted runtime with a delegated user grant that carries deployments.pr
     assertEquals(offered.includes("veryfront__create_deployment"), false);
   });
 
+  it("offers the account admin tools only from the bound grant that carries them", async () => {
+    const admin = [
+      "account.members.role.update",
+      "account.members.remove",
+      "account.seats.update",
+      "account.budgets.read",
+      "account.budgets.update",
+    ];
+    const names = [
+      "veryfront__user_account_member_role_update",
+      "veryfront__user_account_member_remove",
+      "veryfront__user_account_seats_reduce",
+      "veryfront__user_account_budgets_list",
+      "veryfront__user_account_budget_update",
+    ];
+    // The dispatch grant is unbound and carries no phase 4 capability; the binding renewal adds them.
+    const { offered } = await offeredTools(["billing.read", "approvals.read"], [
+      "billing.read",
+      "approvals.read",
+      ...admin,
+    ]);
+    for (const name of names) assert(offered.includes(name), `${name}: ${offered.join(",")}`);
+    const { offered: unbound } = await offeredTools(["billing.read", "approvals.read"]);
+    for (const name of names) assertEquals(unbound.includes(name), false, name);
+  });
+
   it("keeps create_deployment for a grant without deployments.promote", async () => {
     const { offered } = await offeredTools(["projects.search", "approvals.read"]);
     assert(offered.includes("veryfront__create_deployment"), offered.join(","));

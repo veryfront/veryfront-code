@@ -25,6 +25,7 @@ import {
   readAppliedBody,
   readRefusalProblem,
   sendWrite,
+  statusWriteFailure,
   writeFailure,
 } from "./delegated-user-http.ts";
 
@@ -74,6 +75,14 @@ export const HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES = [
   "veryfront__user_agent_audience_update",
   "user_agent_unshare",
   "veryfront__user_agent_unshare",
+  "user_account_member_role_update",
+  "veryfront__user_account_member_role_update",
+  "user_account_member_remove",
+  "veryfront__user_account_member_remove",
+  "user_account_seats_reduce",
+  "veryfront__user_account_seats_reduce",
+  "user_account_budget_update",
+  "veryfront__user_account_budget_update",
 ] as const;
 
 /** Per-tool absolute caps for the run's stream watchdog, one per offered name. */
@@ -193,13 +202,21 @@ async function waitForApproval(
 }
 
 /** A change the API may hold for the person's approval card. */
-export type DelegatedApprovalRequest = {
-  method: "POST" | "PATCH" | "PUT";
-  /** The fixed API path, built from validated input. */
-  path: string;
-  /** Exactly the keys the API's guard for the capability admits. */
-  body: Record<string, unknown>;
-};
+export type DelegatedApprovalRequest =
+  | {
+    method: "POST" | "PATCH" | "PUT";
+    /** The fixed API path, built from validated input. */
+    path: string;
+    /** Exactly the keys the API's guard for the capability admits. */
+    body: Record<string, unknown>;
+  }
+  | {
+    /** A removal sends no body: the API opens no card for a `DELETE` that has one. */
+    method: "DELETE";
+    /** The fixed API path, with any query the API's guard requires. */
+    path: string;
+    body?: undefined;
+  };
 
 /**
  * How one action is named in what the model sees. With `target`
@@ -223,6 +240,15 @@ export type DelegatedApprovalDescription<Executed> = {
    * is false when the API ran it without a card.
    */
   executed: (body: unknown, approved: boolean) => Executed;
+  /**
+   * What the model is told when the API refuses the request (a 4xx other than
+   * the approval itself) before a card opens or when the approved action
+   * runs, from the refusal's status and problem `slug`. Undefined keeps the
+   * plain refusal. Never echo the API body.
+   */
+  refused?: (refusal: { status: number; slug: string | undefined; approved: boolean }) =>
+    | string
+    | undefined;
 };
 
 /** The call the request belongs to. */
@@ -265,6 +291,13 @@ function approvalOutcome<Executed>(
       return describe.executed(ownValue(outcome.result, "body"), true);
     }
     if (typeof httpStatus === "number" && httpStatus >= 400 && httpStatus <= 499) {
+      const slug = ownValue(ownValue(outcome.result, "body"), "slug");
+      const known = describe.refused?.({
+        status: httpStatus,
+        slug: typeof slug === "string" ? slug : undefined,
+        approved: true,
+      });
+      if (known !== undefined) throw new Error(known);
       throw checkFirstFailure(
         `The person approved ${action}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not ${done}.`,
       );
@@ -324,13 +357,32 @@ export async function callWithApproval<Executed>(
     // Veryfront ran it without a card.
     return describe.executed(await readAppliedBody(response, abortSignal), false);
   }
-  if (status !== 403) throw await writeFailure(response, abortSignal);
+  if (status !== 403) {
+    if (describe.refused === undefined || status < 400 || status > 499) {
+      throw await writeFailure(response, abortSignal);
+    }
+    const slug = ownValue(await readRefusalProblem(response, abortSignal), "slug");
+    const known = describe.refused({
+      status,
+      slug: typeof slug === "string" ? slug : undefined,
+      approved: false,
+    });
+    if (known !== undefined) throw new Error(known);
+    throw statusWriteFailure(status);
+  }
   const problem = await readRefusalProblem(response, abortSignal);
   const approvalId = ownValue(problem, "approval_id");
   if (
     ownValue(problem, "slug") !== APPROVAL_REQUIRED_SLUG || typeof approvalId !== "string" ||
     !UUID_PATTERN.test(approvalId)
   ) {
+    const slug = ownValue(problem, "slug");
+    const known = describe.refused?.({
+      status,
+      slug: typeof slug === "string" ? slug : undefined,
+      approved: false,
+    });
+    if (known !== undefined) throw new Error(known);
     throw forbiddenWriteFailure(problem);
   }
   const outcome = await waitForApproval(

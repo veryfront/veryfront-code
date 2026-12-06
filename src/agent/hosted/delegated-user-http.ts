@@ -129,6 +129,11 @@ export async function writeFailure(
     return forbiddenWriteFailure(await readRefusalProblem(response, abortSignal));
   }
   cancelWithoutWaiting(response);
+  return statusWriteFailure(status);
+}
+
+/** A failed change other than a 403, from its status alone. */
+export function statusWriteFailure(status: number): Error {
   if (status === 401) {
     return new Error(
       "The agent can no longer act for the person in this chat (401). Nothing changed.",
@@ -152,12 +157,15 @@ export async function writeFailure(
   );
 }
 
-/** Send one JSON change as the person and return the API's answer, whatever its status. */
+/**
+ * Send one JSON change, or a body-less `DELETE`, as the person and return the
+ * API's answer, whatever its status.
+ */
 export async function sendWrite(
   api: HostedDelegatedUserApi,
   path: string,
-  method: "POST" | "PATCH" | "PUT",
-  body: Record<string, unknown>,
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
+  body: Record<string, unknown> | undefined,
   context: ToolExecutionContext | undefined,
   idempotencyKey?: string,
   toolCallId?: string,

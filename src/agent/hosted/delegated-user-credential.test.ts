@@ -1020,17 +1020,24 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
     );
   });
 
-  it("sends only POST, PATCH or PUT, and only a body that serializes to JSON", async () => {
+  it("sends only POST, PATCH, PUT or DELETE, and only a body that serializes to JSON", async () => {
     const api = recordingFetch(() => Response.json({}));
     const client = createHostedDelegatedUserApiClient(boundRequest(), {
       apiBaseUrl: API_URL,
       fetch: api.fetch,
     })!;
-    for (const method of ["DELETE", "GET", "post", "put", undefined]) {
+    for (const method of ["GET", "post", "put", "delete", undefined]) {
       await assertRejects(
         () => client.sendJson("/projects", { method: method as "POST", body: {} }),
         TypeError,
-        "POST, PATCH or PUT",
+        "POST, PATCH, PUT or DELETE",
+      );
+    }
+    for (const body of [{}, null, "", 0]) {
+      await assertRejects(
+        () => client.sendJson("/accounts/a/members/m", { method: "DELETE", body }),
+        TypeError,
+        "DELETE sends no body",
       );
     }
     const cyclic: Record<string, unknown> = {};
@@ -1043,6 +1050,41 @@ describe("agent/hosted/delegated-user-credential JSON writes and capabilities", 
       );
     }
     assertEquals(api.calls.length, 0);
+  });
+
+  it("sends a DELETE without a body or a content type, keeping its headers across the 401 retry", async () => {
+    const api = recordingFetch((call) => {
+      if (call.url.endsWith("/renew")) return Response.json({ token: RENEWED_TOKEN });
+      return call.headers.get("authorization") === `Bearer ${RENEWED_TOKEN}`
+        ? Response.json({ ok: true })
+        : Response.json({}, { status: 401 });
+    });
+    const client = createHostedDelegatedUserApiClient(boundRequest(), {
+      apiBaseUrl: API_URL,
+      fetch: api.fetch,
+    })!;
+    const response = await client.sendJson(
+      "/accounts/a/members/m?require_project_lead_reassignment=true",
+      { method: "DELETE", body: undefined, idempotencyKey: "key-1", toolCallId: "call_1" },
+    );
+    assertEquals(response.status, 200);
+    const deletes = api.calls.filter((call) => call.method === "DELETE");
+    assertEquals(
+      deletes.map((call) => [
+        call.url,
+        call.headers.get("content-type"),
+        call.body,
+        call.headers.get("idempotency-key"),
+        call.headers.get("x-veryfront-tool-call-id"),
+      ]),
+      Array.from({ length: 2 }, () => [
+        `${API_URL}/accounts/a/members/m?require_project_lead_reassignment=true`,
+        null,
+        undefined,
+        "key-1",
+        "call_1",
+      ]),
+    );
   });
 
   it("sends a PUT with its JSON body, as an audience save needs", async () => {
