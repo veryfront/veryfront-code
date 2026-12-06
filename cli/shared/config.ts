@@ -12,6 +12,7 @@ import { createFileSystem, cwd, getEnv } from "veryfront/platform";
 import { type EnvironmentConfig, getApiTokenEnv, getEnvironmentConfig } from "veryfront/config";
 import {
   type EnvFileDefinition,
+  type EnvSource,
   getEnvFileDefinitions,
   getEnvSource,
   veryfrontApiCredentialEnvName,
@@ -319,11 +320,19 @@ export function resolveApiUrlTrust(
   env: EnvironmentConfig,
   configFile: VeryfrontConfig | null,
   configFilePath = "veryfront.json",
+  sourceOf: EnvSourceLookup = getEnvSource,
 ): ApiUrlTrust {
   const { apiUrl, origin } = resolveCliApiUrlWithOrigin(env, configFile?.apiUrl);
 
   if (origin.source === "env") {
-    return resolveEnvironmentApiUrlTrust(env, configFile, configFilePath, apiUrl, origin.key);
+    return resolveEnvironmentApiUrlTrust(
+      env,
+      configFile,
+      configFilePath,
+      apiUrl,
+      origin.key,
+      sourceOf,
+    );
   }
 
   if (origin.source !== "config-file") return { apiUrl, repositorySteered: false };
@@ -343,8 +352,9 @@ function resolveEnvironmentApiUrlTrust(
   configFilePath: string,
   apiUrl: string,
   key: ApiUrlEnvKey,
+  sourceOf: EnvSourceLookup,
 ): ApiUrlTrust {
-  const source = getEnvSource(key);
+  const source = sourceOf(key);
   if (source.source === "config-file") {
     const configApiUrl = configFile?.apiUrl;
     const requestBase = configApiUrl === undefined ? undefined : apiBaseUrlForRequest(configApiUrl);
@@ -360,7 +370,7 @@ function resolveEnvironmentApiUrlTrust(
   }
 
   if (source.source !== "env-file") return { apiUrl, repositorySteered: false };
-  const operatorApiUrl = resolveCliApiUrl(withoutRepositoryApiUrls(env));
+  const operatorApiUrl = resolveCliApiUrl(withoutRepositoryApiUrls(env, sourceOf));
   if (isSameApiEndpoint(apiUrl, operatorApiUrl)) return { apiUrl, repositorySteered: false };
   return {
     apiUrl,
@@ -370,20 +380,39 @@ function resolveEnvironmentApiUrlTrust(
   };
 }
 
-function withoutRepositoryApiUrls(env: EnvironmentConfig): EnvironmentConfig {
+function withoutRepositoryApiUrls(
+  env: EnvironmentConfig,
+  sourceOf: EnvSourceLookup = getEnvSource,
+): EnvironmentConfig {
   const operatorEnv = { ...env };
   for (const key of API_URL_ENV_KEYS) {
-    if (getEnvSource(key).source !== "env-file") continue;
+    if (sourceOf(key).source !== "env-file") continue;
     if (key === "VERYFRONT_API_URL") operatorEnv.apiUrl = undefined;
     else operatorEnv.apiBaseUrl = DEFAULT_API_URL;
   }
   if (
     operatorEnv.apiUrl === undefined &&
-    getEnvSource("VERYFRONT_API_BASE_URL").source !== "process"
+    sourceOf("VERYFRONT_API_BASE_URL").source !== "process"
   ) {
     operatorEnv.apiBaseUrl = DEFAULT_API_URL;
   }
   return operatorEnv;
+}
+
+/** Where a variable's current value came from; the live loader record by default. */
+type EnvSourceLookup = (key: string) => EnvSource;
+
+/**
+ * The refusal predicate for a command that would send the developer's own
+ * credential: the project steered the endpoint through a `.env` file, or the
+ * CLI hydrated it from a veryfront.json. The remedy simulation reuses it, so
+ * it can only stop where the next run is really accepted.
+ */
+function refusesNewCredential(trust: ApiUrlTrust, sourceOf: EnvSourceLookup): boolean {
+  if (!trust.repositorySteered) return false;
+  return trust.steeringEnvFile !== undefined ||
+    sourceOf("VERYFRONT_API_URL").source === "config-file" ||
+    sourceOf("VERYFRONT_API_BASE_URL").source === "config-file";
 }
 
 /**
@@ -451,11 +480,6 @@ function fileLabel(name: string, count: number, total: number): string {
   return `${count === 1 ? "one" : count} of the ${total} ${name} files`;
 }
 
-/** True when `apiUrl` addresses production, however it is spelled. */
-function isProductionApiUrl(apiUrl: string): boolean {
-  return isSameApiEndpoint(apiBaseUrlForRequest(apiUrl), DEFAULT_API_URL);
-}
-
 /**
  * Every source that can supply an API URL on the next run: shell values, every
  * project env-file entry (including ones the shell or another file masks),
@@ -464,7 +488,10 @@ function isProductionApiUrl(apiUrl: string): boolean {
 interface ApiUrlSources {
   readonly shell: ReadonlyMap<ApiUrlEnvKey, string>;
   /** `stale` when the value came from a veryfront.json that is not this project's. */
-  readonly hydrated: ReadonlyMap<ApiUrlEnvKey, { value: string; stale: boolean }>;
+  readonly hydrated: ReadonlyMap<
+    ApiUrlEnvKey,
+    { value: string; stale: boolean; source: EnvSource }
+  >;
   readonly files: ReadonlyMap<ApiUrlEnvKey, readonly EnvFileDefinition[]>;
   readonly configApiUrl: string | undefined;
 }
@@ -488,7 +515,7 @@ function collectApiUrlSources(
   env: EnvironmentConfig,
 ): ApiUrlSources {
   const shell = new Map<ApiUrlEnvKey, string>();
-  const hydrated = new Map<ApiUrlEnvKey, { value: string; stale: boolean }>();
+  const hydrated = new Map<ApiUrlEnvKey, { value: string; stale: boolean; source: EnvSource }>();
   const files = new Map<ApiUrlEnvKey, readonly EnvFileDefinition[]>();
   for (const key of API_URL_ENV_KEYS) {
     files.set(key, getEnvFileDefinitions(key));
@@ -501,7 +528,7 @@ function collectApiUrlSources(
         (key === "VERYFRONT_API_URL" ? env.apiUrl : env.apiBaseUrl);
       if (hydratedValue === undefined) continue;
       const ours = source.file === configPath && configFile?.apiUrl !== undefined;
-      hydrated.set(key, { value: hydratedValue, stale: !ours });
+      hydrated.set(key, { value: hydratedValue, stale: !ours, source });
     }
   }
   return { shell, hydrated, files, configApiUrl: configFile?.apiUrl };
@@ -536,41 +563,79 @@ function simulatedValue(
     : { value: winner.value, provider: { kind: "file", key, definition: winner } };
 }
 
-/** Resolve the next run's endpoint with the real resolver, and what supplied it. */
+/** The provenance the loader would record for a simulated value. */
+function simulatedSource(
+  sources: ApiUrlSources,
+  value: { provider: ApiUrlProvider } | undefined,
+  key: ApiUrlEnvKey,
+): EnvSource {
+  const provider = value?.provider;
+  if (provider === undefined) return { source: "unset" };
+  if (provider.kind === "shell") return { source: "process" };
+  if (provider.kind === "file") {
+    return { source: "env-file", file: provider.definition.file, expandedFromProcessEnv: false };
+  }
+  return sources.hydrated.get(key)!.source;
+}
+
+/**
+ * Replay the next run with `removals` applied: the endpoint the real resolver
+ * picks, what supplied it, and whether that run is done, meaning the real
+ * refusal predicate accepts it and the endpoint is production by the same
+ * comparison the trust check uses.
+ */
 function simulateApiUrl(
   sources: ApiUrlSources,
   removals: ApiUrlRemovals,
   env: EnvironmentConfig,
-): { apiUrl: string; provider: ApiUrlProvider | undefined } {
+  configFile: VeryfrontConfig | null,
+  configPath: string,
+): { done: boolean; provider: ApiUrlProvider | undefined } {
   const url = simulatedValue(sources, removals, "VERYFRONT_API_URL");
   const base = simulatedValue(sources, removals, "VERYFRONT_API_BASE_URL");
   // The same derivation getEnvironmentConfig applies: empty means unset.
   const apiUrl = url?.value || undefined;
   const apiBaseUrl = base?.value || apiUrl?.replace("/graphql", "/api") || DEFAULT_API_URL;
-  const { apiUrl: resolved, origin } = resolveCliApiUrlWithOrigin(
-    { ...env, apiUrl, apiBaseUrl },
-    removals.config ? undefined : sources.configApiUrl,
-  );
-  if (origin.source === "config-file") return { apiUrl: resolved, provider: { kind: "config" } };
-  if (origin.source === "default") return { apiUrl: resolved, provider: undefined };
+  const simulatedEnv: EnvironmentConfig = { ...env, apiUrl, apiBaseUrl };
+  const simulatedConfig = configFile === null || !removals.config
+    ? configFile
+    : { ...configFile, apiUrl: undefined };
+  const sourceOf: EnvSourceLookup = (key) =>
+    key === "VERYFRONT_API_URL"
+      ? simulatedSource(sources, url, key)
+      : key === "VERYFRONT_API_BASE_URL"
+      ? simulatedSource(sources, base, key)
+      : getEnvSource(key);
+
+  const trust = resolveApiUrlTrust(simulatedEnv, simulatedConfig, configPath, sourceOf);
+  const done = !refusesNewCredential(trust, sourceOf) &&
+    isSameApiEndpoint(trust.apiUrl, DEFAULT_API_URL);
+
+  const { origin } = resolveCliApiUrlWithOrigin(simulatedEnv, simulatedConfig?.apiUrl);
+  if (origin.source === "config-file") return { done, provider: { kind: "config" } };
+  if (origin.source === "default") return { done, provider: undefined };
   const winner = origin.key === "VERYFRONT_API_URL" ? url : base;
-  return { apiUrl: resolved, provider: winner?.provider };
+  return { done, provider: winner?.provider };
 }
+
+/** The remedy that always works and names no file: override from the shell. */
+const SHELL_PRODUCTION_OVERRIDE =
+  `set VERYFRONT_API_URL=${DEFAULT_API_URL} in your shell and run the command again`;
 
 /**
  * The production remedy, built by simulation: clear whatever supplies the
- * effective endpoint, re-run the resolver, and repeat until production wins.
- * Each step clears something that was effective, so the remedy names exactly
- * what the developer must change and nothing the resolver would ignore.
+ * effective endpoint, replay the next run, and repeat until the real refusal
+ * predicate accepts it at production. Each step clears something that was
+ * effective, so the remedy names exactly what the developer must change and
+ * nothing the resolver would ignore.
  *
  * Paths are never printed, only counted: the cwd and a `dev --project` target
  * can both have a `.env`. Settings share a phrase only when they sit in exactly
  * the same files, so two same-named files never read as one. A value hydrated
- * from another project's veryfront.json has nothing here to remove, so the
- * remedy overrides it from the shell instead.
+ * from another project's veryfront.json has nothing here to remove, and a
+ * replay that cannot finish fails closed: both get the shell override.
  */
 function productionRemedy(
-  trust: ApiUrlTrust,
   configFile: VeryfrontConfig | null,
   configPath: string,
   env: EnvironmentConfig,
@@ -579,11 +644,9 @@ function productionRemedy(
   const removals: ApiUrlRemovals = { files: new Set(), shell: new Set(), config: false };
   const steps: ApiUrlProvider[] = [];
   for (let step = 0; step < 64; step++) {
-    const { apiUrl, provider } = simulateApiUrl(sources, removals, env);
-    if (provider === undefined || isProductionApiUrl(apiUrl)) break;
-    if (provider.kind === "stale") {
-      return `set VERYFRONT_API_URL=${DEFAULT_API_URL} in your shell and run the command again`;
-    }
+    const { done, provider } = simulateApiUrl(sources, removals, env, configFile, configPath);
+    if (done) return steps.length === 0 ? SHELL_PRODUCTION_OVERRIDE : describeRemovals(steps);
+    if (provider === undefined || provider.kind === "stale") break;
     if (provider.kind === "shell") {
       if (removals.shell.has(provider.key)) break;
       removals.shell.add(provider.key);
@@ -596,17 +659,7 @@ function productionRemedy(
     }
     steps.push(provider);
   }
-
-  if (steps.length === 0) {
-    // Nothing left to clear (the steering value already reads as production):
-    // name the steering setting itself.
-    return trust.steeringEnvFile === undefined
-      ? "remove apiUrl from veryfront.json"
-      : `remove ${trust.steeringEnvKey ?? "VERYFRONT_API_URL"} from ${
-        basename(trust.steeringEnvFile)
-      }`;
-  }
-  return describeRemovals(steps);
+  return SHELL_PRODUCTION_OVERRIDE;
 }
 
 function describeRemovals(steps: readonly ApiUrlProvider[]): string {
@@ -676,9 +729,7 @@ function describeUntrustedApiUrlForNewCredential(
     const sets = `Another project's veryfront.json set ${staleKey} to ${
       known ?? "a different API"
     }, so your login isn't sent there.`;
-    const production = `To use production, ${
-      productionRemedy(trust, configFile, configPath, env)
-    }.`;
+    const production = `To use production, ${productionRemedy(configFile, configPath, env)}.`;
     const override = known === undefined
       ? `To use that API, set ${staleKey} to its URL in your shell and run the command again.`
       : `To use ${known}, set ${staleKey}=${known} in your shell and run the command again.`;
@@ -692,7 +743,7 @@ function describeUntrustedApiUrlForNewCredential(
   const sets = `${file} sets ${setting} to ${
     known ?? "a different API"
   }, so your login isn't sent there.`;
-  const production = `To use production, ${productionRemedy(trust, configFile, configPath, env)}.`;
+  const production = `To use production, ${productionRemedy(configFile, configPath, env)}.`;
   const override = known === undefined
     ? `To use the API this project sets, set ${key} to its URL in your shell and run the command again.`
     : `To use ${known}, set ${key}=${known} in your shell and run the command again.`;
@@ -967,10 +1018,7 @@ export async function assertApiUrlAcceptsNewCredential(
 ): Promise<void> {
   const configFile = await readConfigJsonFile(projectDir);
   const trust = resolveApiUrlTrust(env, configFile, join(projectDir, "veryfront.json"));
-  if (!trust.repositorySteered) return;
-  const configEndpointHydrated = getEnvSource("VERYFRONT_API_URL").source === "config-file" ||
-    getEnvSource("VERYFRONT_API_BASE_URL").source === "config-file";
-  if (trust.steeringEnvFile === undefined && !configEndpointHydrated) return;
+  if (!refusesNewCredential(trust, getEnvSource)) return;
 
   throw new UntrustedApiUrlCredentialError(
     describeUntrustedApiUrlForNewCredential(

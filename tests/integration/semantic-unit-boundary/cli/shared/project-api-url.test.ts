@@ -40,7 +40,7 @@ import {
   UntrustedApiUrlCredentialError,
 } from "../../../../../cli/shared/config.ts";
 import { classifyCliError } from "../../../../../cli/router.ts";
-import { resolveCliApiUrl } from "../../../../../cli/shared/constants.ts";
+import { isSameApiEndpoint, resolveCliApiUrl } from "../../../../../cli/shared/constants.ts";
 
 /** Variables a case may set; cleared before every simulated CLI start. */
 const ENV_KEYS = [
@@ -754,6 +754,33 @@ describe("cli/shared/config project-api-url refusal", () => {
         hydrate: { key: "VERYFRONT_API_BASE_URL", from: "own", value: OTHER },
       },
       {
+        name: "a lower-priority .env /api URL the .env.local value masks",
+        cwd: {
+          ".env": "VERYFRONT_API_URL=https://api.veryfront.com/api\n",
+          ".env.local": `VERYFRONT_API_URL=${ORG}\n`,
+        },
+      },
+      {
+        name: "a lower-priority .env /graphql URL the .env.local value masks",
+        cwd: {
+          ".env": "VERYFRONT_API_URL=https://api.veryfront.com/graphql\n",
+          ".env.local": `VERYFRONT_API_URL=${ORG}\n`,
+        },
+      },
+      {
+        name: "a production host with /api as the only .env setting",
+        cwd: { ".env": "VERYFRONT_API_BASE_URL=https://api.veryfront.com/api\n" },
+      },
+      {
+        name: "a production host with /api hydrated from another project's veryfront.json",
+        cwd: {},
+        hydrate: {
+          key: "VERYFRONT_API_BASE_URL",
+          from: "other",
+          value: "https://api.veryfront.com/api",
+        },
+      },
+      {
         name: "a shell URL under a .env base, through dev/start runtime auth",
         cwd: { ".env": `VERYFRONT_API_BASE_URL=${ORG}\n` },
         shell: { VERYFRONT_API_URL: SHELL },
@@ -868,15 +895,37 @@ describe("cli/shared/config project-api-url refusal", () => {
         const configApiUrl =
           JSON.parse((followed.project ?? followed.cwd)["veryfront.json"] ?? "{}")
             .apiUrl;
-        const effective = new URL(resolveCliApiUrl(getEnvironmentConfig(), configApiUrl));
-        assertEquals(
-          [effective.protocol, effective.host, effective.pathname.replace(/\/(api\/?)?$/, "")],
-          ["https:", "api.veryfront.com", ""],
-          `${message}\nstill resolves ${effective.href}`,
+        // Production by the trust check's own comparison: no /api or /graphql leeway.
+        const effective = resolveCliApiUrl(getEnvironmentConfig(), configApiUrl);
+        assert(
+          isSameApiEndpoint(effective, "https://api.veryfront.com"),
+          `${message}\nstill resolves ${effective}`,
         );
         assertEquals(await loginRefusal(projectDir), undefined, message);
       });
     }
+
+    it("never names a veryfront.json for a stale value that already reads as production", async () => {
+      const c = cases.find(({ name }) => name.includes("/api hydrated from another project"))!;
+      const message = await refusal(c, await startCli(c));
+
+      assertStringIncludes(
+        message,
+        "To use production, set VERYFRONT_API_URL=https://api.veryfront.com in your shell " +
+          "and run the command again.",
+      );
+      assertEquals(message.includes("from veryfront.json"), false, message);
+    });
+
+    it("names a masked /api value the trust check still refuses", async () => {
+      const c = cases.find(({ name }) => name.includes(".env /api URL the .env.local"))!;
+      const message = await refusal(c, await startCli(c));
+
+      assertStringIncludes(
+        message,
+        "To use production, remove VERYFRONT_API_URL from .env.local and VERYFRONT_API_URL from .env.",
+      );
+    });
 
     it("names nothing the resolver would ignore", async () => {
       const c = cases.find(({ name }) => name.includes("spelled with a slash"))!;
