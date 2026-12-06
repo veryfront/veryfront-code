@@ -19,7 +19,8 @@ import {
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
-import { defineError, retryWithBackoff, VeryfrontError } from "#veryfront/errors";
+import { defineError, retryWithBackoff, TIMEOUT_ERROR } from "#veryfront/errors";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { getActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
@@ -56,11 +57,18 @@ import {
   isValidIntegrationApiToken as isValidApiToken,
   readBoundedResponseJson,
 } from "./integration-transport.ts";
-import { readIntegrationFailureCondition as readRemoteFailureCondition } from "./integration-condition.ts";
+import {
+  readIntegrationFailureCondition as readRemoteFailureCondition,
+  readIntegrationHttpProblem,
+} from "./integration-condition.ts";
 
 import type { ToolDefinition, ToolDiscoveryMetadata, ToolExecutionContext } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { isIntegrationAuthenticationActionResult } from "#veryfront/tool/result.ts";
+import {
+  isWorkflowToolStepContext,
+  WORKFLOW_TOOL_CALL_REFUSED_SLUG,
+} from "#veryfront/tool/workflow-step-context.ts";
 import {
   INTEGRATION_REQUEST_TIMEOUT_MS,
   INTEGRATION_TOOL_LIST_RETRY_DELAY_MS,
@@ -101,8 +109,20 @@ const INTEGRATION_TOOL_LIST_REQUEST_FAILED = defineError({
   suggestion: "Check the integration API base URL and credential, then retry",
 });
 
+/** A workflow tool step's integration call that did not return a result. */
+const INTEGRATION_TOOL_CALL_REFUSED = defineError({
+  slug: WORKFLOW_TOOL_CALL_REFUSED_SLUG,
+  category: "RUNTIME",
+  status: 422,
+  title: "Integration tool call refused",
+  suggestion:
+    "Check that the integration is connected and the project may use the tool, then retry the run",
+});
+
 interface RemoteIntegrationExecutionContext {
   readonly hasExplicitCredential: boolean;
+  /** Set by workflow tool steps: a refused call throws instead of returning an error result. */
+  readonly throwOnRefusal: boolean;
   readonly authToken: unknown;
   readonly projectSlug: unknown;
   readonly runId: unknown;
@@ -141,6 +161,7 @@ const requestIntegrationToolDiscoveryScopes = new WeakMap<
 const utf8Encoder = new TextEncoder();
 const EMPTY_REMOTE_INTEGRATION_CONTEXT: RemoteIntegrationExecutionContext = Object.freeze({
   hasExplicitCredential: false,
+  throwOnRefusal: false,
   authToken: undefined,
   projectSlug: undefined,
   runId: undefined,
@@ -218,6 +239,8 @@ function snapshotToolExecutionContext(
 
     return Object.freeze({
       hasExplicitCredential: authToken.present,
+      // Executor-owned: a `workflowStep` field in application context never sets it.
+      throwOnRefusal: isWorkflowToolStepContext(context),
       authToken: authToken.value,
       projectSlug: projectSlug.value,
       runId: runIdBinds.value === false ? undefined : runId.value,
@@ -603,11 +626,9 @@ async function fetchToolList(
  * response validation errors and request timeouts are not retried.
  */
 function isTransientToolListFailure(err: unknown): boolean {
-  if (
-    err instanceof VeryfrontError &&
-    err.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug
-  ) {
-    return typeof err.status === "number" && err.status >= 500;
+  const failure = snapshotVeryfrontError(err);
+  if (failure?.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug) {
+    return failure.status >= 500;
   }
   return err instanceof TypeError && !(err instanceof InvalidResponseBodyError);
 }
@@ -631,11 +652,11 @@ async function discoverRemoteIntegrationToolCatalog(
     // running on a `veryfront login` session — is rejected with 400. That is
     // the expected state for a project with no integrations, not a failure the
     // developer can act on, so it must not surface as an error.
+    const failure = snapshotVeryfrontError(err);
     if (
       projectSlug === undefined &&
-      err instanceof VeryfrontError &&
-      err.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug &&
-      err.status === 400
+      failure?.slug === INTEGRATION_TOOL_LIST_REQUEST_FAILED.slug &&
+      failure.status === 400
     ) {
       logger.debug("Skipped remote integration tools: no project scope for this runtime", {
         error,
@@ -735,6 +756,166 @@ function decodeRemoteToolResult(result: BoundedJsonValue): unknown {
   return result;
 }
 
+/** A string property with visible text, trimmed. */
+function readNonBlankText(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" && privateTextTrim(value).length > 0
+    ? privateTextTrim(value)
+    : undefined;
+}
+
+/**
+ * The reason a refused call gives, from validated identity fields only. The message
+ * is stored in run state, and provider or API text can carry secrets or customer data.
+ * A slug comes from the call's validated `_meta.condition`, or from the API's own
+ * non-2xx Problem body; a tool error's content is the provider's and never names one.
+ */
+function readSafeRefusalReason(
+  provenance: { httpStatus?: number; conditionSlug?: string; apiProblem?: unknown },
+): string {
+  const slug = provenance.conditionSlug ??
+    (provenance.httpStatus !== undefined
+      ? readIntegrationHttpProblem(provenance.apiProblem)?.slug
+      : undefined);
+  if (slug !== undefined) return `the integration answered ${slug}`;
+  return provenance.httpStatus !== undefined
+    ? `the API answered ${provenance.httpStatus}`
+    : "the integration returned an error";
+}
+
+type AuthenticationRefusal = "connect" | "reconnect";
+
+/** The connect state one payload reports: its error code, or a connect URL under any code. */
+function readAuthenticationRefusal(payload: unknown): AuthenticationRefusal | undefined {
+  // The code alone decides, even when the action metadata is incomplete: its
+  // message can still carry the single-use connect URL.
+  if (!isRecord(payload)) return undefined;
+  if (payload.error === "reconnect_required") return "reconnect";
+  if (payload.error === "authentication_required") return "connect";
+  return readNonBlankText(payload, "connectUrl") !== undefined ||
+      readNonBlankText(payload, "connect_url") !== undefined
+    ? "connect"
+    : undefined;
+}
+
+/**
+ * The connect state a refused call reports, read from the payloads as the API sent
+ * them. Decoding rewrites `error` to a validated condition's slug, so the decoded
+ * result alone can hide an authentication refusal.
+ */
+function readRawAuthenticationRefusal(payloads: unknown[]): AuthenticationRefusal | undefined {
+  let refusal: AuthenticationRefusal | undefined;
+  for (const payload of payloads) {
+    const candidate = readAuthenticationRefusal(payload);
+    if (candidate === "reconnect") return candidate;
+    refusal ??= candidate;
+  }
+  return refusal;
+}
+
+/** Every payload an MCP tool error can carry an authentication action in. */
+function rawToolErrorPayloads(result: Record<string, unknown>, decoded: unknown): unknown[] {
+  const payloads: unknown[] = [decoded, result, result.structuredContent];
+  if (!Array.isArray(result.content)) return payloads;
+  payloads.push(parseJsonText(joinCallToolText(result.content)));
+  for (const item of result.content) {
+    if (isRecord(item) && typeof item.text === "string") payloads.push(parseJsonText(item.text));
+  }
+  return payloads;
+}
+
+/** A status the workflow step retry policy treats as transient. */
+function isTransientStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status === 500 ||
+    status === 502 || status === 503 || status === 504;
+}
+
+/** The reported status when the step retry policy never retries it, else 401 or 422. */
+function nonRetryableRefusalStatus(
+  reportedStatus: number | undefined,
+  authentication: AuthenticationRefusal | undefined,
+): number {
+  if (reportedStatus !== undefined && !isTransientStatus(reportedStatus)) {
+    return reportedStatus;
+  }
+  return authentication === undefined ? 422 : 401;
+}
+
+/**
+ * Agents read a refused call's error result as the tool output. A workflow tool
+ * step has no model to read it, so the call throws with the reason instead.
+ */
+async function refuseIntegrationToolCall(
+  integration: string,
+  toolId: string,
+  result: unknown,
+  context: RemoteIntegrationExecutionContext,
+  /** Where the status may come from: the API's own HTTP refusal, or the call's
+   * `_meta.condition` after validation. A payload's own fields never set it.
+   * `apiProblem` is the API's own non-2xx body, parsed. `rawPayloads` are the
+   * payloads as the API sent them, before decoding. */
+  provenance: {
+    httpStatus?: number;
+    conditionStatus?: number;
+    conditionSlug?: string;
+    apiProblem?: unknown;
+    rawPayloads?: unknown[];
+  } = {},
+): Promise<unknown> {
+  if (!context.throwOnRefusal) return result;
+  // The connector catalog loads only when a refusal is formatted, never on agent startup.
+  const { integrationDisplayName } = await import("./unconnected.ts");
+  const displayName = integrationDisplayName(integration);
+  // A workflow run has no chat to show a connect card. Its connect URL is a single-use
+  // handoff, and the message is persisted in run state, so neither the URL nor the
+  // provider's text (which can carry it) reaches the error.
+  const authentication = readRawAuthenticationRefusal([
+    result,
+    ...(provenance.rawPayloads ?? []),
+  ]);
+  const reportedStatus = provenance.httpStatus ?? provenance.conditionStatus;
+  let reason: string;
+  if (authentication === "reconnect") {
+    reason = `${displayName} needs to be reconnected for this project. ` +
+      "Reconnect it in Veryfront Studio, then retry the run.";
+  } else if (authentication === "connect") {
+    reason = `${displayName} is not connected for this project. ` +
+      "Connect it in Veryfront Studio, then retry the run.";
+  } else {
+    reason = readSafeRefusalReason(provenance);
+    const { httpStatus } = provenance;
+    if (httpStatus !== undefined && isTransientStatus(httpStatus)) {
+      const answered = reason === `the API answered ${httpStatus}` ? "" : `HTTP ${httpStatus}; `;
+      reason += ` (${answered}the call was sent and may have run, so it is not retried ` +
+        "automatically)";
+    }
+  }
+  // The request was dispatched before any refusal came back, so the tool may have
+  // run: neither the API's HTTP status nor a typed condition's (which is never
+  // permission to replay a write) may reach the step retry policy as transient.
+  throw INTEGRATION_TOOL_CALL_REFUSED.create({
+    message: `${displayName} refused ${toolId} for this workflow run: ${reason}`,
+    status: nonRetryableRefusalStatus(reportedStatus, authentication),
+  });
+}
+
+/**
+ * How to restore the credential that owns a call made without a usable token. Only
+ * a call with no explicit or request-scoped credential falls back to the
+ * environment or a stored login, so only that call is told to set them.
+ */
+function missingApiTokenGuidance(context: RemoteIntegrationExecutionContext): string {
+  if (context.hasExplicitCredential) {
+    return "the Veryfront API token this run was started with is missing or invalid. " +
+      "Restore or reauthenticate that project credential, then retry the run.";
+  }
+  if (getRuntimeRequestContext() || getEnvironmentConfig().proxyMode) {
+    return "the request that started this run carried no valid Veryfront API token. " +
+      "Send the request again with a valid project token.";
+  }
+  return "no Veryfront API token. Set VERYFRONT_API_KEY or run `veryfront login`.";
+}
+
 async function callRemoteTool(
   baseUrl: string,
   token: string,
@@ -744,6 +925,7 @@ async function callRemoteTool(
   context: RemoteIntegrationExecutionContext,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
+  let dispatched = false;
   try {
     const serializedBody = serializeCallRequest(args, context);
     const projectSlug = resolveRequestProjectSlug(context);
@@ -758,7 +940,14 @@ async function callRemoteTool(
       serializedBody,
       projectSlug,
       signal: requestScope.signal,
+      // Set only once the transport sends: an origin, DNS or other pre-send
+      // failure never ran the tool, so the step may retry it.
+      onRequestDispatched: () => {
+        dispatched = true;
+      },
     });
+    // A response proves the request was sent, whatever transport answered it.
+    dispatched = true;
 
     if (!response.ok) {
       const { text } = await readResponseTextPrefix(
@@ -767,7 +956,14 @@ async function callRemoteTool(
         requestScope.signal,
         { fatalUtf8: true },
       );
-      return { error: "api_error", status: response.status, message: text };
+      const apiProblem = parseJsonText(text);
+      return await refuseIntegrationToolCall(
+        integration,
+        toolId,
+        { error: "api_error", status: response.status, message: text },
+        context,
+        { httpStatus: response.status, apiProblem, rawPayloads: [apiProblem] },
+      );
     }
 
     const rawResult = await readBoundedResponseJson(
@@ -788,10 +984,64 @@ async function callRemoteTool(
     }
     const result = resultSnapshot.value;
 
-    return decodeRemoteToolResult(result);
+    const decoded = decodeRemoteToolResult(result);
+    const condition = isRecord(result) && isRecord(result._meta)
+      ? readRemoteFailureCondition(result._meta.condition)
+      : undefined;
+    return isRecord(result) && result.isError === true
+      ? await refuseIntegrationToolCall(integration, toolId, decoded, context, {
+        conditionStatus: condition?.status,
+        conditionSlug: condition?.slug,
+        rawPayloads: rawToolErrorPayloads(result, decoded),
+      })
+      : decoded;
+  } catch (error) {
+    throw await fenceDispatchedCallFailure(error, dispatched, integration, toolId, context);
   } finally {
     requestScope.dispose();
   }
+}
+
+/**
+ * Whether the signal was aborted by a step timeout rather than by run cancellation.
+ * A timed-out attempt may be retried, so a call it already sent must still be fenced.
+ */
+function isStepTimeout(signal: AbortSignal | undefined): boolean {
+  if (signal?.aborted !== true) return false;
+  const reason: unknown = signal.reason;
+  // The branded snapshot, not `instanceof`: project code in this realm can replace
+  // `VeryfrontError[Symbol.hasInstance]` to hide the timeout and get the call replayed.
+  return snapshotVeryfrontError(reason)?.slug === TIMEOUT_ERROR.slug;
+}
+
+/**
+ * A workflow tool step's call that failed after dispatch (a reset connection, a broken
+ * or oversized response) may have run, so it must not reach the step retry policy as a
+ * transient error. Refusals, failures before dispatch and cancellation pass through.
+ */
+async function fenceDispatchedCallFailure(
+  error: unknown,
+  dispatched: boolean,
+  integration: string,
+  toolId: string,
+  context: RemoteIntegrationExecutionContext,
+): Promise<unknown> {
+  const timedOut = isStepTimeout(context.abortSignal);
+  if (
+    !dispatched || !context.throwOnRefusal ||
+    (context.abortSignal?.aborted === true && !timedOut) ||
+    snapshotVeryfrontError(error)?.slug === INTEGRATION_TOOL_CALL_REFUSED.slug
+  ) {
+    return error;
+  }
+  const { integrationDisplayName } = await import("./unconnected.ts");
+  return INTEGRATION_TOOL_CALL_REFUSED.create({
+    message: `${integrationDisplayName(integration)} did not return a result for ${toolId} ` +
+      `${timedOut ? "before the step timed out " : ""}in this workflow run: the call was ` +
+      "sent and may have run, so it is not retried automatically",
+    status: 422,
+    cause: error,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -936,6 +1186,17 @@ export async function runRemoteIntegrationTool(
 
   const { baseUrl, token } = resolveRequestAuth(requestContext);
   if (!baseUrl || !token) {
+    if (requestContext.throwOnRefusal) {
+      const { integrationDisplayName } = await import("./unconnected.ts");
+      throw INTEGRATION_TOOL_CALL_REFUSED.create({
+        message:
+          `${
+            integrationDisplayName(identity.integration)
+          } ${identity.toolId} did not run for this workflow run: ` +
+          missingApiTokenGuidance(requestContext),
+        status: 401,
+      });
+    }
     return { error: "no_api_token", message: "No API token available" };
   }
 

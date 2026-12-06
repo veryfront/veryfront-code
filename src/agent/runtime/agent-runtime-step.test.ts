@@ -16,6 +16,10 @@ import {
 } from "./skill-policy-enforcement.ts";
 import { createToolExposureState, searchToolExposure } from "./tool-exposure.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import {
+  isWorkflowToolStepContext,
+  markWorkflowToolStepContext,
+} from "#veryfront/tool/workflow-step-context.ts";
 import { flattenSystemInstructions } from "./tool-inventory.ts";
 import { createAgentKnowledgeSource, createAgentKnowledgeTool } from "./knowledge-tools.ts";
 
@@ -913,6 +917,33 @@ describe("agent/runtime-step", () => {
         prepared.integrationToolDiscovery,
       ),
       "Base",
+    );
+  });
+
+  it("never marks an agent's tool context as a workflow tool step's", async () => {
+    // An agent started from a workflow tool step can be handed that step's context.
+    const workflowStepContext = markWorkflowToolStepContext({ agentId: "workflow" });
+    assertEquals(isWorkflowToolStepContext({ ...workflowStepContext }), true);
+
+    for (
+      const [label, overrides] of [
+        ["runtime context", {
+          resolveRuntimeState: () =>
+            Promise.resolve({
+              systemPrompt: "Base",
+              context: { ...workflowStepContext, workflowStep: true },
+            }),
+        }],
+        ["tool context base", { toolContextBase: workflowStepContext }],
+      ] as const
+    ) {
+      const prepared = await prepareAgentRuntimeStep(bootstrapStepInput([], overrides));
+      assertEquals(isWorkflowToolStepContext(prepared.toolContext), false, label);
+    }
+    assertEquals(
+      isWorkflowToolStepContext(workflowStepContext),
+      true,
+      "the caller's own context is left as it was",
     );
   });
 

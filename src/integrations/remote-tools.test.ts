@@ -8,12 +8,18 @@ import {
   setHostSecret,
 } from "#veryfront/platform/compat/process/env.ts";
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
+import { TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
+import type { ToolExecutionContext } from "#veryfront/tool";
+import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { HOST_INTERNAL_EGRESS_OVERRIDE_ENV } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  __runWithOutboundFetchTransportForTests,
+  HOST_INTERNAL_EGRESS_OVERRIDE_ENV,
+} from "#veryfront/security/http/outbound-fetch.ts";
 import { MAX_INTEGRATION_TOOL_LIST_ATTEMPTS } from "./limits.ts";
 import {
   __subscribeLogRecordEmitter,
@@ -1879,5 +1885,579 @@ describe("integrations/remote-tools", () => {
       Array.from({ length: MAX_INTEGRATION_TOOL_LIST_ATTEMPTS - 1 }, () => "debug"),
       "retry attempts must log at debug level only",
     );
+  });
+});
+
+describe("runRemoteIntegrationTool from a workflow step", () => {
+  const WORKFLOW_STEP: ToolExecutionContext = markWorkflowToolStepContext({
+    agentId: "workflow",
+  });
+
+  function useApiToken(): void {
+    setRemoteToolEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+  }
+
+  /** Run `github__list_repos` against one mocked response and return the refusal it throws. */
+  async function refusalFor(
+    response: () => Response,
+    context: ToolExecutionContext = WORKFLOW_STEP,
+    toolName = "github__list_repos",
+  ): Promise<VeryfrontError> {
+    const error = await withMockFetch(
+      () => Promise.resolve(response()),
+      () =>
+        assertRejects(
+          () => runRemoteIntegrationTool(toolName, {}, context),
+          VeryfrontError,
+        ),
+    ) as VeryfrontError;
+    assertEquals(error.slug, "integration-tool-call-refused");
+    return error;
+  }
+
+  it("never lets a step retry a call that failed after dispatch", async () => {
+    useApiToken();
+    const reset = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    const failures: Array<() => Promise<Response>> = [
+      () => Promise.reject(reset),
+      () => Promise.resolve(new Response("{not json", { status: 200 })),
+    ];
+    for (const failure of failures) {
+      const error = await withMockFetch(
+        failure,
+        () =>
+          assertRejects(
+            () => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP),
+            VeryfrontError,
+          ),
+      ) as VeryfrontError;
+      assertEquals(error.slug, "integration-tool-call-refused");
+      assertEquals(error.status, 422);
+      assertEquals(
+        error.message,
+        "GitHub did not return a result for list_repos in this workflow run: the call was " +
+          "sent and may have run, so it is not retried automatically",
+      );
+    }
+  });
+
+  it("fences a sent call aborted by the step timeout but not by run cancellation", async () => {
+    useApiToken();
+    const abortedAfterSend = async (reason: unknown): Promise<unknown> => {
+      const controller = new AbortController();
+      const context = markWorkflowToolStepContext({
+        agentId: "workflow",
+        abortSignal: controller.signal,
+      });
+      return await withMockFetch(
+        () => {
+          // Abort once the request is on its way, as the step timeout would.
+          queueMicrotask(() => controller.abort(reason));
+          return new Promise<Response>(() => {});
+        },
+        () => assertRejects(() => runRemoteIntegrationTool("github__list_repos", {}, context)),
+      );
+    };
+
+    const timedOut = await abortedAfterSend(TIMEOUT_ERROR.create({ detail: "step timed out" }));
+    assertEquals(
+      timedOut instanceof VeryfrontError ? timedOut.slug : timedOut,
+      "integration-tool-call-refused",
+    );
+    assertEquals((timedOut as VeryfrontError).status, 422);
+
+    const cancellation = new Error("run cancelled");
+    assertStrictEquals(await abortedAfterSend(cancellation), cancellation);
+  });
+
+  it("lets a step retry a call that failed before the transport sent it", async () => {
+    useApiToken();
+    let sent = 0;
+    const fetch: typeof globalThis.fetch = (_input, _init) => {
+      sent++;
+      return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+    };
+    const preSendFailures = [
+      // DNS resolution fails before any connection opens.
+      () => Promise.reject(Object.assign(new Error("dns lookup failed"), { code: "ENOTFOUND" })),
+      // The answer is a private address the egress guard refuses to connect to.
+      () => Promise.resolve(["10.0.0.7"]),
+    ];
+    for (const resolveHost of preSendFailures) {
+      const error = await __runWithOutboundFetchTransportForTests(
+        { fetch, pinnedFetch: (url, _addresses, init) => fetch(url, init), resolveHost },
+        () =>
+          assertRejects(() => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP)),
+      );
+      assertEquals(
+        error instanceof VeryfrontError && error.slug === "integration-tool-call-refused",
+        false,
+        "a request that never left the host must not be fenced as one that may have run",
+      );
+    }
+    assertEquals(sent, 0);
+  });
+
+  it("names only a validated reason and the status when the API refuses the call", async () => {
+    useApiToken();
+    const cases: Array<{ response: () => Response; reason: string; status: number }> = [
+      {
+        response: () =>
+          Response.json({ error: "authorization-denied", message: "Insufficient permissions" }, {
+            status: 403,
+          }),
+        reason: "the API answered 403",
+        status: 403,
+      },
+      {
+        response: () =>
+          Response.json(
+            { slug: "integration-connection-stale", status: 409, detail: "SECRET_DETAIL" },
+            { status: 409 },
+          ),
+        reason: "the integration answered integration-connection-stale",
+        status: 409,
+      },
+      {
+        response: () => new Response("Method not implemented SECRET_DETAIL", { status: 501 }),
+        reason: "the API answered 501",
+        status: 501,
+      },
+      {
+        response: () => new Response("", { status: 409 }),
+        reason: "the API answered 409",
+        status: 409,
+      },
+    ];
+
+    for (const { response, reason, status } of cases) {
+      const error = await refusalFor(response);
+      assertEquals(error.message, `GitHub refused list_repos for this workflow run: ${reason}`);
+      assertEquals(error.status, status);
+    }
+  });
+
+  it("gives an HTTP failure after dispatch a status the step retry policy does not retry", async () => {
+    useApiToken();
+    const sent = "the call was sent and may have run, so it is not retried automatically";
+    const cases: Array<{ response: () => Response; reason: string }> = [
+      {
+        response: () => new Response("Request timeout", { status: 408 }),
+        reason: `the API answered 408 (${sent})`,
+      },
+      {
+        response: () => new Response("", { status: 425 }),
+        reason: `the API answered 425 (${sent})`,
+      },
+      {
+        response: () => Response.json({ error: "rate_limited" }, { status: 429 }),
+        reason: `the API answered 429 (${sent})`,
+      },
+      {
+        response: () => Response.json({ message: "   " }, { status: 500 }),
+        reason: `the API answered 500 (${sent})`,
+      },
+      {
+        response: () => new Response("upstream unavailable", { status: 502 }),
+        reason: `the API answered 502 (${sent})`,
+      },
+      {
+        response: () => new Response("", { status: 503 }),
+        reason: `the API answered 503 (${sent})`,
+      },
+      {
+        response: () => Response.json({ message: "Gateway timeout" }, { status: 504 }),
+        reason: `the API answered 504 (${sent})`,
+      },
+    ];
+
+    for (const { response, reason } of cases) {
+      const error = await refusalFor(response);
+      assertEquals(error.message, `GitHub refused list_repos for this workflow run: ${reason}`);
+      assertEquals(error.status, 422, reason);
+    }
+  });
+
+  it("names only a validated condition when an MCP tool error is returned", async () => {
+    useApiToken();
+
+    const textError = await refusalFor(() =>
+      Response.json({ isError: true, content: [{ type: "text", text: "Repository not found" }] })
+    );
+    assertEquals(
+      textError.message,
+      "GitHub refused list_repos for this workflow run: the integration returned an error",
+    );
+
+    const structuredError = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: { message: "Search query is too long" },
+        _meta: { condition: { slug: "provider-failed", status: 422, retryable: false } },
+      })
+    );
+    assertEquals(
+      structuredError.message,
+      "GitHub refused list_repos for this workflow run: the integration answered provider-failed",
+    );
+    assertEquals(structuredError.status, 422, "the typed failure condition status carries over");
+
+    // A provider's own `{slug, status}` is not a validated condition: it could
+    // carry an account or customer identifier into persisted run state.
+    const providerProblem = { slug: "customer-acme-4821", status: 409 };
+    for (
+      const body of [
+        { isError: true, content: [], structuredContent: providerProblem },
+        {
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify(providerProblem) }],
+        },
+      ]
+    ) {
+      const providerError = await refusalFor(() => Response.json(body));
+      assertEquals(
+        providerError.message,
+        "GitHub refused list_repos for this workflow run: the integration returned an error",
+      );
+    }
+
+    const bareError = await refusalFor(() => Response.json({ isError: true, content: [] }));
+    assertEquals(
+      bareError.message,
+      "GitHub refused list_repos for this workflow run: the integration returned an error",
+      "an empty MCP error must not surface the internal tool_error wrapper code",
+    );
+  });
+
+  it("says where to connect the integration without exposing the one-time connect URL", async () => {
+    useApiToken();
+
+    const error = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: {
+          error: "authentication_required",
+          integration: "github",
+          connectUrl: "https://app.test/oauth/connect/github?session_token=ocs_secret",
+          message: "Connect at https://app.test/oauth/connect/github?session_token=ocs_secret",
+        },
+      })
+    );
+
+    assertEquals(
+      error.message,
+      "GitHub refused list_repos for this workflow run: GitHub is not connected for this project. " +
+        "Connect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(error.status, 401, "an authentication refusal is permanent");
+    assertEquals(
+      error.context,
+      undefined,
+      "the connect URL is single use and must not be persisted",
+    );
+
+    const reconnect = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: {
+          error: "reconnect_required",
+          integration: "github",
+          connectUrl: "https://app.test/oauth/connect/github?session_token=ocs_secret",
+          message: "Reconnect GitHub to continue.",
+        },
+      })
+    );
+    assertEquals(
+      reconnect.message,
+      "GitHub refused list_repos for this workflow run: GitHub needs to be reconnected for this project. " +
+        "Reconnect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(reconnect.status, 401);
+  });
+
+  it("redacts an authentication refusal that lacks the integration field", async () => {
+    useApiToken();
+
+    const error = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [{
+          text: JSON.stringify({
+            error: "authentication_required",
+            connectUrl: "/oauth/connect/github?session_token=ocs_secret",
+            message: "Connect at /oauth/connect/github?session_token=ocs_secret",
+          }),
+        }],
+      })
+    );
+
+    assertEquals(
+      error.message,
+      "GitHub refused list_repos for this workflow run: GitHub is not connected for this project. " +
+        "Connect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(error.status, 401);
+  });
+
+  it("redacts an authentication refusal whose error code a validated condition replaces", async () => {
+    useApiToken();
+    const connectUrl = "/oauth/connect/github?session_token=ocs_secret";
+    const expected =
+      "GitHub refused list_repos for this workflow run: GitHub is not connected for this project. " +
+      "Connect it in Veryfront Studio, then retry the run.";
+    const condition = { slug: "integration-not-connected", status: 401, retryable: false };
+    const action = {
+      error: "authentication_required",
+      connectUrl,
+      message: `Connect at ${connectUrl}`,
+    };
+    const refusals: Array<[string, () => Response]> = [
+      ["text payload with a condition", () =>
+        Response.json({
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify(action) }],
+          _meta: { condition },
+        })],
+      ["structured payload with a condition", () =>
+        Response.json({
+          isError: true,
+          content: [],
+          structuredContent: action,
+          _meta: { condition },
+        })],
+      ["one text item among several", () =>
+        Response.json({
+          isError: true,
+          content: [
+            { type: "text", text: JSON.stringify(action) },
+            { type: "text", text: "See the connect card." },
+          ],
+          _meta: { condition },
+        })],
+      ["a connect URL under another error code", () =>
+        Response.json({
+          isError: true,
+          content: [],
+          structuredContent: {
+            error: "not_connected",
+            connect_url: connectUrl,
+            message: `Connect at ${connectUrl}`,
+          },
+        })],
+      ["an HTTP refusal that carries the action", () => Response.json(action, { status: 401 })],
+      [
+        "a transient HTTP refusal that carries the action",
+        () => Response.json(action, { status: 503 }),
+      ],
+      [
+        "an HTTP refusal whose JSON body does not parse",
+        () => new Response(JSON.stringify(action).slice(0, -1), { status: 401 }),
+      ],
+    ];
+
+    for (const [label, response] of refusals) {
+      const error = await refusalFor(response);
+      assertEquals(error.message.includes("session_token"), false, label);
+      assertEquals(error.status, 401, label);
+      if (label !== "an HTTP refusal whose JSON body does not parse") {
+        assertEquals(error.message, expected, label);
+      }
+    }
+
+    const reconnect = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [{
+          type: "text",
+          text: JSON.stringify({ ...action, error: "reconnect_required" }),
+        }],
+        _meta: { condition: { slug: "integration-reconnect", status: 503, retryable: true } },
+      })
+    );
+    assertEquals(
+      reconnect.message,
+      "GitHub refused list_repos for this workflow run: GitHub needs to be reconnected for this project. " +
+        "Reconnect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(reconnect.status, 401, "a transient condition status is never carried over");
+  });
+
+  it("takes a status only from a validated condition, never from the payload's own", async () => {
+    useApiToken();
+
+    const forged = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: { message: "Nope", condition: { status: 409 } },
+      })
+    );
+    assertEquals(forged.status, 422, "a payload-owned condition is not validated");
+
+    const validated = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: { message: "Nope", condition: { status: 409 } },
+        _meta: { condition: { slug: "provider-failed", status: 403, retryable: false } },
+      })
+    );
+    assertEquals(validated.status, 403);
+  });
+
+  it("gives a statusless tool error a status the step retry policy does not retry", async () => {
+    useApiToken();
+
+    const error = await refusalFor(() =>
+      Response.json({ isError: true, content: [{ type: "text", text: "MALFORMED_QUERY" }] })
+    );
+
+    assertEquals(error.status, 422);
+  });
+
+  it("uses the integration id when the catalog does not list the integration", async () => {
+    useApiToken();
+
+    const error = await refusalFor(
+      () => Response.json({ message: "Forbidden" }, { status: 403 }),
+      WORKFLOW_STEP,
+      "unlisted-integration__sync",
+    );
+
+    assertEquals(
+      error.message,
+      "unlisted-integration refused sync for this workflow run: the API answered 403",
+    );
+  });
+
+  it("throws a 401 refusal without a request when no API token is available", async () => {
+    setRemoteToolEnv({ VERYFRONT_API_BASE_URL: "https://api.test" });
+
+    let fetchCalls = 0;
+    const error = await withMockFetch(() => {
+      fetchCalls++;
+      return Promise.resolve(Response.json({}));
+    }, () =>
+      assertRejects(
+        () => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP),
+        VeryfrontError,
+      )) as VeryfrontError;
+
+    assertEquals(fetchCalls, 0);
+    assertEquals(error.slug, "integration-tool-call-refused");
+    assertEquals(error.status, 401);
+    assertEquals(
+      error.message,
+      "GitHub list_repos did not run for this workflow run: no Veryfront API token. " +
+        "Set VERYFRONT_API_KEY or run `veryfront login`.",
+    );
+  });
+
+  it("names the credential that owns the call when its token is missing", async () => {
+    // A usable environment token is set, but neither an explicit nor a request-scoped
+    // credential falls back to it, so telling the operator to set it cannot help.
+    useApiToken();
+    const refusalWithoutToken = async (call: () => Promise<unknown>) => {
+      let fetchCalls = 0;
+      const error = await withMockFetch(() => {
+        fetchCalls++;
+        return Promise.resolve(Response.json({}));
+      }, () => assertRejects(call, VeryfrontError)) as VeryfrontError;
+      assertEquals(fetchCalls, 0);
+      assertEquals(error.slug, "integration-tool-call-refused");
+      assertEquals(error.status, 401);
+      return error.message;
+    };
+
+    const tenantStep = markWorkflowToolStepContext({ agentId: "workflow", authToken: "" });
+    assertEquals(
+      await refusalWithoutToken(() =>
+        runRemoteIntegrationTool("github__list_repos", {}, tenantStep)
+      ),
+      "GitHub list_repos did not run for this workflow run: the Veryfront API token this run " +
+        "was started with is missing or invalid. Restore or reauthenticate that project " +
+        "credential, then retry the run.",
+    );
+
+    assertEquals(
+      await refusalWithoutToken(() =>
+        runWithRequestContext(
+          { projectSlug: "request-project", token: "", productionMode: false },
+          () => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP),
+        )
+      ),
+      "GitHub list_repos did not run for this workflow run: the request that started this " +
+        "run carried no valid Veryfront API token. Send the request again with a valid " +
+        "project token.",
+    );
+  });
+
+  it("returns a successful result unchanged", async () => {
+    useApiToken();
+
+    const result = await withMockFetch(
+      () =>
+        Promise.resolve(Response.json({
+          isError: false,
+          content: [{ type: "text", text: "[]" }],
+          structuredContent: { repos: [] },
+        })),
+      () => runRemoteIntegrationTool("github__list_repos", {}, WORKFLOW_STEP),
+    );
+
+    assertEquals(result, { repos: [] });
+  });
+
+  it("keeps returning error results to callers that are not workflow steps", async () => {
+    useApiToken();
+    const inherited = Object.create(markWorkflowToolStepContext({})) as ToolExecutionContext;
+    const callers: Array<[string, ToolExecutionContext | undefined]> = [
+      ["no context", undefined],
+      ["an agent tool call", { agentId: "agent" }],
+      // Application context is copied into an agent's tool context, so a field
+      // any caller can set must never switch the refusal contract.
+      ["an application workflowStep field", { agentId: "agent", workflowStep: true }],
+      ["an inherited marker", inherited],
+    ];
+
+    for (const [label, context] of callers) {
+      const apiError = await withMockFetch(
+        () => Promise.resolve(new Response("Forbidden", { status: 403 })),
+        () => runRemoteIntegrationTool("github__list_repos", {}, context),
+      );
+      assertEquals(apiError, { error: "api_error", status: 403, message: "Forbidden" }, label);
+
+      const toolError = await withMockFetch(
+        () =>
+          Promise.resolve(
+            Response.json({ isError: true, content: [{ type: "text", text: "Not found" }] }),
+          ),
+        () => runRemoteIntegrationTool("github__list_repos", {}, context),
+      );
+      assertEquals(toolError, { error: "tool_error", message: "Not found" }, label);
+
+      const action = {
+        error: "authentication_required",
+        integration: "github",
+        connectUrl: "/oauth/connect/github",
+        message: "Connect GitHub to continue.",
+      };
+      const authentication = await withMockFetch(
+        () =>
+          Promise.resolve(Response.json({ isError: true, content: [], structuredContent: action })),
+        () => runRemoteIntegrationTool("github__list_repos", {}, context),
+      );
+      assertEquals(authentication, action, `${label}: the connect action reaches the caller`);
+    }
+
+    setRemoteToolEnv({ VERYFRONT_API_BASE_URL: "https://api.test" });
+    const noToken = await runRemoteIntegrationTool("github__list_repos", {}, { agentId: "agent" });
+    assertEquals(noToken, { error: "no_api_token", message: "No API token available" });
   });
 });
