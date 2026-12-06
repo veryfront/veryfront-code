@@ -615,9 +615,15 @@ function createVeryfrontApiMcpServerToolSource(
     if (!requireIdentity) {
       return undefined;
     }
+    // Plain conditionals: project code can replace Array.prototype methods.
+    const missing = !authToken && !projectId
+      ? "a server-side API token and VERYFRONT_PROJECT_SLUG"
+      : !authToken
+      ? "a server-side API token"
+      : "server-side VERYFRONT_PROJECT_SLUG";
     throw CONFIG_INVALID.create({
-      detail:
-        "Veryfront API MCP requires server-side VERYFRONT_API_TOKEN and VERYFRONT_PROJECT_SLUG.",
+      detail: `Veryfront API MCP is missing ${missing} ` +
+        "(token: VERYFRONT_API_KEY, VERYFRONT_API_TOKEN, VERYFRONT_API_TOKEN_FILE or veryfront login).",
     });
   }
 

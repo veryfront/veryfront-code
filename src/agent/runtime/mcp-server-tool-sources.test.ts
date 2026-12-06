@@ -7,7 +7,13 @@ import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts"
 import { agent } from "#veryfront/agent";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { listProjectScopedRemoteToolNames } from "#veryfront/tool/project-scoped-remote-tools.ts";
-import { assertEquals, assertExists, assertRejects, assertThrows } from "@std/assert";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
 import { it } from "#veryfront/testing/bdd.ts";
 import type {
   RemoteMCPToolSourceConfig,
@@ -26,7 +32,7 @@ import {
   VERYFRONT_API_MCP_SOURCE_ID,
   VERYFRONT_STUDIO_MCP_SOURCE_ID,
 } from "./mcp-server-tool-sources.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { CONFIG_INVALID, VeryfrontError } from "#veryfront/errors";
 import { runWithExactRuntimeRemoteToolSources } from "./remote-tool-source-context.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
@@ -2075,5 +2081,49 @@ it("retained trusted legacy-only platform sources expose canonical names", async
       await assertRejects(async () => await retained.executeTool(name, {}));
     }
     assertEquals(executions, ["veryfront__get_file"]);
+  }
+});
+
+it("names only the missing Veryfront API MCP identity value", () => {
+  const cases = [
+    {
+      apiToken: "<TOKEN>",
+      projectSlug: undefined,
+      missing: "is missing server-side VERYFRONT_PROJECT_SLUG (",
+    },
+    { apiToken: undefined, projectSlug: "<SLUG>", missing: "is missing a server-side API token (" },
+    { apiToken: "   ", projectSlug: "<SLUG>", missing: "is missing a server-side API token (" },
+    {
+      apiToken: undefined,
+      projectSlug: undefined,
+      missing: "is missing a server-side API token and VERYFRONT_PROJECT_SLUG (",
+    },
+  ];
+  for (const { apiToken, projectSlug, missing } of cases) {
+    const label = `token=${JSON.stringify(apiToken)} slug=${JSON.stringify(projectSlug)}`;
+    const error = assertThrows(
+      () =>
+        getRuntimeRemoteToolSources(
+          {
+            id: "assistant",
+            system: "Use the Veryfront tools.",
+            mcpServers: [{ kind: "veryfront-api", toolPolicy: { allow: ["list_agents"] } }],
+          },
+          {
+            getVeryfrontBootstrap: () => ({
+              apiBaseUrl: "https://api.example/",
+              apiToken,
+              projectSlug,
+              hasRequestContext: false,
+              usesVeryfrontFs: false,
+            }),
+          },
+        ),
+      VeryfrontError,
+    ) as VeryfrontError;
+    assertEquals(error.slug, CONFIG_INVALID.slug, label);
+    assertStringIncludes(error.message, missing, label);
+    assertStringIncludes(error.message, "VERYFRONT_API_TOKEN_FILE", label);
+    assertEquals(error.message.includes("<TOKEN>"), false, `${label}: never echoes the token`);
   }
 });
