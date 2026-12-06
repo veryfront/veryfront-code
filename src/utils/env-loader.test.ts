@@ -901,6 +901,42 @@ describe("env-loader", () => {
       cleanupKeys(key);
     });
 
+    it("lists an additional directory's file that an earlier directory's load masks", async () => {
+      const key = createKey("DEFINITIONS_ADDITIONAL");
+      const projectDir = await makeTempDir({ prefix: "env-loader-additional-" });
+      try {
+        await writeEnvFile(".env", `${key}=from-cwd`);
+        await writeTextFile(`${projectDir}/.env`, `${key}=from-project`);
+
+        await loadEnv({ cwd: tempDir });
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(key), "from-cwd");
+        assertEquals(getEnvFileDefinitions(key), [`${tempDir}/.env`, `${projectDir}/.env`]);
+      } finally {
+        cleanupKeys(key);
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("does not list an additional directory's file the shell masks", async () => {
+      const key = createKey("DEFINITIONS_ADDITIONAL_SHELL");
+      const projectDir = await makeTempDir({ prefix: "env-loader-additional-shell-" });
+      try {
+        setEnv(key, "from-shell");
+        await writeTextFile(`${projectDir}/.env`, `${key}=from-project`);
+
+        await loadEnv({ cwd: tempDir });
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(key), "from-shell");
+        assertEquals(getEnvFileDefinitions(key), []);
+      } finally {
+        cleanupKeys(key);
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
     it("forgets definitions on reset and returns a copy", async () => {
       const key = createKey("DEFINITIONS_RESET");
       await writeEnvFile(".env", `${key}=x`);

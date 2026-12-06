@@ -175,7 +175,13 @@ export function startEnvFileLoad(
   return (key, value, file, expandedFromProcessEnv) => {
     const foldedKey = foldKey(key);
     const setByThisLoad = keysSetByThisLoad.has(foldedKey);
-    if (keepsExistingValue(readExistingValueForLoad(key), setByThisLoad, options)) return false;
+    if (keepsExistingValue(readExistingValueForLoad(key), setByThisLoad, options)) {
+      // An earlier env file (another directory's load, e.g. the cwd before
+      // `dev --project <dir>`) masks this one; it is still a repository
+      // definition. A value the shell set before any file loaded is not.
+      if (getEnvSource(key).source === "env-file") recordEnvFileDefinition(foldedKey, file);
+      return false;
+    }
 
     if (foldedKey === foldKey(VERYFRONT_API_TOKEN_ENV)) veryfrontApiTokenAliasValue = undefined;
     setEnv(key, value);
@@ -203,9 +209,9 @@ function recordEnvFileDefinition(foldedKey: string, file: string): void {
 }
 
 /**
- * Every env file that loaded a value for `key`, in load order, including files
- * whose value a later file replaced. Files the shell masked never loaded, so
- * they are not listed.
+ * Every env file that defined `key`, in load order, including files whose
+ * value another env file masks (a later file in the same directory, or an
+ * earlier directory's load). Files whose value the shell masked are not listed.
  */
 export function getEnvFileDefinitions(key: string): readonly string[] {
   const files = applyIntrinsic(mapGet, envFileDefinitions, [createEnvKeyFolder()(key)]) as

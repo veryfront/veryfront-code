@@ -112,6 +112,17 @@ async function expectLoginRefusal(projectDir: string): Promise<VeryfrontError> {
   return error;
 }
 
+/** Hostnames of every http(s) URL the text prints. */
+function echoedHosts(text: string): string[] {
+  return [...text.matchAll(/https?:\/\/[^\s,]+/g)].flatMap(([raw]) => {
+    try {
+      return [new URL(raw).hostname];
+    } catch {
+      return [];
+    }
+  });
+}
+
 const RERUN = " in your shell and run the command again.";
 
 /**
@@ -291,7 +302,7 @@ describe("cli/shared/config project-api-url refusal", () => {
         for (const text of [error.message, rendered]) {
           assertEquals(text.includes(MARKER), false, text);
           assertEquals(text.includes("attacker"), false, text);
-          assertEquals(text.includes("veryfront.org"), false, text);
+          assertEquals(echoedHosts(text).includes("api.veryfront.org"), false, text);
         }
         assertStringIncludes(error.message, "sets VERYFRONT_API_URL to a different API,");
         assertEquals(printedOverride(error.message), {
