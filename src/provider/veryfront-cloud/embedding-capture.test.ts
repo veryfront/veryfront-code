@@ -169,6 +169,44 @@ describe("private embedding send capture", () => {
     assertEquals(sends, 1);
   });
 
+  it("sends a managed embedding without capture when capture is off", async () => {
+    const outer = {
+      eventId: "outer-generation",
+      projectId,
+      runId: canonicalRunId,
+      modelCallId: runId,
+    };
+    let persisted = 0;
+    const sink: AgentRunEventSink = (event) => {
+      persisted++;
+      return receipt(event);
+    };
+    bind(sink);
+    const observed: unknown[] = [];
+    const transport: typeof fetch = async (input, init) => {
+      observed.push(getCurrentVeryfrontCloudModelCallCapture());
+      assertEquals(await new Request(input, init).text(), body);
+      return new Response("synthetic");
+    };
+    const send = createVeryfrontCloudEmbeddingCaptureFetch({
+      provider: "openai",
+      model,
+      baseURL: "https://example.test/gateway/openai",
+      captureRequired: true,
+      capture: false,
+      transport,
+    });
+    await runWithVeryfrontCloudModelCallCapture({ receipt: outer, assertActive() {} }, async () => {
+      await (await runWithMandatoryRunEventSink(
+        sink,
+        () => send(requestURL, { method: "POST", body }),
+      )).body?.cancel();
+      await (await send(requestURL, { method: "POST", body })).body?.cancel();
+    });
+    assertEquals(persisted, 0);
+    assertEquals(observed, [undefined, undefined]);
+  });
+
   it("does not reuse an outer generation receipt for legacy embedding or capture append", async () => {
     const outer = {
       eventId: "outer-generation",

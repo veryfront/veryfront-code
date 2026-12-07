@@ -182,3 +182,14 @@ Deno.test("local Google fan-out composes with durable private capture", async ()
     }
   }
 });
+
+Deno.test("managed embedding capture stays off unless the host sets the flag to 1", async () => {
+  const { EMBEDDING_CALL_CAPTURE_ENV, isEmbeddingCallCaptureEnabled } = await import(
+    "#veryfront/embedding/veryfront-cloud/provider.ts"
+  );
+  const reader = (value: string | undefined) => (key: string) =>
+    key === EMBEDDING_CALL_CAPTURE_ENV ? value : undefined;
+  assertEquals(isEmbeddingCallCaptureEnabled(reader(undefined)), false);
+  assertEquals(isEmbeddingCallCaptureEnabled(reader("true")), false);
+  assertEquals(isEmbeddingCallCaptureEnabled(reader("1")), true);
+});

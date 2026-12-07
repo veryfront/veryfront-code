@@ -931,6 +931,8 @@ function defaultCanonicalEmbedder(input: AgentWorkerRuntimeOwnershipProbeClaimIn
     `veryfront-cloud/${modelId}`,
     createVeryfrontCloudInferenceEmbeddingModel(modelId, inferenceToken, {
       apiBaseUrl: input.apiUrl,
+      // The probe binds its own capture writer, so it captures regardless of the host flag.
+      captureModelCalls: true,
       assertInferenceCredentialActive: () => {
         input.credentials.assertInferenceCredentialActive?.();
         if (pastProbeDeadline(input)) {

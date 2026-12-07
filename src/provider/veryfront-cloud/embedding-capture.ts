@@ -34,11 +34,17 @@ export function createVeryfrontCloudEmbeddingCaptureFetch(input: {
   model: string;
   baseURL: string;
   captureRequired: boolean;
+  /**
+   * Record each send before dispatch. When false, sends go out without a
+   * capture or a receipt, as for a send with no active writer. Defaults to true.
+   */
+  capture?: boolean;
   assertInferenceCredentialActive?: () => void;
   transport: typeof fetch;
 }): typeof fetch {
   const { provider, model, baseURL, captureRequired, transport, assertInferenceCredentialActive } =
     input;
+  const capture = input.capture !== false;
   const expectedURL = provider === "google"
     ? getGoogleEmbeddingUrl(baseURL, model)
     : getOpenAIEmbeddingUrl(baseURL);
@@ -47,8 +53,8 @@ export function createVeryfrontCloudEmbeddingCaptureFetch(input: {
     const sinks = getActiveRunEventSinks();
     const mandatory = sinks.mandatory;
     const writer = getRuntimeObservationWriterBinding(mandatory);
-    if (!writer || !mandatory) {
-      if (captureRequired) {
+    if (!capture || !writer || !mandatory) {
+      if (capture && captureRequired) {
         throw new DurableRunEventPersistenceError(
           "Managed embedding capture requires an active writer",
         );
