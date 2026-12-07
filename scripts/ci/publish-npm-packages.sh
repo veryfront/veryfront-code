@@ -768,16 +768,22 @@ rc_tag_settle_decision() {
     # its family. CI always publishes with provenance, so versions without
     # npm attestations, such as the manual bootstrap publish, are ignored, as
     # are versions rc_key cannot order.
+    # The candidate of this run always counts. If npm stops exposing
+    # attestations in this document, nothing is trusted: fail closed.
     (."dist-tags".rc // "") as $rc
+    | ([(.versions // {})[] | select(.dist.attestations != null)] | length) as $attested
     | [(.versions // {} | to_entries[])
-        | select(.value.dist.attestations != null) | .key
+        | select(.value.dist.attestations != null or .key == $candidate) | .key
         | select(test("-"))
         | select((try rc_key catch null) != null)] as $line
-    | if $scope == "own" and ($line | index($candidate)) == null then "wait"
+    # Before its first trusted RC, a bootstrapped package may carry its
+    # prerelease under another tag; with no rc there is nothing to lag.
+    | if $scope == "prior" and $rc == "" then "settled"
+      elif $attested == 0
+        and ([(.versions // {} | keys[]) | select(test("-") and . != $candidate)] | length) > 0
+      then "unknown"
+      elif $scope == "own" and ($line | index($candidate)) == null then "wait"
       elif ($line | length) == 0 then "settled"
-      # Before its first trusted RC, a bootstrapped package may carry its
-      # prerelease under another tag; with no rc there is nothing to lag.
-      elif $scope == "prior" and $rc == "" then "settled"
       else ($line | max_by(rc_key)) as $highest
       | if $rc != "" and ($rc | rc_key) >= ($highest | rc_key) then "settled"
         else "lagging \($highest)" end
@@ -860,6 +866,10 @@ run_rc_tag_settle() {
       fi
       case "${decision}" in
         settled) ;;
+        unknown)
+          echo "::warning::npm shows no attestations for ${package_name}, so its CI-published RCs cannot be told apart; retrying (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+          unsettled+=("${package_name}")
+          ;;
         wait)
           echo "${package_name}@${VERSION} is not visible on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
           unsettled+=("${package_name}")

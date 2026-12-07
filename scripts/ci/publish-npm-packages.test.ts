@@ -699,6 +699,28 @@ describe("npm package publishing", () => {
     assertEquals(output.code, 0, decoder.decode(output.stderr));
   });
 
+  it("fails closed when npm exposes no attestations in the packument", async () => {
+    const versions = ["0.1.1289-rc.26374", "0.1.1289-rc.26376"];
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26376", versions, unattested: versions }],
+      { SETTLE_SCOPE: "prior", VERSION: "0.1.1289-rc.26377" },
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stdout),
+      "cannot be told apart",
+    );
+  });
+
+  it("settles this run's candidate before npm shows its attestations", async () => {
+    const { output } = await runRcTagSettle([{
+      rc: "0.1.1289-rc.26376",
+      versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"],
+      unattested: ["0.1.1289-rc.26376"],
+    }]);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+  });
+
   it("settles with the same rc_key comparator as the publisher", async () => {
     const script = await Deno.readTextFile(scriptPath);
     const normalize = (value: string | undefined) =>
