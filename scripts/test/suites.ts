@@ -177,11 +177,24 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "src/transforms/mdx/esm-module-loader/utils/source-spans.test.ts",
 ]);
 
+/**
+ * Files that need a process of their own.
+ *
+ * A file that changes the working directory must be listed here, even when it
+ * uses `withCwd`. The working directory belongs to the whole process, and
+ * `withCwd` only orders the files that also take its lock. Any other file can
+ * read the working directory while it points at a temporary folder. esbuild,
+ * for example, records `process.cwd()` when its module loads and spawns every
+ * later service in that folder. Once the folder is removed, every bundle in
+ * that file fails.
+ */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
   ...UNIT_CWD_FILES,
   ...UNIT_SERIAL_FILES,
   "cli/commands/dev/dev-output.integration.test.ts",
   "tests/integration/adapters/shell-adapter.test.ts",
+  "tests/integration/cli/commands/unlinked-project.test.ts",
+  "tests/integration/cli/integration/exit-after-output.test.ts",
   "tests/integration/cli/merge-preview.integration.test.ts",
   "tests/integration/cli/knowledge-source-origin.test.ts",
   "tests/integration/cli/knowledge-local-allocation.test.ts",
@@ -189,6 +202,11 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/cli/mcp/standalone-auth-scaffold.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
 ]);
+
+/** Whether a test file runs alone in its own Deno process. */
+export function isProcessIsolatedTestFile(file: string): boolean {
+  return PROCESS_ISOLATED_TEST_FILES.has(file);
+}
 
 /** Keep tests with process-wide state in their own process, including in coverage shards. */
 export function partitionDenoSuiteFiles(
