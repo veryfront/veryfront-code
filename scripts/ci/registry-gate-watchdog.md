@@ -1,23 +1,60 @@
 # Registry gate watchdog
 
-The scheduled workflow checks every 10 minutes for an RC registry gate queued
-for more than 15 minutes without starting. It cancels and reruns only that
-unstarted job when every other job finished without failure, no other registry
-gate holds or queues the dispatch lock, and no newer main gate dispatched. The
-existing RC tag, Sonar, environment, and dispatch checks run unchanged. API
-errors never authorize recovery. A failed inspection is reported while the scan
-continues with other runs; any error fails the watchdog after writing its
-summary. A queued gate must have no execution steps, because GitHub can populate
+The scheduled workflow checks every 10 minutes for an RC release job queued for
+more than 15 minutes without starting. It recovers only two named jobs:
+`quality gate (registry)` and `publish-public-release`. It cancels and reruns
+only that unstarted job when every other job finished without failure, no other
+registry gate holds or queues the dispatch lock, and no newer main gate
+dispatched. Jobs that need the target job (the registry gate, current release
+record, framework pin dispatch, platform component and Homebrew jobs) may still
+be waiting, but only if they never ran a step. A job waiting for environment
+approval is never recovered. Stable releases stay manual. The existing RC tag,
+Sonar, environment, and dispatch checks run unchanged. API errors never
+authorize recovery. A failed inspection is reported while the scan continues
+with other runs; any error fails the watchdog after writing its summary. A
+queued job must have no execution steps, because GitHub can populate
 `started_at` before execution. After verified cancellation, a newly active
 holder can queue the rerun. A newer successful dispatch suppresses that obsolete
 rerun and is reported on the merged PR.
 
+`publish-public-release` has no concurrency group, so the watchdog also reads
+the commit's `production` deployments. It recovers the job only if at least one
+deployment was created with it (from 5 seconds before the job) and none of those
+deployments has a status other than `waiting`. A healthy job moves its
+deployment from `waiting` to `queued` and `in_progress` within seconds; a
+stalled job can leave it with only `waiting`. A job waiting for environment
+approval has the job status `waiting` and is excluded before this check. Any
+other deployment state, a missing deployment or a failed read means no action.
+
+The commit query also returns deployments of other runs and of other workflows
+that use the `production` environment for the same commit. Each Actions
+deployment status links its job (`/actions/runs/<run>/job/<job>`), so a
+deployment linked to another job is ignored and never counts as evidence. A
+deployment created since the target with no linked status (no status at all, or
+statuses without a job link) cannot be attributed, so the watchdog takes no
+action. A stalled job whose deployment never received a status is therefore left
+for manual recovery. A deployment with a missing or malformed `created_at`, or
+linked to more than one job, also means no action.
+
+A newer main run whose `publish-public-release` succeeded suppresses recovery,
+so an older RC is never published after a newer one. Any other run's
+`publish-public-release` that has not finished (queued, waiting or running,
+older or newer) also blocks recovery, before cancellation and again before the
+rerun, so two publish jobs never run concurrently. If it appears only after
+cancellation, the recovery intent stays pending and a later scan reruns once
+that job finished; if it was a newer successful publish, the intent closes
+without a rerun. A finished older publish, or a failed or cancelled newer one,
+does not block it.
+
 Before cancellation, the watchdog records the exact run, attempt, commit and
 unstarted job in one bot-owned comment on the merged PR. It then re-reads lock
-holders and the target run last, and cancels only if the same attempt, commit
-and gate are still eligible; otherwise it closes the intent without cancelling.
-Later scans discover pending comments and resume a verified cancellation if a
-GitHub API operation failed. They never repeat a rerun already accepted as a
+holders, deployments and the target run last, and cancels only if the same
+attempt, commit and job are still eligible; otherwise it closes the intent
+without cancelling. After cancellation it checks that only the target and its
+never-started downstream jobs were cancelled. Later scans discover pending
+comments and resume a verified cancellation if a GitHub API operation failed;
+the deployment check is not repeated then, because cancellation itself gives the
+deployment an `error` status. They never repeat a rerun already accepted as a
 newer attempt, even if that attempt failed. The same comment is updated when
 recovery finishes. Manually cancelled runs without this intent are never
 resumed.
@@ -43,9 +80,10 @@ GITHUB_REPOSITORY=veryfront/veryfront-code deno run --no-config \
 
 A completed historical run reports `healthy, no action`. To reproduce an
 incident that GitHub has since cancelled, use a saved JSON snapshot with
-`candidate` (`run` and `jobs`), `others` (other run/job inspections), and `now`
-(an ISO timestamp). Label reconstructed snapshots with their evidence source; do
-not present them as live API data. Snapshots support dry-run only:
+`candidate` (`run` and `jobs`), `others` (other run/job inspections),
+`deployments` (for `publish-public-release`: `id`, `created_at` and `statuses`),
+and `now` (an ISO timestamp). Label reconstructed snapshots with their evidence
+source; do not present them as live API data. Snapshots support dry-run only:
 
 ```sh
 deno run --no-config --allow-read=<SNAPSHOT_FILE> --allow-env=GITHUB_STEP_SUMMARY \
