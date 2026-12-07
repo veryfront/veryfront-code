@@ -1,6 +1,9 @@
 import { createError, toError } from "#veryfront/errors";
 import { createGoogleProviderEmbedding } from "@veryfront/ext-llm-google";
-import { getHostEnv, getHostSecret } from "#veryfront/platform/compat/process/env.ts";
+import {
+  getHostEnvExcludingEnvFile,
+  getHostSecret,
+} from "#veryfront/platform/compat/process/env.ts";
 import type { EmbeddingRuntime } from "#veryfront/provider/types.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { LLMProviderRegistry } from "#veryfront/extensions/llm/index.ts";
@@ -23,9 +26,10 @@ export const EMBEDDING_CALL_CAPTURE_ENV = "VERYFRONT_EMBEDDING_CALL_CAPTURE";
  * Capture posts each managed embedding send to the run's embedding-context
  * endpoint before dispatch. It stays off unless the host sets the flag to "1",
  * so runs keep embedding against platforms that do not accept captures yet.
+ * A project env file cannot turn it on.
  */
 export function isEmbeddingCallCaptureEnabled(): boolean {
-  return getHostEnv(EMBEDDING_CALL_CAPTURE_ENV) === "1";
+  return getHostEnvExcludingEnvFile(EMBEDDING_CALL_CAPTURE_ENV) === "1";
 }
 
 export function createVeryfrontCloudEmbeddingModel(modelId: string): EmbeddingRuntime {

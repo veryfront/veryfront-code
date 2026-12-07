@@ -183,11 +183,14 @@ Deno.test("local Google fan-out composes with durable private capture", async ()
   }
 });
 
-Deno.test("managed embedding capture stays off unless the host flag is 1", async () => {
+Deno.test("managed embedding capture stays off unless the host sets the flag to 1", async () => {
   const { EMBEDDING_CALL_CAPTURE_ENV, isEmbeddingCallCaptureEnabled } = await import(
     "#veryfront/embedding/veryfront-cloud/provider.ts"
   );
   const { deleteEnv, getEnv, setEnv } = await import("#veryfront/platform/compat/process.ts");
+  const { clearEnvFileValueSource, markEnvFileValue } = await import(
+    "#veryfront/platform/compat/process/env.ts"
+  );
   const previous = getEnv(EMBEDDING_CALL_CAPTURE_ENV);
   try {
     deleteEnv(EMBEDDING_CALL_CAPTURE_ENV);
@@ -196,6 +199,12 @@ Deno.test("managed embedding capture stays off unless the host flag is 1", async
     assertEquals(isEmbeddingCallCaptureEnabled(), false);
     setEnv(EMBEDDING_CALL_CAPTURE_ENV, "1");
     assertEquals(isEmbeddingCallCaptureEnabled(), true);
+    markEnvFileValue(EMBEDDING_CALL_CAPTURE_ENV);
+    try {
+      assertEquals(isEmbeddingCallCaptureEnabled(), false, "a project env file cannot enable it");
+    } finally {
+      clearEnvFileValueSource(EMBEDDING_CALL_CAPTURE_ENV);
+    }
   } finally {
     if (previous === undefined) deleteEnv(EMBEDDING_CALL_CAPTURE_ENV);
     else setEnv(EMBEDDING_CALL_CAPTURE_ENV, previous);
