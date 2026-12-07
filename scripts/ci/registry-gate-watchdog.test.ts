@@ -878,12 +878,46 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       assertEquals(decidePublish(withPublish(changed)).recover, false);
     }
   });
-  it("does nothing when the target's production deployment has a status", () => {
-    for (const state of ["waiting", "queued", "in_progress", "error"]) {
+  it("does nothing when the target's production deployment moved past waiting", () => {
+    for (
+      const statuses of [
+        [{ state: "queued" }],
+        [{ state: "in_progress" }],
+        [{ state: "error" }],
+        [{ state: "success" }],
+        [{ state: "inactive" }],
+        [{ state: "queued" }, { state: "waiting" }],
+      ]
+    ) {
       const deployments = PUBLISH_DEPLOYMENTS.map((deployment, index) =>
-        index === 0 ? { ...deployment, statuses: [{ state }] } : deployment
+        index === 0 ? { ...deployment, statuses } : deployment
       );
       assertEquals(decidePublish(PUBLISH_JOBS, deployments).recover, false);
+    }
+  });
+  it("does nothing when a newer main run already published its RC", () => {
+    const newer = {
+      run: { ...PUBLISH_RUN, id: 3, run_number: PUBLISH_RUN.run_number + 1 },
+      jobs: [{ ...PUBLISH, status: "completed", conclusion: "success" }],
+    };
+    const decision = decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [newer]);
+    assertEquals(decision.message, "newer main release published, no action");
+    // An older run's publish job, or a newer one that did not succeed, does not
+    // suppress recovery.
+    for (
+      const changed of [
+        { run: { ...newer.run, run_number: PUBLISH_RUN.run_number - 1 } },
+        { jobs: [{ ...PUBLISH, status: "completed", conclusion: "failure" }] },
+        { run: { ...newer.run, head_branch: "feature" } },
+      ]
+    ) {
+      assertEquals(
+        decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+          ...newer,
+          ...changed,
+        }]).recover,
+        true,
+      );
     }
   });
   it("fails closed when deployments are missing or unchecked", () => {
@@ -1009,7 +1043,7 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
           index,
         ) =>
           index === 0
-            ? { ...deployment, statuses: [{ state: "waiting" }] }
+            ? { ...deployment, statuses: [{ state: "in_progress" }] }
             : deployment
         ),
       );
@@ -1022,7 +1056,7 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       "deployments",
       "intent",
       "deployments",
-      "comment: Run 37344217491: production deployment has a status or is missing, no action; recovery intent closed without cancelling",
+      "comment: Run 37344217491: production deployment started or is missing, no action; recovery intent closed without cancelling",
     ]);
   });
   it("takes no action when the deployment check errors", async () => {
@@ -1082,6 +1116,204 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       "rerun-failed",
       "comment: Recovered publish-public-release",
     ]);
+  });
+  it("does not rerun after cancellation if a newer main run published", async () => {
+    const { api, calls } = publishClient();
+    let reads = 0;
+    api.others = () =>
+      Promise.resolve(
+        ++reads < 3 ? [] : [{
+          run: {
+            ...PUBLISH_RUN,
+            id: 3,
+            run_number: PUBLISH_RUN.run_number + 1,
+          },
+          jobs: [{ ...PUBLISH, status: "completed", conclusion: "success" }],
+        }],
+      );
+    const message = await recoverGate(api, PUBLISH_RUN.id, {
+      dryRun: false,
+      now: () => PUBLISH_NOW,
+    });
+    assertEquals(
+      message,
+      "Run 37344217491: cancelled; newer main release published, no action",
+    );
+    assertEquals(calls, [
+      "deployments",
+      "intent",
+      "deployments",
+      "cancel",
+      "comment: Run 37344217491: cancelled; newer main release published, no action",
+    ]);
+  });
+});
+
+// Run 37518236440, attempt 1, as listed by the GitHub API at 19:53:30Z, after
+// "registry validation (RC)" finished at 19:52:10Z and before the stalled
+// publish-public-release was cancelled by hand at 19:54:31Z. The job stayed
+// queued with no steps; its production deployment received only `waiting`
+// (19:28:57Z), while every healthy deployment of the run went waiting, queued
+// and in_progress within seconds. Entries: id|name|conclusion|created_at|steps.
+const WAITING_RUN: Run = {
+  id: 37518236440,
+  run_number: 22341,
+  run_attempt: 1,
+  event: "push",
+  head_branch: "main",
+  path: ".github/workflows/cicd.yml",
+  head_sha: "ce8d9eb0e4aa6658d6c30392661bd1b7de68a820",
+  status: "in_progress",
+  created_at: "2026-10-06T19:20:32Z",
+};
+const WAITING_NOW = Date.parse("2026-10-06T19:53:30Z");
+const WAITING_JOBS: Job[] = [
+  "112456582388|version-check|success|2026-10-06T19:20:33Z|5",
+  "112456582739|tested merge-queue run|success|2026-10-06T19:20:33Z|8",
+  "112456584562|tests-proxy-binary|skipped|2026-10-06T19:20:33Z|0",
+  "112456733571|Reused main Sonar coverage report|success|2026-10-06T19:20:53Z|11",
+  "112456733856|build-binaries (windows-2022, x86_64-pc-windows-msvc, veryfront-windows-x64.exe, cli/main.ts, full)|success|2026-10-06T19:20:54Z|13",
+  "112456733936|build-binaries (ubuntu-latest-m, x86_64-unknown-linux-gnu, veryfront-linux-x64, cli/main.ts, full)|success|2026-10-06T19:20:54Z|13",
+  "112456733948|build-binaries (macos-latest, aarch64-apple-darwin, veryfront-macos-arm64, cli/main.ts, full)|success|2026-10-06T19:20:54Z|13",
+  "112456733958|build-binaries (ubuntu-latest-m, aarch64-unknown-linux-gnu, veryfront-proxy-linux-arm64, cli/prox...|success|2026-10-06T19:20:54Z|13",
+  "112456733970|build-binaries (ubuntu-latest-m, aarch64-unknown-linux-gnu, veryfront-linux-arm64, cli/main.ts, f...|success|2026-10-06T19:20:54Z|13",
+  "112456733981|build-binaries (macos-latest, x86_64-apple-darwin, veryfront-macos-x64, cli/main.ts, full)|success|2026-10-06T19:20:54Z|13",
+  "112456734053|build-binaries (ubuntu-latest-m, x86_64-unknown-linux-gnu, veryfront-proxy-linux-x64, cli/proxy-m...|success|2026-10-06T19:20:54Z|13",
+  "112456734287|tests (Windows localhost routing)|skipped|2026-10-06T19:20:54Z|0",
+  "112456734325|integration client coverage|skipped|2026-10-06T19:20:54Z|0",
+  "112456734425|coverage shard ${{ matrix.shard }}/8|skipped|2026-10-06T19:20:54Z|0",
+  "112456734554|tests (integration shard ${{ matrix.shard }}/3)|skipped|2026-10-06T19:20:54Z|0",
+  "112456735001|native executor coverage|skipped|2026-10-06T19:20:54Z|0",
+  "112456735060|tests (split mode)|skipped|2026-10-06T19:20:54Z|0",
+  "112456735170|npm smoke Node version contract|skipped|2026-10-06T19:20:54Z|0",
+  "112456735204|tests (binary e2e)|skipped|2026-10-06T19:20:54Z|0",
+  "112456735205|quality gate (release)|success|2026-10-06T19:20:54Z|3",
+  "112456735282|tests (sentry runtime packages)|skipped|2026-10-06T19:20:54Z|0",
+  "112456735468|tests (integration)|success|2026-10-06T19:20:54Z|3",
+  "112456735513|npm compatibility artifact|skipped|2026-10-06T19:20:54Z|0",
+  "112456735599|cancel-after-tested-run|skipped|2026-10-06T19:20:54Z|0",
+  "112456735607|ci|skipped|2026-10-06T19:20:54Z|0",
+  "112456735670|tests (rsc browser e2e)|skipped|2026-10-06T19:20:54Z|0",
+  "112456736364|tests (bun)|skipped|2026-10-06T19:20:54Z|0",
+  "112456736382|cancel-after-npm-compatibility-artifact|skipped|2026-10-06T19:20:54Z|0",
+  "112456736601|tests (runtime critical flow: ${{ matrix.runtime }})|skipped|2026-10-06T19:20:54Z|0",
+  "112456736716|tests (node shard ${{ matrix.shard }}/2)|skipped|2026-10-06T19:20:54Z|0",
+  "112456736821|tests (node sandbox, minimum Node)|skipped|2026-10-06T19:20:54Z|0",
+  "112456737051|cancel-after-coverage-node-executor|skipped|2026-10-06T19:20:54Z|0",
+  "112456737136|cancel-after-coverage-integration-client|skipped|2026-10-06T19:20:54Z|0",
+  "112456737200|cancel-after-tests-e2e-rsc-browser|skipped|2026-10-06T19:20:54Z|0",
+  "112456737264|cancel-after-tests-integration|skipped|2026-10-06T19:20:54Z|0",
+  "112456737389|quality gate (artifact)|success|2026-10-06T19:20:54Z|3",
+  "112456737479|cancel-after-npm-smoke-node-versions|skipped|2026-10-06T19:20:54Z|0",
+  "112456737485|cancel-after-tests-binary-e2e|skipped|2026-10-06T19:20:54Z|0",
+  "112456737509|cancel-after-ci|skipped|2026-10-06T19:20:54Z|0",
+  "112456737603|Sonar coverage report|skipped|2026-10-06T19:20:54Z|0",
+  "112456737737|codecov upload|skipped|2026-10-06T19:20:54Z|0",
+  "112456737803|coverage gate|skipped|2026-10-06T19:20:54Z|0",
+  "112456738085|cancel-after-coverage-shards|skipped|2026-10-06T19:20:54Z|0",
+  "112456738252|cancel-after-tests-bun|skipped|2026-10-06T19:20:54Z|0",
+  "112456738610|cancel-after-tests-node-sandbox|skipped|2026-10-06T19:20:54Z|0",
+  "112456739032|tests (npm install smoke: Node ${{ matrix.node-version }})|skipped|2026-10-06T19:20:54Z|0",
+  "112456739071|cancel-after-tests-node|skipped|2026-10-06T19:20:54Z|0",
+  "112456739361|cancel-after-tests-runtime-critical-flow|skipped|2026-10-06T19:20:54Z|0",
+  "112456739446|SonarQube Cloud scan|skipped|2026-10-06T19:20:54Z|0",
+  "112456739509|cancel-after-tests-npm-install-smoke|skipped|2026-10-06T19:20:54Z|0",
+  "112456739679|cancel-after-sonar-coverage|skipped|2026-10-06T19:20:54Z|0",
+  "112456739910|cancel-after-coverage|skipped|2026-10-06T19:20:54Z|0",
+  "112456742281|cancel-after-sonar|skipped|2026-10-06T19:20:55Z|0",
+  "112456772277|cancel-after-tests|skipped|2026-10-06T19:20:59Z|0",
+  "112456782142|prerelease|success|2026-10-06T19:21:00Z|12",
+  "112456921184|Reused main SonarQube Cloud scan|success|2026-10-06T19:21:20Z|10",
+  "112458435094|registry validation (RC)|success|2026-10-06T19:24:52Z|7",
+  "112458726928|GitHub prerelease|success|2026-10-06T19:25:33Z|10",
+  "112458729580|release|skipped|2026-10-06T19:25:33Z|0",
+  "112460167289|publish-public-release||2026-10-06T19:28:56Z|0",
+  "112463952010|SonarQube Cloud quality gate|success|2026-10-06T19:37:34Z|3",
+  "112463993993|cancel-after-sonar-quality-gate|skipped|2026-10-06T19:37:40Z|0",
+  "112463994242|quality gate (merge)|skipped|2026-10-06T19:37:40Z|0",
+].map((entry) => {
+  const [id, name, conclusion, created_at, steps] = entry.split("|");
+  return {
+    id: Number(id),
+    name: name!,
+    status: conclusion ? "completed" : "queued",
+    conclusion: conclusion || null,
+    created_at: created_at!,
+    started_at: Number(steps) ? created_at! : null,
+    steps: Array.from(
+      { length: Number(steps) },
+      (_, index) => ({ name: `step ${index + 1}`, conclusion: "success" }),
+    ),
+  };
+});
+const HEALTHY_STATUSES = ["success", "in_progress", "queued", "waiting"].map((
+  state,
+) => ({ state }));
+const WAITING_DEPLOYMENTS: Deployment[] = [
+  {
+    id: 6893322675,
+    created_at: "2026-10-06T19:28:56Z",
+    statuses: [{ state: "waiting" }],
+  },
+  {
+    id: 6893254512,
+    created_at: "2026-10-06T19:25:33Z",
+    statuses: HEALTHY_STATUSES,
+  },
+  {
+    id: 6893160412,
+    created_at: "2026-10-06T19:21:00Z",
+    statuses: HEALTHY_STATUSES,
+  },
+  {
+    id: 6893150689,
+    created_at: "2026-10-06T19:20:32Z",
+    statuses: HEALTHY_STATUSES,
+  },
+];
+
+describe("registry gate watchdog: publish-public-release with a waiting deployment", () => {
+  it("recovers the historical publish job whose deployment stayed waiting", () => {
+    const decision = decideRecovery(
+      { run: WAITING_RUN, jobs: WAITING_JOBS },
+      [],
+      WAITING_NOW,
+      WAITING_DEPLOYMENTS,
+    );
+    assertEquals(decision.message, "stuck, no holder, would recover");
+    assertEquals(decision.recover, true);
+  });
+  it("waits while registry validation is still running", () => {
+    const jobs = WAITING_JOBS.map((job) =>
+      job.name === "registry validation (RC)"
+        ? { ...job, status: "in_progress", conclusion: null }
+        : job
+    );
+    assertEquals(
+      decideRecovery(
+        { run: WAITING_RUN, jobs },
+        [],
+        WAITING_NOW,
+        WAITING_DEPLOYMENTS,
+      ).recover,
+      false,
+    );
+  });
+  it("never recovers the job itself waiting for approval", () => {
+    const jobs = WAITING_JOBS.map((job) =>
+      job.name === "publish-public-release"
+        ? { ...job, status: "waiting" }
+        : job
+    );
+    assertEquals(
+      decideRecovery(
+        { run: WAITING_RUN, jobs },
+        [],
+        WAITING_NOW,
+        WAITING_DEPLOYMENTS,
+      ).recover,
+      false,
+    );
   });
 });
 

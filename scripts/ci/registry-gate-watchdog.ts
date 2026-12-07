@@ -92,9 +92,11 @@ function unstartedDownstream(target: string, job: Job, cancelled: boolean) {
     : job.status !== "completed";
 }
 
-// The target's production deployment is created with the job. A job that left
-// the queue, or waits for approval, gives it a status. Missing or unparseable
-// evidence never authorizes recovery.
+// The target's production deployment is created with the job. A healthy job
+// moves it from `waiting` to `queued` and `in_progress` within seconds; a
+// stalled one leaves it with no status or only `waiting`. Approval waits are
+// excluded by the job's own `waiting` status. Any other state, and missing or
+// unparseable evidence, never authorizes recovery.
 function deploymentUnstarted(target: Job, deployments: Deployment[]) {
   const since = Date.parse(target.created_at) - DEPLOYMENT_SKEW_MS;
   if (!Number.isFinite(since)) return false;
@@ -103,7 +105,9 @@ function deploymentUnstarted(target: Job, deployments: Deployment[]) {
     return !Number.isFinite(created) || created >= since;
   });
   return recent.length > 0 &&
-    recent.every((deployment) => deployment.statuses.length === 0);
+    recent.every((deployment) =>
+      deployment.statuses.every((status) => status.state === "waiting")
+    );
 }
 
 export function decideRecovery(
@@ -155,6 +159,9 @@ function decide(
   for (const other of others) {
     if (other.run.id === run.id) continue;
     const otherGate = other.jobs.find((job) => job.name === GATE);
+    if (target.name === PUBLISH && hasNewerPublish(run, [other])) {
+      return no("newer main release published, no action");
+    }
     if (!otherGate) continue;
     // Include other branches: they use the same dispatch lock.
     if (otherGate.status !== "completed") {
@@ -168,7 +175,7 @@ function decide(
     target.name === PUBLISH && deployments !== null &&
     !deploymentUnstarted(target, deployments)
   ) {
-    return no("production deployment has a status or is missing, no action");
+    return no("production deployment started or is missing, no action");
   }
   return { recover: true, message: "stuck, no holder, would recover", minutes };
 }
@@ -186,6 +193,18 @@ function hasNewerDispatch(run: Run, others: Inspection[]): boolean {
   );
 }
 
+// A newer main run already published its RC; rerunning this older publish job
+// would create its GitHub release out of order.
+function hasNewerPublish(run: Run, others: Inspection[]): boolean {
+  return others.some((other) =>
+    other.run.id !== run.id && other.run.head_branch === "main" &&
+    other.run.run_number > run.run_number &&
+    other.jobs.some((job) =>
+      job.name === PUBLISH && job.conclusion === "success"
+    )
+  );
+}
+
 async function finishRecovery(
   client: WatchdogClient,
   candidate: Inspection,
@@ -193,9 +212,14 @@ async function finishRecovery(
   minutes: number,
 ) {
   const { run } = candidate;
-  if (hasNewerDispatch(run, await client.others(run))) {
-    const message =
-      `Run ${run.id}: cancelled; newer main gate dispatched, no action`;
+  const others = await client.others(run);
+  const newer = hasNewerDispatch(run, others)
+    ? "newer main gate dispatched"
+    : target === PUBLISH && hasNewerPublish(run, others)
+    ? "newer main release published"
+    : undefined;
+  if (newer) {
+    const message = `Run ${run.id}: cancelled; ${newer}, no action`;
     await client.comment(run, message);
     return message;
   }

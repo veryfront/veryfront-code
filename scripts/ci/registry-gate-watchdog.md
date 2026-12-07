@@ -20,9 +20,13 @@ rerun and is reported on the merged PR.
 `publish-public-release` has no concurrency group, so the watchdog also reads
 the commit's `production` deployments. It recovers the job only if at least one
 deployment was created with it (from 5 seconds before the job) and none of those
-deployments has a status. A job that left the queue, or waits for approval,
-gives its deployment a status. A missing deployment or a failed read means no
-action.
+deployments has a status other than `waiting`. A healthy job moves its
+deployment from `waiting` to `queued` and `in_progress` within seconds; a
+stalled job leaves it with no status or only `waiting`. A job waiting for
+environment approval has the job status `waiting` and is excluded before this
+check. Any other deployment state, a missing deployment or a failed read means
+no action. A newer main run whose `publish-public-release` succeeded also
+suppresses recovery, so an older RC is never published after a newer one.
 
 Before cancellation, the watchdog records the exact run, attempt, commit and
 unstarted job in one bot-owned comment on the merged PR. It then re-reads lock
@@ -32,9 +36,10 @@ without cancelling. After cancellation it checks that only the target and its
 never-started downstream jobs were cancelled. Later scans discover pending
 comments and resume a verified cancellation if a GitHub API operation failed;
 the deployment check is not repeated then, because cancellation itself gives the
-deployment a status. They never repeat a rerun already accepted as a newer
-attempt, even if that attempt failed. The same comment is updated when recovery
-finishes. Manually cancelled runs without this intent are never resumed.
+deployment an `error` status. They never repeat a rerun already accepted as a
+newer attempt, even if that attempt failed. The same comment is updated when
+recovery finishes. Manually cancelled runs without this intent are never
+resumed.
 
 Use **Registry gate watchdog** in Actions with `dry_run: true` and a run id to
 inspect a live run. An empty run id scans active main runs. Scheduled runs
