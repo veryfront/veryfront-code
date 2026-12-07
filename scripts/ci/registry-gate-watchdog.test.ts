@@ -4,6 +4,7 @@ import {
   createWatchdogClient,
   decideRecovery,
   type Deployment,
+  type Inspection,
   type Job,
   recoverGate,
   type RecoveryIntent,
@@ -897,17 +898,25 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
   });
   it("does nothing when a newer main run already published its RC", () => {
     const newer = {
-      run: { ...PUBLISH_RUN, id: 3, run_number: PUBLISH_RUN.run_number + 1 },
+      run: {
+        ...PUBLISH_RUN,
+        id: 3,
+        run_number: PUBLISH_RUN.run_number + 1,
+        head_sha: "1".repeat(40),
+      },
       jobs: [{ ...PUBLISH, status: "completed", conclusion: "success" }],
     };
     const decision = decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [newer]);
     assertEquals(decision.message, "newer main release published, no action");
-    // An older run's publish job, or a newer one that did not succeed, does not
-    // suppress recovery.
+    // An older run's publish job, or a newer one that failed or was cancelled,
+    // does not suppress recovery.
     for (
       const changed of [
         { run: { ...newer.run, run_number: PUBLISH_RUN.run_number - 1 } },
         { jobs: [{ ...PUBLISH, status: "completed", conclusion: "failure" }] },
+        {
+          jobs: [{ ...PUBLISH, status: "completed", conclusion: "cancelled" }],
+        },
         { run: { ...newer.run, head_branch: "feature" } },
       ]
     ) {
@@ -918,6 +927,38 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
         }]).recover,
         true,
       );
+    }
+  });
+  it("waits while a newer main run's publish job is queued or running", () => {
+    for (const status of ["queued", "waiting", "pending", "in_progress"]) {
+      const decision = decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+        run: {
+          ...PUBLISH_RUN,
+          id: 3,
+          run_number: PUBLISH_RUN.run_number + 1,
+          head_sha: "1".repeat(40),
+        },
+        jobs: [{ ...PUBLISH, id: 5, status, conclusion: null }],
+      }]);
+      assertEquals(
+        decision.message,
+        "newer main release in progress, no action",
+      );
+      assertEquals(decision.recover, false);
+    }
+  });
+  it("fails closed when any deployment has a missing or malformed created_at", () => {
+    for (
+      const created_at of ["", "not a date", undefined as unknown as string]
+    ) {
+      // The malformed entry has no status, so only its timestamp could have
+      // excluded it; an old healthy one must not be trusted either.
+      for (const index of [0, 1]) {
+        const deployments = PUBLISH_DEPLOYMENTS.map((deployment, i) =>
+          i === index ? { ...deployment, created_at } : deployment
+        );
+        assertEquals(decidePublish(PUBLISH_JOBS, deployments).recover, false);
+      }
     }
   });
   it("fails closed when deployments are missing or unchecked", () => {
@@ -1147,6 +1188,31 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       "comment: Run 37344217491: cancelled; newer main release published, no action",
     ]);
   });
+  it("does not rerun after cancellation while a newer main publish runs", async () => {
+    const { api, calls } = publishClient();
+    let reads = 0;
+    api.others = () =>
+      Promise.resolve(
+        ++reads < 3 ? [] : [{
+          run: {
+            ...PUBLISH_RUN,
+            id: 3,
+            run_number: PUBLISH_RUN.run_number + 1,
+            head_sha: "1".repeat(40),
+          },
+          jobs: [{ ...PUBLISH, status: "in_progress", conclusion: null }],
+        }],
+      );
+    const message = await recoverGate(api, PUBLISH_RUN.id, {
+      dryRun: false,
+      now: () => PUBLISH_NOW,
+    });
+    assertEquals(
+      message,
+      "Run 37344217491: cancelled; newer main release in progress, no action",
+    );
+    assertEquals(calls.includes("rerun-failed"), false);
+  });
 });
 
 // Run 37518236440, attempt 1, as listed by the GitHub API at 19:53:30Z, after
@@ -1312,6 +1378,115 @@ describe("registry gate watchdog: publish-public-release with a waiting deployme
         WAITING_NOW,
         WAITING_DEPLOYMENTS,
       ).recover,
+      false,
+    );
+  });
+});
+
+describe("registry gate watchdog: deployment evidence belongs to the candidate run", () => {
+  const WAITING_PUBLISH = WAITING_JOBS.find((job) =>
+    job.name === "publish-public-release"
+  )!;
+  const jobUrl = (runId: number, jobId: number) =>
+    `https://github.com/veryfront/veryfront-code/actions/runs/${runId}/job/${jobId}`;
+  const linked = (state: string, runId: number, jobId: number) => ({
+    state,
+    log_url: jobUrl(runId, jobId),
+    target_url: jobUrl(runId, jobId),
+  });
+  // A later run for the same commit (a manual or repeated execution).
+  const LATER_RUN = 37518999999;
+  const LATER_JOB = 112470000001;
+  const laterDeployment = (states: string[]): Deployment => ({
+    id: 6893400000,
+    created_at: "2026-10-06T19:45:00Z",
+    statuses: states.map((state) => linked(state, LATER_RUN, LATER_JOB)),
+  });
+  const sameCommitRun = {
+    run: {
+      ...WAITING_RUN,
+      id: LATER_RUN,
+      run_number: WAITING_RUN.run_number + 1,
+      event: "workflow_dispatch",
+      created_at: "2026-10-06T19:44:50Z",
+    },
+    jobs: [],
+  };
+  function decideWaiting(deployments: Deployment[], others: Inspection[] = []) {
+    return decideRecovery(
+      { run: WAITING_RUN, jobs: WAITING_JOBS },
+      others,
+      WAITING_NOW,
+      deployments,
+    );
+  }
+  const ownWaiting: Deployment = {
+    ...WAITING_DEPLOYMENTS[0]!,
+    statuses: [linked("waiting", WAITING_RUN.id, WAITING_PUBLISH.id)],
+  };
+
+  it("recovers on the target job's own waiting deployment", () => {
+    assertEquals(
+      decideWaiting([ownWaiting, ...WAITING_DEPLOYMENTS.slice(1)]).recover,
+      true,
+    );
+  });
+  it("ignores a later healthy deployment that another run created", () => {
+    assertEquals(
+      decideWaiting([
+        ownWaiting,
+        ...WAITING_DEPLOYMENTS.slice(1),
+        laterDeployment(["success", "in_progress", "queued", "waiting"]),
+      ], [sameCommitRun]).recover,
+      true,
+    );
+  });
+  it("never takes another run's waiting deployment as the target's", () => {
+    assertEquals(
+      decideWaiting([
+        ...WAITING_DEPLOYMENTS.slice(1),
+        laterDeployment(["waiting"]),
+      ]).recover,
+      false,
+    );
+  });
+  it("fails closed on an unlinked deployment while another run for the commit exists", () => {
+    // The target's deployment has no status yet, so it cannot be told apart
+    // from one the other run created.
+    assertEquals(decideWaiting(WAITING_DEPLOYMENTS).recover, true);
+    assertEquals(
+      decideWaiting(WAITING_DEPLOYMENTS, [sameCommitRun]).recover,
+      false,
+    );
+    assertEquals(
+      decideWaiting([
+        { ...WAITING_DEPLOYMENTS[0]!, statuses: [] },
+        ...WAITING_DEPLOYMENTS.slice(1),
+      ], [sameCommitRun]).recover,
+      false,
+    );
+  });
+  it("does nothing when the target's own deployment moved past waiting", () => {
+    assertEquals(
+      decideWaiting([{
+        ...ownWaiting,
+        statuses: [
+          linked("queued", WAITING_RUN.id, WAITING_PUBLISH.id),
+          linked("waiting", WAITING_RUN.id, WAITING_PUBLISH.id),
+        ],
+      }]).recover,
+      false,
+    );
+  });
+  it("fails closed on a deployment linked to the target and another job", () => {
+    assertEquals(
+      decideWaiting([{
+        ...ownWaiting,
+        statuses: [
+          linked("waiting", WAITING_RUN.id, WAITING_PUBLISH.id),
+          linked("waiting", LATER_RUN, LATER_JOB),
+        ],
+      }]).recover,
       false,
     );
   });
@@ -1510,7 +1685,15 @@ describe("watchdog GitHub transport", () => {
         paths.push(url.pathname + url.search);
         return Promise.resolve(Response.json(
           url.pathname.endsWith("/statuses")
-            ? url.pathname.includes("/2/") ? [{ state: "waiting" }] : []
+            ? url.pathname.includes("/2/")
+              ? [{
+                state: "waiting",
+                log_url: "https://github.com/o/r/actions/runs/9/job/8",
+                target_url: "https://github.com/o/r/actions/runs/9/job/8",
+                environment_url: "",
+                creator: { login: "github-actions[bot]" },
+              }]
+              : [{ state: "success", target_url: null }]
             : [
               { id: 1, created_at: "2026-10-05T17:01:07Z" },
               { id: 2, created_at: "2026-10-05T16:57:39Z" },
@@ -1519,11 +1702,19 @@ describe("watchdog GitHub transport", () => {
       },
     );
     assertEquals(await client.deployments(run), [
-      { id: 1, created_at: "2026-10-05T17:01:07Z", statuses: [] },
+      {
+        id: 1,
+        created_at: "2026-10-05T17:01:07Z",
+        statuses: [{ state: "success" }],
+      },
       {
         id: 2,
         created_at: "2026-10-05T16:57:39Z",
-        statuses: [{ state: "waiting" }],
+        statuses: [{
+          state: "waiting",
+          log_url: "https://github.com/o/r/actions/runs/9/job/8",
+          target_url: "https://github.com/o/r/actions/runs/9/job/8",
+        }],
       },
     ]);
     assertEquals(paths, [

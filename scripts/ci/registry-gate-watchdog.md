@@ -25,8 +25,20 @@ deployment from `waiting` to `queued` and `in_progress` within seconds; a
 stalled job leaves it with no status or only `waiting`. A job waiting for
 environment approval has the job status `waiting` and is excluded before this
 check. Any other deployment state, a missing deployment or a failed read means
-no action. A newer main run whose `publish-public-release` succeeded also
-suppresses recovery, so an older RC is never published after a newer one.
+no action.
+
+The commit query also returns deployments of other runs for the same commit.
+Each Actions deployment status links its job (`/actions/runs/<run>/job/<job>`),
+so a deployment linked to another job is ignored and never counts as evidence. A
+deployment with no linked status counts as the target's only while no other run
+for the commit is known; otherwise the watchdog takes no action. A deployment
+with a missing or malformed `created_at`, or linked to more than one job, also
+means no action.
+
+A newer main run whose `publish-public-release` succeeded, or is still queued or
+running, also suppresses recovery, so an older RC is never published
+concurrently with or after a newer one. A failed or cancelled newer publish does
+not block it.
 
 Before cancellation, the watchdog records the exact run, attempt, commit and
 unstarted job in one bot-owned comment on the merged PR. It then re-reads lock

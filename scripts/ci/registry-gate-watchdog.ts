@@ -27,7 +27,8 @@ export interface Inspection {
 export interface Deployment {
   id: number;
   created_at: string;
-  statuses: { state: string }[];
+  /** Actions statuses link the job that owns the deployment. */
+  statuses: { state: string; log_url?: string; target_url?: string }[];
 }
 export interface RecoveryIntent {
   runId: number;
@@ -68,6 +69,7 @@ const DISPATCH_STEPS = new Set([
 ]);
 // A deployment created this long before its job still belongs to it.
 const DEPLOYMENT_SKEW_MS = 5_000;
+const JOB_URL = /\/actions\/runs\/(\d+)\/job\/(\d+)(?:[/?#]|$)/;
 
 /** The single allowlisted job that is queued without any execution step. */
 export function selectTarget(jobs: Job[]): Job | undefined {
@@ -97,17 +99,50 @@ function unstartedDownstream(target: string, job: Job, cancelled: boolean) {
 // stalled one leaves it with no status or only `waiting`. Approval waits are
 // excluded by the job's own `waiting` status. Any other state, and missing or
 // unparseable evidence, never authorizes recovery.
-function deploymentUnstarted(target: Job, deployments: Deployment[]) {
+//
+// The SHA query also returns deployments of other runs for the same commit.
+// A status links its deployment to one job (`/actions/runs/<run>/job/<job>`),
+// so deployments linked to any other job are ignored. A deployment with no
+// linked status cannot be attributed; it counts as the target's only while no
+// other run for the commit is known that could have created it.
+function deploymentUnstarted(
+  run: Run,
+  target: Job,
+  others: Inspection[],
+  deployments: Deployment[],
+) {
   const since = Date.parse(target.created_at) - DEPLOYMENT_SKEW_MS;
   if (!Number.isFinite(since)) return false;
-  const recent = deployments.filter((deployment) => {
+  const own = `${run.id}/${target.id}`;
+  const sameCommit = others.some((other) =>
+    other.run.id !== run.id && other.run.head_sha === run.head_sha
+  );
+  let evidence = 0;
+  for (const deployment of deployments) {
     const created = Date.parse(deployment.created_at);
-    return !Number.isFinite(created) || created >= since;
-  });
-  return recent.length > 0 &&
-    recent.every((deployment) =>
-      deployment.statuses.every((status) => status.state === "waiting")
+    if (!Number.isFinite(created)) return false;
+    const jobs = new Set(
+      deployment.statuses.flatMap((status) =>
+        [status.log_url, status.target_url].flatMap((url) => {
+          const match = url && JOB_URL.exec(url);
+          return match ? [`${match[1]}/${match[2]}`] : [];
+        })
+      ),
     );
+    if (jobs.size === 0) {
+      if (created < since) continue;
+      if (sameCommit) return false;
+    } else if (!jobs.has(own)) {
+      continue;
+    } else if (jobs.size > 1) {
+      return false;
+    }
+    if (!deployment.statuses.every((status) => status.state === "waiting")) {
+      return false;
+    }
+    evidence++;
+  }
+  return evidence > 0;
 }
 
 export function decideRecovery(
@@ -159,9 +194,8 @@ function decide(
   for (const other of others) {
     if (other.run.id === run.id) continue;
     const otherGate = other.jobs.find((job) => job.name === GATE);
-    if (target.name === PUBLISH && hasNewerPublish(run, [other])) {
-      return no("newer main release published, no action");
-    }
+    const newer = target.name === PUBLISH && newerPublish(run, [other]);
+    if (newer) return no(`newer main release ${newer}, no action`);
     if (!otherGate) continue;
     // Include other branches: they use the same dispatch lock.
     if (otherGate.status !== "completed") {
@@ -173,7 +207,7 @@ function decide(
   }
   if (
     target.name === PUBLISH && deployments !== null &&
-    !deploymentUnstarted(target, deployments)
+    !deploymentUnstarted(run, target, others, deployments)
   ) {
     return no("production deployment started or is missing, no action");
   }
@@ -193,16 +227,29 @@ function hasNewerDispatch(run: Run, others: Inspection[]): boolean {
   );
 }
 
-// A newer main run already published its RC; rerunning this older publish job
-// would create its GitHub release out of order.
-function hasNewerPublish(run: Run, others: Inspection[]): boolean {
-  return others.some((other) =>
-    other.run.id !== run.id && other.run.head_branch === "main" &&
-    other.run.run_number > run.run_number &&
-    other.jobs.some((job) =>
-      job.name === PUBLISH && job.conclusion === "success"
-    )
-  );
+// A newer main run already published its RC, or its publish job is still
+// queued or running. Rerunning this older publish job then would create its
+// GitHub release concurrently or out of order. Recovery waits for the newer job
+// to finish; a failed or cancelled newer publish does not block it.
+function newerPublish(
+  run: Run,
+  others: Inspection[],
+): "published" | "in progress" | undefined {
+  let result: "published" | "in progress" | undefined;
+  for (const other of others) {
+    if (
+      other.run.id === run.id || other.run.head_branch !== "main" ||
+      other.run.run_number <= run.run_number
+    ) continue;
+    for (const job of other.jobs) {
+      if (job.name !== PUBLISH) continue;
+      if (job.status === "completed" && job.conclusion === "success") {
+        return "published";
+      }
+      if (job.status !== "completed") result = "in progress";
+    }
+  }
+  return result;
 }
 
 async function finishRecovery(
@@ -213,10 +260,11 @@ async function finishRecovery(
 ) {
   const { run } = candidate;
   const others = await client.others(run);
+  const publish = target === PUBLISH && newerPublish(run, others);
   const newer = hasNewerDispatch(run, others)
     ? "newer main gate dispatched"
-    : target === PUBLISH && hasNewerPublish(run, others)
-    ? "newer main release published"
+    : publish
+    ? `newer main release ${publish}`
     : undefined;
   if (newer) {
     const message = `Run ${run.id}: cancelled; ${newer}, no action`;
@@ -583,12 +631,17 @@ export function createWatchdogClient(
       );
       const result: Deployment[] = [];
       for (const deployment of deployments) {
+        const statuses = await list<Deployment["statuses"][number]>(
+          `/deployments/${deployment.id}/statuses`,
+        );
         result.push({
           id: deployment.id,
           created_at: deployment.created_at,
-          statuses: await list<{ state: string }>(
-            `/deployments/${deployment.id}/statuses`,
-          ),
+          statuses: statuses.map(({ state, log_url, target_url }) => ({
+            state,
+            ...(typeof log_url === "string" ? { log_url } : {}),
+            ...(typeof target_url === "string" ? { target_url } : {}),
+          })),
         });
       }
       return result;
