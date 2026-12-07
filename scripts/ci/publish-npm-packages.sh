@@ -20,7 +20,9 @@
 #                    rc-publication-settled artifact, has not landed.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   rc-publication-marker <dir>
-#                    Write <dir>/version and <dir>/packages for that artifact.
+#                    Write <dir>/version and <dir>/packages for that artifact,
+#                    keeping an earlier attempt's packages of the same run.
+#                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   preflight        Runs BEFORE the build: enumerate package names from the
 #                    deno.json workspace and fail if any name@$VERSION already
 #                    exists on npm. Requires: VERSION.
@@ -762,17 +764,14 @@ NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
 # visible prerelease, so an earlier run whose write is still landing blocks it.
 rc_tag_settle_decision() {
   jq -er --arg candidate "${VERSION}" --arg scope "${1:-own}" "${RC_KEY_JQ}"'
-    # CI publishes --tag rc only in the candidate prerelease family, and rc
-    # may still point into the family before a version bump, so a delayed rc
-    # write can come from either. Other prereleases, such as the manual
-    # bootstrap publish, never carry --tag rc and are ignored, as are versions
-    # rc_key cannot order.
-    def family:
-      (capture("^[0-9]+\\.[0-9]+\\.[0-9]+-(?<family>.*?)[0-9]+$") | .family)? // null;
+    # Any prerelease CI published can carry a delayed --tag rc write, whatever
+    # its family. CI always publishes with provenance, so versions without
+    # npm attestations, such as the manual bootstrap publish, are ignored, as
+    # are versions rc_key cannot order.
     (."dist-tags".rc // "") as $rc
-    | [($candidate | family), ($rc | family)] as $families
-    | [(.versions // {} | keys[]) | select(test("-"))
-        | select(family as $f | $f != null and ($families | index($f)) != null)
+    | [(.versions // {} | to_entries[])
+        | select(.value.dist.attestations != null) | .key
+        | select(test("-"))
         | select((try rc_key catch null) != null)] as $line
     | if $scope == "own" and ($line | index($candidate)) == null then "wait"
       elif ($line | length) == 0 then "settled"
@@ -915,17 +914,46 @@ RC_SETTLED_ARTIFACT="rc-publication-settled"
 # Record the version and exact package set this run is about to publish.
 run_rc_publication_marker() {
   require_env VERSION
-  local marker_dir="${1:-}" package_dir
+  local marker_dir="${1:-}" package_dir run_id
   if [[ -z "${marker_dir}" ]]; then
     echo "::error::rc-publication-marker needs a directory." >&2
     return 1
   fi
+  require_env GITHUB_REPOSITORY GITHUB_RUN_ID
+  local earlier artifact_id earlier_version packages
   mkdir -p "${marker_dir}"
   printf '%s\n' "${VERSION}" > "${marker_dir}/version"
-  : > "${marker_dir}/packages"
-  while IFS= read -r package_dir; do
-    jq -r '.name' "${package_dir}/package.json" >> "${marker_dir}/packages"
-  done < <(package_dirs)
+  packages="$(
+    while IFS= read -r package_dir; do
+      jq -r '.name' "${package_dir}/package.json"
+    done < <(package_dirs)
+  )"
+  # A re-run attempt keeps the run id and its upload replaces the earlier
+  # attempt's intent, so carry that attempt's packages forward: its writes can
+  # still land even if this attempt publishes fewer packages.
+  if ! earlier="$(gh api --paginate \
+    "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')"; then
+    echo "::error::Could not list ${RC_INTENT_ARTIFACT} artifacts; refusing to publish ${VERSION}." >&2
+    return 1
+  fi
+  while read -r artifact_id run_id; do
+    if [[ -z "${artifact_id}" || "${run_id}" != "${GITHUB_RUN_ID}" ]]; then
+      continue
+    fi
+    if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
+      ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${marker_dir}.earlier.zip" ||
+      ! earlier_version="$(unzip -p "${marker_dir}.earlier.zip" version)" ||
+      [[ "${earlier_version%$'\n'}" != "${VERSION}" ]]; then
+      echo "::error::Could not read the earlier attempt's ${RC_INTENT_ARTIFACT} artifact ${artifact_id} for ${VERSION}; refusing to publish." >&2
+      return 1
+    fi
+    if ! packages+=$'\n'"$(unzip -p "${marker_dir}.earlier.zip" packages)"; then
+      echo "::error::Could not read the earlier attempt's packages from artifact ${artifact_id}; refusing to publish." >&2
+      return 1
+    fi
+  done <<< "${earlier}"
+  grep -v '^$' <<< "${packages}" | sort -u > "${marker_dir}/packages"
 }
 
 run_rc_unsettled_check() {

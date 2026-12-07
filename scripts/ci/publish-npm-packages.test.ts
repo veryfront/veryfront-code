@@ -250,7 +250,10 @@ describe("npm package publishing", () => {
   // the publisher lock on the acknowledgement, the older run read the stale rc,
   // published with --tag rc, and its write landed last. Each entry of $READS is
   // the packument the next uncached read returns (the last one repeats).
-  type Packument = { rc?: string; versions: string[] } | { missing: true };
+  // Versions carry npm attestations unless listed in unattested.
+  type Packument =
+    | { rc?: string; versions: string[]; unattested?: string[] }
+    | { missing: true };
   async function runRcTagSettle(
     reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
@@ -305,7 +308,7 @@ describe("npm package publishing", () => {
           '  total=$(cat "$STATE_DIR/read-count"); echo $((total + 1)) > "$STATE_DIR/read-count"',
           '  local doc; doc=$(jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1])\' "$READS_FILE")',
           '  if [ "$(jq -r \'.missing // false\' <<< "$doc")" = true ]; then printf \'{"error":"Not found"}\\n404\'; return 0; fi',
-          '  jq -c \'{"dist-tags": (if .rc then {rc: .rc} else {} end), versions: (.versions | map({key: ., value: {}}) | from_entries)}\' <<< "$doc"',
+          '  jq -c \'{"dist-tags": (if .rc then {rc: .rc} else {} end), versions: ((.unattested // []) as $u | .versions | map(. as $v | {key: $v, value: (if ($u | index($v)) != null then {dist: {}} else {dist: {attestations: {provenance: {}}}} end)}) | from_entries)}\' <<< "$doc"',
           "  printf '\\n200'",
           "}",
           "npm() {",
@@ -440,7 +443,7 @@ describe("npm package publishing", () => {
     const { output } = await runRcTagSettle(
       [{
         rc: "0.1.1289-rc.26374",
-        versions: ["0.1.1289-rc.26374", "0.1.1290-rc.1"],
+        versions: ["0.1.1289-rc.26374", "0.1.1290-beta.1"],
       }],
       { SETTLE_SCOPE: "prior", VERSION: "0.1.1289-rc.26377" },
     );
@@ -573,18 +576,44 @@ describe("npm package publishing", () => {
     assertEquals(output.code, 0, decoder.decode(output.stderr));
   });
 
+  async function runMarker(
+    stateDir: string,
+    earlier: { version: string; packages: string } | null,
+  ) {
+    if (earlier) {
+      await Deno.mkdir(`${stateDir}/earlier`);
+      await Deno.writeTextFile(`${stateDir}/earlier/version`, earlier.version);
+      await Deno.writeTextFile(`${stateDir}/earlier/packages`, earlier.packages);
+    }
+    return await runBash(
+      [
+        "set -euo pipefail",
+        'source "$SCRIPT_PATH"',
+        "package_dirs() { echo a; echo b; }",
+        'jq() { case "$3" in a/*) echo @veryfront/ext-yaml ;; *) echo @veryfront/ext-toml ;; esac; }',
+        "gh() {",
+        '  case "$*" in',
+        // run 499 is another run; run 500 is this run's earlier attempt
+        '    *"artifacts?name=rc-publication-intent"*) echo "6 499"; [ -d "$STATE_DIR/earlier" ] && echo "7 500"; return 0 ;;',
+        '    *"/artifacts/7/zip") (cd "$STATE_DIR/earlier" && zip -q - version packages) ;;',
+        "    *) return 1 ;;",
+        "  esac",
+        "}",
+        'run_rc_publication_marker "$MARKER_DIR"',
+      ].join("\n"),
+      {
+        VERSION: "0.1.1289-rc.26376",
+        MARKER_DIR: `${stateDir}/marker`,
+        STATE_DIR: stateDir,
+        GITHUB_REPOSITORY: "veryfront/veryfront-code",
+        GITHUB_RUN_ID: "500",
+      },
+    );
+  }
+
   it("records the version and exact package set before publishing", async () => {
     await withTempDir(async (stateDir) => {
-      const output = await runBash(
-        [
-          "set -euo pipefail",
-          'source "$SCRIPT_PATH"',
-          "package_dirs() { echo a; echo b; }",
-          'jq() { case "$3" in a/*) echo @veryfront/ext-yaml ;; *) echo @veryfront/ext-toml ;; esac; }',
-          'run_rc_publication_marker "$MARKER_DIR"',
-        ].join("\n"),
-        { VERSION: "0.1.1289-rc.26376", MARKER_DIR: `${stateDir}/marker` },
-      );
+      const output = await runMarker(stateDir, null);
       assertEquals(output.code, 0, decoder.decode(output.stderr));
       assertEquals(
         await Deno.readTextFile(`${stateDir}/marker/version`),
@@ -592,7 +621,36 @@ describe("npm package publishing", () => {
       );
       assertEquals(
         await Deno.readTextFile(`${stateDir}/marker/packages`),
-        "@veryfront/ext-yaml\n@veryfront/ext-toml\n",
+        "@veryfront/ext-toml\n@veryfront/ext-yaml\n",
+      );
+    });
+  });
+
+  it("keeps an earlier attempt's packages when a re-run publishes fewer", async () => {
+    // Attempt 1 also wrote the core; attempt 2 runs with the core suspended.
+    await withTempDir(async (stateDir) => {
+      const output = await runMarker(stateDir, {
+        version: "0.1.1289-rc.26376\n",
+        packages: "@veryfront/ext-yaml\nveryfront\n",
+      });
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(
+        await Deno.readTextFile(`${stateDir}/marker/packages`),
+        "@veryfront/ext-toml\n@veryfront/ext-yaml\nveryfront\n",
+      );
+    });
+  });
+
+  it("refuses to record an intent over an earlier attempt for another version", async () => {
+    await withTempDir(async (stateDir) => {
+      const output = await runMarker(stateDir, {
+        version: "0.1.1289-rc.26300\n",
+        packages: "veryfront\n",
+      });
+      assertNotEquals(output.code, 0);
+      assertStringIncludes(
+        decoder.decode(output.stderr),
+        "Could not read the earlier attempt",
       );
     });
   });
@@ -636,6 +694,7 @@ describe("npm package publishing", () => {
     const { output } = await runRcTagSettle([{
       rc: "0.1.1289-rc.26376",
       versions: ["0.1.1289-setup.0", "0.1.1289-rc.26376"],
+      unattested: ["0.1.1289-setup.0"],
     }]);
     assertEquals(output.code, 0, decoder.decode(output.stderr));
   });
@@ -3337,11 +3396,13 @@ describe("RC publication deadline", () => {
             "deno() { :; }",
             // only the publish itself fails; the rc settle wait succeeds
             'timeout() { case "$*" in *" rc-publish") return "$PUBLISH_STATUS" ;; *) return 0 ;; esac; }',
+            'mkdir -p "$RC_PUBLICATION_MARKER"; echo @veryfront/ext-yaml > "$RC_PUBLICATION_MARKER/packages"',
             publish.run!,
           ].join("\n"),
           {
             PUBLISH_STATUS: String(status),
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
           },
         );
         assertEquals(output.code, status, decoder.decode(output.stderr));
@@ -3394,10 +3455,15 @@ describe("RC publication deadline", () => {
             'cd "$WORK_DIR"',
             "deno() { :; }",
             'timeout() { if [ -n "$FAILING" ] && [[ "$*" == *"$FAILING" ]]; then return 9; fi; return 0; }',
+            // no earlier intent of this run
+            "gh() { return 0; }",
+            "export -f gh",
             check.run!,
           ].join("\n"),
           {
             FAILING: failing,
+            GITHUB_REPOSITORY: "veryfront/veryfront-code",
+            GITHUB_RUN_ID: "500",
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             VERSION: "0.1.1289-rc.26376",
             RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,

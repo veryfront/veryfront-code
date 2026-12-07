@@ -1994,6 +1994,7 @@ jobs:
           # While npm refuses the core package, publish extensions only and
           # ship the core as release assets.
           NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
           # "Check earlier RC publications" materialized the tarballs into npm/.
           publish_status=0
@@ -2008,7 +2009,10 @@ jobs:
           # tags, so the next run never reads a stale rc (issue-inbox#4564).
           # npm has landed publishes close to an hour after acknowledging them.
           settle_status=0
-          NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
+          # Settle every package the intent names, including an earlier
+          # attempt's, so the settled marker covers the whole intent.
+          RC_SETTLE_PACKAGES="$(cat "$RC_PUBLICATION_MARKER/packages")" \
+            NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
             scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
           if [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
             echo "::error::npm did not show this run's RC versions and rc tags within an hour." >&2
