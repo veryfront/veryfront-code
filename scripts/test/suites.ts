@@ -167,6 +167,12 @@ export const UNIT_CWD_FILES: readonly string[] = Object.freeze([
   "src/testing/cwd.test.ts",
 ]);
 
+/** Two files that share one process on purpose, to prove the cross-file working-directory lock. */
+export const UNIT_CWD_EXCLUSION_FILES: readonly string[] = Object.freeze([
+  "src/testing/cwd-exclusion-a.test.ts",
+  "src/testing/cwd-exclusion-b.test.ts",
+]);
+
 /** Tests that require a quiet process because they own process-global lifecycle or measurement. */
 export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "extensions/ext-bundler-esbuild/src/esbuild-bundler.test.ts",
@@ -180,9 +186,13 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
 /**
  * Files that need a process of their own.
  *
- * A file that changes the working directory must be listed here, even when it
- * uses `withCwd`. The working directory belongs to the whole process, and
- * `withCwd` only orders the files that also take its lock. Any other file can
+ * A file that can change the working directory must be listed here, even when
+ * it uses `withCwd`. That includes a file that only reaches a change through
+ * code it imports, such as a command that changes into the project it creates.
+ * `tests/integration/ci/process-isolated-cwd.test.ts` enforces this.
+ *
+ * The working directory belongs to the whole process, and `withCwd` only
+ * orders the files that also take its lock. Any other file can
  * read the working directory while it points at a temporary folder. esbuild,
  * for example, records `process.cwd()` when its module loads and spawns every
  * later service in that folder. Once the folder is removed, every bundle in
@@ -191,16 +201,28 @@ export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
 const PROCESS_ISOLATED_TEST_FILES = new Set([
   ...UNIT_CWD_FILES,
   ...UNIT_SERIAL_FILES,
+  "cli/commands/demo/demo.test.ts",
+  "cli/commands/deploy/command.integration.test.ts",
   "cli/commands/dev/dev-output.integration.test.ts",
+  "cli/commands/init/handler.test.ts",
+  "cli/commands/init/init-command.test.ts",
+  "cli/commands/init/init.integration.test.ts",
+  "cli/commands/up/command.test.ts",
+  "cli/router.test.ts",
   "tests/integration/adapters/shell-adapter.test.ts",
   "tests/integration/cli/commands/unlinked-project.test.ts",
+  "tests/integration/cli/integration/error-context.test.ts",
   "tests/integration/cli/integration/exit-after-output.test.ts",
+  "tests/integration/cli/integration/init-handler-json.test.ts",
+  "tests/integration/cli/integration/interruption.test.ts",
   "tests/integration/cli/merge-preview.integration.test.ts",
   "tests/integration/cli/knowledge-source-origin.test.ts",
   "tests/integration/cli/knowledge-local-allocation.test.ts",
   "tests/integration/cli/studio-config.integration.test.ts",
   "tests/integration/cli/mcp/standalone-auth-scaffold.test.ts",
+  "tests/integration/integrations/generation-precondition.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
+  "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);
 
 /** Whether a test file runs alone in its own Deno process. */
