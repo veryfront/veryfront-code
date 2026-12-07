@@ -1138,7 +1138,7 @@ export function createToolSearchDefinition(): ToolDefinition {
           minItems: 1,
           maxItems: TOOL_SEARCH_RESULT_LIMIT,
           description:
-            `Mode. Use when you need two or more exact tool names: loads up to ${TOOL_SEARCH_RESULT_LIMIT} of them for the next step in one call. Names never match by phrase; unknown names are returned in notFound. Use query for one name or a capability phrase.`,
+            `Mode. Use when you need two or more exact tool names: loads up to ${TOOL_SEARCH_RESULT_LIMIT} of them for the next step in one call. Names never match by phrase; a bare platform name such as ingest_knowledge loads its veryfront__ tool; unknown names are returned in notFound. Use query for one name or a capability phrase.`,
         },
         query: {
           type: "string",
@@ -1480,8 +1480,11 @@ export function parseToolSearchNames(value: unknown): string[] {
 
 /**
  * Resolve one exact name the way `query` resolves an exact name, without its
- * phrase fallback or catalog guidance: only the named tool itself, or the local
- * tool a `veryfront__` alias names, can satisfy it.
+ * phrase fallback or catalog guidance: only the named tool itself, the local
+ * tool a `veryfront__` alias names, or the `veryfront__` tool a bare platform
+ * name names can satisfy it. A tool that owns the bare name literally wins over
+ * the platform tool, and a bare name that resolves to the platform tool reports
+ * the prefixed name, never the bare spelling.
  */
 function findExactNameMatches(
   name: string,
@@ -1490,7 +1493,7 @@ function findExactNameMatches(
   const literalName = privateTextToLowerCase(name);
   const canonical = parseCanonicalIntegrationQuery(name);
   if (canonical === null) {
-    return sortSearchItems(
+    const literal = sortSearchItems(
       mapPrivateArray(
         filterPrivateArray(
           candidates,
@@ -1500,6 +1503,8 @@ function findExactNameMatches(
       ),
       compareToolSearchMatches,
     );
+    if (literal.length > 0 || privateTextIndexOf(literalName, "__") >= 0) return literal;
+    return findExactNameMatches(`${PLATFORM_TOOL_NAMESPACE}__${literalName}`, candidates);
   }
   const localAlias = canonical.namespace === PLATFORM_TOOL_NAMESPACE
     ? privateTextSlice(literalName, PLATFORM_TOOL_NAMESPACE.length + 2)

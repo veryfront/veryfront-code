@@ -1105,6 +1105,66 @@ it("exact names report available tools and keep platform aliases and integration
   assertEquals([...state.loadedToolNames], ["get_release"]);
 });
 
+it("exact names resolve a bare platform name to its prefixed tool", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge"],
+    authorized: [definition("veryfront__ingest_knowledge", "Ingest a file into knowledge")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["veryfront__ingest_knowledge", "loaded"],
+  ]);
+  assertEquals(result.notFound, []);
+  assertEquals([...state.loadedToolNames], ["veryfront__ingest_knowledge"]);
+});
+
+it("exact names keep a bare name on the tool that owns it literally", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge"],
+    authorized: [
+      definition("veryfront__ingest_knowledge", "Ingest a file into knowledge"),
+      definition("ingest_knowledge", "Project ingest tool"),
+    ],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["ingest_knowledge", "loaded"],
+  ]);
+  assertEquals(result.notFound, []);
+});
+
+it("exact names load one tool for a bare and prefixed spelling of the same platform tool", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge", "veryfront__ingest_knowledge"],
+    authorized: [definition("veryfront__ingest_knowledge", "Ingest a file into knowledge")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["veryfront__ingest_knowledge", "loaded"],
+  ]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(result.notFound, []);
+  assertEquals([...state.loadedToolNames], ["veryfront__ingest_knowledge"]);
+});
+
+it("exact names still report a bare name with no platform tool behind it", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge", "list_uploads"],
+    authorized: [definition("veryfront__list_uploads", "List uploads")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => match.name), ["veryfront__list_uploads"]);
+  assertEquals(result.notFound, ["ingest_knowledge"]);
+});
+
 it("exact names stay within the loaded-tool limit and report what did not load", () => {
   const state = createToolExposureState();
   const result = loadToolExposureNames({
