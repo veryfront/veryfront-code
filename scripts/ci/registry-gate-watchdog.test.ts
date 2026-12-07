@@ -802,9 +802,28 @@ const PUBLISH_DEPLOYMENTS: Deployment[] = [
     statuses: [{ state: "success" }],
   },
 ];
+// Actions statuses link their job; a stalled job's deployment gets `waiting`.
+const publishJobUrl =
+  `https://github.com/veryfront/veryfront-code/actions/runs/${PUBLISH_RUN.id}/job/${PUBLISH.id}`;
+function publishStatuses(...states: string[]) {
+  return states.map((state) => ({
+    state,
+    log_url: publishJobUrl,
+    target_url: publishJobUrl,
+  }));
+}
+// The same listing with the target's deployment at `waiting`.
+const PUBLISH_WAITING: Deployment[] = PUBLISH_DEPLOYMENTS.map((
+  deployment,
+  index,
+) =>
+  index === 0
+    ? { ...deployment, statuses: publishStatuses("waiting") }
+    : deployment
+);
 function decidePublish(
   candidateJobs = PUBLISH_JOBS,
-  deployments: Deployment[] = PUBLISH_DEPLOYMENTS,
+  deployments: Deployment[] = PUBLISH_WAITING,
   others: { run: Run; jobs: Job[] }[] = [],
   candidateRun = PUBLISH_RUN,
 ) {
@@ -828,10 +847,20 @@ const registryGate: Job = {
 };
 
 describe("registry gate watchdog: unstarted publish-public-release", () => {
-  it("recovers the historical queued publish-public-release with no holder", () => {
+  it("recovers a queued publish-public-release whose own deployment is waiting", () => {
     const decision = decidePublish();
     assertEquals(decision.message, "stuck, no holder, would recover");
     assertEquals(decision.recover, true);
+  });
+  it("takes no action on the historical deployment with no status", () => {
+    // With no status the deployment is not linked to any job; another
+    // workflow using the production environment may have created it.
+    const decision = decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS);
+    assertEquals(
+      decision.message,
+      "production deployment started or is missing, no action",
+    );
+    assertEquals(decision.recover, false);
   });
   it("allows downstream jobs that have not started yet", () => {
     assertEquals(
@@ -882,15 +911,15 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
   it("does nothing when the target's production deployment moved past waiting", () => {
     for (
       const statuses of [
-        [{ state: "queued" }],
-        [{ state: "in_progress" }],
-        [{ state: "error" }],
-        [{ state: "success" }],
-        [{ state: "inactive" }],
-        [{ state: "queued" }, { state: "waiting" }],
+        publishStatuses("queued"),
+        publishStatuses("in_progress"),
+        publishStatuses("error"),
+        publishStatuses("success"),
+        publishStatuses("inactive"),
+        publishStatuses("queued", "waiting"),
       ]
     ) {
-      const deployments = PUBLISH_DEPLOYMENTS.map((deployment, index) =>
+      const deployments = PUBLISH_WAITING.map((deployment, index) =>
         index === 0 ? { ...deployment, statuses } : deployment
       );
       assertEquals(decidePublish(PUBLISH_JOBS, deployments).recover, false);
@@ -906,10 +935,10 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       },
       jobs: [{ ...PUBLISH, status: "completed", conclusion: "success" }],
     };
-    const decision = decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [newer]);
+    const decision = decidePublish(PUBLISH_JOBS, PUBLISH_WAITING, [newer]);
     assertEquals(decision.message, "newer main release published, no action");
-    // An older run's publish job, or a newer one that failed or was cancelled,
-    // does not suppress recovery.
+    // A finished older publish job, or a newer one that failed or was
+    // cancelled, does not suppress recovery.
     for (
       const changed of [
         { run: { ...newer.run, run_number: PUBLISH_RUN.run_number - 1 } },
@@ -921,7 +950,7 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       ]
     ) {
       assertEquals(
-        decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+        decidePublish(PUBLISH_JOBS, PUBLISH_WAITING, [{
           ...newer,
           ...changed,
         }]).recover,
@@ -929,22 +958,24 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       );
     }
   });
-  it("waits while a newer main run's publish job is queued or running", () => {
-    for (const status of ["queued", "waiting", "pending", "in_progress"]) {
-      const decision = decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
-        run: {
-          ...PUBLISH_RUN,
-          id: 3,
-          run_number: PUBLISH_RUN.run_number + 1,
-          head_sha: "1".repeat(40),
-        },
-        jobs: [{ ...PUBLISH, id: 5, status, conclusion: null }],
-      }]);
-      assertEquals(
-        decision.message,
-        "newer main release in progress, no action",
-      );
-      assertEquals(decision.recover, false);
+  it("waits while any other run's publish job is queued or running", () => {
+    for (const offset of [1, -1]) {
+      for (const status of ["queued", "waiting", "pending", "in_progress"]) {
+        const decision = decidePublish(PUBLISH_JOBS, PUBLISH_WAITING, [{
+          run: {
+            ...PUBLISH_RUN,
+            id: 3,
+            run_number: PUBLISH_RUN.run_number + offset,
+            head_sha: "1".repeat(40),
+          },
+          jobs: [{ ...PUBLISH, id: 5, status, conclusion: null }],
+        }]);
+        assertEquals(
+          decision.message,
+          "another release in progress, no action",
+        );
+        assertEquals(decision.recover, false);
+      }
     }
   });
   it("fails closed when any deployment has a missing or malformed created_at", () => {
@@ -954,7 +985,7 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       // The malformed entry has no status, so only its timestamp could have
       // excluded it; an old healthy one must not be trusted either.
       for (const index of [0, 1]) {
-        const deployments = PUBLISH_DEPLOYMENTS.map((deployment, i) =>
+        const deployments = PUBLISH_WAITING.map((deployment, i) =>
           i === index ? { ...deployment, created_at } : deployment
         );
         assertEquals(decidePublish(PUBLISH_JOBS, deployments).recover, false);
@@ -963,7 +994,7 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
   });
   it("fails closed when deployments are missing or unchecked", () => {
     assertEquals(
-      decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS.slice(1)).recover,
+      decidePublish(PUBLISH_JOBS, PUBLISH_WAITING.slice(1)).recover,
       false,
     );
     assertEquals(decidePublish(PUBLISH_JOBS, []).recover, false);
@@ -982,14 +1013,14 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
   });
   it("keeps holder and newer-dispatch safety checks", () => {
     assertEquals(
-      decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+      decidePublish(PUBLISH_JOBS, PUBLISH_WAITING, [{
         run: { ...other, head_branch: "feature" },
         jobs: [{ ...gate, status: "in_progress" }],
       }]).recover,
       false,
     );
     assertEquals(
-      decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+      decidePublish(PUBLISH_JOBS, PUBLISH_WAITING, [{
         run: { ...PUBLISH_RUN, id: 3, run_number: PUBLISH_RUN.run_number + 1 },
         jobs: [{
           ...gate,
@@ -1038,7 +1069,7 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       },
       deployments: () => {
         calls.push("deployments");
-        return Promise.resolve(PUBLISH_DEPLOYMENTS);
+        return Promise.resolve(PUBLISH_WAITING);
       },
       others: () => Promise.resolve([]),
       cancel: () => {
@@ -1079,12 +1110,12 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
     api.deployments = () => {
       calls.push("deployments");
       return Promise.resolve(
-        ++reads === 1 ? PUBLISH_DEPLOYMENTS : PUBLISH_DEPLOYMENTS.map((
+        ++reads === 1 ? PUBLISH_WAITING : PUBLISH_WAITING.map((
           deployment,
           index,
         ) =>
           index === 0
-            ? { ...deployment, statuses: [{ state: "in_progress" }] }
+            ? { ...deployment, statuses: publishStatuses("in_progress") }
             : deployment
         ),
       );
@@ -1188,30 +1219,45 @@ describe("registry gate watchdog: unstarted publish-public-release", () => {
       "comment: Run 37344217491: cancelled; newer main release published, no action",
     ]);
   });
-  it("does not rerun after cancellation while a newer main publish runs", async () => {
-    const { api, calls } = publishClient();
-    let reads = 0;
-    api.others = () =>
-      Promise.resolve(
-        ++reads < 3 ? [] : [{
-          run: {
-            ...PUBLISH_RUN,
-            id: 3,
-            run_number: PUBLISH_RUN.run_number + 1,
-            head_sha: "1".repeat(40),
-          },
-          jobs: [{ ...PUBLISH, status: "in_progress", conclusion: null }],
-        }],
+  it("keeps the intent pending while another publish runs after cancellation", async () => {
+    for (const offset of [1, -1]) {
+      const { api, calls } = publishClient();
+      let reads = 0;
+      let active = true;
+      api.others = () =>
+        Promise.resolve(
+          ++reads < 3 || !active ? [] : [{
+            run: {
+              ...PUBLISH_RUN,
+              id: 3,
+              run_number: PUBLISH_RUN.run_number + offset,
+              head_sha: "1".repeat(40),
+            },
+            jobs: [{ ...PUBLISH, status: "in_progress", conclusion: null }],
+          }],
+        );
+      const message = await recoverGate(api, PUBLISH_RUN.id, {
+        dryRun: false,
+        now: () => PUBLISH_NOW,
+      });
+      assertEquals(
+        message,
+        "Run 37344217491: cancelled; another release in progress, recovery stays pending",
       );
-    const message = await recoverGate(api, PUBLISH_RUN.id, {
-      dryRun: false,
-      now: () => PUBLISH_NOW,
-    });
-    assertEquals(
-      message,
-      "Run 37344217491: cancelled; newer main release in progress, no action",
-    );
-    assertEquals(calls.includes("rerun-failed"), false);
+      // No comment replaced the pending intent and nothing was rerun.
+      assertEquals(calls, ["deployments", "intent", "deployments", "cancel"]);
+      // Once that job finished without publishing, the next scan resumes.
+      active = false;
+      api.deployments = () => Promise.reject(new Error("must not be read"));
+      await recoverGate(api, PUBLISH_RUN.id, {
+        dryRun: false,
+        now: () => PUBLISH_NOW,
+      });
+      assertEquals(calls.slice(4), [
+        "rerun-failed",
+        "comment: Recovered publish-public-release",
+      ]);
+    }
   });
 });
 
@@ -1315,11 +1361,17 @@ const WAITING_JOBS: Job[] = [
 const HEALTHY_STATUSES = ["success", "in_progress", "queued", "waiting"].map((
   state,
 ) => ({ state }));
+const WAITING_JOB_URL =
+  "https://github.com/veryfront/veryfront-code/actions/runs/37518236440/job/112460167289";
 const WAITING_DEPLOYMENTS: Deployment[] = [
   {
     id: 6893322675,
     created_at: "2026-10-06T19:28:56Z",
-    statuses: [{ state: "waiting" }],
+    statuses: [{
+      state: "waiting",
+      log_url: WAITING_JOB_URL,
+      target_url: WAITING_JOB_URL,
+    }],
   },
   {
     id: 6893254512,
@@ -1450,20 +1502,36 @@ describe("registry gate watchdog: deployment evidence belongs to the candidate r
       false,
     );
   });
-  it("fails closed on an unlinked deployment while another run for the commit exists", () => {
-    // The target's deployment has no status yet, so it cannot be told apart
-    // from one the other run created.
+  it("fails closed on any unlinked deployment created since the target", () => {
+    // Another workflow using the production environment (for example docs
+    // sync) can create a deployment for the same commit that no known run
+    // explains, so an unlinked deployment is never evidence.
+    const unlinked = (statuses: Deployment["statuses"]): Deployment => ({
+      id: 6893400001,
+      created_at: "2026-10-06T19:40:00Z",
+      statuses,
+    });
     assertEquals(decideWaiting(WAITING_DEPLOYMENTS).recover, true);
-    assertEquals(
-      decideWaiting(WAITING_DEPLOYMENTS, [sameCommitRun]).recover,
-      false,
-    );
+    for (const statuses of [[], [{ state: "waiting" }]]) {
+      assertEquals(
+        decideWaiting([...WAITING_DEPLOYMENTS, unlinked(statuses)]).recover,
+        false,
+      );
+      assertEquals(
+        decideWaiting([
+          { ...WAITING_DEPLOYMENTS[0]!, statuses },
+          ...WAITING_DEPLOYMENTS.slice(1),
+        ]).recover,
+        false,
+      );
+    }
+    // An unlinked deployment from before the target was created is ignored.
     assertEquals(
       decideWaiting([
-        { ...WAITING_DEPLOYMENTS[0]!, statuses: [] },
-        ...WAITING_DEPLOYMENTS.slice(1),
-      ], [sameCommitRun]).recover,
-      false,
+        ...WAITING_DEPLOYMENTS,
+        { ...unlinked([]), created_at: "2026-10-06T19:20:00Z" },
+      ]).recover,
+      true,
     );
   });
   it("does nothing when the target's own deployment moved past waiting", () => {

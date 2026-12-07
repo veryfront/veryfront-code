@@ -22,23 +22,29 @@ the commit's `production` deployments. It recovers the job only if at least one
 deployment was created with it (from 5 seconds before the job) and none of those
 deployments has a status other than `waiting`. A healthy job moves its
 deployment from `waiting` to `queued` and `in_progress` within seconds; a
-stalled job leaves it with no status or only `waiting`. A job waiting for
-environment approval has the job status `waiting` and is excluded before this
-check. Any other deployment state, a missing deployment or a failed read means
-no action.
+stalled job can leave it with only `waiting`. A job waiting for environment
+approval has the job status `waiting` and is excluded before this check. Any
+other deployment state, a missing deployment or a failed read means no action.
 
-The commit query also returns deployments of other runs for the same commit.
-Each Actions deployment status links its job (`/actions/runs/<run>/job/<job>`),
-so a deployment linked to another job is ignored and never counts as evidence. A
-deployment with no linked status counts as the target's only while no other run
-for the commit is known; otherwise the watchdog takes no action. A deployment
-with a missing or malformed `created_at`, or linked to more than one job, also
-means no action.
+The commit query also returns deployments of other runs and of other workflows
+that use the `production` environment for the same commit. Each Actions
+deployment status links its job (`/actions/runs/<run>/job/<job>`), so a
+deployment linked to another job is ignored and never counts as evidence. A
+deployment created since the target with no linked status (no status at all, or
+statuses without a job link) cannot be attributed, so the watchdog takes no
+action. A stalled job whose deployment never received a status is therefore left
+for manual recovery. A deployment with a missing or malformed `created_at`, or
+linked to more than one job, also means no action.
 
-A newer main run whose `publish-public-release` succeeded, or is still queued or
-running, also suppresses recovery, so an older RC is never published
-concurrently with or after a newer one. A failed or cancelled newer publish does
-not block it.
+A newer main run whose `publish-public-release` succeeded suppresses recovery,
+so an older RC is never published after a newer one. Any other run's
+`publish-public-release` that has not finished (queued, waiting or running,
+older or newer) also blocks recovery, before cancellation and again before the
+rerun, so two publish jobs never run concurrently. If it appears only after
+cancellation, the recovery intent stays pending and a later scan reruns once
+that job finished; if it was a newer successful publish, the intent closes
+without a rerun. A finished older publish, or a failed or cancelled newer one,
+does not block it.
 
 Before cancellation, the watchdog records the exact run, attempt, commit and
 unstarted job in one bot-owned comment on the merged PR. It then re-reads lock

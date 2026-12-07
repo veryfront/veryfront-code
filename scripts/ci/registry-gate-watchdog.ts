@@ -96,27 +96,19 @@ function unstartedDownstream(target: string, job: Job, cancelled: boolean) {
 
 // The target's production deployment is created with the job. A healthy job
 // moves it from `waiting` to `queued` and `in_progress` within seconds; a
-// stalled one leaves it with no status or only `waiting`. Approval waits are
-// excluded by the job's own `waiting` status. Any other state, and missing or
-// unparseable evidence, never authorizes recovery.
+// stalled one leaves it with only `waiting`. Approval waits are excluded by
+// the job's own `waiting` status. Any other state, and missing or unparseable
+// evidence, never authorizes recovery.
 //
-// The SHA query also returns deployments of other runs for the same commit.
-// A status links its deployment to one job (`/actions/runs/<run>/job/<job>`),
-// so deployments linked to any other job are ignored. A deployment with no
-// linked status cannot be attributed; it counts as the target's only while no
-// other run for the commit is known that could have created it.
-function deploymentUnstarted(
-  run: Run,
-  target: Job,
-  others: Inspection[],
-  deployments: Deployment[],
-) {
+// The SHA query also returns deployments of other runs and other workflows for
+// the same commit. A status links its deployment to one job
+// (`/actions/runs/<run>/job/<job>`), so deployments linked to any other job are
+// ignored. A deployment created since the target with no linked status cannot
+// be attributed to any job, so it means no action.
+function deploymentUnstarted(run: Run, target: Job, deployments: Deployment[]) {
   const since = Date.parse(target.created_at) - DEPLOYMENT_SKEW_MS;
   if (!Number.isFinite(since)) return false;
   const own = `${run.id}/${target.id}`;
-  const sameCommit = others.some((other) =>
-    other.run.id !== run.id && other.run.head_sha === run.head_sha
-  );
   let evidence = 0;
   for (const deployment of deployments) {
     const created = Date.parse(deployment.created_at);
@@ -131,7 +123,7 @@ function deploymentUnstarted(
     );
     if (jobs.size === 0) {
       if (created < since) continue;
-      if (sameCommit) return false;
+      return false;
     } else if (!jobs.has(own)) {
       continue;
     } else if (jobs.size > 1) {
@@ -191,11 +183,11 @@ function decide(
   ) {
     return no("other unfinished or failed jobs, no action");
   }
+  const publish = target.name === PUBLISH && otherPublish(run, others);
+  if (publish) return no(`${publish}, no action`);
   for (const other of others) {
     if (other.run.id === run.id) continue;
     const otherGate = other.jobs.find((job) => job.name === GATE);
-    const newer = target.name === PUBLISH && newerPublish(run, [other]);
-    if (newer) return no(`newer main release ${newer}, no action`);
     if (!otherGate) continue;
     // Include other branches: they use the same dispatch lock.
     if (otherGate.status !== "completed") {
@@ -207,7 +199,7 @@ function decide(
   }
   if (
     target.name === PUBLISH && deployments !== null &&
-    !deploymentUnstarted(run, target, others, deployments)
+    !deploymentUnstarted(run, target, deployments)
   ) {
     return no("production deployment started or is missing, no action");
   }
@@ -227,26 +219,25 @@ function hasNewerDispatch(run: Run, others: Inspection[]): boolean {
   );
 }
 
-// A newer main run already published its RC, or its publish job is still
-// queued or running. Rerunning this older publish job then would create its
-// GitHub release concurrently or out of order. Recovery waits for the newer job
-// to finish; a failed or cancelled newer publish does not block it.
-function newerPublish(
-  run: Run,
-  others: Inspection[],
-): "published" | "in progress" | undefined {
-  let result: "published" | "in progress" | undefined;
+const NEWER_PUBLISHED = "newer main release published";
+const PUBLISH_ACTIVE = "another release in progress";
+
+// A newer main run already published its RC: rerunning this older publish job
+// would create its GitHub release out of order. Any other run's publish job
+// that is not finished (queued, waiting or running, older or newer) would run
+// concurrently with the rerun. A finished older publish, or a failed or
+// cancelled newer one, does not block recovery.
+function otherPublish(run: Run, others: Inspection[]) {
+  let result: typeof NEWER_PUBLISHED | typeof PUBLISH_ACTIVE | undefined;
   for (const other of others) {
-    if (
-      other.run.id === run.id || other.run.head_branch !== "main" ||
-      other.run.run_number <= run.run_number
-    ) continue;
+    if (other.run.id === run.id) continue;
     for (const job of other.jobs) {
       if (job.name !== PUBLISH) continue;
-      if (job.status === "completed" && job.conclusion === "success") {
-        return "published";
-      }
-      if (job.status !== "completed") result = "in progress";
+      if (job.status !== "completed") result = PUBLISH_ACTIVE;
+      else if (
+        job.conclusion === "success" && other.run.head_branch === "main" &&
+        other.run.run_number > run.run_number
+      ) return NEWER_PUBLISHED;
     }
   }
   return result;
@@ -260,12 +251,14 @@ async function finishRecovery(
 ) {
   const { run } = candidate;
   const others = await client.others(run);
-  const publish = target === PUBLISH && newerPublish(run, others);
+  const publish = target === PUBLISH && otherPublish(run, others);
+  if (publish === PUBLISH_ACTIVE) {
+    // Keep the pending intent: a later scan re-checks once that job finished.
+    return `Run ${run.id}: cancelled; ${publish}, recovery stays pending`;
+  }
   const newer = hasNewerDispatch(run, others)
     ? "newer main gate dispatched"
-    : publish
-    ? `newer main release ${publish}`
-    : undefined;
+    : publish || undefined;
   if (newer) {
     const message = `Run ${run.id}: cancelled; ${newer}, no action`;
     await client.comment(run, message);
