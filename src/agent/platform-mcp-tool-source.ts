@@ -1,7 +1,13 @@
 import { PERMISSION_DENIED } from "#veryfront/errors/index.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
-import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
+import {
+  filterPrivateArray,
+  forEachPrivateArray,
+  mapPrivateArray,
+  pushPrivateArray,
+  slicePrivateArray,
+} from "#veryfront/security/private-array.ts";
 import {
   privateTextIncludes,
   privateTextSlice,
@@ -29,17 +35,18 @@ export function createPlatformMcpCatalogSource(
   const catalog: ToolDefinition[] = [];
   const names = createPrivateSet<string>();
   // Prefer an explicitly published canonical definition over a bare wire name.
-  const canonicalNames = createPrivateSet(definitions.map(({ name }) => name));
-  for (const definition of definitions) {
-    if (!definition.name.includes("__") && canonicalNames.has(`veryfront__${definition.name}`)) {
-      continue;
-    }
-    const name = definition.name.includes("__") ? definition.name : `veryfront__${definition.name}`;
-    if (names.has(name)) continue;
+  // Tool names decide aliases and dispatch, so they are read with captured
+  // string and array operations that project code cannot replace.
+  const canonicalNames = createPrivateSet(mapPrivateArray(definitions, ({ name }) => name));
+  forEachPrivateArray(definitions, (definition) => {
+    const qualified = privateTextIncludes(definition.name, "__");
+    if (!qualified && canonicalNames.has(`veryfront__${definition.name}`)) return;
+    const name = qualified ? definition.name : `veryfront__${definition.name}`;
+    if (names.has(name)) return;
     names.add(name);
     if (name !== definition.name) aliases.set(name, definition.name);
-    catalog.push(buildPlatformCatalogDefinition(definition, name, currentRunId));
-  }
+    pushPrivateArray(catalog, buildPlatformCatalogDefinition(definition, name, currentRunId));
+  });
   return {
     definitions: catalog,
     aliases,
@@ -48,7 +55,7 @@ export function createPlatformMcpCatalogSource(
       // The catalog wrapper is what callers retain, so it must release the raw
       // source's negotiated sessions.
       ...(source.dispose ? { dispose: (context) => source.dispose!(context) } : {}),
-      listTools: async () => [...catalog],
+      listTools: async () => slicePrivateArray(catalog),
       executeTool: (name, args, context) => {
         if (!names.has(name)) {
           throw PERMISSION_DENIED.create({
@@ -78,7 +85,12 @@ function buildPlatformCatalogDefinition(
         parameters: {
           ...definition.parameters,
           ...(definition.parameters.required
-            ? { required: definition.parameters.required.filter((key) => key !== "run_id") }
+            ? {
+              required: filterPrivateArray(
+                definition.parameters.required,
+                (key) => key !== "run_id",
+              ),
+            }
             : {}),
         },
       }
@@ -161,9 +173,9 @@ export function createLivePlatformMcpSource(
       currentRun ?? context,
     );
     wireNames = createPrivateMap<string, string>();
-    for (const { name } of catalog.definitions) {
+    forEachPrivateArray(catalog.definitions, ({ name }) => {
       wireNames.set(name, catalog.aliases.get(name) ?? name);
-    }
+    });
     return catalog.definitions;
   };
   return markAdaptedPlatformSource({
