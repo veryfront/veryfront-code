@@ -212,6 +212,7 @@ import { waitForApproval, waitForEvent, waitForRuns } from "#veryfront/workflow/
 import type { WorkflowNode, WorkflowRun } from "#veryfront/workflow/types.ts";
 import type { DiscoveredWorkflow } from "#veryfront/workflow/discovery";
 import { delay, withEnv } from "#veryfront/testing/deno-compat.ts";
+import { isEmbeddingCallCaptureEnabled } from "#veryfront/embedding/veryfront-cloud/provider.ts";
 import { createProjectRunInferenceModelResolver } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import {
   getActiveRunEventSink,
@@ -436,6 +437,11 @@ function createKnowledgeObservationResponder(
     if (url.endsWith(":embedContent") || url.endsWith("/embeddings")) {
       const headers = new Headers(observed.headers);
       const modelCallId = headers.get("x-veryfront-model-call-id");
+      if (!isEmbeddingCallCaptureEnabled()) {
+        assertEquals(modelCallId, null, "Embedding dispatch must not claim a capture when off");
+        assertEquals(headers.get("x-veryfront-model-call-capture-event-id"), null);
+        return undefined;
+      }
       assertExists(modelCallId, "Embedding dispatch must carry its acknowledged capture identity");
       const captured = acknowledgedEmbeddings.get(modelCallId);
       assertExists(captured, "Embedding capture must be appended before provider dispatch");

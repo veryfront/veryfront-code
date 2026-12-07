@@ -155,6 +155,7 @@ export function createProjectRunInferenceModelResolver(): AgentModelRuntimeResol
 /** @internal Build a managed embedding model from the active signed execution scope. */
 export function createProjectRunInferenceEmbeddingModel(
   modelId: string,
+  options: { captureModelCalls?: boolean } = {},
 ): EmbeddingRuntime | undefined {
   const scope = IntrinsicReflectApply(AsyncLocalStorageGetStore, projectRunInferenceScopes, []) as
     | ProjectRunInferenceScope
@@ -174,6 +175,12 @@ export function createProjectRunInferenceEmbeddingModel(
   return createVeryfrontCloudInferenceEmbeddingModel(
     IntrinsicReflectApply(StringSlice, modelId, [VERYFRONT_CLOUD_MODEL_PREFIX.length]) as string,
     scope.credential,
-    { apiBaseUrl: scope.apiBaseUrl, assertInferenceCredentialActive },
+    {
+      apiBaseUrl: scope.apiBaseUrl,
+      assertInferenceCredentialActive,
+      ...(options.captureModelCalls === undefined
+        ? {}
+        : { captureModelCalls: options.captureModelCalls }),
+    },
   );
 }

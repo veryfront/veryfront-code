@@ -6905,7 +6905,11 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                           "#veryfront/embedding/embedding.ts"
                         );
                         const modelId = "veryfront-cloud/google/gemini-embedding-001";
-                        const model = createProjectRunInferenceEmbeddingModel(modelId);
+                        // The ownership probe owns its capture writer, so it captures
+                        // regardless of the host flag.
+                        const model = createProjectRunInferenceEmbeddingModel(modelId, {
+                          captureModelCalls: true,
+                        });
                         if (!model) {
                           throw new TaskError(
                             "Runtime ownership indexing requires actual managed inference authority",

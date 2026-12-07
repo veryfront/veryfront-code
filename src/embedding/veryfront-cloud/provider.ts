@@ -1,6 +1,6 @@
 import { createError, toError } from "#veryfront/errors";
 import { createGoogleProviderEmbedding } from "@veryfront/ext-llm-google";
-import { getHostSecret } from "#veryfront/platform/compat/process/env.ts";
+import { getHostEnv, getHostSecret } from "#veryfront/platform/compat/process/env.ts";
 import type { EmbeddingRuntime } from "#veryfront/provider/types.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
 import type { LLMProviderRegistry } from "#veryfront/extensions/llm/index.ts";
@@ -16,6 +16,18 @@ import { createVeryfrontCloudEmbeddingCaptureFetch } from "#veryfront/provider/v
 
 const randomUUID = crypto.randomUUID.bind(crypto);
 
+/** Host flag that turns on durable capture of managed embedding sends. */
+export const EMBEDDING_CALL_CAPTURE_ENV = "VERYFRONT_EMBEDDING_CALL_CAPTURE";
+
+/**
+ * Capture posts each managed embedding send to the run's embedding-context
+ * endpoint before dispatch. It stays off unless the host sets the flag to "1",
+ * so runs keep embedding against platforms that do not accept captures yet.
+ */
+export function isEmbeddingCallCaptureEnabled(): boolean {
+  return getHostEnv(EMBEDDING_CALL_CAPTURE_ENV) === "1";
+}
+
 export function createVeryfrontCloudEmbeddingModel(modelId: string): EmbeddingRuntime {
   return createCloudEmbeddingModel(modelId);
 }
@@ -24,7 +36,12 @@ export function createVeryfrontCloudEmbeddingModel(modelId: string): EmbeddingRu
 export function createVeryfrontCloudInferenceEmbeddingModel(
   modelId: string,
   inferenceCredential: string | (() => string),
-  options: { apiBaseUrl: string; assertInferenceCredentialActive: () => void },
+  options: {
+    apiBaseUrl: string;
+    assertInferenceCredentialActive: () => void;
+    /** Capture each send even when the host flag is off; for callers that bind their own capture writer. */
+    captureModelCalls?: boolean;
+  },
 ): EmbeddingRuntime {
   return createCloudEmbeddingModel(modelId, inferenceCredential, options);
 }
@@ -32,7 +49,11 @@ export function createVeryfrontCloudInferenceEmbeddingModel(
 function createCloudEmbeddingModel(
   modelId: string,
   inferenceCredential?: string | (() => string),
-  options?: { apiBaseUrl: string; assertInferenceCredentialActive: () => void },
+  options?: {
+    apiBaseUrl: string;
+    assertInferenceCredentialActive: () => void;
+    captureModelCalls?: boolean;
+  },
 ): EmbeddingRuntime {
   options?.assertInferenceCredentialActive();
   const { provider, modelId: upstreamModelId } = parseVeryfrontCloudModelId(modelId, "embedding");
@@ -67,6 +88,7 @@ function createCloudEmbeddingModel(
       model: upstreamModelId,
       baseURL,
       captureRequired: inferenceCredential !== undefined,
+      capture: options?.captureModelCalls ?? isEmbeddingCallCaptureEnabled(),
       ...(options
         ? { assertInferenceCredentialActive: options.assertInferenceCredentialActive }
         : {}),
