@@ -18,6 +18,7 @@ import {
   PROJECT_LINK_RELATIVE_PATH,
   projectLinkSlugs,
   readProjectLink,
+  readSharedProjectSlug,
   retargetSharedProjectAssociation,
   writeProjectLink,
 } from "./project-link.ts";
@@ -39,6 +40,7 @@ export interface ProjectLinkFiles {
   writeLink: typeof writeProjectLink;
   clearLink: typeof clearProjectLink;
   retargetSharedAssociation: typeof retargetSharedProjectAssociation;
+  readSharedSlug: typeof readSharedProjectSlug;
   clearPushReceipt: typeof clearPushReceipt;
 }
 
@@ -47,6 +49,7 @@ const PROJECT_LINK_FILES: ProjectLinkFiles = {
   writeLink: writeProjectLink,
   clearLink: clearProjectLink,
   retargetSharedAssociation: retargetSharedProjectAssociation,
+  readSharedSlug: readSharedProjectSlug,
   clearPushReceipt,
 };
 
@@ -166,22 +169,66 @@ export async function linkProjectDirectory(input: {
   return target;
 }
 
+/** What an unlink left behind. */
+export interface UnlinkOutcome {
+  /**
+   * The project veryfront.json still names after the unlink, or null. While it
+   * names one, the push receipt is kept with it.
+   */
+  keptProjectSlug: string | null;
+}
+
 /**
- * Remove this directory's project link, the veryfront.json slug written with
- * it, and any push receipt for that project, so the next `veryfront up`
- * creates a project for the signed-in account. `veryfront unlink` and the
- * stale-link recovery in `up` and `push` both go through here.
+ * Keep the push receipt together with whatever still names a project.
+ *
+ * The receipt is the evidence of what this directory last uploaded. While
+ * veryfront.json still names a project, `up` and `deploy` resolve that project
+ * and rely on the receipt to refuse publishing over source this directory
+ * never pushed; without it they would treat the directory as new and publish
+ * over the project's existing source. So the receipt goes only once nothing
+ * names a project any more.
+ */
+async function clearPushReceiptUnlessProjectRemains(
+  projectDir: string,
+  files: ProjectLinkFiles,
+): Promise<UnlinkOutcome> {
+  const keptProjectSlug = await files.readSharedSlug(projectDir);
+  if (keptProjectSlug === null) await files.clearPushReceipt(projectDir);
+  return { keptProjectSlug };
+}
+
+/**
+ * Remove this directory's project link and the veryfront.json slug written with
+ * it, so the next `veryfront up` creates a project for the signed-in account.
+ * The push receipt goes too, unless veryfront.json still names another
+ * project, in which case it stays with that reference. `veryfront unlink` and
+ * the stale-link recovery in `up` and `push` both go through here.
  */
 export async function unlinkProjectDirectory(
   projectDir: string,
   files: ProjectLinkFiles = PROJECT_LINK_FILES,
-): Promise<void> {
+): Promise<UnlinkOutcome> {
   const previous = await files.readLink(projectDir);
   const restore = previous
     ? await files.retargetSharedAssociation(projectDir, projectLinkSlugs(previous), null)
     : null;
   await withRollback(restore, () => files.clearLink(projectDir));
-  // The receipt describes an upload to the project this link named, which a
-  // new project never matches.
-  await files.clearPushReceipt(projectDir);
+  return await clearPushReceiptUnlessProjectRemains(projectDir, files);
+}
+
+/**
+ * Remove a link that cannot be read. It names no project, so no veryfront.json
+ * slug is known to go with it, and veryfront.json is left as it is. The push
+ * receipt goes only when veryfront.json names no project.
+ *
+ * veryfront.json is read before the link is removed, so a veryfront.json that
+ * cannot be read changes nothing.
+ */
+export async function unlinkUnreadableProjectLink(
+  projectDir: string,
+  files: ProjectLinkFiles = PROJECT_LINK_FILES,
+): Promise<UnlinkOutcome> {
+  await files.readSharedSlug(projectDir);
+  await files.clearLink(projectDir);
+  return await clearPushReceiptUnlessProjectRemains(projectDir, files);
 }

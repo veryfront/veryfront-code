@@ -8,6 +8,7 @@ import {
   linkProjectDirectory,
   type ProjectLinkFiles,
   unlinkProjectDirectory,
+  unlinkUnreadableProjectLink,
 } from "./project-relink.ts";
 
 const API_URL = "https://api.relink.test";
@@ -23,6 +24,7 @@ const OLD_LINK: ProjectLink = {
 function memoryFiles(
   link: ProjectLink | null,
   failures: { writeLink?: Error; clearLink?: Error; restore?: Error } = {},
+  sharedSlugAfter: string | null = null,
 ) {
   const calls: string[] = [];
   const files: ProjectLinkFiles = {
@@ -43,6 +45,10 @@ function memoryFiles(
         calls.push("restore veryfront.json");
         return failures.restore ? Promise.reject(failures.restore) : Promise.resolve();
       });
+    },
+    readSharedSlug: () => {
+      calls.push("read-shared-slug");
+      return Promise.resolve(sharedSlugAfter);
     },
     clearPushReceipt: () => {
       calls.push("clear-receipt");
@@ -275,14 +281,43 @@ describe("relink rollback", () => {
 describe("unlinkProjectDirectory", () => {
   it("removes the mirrored slug, then the link, then the receipt", async () => {
     const { files, calls } = memoryFiles(OLD_LINK);
-    await unlinkProjectDirectory("/project", files);
-    assertEquals(calls, ["retarget gone-app -> null", "clear-link", "clear-receipt"]);
+    assertEquals(await unlinkProjectDirectory("/project", files), { keptProjectSlug: null });
+    assertEquals(calls, [
+      "retarget gone-app -> null",
+      "clear-link",
+      "read-shared-slug",
+      "clear-receipt",
+    ]);
   });
 
   it("clears the link and receipt when there is no link to read", async () => {
     const { files, calls } = memoryFiles(null);
     await unlinkProjectDirectory("/project", files);
-    assertEquals(calls, ["clear-link", "clear-receipt"]);
+    assertEquals(calls, ["clear-link", "read-shared-slug", "clear-receipt"]);
+  });
+
+  it("keeps the receipt while veryfront.json still names a project", async () => {
+    const { files, calls } = memoryFiles(OLD_LINK, {}, "other-app");
+    assertEquals(await unlinkProjectDirectory("/project", files), {
+      keptProjectSlug: "other-app",
+    });
+    assertEquals(calls, ["retarget gone-app -> null", "clear-link", "read-shared-slug"]);
+  });
+});
+
+describe("unlinkUnreadableProjectLink", () => {
+  it("reads veryfront.json before removing the link, and keeps the receipt with its slug", async () => {
+    const { files, calls } = memoryFiles(null, {}, "gone-app");
+    assertEquals(await unlinkUnreadableProjectLink("/project", files), {
+      keptProjectSlug: "gone-app",
+    });
+    assertEquals(calls, ["read-shared-slug", "clear-link", "read-shared-slug"]);
+  });
+
+  it("removes the receipt when veryfront.json names no project", async () => {
+    const { files, calls } = memoryFiles(null);
+    assertEquals(await unlinkUnreadableProjectLink("/project", files), { keptProjectSlug: null });
+    assertEquals(calls, ["read-shared-slug", "clear-link", "read-shared-slug", "clear-receipt"]);
   });
 });
 

@@ -297,6 +297,31 @@ export async function saveSharedProjectAssociation(
 }
 
 /**
+ * The project veryfront.json names, or null when there is no veryfront.json or
+ * it names none. A veryfront.json that cannot be read as a JSON object is an
+ * error, because it may still name a project.
+ */
+export async function readSharedProjectSlug(projectDir: string): Promise<string | null> {
+  const path = join(projectDir, "veryfront.json");
+  let info: Deno.FileInfo;
+  try {
+    info = await Deno.lstat(path);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
+  }
+  if (info.isSymlink || !info.isFile) {
+    throw new Error("veryfront.json must be a regular file to read the project association.");
+  }
+  const existing: unknown = JSON.parse(await Deno.readTextFile(path));
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error("veryfront.json must contain a JSON object.");
+  }
+  const { projectSlug } = existing as Record<string, unknown>;
+  return typeof projectSlug === "string" && projectSlug.trim() ? projectSlug : null;
+}
+
+/**
  * Move veryfront.json's `projectSlug` from `fromSlugs` (one slug, or every
  * slug the link has recorded, see {@link projectLinkSlugs}) to `toSlug`, or remove it
  * when `toSlug` is null, keeping every other key. A moved slug takes `apiUrl`

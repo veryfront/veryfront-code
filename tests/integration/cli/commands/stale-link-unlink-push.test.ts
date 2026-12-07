@@ -203,11 +203,60 @@ describe("veryfront unlink", () => {
     });
   });
 
-  it("removes an unreadable link and its push receipt, and keeps veryfront.json", async () => {
+  it("keeps the push receipt with a veryfront.json slug the link did not write", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      await Deno.writeTextFile(
+        join(projectDir, "veryfront.json"),
+        `${JSON.stringify({ projectSlug: "other-app", apiUrl: API_URL }, null, 2)}\n`,
+      );
+      const receipt = await readPushReceipt(projectDir);
+
+      assertEquals(await unlinkCommand({ projectDir }), {
+        unlinked: true,
+        projectId: "project-gone",
+        projectSlug: "gone-app",
+        linkFile: ".veryfront/project.json",
+        keptProjectSlug: "other-app",
+      });
+      assertEquals(await readProjectLink(projectDir), null);
+      assertEquals(await readJson(join(projectDir, "veryfront.json")), {
+        projectSlug: "other-app",
+        apiUrl: API_URL,
+      });
+      assertEquals(await readPushReceipt(projectDir), receipt);
+    });
+  });
+
+  it("removes an unreadable link and keeps veryfront.json and the push receipt together", async () => {
     const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
     await withStaleLinkedDir(async (projectDir) => {
       await Deno.writeTextFile(join(projectDir, ".veryfront", "project.json"), "{ not json");
       await assertRejects(() => readProjectLink(projectDir), Error, "veryfront unlink");
+      const receipt = await readPushReceipt(projectDir);
+
+      assertEquals(await unlinkCommand({ projectDir }), {
+        unlinked: true,
+        linkFile: ".veryfront/project.json",
+        keptProjectSlug: "gone-app",
+      });
+      assertEquals(await readProjectLink(projectDir), null);
+      assertEquals(await readPushReceipt(projectDir), receipt);
+      assertEquals(await readJson(join(projectDir, "veryfront.json")), {
+        apiUrl: API_URL,
+        projectSlug: "gone-app",
+      });
+    });
+  });
+
+  it("removes an unreadable link and its push receipt when veryfront.json names no project", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      await Deno.writeTextFile(join(projectDir, ".veryfront", "project.json"), "{ not json");
+      await Deno.writeTextFile(
+        join(projectDir, "veryfront.json"),
+        `${JSON.stringify({ apiUrl: API_URL }, null, 2)}\n`,
+      );
 
       assertEquals(await unlinkCommand({ projectDir }), {
         unlinked: true,
@@ -215,10 +264,22 @@ describe("veryfront unlink", () => {
       });
       assertEquals(await readProjectLink(projectDir), null);
       assertEquals(await readPushReceipt(projectDir), null);
-      assertEquals(await readJson(join(projectDir, "veryfront.json")), {
-        apiUrl: API_URL,
-        projectSlug: "gone-app",
-      });
+    });
+  });
+
+  it("changes nothing for an unreadable link when veryfront.json cannot be read", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      await Deno.writeTextFile(join(projectDir, ".veryfront", "project.json"), "{ not json");
+      await Deno.writeTextFile(join(projectDir, "veryfront.json"), "{ also not json");
+      const receipt = await readPushReceipt(projectDir);
+
+      await assertRejects(() => unlinkCommand({ projectDir }));
+      assertEquals(
+        await Deno.readTextFile(join(projectDir, ".veryfront", "project.json")),
+        "{ not json",
+      );
+      assertEquals(await readPushReceipt(projectDir), receipt);
     });
   });
 

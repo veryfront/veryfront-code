@@ -152,10 +152,11 @@ export const BRANCH_NOT_FOUND = defineError({
 
 /**
  * The local link in `.veryfront/project.json` names a project the control
- * plane will not hand back. The CLI's detail names the signed-in account when
- * it can look it up. A link that records the account that wrote it tells a
- * project owned by another account apart from one that was deleted; an older
- * link records none, so the detail names both causes. Reserved for the local
+ * plane will not hand back. The detail never names or identifies an account.
+ * When the CLI can look up the signed-in account and the link records the
+ * account that wrote it, the detail says whether those are the same account,
+ * which tells a project owned by another account apart from one that was
+ * deleted. Otherwise the detail names both causes. Reserved for the local
  * link, including a veryfront.json projectSlug that `up` or `push` wrote with
  * it: any other project reference is misdirected by a suggestion to unlink.
  *

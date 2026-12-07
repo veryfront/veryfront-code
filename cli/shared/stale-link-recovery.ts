@@ -33,7 +33,7 @@ export interface StaleLinkRecoveryDependencies {
   /** Points the directory at an existing project; defaults to linkProjectDirectory(). */
   link?: typeof linkProjectDirectory;
   /** Removes the directory's link; defaults to unlinkProjectDirectory(). */
-  unlink?: typeof unlinkProjectDirectory;
+  unlink?: (projectDir: string) => Promise<unknown>;
   /** The signed-in account's id, recorded in a new link when known. */
   accountId?: string | null;
   /**

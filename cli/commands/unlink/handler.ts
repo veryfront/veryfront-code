@@ -33,5 +33,13 @@ export async function handleUnlinkCommand(
   } else {
     logInfo(`This directory has no project link (${result.linkFile}).`);
   }
+  if (result.keptProjectSlug) {
+    logInfo(
+      `veryfront.json still names project ${result.keptProjectSlug}, so commands here keep ` +
+        "using it and its push receipt was kept. Remove projectSlug from veryfront.json to " +
+        "start over.",
+    );
+    return;
+  }
   logInfo(UNLINKED_NEXT_STEP);
 }
