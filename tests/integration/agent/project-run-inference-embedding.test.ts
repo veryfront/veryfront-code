@@ -1,8 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import {
+  clearEnvFileValueSource,
+  markEnvFileValue,
+} from "#veryfront/platform/compat/process/env.ts";
 import { ensureBuiltinLLMProviders } from "#veryfront/extensions/builtin-extensions.ts";
 import { runWithVeryfrontCloudContextAsync } from "#veryfront/provider/veryfront-cloud/context.ts";
 import {
@@ -47,9 +51,15 @@ function withCaptureWriter<T>(operation: () => T, observe?: AgentRunEventSink): 
 }
 
 describe("project run signed embedding authority", () => {
+  // These cases cover the capture path, which the host turns on explicitly.
+  beforeEach(() => {
+    setEnv("VERYFRONT_EMBEDDING_CALL_CAPTURE", "1");
+  });
+
   afterEach(() => {
     restoreMockFetch();
     deleteEnv("VERYFRONT_API_TOKEN");
+    deleteEnv("VERYFRONT_EMBEDDING_CALL_CAPTURE");
   });
 
   for (const provider of ["openai", "google"]) {
@@ -197,6 +207,43 @@ describe("project run signed embedding authority", () => {
       })
     );
     assertEquals(requests, 0);
+  });
+
+  it("reads the capture flag from the host, never from a project env file", async () => {
+    const { isEmbeddingCallCaptureEnabled } = await import(
+      "#veryfront/embedding/veryfront-cloud/provider.ts"
+    );
+    assertEquals(isEmbeddingCallCaptureEnabled(), true);
+    markEnvFileValue("VERYFRONT_EMBEDDING_CALL_CAPTURE");
+    try {
+      assertEquals(isEmbeddingCallCaptureEnabled(), false);
+    } finally {
+      clearEnvFileValueSource("VERYFRONT_EMBEDDING_CALL_CAPTURE");
+    }
+    deleteEnv("VERYFRONT_EMBEDDING_CALL_CAPTURE");
+    assertEquals(isEmbeddingCallCaptureEnabled(), false);
+  });
+
+  it("sends signed embeddings without capture when the host flag is off", async () => {
+    deleteEnv("VERYFRONT_EMBEDDING_CALL_CAPTURE");
+    const requests: Request[] = [];
+    installMockFetch((input, init) => {
+      requests.push(new Request(input, init));
+      return Promise.resolve(
+        Response.json({ embedding: { values: [0.1, 0.2] } }),
+      );
+    });
+    await runWithProjectRunInferenceCredential(TOKEN, async () => {
+      const model = createProjectRunInferenceEmbeddingModel(
+        "veryfront-cloud/google/text-embedding-004",
+      );
+      assertExists(model);
+      await model.doEmbed({ values: ["private document"] });
+    });
+    assertEquals(requests.length, 1);
+    assertEquals(requests[0]!.url.includes("/embedding-contexts"), false);
+    assertEquals(requests[0]!.headers.get("x-veryfront-model-call-id"), null);
+    assertEquals(requests[0]!.headers.get("x-veryfront-model-call-capture-event-id"), null);
   });
 
   it("round-trips an actual durable append before a failed native embedding send", async () => {

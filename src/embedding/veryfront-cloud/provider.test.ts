@@ -187,26 +187,9 @@ Deno.test("managed embedding capture stays off unless the host sets the flag to 
   const { EMBEDDING_CALL_CAPTURE_ENV, isEmbeddingCallCaptureEnabled } = await import(
     "#veryfront/embedding/veryfront-cloud/provider.ts"
   );
-  const { deleteEnv, getEnv, setEnv } = await import("#veryfront/platform/compat/process.ts");
-  const { clearEnvFileValueSource, markEnvFileValue } = await import(
-    "#veryfront/platform/compat/process/env.ts"
-  );
-  const previous = getEnv(EMBEDDING_CALL_CAPTURE_ENV);
-  try {
-    deleteEnv(EMBEDDING_CALL_CAPTURE_ENV);
-    assertEquals(isEmbeddingCallCaptureEnabled(), false);
-    setEnv(EMBEDDING_CALL_CAPTURE_ENV, "true");
-    assertEquals(isEmbeddingCallCaptureEnabled(), false);
-    setEnv(EMBEDDING_CALL_CAPTURE_ENV, "1");
-    assertEquals(isEmbeddingCallCaptureEnabled(), true);
-    markEnvFileValue(EMBEDDING_CALL_CAPTURE_ENV);
-    try {
-      assertEquals(isEmbeddingCallCaptureEnabled(), false, "a project env file cannot enable it");
-    } finally {
-      clearEnvFileValueSource(EMBEDDING_CALL_CAPTURE_ENV);
-    }
-  } finally {
-    if (previous === undefined) deleteEnv(EMBEDDING_CALL_CAPTURE_ENV);
-    else setEnv(EMBEDDING_CALL_CAPTURE_ENV, previous);
-  }
+  const reader = (value: string | undefined) => (key: string) =>
+    key === EMBEDDING_CALL_CAPTURE_ENV ? value : undefined;
+  assertEquals(isEmbeddingCallCaptureEnabled(reader(undefined)), false);
+  assertEquals(isEmbeddingCallCaptureEnabled(reader("true")), false);
+  assertEquals(isEmbeddingCallCaptureEnabled(reader("1")), true);
 });

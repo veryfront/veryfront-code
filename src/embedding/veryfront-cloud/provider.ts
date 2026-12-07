@@ -28,8 +28,10 @@ export const EMBEDDING_CALL_CAPTURE_ENV = "VERYFRONT_EMBEDDING_CALL_CAPTURE";
  * so runs keep embedding against platforms that do not accept captures yet.
  * A project env file cannot turn it on.
  */
-export function isEmbeddingCallCaptureEnabled(): boolean {
-  return getHostEnvExcludingEnvFile(EMBEDDING_CALL_CAPTURE_ENV) === "1";
+export function isEmbeddingCallCaptureEnabled(
+  readHostEnv: (key: string) => string | undefined = getHostEnvExcludingEnvFile,
+): boolean {
+  return readHostEnv(EMBEDDING_CALL_CAPTURE_ENV) === "1";
 }
 
 export function createVeryfrontCloudEmbeddingModel(modelId: string): EmbeddingRuntime {
