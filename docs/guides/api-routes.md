@@ -1,6 +1,6 @@
 ---
 title: "API routes"
-description: "HTTP handlers, request parsing, and streaming responses."
+description: "HTTP handlers, request parsing, streaming responses, and persisting data."
 order: 60
 ---
 
@@ -235,6 +235,23 @@ Messages use Veryfront's parts-based chat message format with `id`, `role`,
 and `parts` fields. The route responds with AG-UI SSE and pairs with `useChat`
 configured for `/api/ag-ui` on the client. See the [Chat UI](./chat-ui.md)
 guide.
+
+## Persist data
+
+A module-level array is not durable storage. See
+[In-memory state across requests](./middleware.md#in-memory-state-across-requests).
+Store data in a configured database or external store, and call it only from
+API route handlers. Keep database clients out of browser components. Declare
+server-only clients such as `@prisma/client` in
+[`build.serverExternalPackages`](./configuration.md).
+
+Build in this order, because each step depends on the one before:
+
+1. The database client and schema, for example `lib/db.ts`.
+2. The API route that reads and writes it, for example
+   `app/api/todos/route.ts` with `GET` and `POST`.
+3. The page that calls the route, for example `app/todos/page.tsx`. Add
+   `"use client"` if it uses hooks.
 
 ## Verify it worked
 
