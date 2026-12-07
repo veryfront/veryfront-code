@@ -1411,8 +1411,9 @@ module.exports = {
 // last, whose esm.sh outages are reported as such and never fail the smoke.
 const CDN_MARKDOWN_ROUTE = "npm-cdn-markdown";
 const CDN_MARKDOWN_TEXT = "cdn markdown smoke";
-const ESM_SH_OUTAGE =
-  /Failed to fetch https?:\/\/esm\.sh\/[^\s"]*: (?:5\d\d|429|[A-Z][A-Za-z]*Error)\b/;
+// The statuses shouldRetryHttpModuleFetch retries, once retries run out.
+export const ESM_SH_OUTAGE: RegExp =
+  /Failed to fetch https?:\/\/esm\.sh\/[^\s"]*: (?:5\d\d|408|425|429|[A-Z][A-Za-z]*Error)\b/;
 
 async function isolateStarterCdnImports(workDir: string): Promise<void> {
   const rendererPath = `${workDir}/app/markdown-renderer.tsx`;

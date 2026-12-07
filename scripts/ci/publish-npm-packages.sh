@@ -16,7 +16,8 @@
 #                    prior: refuse while an earlier RC's rc write is landing.
 #   rc-unsettled-check
 #                    Refuse while a version named by an earlier run's
-#                    rc-publication-unsettled artifact has not landed.
+#                    rc-publication-intent artifact, without a matching
+#                    rc-publication-settled artifact, has not landed.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   rc-publication-marker <dir>
 #                    Write <dir>/version and <dir>/packages for that artifact.
@@ -761,10 +762,18 @@ NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
 # visible prerelease, so an earlier run whose write is still landing blocks it.
 rc_tag_settle_decision() {
   jq -er --arg candidate "${VERSION}" --arg scope "${1:-own}" "${RC_KEY_JQ}"'
-    # Every prerelease can carry --tag rc, whatever its identifiers, so any of
-    # them can move rc. Versions rc_key cannot order are ignored.
-    [(.versions // {} | keys[]) | select(test("-")) | select((try rc_key catch null) != null)] as $line
-    | (."dist-tags".rc // "") as $rc
+    # CI publishes --tag rc only in the candidate prerelease family, and rc
+    # may still point into the family before a version bump, so a delayed rc
+    # write can come from either. Other prereleases, such as the manual
+    # bootstrap publish, never carry --tag rc and are ignored, as are versions
+    # rc_key cannot order.
+    def family:
+      (capture("^[0-9]+\\.[0-9]+\\.[0-9]+-(?<family>.*?)[0-9]+$") | .family)? // null;
+    (."dist-tags".rc // "") as $rc
+    | [($candidate | family), ($rc | family)] as $families
+    | [(.versions // {} | keys[]) | select(test("-"))
+        | select(family as $f | $f != null and ($families | index($f)) != null)
+        | select((try rc_key catch null) != null)] as $line
     | if $scope == "own" and ($line | index($candidate)) == null then "wait"
       elif ($line | length) == 0 then "settled"
       # Before its first trusted RC, a bootstrapped package may carry its
@@ -892,13 +901,16 @@ run_rc_tag_settle() {
   return 1
 }
 
-# A publisher that fails or is cancelled after it starts writing to npm
-# uploads an rc-publication-unsettled artifact naming its version, because a
-# write npm has not shown yet can still land and move rc backwards
-# (issue-inbox#4564). Refuse to publish until every such version is visible
-# with rc at or above it. To clear one, re-run that run's prerelease job, or
-# delete the artifact once you have checked that its version will never land.
-RC_UNSETTLED_ARTIFACT="rc-publication-unsettled"
+# Before its first npm write, every RC publisher uploads an
+# rc-publication-intent artifact naming its version and packages, and after its
+# own settle wait succeeds an rc-publication-settled artifact. An intent without
+# a settled artifact belongs to a run that failed, was cancelled or lost its
+# runner, whose write can still land and move rc backwards (issue-inbox#4564).
+# Refuse to publish until every such version is visible with rc at or above it.
+# To clear one, re-run that run's prerelease job, or delete its intent artifact
+# once you have checked that its version will never land.
+RC_INTENT_ARTIFACT="rc-publication-intent"
+RC_SETTLED_ARTIFACT="rc-publication-settled"
 
 # Record the version and exact package set this run is about to publish.
 run_rc_publication_marker() {
@@ -918,37 +930,37 @@ run_rc_publication_marker() {
 
 run_rc_unsettled_check() {
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
-  local listing artifact_id run_id workdir pending_version pending_packages settle_status
-  if ! listing="$(gh api --paginate \
-    "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_UNSETTLED_ARTIFACT}&per_page=100" \
-    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')"; then
-    echo "::error::Could not list ${RC_UNSETTLED_ARTIFACT} artifacts; refusing to publish ${VERSION}." >&2
+  local intents settled artifact_id run_id workdir pending_version pending_packages settle_status
+  if ! intents="$(gh api --paginate \
+    "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')" ||
+    ! settled="$(gh api --paginate \
+      "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_SETTLED_ARTIFACT}&per_page=100" \
+      --jq '.artifacts[] | "\(.workflow_run.id)"')"; then
+    echo "::error::Could not list RC publication artifacts; refusing to publish ${VERSION}." >&2
     return 1
-  fi
-  if [[ -z "${listing}" ]]; then
-    echo "No earlier RC publication is unsettled."
-    return 0
   fi
   workdir="$(mktemp -d)"
   while read -r artifact_id run_id; do
-    if [[ "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+    if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]] ||
+      grep -qxF -- "${run_id}" <<< "${settled}"; then
       continue
     fi
     if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
       ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${workdir}/${artifact_id}.zip" ||
       ! pending_version="$(unzip -p "${workdir}/${artifact_id}.zip" version)" ||
       ! pending_packages="$(unzip -p "${workdir}/${artifact_id}.zip" packages)"; then
-      echo "::error::Could not read ${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id}; refusing to publish ${VERSION}." >&2
+      echo "::error::Could not read ${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id}; refusing to publish ${VERSION}." >&2
       return 1
     fi
     pending_version="${pending_version%$'\n'}"
     if ! [[ "${pending_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
-      echo "::error::${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version; refusing to publish ${VERSION}." >&2
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version; refusing to publish ${VERSION}." >&2
       return 1
     fi
     if [[ -z "${pending_packages//[[:space:]]/}" ]] ||
       grep -qvE '^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' <<< "${pending_packages}"; then
-      echo "::error::${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
       return 1
     fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
@@ -956,11 +968,11 @@ run_rc_unsettled_check() {
     (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
       run_rc_tag_settle own) || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
-      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
       return 1
     fi
-  done <<< "${listing}"
-  echo "Every earlier unsettled RC publication has landed."
+  done <<< "${intents}"
+  echo "Every earlier RC publication has settled."
 }
 
 # Each child uses its own shell state and the parent's verified canonical artifact.

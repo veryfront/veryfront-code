@@ -7,7 +7,7 @@ import {
   readPropagationBudget,
   REQUEST_TIMEOUT_MS,
 } from "../../../scripts/ci/registry-release-integrity.ts";
-import { DEFAULT_SMOKE_BUDGET_MS } from "../../../scripts/test/npm-install-smoke.ts";
+import { DEFAULT_SMOKE_BUDGET_MS, ESM_SH_OUTAGE } from "../../../scripts/test/npm-install-smoke.ts";
 import { SUSPENDED_RC_MARKER_PACKAGE } from "../../../scripts/ci/publish-rc-packages.ts";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 
@@ -960,10 +960,26 @@ printf '%064d  %s\n' 0 "$1"
     const jobs = await readJobs();
     const npm = asRecord(jobs.prerelease, "npm prerelease job");
     const npmSteps = steps(npm, "npm prerelease job");
-    assertEquals(npmSteps.at(-2)?.name, "Publish tested RC npm artifact");
-    // Only the unsettled-publication marker may follow, and only on failure.
-    assertEquals(npmSteps.at(-1)?.name, "Record an unsettled RC publication");
-    assertEquals(npmSteps.at(-1)?.if, "${{ failure() || cancelled() }}");
+    // The intent is recorded before the first npm write and cleared only
+    // after npm shows this run's rc tags (issue-inbox#4564).
+    assertEquals(
+      npmSteps.slice(-4).map((step) => step.name),
+      [
+        "Check earlier RC publications",
+        "Record RC publication intent",
+        "Publish tested RC npm artifact",
+        "Record settled RC publication",
+      ],
+    );
+    assertEquals(
+      asRecord(npmSteps.at(-3)?.with, "intent upload").name,
+      "rc-publication-intent",
+    );
+    assertEquals(
+      asRecord(npmSteps.at(-1)?.with, "settled upload").name,
+      "rc-publication-settled",
+    );
+    assertStringIncludes(String(npmSteps.at(-1)?.if), "success()");
     assertEquals(npmSteps.some((step) => step.id === "release-app-token"), false);
 
     const github = asRecord(jobs["github-prerelease"], "GitHub prerelease job");
@@ -2718,5 +2734,26 @@ describe("npm core publication mode", () => {
       String(asRecord(guard.env, "guard environment").RC_TAG_PACKAGE),
       `'${SUSPENDED_RC_MARKER_PACKAGE.replaceAll("/", "%2F")}'`,
     );
+  });
+
+  it("treats every status esm.sh fetches retry as an outage once retries run out", () => {
+    // Mirrors shouldRetryHttpModuleFetch in src/transforms/esm/http-cache.ts.
+    for (const status of ["408", "425", "429", "500", "503"]) {
+      assert(
+        ESM_SH_OUTAGE.test(
+          `Failed to fetch https://esm.sh/react-markdown@9: ${status}`,
+        ),
+        `${status} must count as an esm.sh outage`,
+      );
+    }
+    for (const status of ["404", "403"]) {
+      assertEquals(
+        ESM_SH_OUTAGE.test(
+          `Failed to fetch https://esm.sh/react-markdown@9: ${status}`,
+        ),
+        false,
+        `${status} must fail the smoke`,
+      );
+    }
   });
 });

@@ -2,6 +2,7 @@ import {
   assert,
   assertEquals,
   assertNotEquals,
+  assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { parse } from "#std/yaml/parse";
@@ -307,7 +308,8 @@ describe("npm package publishing", () => {
           "}",
           "gh() {",
           '  case "$*" in',
-          '    *"artifacts?name="*) jq -r \'.[] | "\\(.id) \\(.run)"\' "$MARKERS_FILE" ;;',
+          '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run)"\' "$MARKERS_FILE" ;;',
+          '    *"artifacts?name=rc-publication-settled"*) printf \'%s\\n\' $SETTLED_RUNS ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -319,6 +321,7 @@ describe("npm package publishing", () => {
           STATE_DIR: stateDir,
           READS_FILE: readsFile,
           MARKERS_FILE: markersFile,
+          SETTLED_RUNS: "",
           GITHUB_REPOSITORY: "veryfront/veryfront-code",
           GITHUB_RUN_ID: "500",
           VERSION: "0.1.1289-rc.26376",
@@ -507,7 +510,7 @@ describe("npm package publishing", () => {
     assertEquals(output.code, 0, decoder.decode(output.stderr));
     assertStringIncludes(
       decoder.decode(output.stdout),
-      "Every earlier unsettled RC publication has landed.",
+      "Every earlier RC publication has settled.",
     );
   });
 
@@ -586,6 +589,28 @@ describe("npm package publishing", () => {
         "@veryfront/ext-yaml\n@veryfront/ext-toml\n",
       );
     });
+  });
+
+  it("skips an intent whose run recorded a settled publication", async () => {
+    const { output, reads } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1289-rc.26377",
+        SETTLED_RUNS: "300 400",
+      },
+      [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 0);
+  });
+
+  it("ignores a manual bootstrap prerelease that sorts above the RCs", async () => {
+    const { output } = await runRcTagSettle([{
+      rc: "0.1.1289-rc.26376",
+      versions: ["0.1.1289-setup.0", "0.1.1289-rc.26376"],
+    }]);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
   });
 
   it("settles with the same rc_key comparator as the publisher", async () => {
@@ -3279,7 +3304,48 @@ describe("RC publication deadline", () => {
         step.name === "Publish tested RC npm artifact"
       )!;
       await withTempDir(async (stateDir) => {
-        // Run from a materialized-looking tree so the marker lists packages.
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            "deno() { :; }",
+            // only the publish itself fails; the rc settle wait succeeds
+            'timeout() { case "$*" in *" rc-publish") return "$PUBLISH_STATUS" ;; *) return 0 ;; esac; }',
+            publish.run!,
+          ].join("\n"),
+          {
+            PUBLISH_STATUS: String(status),
+            GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
+          },
+        );
+        assertEquals(output.code, status, decoder.decode(output.stderr));
+
+        const stderr = decoder.decode(output.stderr);
+        if (status === 124 || status === 137) {
+          assertStringIncludes(
+            stderr,
+            "RC npm publication exceeded its eight-minute deadline",
+          );
+        } else {
+          assertEquals(stderr, "");
+        }
+      });
+    });
+  }
+
+  it("records the publication intent only after both earlier-run checks pass", async () => {
+    const workflow = parse(
+      await Deno.readTextFile(
+        new URL("../../.github/workflows/cicd.yml", import.meta.url),
+      ),
+    ) as {
+      jobs: { prerelease: { steps: { name?: string; run?: string }[] } };
+    };
+    const check = workflow.jobs.prerelease.steps.find((step) =>
+      step.name === "Check earlier RC publications"
+    )!;
+    for (const failing of ["", " rc-tag-settle prior", " rc-unsettled-check"]) {
+      await withTempDir(async (stateDir) => {
+        // A materialized-looking tree, so the marker lists packages.
         await Deno.mkdir(`${stateDir}/npm/extensions/ext-yaml`, {
           recursive: true,
         });
@@ -3300,22 +3366,23 @@ describe("RC publication deadline", () => {
             "set -euo pipefail",
             'cd "$WORK_DIR"',
             "deno() { :; }",
-            // only the publish itself fails; both rc settle waits succeed
-            'timeout() { case "$*" in *" rc-publish") return "$PUBLISH_STATUS" ;; *) return 0 ;; esac; }',
-            publish.run!,
+            'timeout() { if [ -n "$FAILING" ] && [[ "$*" == *"$FAILING" ]]; then return 9; fi; return 0; }',
+            check.run!,
           ].join("\n"),
           {
-            PUBLISH_STATUS: String(status),
+            FAILING: failing,
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             VERSION: "0.1.1289-rc.26376",
-            NPM_MAINTENANCE_RELEASE: "false",
             RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
             WORK_DIR: stateDir,
           },
         );
-        assertEquals(output.code, status, decoder.decode(output.stderr));
-        // The marker is written before the first npm write, so a failed or
-        // cancelled run leaves the version for the next publisher to check.
+        if (failing) {
+          assertEquals(output.code, 9);
+          await assertRejects(() => Deno.stat(`${stateDir}/rc-publication`));
+          return;
+        }
+        assertEquals(output.code, 0, decoder.decode(output.stderr));
         assertEquals(
           await Deno.readTextFile(`${stateDir}/rc-publication/version`),
           "0.1.1289-rc.26376\n",
@@ -3325,18 +3392,9 @@ describe("RC publication deadline", () => {
             .trim().split("\n").sort(),
           ["@veryfront/ext-yaml", "veryfront"],
         );
-        const stderr = decoder.decode(output.stderr);
-        if (status === 124 || status === 137) {
-          assertStringIncludes(
-            stderr,
-            "RC npm publication exceeded its eight-minute deadline",
-          );
-        } else {
-          assertEquals(stderr, "");
-        }
       });
-    });
-  }
+    }
+  });
 
   it("does not fail a successful publish while metadata is still propagating", async () => {
     const output = await runBash(
