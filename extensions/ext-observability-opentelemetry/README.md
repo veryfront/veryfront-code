@@ -108,7 +108,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://<COLLECTOR_HOST>/otlp
 
 Store `OTEL_EXPORTER_OTLP_HEADERS` as a project secret when the collector requires authentication. Collectors with configured headers require HTTPS unless their HTTP origin is explicitly allowlisted by the host operator. Signal-specific `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` take precedence. A trace-specific URL is used as supplied; a base URL receives `/v1/traces`.
 
-On hosted runtimes containing project trace export support, dedicated and shared apps use these project settings without replacing platform telemetry. Each project environment has separate credentials, resources and export buffers. HTTP request spans and custom spans created through `trace` or the tracing helpers from `veryfront/observability` use the active project. You do not install another global OpenTelemetry SDK.
+Hosted application trace export requires Veryfront runtime `0.1.1270` or later.
+On supported hosted runtimes, dedicated and shared apps use these project settings without replacing platform telemetry. Each project environment has separate credentials, resources and export buffers. HTTP request spans and custom spans created through `trace` or the tracing helpers from `veryfront/observability` use the active project. You do not install another global OpenTelemetry SDK.
 
 Project tracing follows the runtime's execution boundary. Shared host execution
 requires an operator grant and does not isolate application memory or JavaScript
@@ -129,7 +130,7 @@ Set `OTEL_TRACES_ENABLED=false` or disable the extension declaration to stop pro
 
 Export is best effort: requests arriving while an exporter starts or rotates run without project traces. Requests do not wait for exporter initialization or collector delivery, retries are bounded, and queue overflow or process termination can lose spans. At most 32 exporter generations are retained per process, with a 1 MiB queued serialized-span budget per generation. Collector requests must pass the runtime's existing outbound policy; redirects are rejected. Private collectors require explicit operator authorization.
 
-The hosted integration fixtures exercise the runtime HTTP handler, project authorization/settings fetch, and real collectors for shared and dedicated configurations on the repository's pinned Deno runtime. They are repository evidence, not proof that a particular managed deployment already runs this version. Verify your deployed runtime version before relying on this behavior.
+The hosted integration fixtures exercise the runtime HTTP handler, project authorization/settings fetch, and real collectors for shared and dedicated configurations on the repository's pinned Deno runtime. They are repository evidence, not proof that a particular managed deployment already runs this version. If you operate the hosted runtime yourself, run `npx veryfront --version` in the project directory to print the project's installed `veryfront` version. For a managed shared or dedicated runtime, ask Veryfront support which runtime version your project runs before relying on this behavior.
 
 ## Factory configuration
 
