@@ -114,6 +114,19 @@ def refusal_detail(error):
     return detail
 
 
+class Unpublished(TimeoutError):
+    # The public release material stayed absent for the whole bounded wait.
+    pass
+
+
+def refusal_line(version,error):
+    # A stable version prepared on main but never published keeps every later main
+    # run red here. Say what it is and what to do, not only that the witness refused.
+    if isinstance(error,Unpublished) and type(version) is str and re.fullmatch(rf'{CORE}\.{CORE}\.{CORE}',version):
+        return 'stable '+version+' not published; dispatch CI/CD on main'
+    return 'Code release witness refused ('+refusal_reason(error)+'); no component receipt issued'
+
+
 def refusal_reason(error):
     if isinstance(error,Refused):return 'failed check: '+error.check
     if isinstance(error,TransientRead):return error.check
@@ -371,10 +384,10 @@ def witness_until(deadline,version,env,read_public,read_source,clock,sleep,read_
         except HTTPError as error:
             if error.code==404:
                 remaining=deadline-clock()
-                if remaining<=0:raise TimeoutError('Code release material was not published within fifteen minutes') from None
+                if remaining<=0:raise Unpublished('Code release material was not published within fifteen minutes') from None
                 print('Waiting for public Code release material',file=sys.stderr)
                 sleep(min(30,remaining))
-                if clock()>=deadline:raise TimeoutError('Code release material was not published within fifteen minutes') from None
+                if clock()>=deadline:raise Unpublished('Code release material was not published within fifteen minutes') from None
                 continue
             limit=rate_limit_wait(error,wall())
             if limit is not None:
@@ -405,5 +418,5 @@ if __name__=='__main__':
         value=witness_when_ready(sys.argv[1],os.environ)
         with open('platform-component.json','x') as output:output.write(json.dumps(value,sort_keys=True,separators=(',',':'))+'\n')
     except Exception as error:
-        print('Code release witness refused ('+refusal_reason(error)+'); no component receipt issued',file=sys.stderr)
+        print(refusal_line(sys.argv[1] if len(sys.argv)==2 else None,error),file=sys.stderr)
         raise SystemExit(1)

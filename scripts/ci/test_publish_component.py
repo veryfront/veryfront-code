@@ -294,6 +294,29 @@ class ReleaseReadinessTests(unittest.TestCase):
         self.assertEqual(elapsed[0],900)
         self.assertEqual(len(attempts),30)
 
+    def test_unpublished_stable_version_says_what_to_do(self):
+        from urllib.error import HTTPError
+        elapsed=[0]
+        def public(url):raise HTTPError(url,404,'Not Found',{},None)
+        def sleep(seconds):elapsed[0]+=seconds
+        with self.assertRaises(publisher.Unpublished) as caught:
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep)
+        self.assertEqual(publisher.refusal_line(VERSION,caught.exception),
+                         'stable '+VERSION+' not published; dispatch CI/CD on main')
+
+    def test_other_refusals_keep_the_witness_line(self):
+        unpublished=publisher.Unpublished('Code release material was not published within fifteen minutes')
+        generic='Code release witness refused (Unpublished); no component receipt issued'
+        # A prerelease that never appeared is not the prepared-stable state.
+        self.assertEqual(publisher.refusal_line(VERSION+'-rc.3',unpublished),generic)
+        self.assertEqual(publisher.refusal_line(None,unpublished),generic)
+        # A transport timeout or a failed check on a stable version still names the cause.
+        self.assertEqual(publisher.refusal_line(VERSION,TimeoutError('timed out')),
+                         'Code release witness refused (TimeoutError); no component receipt issued')
+        refused=publisher.Refused('release record identity')
+        self.assertEqual(publisher.refusal_line(VERSION,refused),
+                         'Code release witness refused (failed check: release record identity); no component receipt issued')
+
     def test_other_http_failures_and_invalid_materials_fail_immediately(self):
         from urllib.error import HTTPError
         def no_sleep(_):self.fail('Invalid release facts must not be retried')
