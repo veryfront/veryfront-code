@@ -1,3 +1,4 @@
+import { setRunHoldProvider } from "#veryfront/agent/runtime/run-hold.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { startManagedRecoveryLifetime } from "./managed-recovery-lifetime.ts";
 import type { createManagedRecoveryWriter } from "./managed-recovery-writer.ts";
@@ -448,6 +449,12 @@ export class AgentRunSessionManager {
     this.sessions.failRun(runId, signal);
   }
 
+  /** Keep the run's session open while it waits on something with its own deadline; see `holdRun`. */
+  holdRun(runId: string): () => void {
+    const managed = this.managedSessions.get(runId);
+    return managed ? managed.manager.holdRun(runId) : this.sessions.holdRun(runId);
+  }
+
   getRunStatus(runId: string): SessionStatus | null {
     const managed = this.managedSessions.get(runId);
     return managed ? managed.manager.getRunStatus(runId) : this.sessions.getRunStatus(runId);
@@ -480,12 +487,15 @@ function getGlobalAgentRunSessionManager(): AgentRunSessionManager {
     sessionTtlMs: DEFAULT_SESSION_TTL_MS,
   });
   runtimeGlobal[AGENT_RUN_SESSION_MANAGER_GLOBAL_KEY] = sessionManager;
+  // An approval the run waits on keeps the run's session open until the approval itself expires.
+  setRunHoldProvider((runId) => sessionManager.holdRun(runId));
   return sessionManager;
 }
 
 export function _resetGlobalAgentRunSessionManagerForTesting(): void {
   const runtimeGlobal = globalThis as AgentRunSessionManagerGlobal;
   runtimeGlobal[AGENT_RUN_SESSION_MANAGER_GLOBAL_KEY]?.reset();
+  setRunHoldProvider(undefined);
   delete runtimeGlobal[AGENT_RUN_SESSION_MANAGER_GLOBAL_KEY];
 }
 

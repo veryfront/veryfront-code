@@ -66,6 +66,7 @@ import {
 } from "#veryfront/tool/host-tool-provenance.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
   type Agent,
   type AgentMessage as Message,
@@ -224,6 +225,21 @@ type RuntimeFilteredAgent = Agent & {
 type SandboxShellToolsExtensionModule = {
   createBashSandboxShellToolsProvider: AgentServiceSandboxToolsOptions["createBashTool"];
 };
+
+/**
+ * An approval has its own deadline: the run's session stays open while one is pending, so a wait
+ * longer than the session's idle timeout is not cut short.
+ */
+function holdSessionWhileWaiting(gate: ToolApprovalGate, hold: () => () => void): ToolApprovalGate {
+  return async (request, signal) => {
+    const release = hold();
+    try {
+      return await gate(request, signal);
+    } finally {
+      release();
+    }
+  };
+}
 
 function getAgentAllowedRemoteToolNames(agent: Agent): string[] {
   const raw = (agent.config as Agent["config"] & RuntimeRemoteToolConfig).__vfAllowedRemoteTools;
@@ -1380,11 +1396,14 @@ export async function createRuntimeAgentStreamResponse(
   const requestToolApproval = deps.runIdBindsToolAuthorization === true && deps.verifiedRunId &&
       deps.projectAgentSandbox?.projectId && deps.projectAgentSandbox.apiUrl &&
       deps.projectAgentSandbox.authToken
-    ? createInputRequestApprovalGate({
-      apiUrl: deps.projectAgentSandbox.apiUrl,
-      authToken: deps.projectAgentSandbox.authToken,
-      runId: deps.verifiedRunId,
-    })
+    ? holdSessionWhileWaiting(
+      createInputRequestApprovalGate({
+        apiUrl: deps.projectAgentSandbox.apiUrl,
+        authToken: deps.projectAgentSandbox.authToken,
+        runId: deps.verifiedRunId,
+      }),
+      () => deps.sessionManager.holdRun(input.runId),
+    )
     : undefined;
   // The gate keys each decision by the call's occurrence, so a provider that reuses a call id in a
   // later turn gets a new decision instead of the earlier one.

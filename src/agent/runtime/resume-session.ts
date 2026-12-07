@@ -77,6 +77,8 @@ type RunSession<T> = {
   submittedValues: Map<string, SubmittedValue<T>>;
   waitingTimeoutIds: Map<string, ReturnType<typeof setTimeout>>;
   sessionTimeoutId: ReturnType<typeof setTimeout> | null;
+  /** Waits that keep the session open past its idle timeout, such as a pending approval. */
+  holds: number;
 };
 
 type CancellationTombstone = {
@@ -260,6 +262,7 @@ export class RunResumeSessionManager<T> {
   }
 
   private touchSession(session: RunSession<T>): void {
+    if (session.holds > 0) return;
     if (session.status === "running" || session.status === "waiting") {
       this.scheduleSessionTimeout(session);
     }
@@ -342,6 +345,7 @@ export class RunResumeSessionManager<T> {
       submittedValues: new Map(),
       waitingTimeoutIds: new Map(),
       sessionTimeoutId: null,
+      holds: 0,
     };
 
     const settlingSignal = this.settlingCancelledSignals.get(input.runId);
@@ -719,6 +723,25 @@ export class RunResumeSessionManager<T> {
 
   getRunStatus(runId: string): RunSessionStatus | null {
     return this.sessions.get(runId)?.status ?? null;
+  }
+
+  /**
+   * Keep an active run's session open past its idle timeout while it waits on something with its own deadline,
+   * such as an approval that expires later. Releasing the last hold re-arms the timeout from that moment. A run
+   * that is not active is not held.
+   */
+  holdRun(runId: string): () => void {
+    const session = this.sessions.get(runId);
+    if (!session || (session.status !== "running" && session.status !== "waiting")) return () => {};
+    session.holds += 1;
+    this.clearSessionTimeout(session);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      session.holds -= 1;
+      if (this.sessions.get(runId) === session) this.touchSession(session);
+    };
   }
 
   reset(): void {
