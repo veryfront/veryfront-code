@@ -12,6 +12,7 @@ import { DENO_ONLY_TESTS } from "../../tests/deno-only-tests.mjs";
 import { discoverTests } from "./test-layout.ts";
 import {
   LEAF_TEST_SUITES,
+  UNIT_CWD_EXCLUSION_FILES,
   UNIT_CWD_FILES,
   UNIT_SERIAL_FILES,
 } from "./suites.ts";
@@ -77,10 +78,6 @@ const UNIT_ROOTS = (() => {
   }
   return unit.pathSelectors.filter((root) => !UNPLANNABLE_UNIT_ROOTS.has(root));
 })();
-const UNIT_CWD_EXCLUSION_FILES = [
-  "src/testing/cwd-exclusion-a.test.ts",
-  "src/testing/cwd-exclusion-b.test.ts",
-];
 // Chromium-backed hydration regressions; each spawns a real server and drives
 // a browser page, so they run through their own serial lane rather than the
 // parallel integration root.
