@@ -1412,7 +1412,101 @@ module.exports = {
   }
 }
 
+// The starter's Markdown renderer imports react-markdown and remark-gfm from
+// esm.sh, which the dev server fetches while it renders the page. A CDN stall
+// then failed the release gate although the packed artifact was fine
+// (veryfront-issue-inbox#4036). The timed starter render uses a local
+// renderer instead, and the CDN-backed renderer moves to its own page, checked
+// last, whose esm.sh outages are reported as such and never fail the smoke.
+const CDN_MARKDOWN_ROUTE = "npm-cdn-markdown";
+const CDN_MARKDOWN_TEXT = "cdn markdown smoke";
+// The statuses shouldRetryHttpModuleFetch retries, once retries run out.
+export const ESM_SH_OUTAGE: RegExp =
+  /Failed to fetch https?:\/\/esm\.sh\/[^\s"]*: (?:5\d\d|408|425|429|[A-Z][A-Za-z]*Error)\b/;
+
+async function isolateStarterCdnImports(workDir: string): Promise<void> {
+  const rendererPath = `${workDir}/app/markdown-renderer.tsx`;
+  const renderer = await Deno.readTextFile(rendererPath);
+  if (!renderer.includes("react-markdown@")) {
+    fail(
+      "the ai-agent starter's Markdown renderer no longer imports react-markdown",
+    );
+  }
+  await writeFixtureTree({
+    [`${workDir}/app/${CDN_MARKDOWN_ROUTE}/markdown-renderer.tsx`]: renderer,
+    [`${workDir}/app/${CDN_MARKDOWN_ROUTE}/page.tsx`]: `"use client";
+
+import { MarkdownRenderer } from "./markdown-renderer.tsx";
+
+export default function CdnMarkdownPage(): React.JSX.Element {
+  return <MarkdownRenderer source="**${CDN_MARKDOWN_TEXT}**" />;
+}
+`,
+    [rendererPath]: `"use client";
+
+import type { MarkdownRendererProps } from "veryfront/markdown";
+
+export function MarkdownRenderer({ source }: MarkdownRendererProps): React.JSX.Element {
+  return <div>{source}</div>;
+}
+`,
+  });
+}
+
+async function checkStarterCdnMarkdown(
+  server: DevServer,
+  devUrl: string,
+): Promise<void> {
+  console.log(
+    "== 8c. starter Markdown renderer through esm.sh (CDN availability reported separately)",
+  );
+  const logStart = server.log().length;
+  let status = 0;
+  let body = "";
+  let error = "";
+  try {
+    const page = await fetchWithTimeout(
+      `${devUrl}${CDN_MARKDOWN_ROUTE}`,
+      // Long enough for every module fetch to finish its bounded retries, so
+      // an outage reaches its terminal error before this request gives up.
+      120_000,
+      {
+        headers: { accept: "text/html" },
+      },
+    );
+    status = page.status;
+    body = page.body;
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : String(cause);
+  }
+  if (
+    status === 200 && body.includes(`<strong>${CDN_MARKDOWN_TEXT}</strong>`)
+  ) {
+    console.log("esm.sh served the starter's Markdown modules.");
+    return;
+  }
+  const requestLog = server.log().slice(logStart);
+  // Only the terminal fetch error proves an outage: a retry warning can be
+  // followed by a successful retry and an unrelated failure. A 4xx other than
+  // 429 means the resolver asked for a wrong URL, which is a real regression.
+  if (ESM_SH_OUTAGE.test(requestLog)) {
+    console.log(
+      `::warning::esm.sh did not serve the starter's Markdown modules (status ${
+        status || error
+      }); the packed artifact passed every other check. This is a CDN outage, not an artifact failure.`,
+    );
+    return;
+  }
+  fail(
+    `starter Markdown page failed without an esm.sh fetch failure (status ${
+      status || error
+    })`,
+    requestLog,
+  );
+}
+
 async function writeStarterFixtures(workDir: string): Promise<void> {
+  await isolateStarterCdnImports(workDir);
   await writeFixtureTree({
     [`${workDir}/app/api/npm-smoke/route.ts`]:
       `export function GET(): Response {
@@ -2018,6 +2112,7 @@ async function runSmoke(workDir: string): Promise<void> {
     devServer = startDevServer(workDir, devPort);
     const { csrfToken } = await checkStarterDevServer(devServer, devUrl);
     await checkWorkflowTimeout(devServer, devUrl, csrfToken);
+    await checkStarterCdnMarkdown(devServer, devUrl);
 
     await shutdown();
     await checkManagedBroker(workDir);

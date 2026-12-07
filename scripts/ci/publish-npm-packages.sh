@@ -11,6 +11,18 @@
 #                    $VERSION. Requires: VERSION, GITHUB_SHA, NPM_PACK_DIR.
 #                    NPM_MAINTENANCE_RELEASE=true requires an older RC for every
 #                    package before publishing; only rc-history can move.
+#   rc-tag-settle [own|prior]
+#                    own: wait until npm shows $VERSION with rc at or above it.
+#                    prior: refuse while an earlier RC's rc write is landing.
+#   rc-unsettled-check
+#                    Refuse while a version named by an earlier run's
+#                    rc-publication-intent artifact, without a matching
+#                    rc-publication-settled artifact, has not landed.
+#                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
+#   rc-publication-marker <dir>
+#                    Write <dir>/version and <dir>/packages for that artifact,
+#                    keeping an earlier attempt's packages of the same run.
+#                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   preflight        Runs BEFORE the build: enumerate package names from the
 #                    deno.json workspace and fail if any name@$VERSION already
 #                    exists on npm. Requires: VERSION.
@@ -37,7 +49,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|preflight|release-publish|core-release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|rc-publication-marker <dir>|preflight|release-publish|core-release-assets <dir>>" >&2
   exit 2
 }
 
@@ -166,6 +178,13 @@ verify_npm_compatibility_artifact() {
 # without ever reaching the registry, so retrying it through this same loop is
 # safe: the registry recheck below just reports the version still absent, and
 # the publish is retried as if it were a fresh attempt.
+#
+# Sigstore's transparency log answers a retried entry write whose first attempt
+# already landed server-side with `TLOG_CREATE_ENTRY_ERROR` and Rekor `(409) an
+# equivalent entry already exists`. npm signs provenance before it uploads the
+# tarball, so that failure also never reaches the registry, and a new attempt
+# signs with a fresh ephemeral certificate. Other TLOG codes and other Rekor
+# statuses still fail at once.
 NPM_PUBLISH_CONFLICT_ATTEMPTS="${NPM_PUBLISH_CONFLICT_ATTEMPTS:-5}"
 NPM_PUBLISH_CONFLICT_DELAY_SECONDS="${NPM_PUBLISH_CONFLICT_DELAY_SECONDS:-15}"
 # Stable publishes have landed close to an hour after `npm publish` started, and
@@ -210,13 +229,30 @@ charge_metadata_budget() {
 
 is_transient_publish_failure() {
   CONFLICT_OUTPUT_CANDIDATE="$1"
-  printf '%s\n' "${CONFLICT_OUTPUT_CANDIDATE}" \
-    | grep -E 'npm error code E409|409 Conflict|Failed to save packument|IDENTITY_TOKEN_READ_ERROR' >/dev/null
+  if printf '%s\n' "${CONFLICT_OUTPUT_CANDIDATE}" \
+    | grep -E 'npm error code E409|409 Conflict|Failed to save packument|IDENTITY_TOKEN_READ_ERROR' >/dev/null; then
+    return 0
+  fi
+  is_sigstore_tlog_conflict "${CONFLICT_OUTPUT_CANDIDATE}"
 }
 
 is_identity_token_read_failure() {
   IDENTITY_OUTPUT_CANDIDATE="$1"
   printf '%s\n' "${IDENTITY_OUTPUT_CANDIDATE}" | grep -F 'IDENTITY_TOKEN_READ_ERROR' >/dev/null
+}
+
+# Only Rekor's 409 on entry creation is transient; any other TLOG code or
+# Rekor status is not classified here and fails the publish at once.
+is_sigstore_tlog_conflict() {
+  TLOG_OUTPUT_CANDIDATE="$1"
+  printf '%s\n' "${TLOG_OUTPUT_CANDIDATE}" | grep -F 'TLOG_CREATE_ENTRY_ERROR' >/dev/null \
+    && printf '%s\n' "${TLOG_OUTPUT_CANDIDATE}" \
+      | grep -E 'error creating tlog entry - \(409\)' >/dev/null
+}
+
+# Failures raised while npm prepares provenance, before any registry write.
+is_pre_registry_publish_failure() {
+  is_identity_token_read_failure "$1" || is_sigstore_tlog_conflict "$1"
 }
 
 # npm rejects a reused name/version with "You cannot publish over the
@@ -391,7 +427,7 @@ publish_npm_package_with_retry() {
       print_npm_trusted_publishing_diagnostics "${PUBLISH_PACKAGE_NAME}" "${PUBLISH_OUTPUT}"
       return "${PUBLISH_STATUS}"
     fi
-    if ! is_identity_token_read_failure "${PUBLISH_OUTPUT}"; then
+    if ! is_pre_registry_publish_failure "${PUBLISH_OUTPUT}"; then
       PUBLISH_SAW_REGISTRY_CONFLICT=1
     fi
 
@@ -645,6 +681,21 @@ lookup_npm_rc_tag() {
   printf '%s\n' "${tags}" | sed -n 's/^rc: //p'
 }
 
+# The same rc_key as rc_tag_for_package and the dispatch guard; a test keeps
+# the three copies identical.
+# shellcheck disable=SC2016 # jq program, not shell expansion
+RC_KEY_JQ='
+  def rc_key:
+    capture("^(?<major>0|[1-9][0-9]*)\\.(?<minor>0|[1-9][0-9]*)\\.(?<patch>0|[1-9][0-9]*)-(?<pre>[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)$") as $version
+    | ([$version.major, $version.minor, $version.patch] | map([length, .]))
+      + [($version.pre | split(".") | map(
+          if test("^[0-9]+$") then
+            if test("^(0|[1-9][0-9]*)$") then [0, length, .]
+            else error("Numeric prerelease identifiers cannot have leading zeroes") end
+          else [1, .] end
+        ))];
+'
+
 rc_tag_for_package() {
   local current_rc
   current_rc="$(lookup_npm_rc_tag "$1")" || return 1
@@ -693,6 +744,292 @@ run_rc_publish() {
     scripts/ci/publish-rc-packages.ts $(package_dirs)
   # The required read-only registry validator checks immutable identities and
   # RC tags after propagation, before the locked dispatch gate can deploy.
+}
+
+# The publisher lock serializes RC runs, but npm can acknowledge a publish
+# minutes before the version and its rc tag become visible. A run that
+# released the lock on the acknowledgement let the next run read a stale rc
+# tag, publish an older version with --tag rc, and move rc backwards when that
+# write landed last (veryfront-issue-inbox#4564). Hold the lock until every
+# package of this run is visible in its uncached abbreviated packument with rc
+# at or above the package's highest prerelease, for two consecutive rounds in
+# which the whole batch is settled.
+# Trusted publishing cannot write dist-tags, so this only waits; it never
+# moves a tag, and validation stays read-only.
+NPM_RC_TAG_SETTLE_ROUNDS="${NPM_RC_TAG_SETTLE_ROUNDS:-72}"
+NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
+
+# Prints "wait", "settled" or "lagging <version>" for one packument document.
+# With "prior", this run has not published yet: only require rc at the highest
+# visible prerelease, so an earlier run whose write is still landing blocks it.
+rc_tag_settle_decision() {
+  jq -er --arg candidate "${VERSION}" --arg scope "${1:-own}" "${RC_KEY_JQ}"'
+    # Any prerelease CI published can carry a delayed --tag rc write, whatever
+    # its family. CI always publishes with provenance, so versions without
+    # npm attestations, such as the manual bootstrap publish, are ignored, as
+    # are versions rc_key cannot order.
+    # The candidate of this run always counts. If npm stops exposing
+    # attestations in this document, nothing is trusted: fail closed.
+    (."dist-tags".rc // "") as $rc
+    | ([(.versions // {})[] | select(.dist.attestations != null)] | length) as $attested
+    | [(.versions // {} | to_entries[])
+        | select(.value.dist.attestations != null or .key == $candidate) | .key
+        | select(test("-"))
+        | select((try rc_key catch null) != null)] as $line
+    # Before its first trusted RC, a bootstrapped package may carry its
+    # prerelease under another tag; with no rc there is nothing to lag.
+    | if $scope == "prior" and $rc == "" then "settled"
+      elif $attested == 0
+        and ([(.versions // {} | keys[]) | select(test("-") and . != $candidate)] | length) > 0
+      then "unknown"
+      elif $scope == "own" and ($line | index($candidate)) == null then "wait"
+      elif ($line | length) == 0 then "settled"
+      else ($line | max_by(rc_key)) as $highest
+      | if $rc != "" and ($rc | rc_key) >= ($highest | rc_key) then "settled"
+        else "lagging \($highest)" end
+      end
+  '
+}
+
+fetch_npm_abbreviated_packument() {
+  local package_name="$1" registry path response status
+  registry="$(npm config get registry 2>/dev/null)" || return 1
+  [[ -n "${registry}" ]] || return 1
+  path="$(jq -nr --arg name "${package_name}" '$name | @uri')" || return 1
+  response="$(curl --silent --max-time "$(( (NPM_GIT_HEAD_LOOKUP_TIMEOUT_MS + 999) / 1000 ))" \
+    --header 'Cache-Control: no-cache' \
+    --header 'Accept: application/vnd.npm.install-v1+json' \
+    --write-out $'\n%{http_code}' "${registry%/}/${path}" 2>/dev/null)" || return 1
+  status="${response##*$'\n'}"
+  # 2 means npm confirmed the package has never been published.
+  if [[ "${status}" == 404 ]]; then return 2; fi
+  if [[ "${status}" != 200 ]]; then return 1; fi
+  printf '%s' "${response%$'\n'*}"
+}
+
+# own: after publishing, wait for this run's versions and rc tags.
+# prior: before choosing any tag, refuse to publish while an earlier run's rc
+# write is still landing. A publisher that timed out in its own settle wait
+# releases the lock, so this check must not trust that it held (#4564).
+run_rc_tag_settle() {
+  local scope="${1:-own}"
+  require_env VERSION
+  validate_npm_core_publish_suspended
+  case "${scope}" in
+    own | prior) ;;
+    *)
+      echo "::error::Unknown rc tag settle scope \"${scope}\"." >&2
+      return 1
+      ;;
+  esac
+  if [[ "${NPM_MAINTENANCE_RELEASE:-false}" == "true" && "${scope}" == own ]]; then
+    echo "Maintenance releases never move the rc tag; skipping the rc tag settle wait."
+    return 0
+  fi
+  # A package that settles can lag again when a delayed write lands, so every
+  # package stays under observation until two consecutive rounds find the
+  # whole batch settled.
+  local -a names=() unsettled=()
+  local package_dir package_name round document decision target fetch_status settled_rounds=0
+  if [[ -n "${RC_SETTLE_PACKAGES:-}" ]]; then
+    # The package set an earlier run recorded, not today's package_dirs.
+    while IFS= read -r package_name; do
+      [[ -n "${package_name}" ]] && names+=("${package_name}")
+    done <<< "${RC_SETTLE_PACKAGES}"
+  else
+    while IFS= read -r package_dir; do
+      names+=("$(jq -r '.name' "${package_dir}/package.json")")
+    done < <(package_dirs)
+  fi
+  for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
+    unsettled=()
+    for package_name in "${names[@]}"; do
+      fetch_status=0
+      document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+      if [[ "${fetch_status}" -eq 2 && "${scope}" == prior ]]; then
+        # A package npm has never seen has no earlier rc write to wait for.
+        continue
+      fi
+      if [[ "${fetch_status}" -eq 2 ]]; then
+        echo "${package_name} is not on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+        unsettled+=("${package_name}")
+        continue
+      fi
+      if [[ "${fetch_status}" -ne 0 ]]; then
+        echo "::warning::Could not read the npm packument for ${package_name}; retrying."
+        unsettled+=("${package_name}")
+        continue
+      fi
+      if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision "${scope}")"; then
+        echo "::error::Could not evaluate the rc tag for ${package_name}@${VERSION}." >&2
+        return 1
+      fi
+      case "${decision}" in
+        settled) ;;
+        unknown)
+          echo "::warning::npm shows no attestations for ${package_name}, so its CI-published RCs cannot be told apart; retrying (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+          unsettled+=("${package_name}")
+          ;;
+        wait)
+          echo "${package_name}@${VERSION} is not visible on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+          unsettled+=("${package_name}")
+          ;;
+        lagging\ *)
+          target="${decision#lagging }"
+          echo "${package_name} rc is behind ${target}; waiting for npm to apply the rc tag (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+          unsettled+=("${package_name}")
+          ;;
+        *)
+          echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
+          return 1
+          ;;
+      esac
+    done
+    if [[ "${#unsettled[@]}" -eq 0 ]]; then
+      settled_rounds=$((settled_rounds + 1))
+      if [[ "${settled_rounds}" -ge 2 ]]; then
+        echo "rc tags are settled for every published package (${scope})."
+        return 0
+      fi
+    else
+      settled_rounds=0
+    fi
+    if [[ "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]]; then
+      sleep "${NPM_RC_TAG_SETTLE_DELAY_SECONDS}"
+    fi
+  done
+  local -a pending=("${unsettled[@]}")
+  if [[ "${#pending[@]}" -eq 0 ]]; then
+    pending=("(settled only in the final round)")
+  fi
+  if [[ "${scope}" == prior ]]; then
+    echo "::error::An earlier RC's rc tag has not settled after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}. Refusing to publish ${VERSION}, because a stale rc would let it move rc backwards." >&2
+  else
+    echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}" >&2
+  fi
+  return 1
+}
+
+# Before its first npm write, every RC publisher uploads an
+# rc-publication-intent artifact naming its version and packages, and after its
+# own settle wait succeeds an rc-publication-settled artifact. An intent without
+# a settled artifact belongs to a run that failed, was cancelled or lost its
+# runner, whose write can still land and move rc backwards (issue-inbox#4564).
+# Refuse to publish until every such version is visible with rc at or above it.
+# To clear one, re-run that run's prerelease job, or delete its intent artifact
+# once you have checked that its version will never land.
+RC_INTENT_ARTIFACT="rc-publication-intent"
+RC_SETTLED_ARTIFACT="rc-publication-settled"
+
+# Record the version and exact package set this run is about to publish, and
+# say through GITHUB_OUTPUT (record-intent) whether to upload it. A re-run
+# attempt keeps the run id. Its earlier attempt's intent stays as it is,
+# because replacing it deletes it before the new upload is durable, and a lost
+# runner in between would hide writes that can still land.
+run_rc_publication_marker() {
+  require_env VERSION
+  local marker_dir="${1:-}" package_dir run_id
+  if [[ -z "${marker_dir}" ]]; then
+    echo "::error::rc-publication-marker needs a directory." >&2
+    return 1
+  fi
+  require_env GITHUB_REPOSITORY GITHUB_RUN_ID
+  local earlier artifact_id earlier_version earlier_packages="" earlier_found=false
+  mkdir -p "${marker_dir}"
+  printf '%s\n' "${VERSION}" > "${marker_dir}/version"
+  while IFS= read -r package_dir; do
+    jq -r '.name' "${package_dir}/package.json"
+  done < <(package_dirs) | grep -v '^$' | sort -u > "${marker_dir}/packages"
+  if ! earlier="$(gh api --paginate \
+    "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')"; then
+    echo "::error::Could not list ${RC_INTENT_ARTIFACT} artifacts; refusing to publish ${VERSION}." >&2
+    return 1
+  fi
+  while read -r artifact_id run_id; do
+    if [[ -z "${artifact_id}" || "${run_id}" != "${GITHUB_RUN_ID}" ]]; then
+      continue
+    fi
+    if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
+      ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${marker_dir}.earlier.zip" ||
+      ! earlier_version="$(unzip -p "${marker_dir}.earlier.zip" version)" ||
+      [[ "${earlier_version%$'\n'}" != "${VERSION}" ]] ||
+      ! earlier_packages+="$(unzip -p "${marker_dir}.earlier.zip" packages)"$'\n'; then
+      echo "::error::Could not read the earlier attempt's ${RC_INTENT_ARTIFACT} artifact ${artifact_id} for ${VERSION}; refusing to publish." >&2
+      return 1
+    fi
+    earlier_found=true
+  done <<< "${earlier}"
+  if [[ "${earlier_found}" == true ]]; then
+    # Settle every package the earlier attempt may have written, even if this
+    # attempt publishes fewer.
+    earlier_packages="$(grep -v '^$' <<< "${earlier_packages}" | sort -u)"
+    if [[ -n "$(comm -13 <(printf '%s\n' "${earlier_packages}") "${marker_dir}/packages")" ]]; then
+      echo "::error::This attempt would publish packages that the earlier attempt's ${RC_INTENT_ARTIFACT} for ${VERSION} does not name, and replacing that intent is not safe. Start a new run instead." >&2
+      return 1
+    fi
+    printf '%s\n' "${earlier_packages}" > "${marker_dir}/packages"
+    echo "An earlier attempt of this run already recorded this intent; keeping it."
+  fi
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    if [[ "${earlier_found}" == true ]]; then
+      echo "record-intent=false" >> "${GITHUB_OUTPUT}"
+    else
+      echo "record-intent=true" >> "${GITHUB_OUTPUT}"
+    fi
+  fi
+}
+
+run_rc_unsettled_check() {
+  require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
+  local intents settled artifact_id run_id intent_at workdir pending_version pending_packages settle_status
+  if ! intents="$(gh api --paginate \
+    "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
+    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id) \(.created_at)"')" ||
+    ! settled="$(gh api --paginate \
+      "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_SETTLED_ARTIFACT}&per_page=100" \
+      --jq '.artifacts[] | "\(.workflow_run.id) \(.created_at)"')"; then
+    echo "::error::Could not list RC publication artifacts; refusing to publish ${VERSION}." >&2
+    return 1
+  fi
+  workdir="$(mktemp -d)"
+  while read -r artifact_id run_id intent_at; do
+    if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+      continue
+    fi
+    # A re-run attempt keeps the run id and its earlier attempt's intent, so
+    # only a settled artifact uploaded after this intent settles it.
+    if awk -v run="${run_id}" -v at="${intent_at}" \
+      '$1 == run && $2 >= at { found = 1 } END { exit !found }' <<< "${settled}"; then
+      continue
+    fi
+    if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
+      ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${workdir}/${artifact_id}.zip" ||
+      ! pending_version="$(unzip -p "${workdir}/${artifact_id}.zip" version)" ||
+      ! pending_packages="$(unzip -p "${workdir}/${artifact_id}.zip" packages)"; then
+      echo "::error::Could not read ${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id}; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
+    pending_version="${pending_version%$'\n'}"
+    if ! [[ "${pending_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
+    if [[ -z "${pending_packages//[[:space:]]/}" ]] ||
+      grep -qvE '^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' <<< "${pending_packages}"; then
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
+    echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
+    settle_status=0
+    (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
+      run_rc_tag_settle own) || settle_status=$?
+    if [[ "${settle_status}" -ne 0 ]]; then
+      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+      return 1
+    fi
+  done <<< "${intents}"
+  echo "Every earlier RC publication has settled."
 }
 
 # Each child uses its own shell state and the parent's verified canonical artifact.
@@ -890,6 +1227,9 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
   MODE="${1:-}"
   case "${MODE}" in
     rc-publish) run_rc_publish ;;
+    rc-tag-settle) run_rc_tag_settle "${2:-own}" ;;
+    rc-unsettled-check) run_rc_unsettled_check ;;
+    rc-publication-marker) run_rc_publication_marker "${2:-}" ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;
     core-release-assets) run_core_release_assets "${2:-}" ;;

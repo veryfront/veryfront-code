@@ -423,7 +423,7 @@ describe("canonical npm artifact workflow", () => {
       const publish = namedStep(
         job,
         jobName === "prerelease"
-          ? "Publish tested RC npm artifact"
+          ? "Check earlier RC publications"
           : "Publish tested stable npm artifact",
       );
       assertStringIncludes(

@@ -1934,8 +1934,59 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
 
+      # Refuse to publish while an earlier RC's write may still land, then
+      # record this run's version and packages (issue-inbox#4564).
+      - name: Check earlier RC publications
+        id: rc-check
+        # prior 6m + unsettled 8m, plus materialize
+        timeout-minutes: 20
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
+          NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          # Lists and reads rc-publication artifacts (actions: read).
+          GH_TOKEN: ${{ github.token }}
+          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
+        run: |
+          deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=tar \
+            scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
+          deno run --allow-read --allow-run=npm scripts/build/report-artifact-sizes.ts --npm-package npm \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          # A publisher whose own settle wait timed out has released the lock.
+          prior_status=0
+          NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 6m \
+            scripts/ci/publish-npm-packages.sh rc-tag-settle prior || prior_status=$?
+          if [[ "$prior_status" != 0 ]]; then
+            echo "::error::An earlier RC's rc tag did not settle; refusing to publish this RC." >&2
+            exit "$prior_status"
+          fi
+          # A run that recorded an intent and never confirmed its version may
+          # still land it, even if it was cancelled or its runner was lost.
+          unsettled_status=0
+          NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 8m \
+            scripts/ci/publish-npm-packages.sh rc-unsettled-check || unsettled_status=$?
+          if [[ "$unsettled_status" != 0 ]]; then
+            exit "$unsettled_status"
+          fi
+          scripts/ci/publish-npm-packages.sh rc-publication-marker "$RC_PUBLICATION_MARKER"
+
+      # Uploaded before the first npm write, so no failure, cancellation or
+      # lost runner can hide a write that may still land.
+      # A re-run keeps its earlier attempt's identical intent instead of
+      # replacing it, because a replacement deletes it before uploading.
+      - name: Record RC publication intent
+        if: ${{ steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-intent
+          path: ${{ runner.temp }}/rc-publication
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Publish tested RC npm artifact
-        timeout-minutes: 10
+        # publish 8m + own 62m
+        timeout-minutes: 72
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -1944,17 +1995,41 @@ jobs:
           # While npm refuses the core package, publish extensions only and
           # ship the core as release assets.
           NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
-          deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=tar \
-            scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
-          deno run --allow-read --allow-run=npm scripts/build/report-artifact-sizes.ts --npm-package npm \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          # "Check earlier RC publications" materialized the tarballs into npm/.
           publish_status=0
           timeout --signal=TERM --kill-after=10s 8m scripts/ci/publish-npm-packages.sh rc-publish || publish_status=$?
           if [[ "$publish_status" == 124 || "$publish_status" == 137 ]]; then
             echo "::error::RC npm publication exceeded its eight-minute deadline; inspect npm publish and registry metadata progress before starting another release." >&2
           fi
-          exit "$publish_status"
+          if [[ "$publish_status" != 0 ]]; then
+            exit "$publish_status"
+          fi
+          # Keep the publisher lock until npm shows this run's versions and rc
+          # tags, so the next run never reads a stale rc (issue-inbox#4564).
+          # npm has landed publishes close to an hour after acknowledging them.
+          settle_status=0
+          # Settle every package the intent names, including an earlier
+          # attempt's, so the settled marker covers the whole intent.
+          RC_SETTLE_PACKAGES="$(cat "$RC_PUBLICATION_MARKER/packages")" \
+            NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
+            scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
+          if [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
+            echo "::error::npm did not show this run's RC versions and rc tags within an hour." >&2
+          fi
+          exit "$settle_status"
+
+      # Clears this run's intent for later publishers.
+      - name: Record settled RC publication
+        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-settled
+          path: ${{ runner.temp }}/rc-publication
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   github-prerelease:
     name: GitHub prerelease
