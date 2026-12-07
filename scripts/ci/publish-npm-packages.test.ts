@@ -255,7 +255,13 @@ describe("npm package publishing", () => {
     reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
     markers: Array<
-      { id: number; run: string; version: string; packages?: string[] }
+      {
+        id: number;
+        run: string;
+        version: string;
+        packages?: string[];
+        at?: string;
+      }
     > = [],
   ) {
     const byPackage = Array.isArray(reads)
@@ -308,8 +314,8 @@ describe("npm package publishing", () => {
           "}",
           "gh() {",
           '  case "$*" in',
-          '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run)"\' "$MARKERS_FILE" ;;',
-          '    *"artifacts?name=rc-publication-settled"*) printf \'%s\\n\' $SETTLED_RUNS ;;',
+          '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run) \\(.at // "2026-12-07T10:00:00Z")"\' "$MARKERS_FILE" ;;',
+          '    *"artifacts?name=rc-publication-settled"*) printf \'%s %s\\n\' $SETTLED_RUNS ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -597,12 +603,33 @@ describe("npm package publishing", () => {
       {
         SETTLE_COMMAND: "run_rc_unsettled_check",
         VERSION: "0.1.1289-rc.26377",
-        SETTLED_RUNS: "300 400",
+        SETTLED_RUNS: "300\n2026-12-07T09:00:00Z\n400\n2026-12-07T10:05:00Z",
       },
       [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
     );
     assertEquals(output.code, 0, decoder.decode(output.stderr));
     assertEquals(reads, 0);
+  });
+
+  it("does not let an earlier attempt's settled artifact settle a re-run's intent", async () => {
+    // Attempt 1 of run 400 settled at 10:05; attempt 2 overwrote the intent at
+    // 11:00 and was cancelled before npm showed its write.
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1289-rc.26377",
+        SETTLED_RUNS: "400\n2026-12-07T10:05:00Z",
+      },
+      [{
+        id: 7,
+        run: "400",
+        version: "0.1.1289-rc.26376",
+        at: "2026-12-07T11:00:00Z",
+      }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
   });
 
   it("ignores a manual bootstrap prerelease that sorts above the RCs", async () => {

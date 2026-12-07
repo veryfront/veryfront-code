@@ -930,20 +930,25 @@ run_rc_publication_marker() {
 
 run_rc_unsettled_check() {
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
-  local intents settled artifact_id run_id workdir pending_version pending_packages settle_status
+  local intents settled artifact_id run_id intent_at workdir pending_version pending_packages settle_status
   if ! intents="$(gh api --paginate \
     "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
-    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')" ||
+    --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id) \(.created_at)"')" ||
     ! settled="$(gh api --paginate \
       "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_SETTLED_ARTIFACT}&per_page=100" \
-      --jq '.artifacts[] | "\(.workflow_run.id)"')"; then
+      --jq '.artifacts[] | "\(.workflow_run.id) \(.created_at)"')"; then
     echo "::error::Could not list RC publication artifacts; refusing to publish ${VERSION}." >&2
     return 1
   fi
   workdir="$(mktemp -d)"
-  while read -r artifact_id run_id; do
-    if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]] ||
-      grep -qxF -- "${run_id}" <<< "${settled}"; then
+  while read -r artifact_id run_id intent_at; do
+    if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+      continue
+    fi
+    # A re-run attempt keeps the run id and overwrites the intent, so only a
+    # settled artifact uploaded after this intent settles it.
+    if awk -v run="${run_id}" -v at="${intent_at}" \
+      '$1 == run && $2 >= at { found = 1 } END { exit !found }' <<< "${settled}"; then
       continue
     fi
     if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
