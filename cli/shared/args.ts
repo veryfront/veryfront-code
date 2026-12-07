@@ -358,6 +358,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     ...CommonArgs.projectSlug.keys,
     ...CommonArgs.projectDir.keys,
   ],
+  unlink: CommonArgs.projectDir.keys,
   lock: ["project"],
   mcp: ["port"],
   merge: CommonArgs.into.keys,

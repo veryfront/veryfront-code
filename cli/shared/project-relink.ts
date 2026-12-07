@@ -2,9 +2,10 @@
  * Project Relink
  *
  * Points this directory's local project link (`.veryfront/project.json`) at a
- * project the signed-in account can see, or removes the link. `veryfront link`
- * and the stale-link recovery in `veryfront up` both go through here, so both
- * treat the push receipt beside the link the same way.
+ * project the signed-in account can see, or removes the link. `veryfront link`,
+ * `veryfront unlink` and the stale-link recovery in `veryfront up` and
+ * `veryfront push` all go through here, so all of them treat the push receipt
+ * beside the link the same way.
  *
  * @module cli/shared/project-relink
  */
@@ -108,6 +109,8 @@ export async function linkProjectDirectory(input: {
   apiUrl: string;
   client: Pick<ApiClient, "get">;
   reference: string;
+  /** The signed-in account's id, recorded in the link when known. */
+  accountId?: string | null;
   files?: ProjectLinkFiles;
 }): Promise<ProjectTargetRef> {
   const files = input.files ?? PROJECT_LINK_FILES;
@@ -158,6 +161,7 @@ export async function linkProjectDirectory(input: {
       projectId: target.id,
       projectSlug: target.slug,
       requiresPush: true,
+      ...(input.accountId ? { accountId: input.accountId } : {}),
     }));
   return target;
 }
@@ -165,7 +169,8 @@ export async function linkProjectDirectory(input: {
 /**
  * Remove this directory's project link, the veryfront.json slug written with
  * it, and any push receipt for that project, so the next `veryfront up`
- * creates a project for the signed-in account.
+ * creates a project for the signed-in account. `veryfront unlink` and the
+ * stale-link recovery in `up` and `push` both go through here.
  */
 export async function unlinkProjectDirectory(
   projectDir: string,

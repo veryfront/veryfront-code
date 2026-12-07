@@ -786,7 +786,7 @@ Linked project not found.
 
 - **HTTP status:** 404
 - **CLI exit code:** 1
-- **What to do:** Run veryfront whoami to check which account is signed in, then run veryfront link \<slug> to link this directory to one of your projects. To create a new project instead, delete .veryfront/project.json and the matching projectSlug in veryfront.json, then run veryfront push
+- **What to do:** Run veryfront link \<slug> to link this directory to one of your projects. To create a new project instead, run veryfront unlink, then veryfront push
 
 ### project-slug-taken
 

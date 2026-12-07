@@ -31,7 +31,6 @@ import {
   ENVIRONMENT_NOT_ROUTABLE,
   INVALID_ARGUMENT,
   PREVIEW_DEPLOYMENT_NOT_ALLOWED,
-  PROJECT_LINK_STALE,
   PROJECT_SLUG_TAKEN,
   RELEASE_MISSING_VERSION,
   SOURCE_DIGEST_MISMATCH,
@@ -51,9 +50,9 @@ import {
 import { normalizeProjectSlug } from "../slug.ts";
 import { ProjectSlugConflictError, reserveProjectSlug } from "../reserve-slug.ts";
 import { readProjectLink } from "../project-link.ts";
+import type { SignedInAccount } from "../signed-in-account.ts";
 import { describeRelinkNextStep } from "../project-relink.ts";
 import {
-  describeStaleProjectReference,
   getErrorStatus,
   inferProjectSlugFromDirectory,
   type InferredProjectPolicy,
@@ -65,7 +64,7 @@ import {
   resolveOrCreateProject,
   shouldPersistProjectLink,
   slugConflictAction,
-  staleProjectReferenceContext,
+  staleProjectLinkError,
   UnlinkedProjectError,
   unlinkedProjectMessage,
 } from "../project-resolution.ts";
@@ -379,6 +378,13 @@ async function ensureProjectLinkedForDeploy(
     },
   };
 
+  // Looked up at most once, and only for a link this run writes or a stale
+  // link it reports.
+  let signedIn: Promise<SignedInAccount | null> | undefined;
+  const signedInAccount = () =>
+    signedIn ??= controlPlane.getSignedInAccount?.() ?? Promise.resolve(null);
+  const signedInAccountId = async () => (await signedInAccount())?.id ?? null;
+
   let outcome: ProjectResolutionOutcome;
   try {
     outcome = await resolveOrCreateProject({
@@ -389,6 +395,7 @@ async function ensureProjectLinkedForDeploy(
       createMissingReference: false,
       dryRun: mode === "dry-run",
       ...(inferredProject ? { inferredProject } : {}),
+      linkAccountId: signedInAccountId,
     });
   } catch (error) {
     if (error instanceof UnlinkedProjectError) {
@@ -421,11 +428,7 @@ async function ensureProjectLinkedForDeploy(
       // does not exist.
       // Those sources keep the generic, source-neutral message instead.
       if (isLocalLinkReference(error.source)) {
-        throw PROJECT_LINK_STALE.create({
-          detail: describeStaleProjectReference(error),
-          context: staleProjectReferenceContext(error),
-          cause: error,
-        });
+        throw await staleProjectLinkError(error, projectDir, signedInAccount);
       }
       throw new Error(
         `Project "${projectReference}" was not found. Check the project reference, or remove it and run veryfront up to create a project for this directory.`,

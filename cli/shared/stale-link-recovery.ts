@@ -1,11 +1,12 @@
 /**
- * Stale-link recovery for `veryfront up`.
+ * Stale-link recovery for `veryfront up` and `veryfront push`.
  *
- * When Deploy Execution reports that the local project link names a project
- * this account cannot see, `up` asks, in an interactive terminal only, whether
- * to link an existing project or create a new one.
+ * When the local project link names a project this account cannot see, both
+ * commands ask, in an interactive terminal only, whether to link an existing
+ * project or create a new one. Anywhere else they fail with the classified
+ * error, and nothing is linked or created without an answer.
  *
- * @module cli/commands/up/stale-link-recovery
+ * @module cli/shared/stale-link-recovery
  */
 
 import { logInfo, logSuccess, logWarning } from "#cli/utils";
@@ -20,7 +21,7 @@ import {
   describeRelinkNextStep,
   linkProjectDirectory,
   unlinkProjectDirectory,
-} from "../../shared/project-relink.ts";
+} from "./project-relink.ts";
 
 /** The outcome of {@link recoverStaleProjectLink}. */
 export type StaleLinkRecovery = "linked" | "unlinked" | "cancelled";
@@ -33,6 +34,13 @@ export interface StaleLinkRecoveryDependencies {
   link?: typeof linkProjectDirectory;
   /** Removes the directory's link; defaults to unlinkProjectDirectory(). */
   unlink?: typeof unlinkProjectDirectory;
+  /** The signed-in account's id, recorded in a new link when known. */
+  accountId?: string | null;
+  /**
+   * Whether to print the command to run after linking an existing project.
+   * `push` leaves it out because it goes on to push to that project itself.
+   */
+  announceNextStep?: boolean;
 }
 
 /**
@@ -55,9 +63,11 @@ function isRetryableLookupError(error: unknown): error is VeryfrontError {
  *
  * - "linked": the directory now points at an existing project. That project
  *   has source of its own, so `up` stops here and names `veryfront push`
- *   rather than publishing this folder over it without asking.
- * - "unlinked": the link is gone and `up` runs again to create a project
- *   through the same path, and the same name prompt, as any unlinked folder.
+ *   rather than publishing this folder over it without asking. `push` runs
+ *   again against it, with its normal remote-conflict checks.
+ * - "unlinked": the link is gone and the command runs again as it would in
+ *   any unlinked folder: `up` creates a project through its name prompt, and
+ *   `push` asks before it creates one.
  * - "cancelled": nothing changed.
  */
 export async function recoverStaleProjectLink(
@@ -66,7 +76,13 @@ export async function recoverStaleProjectLink(
   error: VeryfrontError,
   dependencies: StaleLinkRecoveryDependencies,
 ): Promise<StaleLinkRecovery> {
-  const { prompt, link = linkProjectDirectory, unlink = unlinkProjectDirectory } = dependencies;
+  const {
+    prompt,
+    link = linkProjectDirectory,
+    unlink = unlinkProjectDirectory,
+    accountId,
+    announceNextStep = true,
+  } = dependencies;
   logWarning(error.detail ?? error.message);
   console.log();
   const choice = (await prompt(
@@ -79,9 +95,15 @@ export async function recoverStaleProjectLink(
       const reference = (await prompt("  Project slug (blank to cancel): ")).trim();
       if (!reference) return "cancelled";
       try {
-        const project = await link({ projectDir, apiUrl: config.apiUrl, client, reference });
+        const project = await link({
+          projectDir,
+          apiUrl: config.apiUrl,
+          client,
+          reference,
+          ...(accountId ? { accountId } : {}),
+        });
         logSuccess(`Linked this directory to project ${project.slug}`);
-        logInfo(describeRelinkNextStep(project.slug));
+        if (announceNextStep) logInfo(describeRelinkNextStep(project.slug));
         return "linked";
       } catch (lookupError) {
         // The link is unchanged; ask again instead of losing the stale-link context.
@@ -101,12 +123,12 @@ export async function recoverStaleProjectLink(
 }
 
 /**
- * Offer stale-link recovery for a failed Deploy Execution, when that applies,
- * and return its outcome, or null when it does not apply.
+ * Offer stale-link recovery for a failed command, when that applies, and
+ * return its outcome, or null when it does not apply.
  *
- * Without a person to ask (CI, agents, --json, --force, --dry-run) the
- * classified error and its remedy are the answer: `up` never picks or creates
- * a replacement project on its own. Recovery is also skipped once anything was
+ * Without a person to ask (CI, agents, --json, --force, --dry-run, --quiet)
+ * the classified error and its remedy are the answer: neither command picks or
+ * creates a replacement project on its own. Recovery is also skipped once anything was
  * uploaded, or when the folder had no project (`config` null) to begin with.
  */
 export async function offerStaleLinkRecovery(
@@ -115,7 +137,7 @@ export async function offerStaleLinkRecovery(
     projectDir: string;
     config: ResolvedConfig | null;
     sourceUploaded: boolean;
-    /** --json, --dry-run or --force: the run must not stop to ask. */
+    /** --json, --dry-run, --force or --quiet: the run must not stop to ask. */
     unattended: boolean;
   },
   dependencies: StaleLinkRecoveryDependencies & { canPrompt: () => boolean },

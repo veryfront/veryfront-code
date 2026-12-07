@@ -152,15 +152,17 @@ export const BRANCH_NOT_FOUND = defineError({
 
 /**
  * The local link in `.veryfront/project.json` names a project the control
- * plane will not hand back. The link records no owning account, so a deleted
- * project and one owned by a different account are indistinguishable here, so
- * the CLI's detail names both. Reserved for the local link, including a
- * veryfront.json projectSlug that `up` or `push` wrote with it: any other
- * project reference is misdirected by a suggestion to delete this file.
+ * plane will not hand back. The CLI's detail names the signed-in account when
+ * it can look it up. A link that records the account that wrote it tells a
+ * project owned by another account apart from one that was deleted; an older
+ * link records none, so the detail names both causes. Reserved for the local
+ * link, including a veryfront.json projectSlug that `up` or `push` wrote with
+ * it: any other project reference is misdirected by a suggestion to unlink.
  *
- * In an interactive terminal `veryfront up` recovers by asking whether to link
- * an existing project or create a new one. Everywhere else, including CI, the
- * command fails with this error, and `veryfront link <slug>` is the remedy.
+ * In an interactive terminal `veryfront up` and `veryfront push` recover by
+ * asking whether to link an existing project or create a new one. Everywhere
+ * else, including CI, the command fails with this error, and
+ * `veryfront link <slug>` or `veryfront unlink` is the remedy.
  */
 export const PROJECT_LINK_STALE = defineError({
   slug: "project-link-stale",
@@ -172,15 +174,13 @@ export const PROJECT_LINK_STALE = defineError({
   // live Preview deployment (cli/commands/up/command.ts, publish:
   // "live-source"), so prescribing it to a push or CI user performs a deploy
   // they never asked for. `ErrorCreateOptions` carries no suggestion override,
-  // so one static string serves every raise site; unlinking is what is true at
-  // all of them, and `push` completes the remedy on its own
-  // (createMissingReference: true, then shouldPersistProjectLink re-links).
-  // `veryfront link` only rewrites the link, so it is safe to name here too.
-  // Removing the link alone is not enough: `up` and `push` write the same slug
-  // to veryfront.json, which outranks the link, so the next push would look up
-  // the dead slug again. The remedy names both files.
+  // so one static string serves every raise site, and the signed-in account
+  // goes in the detail instead. `veryfront link` only rewrites the link, and
+  // `veryfront unlink` removes both the link and the veryfront.json slug `up`
+  // and `push` wrote with it (that slug outranks the link, so removing the
+  // link alone would leave push looking up the dead slug again).
   suggestion:
-    "Run veryfront whoami to check which account is signed in, then run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, delete .veryfront/project.json and the matching projectSlug in veryfront.json, then run veryfront push",
+    "Run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, run veryfront unlink, then veryfront push",
   exitCode: 1,
 });
 

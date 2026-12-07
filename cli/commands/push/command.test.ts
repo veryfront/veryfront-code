@@ -1843,7 +1843,7 @@ describe("push receipt source snapshot", () => {
           'Project "other-account-project" (11111111-2222-4333-8444-555555555555) was not found.',
         );
         assertStringIncludes(rendered, ".veryfront/project.json");
-        assertStringIncludes(rendered, "veryfront whoami");
+        assertStringIncludes(rendered, "veryfront link <slug>");
         // The registry suggestion is one static string, and this raise site is
         // `push`. `veryfront up` creates the project *and* publishes a live
         // Preview deployment, so a remedy that names it hands a push or CI
@@ -1855,12 +1855,9 @@ describe("push receipt source snapshot", () => {
           false,
           "the remedy must not send a push user through a deployment",
         );
-        // veryfront.json's projectSlug outranks the link, so deleting only the
-        // link leaves push looking up the same missing project.
-        assertStringIncludes(
-          error.suggestion ?? "",
-          "delete .veryfront/project.json and the matching projectSlug in veryfront.json",
-        );
+        // veryfront.json's projectSlug outranks the link, so the remedy for a
+        // new project is veryfront unlink, which removes both.
+        assertStringIncludes(error.suggestion ?? "", "run veryfront unlink, then veryfront push");
       });
     } finally {
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));

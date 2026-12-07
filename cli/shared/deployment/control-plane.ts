@@ -6,6 +6,7 @@ import {
   type ProjectTarget,
 } from "../deployment-provenance.ts";
 import { DEPLOYMENT_ERROR } from "veryfront/errors";
+import { lookupSignedInAccount, type SignedInAccount } from "../signed-in-account.ts";
 
 export interface DeployProjectRecord {
   id: string;
@@ -89,6 +90,11 @@ export interface DeployControlPlane {
   createEnvironmentAccessToken(
     target: EnvironmentAccessTarget,
   ): Promise<EnvironmentAccessToken>;
+  /**
+   * The account the credential signs in as, or null when it is unknown. Best
+   * effort: it only adds context to messages and project links.
+   */
+  getSignedInAccount?(): Promise<SignedInAccount | null>;
 }
 
 export interface EnvironmentAccessTarget {
@@ -257,6 +263,10 @@ export function createHttpDeployControlPlane(
 ): DeployControlPlane {
   return {
     controlPlane: normalizeControlPlane(config.apiUrl),
+
+    getSignedInAccount() {
+      return lookupSignedInAccount(config);
+    },
 
     async getProject(reference) {
       return normalizeProject(await getProjectTarget(client, reference));

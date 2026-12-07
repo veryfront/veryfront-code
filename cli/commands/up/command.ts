@@ -5,7 +5,7 @@ import { cliLogger, exitProcessAfterOutput, isVerbose } from "#cli/utils";
 import { cwd } from "veryfront/platform";
 import { createFileSystem } from "veryfront/platform";
 import { brand, createNoopSpinner, dim } from "#cli/ui";
-import { ensureAuthenticated } from "../../auth/index.ts";
+import { ensureAuthenticated, isApiKeyIdentity } from "../../auth/index.ts";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { createSpinner } from "#cli/ui";
 import { isTTY, promptUser } from "#cli/utils";
@@ -22,7 +22,7 @@ import {
   inferProjectSlugFromDirectory,
   resolveOrCreateProject,
 } from "#cli/shared/project-resolution";
-import { offerStaleLinkRecovery } from "./stale-link-recovery.ts";
+import { offerStaleLinkRecovery } from "../../shared/stale-link-recovery.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
   createDeployProject,
@@ -432,6 +432,7 @@ export async function upCommand(
     }, {
       canPrompt: dependencies.canPrompt ?? (() => isInteractive() && isTTY()),
       prompt: dependencies.prompt ?? promptUser,
+      accountId: isApiKeyIdentity(userInfo) ? null : userInfo.id,
     });
     if (recovery === "linked") return;
     if (recovery === "unlinked") {
