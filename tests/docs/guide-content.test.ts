@@ -1608,6 +1608,18 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(guide, "`finalize` remains for compatibility");
   });
+
+  it("names the first runtime release with hosted project trace export", async () => {
+    const readme = (await Deno.readTextFile(
+      new URL("extensions/ext-observability-opentelemetry/README.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    assertStringIncludes(
+      readme,
+      "Hosted application trace export requires Veryfront runtime `0.1.1270` or later.",
+    );
+    assertStringIncludes(readme, "`npx veryfront --version`");
+    assertEquals(readme.includes("Verify your deployed runtime version"), false);
+  });
 });
 
 /**
