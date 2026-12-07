@@ -81,11 +81,13 @@ describe("internal agent tool approval gate", () => {
     );
     const gate = context.requestToolApproval as ToolApprovalGate;
     // A name the Runs API rejects fails before any request, so the hold must still be released.
-    const outcome = await gate({
-      toolName: "x".repeat(10_000),
-      input: {},
-      policy: {},
-    } as unknown as Parameters<ToolApprovalGate>[0]).then(() => "approved", () => "rejected");
+    const outcome = await gate(
+      {
+        toolName: "x".repeat(10_000),
+        input: {},
+        policy: {},
+      } as unknown as Parameters<ToolApprovalGate>[0],
+    ).then(() => "approved", () => "rejected");
     assertEquals(outcome, "rejected");
     assertEquals(events, ["hold run-approval-1", "release run-approval-1"]);
   });
