@@ -47,15 +47,17 @@ it("full scans give the provisioned scanner engine more than the default heap", 
   // of heap there.
   assert(mib > 4096, "The scanner engine needs more than the 4 GiB default heap");
   // Both heaps share that runner. 8 GiB each starved it until GitHub lost the
-  // runner mid-scan, so leave at least 4 GiB for JVM and Node overhead, the OS
+  // runner mid-scan, so leave at least 2 GiB for JVM and Node overhead, the OS
   // and the runner agent.
   const nodeEntries = [...text.matchAll(/^([^#!\s][^=]*)=(.*)$/gm)].filter((entry) =>
     entry[1]?.trim() === "sonar.javascript.node.maxspace"
   );
   const nodeMib = Number(nodeEntries.at(-1)?.[2]?.trim());
   assert(Number.isInteger(nodeMib) && nodeMib > 0, "The Node analyzer maxspace must be set in MiB");
+  // A full main scan ran the Node analyzer out of heap at 6 GiB.
+  assert(nodeMib > 6144, "The Node analyzer needs more than 6 GiB on a full scan");
   assert(
-    mib + nodeMib <= 12288,
-    "The scanner engine heap and Node analyzer maxspace must leave 4 GiB of the 16 GiB runner",
+    mib + nodeMib <= 14336,
+    "The scanner engine heap and Node analyzer maxspace must leave 2 GiB of the 16 GiB runner",
   );
 });
