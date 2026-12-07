@@ -178,9 +178,14 @@ export const PROJECT_LINK_STALE = defineError({
   // goes in the detail instead. `veryfront link` only rewrites the link, and
   // `veryfront unlink` removes both the link and the veryfront.json slug `up`
   // and `push` wrote with it (that slug outranks the link, so removing the
-  // link alone would leave push looking up the dead slug again).
+  // link alone would leave push looking up the dead slug again). A bare push
+  // in an unlinked folder creates a project only after a yes at the terminal;
+  // where no one can answer (CI, --json, agents), `push --project <new-slug>`
+  // in the unlinked folder creates the named project without asking, and
+  // `link` then records it. Before the unlink, the link's project id still
+  // outranks --project, so the unlink comes first on both paths.
   suggestion:
-    "Run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, run veryfront unlink, then veryfront push",
+    "Run veryfront link <slug> to link this directory to one of your projects. To create a new project instead, run veryfront unlink, then veryfront push, or, without a terminal (CI, --json), veryfront push --project <new-slug> followed by veryfront link <new-slug>",
   exitCode: 1,
 });
 

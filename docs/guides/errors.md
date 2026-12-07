@@ -786,7 +786,7 @@ Linked project not found.
 
 - **HTTP status:** 404
 - **CLI exit code:** 1
-- **What to do:** Run veryfront link \<slug> to link this directory to one of your projects. To create a new project instead, run veryfront unlink, then veryfront push
+- **What to do:** Run veryfront link \<slug> to link this directory to one of your projects. To create a new project instead, run veryfront unlink, then veryfront push, or, without a terminal (CI, --json), veryfront push --project \<new-slug> followed by veryfront link \<new-slug>
 
 ### project-slug-taken
 

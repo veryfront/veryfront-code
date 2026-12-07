@@ -1,6 +1,6 @@
 /**
  * A local project link whose project the signed-in account cannot see:
- * `veryfront unlink`, the signed-in account in the error, the account a link
+ * `veryfront unlink`, the signed-in account behind the error, the account a link
  * records, and the recovery prompt in `veryfront push`. Each case writes
  * `.veryfront/project.json` in a real directory, so they run here rather than
  * as unit tests.
@@ -42,6 +42,23 @@ const STALE_LINK = {
 };
 
 const SIGNED_IN = { id: "account-b", email: "b@example.test" };
+
+/**
+ * A stale-link error reaches logs, --json output and CI, so it never names
+ * the signed-in person or either account id.
+ */
+function assertNamesNoAccount(error: unknown): void {
+  assertInstanceOf(error, VeryfrontError);
+  const rendered = JSON.stringify({
+    message: error.message,
+    detail: error.detail,
+    suggestion: error.suggestion,
+    context: error.context,
+  });
+  for (const value of [SIGNED_IN.email, SIGNED_IN.id, "account-a"]) {
+    assertEquals(rendered.includes(value), false, `error names ${value}`);
+  }
+}
 
 const ENV_KEYS = [
   "VERYFRONT_API_TOKEN",
@@ -244,7 +261,7 @@ describe("the account a project link records", () => {
 });
 
 describe("push with a stale project link", () => {
-  it("names the signed-in account and says another account made the link", async () => {
+  it("says another account made the link, without naming either account", async () => {
     await withStaleLinkedDir(async (projectDir) => {
       const error = await withMockFetch(
         accountFetch(),
@@ -253,8 +270,9 @@ describe("push with a stale project link", () => {
 
       assertInstanceOf(error, VeryfrontError);
       assertEquals(error.slug, "project-link-stale");
-      assertStringIncludes(error.detail ?? "", "made by another account");
-      assertStringIncludes(error.detail ?? "", "You are logged in as b@example.test.");
+      assertStringIncludes(error.detail ?? "", "made by an account other than the one");
+      assertStringIncludes(error.detail ?? "", "veryfront whoami");
+      assertNamesNoAccount(error);
     }, { ...STALE_LINK, accountId: "account-a" });
   });
 
@@ -266,12 +284,13 @@ describe("push with a stale project link", () => {
       );
 
       assertEquals(error.slug, "project-link-stale");
-      assertStringIncludes(error.detail ?? "", "made by b@example.test");
+      assertStringIncludes(error.detail ?? "", "made by the account you are logged in as");
       assertStringIncludes(error.detail ?? "", "deleted or this account can no longer see it");
+      assertNamesNoAccount(error);
     }, { ...STALE_LINK, accountId: SIGNED_IN.id });
   });
 
-  it("names the signed-in account for a link that recorded none", async () => {
+  it("names both causes for a link that recorded no account", async () => {
     await withStaleLinkedDir(async (projectDir) => {
       const error = await withMockFetch(
         accountFetch(),
@@ -279,7 +298,8 @@ describe("push with a stale project link", () => {
       );
 
       assertEquals(error.slug, "project-link-stale");
-      assertStringIncludes(error.detail ?? "", "b@example.test, the one you are logged in as");
+      assertStringIncludes(error.detail ?? "", "may have been deleted, or it may belong to");
+      assertNamesNoAccount(error);
     });
   });
 
@@ -363,6 +383,50 @@ describe("push with a stale project link", () => {
     });
   }
 
+  it("creates the project its suggestion names for a run without a terminal", async () => {
+    await withStaleLinkedDir(async (projectDir) => {
+      const stale = await withMockFetch(accountFetch(), () =>
+        assertRejects(
+          () => pushCommand({ projectDir, staleLinkRecovery: false }),
+          VeryfrontError,
+        ));
+      assertStringIncludes(stale.suggestion ?? "", "veryfront push --project <new-slug>");
+
+      const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+      assertEquals((await unlinkCommand({ projectDir })).unlinked, true);
+
+      const requests: string[] = [];
+      const known = accountFetch(requests);
+      const creating = ((input: string | URL | Request, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method === "POST" && url.pathname === "/projects") {
+          requests.push("POST /projects");
+          return Promise.resolve(Response.json({ id: "project-new" }));
+        }
+        if (url.pathname.startsWith("/projects/project-new/")) {
+          requests.push(`${request.method} ${url.pathname}`);
+          return Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 }));
+        }
+        return known(input, init);
+      }) as typeof fetch;
+
+      const error = await withMockFetch(creating, () =>
+        assertRejects(() =>
+          pushCommand({
+            projectDir,
+            projectSlug: "new-app",
+            quiet: true,
+            staleLinkRecovery: false,
+          })
+        ));
+
+      // With the link gone, the run created the project it was given without asking.
+      assertEquals(error instanceof VeryfrontError && error.slug === "project-link-stale", false);
+      assertEquals(requests.slice(0, 2), ["GET /projects/new-app", "POST /projects"]);
+    });
+  });
+
   it("fails with the classified error and does not ask without a terminal", async () => {
     await withStaleLinkedDir(async (projectDir) => {
       const { questions, recovery } = terminal(["n"]);
@@ -385,7 +449,7 @@ describe("push with a stale project link", () => {
 });
 
 describe("deploy with a stale project link", () => {
-  it("names the signed-in account and says another account made the link", async () => {
+  it("says another account made the link, without naming either account", async () => {
     await withDeployEnv(async () => {
       const { projectDir } = await createUnlinkedPushedProject();
       await writeProjectLink(projectDir, {
@@ -413,8 +477,8 @@ describe("deploy with a stale project link", () => {
         );
 
         assertEquals(error.slug, "project-link-stale");
-        assertStringIncludes(error.detail ?? "", "made by another account");
-        assertStringIncludes(error.detail ?? "", "You are logged in as b@example.test.");
+        assertStringIncludes(error.detail ?? "", "made by an account other than the one");
+        assertNamesNoAccount(error);
       } finally {
         await Deno.remove(projectDir, { recursive: true });
       }

@@ -262,6 +262,8 @@ export async function upCommand(
     }
     return exitProcessAfterOutput(1);
   }
+  // An API key belongs to a project, not a person, so it records no account.
+  const signedInAccountId = isApiKeyIdentity(userInfo) ? null : userInfo.id;
 
   const spinner = jsonOutput ? createNoopSpinner() : createSpinner("Analyzing project...");
   const context = await analyzeDirectory(projectDir, env);
@@ -346,6 +348,9 @@ export async function upCommand(
         dryRun,
         // up exists to create the project for this folder.
         inferredProject: "create",
+        // The link records who made it, so a later stale link can tell a
+        // project another account owns from one that was deleted.
+        linkAccountId: () => Promise.resolve(signedInAccountId),
       });
       projectSpinner.stop();
 
@@ -432,7 +437,7 @@ export async function upCommand(
     }, {
       canPrompt: dependencies.canPrompt ?? (() => isInteractive() && isTTY()),
       prompt: dependencies.prompt ?? promptUser,
-      accountId: isApiKeyIdentity(userInfo) ? null : userInfo.id,
+      accountId: signedInAccountId,
     });
     if (recovery === "linked") return;
     if (recovery === "unlinked") {

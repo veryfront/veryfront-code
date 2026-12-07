@@ -39,6 +39,46 @@ async function collectReleaseFiles(files: AsyncIterable<DeployReleaseFile>) {
 }
 
 describe("createHttpDeployControlPlane", () => {
+  it("looks up the signed-in account through the injected client, never global fetch", async () => {
+    const paths: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (() => Promise.reject(new Error("global fetch used"))) as typeof fetch;
+    try {
+      const controlPlane = createHttpDeployControlPlane(
+        config,
+        mockClientReturning({
+          get: (path) => {
+            paths.push(path);
+            return Promise.resolve({ id: "account-1", email: "person@example.test" });
+          },
+        }),
+      );
+
+      assertEquals(await controlPlane.getSignedInAccount?.(), { id: "account-1" });
+      assertEquals(paths, ["/me"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("has no signed-in account for an API key or a failed lookup", async () => {
+    const failing = mockClientReturning({ get: () => Promise.reject(new Error("offline")) });
+    assertEquals(await createHttpDeployControlPlane(config, failing).getSignedInAccount?.(), null);
+
+    const paths: string[] = [];
+    const apiKey = createHttpDeployControlPlane(
+      { ...config, apiToken: "vf_project_key" },
+      mockClientReturning({
+        get: (path) => {
+          paths.push(path);
+          return Promise.resolve({ id: "account-1" });
+        },
+      }),
+    );
+    assertEquals(await apiKey.getSignedInAccount?.(), null);
+    assertEquals(paths, []);
+  });
+
   it("preserves the environment access token expiry returned by the API", async () => {
     const calls: Array<{ path: string; body: unknown }> = [];
     const controlPlane = createHttpDeployControlPlane(

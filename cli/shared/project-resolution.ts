@@ -149,10 +149,12 @@ export class ProjectReferenceNotFoundError extends Error {
  * reference came from, so the two commands cannot drift into naming the same
  * project by different identifiers.
  *
- * When the signed-in account is known it is named. When the link also
- * recorded the account that wrote it, the two are compared: a link written by
- * another account names a project that account owns, while a link written by
- * this account names a project that was deleted or that it can no longer see.
+ * When the link recorded the account that wrote it and the signed-in account
+ * is known, the two are compared: a link written by another account names a
+ * project that account owns, while a link written by this account names a
+ * project that was deleted or that it can no longer see. The detail never
+ * names either account: it reaches logs, --json output and CI, so only
+ * `veryfront whoami`, run on purpose, shows who is signed in.
  */
 export function describeStaleProjectReference(
   error: ProjectReferenceNotFoundError,
@@ -167,27 +169,24 @@ export function describeStaleProjectReference(
     : `"${slug ?? id ?? error.reference}"`;
   const lead = `Project ${name} was not found. The reference came from ${error.source.name}; `;
   const signedIn = accounts.signedIn;
-  if (!signedIn) {
-    return lead + "the project may have been deleted, or it may belong to an account other " +
-      "than the one you are logged in as.";
+  if (signedIn && accounts.linkAccountId && accounts.linkAccountId !== signedIn.id) {
+    return lead + "the link was made by an account other than the one you are logged in as, " +
+      "so the project probably belongs to that account. Run veryfront whoami to see which " +
+      "account you are logged in as.";
   }
-  if (accounts.linkAccountId && accounts.linkAccountId !== signedIn.id) {
-    return lead + "the link was made by another account, so the project probably belongs to " +
-      `that account. You are logged in as ${signedIn.email}.`;
-  }
-  if (accounts.linkAccountId) {
-    return lead + `the link was made by ${signedIn.email}, the account you are logged in as, ` +
-      "so the project was deleted or this account can no longer see it.";
+  if (signedIn && accounts.linkAccountId) {
+    return lead + "the link was made by the account you are logged in as, so the project " +
+      "was deleted or this account can no longer see it.";
   }
   return lead + "the project may have been deleted, or it may belong to an account other " +
-    `than ${signedIn.email}, the one you are logged in as.`;
+    "than the one you are logged in as.";
 }
 
 /**
  * The classified error `push` and Deploy Execution raise for a local link
- * whose project cannot be found. It names the signed-in account and compares
- * it with the account the link recorded, when either is known; both lookups
- * are best effort and never replace this error with another.
+ * whose project cannot be found. It compares the signed-in account with the
+ * account the link recorded, when both are known; both lookups are best
+ * effort and never replace this error with another.
  */
 export async function staleProjectLinkError(
   error: ProjectReferenceNotFoundError,
