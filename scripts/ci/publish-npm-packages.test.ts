@@ -604,6 +604,7 @@ describe("npm package publishing", () => {
       {
         VERSION: "0.1.1289-rc.26376",
         MARKER_DIR: `${stateDir}/marker`,
+        GITHUB_OUTPUT: `${stateDir}/output`,
         STATE_DIR: stateDir,
         GITHUB_REPOSITORY: "veryfront/veryfront-code",
         GITHUB_RUN_ID: "500",
@@ -623,21 +624,46 @@ describe("npm package publishing", () => {
         await Deno.readTextFile(`${stateDir}/marker/packages`),
         "@veryfront/ext-toml\n@veryfront/ext-yaml\n",
       );
+      assertEquals(
+        await Deno.readTextFile(`${stateDir}/output`),
+        "record-intent=true\n",
+      );
     });
   });
 
-  it("keeps an earlier attempt's packages when a re-run publishes fewer", async () => {
+  it("keeps an earlier attempt's intent when a re-run publishes fewer packages", async () => {
     // Attempt 1 also wrote the core; attempt 2 runs with the core suspended.
+    // Replacing attempt 1's intent would delete it before the new upload is
+    // durable, so it stays, and this attempt settles all of its packages.
     await withTempDir(async (stateDir) => {
       const output = await runMarker(stateDir, {
         version: "0.1.1289-rc.26376\n",
-        packages: "@veryfront/ext-yaml\nveryfront\n",
+        packages: "@veryfront/ext-toml\n@veryfront/ext-yaml\nveryfront\n",
       });
       assertEquals(output.code, 0, decoder.decode(output.stderr));
       assertEquals(
         await Deno.readTextFile(`${stateDir}/marker/packages`),
         "@veryfront/ext-toml\n@veryfront/ext-yaml\nveryfront\n",
       );
+      assertEquals(
+        await Deno.readTextFile(`${stateDir}/output`),
+        "record-intent=false\n",
+      );
+    });
+  });
+
+  it("refuses a re-run that would publish packages its earlier intent does not name", async () => {
+    await withTempDir(async (stateDir) => {
+      const output = await runMarker(stateDir, {
+        version: "0.1.1289-rc.26376\n",
+        packages: "@veryfront/ext-yaml\nveryfront\n",
+      });
+      assertNotEquals(output.code, 0);
+      assertStringIncludes(
+        decoder.decode(output.stderr),
+        "replacing that intent is not safe",
+      );
+      await assertRejects(() => Deno.readTextFile(`${stateDir}/output`));
     });
   });
 

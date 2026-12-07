@@ -921,7 +921,11 @@ run_rc_tag_settle() {
 RC_INTENT_ARTIFACT="rc-publication-intent"
 RC_SETTLED_ARTIFACT="rc-publication-settled"
 
-# Record the version and exact package set this run is about to publish.
+# Record the version and exact package set this run is about to publish, and
+# say through GITHUB_OUTPUT (record-intent) whether to upload it. A re-run
+# attempt keeps the run id. Its earlier attempt's intent stays as it is,
+# because replacing it deletes it before the new upload is durable, and a lost
+# runner in between would hide writes that can still land.
 run_rc_publication_marker() {
   require_env VERSION
   local marker_dir="${1:-}" package_dir run_id
@@ -930,17 +934,12 @@ run_rc_publication_marker() {
     return 1
   fi
   require_env GITHUB_REPOSITORY GITHUB_RUN_ID
-  local earlier artifact_id earlier_version packages
+  local earlier artifact_id earlier_version earlier_packages="" earlier_found=false
   mkdir -p "${marker_dir}"
   printf '%s\n' "${VERSION}" > "${marker_dir}/version"
-  packages="$(
-    while IFS= read -r package_dir; do
-      jq -r '.name' "${package_dir}/package.json"
-    done < <(package_dirs)
-  )"
-  # A re-run attempt keeps the run id and its upload replaces the earlier
-  # attempt's intent, so carry that attempt's packages forward: its writes can
-  # still land even if this attempt publishes fewer packages.
+  while IFS= read -r package_dir; do
+    jq -r '.name' "${package_dir}/package.json"
+  done < <(package_dirs) | grep -v '^$' | sort -u > "${marker_dir}/packages"
   if ! earlier="$(gh api --paginate \
     "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')"; then
@@ -954,16 +953,31 @@ run_rc_publication_marker() {
     if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
       ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${marker_dir}.earlier.zip" ||
       ! earlier_version="$(unzip -p "${marker_dir}.earlier.zip" version)" ||
-      [[ "${earlier_version%$'\n'}" != "${VERSION}" ]]; then
+      [[ "${earlier_version%$'\n'}" != "${VERSION}" ]] ||
+      ! earlier_packages+="$(unzip -p "${marker_dir}.earlier.zip" packages)"$'\n'; then
       echo "::error::Could not read the earlier attempt's ${RC_INTENT_ARTIFACT} artifact ${artifact_id} for ${VERSION}; refusing to publish." >&2
       return 1
     fi
-    if ! packages+=$'\n'"$(unzip -p "${marker_dir}.earlier.zip" packages)"; then
-      echo "::error::Could not read the earlier attempt's packages from artifact ${artifact_id}; refusing to publish." >&2
+    earlier_found=true
+  done <<< "${earlier}"
+  if [[ "${earlier_found}" == true ]]; then
+    # Settle every package the earlier attempt may have written, even if this
+    # attempt publishes fewer.
+    earlier_packages="$(grep -v '^$' <<< "${earlier_packages}" | sort -u)"
+    if [[ -n "$(comm -13 <(printf '%s\n' "${earlier_packages}") "${marker_dir}/packages")" ]]; then
+      echo "::error::This attempt would publish packages that the earlier attempt's ${RC_INTENT_ARTIFACT} for ${VERSION} does not name, and replacing that intent is not safe. Start a new run instead." >&2
       return 1
     fi
-  done <<< "${earlier}"
-  grep -v '^$' <<< "${packages}" | sort -u > "${marker_dir}/packages"
+    printf '%s\n' "${earlier_packages}" > "${marker_dir}/packages"
+    echo "An earlier attempt of this run already recorded this intent; keeping it."
+  fi
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    if [[ "${earlier_found}" == true ]]; then
+      echo "record-intent=false" >> "${GITHUB_OUTPUT}"
+    else
+      echo "record-intent=true" >> "${GITHUB_OUTPUT}"
+    fi
+  fi
 }
 
 run_rc_unsettled_check() {
@@ -983,8 +997,8 @@ run_rc_unsettled_check() {
     if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
       continue
     fi
-    # A re-run attempt keeps the run id and overwrites the intent, so only a
-    # settled artifact uploaded after this intent settles it.
+    # A re-run attempt keeps the run id and its earlier attempt's intent, so
+    # only a settled artifact uploaded after this intent settles it.
     if awk -v run="${run_id}" -v at="${intent_at}" \
       '$1 == run && $2 >= at { found = 1 } END { exit !found }' <<< "${settled}"; then
       continue

@@ -975,6 +975,16 @@ printf '%064d  %s\n' 0 "$1"
       asRecord(npmSteps.at(-3)?.with, "intent upload").name,
       "rc-publication-intent",
     );
+    // A re-run keeps its earlier attempt's intent: replacing it would delete
+    // it before the new upload is durable.
+    assertEquals(
+      asRecord(npmSteps.at(-3)?.with, "intent upload").overwrite,
+      undefined,
+    );
+    assertStringIncludes(
+      String(npmSteps.at(-3)?.if),
+      "steps.rc-check.outputs.record-intent != 'false'",
+    );
     assertEquals(
       asRecord(npmSteps.at(-1)?.with, "settled upload").name,
       "rc-publication-settled",

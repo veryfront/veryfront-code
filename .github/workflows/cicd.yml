@@ -1973,15 +1973,16 @@ jobs:
 
       # Uploaded before the first npm write, so no failure, cancellation or
       # lost runner can hide a write that may still land.
+      # A re-run keeps its earlier attempt's identical intent instead of
+      # replacing it, because a replacement deletes it before uploading.
       - name: Record RC publication intent
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '' }}
+        if: ${{ steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-intent
           path: ${{ runner.temp }}/rc-publication
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
       - name: Publish tested RC npm artifact
         # publish 8m + own 62m
