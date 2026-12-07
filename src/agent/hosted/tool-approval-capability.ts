@@ -6,6 +6,7 @@ import type {
 import type { TrustedManagedRuntimeOptions } from "./trusted-managed-runtime-contract.ts";
 import type { RuntimePreparationSource } from "./runtime-preparation-core.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import { holdRun } from "#veryfront/agent/runtime/run-hold.ts";
 import {
   getCurrentToolCallOccurrenceIdentity,
   introduceToolCallOccurrence,
@@ -58,9 +59,12 @@ export function registerHostedToolApprovalCapability(
       ? joinPrivateAbortSignals(lifetime, signal)
       : lifetime ?? signal;
     combined?.throwIfAborted();
+    // The approval has its own deadline: the run's session stays open until it settles, so a wait longer than
+    // the session's idle timeout is not cut short.
+    const release = holdRun(input.runId);
     const occurrence = getCurrentToolCallOccurrenceIdentity();
     if (!request.toolCallId || occurrence?.toolCallId === request.toolCallId) {
-      return gate(request, combined);
+      return gate(request, combined).finally(release);
     }
     // Metadata-only channel dispatch may have no local engine scope. Each admitted request
     // then gets a fresh host occurrence; a reused provider id cannot replay a previous approval.
@@ -68,7 +72,7 @@ export function registerHostedToolApprovalCapability(
     return runWithToolCallOccurrences(() => {
       introduceToolCallOccurrence(call);
       return runWithToolCallOccurrenceDispatch(call, () => gate(request, combined));
-    });
+    }).finally(release);
   };
   capabilities.set(target, freeze({ runId: input.runId, gate: bound }));
 }

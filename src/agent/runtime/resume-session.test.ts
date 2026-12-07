@@ -285,6 +285,51 @@ describe("agent/runtime/resume-session", () => {
     assertEquals(manager.getRunStatus("run_1"), null);
   });
 
+  it("keeps a held run past the session TTL and re-arms it on release", () => {
+    // Timers that forget a cleared callback, so only a live session timeout can fire.
+    const pending = new Map<number, () => void>();
+    let next = 0;
+    const setTimeoutFn = Object.assign((callback: TimerHandler) => {
+      const id = ++next;
+      pending.set(id, () => (callback as () => void)());
+      return id;
+    }, globalThis.setTimeout) as unknown as typeof setTimeout;
+    const clearTimeoutFn = ((id: number) => {
+      pending.delete(id);
+    }) as unknown as typeof clearTimeout;
+    const fire = () => {
+      for (const [id, callback] of [...pending]) {
+        pending.delete(id);
+        callback();
+      }
+    };
+    const manager = new RunResumeSessionManager<{ ok: boolean }>({
+      sessionTtlMs: 1,
+      setTimeoutFn,
+      clearTimeoutFn,
+    });
+
+    const signal = manager.startRun({ runId: "run_1", threadId: crypto.randomUUID() });
+    const release = manager.holdRun("run_1");
+    // An approval outlives the idle timeout: the held run is not cancelled.
+    fire();
+    assertEquals(signal.aborted, false);
+    assertEquals(manager.getRunStatus("run_1"), "running");
+
+    release();
+    release();
+    fire();
+    assertEquals(signal.aborted, true);
+    assertEquals(manager.getRunStatus("run_1"), null);
+  });
+
+  it("does not hold a run it does not know", () => {
+    const manager = new RunResumeSessionManager<{ ok: boolean }>({ sessionTtlMs: 1 });
+    const release = manager.holdRun("missing");
+    release();
+    assertEquals(manager.getRunStatus("missing"), null);
+  });
+
   it("rejects runs that exceed the configured concurrency limit", () => {
     const manager = new RunResumeSessionManager<{ ok: boolean }>({ maxConcurrentSessions: 1 });
     manager.startRun({ runId: "run_1", threadId: crypto.randomUUID() });
