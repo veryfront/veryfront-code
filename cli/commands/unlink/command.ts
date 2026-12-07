@@ -9,6 +9,7 @@ import {
 } from "../../shared/project-link.ts";
 import {
   type ProjectLinkFiles,
+  type UnlinkOutcome,
   unlinkProjectDirectory,
   unlinkUnreadableProjectLink,
 } from "../../shared/project-relink.ts";
@@ -40,18 +41,21 @@ export interface UnlinkResult {
   projectSlug?: string;
   linkFile: string;
   /**
-   * The project veryfront.json still names after the unlink. The push receipt
+   * The project this directory still names after the unlink. The push receipt
    * is kept while it does, and commands keep using that project.
    */
   keptProjectSlug?: string;
+  /** Where that name comes from: a file or an environment variable. */
+  keptProjectSource?: string;
 }
 
 /**
  * Remove this directory's project link and the veryfront.json slug written
- * with it. The push receipt goes too, unless veryfront.json still names a
- * project (one the link did not write, or any project when the link cannot be
- * read): the receipt then stays with that reference, so commands that resolve
- * it keep their check against overwriting source this directory never pushed.
+ * with it. The push receipt goes too, unless something still names a project
+ * the way push, up and deploy resolve one (the environment, veryfront.config,
+ * or a veryfront.json slug the link did not write): the receipt then stays
+ * with that reference, so commands that resolve it keep their check against
+ * overwriting source this directory never pushed.
  * Nothing on the control plane changes, so no sign-in is needed: this is how a
  * directory whose linked project is gone, or belongs to another account,
  * starts over.
@@ -71,7 +75,7 @@ export async function unlinkCommand(
     return {
       unlinked: true,
       linkFile: PROJECT_LINK_RELATIVE_PATH,
-      ...keptReference(outcome.keptProjectSlug),
+      ...keptReference(outcome),
     };
   }
   if (!link) return { unlinked: false, linkFile: PROJECT_LINK_RELATIVE_PATH };
@@ -82,10 +86,16 @@ export async function unlinkCommand(
     projectId: link.projectId,
     projectSlug: link.projectSlug,
     linkFile: PROJECT_LINK_RELATIVE_PATH,
-    ...keptReference(outcome.keptProjectSlug),
+    ...keptReference(outcome),
   };
 }
 
-function keptReference(slug: string | null): { keptProjectSlug?: string } {
-  return slug === null ? {} : { keptProjectSlug: slug };
+function keptReference(
+  outcome: UnlinkOutcome,
+): Pick<UnlinkResult, "keptProjectSlug" | "keptProjectSource"> {
+  if (outcome.keptProjectSlug === null) return {};
+  return {
+    keptProjectSlug: outcome.keptProjectSlug,
+    ...(outcome.keptProjectSource ? { keptProjectSource: outcome.keptProjectSource } : {}),
+  };
 }

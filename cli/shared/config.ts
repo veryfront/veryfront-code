@@ -1183,6 +1183,37 @@ async function resolveProjectReference(
   return { projectSlug, ...(projectId ? { projectId } : {}), projectReferenceSource };
 }
 
+/** A project reference that names a project, and where it came from. */
+export interface NamedProjectReference {
+  projectSlug: string;
+  source: Exclude<ProjectReferenceSource, { kind: "inferred" }>;
+}
+
+/**
+ * The project this directory names, found the way `push`, `up` and `deploy`
+ * find it (environment, veryfront.config, veryfront.json, tenant environment,
+ * then the local link), or null when only a slug inferred from the folder or
+ * package name is left. Needs no credential.
+ */
+export async function resolveNamedProjectReference(
+  projectDir: string,
+  env: EnvironmentConfig = getEnvironmentConfig(),
+): Promise<NamedProjectReference | null> {
+  const configFileResolution = await readConfigFileResolution(projectDir);
+  const { apiUrl } = resolveApiUrlTrust(
+    env,
+    configFileResolution.config,
+    join(projectDir, "veryfront.json"),
+  );
+  const { projectSlug, projectReferenceSource: source } = await resolveProjectReference(
+    projectDir,
+    env,
+    configFileResolution,
+    apiUrl,
+  );
+  return source.kind === "inferred" ? null : { projectSlug, source };
+}
+
 async function resolveConfigBase(
   projectDir: string | undefined,
   env: EnvironmentConfig,

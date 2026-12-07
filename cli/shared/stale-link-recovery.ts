@@ -15,6 +15,7 @@ import {
   INVALID_ARGUMENT,
   PROJECT_LINK_STALE,
   RESOURCE_NOT_FOUND,
+  sanitizeTerminalDiagnosticText,
   VeryfrontError,
 } from "veryfront/errors";
 import {
@@ -105,7 +106,9 @@ export async function recoverStaleProjectLink(
           reference,
           ...(accountId ? { accountId } : {}),
         });
-        logSuccess(`Linked this directory to project ${project.slug}`);
+        logSuccess(
+          `Linked this directory to project ${sanitizeTerminalDiagnosticText(project.slug)}`,
+        );
         if (announceNextStep) logInfo(describeRelinkNextStep(project.slug));
         return "linked";
       } catch (lookupError) {

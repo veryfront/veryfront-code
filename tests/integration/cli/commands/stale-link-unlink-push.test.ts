@@ -218,12 +218,69 @@ describe("veryfront unlink", () => {
         projectSlug: "gone-app",
         linkFile: ".veryfront/project.json",
         keptProjectSlug: "other-app",
+        keptProjectSource: "veryfront.json",
       });
       assertEquals(await readProjectLink(projectDir), null);
       assertEquals(await readJson(join(projectDir, "veryfront.json")), {
         projectSlug: "other-app",
         apiUrl: API_URL,
       });
+      assertEquals(await readPushReceipt(projectDir), receipt);
+    });
+  });
+
+  it("keeps the push receipt while veryfront.config.ts still names a project", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      await Deno.writeTextFile(
+        join(projectDir, "veryfront.config.ts"),
+        'export default { projectSlug: "config-app" };\n',
+      );
+      const receipt = await readPushReceipt(projectDir);
+
+      assertEquals(await unlinkCommand({ projectDir }), {
+        unlinked: true,
+        projectId: "project-gone",
+        projectSlug: "gone-app",
+        linkFile: ".veryfront/project.json",
+        keptProjectSlug: "config-app",
+        keptProjectSource: "veryfront.config.ts",
+      });
+      assertEquals(await readProjectLink(projectDir), null);
+      assertEquals(await readPushReceipt(projectDir), receipt);
+    });
+  });
+
+  it("keeps the push receipt while the environment still names a project", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "env-app");
+      _resetEnvironmentConfig();
+      const receipt = await readPushReceipt(projectDir);
+
+      assertEquals(await unlinkCommand({ projectDir }), {
+        unlinked: true,
+        projectId: "project-gone",
+        projectSlug: "gone-app",
+        linkFile: ".veryfront/project.json",
+        keptProjectSlug: "env-app",
+        keptProjectSource: "VERYFRONT_PROJECT_SLUG",
+      });
+      assertEquals(await readProjectLink(projectDir), null);
+      assertEquals(await readPushReceipt(projectDir), receipt);
+    });
+  });
+
+  it("keeps the push receipt while a tenant variable still names a project", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      Deno.env.set("TENANT_PROJECT_SLUG", "tenant-app");
+      _resetEnvironmentConfig();
+      const receipt = await readPushReceipt(projectDir);
+
+      const result = await unlinkCommand({ projectDir });
+      assertEquals(result.keptProjectSlug, "tenant-app");
+      assertEquals(result.keptProjectSource, "TENANT_PROJECT_SLUG");
       assertEquals(await readPushReceipt(projectDir), receipt);
     });
   });
@@ -239,6 +296,7 @@ describe("veryfront unlink", () => {
         unlinked: true,
         linkFile: ".veryfront/project.json",
         keptProjectSlug: "gone-app",
+        keptProjectSource: "veryfront.json",
       });
       assertEquals(await readProjectLink(projectDir), null);
       assertEquals(await readPushReceipt(projectDir), receipt);

@@ -6,10 +6,12 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "veryfront/platform/path";
 import {
   clearProjectLink,
+  InvalidProjectLinkError,
   type ProjectLink,
   projectLinkTargetsControlPlane,
   readProjectLink,
   readProjectLinkForControlPlane,
+  readSharedProjectSlug,
   retargetSharedProjectAssociation,
   saveSharedProjectAssociation,
   writeProjectLink,
@@ -352,6 +354,66 @@ describe("project link push guard", () => {
     );
     assertEquals(projectLinkTargetsControlPlane(link, "https://api.other.test"), false);
     assertEquals(projectLinkTargetsControlPlane(link, "not a url"), false);
+  });
+});
+
+describe("project link account", () => {
+  it("records the account and keeps it when the same project's link is rewritten", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, accountId: "account-a" });
+      const rewritten = await writeProjectLink(projectDir, { ...LINK, projectSlug: "renamed" });
+      assertEquals(rewritten.accountId, "account-a");
+
+      const replaced = await writeProjectLink(projectDir, { ...LINK, accountId: "account-b" });
+      assertEquals(replaced.accountId, "account-b");
+    });
+  });
+
+  it("drops the account when the link moves to another project", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, accountId: "account-a" });
+      const moved = await writeProjectLink(projectDir, { ...LINK, projectId: "other-project" });
+      assertEquals(moved.accountId, undefined);
+    });
+  });
+
+  it("refuses a link whose account is not a non-empty string", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeRawProjectLink(projectDir, { version: 1, ...LINK, accountId: " " });
+      await assertRejects(() => readProjectLink(projectDir), InvalidProjectLinkError);
+    });
+  });
+});
+
+describe("readSharedProjectSlug", () => {
+  it("returns null without a veryfront.json or a projectSlug in it", async () => {
+    await withTempProject(async (projectDir) => {
+      assertEquals(await readSharedProjectSlug(projectDir), null);
+      await Deno.writeTextFile(join(projectDir, "veryfront.json"), '{ "projectSlug": "  " }');
+      assertEquals(await readSharedProjectSlug(projectDir), null);
+    });
+  });
+
+  it("returns the projectSlug veryfront.json names", async () => {
+    await withTempProject(async (projectDir) => {
+      await Deno.writeTextFile(join(projectDir, "veryfront.json"), '{ "projectSlug": "my-app" }');
+      assertEquals(await readSharedProjectSlug(projectDir), "my-app");
+    });
+  });
+
+  it("refuses a veryfront.json it cannot read, since it may still name a project", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = join(projectDir, "veryfront.json");
+      await Deno.writeTextFile(path, "[]");
+      await assertRejects(() => readSharedProjectSlug(projectDir), Error, "JSON object");
+
+      await Deno.writeTextFile(path, "{ not json");
+      await assertRejects(() => readSharedProjectSlug(projectDir), SyntaxError);
+
+      await Deno.remove(path);
+      await Deno.mkdir(path);
+      await assertRejects(() => readSharedProjectSlug(projectDir), Error, "regular file");
+    });
   });
 });
 

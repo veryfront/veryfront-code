@@ -28,6 +28,7 @@ import {
   resolveConfigWithAuthNoModule,
   resolveLinkedProjectConfigWithAuth,
   resolveManagementConfigNoModule,
+  resolveNamedProjectReference,
 } from "./config.ts";
 import type { ResolvedConfig } from "./config.ts";
 import type { EnvironmentConfig } from "#veryfront/config/environment-config.ts";
@@ -2530,5 +2531,64 @@ describe("project link references", () => {
         mirrorsLocalLink: true,
       });
     });
+  });
+});
+
+describe("resolveNamedProjectReference", () => {
+  /** Run with no tenant project variable set, so only `env` and the files name a project. */
+  function withoutTenantReference<T>(run: () => Promise<T>): Promise<T> {
+    const previous = ENVIRONMENT_PROJECT_REFERENCE_NAMES.map(
+      (name) => [name, Deno.env.get(name)] as const,
+    );
+    for (const [name] of previous) Deno.env.delete(name);
+    return run().finally(() => {
+      for (const [name, value] of previous) restoreEnv(name, value);
+    });
+  }
+
+  const env = (projectSlug?: string) => createMockEnv({ projectSlug });
+
+  it("names nothing when only the folder or package name is left", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(join(tempDir, "package.json"), '{ "name": "local-app" }\n');
+      assertEquals(
+        await withoutTenantReference(() => resolveNamedProjectReference(tempDir, env())),
+        null,
+      );
+    }, { prefix: "vf-named-ref-none-" });
+  });
+
+  it("finds a veryfront.config projectSlug the way push does", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.config.js"),
+        'export default { projectSlug: "from-module" };\n',
+      );
+      assertEquals(
+        await withoutTenantReference(() => resolveNamedProjectReference(tempDir, env())),
+        {
+          projectSlug: "from-module",
+          source: { kind: "module-config", name: "veryfront.config.js" },
+        },
+      );
+    }, { prefix: "vf-named-ref-module-" });
+  });
+
+  it("puts the environment ahead of the files", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "from-json" }),
+      );
+      assertEquals(
+        await withoutTenantReference(() =>
+          resolveNamedProjectReference(tempDir, env("from-environment"))
+        ),
+        {
+          projectSlug: "from-environment",
+          source: { kind: "environment", name: "environment configuration" },
+        },
+      );
+    }, { prefix: "vf-named-ref-env-" });
   });
 });
