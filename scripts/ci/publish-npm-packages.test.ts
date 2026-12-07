@@ -253,7 +253,9 @@ describe("npm package publishing", () => {
   async function runRcTagSettle(
     reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
-    markers: Array<{ id: number; run: string; version: string }> = [],
+    markers: Array<
+      { id: number; run: string; version: string; packages?: string[] }
+    > = [],
   ) {
     const byPackage = Array.isArray(reads)
       ? { "@veryfront/ext-yaml": reads }
@@ -306,7 +308,7 @@ describe("npm package publishing", () => {
           "gh() {",
           '  case "$*" in',
           '    *"artifacts?name="*) jq -r \'.[] | "\\(.id) \\(.run)"\' "$MARKERS_FILE" ;;',
-          '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && zip -q - version) ;;',
+          '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
           "}",
@@ -517,6 +519,73 @@ describe("npm package publishing", () => {
     );
     assertNotEquals(output.code, 0);
     assertStringIncludes(decoder.decode(output.stderr), "names an invalid version");
+  });
+
+  it("settles the package set the failed run recorded, not today's", async () => {
+    // ext-yaml was added after run 400 failed, so its rc is irrelevant here.
+    const { output } = await runRcTagSettle(
+      {
+        "@veryfront/ext-yaml": [{
+          rc: "0.1.1289-rc.26374",
+          versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26380"],
+        }],
+        "@veryfront/ext-toml": [{
+          rc: "0.1.1289-rc.26376",
+          versions: ["0.1.1289-rc.26376"],
+        }],
+      },
+      { SETTLE_COMMAND: "run_rc_unsettled_check", VERSION: "0.1.1289-rc.26377" },
+      [{
+        id: 7,
+        run: "400",
+        version: "0.1.1289-rc.26376",
+        packages: ["@veryfront/ext-toml"],
+      }],
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+  });
+
+  it("refuses to publish when an unsettled marker names invalid packages", async () => {
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26376", versions: ["0.1.1289-rc.26376"] }],
+      { SETTLE_COMMAND: "run_rc_unsettled_check", VERSION: "0.1.1289-rc.26377" },
+      [{ id: 7, run: "400", version: "0.1.1289-rc.26376", packages: ["../x y"] }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "names invalid packages");
+  });
+
+  it("lets a bootstrapped package without an rc tag take its first trusted RC", async () => {
+    // The owner published the bootstrap prerelease under a non-rc tag.
+    const { output } = await runRcTagSettle(
+      [{ versions: ["0.0.1-bootstrap.0"] }],
+      { SETTLE_SCOPE: "prior", VERSION: "0.1.1289-rc.26377" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+  });
+
+  it("records the version and exact package set before publishing", async () => {
+    await withTempDir(async (stateDir) => {
+      const output = await runBash(
+        [
+          "set -euo pipefail",
+          'source "$SCRIPT_PATH"',
+          "package_dirs() { echo a; echo b; }",
+          'jq() { case "$3" in a/*) echo @veryfront/ext-yaml ;; *) echo @veryfront/ext-toml ;; esac; }',
+          'run_rc_publication_marker "$MARKER_DIR"',
+        ].join("\n"),
+        { VERSION: "0.1.1289-rc.26376", MARKER_DIR: `${stateDir}/marker` },
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(
+        await Deno.readTextFile(`${stateDir}/marker/version`),
+        "0.1.1289-rc.26376\n",
+      );
+      assertEquals(
+        await Deno.readTextFile(`${stateDir}/marker/packages`),
+        "@veryfront/ext-yaml\n@veryfront/ext-toml\n",
+      );
+    });
   });
 
   it("settles with the same rc_key comparator as the publisher", async () => {
@@ -3210,9 +3279,26 @@ describe("RC publication deadline", () => {
         step.name === "Publish tested RC npm artifact"
       )!;
       await withTempDir(async (stateDir) => {
+        // Run from a materialized-looking tree so the marker lists packages.
+        await Deno.mkdir(`${stateDir}/npm/extensions/ext-yaml`, {
+          recursive: true,
+        });
+        await Deno.writeTextFile(
+          `${stateDir}/npm/extensions/ext-yaml/package.json`,
+          JSON.stringify({ name: "@veryfront/ext-yaml" }),
+        );
+        await Deno.writeTextFile(
+          `${stateDir}/npm/package.json`,
+          JSON.stringify({ name: "veryfront" }),
+        );
+        await Deno.symlink(
+          new URL("../../scripts", import.meta.url).pathname,
+          `${stateDir}/scripts`,
+        );
         const output = await runBash(
           [
             "set -euo pipefail",
+            'cd "$WORK_DIR"',
             "deno() { :; }",
             // only the publish itself fails; both rc settle waits succeed
             'timeout() { case "$*" in *" rc-publish") return "$PUBLISH_STATUS" ;; *) return 0 ;; esac; }',
@@ -3223,7 +3309,8 @@ describe("RC publication deadline", () => {
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             VERSION: "0.1.1289-rc.26376",
             NPM_MAINTENANCE_RELEASE: "false",
-            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication/version`,
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
+            WORK_DIR: stateDir,
           },
         );
         assertEquals(output.code, status, decoder.decode(output.stderr));
@@ -3232,6 +3319,11 @@ describe("RC publication deadline", () => {
         assertEquals(
           await Deno.readTextFile(`${stateDir}/rc-publication/version`),
           "0.1.1289-rc.26376\n",
+        );
+        assertEquals(
+          (await Deno.readTextFile(`${stateDir}/rc-publication/packages`))
+            .trim().split("\n").sort(),
+          ["@veryfront/ext-yaml", "veryfront"],
         );
         const stderr = decoder.decode(output.stderr);
         if (status === 124 || status === 137) {

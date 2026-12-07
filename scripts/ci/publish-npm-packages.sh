@@ -18,6 +18,8 @@
 #                    Refuse while a version named by an earlier run's
 #                    rc-publication-unsettled artifact has not landed.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
+#   rc-publication-marker <dir>
+#                    Write <dir>/version and <dir>/packages for that artifact.
 #   preflight        Runs BEFORE the build: enumerate package names from the
 #                    deno.json workspace and fail if any name@$VERSION already
 #                    exists on npm. Requires: VERSION.
@@ -44,7 +46,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|preflight|release-publish|core-release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|rc-publication-marker <dir>|preflight|release-publish|core-release-assets <dir>>" >&2
   exit 2
 }
 
@@ -765,6 +767,9 @@ rc_tag_settle_decision() {
     | (."dist-tags".rc // "") as $rc
     | if $scope == "own" and ($line | index($candidate)) == null then "wait"
       elif ($line | length) == 0 then "settled"
+      # Before its first trusted RC, a bootstrapped package may carry its
+      # prerelease under another tag; with no rc there is nothing to lag.
+      elif $scope == "prior" and $rc == "" then "settled"
       else ($line | max_by(rc_key)) as $highest
       | if $rc != "" and ($rc | rc_key) >= ($highest | rc_key) then "settled"
         else "lagging \($highest)" end
@@ -812,9 +817,16 @@ run_rc_tag_settle() {
   # whole batch settled.
   local -a names=() unsettled=()
   local package_dir package_name round document decision target fetch_status settled_rounds=0
-  while IFS= read -r package_dir; do
-    names+=("$(jq -r '.name' "${package_dir}/package.json")")
-  done < <(package_dirs)
+  if [[ -n "${RC_SETTLE_PACKAGES:-}" ]]; then
+    # The package set an earlier run recorded, not today's package_dirs.
+    while IFS= read -r package_name; do
+      [[ -n "${package_name}" ]] && names+=("${package_name}")
+    done <<< "${RC_SETTLE_PACKAGES}"
+  else
+    while IFS= read -r package_dir; do
+      names+=("$(jq -r '.name' "${package_dir}/package.json")")
+    done < <(package_dirs)
+  fi
   for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
     unsettled=()
     for package_name in "${names[@]}"; do
@@ -888,9 +900,25 @@ run_rc_tag_settle() {
 # delete the artifact once you have checked that its version will never land.
 RC_UNSETTLED_ARTIFACT="rc-publication-unsettled"
 
+# Record the version and exact package set this run is about to publish.
+run_rc_publication_marker() {
+  require_env VERSION
+  local marker_dir="${1:-}" package_dir
+  if [[ -z "${marker_dir}" ]]; then
+    echo "::error::rc-publication-marker needs a directory." >&2
+    return 1
+  fi
+  mkdir -p "${marker_dir}"
+  printf '%s\n' "${VERSION}" > "${marker_dir}/version"
+  : > "${marker_dir}/packages"
+  while IFS= read -r package_dir; do
+    jq -r '.name' "${package_dir}/package.json" >> "${marker_dir}/packages"
+  done < <(package_dirs)
+}
+
 run_rc_unsettled_check() {
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
-  local listing artifact_id run_id workdir pending_version settle_status
+  local listing artifact_id run_id workdir pending_version pending_packages settle_status
   if ! listing="$(gh api --paginate \
     "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_UNSETTLED_ARTIFACT}&per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id)"')"; then
@@ -908,7 +936,8 @@ run_rc_unsettled_check() {
     fi
     if ! [[ "${artifact_id}" =~ ^[0-9]+$ ]] ||
       ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${workdir}/${artifact_id}.zip" ||
-      ! pending_version="$(unzip -p "${workdir}/${artifact_id}.zip" version)"; then
+      ! pending_version="$(unzip -p "${workdir}/${artifact_id}.zip" version)" ||
+      ! pending_packages="$(unzip -p "${workdir}/${artifact_id}.zip" packages)"; then
       echo "::error::Could not read ${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id}; refusing to publish ${VERSION}." >&2
       return 1
     fi
@@ -917,9 +946,15 @@ run_rc_unsettled_check() {
       echo "::error::${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version; refusing to publish ${VERSION}." >&2
       return 1
     fi
+    if [[ -z "${pending_packages//[[:space:]]/}" ]] ||
+      grep -qvE '^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' <<< "${pending_packages}"; then
+      echo "::error::${RC_UNSETTLED_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
     settle_status=0
-    (VERSION="${pending_version}" NPM_MAINTENANCE_RELEASE=false run_rc_tag_settle own) || settle_status=$?
+    (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
+      run_rc_tag_settle own) || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
       echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete artifact ${artifact_id} once ${pending_version} can no longer land." >&2
       return 1
@@ -1125,6 +1160,7 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
     rc-publish) run_rc_publish ;;
     rc-tag-settle) run_rc_tag_settle "${2:-own}" ;;
     rc-unsettled-check) run_rc_unsettled_check ;;
+    rc-publication-marker) run_rc_publication_marker "${2:-}" ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;
     core-release-assets) run_core_release_assets "${2:-}" ;;

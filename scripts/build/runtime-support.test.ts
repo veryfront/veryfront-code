@@ -227,7 +227,7 @@ describe("npm smoke Node support contract", () => {
       step.name === "Publish tested RC npm artifact"
     );
     assert(publishStep, "Prerelease publish must publish the tested artifact");
-    assertEquals(publishStep["timeout-minutes"], 78);
+    assertEquals(publishStep["timeout-minutes"], 92);
     assert(
       String(publishStep.run).includes(
         "scripts/ci/publish-npm-packages.sh rc-tag-settle prior",

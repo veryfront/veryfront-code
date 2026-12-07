@@ -1935,7 +1935,8 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Publish tested RC npm artifact
-        timeout-minutes: 78
+        # prior 6m + unsettled 8m + publish 8m + own 62m, plus materialize
+        timeout-minutes: 92
         env:
           VERSION: ${{ steps.version.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -1946,7 +1947,7 @@ jobs:
           NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
           # Lists and reads rc-publication-unsettled artifacts (actions: read).
           GH_TOKEN: ${{ github.token }}
-          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication/version
+          RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=tar \
             scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
@@ -1971,8 +1972,7 @@ jobs:
             exit "$unsettled_status"
           fi
           if [[ "$NPM_MAINTENANCE_RELEASE" != true ]]; then
-            mkdir -p "$(dirname "$RC_PUBLICATION_MARKER")"
-            printf '%s\n' "$VERSION" > "$RC_PUBLICATION_MARKER"
+            scripts/ci/publish-npm-packages.sh rc-publication-marker "$RC_PUBLICATION_MARKER"
           fi
           publish_status=0
           timeout --signal=TERM --kill-after=10s 8m scripts/ci/publish-npm-packages.sh rc-publish || publish_status=$?
@@ -2000,7 +2000,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-unsettled
-          path: ${{ runner.temp }}/rc-publication/version
+          path: ${{ runner.temp }}/rc-publication
           if-no-files-found: ignore
           retention-days: 7
           overwrite: true
