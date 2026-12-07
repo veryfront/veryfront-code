@@ -231,13 +231,12 @@ type SandboxShellToolsExtensionModule = {
  * longer than the session's idle timeout is not cut short.
  */
 function holdSessionWhileWaiting(gate: ToolApprovalGate, hold: () => () => void): ToolApprovalGate {
-  return (request, signal) => {
+  return async (request, signal) => {
     const release = hold();
     try {
-      return gate(request, signal).finally(release);
-    } catch (error) {
+      return await gate(request, signal);
+    } finally {
       release();
-      throw error;
     }
   };
 }
