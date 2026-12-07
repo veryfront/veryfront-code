@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createWatchdogClient,
   decideRecovery,
+  type Deployment,
   type Job,
   recoverGate,
   type RecoveryIntent,
@@ -150,6 +151,7 @@ describe("registry gate watchdog", () => {
         };
         return Promise.resolve();
       },
+      deployments: () => Promise.resolve([]),
       others: () => Promise.resolve([]),
       cancel: () => {
         calls.push("cancel");
@@ -423,6 +425,666 @@ describe("registry gate watchdog", () => {
   });
 });
 
+// Reconstructed from the GitHub REST job and deployment listings of main run
+// 37344217491 attempt 1: publish-public-release was created at 17:01:07 and
+// stayed queued with no steps, and its production deployment had no status.
+// Every other job had finished by 17:09:38. Tuples: id, name, conclusion,
+// created_at, step count. The target's later cancellation is not included.
+const PUBLISH_RUN: Run = {
+  id: 37344217491,
+  run_number: 22186,
+  run_attempt: 1,
+  event: "push",
+  head_branch: "main",
+  path: ".github/workflows/cicd.yml",
+  head_sha: "fb59fc05f5cc6646cb0934e36f5bdd79b7d5aed1",
+  status: "in_progress",
+  created_at: "2026-10-05T16:53:02Z",
+};
+const PUBLISH_NOW = Date.parse("2026-10-05T17:20:00Z");
+const PUBLISH_JOBS: Job[] = ([
+  [
+    111878622956,
+    "tested merge-queue run",
+    "success",
+    "2026-10-05T16:53:02Z",
+    8,
+  ],
+  [111878623347, "version-check", "success", "2026-10-05T16:53:02Z", 5],
+  [111878625009, "tests-proxy-binary", "skipped", "2026-10-05T16:53:03Z", 0],
+  [
+    111878767515,
+    "Reused main Sonar coverage report",
+    "success",
+    "2026-10-05T16:53:23Z",
+    11,
+  ],
+  [
+    111878767818,
+    "build-binaries (ubuntu-latest-m, x86_64-unknown-linux-gnu, veryfront-proxy-linux-x64, cli/proxy-m...",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878767867,
+    "build-binaries (windows-2022, x86_64-pc-windows-msvc, veryfront-windows-x64.exe, cli/main.ts, full)",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878767874,
+    "build-binaries (macos-latest, aarch64-apple-darwin, veryfront-macos-arm64, cli/main.ts, full)",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878767910,
+    "build-binaries (ubuntu-latest-m, aarch64-unknown-linux-gnu, veryfront-proxy-linux-arm64, cli/prox...",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878767921,
+    "build-binaries (ubuntu-latest-m, aarch64-unknown-linux-gnu, veryfront-linux-arm64, cli/main.ts, f...",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878767998,
+    "build-binaries (ubuntu-latest-m, x86_64-unknown-linux-gnu, veryfront-linux-x64, cli/main.ts, full)",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878768083,
+    "build-binaries (macos-latest, x86_64-apple-darwin, veryfront-macos-x64, cli/main.ts, full)",
+    "success",
+    "2026-10-05T16:53:23Z",
+    13,
+  ],
+  [
+    111878768991,
+    "tests (Windows localhost routing)",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878769014,
+    "native executor coverage",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [111878769084, "ci", "skipped", "2026-10-05T16:53:23Z", 0],
+  [
+    111878769145,
+    "npm smoke Node version contract",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878769168,
+    "tests (integration shard ${{ matrix.shard }}/3)",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878769438,
+    "quality gate (release)",
+    "success",
+    "2026-10-05T16:53:23Z",
+    3,
+  ],
+  [111878769479, "tests (split mode)", "skipped", "2026-10-05T16:53:23Z", 0],
+  [111878769539, "tests (integration)", "success", "2026-10-05T16:53:23Z", 3],
+  [
+    111878769552,
+    "tests (sentry runtime packages)",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878769565,
+    "tests (rsc browser e2e)",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [111878769756, "tests (binary e2e)", "skipped", "2026-10-05T16:53:23Z", 0],
+  [
+    111878769812,
+    "coverage shard ${{ matrix.shard }}/8",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878769861,
+    "cancel-after-tested-run",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878769877,
+    "integration client coverage",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878770111,
+    "npm compatibility artifact",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878770303,
+    "cancel-after-tests-integration",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [111878770339, "coverage gate", "skipped", "2026-10-05T16:53:23Z", 0],
+  [111878770460, "cancel-after-ci", "skipped", "2026-10-05T16:53:23Z", 0],
+  [
+    111878770548,
+    "cancel-after-coverage-integration-client",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878770756,
+    "cancel-after-coverage-shards",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878770941,
+    "cancel-after-coverage-node-executor",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878770988,
+    "cancel-after-npm-compatibility-artifact",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878771039,
+    "cancel-after-tests-e2e-rsc-browser",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878771124,
+    "cancel-after-npm-smoke-node-versions",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [111878771165, "codecov upload", "skipped", "2026-10-05T16:53:23Z", 0],
+  [111878771181, "Sonar coverage report", "skipped", "2026-10-05T16:53:23Z", 0],
+  [
+    111878771279,
+    "tests (node sandbox, minimum Node)",
+    "skipped",
+    "2026-10-05T16:53:23Z",
+    0,
+  ],
+  [
+    111878771381,
+    "quality gate (artifact)",
+    "success",
+    "2026-10-05T16:53:24Z",
+    3,
+  ],
+  [
+    111878771586,
+    "tests (npm install smoke: Node ${{ matrix.node-version }})",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878771770,
+    "cancel-after-tests-binary-e2e",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [111878771944, "tests (bun)", "skipped", "2026-10-05T16:53:24Z", 0],
+  [111878771961, "SonarQube Cloud scan", "skipped", "2026-10-05T16:53:24Z", 0],
+  [
+    111878771976,
+    "tests (runtime critical flow: ${{ matrix.runtime }})",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878772250,
+    "tests (node shard ${{ matrix.shard }}/2)",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [111878772412, "cancel-after-coverage", "skipped", "2026-10-05T16:53:24Z", 0],
+  [
+    111878772478,
+    "cancel-after-sonar-coverage",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878772767,
+    "cancel-after-tests-npm-install-smoke",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878772842,
+    "cancel-after-tests-bun",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878773035,
+    "cancel-after-tests-node-sandbox",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878773234,
+    "cancel-after-tests-runtime-critical-flow",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [
+    111878773802,
+    "cancel-after-tests-node",
+    "skipped",
+    "2026-10-05T16:53:24Z",
+    0,
+  ],
+  [111878773964, "cancel-after-sonar", "skipped", "2026-10-05T16:53:24Z", 0],
+  [111878809952, "cancel-after-tests", "skipped", "2026-10-05T16:53:29Z", 0],
+  [111878821304, "prerelease", "success", "2026-10-05T16:53:31Z", 12],
+  [
+    111878997935,
+    "Reused main SonarQube Cloud scan",
+    "success",
+    "2026-10-05T16:53:56Z",
+    10,
+  ],
+  [111880178283, "release", "skipped", "2026-10-05T16:56:39Z", 0],
+  [
+    111880597599,
+    "registry validation (RC)",
+    "success",
+    "2026-10-05T16:57:39Z",
+    7,
+  ],
+  [111880597780, "GitHub prerelease", "success", "2026-10-05T16:57:39Z", 10],
+  [111882075517, "publish-public-release", null, "2026-10-05T17:01:07Z", 0],
+  [
+    111885647766,
+    "SonarQube Cloud quality gate",
+    "success",
+    "2026-10-05T17:09:31Z",
+    3,
+  ],
+  [
+    111885698769,
+    "cancel-after-sonar-quality-gate",
+    "skipped",
+    "2026-10-05T17:09:38Z",
+    0,
+  ],
+  [111885698806, "quality gate (merge)", "skipped", "2026-10-05T17:09:38Z", 0],
+] as [number, string, string | null, string, number][]).map((
+  [id, name, conclusion, created_at, steps],
+) => ({
+  id,
+  name,
+  status: conclusion ? "completed" : "queued",
+  conclusion,
+  created_at,
+  started_at: steps ? created_at : null,
+  steps: Array.from(
+    { length: steps },
+    (_, index) => ({ name: `step ${index + 1}`, conclusion: "success" }),
+  ),
+}));
+const PUBLISH = PUBLISH_JOBS.find((job) =>
+  job.name === "publish-public-release"
+)!;
+// Production deployments for the commit as of PUBLISH_NOW. Only the target's
+// deployment (created with the job) has no status.
+const PUBLISH_DEPLOYMENTS: Deployment[] = [
+  { id: 6865041124, created_at: "2026-10-05T17:01:07Z", statuses: [] },
+  {
+    id: 6864968913,
+    created_at: "2026-10-05T16:57:39Z",
+    statuses: [{ state: "success" }, { state: "in_progress" }],
+  },
+  {
+    id: 6864883005,
+    created_at: "2026-10-05T16:53:31Z",
+    statuses: [{ state: "success" }, { state: "in_progress" }],
+  },
+  {
+    id: 6864873170,
+    created_at: "2026-10-05T16:53:02Z",
+    statuses: [{ state: "success" }],
+  },
+];
+function decidePublish(
+  candidateJobs = PUBLISH_JOBS,
+  deployments: Deployment[] = PUBLISH_DEPLOYMENTS,
+  others: { run: Run; jobs: Job[] }[] = [],
+  candidateRun = PUBLISH_RUN,
+) {
+  return decideRecovery(
+    { run: candidateRun, jobs: candidateJobs },
+    others,
+    PUBLISH_NOW,
+    deployments,
+  );
+}
+function withPublish(changed: Partial<Job>) {
+  return PUBLISH_JOBS.map((job) =>
+    job.id === PUBLISH.id ? { ...job, ...changed } : job
+  );
+}
+const registryGate: Job = {
+  ...gate,
+  id: 111890000001,
+  status: "pending",
+  created_at: "2026-10-05T17:01:08Z",
+};
+
+describe("registry gate watchdog: unstarted publish-public-release", () => {
+  it("recovers the historical queued publish-public-release with no holder", () => {
+    const decision = decidePublish();
+    assertEquals(decision.message, "stuck, no holder, would recover");
+    assertEquals(decision.recover, true);
+  });
+  it("allows downstream jobs that have not started yet", () => {
+    assertEquals(
+      decidePublish([...PUBLISH_JOBS, registryGate, {
+        ...registryGate,
+        id: 111890000002,
+        name: "Dispatch framework pin (veryfront-api)",
+      }]).recover,
+      true,
+    );
+  });
+  it("does nothing when a downstream job already ran steps", () => {
+    assertEquals(
+      decidePublish([...PUBLISH_JOBS, {
+        ...registryGate,
+        status: "in_progress",
+        steps: [{ name: "Set up job", conclusion: "success" }],
+      }]).recover,
+      false,
+    );
+  });
+  it("does nothing for an unknown unfinished job", () => {
+    assertEquals(
+      decidePublish([...PUBLISH_JOBS, {
+        ...registryGate,
+        name: "some other job",
+      }]).recover,
+      false,
+    );
+  });
+  it("never recovers a job waiting for approval", () => {
+    assertEquals(
+      decidePublish(withPublish({ status: "waiting" })).recover,
+      false,
+    );
+  });
+  it("does nothing for a recently queued or started publish job", () => {
+    for (
+      const changed of [
+        { created_at: "2026-10-05T17:10:00Z" },
+        { steps: [{ name: "Set up job", conclusion: "success" }] },
+        { status: "in_progress" },
+      ]
+    ) {
+      assertEquals(decidePublish(withPublish(changed)).recover, false);
+    }
+  });
+  it("does nothing when the target's production deployment has a status", () => {
+    for (const state of ["waiting", "queued", "in_progress", "error"]) {
+      const deployments = PUBLISH_DEPLOYMENTS.map((deployment, index) =>
+        index === 0 ? { ...deployment, statuses: [{ state }] } : deployment
+      );
+      assertEquals(decidePublish(PUBLISH_JOBS, deployments).recover, false);
+    }
+  });
+  it("fails closed when deployments are missing or unchecked", () => {
+    assertEquals(
+      decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS.slice(1)).recover,
+      false,
+    );
+    assertEquals(decidePublish(PUBLISH_JOBS, []).recover, false);
+    assertEquals(
+      decideRecovery({ run: PUBLISH_RUN, jobs: PUBLISH_JOBS }, [], PUBLISH_NOW)
+        .recover,
+      false,
+    );
+  });
+  it("excludes a stable release", () => {
+    assertEquals(
+      decidePublish(PUBLISH_JOBS.filter((job) => job.name !== "prerelease"))
+        .recover,
+      false,
+    );
+  });
+  it("keeps holder and newer-dispatch safety checks", () => {
+    assertEquals(
+      decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+        run: { ...other, head_branch: "feature" },
+        jobs: [{ ...gate, status: "in_progress" }],
+      }]).recover,
+      false,
+    );
+    assertEquals(
+      decidePublish(PUBLISH_JOBS, PUBLISH_DEPLOYMENTS, [{
+        run: { ...PUBLISH_RUN, id: 3, run_number: PUBLISH_RUN.run_number + 1 },
+        jobs: [{
+          ...gate,
+          status: "completed",
+          conclusion: "success",
+          steps: [{ name: "Trigger server deploy", conclusion: "success" }],
+        }],
+      }]).recover,
+      false,
+    );
+  });
+
+  function publishClient() {
+    const calls: string[] = [];
+    let cancelled = false;
+    let intent: RecoveryIntent | undefined;
+    const cancelledJobs = [
+      ...PUBLISH_JOBS.map((job) =>
+        job.id === PUBLISH.id
+          ? { ...job, status: "completed", conclusion: "cancelled" }
+          : job
+      ),
+      // GitHub may list jobs that never started as cancelled.
+      { ...registryGate, status: "completed", conclusion: "cancelled" },
+    ];
+    const api: WatchdogClient = {
+      inspect: () =>
+        Promise.resolve(
+          cancelled
+            ? {
+              run: { ...PUBLISH_RUN, status: "completed" },
+              jobs: cancelledJobs,
+            }
+            : { run: PUBLISH_RUN, jobs: PUBLISH_JOBS },
+        ),
+      recoveryIntent: () => Promise.resolve(intent),
+      remember: (candidate) => {
+        calls.push("intent");
+        intent = {
+          runId: candidate.run.id,
+          attempt: candidate.run.run_attempt,
+          sha: candidate.run.head_sha,
+          gateId: PUBLISH.id,
+        };
+        return Promise.resolve();
+      },
+      deployments: () => {
+        calls.push("deployments");
+        return Promise.resolve(PUBLISH_DEPLOYMENTS);
+      },
+      others: () => Promise.resolve([]),
+      cancel: () => {
+        calls.push("cancel");
+        cancelled = true;
+        return Promise.resolve();
+      },
+      completed: () => Promise.resolve(cancelledJobs),
+      rerunFailed: () => {
+        calls.push("rerun-failed");
+        return Promise.resolve();
+      },
+      comment: (_run, message) => {
+        calls.push(`comment: ${message.split(" in run")[0]}`);
+        return Promise.resolve();
+      },
+    };
+    return { api, calls, cancelledJobs };
+  }
+  it("cancels, verifies unstarted downstream work, reruns and names the job", async () => {
+    const { api, calls } = publishClient();
+    await recoverGate(api, PUBLISH_RUN.id, {
+      dryRun: false,
+      now: () => PUBLISH_NOW,
+    });
+    assertEquals(calls, [
+      "deployments",
+      "intent",
+      "deployments",
+      "cancel",
+      "rerun-failed",
+      "comment: Recovered publish-public-release",
+    ]);
+  });
+  it("does not cancel if the deployment gains a status while intent is written", async () => {
+    const { api, calls } = publishClient();
+    let reads = 0;
+    api.deployments = () => {
+      calls.push("deployments");
+      return Promise.resolve(
+        ++reads === 1 ? PUBLISH_DEPLOYMENTS : PUBLISH_DEPLOYMENTS.map((
+          deployment,
+          index,
+        ) =>
+          index === 0
+            ? { ...deployment, statuses: [{ state: "waiting" }] }
+            : deployment
+        ),
+      );
+    };
+    await recoverGate(api, PUBLISH_RUN.id, {
+      dryRun: false,
+      now: () => PUBLISH_NOW,
+    });
+    assertEquals(calls, [
+      "deployments",
+      "intent",
+      "deployments",
+      "comment: Run 37344217491: production deployment has a status or is missing, no action; recovery intent closed without cancelling",
+    ]);
+  });
+  it("takes no action when the deployment check errors", async () => {
+    const { api, calls } = publishClient();
+    api.deployments = () => Promise.reject(new Error("GitHub API GET: 403"));
+    await assertRejects(() =>
+      recoverGate(api, PUBLISH_RUN.id, {
+        dryRun: false,
+        now: () => PUBLISH_NOW,
+      })
+    );
+    assertEquals(calls, []);
+  });
+  it("refuses a rerun if a downstream job ran steps before cancellation", async () => {
+    const { api, calls, cancelledJobs } = publishClient();
+    api.completed = () =>
+      Promise.resolve(
+        cancelledJobs.map((job) =>
+          job.id === registryGate.id
+            ? { ...job, steps: [{ name: "Set up job", conclusion: "success" }] }
+            : job
+        ),
+      );
+    await assertRejects(() =>
+      recoverGate(api, PUBLISH_RUN.id, {
+        dryRun: false,
+        now: () => PUBLISH_NOW,
+      })
+    );
+    assertEquals(calls, ["deployments", "intent", "deployments", "cancel"]);
+  });
+  it("resumes a verified publish cancellation after a failed rerun request", async () => {
+    const { api, calls } = publishClient();
+    api.rerunFailed = () => Promise.reject(new Error("response lost"));
+    await assertRejects(() =>
+      recoverGate(api, PUBLISH_RUN.id, {
+        dryRun: false,
+        now: () => PUBLISH_NOW,
+      })
+    );
+    api.rerunFailed = () => {
+      calls.push("rerun-failed");
+      return Promise.resolve();
+    };
+    // The cancelled job's deployment now carries an error status; the
+    // persisted intent already covers the pre-cancel deployment check.
+    api.deployments = () => Promise.reject(new Error("must not be read"));
+    await recoverGate(api, PUBLISH_RUN.id, {
+      dryRun: false,
+      now: () => PUBLISH_NOW,
+    });
+    assertEquals(calls, [
+      "deployments",
+      "intent",
+      "deployments",
+      "cancel",
+      "rerun-failed",
+      "comment: Recovered publish-public-release",
+    ]);
+  });
+});
+
 describe("watchdog GitHub transport", () => {
   it("reads current-attempt jobs and paginates without using old failed jobs", async () => {
     const paths: string[] = [];
@@ -605,5 +1267,37 @@ describe("watchdog GitHub transport", () => {
       () => Promise.resolve(new Response(null, { status: 403 })),
     );
     await assertRejects(() => client.inspect(run.id));
+    await assertRejects(() => client.deployments(run));
+  });
+  it("reads production deployments for the commit with their statuses", async () => {
+    const paths: string[] = [];
+    const { client } = createWatchdogClient(
+      "veryfront/veryfront-code",
+      "test-token",
+      (url) => {
+        paths.push(url.pathname + url.search);
+        return Promise.resolve(Response.json(
+          url.pathname.endsWith("/statuses")
+            ? url.pathname.includes("/2/") ? [{ state: "waiting" }] : []
+            : [
+              { id: 1, created_at: "2026-10-05T17:01:07Z" },
+              { id: 2, created_at: "2026-10-05T16:57:39Z" },
+            ],
+        ));
+      },
+    );
+    assertEquals(await client.deployments(run), [
+      { id: 1, created_at: "2026-10-05T17:01:07Z", statuses: [] },
+      {
+        id: 2,
+        created_at: "2026-10-05T16:57:39Z",
+        statuses: [{ state: "waiting" }],
+      },
+    ]);
+    assertEquals(paths, [
+      `/repos/veryfront/veryfront-code/deployments?sha=${run.head_sha}&environment=production&per_page=100&page=1`,
+      "/repos/veryfront/veryfront-code/deployments/1/statuses?per_page=100&page=1",
+      "/repos/veryfront/veryfront-code/deployments/2/statuses?per_page=100&page=1",
+    ]);
   });
 });

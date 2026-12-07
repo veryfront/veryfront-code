@@ -1,26 +1,40 @@
 # Registry gate watchdog
 
-The scheduled workflow checks every 10 minutes for an RC registry gate queued
-for more than 15 minutes without starting. It cancels and reruns only that
-unstarted job when every other job finished without failure, no other registry
-gate holds or queues the dispatch lock, and no newer main gate dispatched. The
-existing RC tag, Sonar, environment, and dispatch checks run unchanged. API
-errors never authorize recovery. A failed inspection is reported while the scan
-continues with other runs; any error fails the watchdog after writing its
-summary. A queued gate must have no execution steps, because GitHub can populate
+The scheduled workflow checks every 10 minutes for an RC release job queued for
+more than 15 minutes without starting. It recovers only two named jobs:
+`quality gate (registry)` and `publish-public-release`. It cancels and reruns
+only that unstarted job when every other job finished without failure, no other
+registry gate holds or queues the dispatch lock, and no newer main gate
+dispatched. Jobs that need the target job (the registry gate, current release
+record, framework pin dispatch, platform component and Homebrew jobs) may still
+be waiting, but only if they never ran a step. A job waiting for environment
+approval is never recovered. Stable releases stay manual. The existing RC tag,
+Sonar, environment, and dispatch checks run unchanged. API errors never
+authorize recovery. A failed inspection is reported while the scan continues
+with other runs; any error fails the watchdog after writing its summary. A
+queued job must have no execution steps, because GitHub can populate
 `started_at` before execution. After verified cancellation, a newly active
 holder can queue the rerun. A newer successful dispatch suppresses that obsolete
 rerun and is reported on the merged PR.
 
+`publish-public-release` has no concurrency group, so the watchdog also reads
+the commit's `production` deployments. It recovers the job only if at least one
+deployment was created with it (from 5 seconds before the job) and none of those
+deployments has a status. A job that left the queue, or waits for approval,
+gives its deployment a status. A missing deployment or a failed read means no
+action.
+
 Before cancellation, the watchdog records the exact run, attempt, commit and
 unstarted job in one bot-owned comment on the merged PR. It then re-reads lock
-holders and the target run last, and cancels only if the same attempt, commit
-and gate are still eligible; otherwise it closes the intent without cancelling.
-Later scans discover pending comments and resume a verified cancellation if a
-GitHub API operation failed. They never repeat a rerun already accepted as a
-newer attempt, even if that attempt failed. The same comment is updated when
-recovery finishes. Manually cancelled runs without this intent are never
-resumed.
+holders, deployments and the target run last, and cancels only if the same
+attempt, commit and job are still eligible; otherwise it closes the intent
+without cancelling. After cancellation it checks that only the target and its
+never-started downstream jobs were cancelled. Later scans discover pending
+comments and resume a verified cancellation if a GitHub API operation failed;
+the deployment check is not repeated then, because cancellation itself gives the
+deployment a status. They never repeat a rerun already accepted as a newer
+attempt, even if that attempt failed. The same comment is updated when recovery
+finishes. Manually cancelled runs without this intent are never resumed.
 
 Use **Registry gate watchdog** in Actions with `dry_run: true` and a run id to
 inspect a live run. An empty run id scans active main runs. Scheduled runs
@@ -43,9 +57,10 @@ GITHUB_REPOSITORY=veryfront/veryfront-code deno run --no-config \
 
 A completed historical run reports `healthy, no action`. To reproduce an
 incident that GitHub has since cancelled, use a saved JSON snapshot with
-`candidate` (`run` and `jobs`), `others` (other run/job inspections), and `now`
-(an ISO timestamp). Label reconstructed snapshots with their evidence source; do
-not present them as live API data. Snapshots support dry-run only:
+`candidate` (`run` and `jobs`), `others` (other run/job inspections),
+`deployments` (for `publish-public-release`: `id`, `created_at` and `statuses`),
+and `now` (an ISO timestamp). Label reconstructed snapshots with their evidence
+source; do not present them as live API data. Snapshots support dry-run only:
 
 ```sh
 deno run --no-config --allow-read=<SNAPSHOT_FILE> --allow-env=GITHUB_STEP_SUMMARY \
