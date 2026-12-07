@@ -41,10 +41,18 @@ function projectLinkPathError(): Error {
   );
 }
 
+/** A link file that exists but is not valid JSON or not a project link. */
+export class InvalidProjectLinkError extends Error {
+  constructor() {
+    super(
+      `Veryfront could not read ${PROJECT_LINK_RELATIVE_PATH}; run veryfront unlink to remove it, then relink this project with veryfront link <slug> or veryfront push.`,
+    );
+    this.name = "InvalidProjectLinkError";
+  }
+}
+
 function invalidProjectLinkError(): Error {
-  return new Error(
-    `Veryfront could not read ${PROJECT_LINK_RELATIVE_PATH}; remove it and relink this project with veryfront push.`,
-  );
+  return new InvalidProjectLinkError();
 }
 
 async function lstatIfPresent(path: string) {

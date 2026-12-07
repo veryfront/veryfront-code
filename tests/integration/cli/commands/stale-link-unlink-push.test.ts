@@ -186,6 +186,25 @@ describe("veryfront unlink", () => {
     });
   });
 
+  it("removes an unreadable link and its push receipt, and keeps veryfront.json", async () => {
+    const { unlinkCommand } = await import("../../../../cli/commands/unlink/command.ts");
+    await withStaleLinkedDir(async (projectDir) => {
+      await Deno.writeTextFile(join(projectDir, ".veryfront", "project.json"), "{ not json");
+      await assertRejects(() => readProjectLink(projectDir), Error, "veryfront unlink");
+
+      assertEquals(await unlinkCommand({ projectDir }), {
+        unlinked: true,
+        linkFile: ".veryfront/project.json",
+      });
+      assertEquals(await readProjectLink(projectDir), null);
+      assertEquals(await readPushReceipt(projectDir), null);
+      assertEquals(await readJson(join(projectDir, "veryfront.json")), {
+        apiUrl: API_URL,
+        projectSlug: "gone-app",
+      });
+    });
+  });
+
   it("is the stale-link remedy for a new project, and whoami no longer is", () => {
     const suggestion = PROJECT_LINK_STALE.create({ detail: "gone" }).suggestion ?? "";
     assertStringIncludes(suggestion, "veryfront link <slug>");
@@ -323,6 +342,7 @@ describe("push with a stale project link", () => {
       ["--quiet", { quiet: true }],
       ["--dry-run", { dryRun: true }],
       ["--json", {}],
+      ["--force", { force: true }],
     ] as const
   ) {
     it(`fails with the classified error and does not ask with ${name}`, async () => {

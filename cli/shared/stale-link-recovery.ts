@@ -41,6 +41,8 @@ export interface StaleLinkRecoveryDependencies {
    * `push` leaves it out because it goes on to push to that project itself.
    */
   announceNextStep?: boolean;
+  /** The caller's HTTP transport for the project lookup; defaults to fetch. */
+  transport?: typeof fetch;
 }
 
 /**
@@ -82,6 +84,7 @@ export async function recoverStaleProjectLink(
     unlink = unlinkProjectDirectory,
     accountId,
     announceNextStep = true,
+    transport,
   } = dependencies;
   logWarning(error.detail ?? error.message);
   console.log();
@@ -90,7 +93,7 @@ export async function recoverStaleProjectLink(
   )).trim().toLowerCase();
 
   if (choice === "e" || choice === "existing") {
-    const client = createApiClient(config);
+    const client = createApiClient(config, transport);
     for (;;) {
       const reference = (await prompt("  Project slug (blank to cancel): ")).trim();
       if (!reference) return "cancelled";

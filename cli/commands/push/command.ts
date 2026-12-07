@@ -1670,13 +1670,17 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
                 projectDir,
                 config,
                 sourceUploaded: false,
-                unattended: jsonOutput || dryRun || quiet || options.projectId !== undefined,
+                // --force skips the remote-conflict check, so it must never be
+                // carried over to a project picked at the prompt.
+                unattended: jsonOutput || dryRun || quiet || force ||
+                  options.projectId !== undefined,
               }, {
                 canPrompt: () => isInteractive() && isTTY(),
                 prompt: promptUser,
                 ...options.staleLinkRecovery,
                 accountId: (await signedIn)?.id ?? null,
                 announceNextStep: false,
+                ...(options.transport ? { transport: options.transport } : {}),
               });
             if (recovery === "linked" || recovery === "unlinked") {
               // A new link names a project with source of its own, which this

@@ -67,7 +67,7 @@ describe("project link persistence", () => {
       await assertRejects(
         () => readProjectLink(projectDir),
         Error,
-        "remove it and relink",
+        "run veryfront unlink to remove it",
       );
     });
   });
@@ -89,7 +89,7 @@ describe("project link persistence", () => {
       await assertRejects(
         () => readProjectLink(projectDir),
         Error,
-        "remove it and relink",
+        "run veryfront unlink to remove it",
       );
     });
   });
@@ -111,7 +111,7 @@ describe("project link persistence", () => {
         await assertRejects(
           () => readProjectLink(projectDir),
           Error,
-          "remove it and relink",
+          "run veryfront unlink to remove it",
         );
       }
     });

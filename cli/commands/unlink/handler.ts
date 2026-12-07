@@ -26,8 +26,10 @@ export async function handleUnlinkCommand(
     return;
   }
 
-  if (result.unlinked) {
+  if (result.unlinked && result.projectSlug) {
     logSuccess(`Removed this directory's link to project ${result.projectSlug}`);
+  } else if (result.unlinked) {
+    logSuccess(`Removed this directory's unreadable project link (${result.linkFile}).`);
   } else {
     logInfo(`This directory has no project link (${result.linkFile}).`);
   }

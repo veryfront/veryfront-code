@@ -2,7 +2,13 @@ import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { cwd } from "veryfront/platform";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
-import { PROJECT_LINK_RELATIVE_PATH, readProjectLink } from "../../shared/project-link.ts";
+import {
+  clearProjectLink,
+  InvalidProjectLinkError,
+  PROJECT_LINK_RELATIVE_PATH,
+  readProjectLink,
+} from "../../shared/project-link.ts";
+import { clearPushReceipt } from "../../shared/deployment-provenance.ts";
 import { type ProjectLinkFiles, unlinkProjectDirectory } from "../../shared/project-relink.ts";
 
 export const getUnlinkArgsSchema = defineSchema((v) =>
@@ -45,7 +51,17 @@ export async function unlinkCommand(
 ): Promise<UnlinkResult> {
   const { projectDir = cwd() } = options;
   const readLink = dependencies.files?.readLink ?? readProjectLink;
-  const link = await readLink(projectDir);
+  let link;
+  try {
+    link = await readLink(projectDir);
+  } catch (error) {
+    if (!(error instanceof InvalidProjectLinkError)) throw error;
+    // An unreadable link names no project, so there is no veryfront.json slug
+    // known to go with it; remove the link and its receipt, and keep the rest.
+    await (dependencies.files?.clearLink ?? clearProjectLink)(projectDir);
+    await (dependencies.files?.clearPushReceipt ?? clearPushReceipt)(projectDir);
+    return { unlinked: true, linkFile: PROJECT_LINK_RELATIVE_PATH };
+  }
   if (!link) return { unlinked: false, linkFile: PROJECT_LINK_RELATIVE_PATH };
 
   await unlinkProjectDirectory(projectDir, dependencies.files);
