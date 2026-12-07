@@ -61,6 +61,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      deployments: read
       pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
