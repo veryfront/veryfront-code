@@ -3,6 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { agent as createAgent } from "#veryfront/agent";
 import { isToolCallOccurrenceScopeEnabled } from "#veryfront/runtime/tool-call-occurrence.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { AgentRunSessionManager } from "./session-manager.ts";
 import {
   createRuntimeAgentStreamResponse,
@@ -18,7 +19,10 @@ const sandbox = { projectId: "project-1", apiUrl: "https://api.invalid", authTok
 const bound = { runIdBindsToolAuthorization: true, verifiedRunId: "canonical-run-1" } as const;
 
 /** The context the run hands its runtime; the HTTP path of the gate is an integration test. */
-async function runtimeContext(deps: GateDeps): Promise<Record<string, unknown>> {
+async function runtimeContext(
+  deps: GateDeps,
+  sessionManager = new AgentRunSessionManager(),
+): Promise<Record<string, unknown>> {
   const contexts: Array<Record<string, unknown> | undefined> = [];
   const response = await createRuntimeAgentStreamResponse(
     {
@@ -36,7 +40,7 @@ async function runtimeContext(deps: GateDeps): Promise<Record<string, unknown>> 
       skills: false,
     }),
     {
-      sessionManager: new AgentRunSessionManager(),
+      sessionManager,
       createRuntime: () => ({
         stream: (_messages, context) => {
           contexts.push({ ...context, occurrencesTracked: isToolCallOccurrenceScopeEnabled() });
@@ -57,6 +61,33 @@ describe("internal agent tool approval gate", () => {
     assertEquals(typeof context.requestToolApproval, "function");
     // The gate tells a reused provider call id apart by its occurrence.
     assertEquals(context.occurrencesTracked, true);
+  });
+
+  it("keeps the run's session open while an approval is pending", async () => {
+    const events: string[] = [];
+    class RecordingSessionManager extends AgentRunSessionManager {
+      override holdRun(runId: string): () => void {
+        events.push(`hold ${runId}`);
+        const release = super.holdRun(runId);
+        return () => {
+          events.push(`release ${runId}`);
+          release();
+        };
+      }
+    }
+    const context = await runtimeContext(
+      { ...bound, projectAgentSandbox: sandbox },
+      new RecordingSessionManager(),
+    );
+    const gate = context.requestToolApproval as ToolApprovalGate;
+    // A name the Runs API rejects fails before any request, so the hold must still be released.
+    const outcome = await gate({
+      toolName: "x".repeat(10_000),
+      input: {},
+      policy: {},
+    } as unknown as Parameters<ToolApprovalGate>[0]).then(() => "approved", () => "rejected");
+    assertEquals(outcome, "rejected");
+    assertEquals(events, ["hold run-approval-1", "release run-approval-1"]);
   });
 
   for (
