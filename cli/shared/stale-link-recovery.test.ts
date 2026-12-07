@@ -8,7 +8,7 @@ import {
   RESOURCE_NOT_FOUND,
 } from "veryfront/errors";
 import type { ResolvedConfig } from "#cli/shared/config";
-import type { ProjectTargetRef } from "../../shared/project-resolution.ts";
+import type { ProjectTargetRef } from "./project-resolution.ts";
 import {
   isStaleProjectLinkError,
   offerStaleLinkRecovery,

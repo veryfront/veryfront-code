@@ -763,6 +763,9 @@ describe("Up Command", () => {
             controlPlane: "https://api.from-env.test",
             projectId: "project-1",
             projectSlug: expectedSlug,
+            // The signed-in account that made the link, so a later stale link
+            // can tell another account's project from a deleted one.
+            accountId: "user-1",
           },
         );
         assertEquals(JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json"))), {

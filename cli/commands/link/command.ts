@@ -12,6 +12,7 @@ import {
   shouldPersistProjectLink,
 } from "../../shared/project-resolution.ts";
 import { linkProjectDirectory, type ProjectLinkFiles } from "../../shared/project-relink.ts";
+import { lookupSignedInAccount } from "../../shared/signed-in-account.ts";
 
 export const getLinkArgsSchema = defineSchema((v) =>
   v.object({
@@ -89,11 +90,13 @@ export async function linkCommand(
     });
   }
 
+  const account = await lookupSignedInAccount(config, transport);
   const project: ProjectTargetRef = await linkProjectDirectory({
     projectDir,
     apiUrl: config.apiUrl,
     client: createApiClient(config, transport),
     reference,
+    ...(account ? { accountId: account.id } : {}),
     ...(files ? { files } : {}),
   });
   return { projectId: project.id, projectSlug: project.slug, linkFile: PROJECT_LINK_RELATIVE_PATH };

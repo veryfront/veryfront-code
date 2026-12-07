@@ -31,6 +31,8 @@ function memoryFiles() {
     },
     clearLink: () => Promise.resolve(),
     retargetSharedAssociation: () => Promise.resolve(() => Promise.resolve()),
+    readSharedSlug: () => Promise.resolve(null),
+    resolveRemainingReference: () => Promise.resolve(null),
     clearPushReceipt: () => Promise.resolve(),
   };
   return { files, writes };

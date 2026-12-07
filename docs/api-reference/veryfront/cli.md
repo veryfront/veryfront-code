@@ -61,6 +61,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront start`     | Run the production dashboard with proxy and TUI               |
 | `veryfront studio`    | Open Veryfront Studio in browser                              |
 | `veryfront uninstall` | Remove AI assistant integrations                              |
+| `veryfront unlink`    | Remove this directory's link to a cloud project               |
 
 ### Files & Data
 

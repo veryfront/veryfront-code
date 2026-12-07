@@ -14,9 +14,10 @@
 
 import { createFileSystem } from "veryfront/platform";
 import { join } from "veryfront/platform/path";
-import { VeryfrontError } from "veryfront/errors";
+import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
 import type { ProjectReferenceSource, ResolvedConfig } from "./config.ts";
-import { writeProjectLink } from "./project-link.ts";
+import { readProjectLink, writeProjectLink } from "./project-link.ts";
+import type { SignedInAccount } from "./signed-in-account.ts";
 import { normalizeProjectSlug } from "./slug.ts";
 
 /** A project as the control plane identifies it. */
@@ -58,6 +59,11 @@ export interface ProjectResolutionRequest {
    * project only by chance, so no command may act on it unasked.
    */
   inferredProject?: InferredProjectPolicy;
+  /**
+   * The id of the signed-in account, recorded in a link this resolution
+   * writes. Called only when a link is written; null records none.
+   */
+  linkAccountId?: () => Promise<string | null>;
 }
 
 /** The project an inferred reference would use, offered for confirmation. */
@@ -142,9 +148,17 @@ export class ProjectReferenceNotFoundError extends Error {
  * resolves. It names every identifier the directory held and where the
  * reference came from, so the two commands cannot drift into naming the same
  * project by different identifiers.
+ *
+ * When the link recorded the account that wrote it and the signed-in account
+ * is known, the two are compared: a link written by another account names a
+ * project that account owns, while a link written by this account names a
+ * project that was deleted or that it can no longer see. The detail never
+ * names either account: it reaches logs, --json output and CI, so only
+ * `veryfront whoami`, run on purpose, shows who is signed in.
  */
 export function describeStaleProjectReference(
   error: ProjectReferenceNotFoundError,
+  accounts: { signedIn?: SignedInAccount | null; linkAccountId?: string } = {},
 ): string {
   const slug = error.projectSlug;
   const id = error.projectId;
@@ -153,9 +167,45 @@ export function describeStaleProjectReference(
   const name = slug && id && slug !== id
     ? `"${slug}" (${id})`
     : `"${slug ?? id ?? error.reference}"`;
-  return `Project ${name} was not found. The reference came from ${error.source.name}; ` +
-    "the project may have been deleted, or it may belong to an account other than the one " +
-    "you are logged in as.";
+  const lead = `Project ${name} was not found. The reference came from ${error.source.name}; `;
+  const signedIn = accounts.signedIn;
+  if (signedIn && accounts.linkAccountId && accounts.linkAccountId !== signedIn.id) {
+    return lead + "the link was made by an account other than the one you are logged in as, " +
+      "so the project probably belongs to that account. Run veryfront whoami to see which " +
+      "account you are logged in as.";
+  }
+  if (signedIn && accounts.linkAccountId) {
+    return lead + "the link was made by the account you are logged in as, so the project " +
+      "was deleted or this account can no longer see it.";
+  }
+  return lead + "the project may have been deleted, or it may belong to an account other " +
+    "than the one you are logged in as.";
+}
+
+/**
+ * The classified error `push` and Deploy Execution raise for a local link
+ * whose project cannot be found. It compares the signed-in account with the
+ * account the link recorded, when both are known; both lookups are best
+ * effort and never replace this error with another.
+ */
+export async function staleProjectLinkError(
+  error: ProjectReferenceNotFoundError,
+  projectDir: string,
+  signedInAccount: () => Promise<SignedInAccount | null>,
+): Promise<VeryfrontError> {
+  const [signedIn, link] = await Promise.all([
+    signedInAccount().catch(() => null),
+    readProjectLink(projectDir).catch(() => null),
+  ]);
+  const linkAccountId = link && link.projectId === error.projectId ? link.accountId : undefined;
+  return PROJECT_LINK_STALE.create({
+    detail: describeStaleProjectReference(error, {
+      signedIn,
+      ...(linkAccountId ? { linkAccountId } : {}),
+    }),
+    context: staleProjectReferenceContext(error),
+    cause: error,
+  });
 }
 
 /**
@@ -235,11 +285,13 @@ export async function persistProjectLink<T extends { apiUrl: string }>(
   projectDir: string,
   config: T,
   project: ProjectTargetRef,
+  accountId?: string | null,
 ): Promise<T & { projectId: string; projectSlug: string }> {
   await writeProjectLink(projectDir, {
     controlPlane: config.apiUrl,
     projectId: project.id,
     projectSlug: project.slug,
+    ...(accountId ? { accountId } : {}),
   });
   return { ...config, projectId: project.id, projectSlug: project.slug };
 }
@@ -284,6 +336,27 @@ export function slugConflictAction(source: ProjectReferenceSource): string {
   }
 }
 
+/**
+ * The account id a new link to `projectId` written for `request` records. A
+ * rewrite of a link to the same project keeps what it recorded (see
+ * writeProjectLink), so the lookup runs only when the directory is linked to
+ * a project for the first time, never on every push. A failed lookup records
+ * none.
+ */
+async function linkAccountId(
+  request: ProjectResolutionRequest,
+  projectId: string,
+): Promise<string | null> {
+  if (!request.linkAccountId) return null;
+  try {
+    const current = await readProjectLink(request.projectDir);
+    if (current?.projectId === projectId) return null;
+    return await request.linkAccountId();
+  } catch {
+    return null;
+  }
+}
+
 async function createProject(
   request: ProjectResolutionRequest,
   allowAlternativeSlug: boolean,
@@ -299,11 +372,18 @@ async function createProject(
   const persisted = shouldPersistProjectLink(source) && !dryRun;
   return {
     kind: "created",
-    config: persisted ? await persistProjectLink(projectDir, reservedConfig, project) : {
-      ...reservedConfig,
-      projectId: project.id,
-      projectSlug: project.slug,
-    },
+    config: persisted
+      ? await persistProjectLink(
+        projectDir,
+        reservedConfig,
+        project,
+        await linkAccountId(request, project.id),
+      )
+      : {
+        ...reservedConfig,
+        projectId: project.id,
+        projectSlug: project.slug,
+      },
     project,
     requestedSlug,
     persisted,
@@ -343,11 +423,18 @@ async function resolveConfirmedInferredProject(
   const persisted = shouldPersistProjectLink(source) && !dryRun;
   return {
     kind: "existing",
-    config: persisted ? await persistProjectLink(projectDir, config, existing) : {
-      ...config,
-      projectId: existing.id,
-      projectSlug: existing.slug,
-    },
+    config: persisted
+      ? await persistProjectLink(
+        projectDir,
+        config,
+        existing,
+        await linkAccountId(request, existing.id),
+      )
+      : {
+        ...config,
+        projectId: existing.id,
+        projectSlug: existing.slug,
+      },
     project: existing,
     persisted,
   };
@@ -410,11 +497,18 @@ export async function resolveOrCreateProject(
   const persisted = shouldPersistProjectLink(source) && !dryRun;
   return {
     kind: "existing",
-    config: persisted ? await persistProjectLink(projectDir, config, project) : {
-      ...config,
-      projectId: project.id,
-      projectSlug: project.slug,
-    },
+    config: persisted
+      ? await persistProjectLink(
+        projectDir,
+        config,
+        project,
+        await linkAccountId(request, project.id),
+      )
+      : {
+        ...config,
+        projectId: project.id,
+        projectSlug: project.slug,
+      },
     project,
     persisted,
   };

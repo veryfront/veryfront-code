@@ -52,6 +52,7 @@ import { skillsHelp } from "../commands/skills/command-help.ts";
 import { configHelp } from "../commands/config/command-help.ts";
 import { openHelp } from "../commands/open/command-help.ts";
 import { linkHelp } from "../commands/link/command-help.ts";
+import { unlinkHelp } from "../commands/unlink/command-help.ts";
 import { docsHelp } from "../commands/docs/command-help.ts";
 import { completionsHelp } from "../commands/completions/command-help.ts";
 import { extensionHelp } from "../commands/extension/command-help.ts";
@@ -108,6 +109,7 @@ export const COMMANDS: CommandRegistry = {
   config: configHelp,
   open: openHelp,
   link: linkHelp,
+  unlink: unlinkHelp,
   docs: docsHelp,
   completions: completionsHelp,
   extension: extensionHelp,

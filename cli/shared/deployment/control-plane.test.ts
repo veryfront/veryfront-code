@@ -39,6 +39,40 @@ async function collectReleaseFiles(files: AsyncIterable<DeployReleaseFile>) {
 }
 
 describe("createHttpDeployControlPlane", () => {
+  it("looks up the signed-in account through the injected client and keeps only its id", async () => {
+    const paths: string[] = [];
+    const controlPlane = createHttpDeployControlPlane(
+      config,
+      mockClientReturning({
+        get: (path) => {
+          paths.push(path);
+          return Promise.resolve({ id: "account-1", email: "person@example.test" });
+        },
+      }),
+    );
+
+    assertEquals(await controlPlane.getSignedInAccount?.(), { id: "account-1" });
+    assertEquals(paths, ["/me"]);
+  });
+
+  it("has no signed-in account for an API key or a failed lookup", async () => {
+    const failing = mockClientReturning({ get: () => Promise.reject(new Error("offline")) });
+    assertEquals(await createHttpDeployControlPlane(config, failing).getSignedInAccount?.(), null);
+
+    const paths: string[] = [];
+    const apiKey = createHttpDeployControlPlane(
+      { ...config, apiToken: "vf_project_key" },
+      mockClientReturning({
+        get: (path) => {
+          paths.push(path);
+          return Promise.resolve({ id: "account-1" });
+        },
+      }),
+    );
+    assertEquals(await apiKey.getSignedInAccount?.(), null);
+    assertEquals(paths, []);
+  });
+
   it("preserves the environment access token expiry returned by the API", async () => {
     const calls: Array<{ path: string; body: unknown }> = [];
     const controlPlane = createHttpDeployControlPlane(

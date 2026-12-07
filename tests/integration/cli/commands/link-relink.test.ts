@@ -34,13 +34,17 @@ const STALE_LINK = {
   projectSlug: "gone-app",
 };
 
-/** The link `veryfront link live-app` writes: marked so up waits for a push. */
+/**
+ * The link `veryfront link live-app` writes: marked so up waits for a push,
+ * and recording the signed-in account {@link accountFetch} reports.
+ */
 const RELINKED_LIVE_APP = {
   version: 1,
   controlPlane: API_URL,
   projectId: "project-live",
   projectSlug: "live-app",
   requiresPush: true,
+  accountId: "user-1",
 };
 
 const LIVE_RESULT: LiveSourceResult = {

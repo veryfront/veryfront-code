@@ -125,6 +125,7 @@ const commands: Record<string, CommandLoader> = {
   "config": async () => (await import("./commands/config/handler.ts")).handleConfigCommand,
   "open": async () => (await import("./commands/open/handler.ts")).handleOpenCommand,
   "link": async () => (await import("./commands/link/handler.ts")).handleLinkCommand,
+  "unlink": async () => (await import("./commands/unlink/handler.ts")).handleUnlinkCommand,
   "docs": async () => async (args) => {
     const { runDocsCommandAndExit } = await import("./commands/docs/command.ts");
     const { parsedDocsArguments } = await import("./commands/docs/arguments.ts");

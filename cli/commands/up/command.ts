@@ -5,7 +5,7 @@ import { cliLogger, exitProcessAfterOutput, isVerbose } from "#cli/utils";
 import { cwd } from "veryfront/platform";
 import { createFileSystem } from "veryfront/platform";
 import { brand, createNoopSpinner, dim } from "#cli/ui";
-import { ensureAuthenticated } from "../../auth/index.ts";
+import { ensureAuthenticated, isApiKeyIdentity } from "../../auth/index.ts";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { createSpinner } from "#cli/ui";
 import { isTTY, promptUser } from "#cli/utils";
@@ -22,7 +22,7 @@ import {
   inferProjectSlugFromDirectory,
   resolveOrCreateProject,
 } from "#cli/shared/project-resolution";
-import { offerStaleLinkRecovery } from "./stale-link-recovery.ts";
+import { offerStaleLinkRecovery } from "../../shared/stale-link-recovery.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
   createDeployProject,
@@ -262,6 +262,8 @@ export async function upCommand(
     }
     return exitProcessAfterOutput(1);
   }
+  // An API key belongs to a project, not a person, so it records no account.
+  const signedInAccountId = isApiKeyIdentity(userInfo) ? null : userInfo.id;
 
   const spinner = jsonOutput ? createNoopSpinner() : createSpinner("Analyzing project...");
   const context = await analyzeDirectory(projectDir, env);
@@ -346,6 +348,9 @@ export async function upCommand(
         dryRun,
         // up exists to create the project for this folder.
         inferredProject: "create",
+        // The link records who made it, so a later stale link can tell a
+        // project another account owns from one that was deleted.
+        linkAccountId: () => Promise.resolve(signedInAccountId),
       });
       projectSpinner.stop();
 
@@ -432,6 +437,7 @@ export async function upCommand(
     }, {
       canPrompt: dependencies.canPrompt ?? (() => isInteractive() && isTTY()),
       prompt: dependencies.prompt ?? promptUser,
+      accountId: signedInAccountId,
     });
     if (recovery === "linked") return;
     if (recovery === "unlinked") {

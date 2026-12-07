@@ -19,6 +19,7 @@ import {
   logInfo,
   logSuccess,
   logWarning,
+  promptUser,
 } from "#cli/utils";
 import { createFileSystem, cwd, VeryfrontApiClient } from "veryfront/platform";
 import {
@@ -30,7 +31,6 @@ import {
 } from "#cli/shared/config";
 import {
   canPersistAlternativeSlug,
-  describeStaleProjectReference,
   getErrorStatus,
   type InferredProjectPolicy,
   inferredProjectQuestion,
@@ -42,7 +42,7 @@ import {
   resolveOrCreateProject,
   shouldPersistProjectLink,
   slugConflictAction,
-  staleProjectReferenceContext,
+  staleProjectLinkError,
   UnlinkedProjectError,
   unlinkedProjectMessage,
 } from "#cli/shared/project-resolution";
@@ -51,7 +51,6 @@ import {
   DEPLOYMENT_ERROR,
   INVALID_ARGUMENT,
   PREVIEW_HOSTNAME_TOO_LONG,
-  PROJECT_LINK_STALE,
   PROJECT_SLUG_TAKEN,
   PUSH_CONFLICT,
   sanitizeTerminalDiagnosticText,
@@ -98,6 +97,11 @@ import {
   pinsRequiringConsent,
 } from "./dependency-pins.ts";
 import { isInteractive } from "../../shared/interactive.ts";
+import { lookupSignedInAccount } from "../../shared/signed-in-account.ts";
+import {
+  offerStaleLinkRecovery,
+  type StaleLinkRecoveryDependencies,
+} from "../../shared/stale-link-recovery.ts";
 import {
   computeContentDigest,
   preflightSyncState,
@@ -217,6 +221,16 @@ export interface PushOptions {
   expectedRepositoryAvailable?: boolean;
   /** Discover Git deletions and missing receipt-owned paths for this push. */
   discoverDeletedGitPaths?: boolean;
+  /**
+   * Internal: how push asks about a local link whose project cannot be found.
+   * Left unset, an interactive push asks; `false` never asks, as in the push
+   * that runs again after the answer. Tests supply the terminal.
+   */
+  staleLinkRecovery?:
+    | false
+    | (Pick<StaleLinkRecoveryDependencies, "prompt" | "link" | "unlink"> & {
+      canPrompt: () => boolean;
+    });
 }
 
 /**
@@ -1625,6 +1639,8 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           allowAlternativeSlug: canPersistAlternativeSlug(projectReferenceSource),
           dryRun,
           ...(inferredProject ? { inferredProject } : {}),
+          linkAccountId: async () =>
+            (await lookupSignedInAccount(config, options.transport))?.id ?? null,
         });
       } catch (error) {
         spinner.stop();
@@ -1644,11 +1660,35 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           // suggestion names `.veryfront/project.json`, which those references
           // do not come from. Only the local link gets the classified error.
           if (isLocalLinkReference(error.source)) {
-            throw PROJECT_LINK_STALE.create({
-              detail: describeStaleProjectReference(error),
-              context: staleProjectReferenceContext(error),
-              cause: error,
-            });
+            const signedIn = lookupSignedInAccount(config, options.transport);
+            const stale = await staleProjectLinkError(error, projectDir, () => signedIn);
+            // Only a person at a terminal is asked; every other push fails
+            // with the classified error, and no project is created unasked.
+            const recovery = options.staleLinkRecovery === false
+              ? null
+              : await offerStaleLinkRecovery(stale, {
+                projectDir,
+                config,
+                sourceUploaded: false,
+                // --force skips the remote-conflict check, so it must never be
+                // carried over to a project picked at the prompt.
+                unattended: jsonOutput || dryRun || quiet || force ||
+                  options.projectId !== undefined,
+              }, {
+                canPrompt: () => isInteractive() && isTTY(),
+                prompt: promptUser,
+                ...options.staleLinkRecovery,
+                accountId: (await signedIn)?.id ?? null,
+                announceNextStep: false,
+                ...(options.transport ? { transport: options.transport } : {}),
+              });
+            if (recovery === "linked" || recovery === "unlinked") {
+              // A new link names a project with source of its own, which this
+              // run uploads to with its normal remote-conflict checks. With no
+              // link, the run asks before it creates a project.
+              return await pushCommand({ ...options, staleLinkRecovery: false });
+            }
+            throw stale;
           }
           throw new Error(
             `Project "${error.reference}" was not found. Check ${projectReferenceSource.name} or remove it and run veryfront up to create a project for this directory.`,

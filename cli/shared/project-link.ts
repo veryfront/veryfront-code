@@ -21,6 +21,14 @@ export interface ProjectLink {
    * `deploy` refuse to publish this directory over it.
    */
   requiresPush?: true;
+  /**
+   * The id of the account that was signed in when the link was written, when
+   * the writer knew it. Links written before this field existed have none.
+   * When the linked project cannot be found, comparing it with the account
+   * signed in now tells a project that belongs to another account apart from
+   * one that was deleted or that this account lost access to.
+   */
+  accountId?: string;
 }
 
 function projectLinkPath(projectDir: string): string {
@@ -33,10 +41,18 @@ function projectLinkPathError(): Error {
   );
 }
 
+/** A link file that exists but is not valid JSON or not a project link. */
+export class InvalidProjectLinkError extends Error {
+  constructor() {
+    super(
+      `Veryfront could not read ${PROJECT_LINK_RELATIVE_PATH}; run veryfront unlink to remove it, then relink this project with veryfront link <slug> or veryfront push.`,
+    );
+    this.name = "InvalidProjectLinkError";
+  }
+}
+
 function invalidProjectLinkError(): Error {
-  return new Error(
-    `Veryfront could not read ${PROJECT_LINK_RELATIVE_PATH}; remove it and relink this project with veryfront push.`,
-  );
+  return new InvalidProjectLinkError();
 }
 
 async function lstatIfPresent(path: string) {
@@ -104,7 +120,8 @@ function isProjectLink(value: unknown): value is ProjectLink {
     (link.previousProjectSlugs === undefined ||
       (Array.isArray(link.previousProjectSlugs) &&
         link.previousProjectSlugs.every(isNonEmptyTrimmedString))) &&
-    (link.requiresPush === undefined || link.requiresPush === true);
+    (link.requiresPush === undefined || link.requiresPush === true) &&
+    (link.accountId === undefined || isNonEmptyTrimmedString(link.accountId));
 }
 
 /** Whether `link` was recorded for the control plane `resolvedApiUrl` names. */
@@ -161,19 +178,19 @@ export async function readProjectLinkForControlPlane(
 }
 
 /**
- * Whether the link already in `projectDir` carries the `requiresPush` mark for
- * `projectId`. A file that is not a valid link carries nothing, because it is
- * what the caller is about to replace.
+ * The valid link already in `projectDir` when it names `projectId`, else null.
+ * A file that is not a valid link carries nothing, because it is what the
+ * caller is about to replace.
  */
-async function hasPushGuardFor(projectDir: string, projectId: string): Promise<boolean> {
+async function existingLinkFor(projectDir: string, projectId: string): Promise<ProjectLink | null> {
   let value: unknown;
   try {
     value = JSON.parse(await Deno.readTextFile(projectLinkPath(projectDir)));
   } catch (error) {
-    if (isNotFoundError(error) || error instanceof SyntaxError) return false;
+    if (isNotFoundError(error) || error instanceof SyntaxError) return null;
     throw error;
   }
-  return isProjectLink(value) && value.requiresPush === true && value.projectId === projectId;
+  return isProjectLink(value) && value.projectId === projectId ? value : null;
 }
 
 /**
@@ -181,7 +198,8 @@ async function hasPushGuardFor(projectDir: string, projectId: string): Promise<b
  *
  * A rewrite for the same project keeps an existing `requiresPush` mark, so no
  * caller that refreshes the slug or control plane can drop the guard that
- * stops `up` from publishing over a project linked with `veryfront link`.
+ * stops `up` from publishing over a project linked with `veryfront link`. It
+ * also keeps the recorded `accountId` when the caller does not name one.
  */
 export async function writeProjectLink(
   projectDir: string,
@@ -194,11 +212,14 @@ export async function writeProjectLink(
   if (!before.directoryExists) await Deno.mkdir(directory, { recursive: true });
   await inspectProjectLinkPath(projectDir);
 
-  const keepsPushGuard = before.linkExists && await hasPushGuardFor(projectDir, link.projectId);
+  const existing = before.linkExists ? await existingLinkFor(projectDir, link.projectId) : null;
+  const { accountId: namedAccountId, ...fields } = link;
+  const accountId = namedAccountId ?? existing?.accountId;
   const value: ProjectLink = {
     version: PROJECT_LINK_VERSION,
-    ...link,
-    ...(keepsPushGuard ? { requiresPush: true as const } : {}),
+    ...fields,
+    ...(existing?.requiresPush ? { requiresPush: true as const } : {}),
+    ...(accountId ? { accountId } : {}),
     controlPlane,
   };
 
@@ -273,6 +294,31 @@ export async function saveSharedProjectAssociation(
     { ...existing, projectSlug, ...(apiUrl ? { apiUrl } : {}) },
     existingMode,
   );
+}
+
+/**
+ * The project veryfront.json names, or null when there is no veryfront.json or
+ * it names none. A veryfront.json that cannot be read as a JSON object is an
+ * error, because it may still name a project.
+ */
+export async function readSharedProjectSlug(projectDir: string): Promise<string | null> {
+  const path = join(projectDir, "veryfront.json");
+  let info: Deno.FileInfo;
+  try {
+    info = await Deno.lstat(path);
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
+  }
+  if (info.isSymlink || !info.isFile) {
+    throw new Error("veryfront.json must be a regular file to read the project association.");
+  }
+  const existing: unknown = JSON.parse(await Deno.readTextFile(path));
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    throw new Error("veryfront.json must contain a JSON object.");
+  }
+  const { projectSlug } = existing as Record<string, unknown>;
+  return typeof projectSlug === "string" && projectSlug.trim() ? projectSlug : null;
 }
 
 /**
