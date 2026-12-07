@@ -5,7 +5,8 @@
  * throwaway npm project, that:
  *   1. a `veryfront` install with co-published required packages runs the CLI
  *      and activates first-party extensions under Node and Deno
- *   2. the @huggingface/transformers optional peer is declared
+ *   2. the @huggingface/transformers and @veryfront/ext-document-kreuzberg
+ *      optional peers are declared (the latter pinned to the root version)
  *   3. loading a missing extension fails naming the installable package
  *   4. installing @veryfront/ext-auth-jwt makes the extension load
  *   5. a broken transitive dependency surfaces the real error, not a
@@ -958,15 +959,23 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
 }
 
 async function checkOptionalPeer(workDir: string): Promise<void> {
-  console.log("== 2. root install: transformers optional peer declared");
+  console.log("== 2. root install: optional peers declared");
   const peers = await run("node", [
     "-e",
     `
 const p = require('./node_modules/veryfront/package.json');
 if (!p.peerDependencies?.['@huggingface/transformers']) process.exit(1);
 if (p.peerDependenciesMeta?.['@huggingface/transformers']?.optional !== true) process.exit(1);
+if (p.peerDependencies?.['@veryfront/ext-document-kreuzberg'] !== p.version) process.exit(2);
+if (p.peerDependenciesMeta?.['@veryfront/ext-document-kreuzberg']?.optional !== true) process.exit(2);
+if (p.dependencies?.['@veryfront/ext-document-kreuzberg']) process.exit(2);
 `,
   ], { cwd: workDir, timeoutMs: 120_000 });
+  if (peers.code === 2) {
+    fail(
+      "@veryfront/ext-document-kreuzberg must be an optional peer at the root version",
+    );
+  }
   if (peers.code !== 0) {
     fail(
       "@huggingface/transformers optional peer missing from root package.json",

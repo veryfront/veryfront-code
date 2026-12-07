@@ -660,6 +660,40 @@ describe("normalizeNpmPackageMetadata", () => {
     });
   });
 
+  // `veryfront knowledge ingest` loads @veryfront/ext-document-kreuzberg at
+  // runtime, so dnt never sees it. The npm package must still declare it as an
+  // optional peer at the root version: the parser stays out of the default
+  // install (supply-chain boundary), but npm users get a declared, pinned
+  // remedy instead of an undeclared runtime lookup.
+  it("declares the Kreuzberg document extension as an optional peer at the root version", () => {
+    const pkg = normalizeNpmPackageMetadata({
+      name: "veryfront",
+      version: "0.1.1300",
+      dependencies: { zod: "4.3.6" },
+    });
+
+    assertEquals(pkg.dependencies, { zod: "4.3.6" });
+    assertEquals(pkg.optionalDependencies, undefined);
+    assertEquals(
+      pkg.peerDependencies?.["@veryfront/ext-document-kreuzberg"],
+      "0.1.1300",
+    );
+    assertEquals(
+      pkg.peerDependenciesMeta?.["@veryfront/ext-document-kreuzberg"],
+      { optional: true },
+    );
+    // The same lockstep fallback applies to every first-party extension peer,
+    // so an untraced MDX extension is also pinned to the root version.
+    assertEquals(
+      pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
+      "0.1.1300",
+    );
+    assertEquals(
+      pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"],
+      { optional: true },
+    );
+  });
+
   it("keeps opt-in feature packages out of automatic npm installs", () => {
     const pkg = normalizeNpmPackageMetadata({
       dependencies: {
