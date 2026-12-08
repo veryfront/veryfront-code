@@ -267,7 +267,7 @@ describe("merge quality gate workflow", () => {
     assertEquals(qlty.name, QLTY_CHECK_NAME);
     assertEquals(
       qlty.if,
-      "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
+      "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
     );
     assertEquals(qlty.permissions, { contents: "read" });
     assertEquals(JSON.stringify(qlty).includes("secrets."), false);
