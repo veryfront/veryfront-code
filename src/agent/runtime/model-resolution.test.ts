@@ -134,11 +134,9 @@ describe("agent/runtime/model-resolution", () => {
   });
 
   it("resolves the direct OpenAI BYOK default without hitting the gateway's retired-model guard", () => {
-    // Same shape as the Mistral case above, for the OpenAI BYOK default.
-    // gpt-5.4-mini is not on the gateway retirement list, and OpenAI has not
-    // announced a shutdown for it
-    // (https://developers.openai.com/api/docs/models/gpt-5.4-mini).
-    // gpt-5-nano shuts down 2026-12-11, so it is no longer this default.
+    // Same shape as the Mistral case above. The OpenAI BYOK default follows
+    // DIRECT_AUTO_MODEL_DEFAULTS and must not hit the gateway retired-model
+    // guard.
     setEnv("OPENAI_API_KEY", "sk-test");
     let result: string | undefined;
     try {
@@ -152,8 +150,7 @@ describe("agent/runtime/model-resolution", () => {
   });
 
   it("keeps an explicit gpt-5-nano selection on that model", () => {
-    // The bare alias still names openai/gpt-5-nano. Rewriting it would change
-    // a project that set the id. The omitted-model default is gpt-5.4-mini.
+    // The bare alias still names openai/gpt-5-nano. See LEGACY_MODEL_ALIASES.
     setEnv("OPENAI_API_KEY", "sk-test");
     assertEquals(resolveConfiguredAgentModel("gpt-5-nano"), "openai/gpt-5-nano");
     assertEquals(resolveRuntimeModel("gpt-5-nano"), "openai/gpt-5-nano");

@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: agents that omit a model use openai/gpt-5.4-mini
+
+An agent that sets no `model` now runs `openai/gpt-5.4-mini`. `"auto"` does the
+same when you use your own OpenAI key. Before, that default was
+`openai/gpt-5-nano`. OpenAI shuts `gpt-5-nano` down on December 11, 2026. Cost,
+latency, and output can differ from `gpt-5-nano`.
+
+To keep a specific model, set `model` on the agent. `model: "gpt-5-nano"` and
+`model: "openai/gpt-5-nano"` still name `openai/gpt-5-nano`. After the shutdown,
+OpenAI rejects that id.
+
 ### Changed: the agent service refuses the run cancellation bearer outside the cancel route
 
 `createAgentServiceAuth` no longer authenticates a token whose `tokenUse` is

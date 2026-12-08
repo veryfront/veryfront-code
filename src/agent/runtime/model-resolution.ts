@@ -55,10 +55,8 @@ const DIRECT_RUNTIME_PROVIDER_ALIASES = new Map<string, string>([
 // a safe substitute here even though our gateway still serves it under that
 // name -- Mistral itself deprecated it 2025-11-06 and retired it 2025-11-30,
 // so a direct call with the user's own key now 404s. OpenAI's direct default
-// is gpt-5.4-mini. gpt-5-nano and gpt-5-mini shut down on 2026-12-11
-// (https://developers.openai.com/api/docs/deprecations). gpt-5.4-mini has no
-// announced shutdown, the served catalog still lists it, and it is not in
-// RETIRED_VERYFRONT_CLOUD_MODEL_KEYS.
+// is gpt-5.4-mini because gpt-5-nano and gpt-5-mini are deprecated
+// (https://developers.openai.com/api/docs/deprecations).
 const DIRECT_AUTO_MODEL_DEFAULTS: Array<{ provider: string; modelId: string }> = [
   { provider: "openai", modelId: "gpt-5.4-mini" },
   { provider: "anthropic", modelId: "claude-sonnet-4-6" },
@@ -78,9 +76,8 @@ const LEGACY_MODEL_ALIASES = new Map<string, string>([
   ["gpt-5.4", "openai/gpt-5.4"],
   ["gpt-5.4-mini", "openai/gpt-5.4-mini"],
   ["gpt-5.4-nano", "openai/gpt-5.4-nano"],
-  // OpenAI shuts gpt-5-nano down on 2026-12-11. Keep the bare alias on that
-  // id so an explicit "gpt-5-nano" is not rewritten. The omitted-model
-  // default is gpt-5.4-mini. "openai/gpt-5-nano" already passes through.
+  // Explicit bare id. Kept so "gpt-5-nano" is not rewritten to the default
+  // above. "openai/gpt-5-nano" already passes through.
   ["gpt-5-nano", "openai/gpt-5-nano"],
   ["deepseek-v4-flash", "deepseek/deepseek-v4-flash"],
   ["o3-pro", "openai/o3-pro"],
