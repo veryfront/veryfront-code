@@ -1,0 +1,582 @@
+import "#veryfront/schemas/_test-setup.ts";
+/**
+ * Tenant isolation for page and layout data functions.
+ *
+ * The worker never renders a component, so a data module's React imports
+ * (JSX runtime included) build against an inert stub and need no network.
+ *
+ * With WORKER_ISOLATION_DATA on, a project's data module is built on the host
+ * but imported and run only in that project's worker, so a CPU-bound data
+ * function cannot stall the host event loop that serves every other project.
+ *
+ * @module tests/integration/rendering/pipeline-worker-isolation
+ */
+
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { join } from "#veryfront/compat/path";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import { DataFetcher } from "#veryfront/data/data-fetcher.ts";
+import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import {
+  RenderPipeline,
+  type RenderPipelineConfig,
+} from "#veryfront/rendering/orchestrator/pipeline.ts";
+
+const ISOLATION_FLAGS = [
+  "WORKER_ISOLATION_ENABLED",
+  "WORKER_ISOLATION_DATA",
+  "WORKER_ISOLATION_SSR",
+] as const;
+const BUSY_MS = 2_000;
+
+function createPipeline(
+  projectDir: string,
+  projectId: string,
+  pageResolver: RenderPipelineConfig["pageResolver"] = {} as RenderPipelineConfig["pageResolver"],
+): RenderPipeline {
+  const config: RenderPipelineConfig = {
+    pageResolver,
+    cacheCoordinator: {} as RenderPipelineConfig["cacheCoordinator"],
+    pageRenderer: {} as RenderPipelineConfig["pageRenderer"],
+    layoutOrchestrator: {} as RenderPipelineConfig["layoutOrchestrator"],
+    ssrOrchestrator: {} as RenderPipelineConfig["ssrOrchestrator"],
+    adapter: denoAdapter,
+    mode: "production",
+    projectDir,
+    projectId,
+    isLocalProject: true,
+  };
+  return new RenderPipeline(config);
+}
+
+interface DataResolution {
+  pageProps: Record<string, unknown>;
+  layoutProps: Map<string, Record<string, unknown>>;
+}
+
+function resolveData(
+  pipeline: RenderPipeline,
+  pagePath: string,
+  slug: string,
+  nestedLayouts: Array<{ kind: string; componentPath: string }> = [],
+): Promise<DataResolution> {
+  const url = new URL(`http://localhost/${slug}`);
+  return runWithExactSourceIntegrationPolicy(
+    { schemaVersion: 1, mode: "unrestricted" },
+    () =>
+      // deno-lint-ignore no-explicit-any
+      (pipeline as any).resolveDataFetching(slug, pagePath, nestedLayouts, {
+        url,
+        request: new Request(url),
+        dependencyPinningCacheKey: "off",
+      }) as Promise<DataResolution>,
+  );
+}
+
+async function writeProject(
+  name: string,
+  pageSource: string,
+  extra: Record<string, string> = {},
+): Promise<{ projectDir: string; pagePath: string }> {
+  const projectDir = await Deno.realPath(await makeTempDir({ prefix: `${name}-` }));
+  await Deno.mkdir(join(projectDir, "pages"), { recursive: true });
+  const pagePath = join(projectDir, "pages", "index.tsx");
+  await Deno.writeTextFile(pagePath, pageSource);
+  for (const [relative, source] of Object.entries(extra)) {
+    await Deno.writeTextFile(join(projectDir, relative), source);
+  }
+  return { projectDir, pagePath };
+}
+
+/** Sample host event-loop delay until stopped; returns the worst gap seen. */
+function watchEventLoop(): { stop(): number } {
+  const intervalMs = 10;
+  let last = performance.now();
+  let worst = 0;
+  const timer = setInterval(() => {
+    const now = performance.now();
+    worst = Math.max(worst, now - last - intervalMs);
+    last = now;
+  }, intervalMs);
+  return {
+    stop() {
+      clearInterval(timer);
+      return worst;
+    },
+  };
+}
+
+const HOST_MARKER = "__vfIsolatedDataHostMarker";
+
+// The module reports which realm ran it: a project worker may read only the
+// project and framework sources, so statting "/" throws there.
+const REALM_PROBE = `
+function realm() {
+  try {
+    Deno.statSync("/");
+    return "host";
+  } catch {
+    return "worker";
+  }
+}
+`;
+
+describe("RenderPipeline worker isolation", () => {
+  afterEach(async () => {
+    for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
+    await __resetPoolForTests();
+    delete (globalThis as Record<string, unknown>)[HOST_MARKER];
+  });
+
+  function enableDataIsolation(): void {
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set("WORKER_ISOLATION_DATA", "1");
+  }
+
+  it("leaves data fetching in the host realm when isolation is off", async () => {
+    // Control: proves the realm probe and the host marker tell the realms apart.
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-off",
+      `${REALM_PROBE}
+(globalThis as Record<string, unknown>).${HOST_MARKER} = "page";
+export function getServerData() {
+  return { props: { pageRealm: realm() } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+
+    const resolution = await resolveData(createPipeline(projectDir, "project-a"), pagePath, "");
+
+    assertEquals(resolution.pageProps, { pageRealm: "host" });
+    assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], "page");
+  });
+
+  it("imports and runs the page and layout data modules only in the project worker", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-realm",
+      `import { createContext } from "react";
+${REALM_PROBE}
+(globalThis as Record<string, unknown>).${HOST_MARKER} = "page";
+const PageContext = createContext(null);
+export async function getServerData() {
+  return { props: { pageRealm: realm() } };
+}
+export default function Page() {
+  return <PageContext.Provider value={null}><div>page</div></PageContext.Provider>;
+}
+`,
+      {
+        "pages/layout.tsx": `${REALM_PROBE}
+(globalThis as Record<string, unknown>).${HOST_MARKER} = "layout";
+export function getServerData() {
+  return { props: { layoutRealm: realm() } };
+}
+export default function Layout({ children }: { children: unknown }) {
+  return children;
+}
+`,
+      },
+    );
+    const layoutPath = join(projectDir, "pages", "layout.tsx");
+
+    const resolution = await resolveData(
+      createPipeline(projectDir, "project-a"),
+      pagePath,
+      "",
+      [{ kind: "tsx", componentPath: layoutPath }],
+    );
+
+    assertEquals(resolution.pageProps, { pageRealm: "worker" });
+    assertEquals(resolution.layoutProps.get(layoutPath), { layoutRealm: "worker" });
+    assertEquals(
+      (globalThis as Record<string, unknown>)[HOST_MARKER],
+      undefined,
+      "a data module must never be evaluated in the host realm",
+    );
+  });
+
+  it("keeps the host responsive to another project while one project's data function spins", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const busy = await writeProject(
+      "isolated-data-busy",
+      `export function getServerData() {
+  const end = Date.now() + ${BUSY_MS};
+  while (Date.now() < end) { /* CPU-bound project code */ }
+  return { props: { busy: true } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const quiet = await writeProject(
+      "isolated-data-quiet",
+      `export function getServerData() {
+  return { props: { quiet: true } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const busyPipeline = createPipeline(busy.projectDir, "project-a");
+    const quietPipeline = createPipeline(quiet.projectDir, "project-b");
+
+    // Warm both projects so the measurement is the data call, not a build.
+    await resolveData(quietPipeline, quiet.pagePath, "");
+
+    const loop = watchEventLoop();
+    const busyStart = performance.now();
+    const busyRequest = resolveData(busyPipeline, busy.pagePath, "");
+    // Give project A's worker time to enter its loop.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const quietStart = performance.now();
+    const quietResult = await resolveData(quietPipeline, quiet.pagePath, "");
+    const quietMs = performance.now() - quietStart;
+
+    const busyResult = await busyRequest;
+    const busyMs = performance.now() - busyStart;
+    const worstLagMs = loop.stop();
+
+    assertEquals(quietResult.pageProps, { quiet: true });
+    assertEquals(busyResult.pageProps, { busy: true });
+    assert(busyMs >= BUSY_MS, `project A's data function should have spun (${busyMs}ms)`);
+    assert(
+      quietMs < 1_000,
+      `project B's data waited ${Math.round(quietMs)}ms behind project A's busy loop`,
+    );
+    assert(
+      worstLagMs < 250,
+      `host event loop stalled ${Math.round(worstLagMs)}ms while project A's data function ran`,
+    );
+  });
+
+  it("fails closed with no host fallback when the worker cannot run the data module", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-broken",
+      `(globalThis as Record<string, unknown>).${HOST_MARKER} = "broken";
+throw new Error("module evaluation failed in the worker");
+export function getServerData() {
+  return { props: {} };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+
+    await assertRejects(() => resolveData(createPipeline(projectDir, "project-a"), pagePath, ""));
+    assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
+  });
+
+  it("stops the worker at the data deadline instead of letting it spin on", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-deadline",
+      `export function getServerData() {
+  while (true) { /* never yields */ }
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const url = new URL("http://localhost/");
+    const timeoutMs = 500;
+    const start = performance.now();
+
+    await assertRejects(
+      () =>
+        runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          () =>
+            new DataFetcher().fetchModuleDataIsolated(
+              { params: {}, query: new URLSearchParams(), request: new Request(url), url },
+              {
+                modulePath: pagePath,
+                projectDir,
+                select: "server-preferred",
+                prepareModule: () =>
+                  prepareDataModule({ projectDir, modulePath: pagePath, adapter: denoAdapter }),
+                timeoutMs,
+                isLocalProject: true,
+                workerScope: "project-a",
+                sourceGeneration: "deadline",
+              },
+            ),
+        ),
+      TimeoutError,
+    );
+    const elapsedMs = performance.now() - start;
+
+    assert(elapsedMs < timeoutMs + 1_500, `deadline overran: ${Math.round(elapsedMs)}ms`);
+    const workers = Object.values(getWorkerPool().getStats().workers);
+    assert(
+      workers.every((worker) => worker.status === "terminated" || worker.status === "crashed"),
+      `a timed-out data worker must not keep running: ${JSON.stringify(workers)}`,
+    );
+  });
+
+  it("builds page and layout data modules that import stylesheets and assets", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-assets",
+      `import "../globals.css";
+import styles from "./page.module.css";
+import logo from "./logo.svg";
+export function getServerData() {
+  return { props: { styled: typeof styles, logo: typeof logo } };
+}
+export default function Page() {
+  return <img className={styles.hero} src={logo} />;
+}
+`,
+      {
+        "globals.css": '@import "tailwindcss";\n',
+        "pages/page.module.css": ".hero { color: red; }\n",
+        "pages/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n',
+        "pages/layout.tsx": `import "../globals.css";
+export default function Layout({ children }: { children: unknown }) {
+  return children;
+}
+`,
+      },
+    );
+    const layoutPath = join(projectDir, "pages", "layout.tsx");
+
+    const resolution = await resolveData(
+      createPipeline(projectDir, "project-a"),
+      pagePath,
+      "",
+      [{ kind: "tsx", componentPath: layoutPath }],
+    );
+
+    assertEquals(resolution.pageProps, { styled: "function", logo: "function" });
+  });
+
+  it("caches getStaticData results from the worker like host-imported ones", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-static-cache",
+      `let runs = 0;
+export function getStaticData(ctx: Record<string, unknown>) {
+  runs++;
+  return {
+    props: { runs, sawRequest: "request" in ctx, sawQuery: "query" in ctx },
+    revalidate: false,
+  };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const pipeline = createPipeline(projectDir, "project-a");
+    const resolveCached = () =>
+      runWithCacheKeyContext(
+        { projectId: "project-a", mode: "production", versionId: "rel_1" },
+        () => resolveData(pipeline, pagePath, ""),
+      );
+
+    const first = await resolveCached();
+    const second = await resolveCached();
+
+    // Like a host-imported module, the function sees no request and runs once
+    // while its result is fresh.
+    assertEquals(first.pageProps, { runs: 1, sawRequest: false, sawQuery: false });
+    assertEquals(second.pageProps, first.pageProps);
+  });
+
+  it("counts the module build against the data deadline", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-slow-build",
+      `export function getServerData() {
+  return { props: { ran: true } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const url = new URL("http://localhost/");
+    const timeoutMs = 300;
+    let buildFinished = false;
+    const start = performance.now();
+
+    await assertRejects(
+      () =>
+        runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          () =>
+            new DataFetcher().fetchModuleDataIsolated(
+              { params: {}, query: new URLSearchParams(), request: new Request(url), url },
+              {
+                modulePath: pagePath,
+                projectDir,
+                select: "server-preferred",
+                // A build slower than the whole budget.
+                prepareModule: async () => {
+                  const prepared = await prepareDataModule({
+                    projectDir,
+                    modulePath: pagePath,
+                    adapter: denoAdapter,
+                  });
+                  await new Promise((resolve) => setTimeout(resolve, timeoutMs + 400));
+                  buildFinished = true;
+                  return prepared;
+                },
+                timeoutMs,
+                isLocalProject: true,
+                workerScope: "project-a",
+                sourceGeneration: "slow-build",
+              },
+            ),
+        ),
+      TimeoutError,
+    );
+    const elapsedMs = performance.now() - start;
+
+    assert(
+      elapsedMs < timeoutMs + 250,
+      `the build overran the deadline: ${Math.round(elapsedMs)}ms`,
+    );
+    assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 0);
+    // Let the abandoned build settle so the test leaks no timer.
+    await new Promise((resolve) => setTimeout(resolve, timeoutMs + 500));
+    assert(buildFinished);
+  });
+
+  it("cancels a timed-out request waiting for its worker without stopping the running one", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-queued-deadline",
+      `export function getServerData() {
+  const end = Date.now() + 1_200;
+  while (Date.now() < end) { /* busy */ }
+  return { props: { finished: true } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const prepared = await prepareDataModule({
+      projectDir,
+      modulePath: pagePath,
+      adapter: denoAdapter,
+    });
+    const fetcher = new DataFetcher();
+    const fetchWithin = (timeoutMs: number) => {
+      const url = new URL("http://localhost/");
+      return runWithExactSourceIntegrationPolicy(
+        { schemaVersion: 1, mode: "unrestricted" },
+        () =>
+          fetcher.fetchModuleDataIsolated(
+            { params: {}, query: new URLSearchParams(), request: new Request(url), url },
+            {
+              modulePath: pagePath,
+              projectDir,
+              select: "server-preferred",
+              prepareModule: () => Promise.resolve(prepared),
+              timeoutMs,
+              isLocalProject: true,
+              // One worker for both requests: the second waits for the first.
+              workerScope: "project-a",
+              sourceGeneration: "queued-deadline",
+            },
+          ),
+      );
+    };
+
+    const running = fetchWithin(5_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await assertRejects(() => fetchWithin(300), TimeoutError);
+
+    // The expired request left the queue; the request already running in the
+    // worker was not terminated on its behalf.
+    assertEquals((await running).result, { props: { finished: true } });
+    assertEquals(getWorkerPool().getMetrics().queuedRequests, 0);
+  });
+
+  it("runs page data in the project worker when only SSR isolation is requested", async () => {
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set("WORKER_ISOLATION_SSR", "1");
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-ssr-data",
+      `${REALM_PROBE}
+(globalThis as Record<string, unknown>).${HOST_MARKER} = "page";
+export function getServerData() {
+  return { props: { pageRealm: realm() } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+
+    const resolution = await resolveData(createPipeline(projectDir, "project-a"), pagePath, "");
+
+    assertEquals(resolution.pageProps, { pageRealm: "worker" });
+    assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
+  });
+
+  it("never renders a project page on the host while SSR isolation is requested", async () => {
+    Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+    Deno.env.set("WORKER_ISOLATION_SSR", "1");
+    await __resetPoolForTests();
+    let hostPageWork = 0;
+    // Stands in for the host-side work a page render starts with: resolving,
+    // and then evaluating, project A's page module. Project A spins.
+    const busyResolver = {
+      resolvePage: () => {
+        hostPageWork++;
+        const end = Date.now() + BUSY_MS;
+        while (Date.now() < end) { /* CPU-bound project page */ }
+        throw new Error("unreachable");
+      },
+    } as unknown as RenderPipelineConfig["pageResolver"];
+    const pipeline = createPipeline("/project-a", "project-a", busyResolver);
+    const loop = watchEventLoop();
+    const start = performance.now();
+
+    const renderError = await assertRejects(() => pipeline.renderPage("", {}));
+    const pageDataError = await assertRejects(() => pipeline.resolvePageData("", {}));
+    const elapsedMs = performance.now() - start;
+    const worstLagMs = loop.stop();
+
+    for (const error of [renderError, pageDataError]) {
+      assertStringIncludes(String((error as Error).message), "WORKER_ISOLATION_SSR");
+    }
+    assertEquals(hostPageWork, 0, "no project page work may start on the host");
+    assert(elapsedMs < 250, `refusal took ${Math.round(elapsedMs)}ms`);
+    assert(worstLagMs < 250, `host event loop stalled ${Math.round(worstLagMs)}ms`);
+  });
+});

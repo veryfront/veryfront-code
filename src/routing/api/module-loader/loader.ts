@@ -162,10 +162,32 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
  * worker, which rehashes and evaluates it under tenant-scoped permissions.
  */
 export function prepareHandlerModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "route");
+}
+
+/**
+ * Build a page or layout module for its project worker's data fetch, without
+ * importing or evaluating it in the host realm.
+ *
+ * Same builder, import policy and size bound as an isolated API route, with
+ * one difference: React resolves to an inert stub. The worker only reads the
+ * module's data functions and never renders its components, so the page's
+ * JSX runtime and React imports need not (and, from a remote CDN, often could
+ * not) be linked into the worker.
+ */
+export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "data");
+}
+
+function prepareWorkerModule(
+  options: LoadModuleOptions,
+  kind: "route" | "data",
+): Promise<PreparedWorkerModule> {
   return withSpan(
-    "api.prepareHandlerModule",
+    kind === "route" ? "api.prepareHandlerModule" : "api.prepareDataModule",
     async () => {
       const { projectDir, modulePath, adapter, config } = options;
+      const label = kind === "route" ? "API handler" : "data module";
       validateModulePath(modulePath, projectDir);
 
       // Fail-closed backstop. API ownership reports a typed 503 before this.
@@ -190,12 +212,13 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
               config,
               allowHostTypeScriptConfigReads: false,
               frameworkLinkage: "worker",
+              inertComponentImports: kind === "data",
             }),
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
           throw new TypeError(
-            `Prepared API route exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
+            `Prepared ${label} exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
           );
         }
         return Object.freeze({
@@ -206,13 +229,13 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
         if (error instanceof ProjectBuildLimitError) throw error;
         const errorMsg = redactedErrorMessage(error);
         logger.error(
-          `Failed to prepare isolated API handler ${projectModuleLabel(modulePath, projectDir)}:`,
+          `Failed to prepare isolated ${label} ${projectModuleLabel(modulePath, projectDir)}:`,
           { reason: errorMsg },
         );
         throw toError(
           createError({
             type: "api",
-            message: `Failed to prepare isolated API handler: ${errorMsg}`,
+            message: `Failed to prepare isolated ${label}: ${errorMsg}`,
           }),
         );
       }
@@ -1530,6 +1553,100 @@ function createRouteRuntimeShimPlugin(contents: string): Plugin {
   };
 }
 
+const INERT_REACT_NAMESPACE = "vf-inert-react";
+
+/**
+ * Stylesheets and static assets a page or layout may import for rendering.
+ * A data module never renders, so these resolve to the inert stub instead of
+ * being parsed as JavaScript.
+ */
+const INERT_COMPONENT_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
+  "css",
+  "scss",
+  "sass",
+  "less",
+  "styl",
+  "pcss",
+  "svg",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "avif",
+  "ico",
+  "bmp",
+  "tif",
+  "tiff",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+  "mp4",
+  "webm",
+  "mov",
+  "mp3",
+  "wav",
+  "ogg",
+  "pdf",
+  "txt",
+  "yml",
+  "yaml",
+  "csv",
+]);
+
+function isInertComponentAsset(specifier: string): boolean {
+  const queryIndex = specifier.indexOf("?");
+  const path = queryIndex === -1 ? specifier : specifier.slice(0, queryIndex);
+  const dot = path.lastIndexOf(".");
+  return dot !== -1 && INERT_COMPONENT_ASSET_EXTENSIONS.has(path.slice(dot + 1).toLowerCase());
+}
+
+/**
+ * Any export of the stub is a callable, constructible no-op returning the
+ * stub, so module-scope React calls (`createContext`, `memo`, JSX) evaluate.
+ * `then` is absent so awaiting a value never hangs. It is CommonJS, so any
+ * named import binds without the stub listing React's exports: esbuild's ESM
+ * interop object inherits from the module's prototype, which is the stub.
+ */
+const INERT_REACT_SOURCE = `
+const inert = new Proxy(function () {}, {
+  get(_target, key) {
+    if (key === "then" || key === "__esModule") return undefined;
+    if (key === Symbol.toPrimitive) return () => "";
+    return inert;
+  },
+  getPrototypeOf() { return inert; },
+  apply() { return inert; },
+  construct() { return inert; },
+});
+module.exports = inert;
+`;
+
+function createInertComponentImportsPlugin(): Plugin {
+  return {
+    name: "vf-inert-component-imports",
+    setup(build) {
+      build.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, (args) => ({
+        path: args.path,
+        namespace: INERT_REACT_NAMESPACE,
+      }));
+      build.onResolve(
+        { filter: /\.[A-Za-z0-9]+(?:\?.*)?$/ },
+        (args) =>
+          isInertComponentAsset(args.path)
+            ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
+            : undefined,
+      );
+      build.onLoad(
+        { filter: /.*/, namespace: INERT_REACT_NAMESPACE },
+        () => ({ contents: INERT_REACT_SOURCE, loader: "js" }),
+      );
+    },
+  };
+}
+
 const NATIVE_COMMONJS_NAMESPACE = "vf-native-cjs";
 
 /**
@@ -2041,6 +2158,11 @@ function buildTranspiledModuleSource(options: {
   resolvedDecoratorOptions?: TypeScriptDecoratorOptions;
   allowHostTypeScriptConfigReads: boolean;
   frameworkLinkage: FrameworkLinkage;
+  /**
+   * Resolve React, stylesheets and static assets to an inert stub (worker
+   * data modules only, which never render).
+   */
+  inertComponentImports?: boolean;
 }): Promise<string> {
   const {
     modulePath,
@@ -2051,6 +2173,7 @@ function buildTranspiledModuleSource(options: {
     resolvedDecoratorOptions,
     allowHostTypeScriptConfigReads,
     frameworkLinkage,
+    inertComponentImports = false,
   } = options;
   return withSpan(
     "api.buildTranspiledModuleSource",
@@ -2211,6 +2334,7 @@ function buildTranspiledModuleSource(options: {
           sourcefile: resolvedPath,
         },
         plugins: [
+          ...(inertComponentImports ? [createInertComponentImportsPlugin()] : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({

@@ -16,6 +16,8 @@ import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
 import type {
+  DataFunctionKind,
+  DataFunctionSelection,
   ExecuteAppRouteRequest,
   ExecutePagesRouteRequest,
   FetchDataRequest,
@@ -2144,9 +2146,22 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         "context",
         "sourceIntegrationPolicy",
       ],
-      ["projectEnv"],
+      ["projectEnv", "module", "select"],
       "payload",
     );
+    const moduleField = readOptionalDataProperty(request, "module");
+    const selectField = readOptionalDataProperty(request, "select");
+    let select: DataFunctionSelection | undefined;
+    if (selectField.present) {
+      if (
+        selectField.value !== "server-preferred" &&
+        selectField.value !== "static-preferred" &&
+        selectField.value !== "static-only"
+      ) {
+        return invalidWorkerRequest("select");
+      }
+      select = selectField.value;
+    }
     return {
       type,
       id: requireString(
@@ -2161,6 +2176,8 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         MAX_WORKER_PATH_CHARS,
         false,
       ),
+      ...(moduleField.present ? { module: snapshotPreparedWorkerModule(moduleField.value) } : {}),
+      ...(select ? { select } : {}),
       context: snapshotDataContext(readDataProperty(request, "context")),
       sourceIntegrationPolicy,
       projectEnv: snapshotProjectEnv(
@@ -2604,6 +2621,11 @@ interface PreparedModuleLoadOptions {
   logicalModuleId: string;
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   projectEnv?: Record<string, string>;
+  /**
+   * Validate the evaluated module as an API route (default). Page modules
+   * prepared for data fetching export components, not route handlers.
+   */
+  kind?: "route" | "page";
 }
 
 /**
@@ -2636,7 +2658,8 @@ export async function loadPreparedModule(
 
   const logicalModuleHash = await sha256Hex(encodeUtf8(logicalModuleId));
   const semanticContextHash = await sha256Hex(encodeUtf8(semanticIdentity));
-  const cacheKey = `${logicalModuleHash}:${semanticContextHash}:${prepared.sha256}`;
+  const cacheKey = `${options.kind ?? "route"}:${logicalModuleHash}:${semanticContextHash}:` +
+    prepared.sha256;
   const cached = apply(mapGet, preparedModuleCache, [cacheKey]) as
     | Promise<Record<string, unknown>>
     | undefined;
@@ -2649,7 +2672,7 @@ export async function loadPreparedModule(
   const pending = (async () => {
     try {
       const module = await import(moduleUrl) as Record<string, unknown>;
-      return validatePreparedRouteModule(module);
+      return options.kind === "page" ? module : validatePreparedRouteModule(module);
     } catch (error) {
       throw wrapPreparedModuleFailure(error, prepared.sha256);
     }
@@ -2790,23 +2813,75 @@ async function runServerData(
   }
 }
 
-async function handleFetchData(req: FetchDataRequest): Promise<SerializedDataResult> {
+type DataFunction = (ctx: unknown) => unknown;
+
+/** Digest of the prepared module a request carried, if any. */
+function preparedModuleDigest(request: WorkerRequest): string | undefined {
+  switch (request.type) {
+    case "execute-app-route":
+    case "execute-pages-route":
+    case "inspect-api-route-methods":
+      return request.module.sha256;
+    case "fetch-data":
+      return request.module?.sha256;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Pick the data function exactly as the host's `DataFetcher.fetchData` does.
+ * The legacy wire shape (no `select`) only ever called `getServerData`.
+ */
+function selectDataFunction(
+  mod: Record<string, unknown>,
+  select: DataFunctionSelection | undefined,
+): { kind: DataFunctionKind; fn: DataFunction | null } {
+  const server = typeof mod.getServerData === "function" ? mod.getServerData as DataFunction : null;
+  const staticFn = typeof mod.getStaticData === "function"
+    ? mod.getStaticData as DataFunction
+    : null;
+  if (select === undefined) {
+    return server ? { kind: "server", fn: server } : { kind: "none", fn: null };
+  }
+  if (select === "static-only") {
+    return staticFn ? { kind: "static", fn: staticFn } : { kind: "none", fn: null };
+  }
+  const preferServer = select === "server-preferred" || !staticFn;
+  if (preferServer && server) return { kind: "server", fn: server };
+  if (staticFn) return { kind: "static", fn: staticFn };
+  return { kind: "none", fn: null };
+}
+
+async function handleFetchData(
+  req: FetchDataRequest,
+): Promise<{ result: SerializedDataResult; fetcher: DataFunctionKind }> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
-      const mod = await loadModule(req.modulePath);
-      const getServerData = mod.getServerData as
-        | ((ctx: unknown) => unknown | Promise<unknown>)
-        | undefined;
-
-      if (typeof getServerData !== "function") {
-        return { props: {} };
-      }
+      const mod = req.module
+        ? await loadPreparedModule(req.module, {
+          logicalModuleId: req.modulePath,
+          sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+          projectEnv: req.projectEnv,
+          kind: "page",
+        })
+        : await loadModule(req.modulePath);
+      const selected = selectDataFunction(mod, req.select);
+      if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
 
       const context = deserializeDataContext(req.context);
-      return snapshotDataResultForBoundary(
-        await runServerData(getServerData, context),
-      );
+      // As on the host, getStaticData sees only params and url: its result is
+      // cached and shared, so it must not depend on one request.
+      const dataContext = selected.kind === "static"
+        ? { params: context.params, url: context.url }
+        : context;
+      return {
+        result: snapshotDataResultForBoundary(
+          await runServerData(selected.fn, dataContext),
+        ),
+        fetcher: selected.kind,
+      };
     },
   );
 }
@@ -3325,7 +3400,8 @@ async function processWorkerRequest(
       const response: WorkerDataResultResponse = {
         type: "data-result",
         id: request.id,
-        result: dataResult,
+        result: dataResult.result,
+        ...(request.select ? { fetcher: dataResult.fetcher } : {}),
       };
       sendControlMessage(response);
       return;
@@ -3365,11 +3441,7 @@ async function processWorkerRequest(
       return;
     }
 
-    const dataModuleDigest = request.type === "execute-app-route" ||
-        request.type === "execute-pages-route" ||
-        request.type === "inspect-api-route-methods"
-      ? request.module.sha256
-      : undefined;
+    const dataModuleDigest = preparedModuleDigest(request);
     const preparedFailure = preparedModuleFailureCause(error);
     const errorResponse: WorkerErrorResponse = {
       type: "error",

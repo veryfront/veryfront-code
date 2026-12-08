@@ -442,6 +442,19 @@ genuinely external or dedicated isolated project runtime. Raw-path server-data
 modules are local-only; remote data and renderer-backed module endpoints return
 503 before resolving project modules.
 
+With `WORKER_ISOLATION_DATA=1`, page and layout data modules never load in the
+host realm. The host builds each module without evaluating it, using the
+builder and import policy of isolated API routes, with one difference: React
+resolves to an inert stub, because the worker calls data functions and never
+renders a component. The project worker imports the module and picks
+`getServerData` or `getStaticData` exactly as the host would. One
+`DATA_FETCH_TIMEOUT_MS` deadline covers every data module of a request; when it
+passes, the worker running the fetch is terminated rather than left to the
+pool's longer request timeout. A module the worker cannot build or run fails
+the request; there is no host fallback. The data circuit breaker is keyed by
+the host-owned project scope, so one project's failing data functions cannot
+open it for another project.
+
 Shared-runtime CORS preflights never
 import route modules to discover methods, and component-snippet requests fail
 before source reads or compilation. Shared markdown previews likewise stop
@@ -530,14 +543,17 @@ isolation:
 published agents run in the shared process, as project agents already do there
 under the execution override.
 
-`WORKER_ISOLATION_SSR=1` additionally requires explicit registration of an
-`IsolatedSsrRendererProvider`. The provider supplies a local, offline renderer
-bundle through the isolated-SSR contract. Core does not import React, and there
-is no host-rendering or remote-import fallback. The current HTTP renderer does
-not yet produce a generation-owned isolated page and layout graph, so remote
-SSR and server-executing RSC endpoints return `503 Service Unavailable` before
-resolving a renderer. API and data workers do not resolve or receive the
-renderer contract.
+Page rendering in a project worker is not available yet. `WORKER_ISOLATION_SSR=1`
+therefore fails closed: page data runs in the project worker as with
+`WORKER_ISOLATION_DATA=1`, and every page render, including a custom 404 or
+error page, is refused with the typed `project-execution-unavailable` 503
+before any page module is resolved (`rendering/ssr-isolation-gate.ts`). Flag
+resolution logs this at startup. Rendering in a worker will additionally
+require explicit registration of an `IsolatedSsrRendererProvider`, which
+supplies a local, offline renderer bundle through the isolated-SSR contract.
+Core does not import React, and there is no host-rendering or remote-import
+fallback. API and data workers do not resolve or receive the renderer
+contract.
 
 Deno Workers share the host process. Worker retirement is lifecycle hygiene,
 not a hard per-worker memory or CPU boundary. They are therefore limited to

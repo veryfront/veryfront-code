@@ -942,6 +942,187 @@ export default function Home() {
     );
   });
 
+  // Tenant isolation across projects served by one process. Each project's
+  // page reports the realm its data function ran in, so a run also proves the
+  // module never ran on the host.
+  const ISOLATION_BUSY_MS = 2_500;
+
+  function isolationProjectPage(name: string, busyData: boolean, busyRender: boolean): string {
+    return `
+export async function getServerData() {
+  ${busyData ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
+  let realm = "host";
+  try {
+    Deno.statSync("/");
+  } catch {
+    realm = "worker";
+  }
+  return { props: { realm } };
+}
+
+export default function Page({ realm }: { realm: string }) {
+  ${busyRender ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
+  return <div id="out">${name} data realm: {realm}</div>;
+}
+`;
+  }
+
+  /** Two projects under one served root, addressed by `<slug>.localhost`. */
+  async function createTwoProjectRoot(busyRender: boolean): Promise<string> {
+    const root = await Deno.makeTempDir({ prefix: "vf-e2e-two-projects-" });
+    for (const [name, busy] of [["project-a", true], ["project-b", false]] as const) {
+      const dir = join(root, "projects", name);
+      await Deno.mkdir(join(dir, "pages"), { recursive: true });
+      await Deno.writeTextFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name,
+          type: "module",
+          dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" },
+        }),
+      );
+      await Deno.writeTextFile(
+        join(dir, "veryfront.config.ts"),
+        `export default { fs: { type: "local" } };`,
+      );
+      await Deno.writeTextFile(
+        join(dir, "pages", "index.tsx"),
+        isolationProjectPage(name, busy, busy && busyRender),
+      );
+    }
+    return root;
+  }
+
+  /**
+   * GET a project page by Host header (fetch drops a Host override). A session
+   * cookie keeps the render cache out of the measurement.
+   */
+  async function requestProjectPage(
+    port: number,
+    project: string,
+  ): Promise<{ status: number; body: string; ms: number }> {
+    const start = performance.now();
+    const conn = await Deno.connect({ hostname: "127.0.0.1", port });
+    try {
+      const request = `GET / HTTP/1.1\r\nHost: ${project}.localhost:${port}\r\n` +
+        "Cookie: session=isolation-e2e\r\nConnection: close\r\n\r\n";
+      const payload = new TextEncoder().encode(request);
+      for (let written = 0; written < payload.length;) {
+        written += await conn.write(payload.subarray(written));
+      }
+      const chunks: Uint8Array[] = [];
+      const buffer = new Uint8Array(65_536);
+      while (true) {
+        const read = await conn.read(buffer);
+        if (read === null) break;
+        chunks.push(buffer.slice(0, read));
+      }
+      const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      const raw = new TextDecoder().decode(bytes);
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(raw)?.[1] ?? 0);
+      const separator = raw.indexOf("\r\n\r\n");
+      return {
+        status,
+        body: separator === -1 ? "" : stripReactSSRMarkers(raw.slice(separator + 4)),
+        ms: performance.now() - start,
+      };
+    } finally {
+      try {
+        conn.close();
+      } catch {
+        // already closed by the server
+      }
+    }
+  }
+
+  /**
+   * Request project B repeatedly while project A's request is in flight and
+   * return A's response with B's worst latency over that window.
+   */
+  async function measureWhileProjectABusy(port: number): Promise<{
+    a: { status: number; body: string; ms: number };
+    b: { status: number; body: string; ms: number };
+    worstBMs: number;
+  }> {
+    const aRequest = requestProjectPage(port, "project-a");
+    // Let project A's request reach its busy loop.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    let worstBMs = 0;
+    let b: Awaited<ReturnType<typeof requestProjectPage>>;
+    const windowEnd = performance.now() + ISOLATION_BUSY_MS - 800;
+    do {
+      b = await requestProjectPage(port, "project-b");
+      worstBMs = Math.max(worstBMs, b.ms);
+    } while (performance.now() < windowEnd);
+    return { a: await aRequest, b, worstBMs };
+  }
+
+  it("serves another project promptly while one project's page data spins in its worker", async () => {
+    const root = await createTwoProjectRoot(false);
+    await withServer(
+      root,
+      async (server) => {
+        const logs = () => server.logs.join("").slice(-16000);
+        // Build both projects once, so the measurement is request handling.
+        for (const project of ["project-a", "project-b"]) {
+          const warm = await requestProjectPage(server.port, project);
+          assertEquals(warm.status, 200, `warm-up of ${project} failed\n${warm.body}\n${logs()}`);
+        }
+
+        const { a, b, worstBMs } = await measureWhileProjectABusy(server.port);
+
+        assertEquals(a.status, 200, `project A failed\n${a.body}\n${logs()}`);
+        assertStringIncludes(a.body, "project-a data realm: worker");
+        assertEquals(b.status, 200, `project B failed\n${b.body}\n${logs()}`);
+        assertStringIncludes(b.body, "project-b data realm: worker");
+        assert(a.ms >= ISOLATION_BUSY_MS, `project A did not spin (${Math.round(a.ms)}ms)`);
+        console.log(
+          `[isolation-e2e] data: project A ${Math.round(a.ms)}ms, ` +
+            `project B worst ${Math.round(worstBMs)}ms while A was busy`,
+        );
+        assert(
+          worstBMs < 750,
+          `project B took ${
+            Math.round(worstBMs)
+          }ms while project A's data function spun\n${logs()}`,
+        );
+      },
+      "production",
+      { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_DATA: "1" },
+    );
+  });
+
+  it("refuses project page renders instead of running them on the host under SSR isolation", async () => {
+    const root = await createTwoProjectRoot(true);
+    await withServer(
+      root,
+      async (server) => {
+        const logs = () => server.logs.join("").slice(-16000);
+        const { a, b, worstBMs } = await measureWhileProjectABusy(server.port);
+
+        // Isolated page rendering is not available yet: the request fails
+        // closed with a typed 503 and project A's render loop never starts.
+        for (const response of [a, b]) {
+          assertEquals(response.status, 503, `expected a fail-closed 503\n${response.body}`);
+          assertStringIncludes(response.body, "WORKER_ISOLATION_SSR");
+        }
+        assert(a.ms < 750, `project A's refusal took ${Math.round(a.ms)}ms\n${logs()}`);
+        assert(worstBMs < 750, `project B took ${Math.round(worstBMs)}ms\n${logs()}`);
+      },
+      "production",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        WORKER_ISOLATION_SSR: "1",
+      },
+    );
+  });
+
   it("should drain an active SSE response before production serve exits on SIGTERM", async () => {
     const projectDir = await createTestProject(
       "sigterm-drain-test",

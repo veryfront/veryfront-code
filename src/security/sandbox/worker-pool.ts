@@ -237,9 +237,27 @@ interface QueuedAdmission {
   settled: boolean;
   /** Set when the key's scope is evicted while this request waits. */
   retireAfterAdmission: boolean;
+  /** Detaches the caller's cancellation listener once settled. */
+  detachAbort?: () => void;
 }
 
 type ResolvedWorkerPoolConfig = Required<WorkerPoolConfig> & WorkerPoolLimitConfig;
+
+/** The error a cancelled request rejects with. */
+function abortReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error(String(reason));
+}
+
+/** Per-call options for {@link WorkerPool.execute}. */
+export interface WorkerExecuteOptions {
+  /**
+   * Cancels the request. A queued request leaves the queue and is never
+   * admitted; an admitted one has its worker terminated. Either way the call
+   * rejects with the signal's reason.
+   */
+  signal?: AbortSignal;
+}
 
 /** @internal Construction seam for deterministic lifecycle tests. */
 export interface WorkerPoolDependencies {
@@ -526,7 +544,8 @@ function captureIsolatedSsrRendererAdmission(value: unknown): IsolatedSsrRendere
 function isPreparedApiRequest(request: WorkerRequest): boolean {
   return request.type === "execute-app-route" ||
     request.type === "execute-pages-route" ||
-    request.type === "inspect-api-route-methods";
+    request.type === "inspect-api-route-methods" ||
+    (request.type === "fetch-data" && request.module !== undefined);
 }
 
 export class WorkerPool {
@@ -784,9 +803,12 @@ export class WorkerPool {
     projectId: string,
     readPaths: string[],
     request: WorkerRequest,
+    options: WorkerExecuteOptions = {},
   ): Promise<WorkerResponse> {
+    const { signal } = options;
     try {
       this.validateRequestModulePaths(readPaths, request);
+      signal?.throwIfAborted();
     } catch (error) {
       return Promise.reject(error);
     }
@@ -821,7 +843,13 @@ export class WorkerPool {
 
           let entry: PoolEntry;
           try {
-            const admitted = this.acquire(projectId, admittedReadPaths, renderer, projectKey);
+            const admitted = this.acquire(
+              projectId,
+              admittedReadPaths,
+              renderer,
+              projectKey,
+              signal,
+            );
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
@@ -840,7 +868,15 @@ export class WorkerPool {
           }
 
           let response: WorkerResponse;
+          // A cancelled request stops the worker running it: this entry
+          // serves one request at a time, so no other request is affected.
+          const admittedEntry = entry;
+          const onAbort = () => {
+            if (signal) this.abortAdmitted(projectId, admittedEntry, abortReason(signal));
+          };
           try {
+            signal?.throwIfAborted();
+            signal?.addEventListener("abort", onAbort, { once: true });
             response = await this.runAdmitted(
               projectId,
               entry,
@@ -850,6 +886,7 @@ export class WorkerPool {
               this.markPreparedModuleCapacityReached(projectId, entry);
             }
           } finally {
+            signal?.removeEventListener("abort", onAbort);
             this.completeRequest(projectId, entry);
           }
 
@@ -1411,6 +1448,7 @@ export class WorkerPool {
     readPaths: string[],
     renderer: IsolatedSsrRendererAdmission | undefined,
     projectKey: string,
+    signal?: AbortSignal,
   ): PoolEntry | Promise<PoolEntry> {
     let waitReason: Error;
     try {
@@ -1465,6 +1503,16 @@ export class WorkerPool {
           ),
         );
       }, this.config.queueTimeoutMs);
+      // A cancelled request leaves the queue and is never admitted.
+      if (signal) {
+        const onAbort = () => {
+          if (queued.settled) return;
+          this.settleQueued(queued);
+          reject(abortReason(signal));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        queued.detachAbort = () => signal.removeEventListener("abort", onAbort);
+      }
       this.queue.push(queued);
     });
   }
@@ -1481,6 +1529,7 @@ export class WorkerPool {
   private settleQueued(queued: QueuedAdmission): void {
     if (queued.settled) return;
     queued.settled = true;
+    queued.detachAbort?.();
     if (queued.timer !== undefined) clearTimeout(queued.timer);
     const index = this.queue.indexOf(queued);
     if (index !== -1) this.queue.splice(index, 1);
@@ -1565,6 +1614,19 @@ export class WorkerPool {
     if (this.pool.get(projectId) === entry && !entry.retirementRequested) {
       entry.retirementRequested = true;
       entry.retirementReason = error.reason;
+    }
+    void this.terminateEntry(entry);
+    this.tryFinalizeRetirement(projectId, entry);
+  }
+
+  /** Stop the worker running an admitted request whose caller cancelled it. */
+  private abortAdmitted(projectId: string, entry: PoolEntry, reason: Error): void {
+    if (entry.limitBreach || this.isTerminal(entry)) return;
+    logger.warn("Worker terminated because its request was cancelled");
+    entry.breached.reject(reason);
+    if (this.pool.get(projectId) === entry && !entry.retirementRequested) {
+      entry.retirementRequested = true;
+      entry.retirementReason = "request_cancelled";
     }
     void this.terminateEntry(entry);
     this.tryFinalizeRetirement(projectId, entry);
@@ -1954,6 +2016,15 @@ function resolveFlags(): void {
       workerIsolationSsr: _ssrIsolation,
       apiPreparationSupported: preparationSupported,
     });
+  }
+
+  if (_ssrIsolation) {
+    // Say at startup what the flag does today, so nobody reads it as
+    // "pages render in workers": data runs isolated, page renders are refused.
+    logger.error(
+      "WORKER_ISOLATION_SSR is set: page data runs in project workers and every project page render fails closed with 503, because page rendering in a project worker is not available yet",
+      { flag: "WORKER_ISOLATION_SSR", requested: true, effective: true },
+    );
   }
 
   if (apiRequested && !preparationSupported) {
