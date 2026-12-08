@@ -1932,8 +1932,10 @@ jobs:
           done
           cp scripts/install.sh dist/public-release/
 
+      # Every RC release carries the core tarball and its provenance record,
+      # whether or not npm also has the core: downstream framework pins install
+      # the core from these release assets.
       - name: Download tested npm compatibility artifact for core release assets
-        if: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -1941,8 +1943,7 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Prepare core release assets while npm publication is suspended
-        if: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
+      - name: Prepare core release assets
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -2145,6 +2146,10 @@ jobs:
           done
           cp scripts/install.sh dist/public-release/
           cp scripts/install.ps1 dist/public-release/
+          # The stable release carries the core tarball and its provenance
+          # record as well as npm: framework pins install the core from them.
+          NPM_PACK_DIR="${GITHUB_WORKSPACE}/dist/npm-compatibility" \
+            scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release
           (cd dist/public-release && sha256sum veryfront-* install.sh install.ps1 > SHA256SUMS)
 
       - name: Upload public release assets
@@ -2185,6 +2190,35 @@ jobs:
         with:
           name: public-release-${{ github.sha }}
           path: public-release-assets
+
+      # Every release, RC or stable, must carry the core tarball and its
+      # provenance record whatever the npm core mode: framework pins install
+      # the core from them. Refuse to publish a release without both.
+      - name: Require core release assets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GIT_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tarball="public-release-assets/veryfront-${VERSION}.tgz"
+          provenance="public-release-assets/veryfront-${VERSION}.npm-provenance.json"
+          for asset in "$tarball" "$provenance"; do
+            if [ ! -s "$asset" ]; then
+              echo "::error::Release asset ${asset##*/} is missing; refusing to publish v${VERSION}."
+              exit 1
+            fi
+          done
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          if ! jq -e --arg version "$VERSION" --arg integrity "$integrity" --arg git_head "$GIT_HEAD" '
+            type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
+            and .schema_version == 1
+            and .package == {name: "veryfront", version: $version, integrity: $integrity}
+            and .git_head == $git_head
+            and .repository == "https://github.com/veryfront/veryfront-code"
+          ' "$provenance" > /dev/null; then
+            echo "::error::Release asset ${provenance##*/} does not describe ${tarball##*/}; refusing to publish v${VERSION}."
+            exit 1
+          fi
 
       - name: Create release GitHub App token
         id: release-app-token
@@ -2508,7 +2542,8 @@ jobs:
           set -euo pipefail
           probe_dir="$(mktemp -d)"
           trap 'rm -rf "$probe_dir"' EXIT
-          for asset in veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64; do
+          for asset in veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64 \
+            "veryfront-${VERSION}.tgz" "veryfront-${VERSION}.npm-provenance.json"; do
             test -s "public-release-assets/$asset"
             curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
               --proto '=https' --proto-redir '=https' \
