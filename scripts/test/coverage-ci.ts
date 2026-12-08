@@ -357,7 +357,7 @@ export function mergeLcovReports(reports: string[]): string {
       // intentionally dropped. Deno derives block ids from V8 function
       // indexes, which can differ between otherwise equivalent reports. If
       // every report has the same block shape on a line but the ids differ,
-      // use each block's source-order ordinal so Sonar sees one stable
+      // use each block's source-order ordinal so coverage tools see one stable
       // condition set. If a report omits a block or the branch shapes
       // differ, ordinals would not line up, so the emitted ids are kept.
       const match = /^BRDA:(\d+),(\d+),(\d+),(\d+|-)\s*$/.exec(line);

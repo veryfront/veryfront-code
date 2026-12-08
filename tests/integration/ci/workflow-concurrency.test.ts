@@ -26,7 +26,6 @@ const WORKFLOWS = [
   "codeql.yml",
   "framework-performance.yml",
   "security-audit.yml",
-  "sonar-retry-contract.yml",
 ];
 
 function asRecord(value: unknown, context: string): Record<string, unknown> {

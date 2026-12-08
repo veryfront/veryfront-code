@@ -371,7 +371,6 @@ describe("public runner pool workflow", () => {
 // Update these lists whenever either changes.
 const RULESET_REQUIRED_CONTEXTS = [
   "Automated review",
-  "SonarQube Cloud quality gate",
   "ci (format)",
   "ci (lint)",
   "ci (typecheck)",
@@ -396,7 +395,6 @@ const REQUIRED_STATUS_CONTEXTS = ["Automated review"];
 // these must stay a plain job in its workflow.
 const REQUIRED_JOB_CONTEXTS = [
   "Analyze",
-  "SonarQube Cloud quality gate",
   "ci (format)",
   "ci (lint)",
   "ci (typecheck)",
@@ -444,10 +442,10 @@ describe("required status contexts", () => {
   it("covers every ruleset, branch protection and documented quality gate context", async () => {
     const documented = new Set(
       (await Deno.readTextFile(new URL("../../../.github/QUALITY_GATES.md", import.meta.url)))
-        .match(/`(?:quality gate \([a-z]+\)|SonarQube Cloud quality gate)`/g)
+        .match(/`quality gate \([a-z]+\)`/g)
         ?.map((context) => context.slice(1, -1)),
     );
-    assert(documented.size >= 4, "QUALITY_GATES.md must name the stable gate checks");
+    assert(documented.size >= 3, "QUALITY_GATES.md must name the stable gate checks");
     for (
       const context of [
         ...RULESET_REQUIRED_CONTEXTS,

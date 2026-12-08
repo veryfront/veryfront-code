@@ -325,6 +325,39 @@ deno task test:coverage
 deno task coverage:report
 ```
 
+### Static analysis (`qlty check`)
+
+The `qlty check` CI job runs the linters pinned in `.qlty/qlty.toml` on every
+pull request and merge queue run, and `quality gate (merge)` requires it. It
+fails only on findings in lines your change adds or edits. Findings that were
+already on `main` do not block a merge; `.qlty/baseline.json` records how many
+there were when the gate started.
+
+| Tool         | Checks                                              |
+| ------------ | --------------------------------------------------- |
+| oxlint       | TypeScript and JavaScript correctness               |
+| radarlint-js | TypeScript and JavaScript bugs, smells and security |
+| actionlint   | GitHub Actions workflow syntax and expressions      |
+| zizmor       | GitHub Actions security                             |
+| shellcheck   | Shell scripts                                       |
+| gitleaks     | Credentials in new lines                            |
+
+To run it locally, install the [qlty CLI](https://github.com/qltysh/qlty/releases)
+at the version `scripts/ci/install-qlty.sh` pins, commit your change, and run:
+
+```bash
+git fetch origin main
+qlty check --upstream origin/main
+```
+
+The first run downloads the pinned tools and takes a few minutes.
+
+Fix a finding when you can. Suppress it only when the rule cannot see what
+makes the code safe, and say what that is in the comment: `// NOSONAR: reason`
+for radarlint-js, `// oxlint-disable-next-line rule-name -- reason` for oxlint,
+or a `[[triage]]` block with `match.rules`, `match.file_patterns` and
+`set.ignored = true` in `.qlty/qlty.toml` for one rule in one file.
+
 ## Pull Request Process
 
 ### Before Submitting
