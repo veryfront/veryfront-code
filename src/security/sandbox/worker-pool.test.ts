@@ -1722,6 +1722,30 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals((await queuedA).type, "result");
   });
 
+  it("admits a queued request when a health check releases the only slot", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 1,
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 1_000,
+    });
+    pool = controlled.pool;
+    pool.getOrCreateWorker("project-a", ["/tmp"]);
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const ping = deferred<boolean>();
+    workerA.healthCheckResult = ping.promise;
+    const health = runHealthCheck(pool);
+
+    const queued = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
+    assertEquals(await settled(queued), "pending");
+
+    ping.resolve(true);
+    await health;
+    await waitForWorkerGeneration(controlled.workers, "project-b", 1);
+    assertEquals(workerA.terminateCalls, 1);
+    latestWorker(controlled.workers, "project-b").complete("b-1");
+    assertEquals((await queued).type, "result");
+  });
+
   it("times out a queued request with the typed error", async () => {
     const controlled = createControlledPool({
       maxQueuedRequestsPerProject: 1,

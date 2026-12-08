@@ -1745,6 +1745,8 @@ export class WorkerPool {
         healthy = false;
       } finally {
         entry.healthCheckInFlight = false;
+        // The ping kept this worker busy; a queued admission may now evict it.
+        this.pumpQueue();
       }
 
       // The await above may span eviction and re-creation of this project key.
