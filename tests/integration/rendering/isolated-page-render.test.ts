@@ -106,7 +106,7 @@ function percentile(values: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!;
 }
 
-describe("isolated page rendering", { sanitizeResources: false, sanitizeOps: false }, () => {
+describe("isolated page rendering", () => {
   afterEach(async () => {
     for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
     await __resetPoolForTests();
