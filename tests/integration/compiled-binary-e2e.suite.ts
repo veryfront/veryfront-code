@@ -1053,7 +1053,7 @@ export default function Page({ realm }: { realm: string }) {
     // Let project A's request reach its busy loop.
     await new Promise((resolve) => setTimeout(resolve, 300));
     let worstBMs = 0;
-    let b = await requestProjectPage(port, "project-b");
+    let b: Awaited<ReturnType<typeof requestProjectPage>>;
     const windowEnd = performance.now() + ISOLATION_BUSY_MS - 800;
     do {
       b = await requestProjectPage(port, "project-b");
