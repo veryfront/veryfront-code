@@ -9,7 +9,7 @@ dispatched. Jobs that need the target job (the registry gate, current release
 record, framework pin dispatch, platform component and Homebrew jobs) may still
 be waiting, but only if they never ran a step. A job waiting for environment
 approval is never recovered. Stable releases stay manual. The existing RC tag,
-Sonar, environment, and dispatch checks run unchanged. API errors never
+merged coverage, environment, and dispatch checks run unchanged. API errors never
 authorize recovery. A failed inspection is reported while the scan continues
 with other runs; any error fails the watchdog after writing its summary. A
 queued job must have no execution steps, because GitHub can populate

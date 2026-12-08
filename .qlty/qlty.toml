@@ -1,0 +1,116 @@
+config_version = "0"
+
+exclude_patterns = [
+  "**/node_modules/**",
+  "**/vendor/**",
+  "coverage-profiles/**",
+  # Build output written by `deno task generate` and
+  # scripts/build/generate-integrations-module.ts.
+  "**/*.generated.ts",
+  "**/*.generated.js",
+  "src/integrations/_data.ts",
+  "src/integrations/_tool_summaries.ts",
+  "templates/manifest.json",
+]
+
+test_patterns = [
+  "tests/**",
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/*.bench.ts",
+  "**/*test-helpers.*",
+  "**/*.fixture.*",
+  "**/*.mock.*",
+  "**/__fixtures__/**",
+  "**/fixtures/**",
+  "**/testing/**",
+]
+
+[smells]
+mode = "comment"
+
+[[source]]
+name = "default"
+default = true
+
+[[plugin]]
+name = "oxc"
+version = "1.76.0"
+
+[[plugin]]
+name = "radarlint-js"
+version = "2.0.0"
+
+[[plugin]]
+name = "actionlint"
+version = "1.7.12"
+
+[[plugin]]
+name = "zizmor"
+version = "1.32.0"
+
+[[plugin]]
+name = "shellcheck"
+version = "0.11.0"
+
+[[plugin]]
+name = "gitleaks"
+version = "8.29.1"
+
+# zizmor asks for the newer `$/` spelling of local action paths. The workflow
+# contract tests pin the `./.github/actions/...` spelling, so every new local
+# action step would fail the gate.
+[[triage]]
+match.rules = ["zizmor:zizmor/self-repository"]
+set.ignored = true
+
+# radarlint-js runs without Deno's import map, so imports such as
+# `#veryfront/...` have no types. S4325 then reports most type assertions as
+# unnecessary.
+[[triage]]
+match.rules = ["radarlint-js:typescript:S4325"]
+set.ignored = true
+
+# Security-sensitive code walks arrays by index on purpose: project code can
+# replace Array.prototype[Symbol.iterator], which a for-of loop would call.
+[[triage]]
+match.rules = ["radarlint-js:typescript:S4138"]
+set.ignored = true
+
+# `void promise` marks a promise whose result is deliberately not awaited, and
+# Deno's lint rules expect it.
+[[triage]]
+match.rules = ["radarlint-js:typescript:S3735"]
+set.ignored = true
+
+# Carried over from the NOSONAR S7739 markers in these files: each `then` is an
+# intentional Promise override or PromiseLike fixture, not an accidental
+# thenable. radarlint-js honours the markers; oxlint reports the same rule.
+[[triage]]
+match.rules = ["oxc:unicorn(no-thenable)"]
+match.file_patterns = [
+  "src/agent/middleware/chain.ts",
+  "src/security/private-promise.ts",
+  "tests/integration/agent/executor-runtime-private-lifecycle.test.ts",
+  "tests/integration/agent/fixtures/native-body-package-probe.mjs",
+  "tests/integration/agent/private-promise-intrinsics.test.ts",
+]
+set.ignored = true
+
+# Tests nest describe/it callbacks, poison built-in prototypes on purpose to
+# prove hardening, and sort plain string lists. These three rules account for
+# most findings in test files and none of them is a defect there.
+[[triage]]
+match.rules = [
+  "radarlint-js:typescript:S2004",
+  "radarlint-js:typescript:S6643",
+  "radarlint-js:typescript:S2871",
+]
+match.file_patterns = [
+  "tests/**",
+  "**/*.test.*",
+  "**/*test-helpers.*",
+  "**/fixtures/**",
+  "**/__fixtures__/**",
+]
+set.ignored = true
