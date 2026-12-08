@@ -7,6 +7,7 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import type { FileInfo } from "#veryfront/platform/adapters/base.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
@@ -115,7 +116,8 @@ describe("external-import-rewriter", () => {
     });
   });
 
-  describe("compiled-binary framework linkage", () => {
+  // `deno compile` binaries only: other runtimes never take the compiled branch.
+  (isDeno ? describe : describe.skip)("compiled-binary framework linkage", () => {
     const routeSource = [
       `import { agent } from "veryfront/agent";`,
       `import * as root from "veryfront";`,
