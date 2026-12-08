@@ -164,15 +164,20 @@ deno init --npm veryfront
 The canonical package is the `veryfront-<VERSION>.tgz` asset on the
 [GitHub release](https://github.com/veryfront/veryfront/releases). npm is a
 mirror of that tarball. Install the standalone binary below when you do not
-want to use npm. Use the npm mirror when you want the package in a Node.js,
-Deno, or Bun project and the registry has that version.
+want to use npm. Use the npm commands when you want the package in a Node.js,
+Deno, or Bun project. If `npm view veryfront@<VERSION> version` does not print
+that version, install the release tarball:
+
+```bash
+npm install https://github.com/veryfront/veryfront/releases/download/v<VERSION>/veryfront-<VERSION>.tgz
+```
 
 Install the CLI globally when you use Veryfront commands often.
 
 | Method            | Use when                                                | Approximate size                            |
 | ----------------- | ------------------------------------------------------- | ------------------------------------------- |
 | Standalone binary | You need one executable, or you do not want to use npm | 0.9 to 1.2 GB for the downloaded executable |
-| npm mirror        | You want the package from the npm mirror               | 6 MB download, 28 MB before dependencies    |
+| npm mirror        | You use Node.js, Deno, Bun, or another npm client      | 6 MB download, 28 MB before dependencies    |
 
 These measurements describe recent releases and vary by platform and package
 manager. A clean global npm installation used approximately 145 MB in one

@@ -3863,17 +3863,15 @@ describe("RC metadata verification order", () => {
     const githubRelease = workflow.jobs["publish-public-release"].steps?.find(
       (step) => step.name === "Create GitHub releases",
     );
+    assertEquals(githubRelease?.env?.MAINTENANCE_RELEASE, undefined);
+    assertStringIncludes(
+      githubRelease?.run ?? "",
+      'npx veryfront@\'"${VERSION}"\'',
+    );
     assertEquals(
-      githubRelease?.env?.MAINTENANCE_RELEASE,
-      "${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}",
-    );
-    assertStringIncludes(
-      githubRelease?.run ?? "",
-      'install_target="veryfront@${VERSION}"',
-    );
-    assertStringIncludes(
-      githubRelease?.run ?? "",
-      'install_target="veryfront@rc"',
+      (githubRelease?.run ?? "").includes("veryfront@rc"),
+      false,
+      "release notes must not point at the movable rc dist-tag",
     );
   });
 });

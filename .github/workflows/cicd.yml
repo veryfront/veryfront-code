@@ -2038,7 +2038,10 @@ jobs:
       # Best-effort mirror of the canonical GitHub tarball. A failure here warns
       # and the release continues. The publish stays out of the RC intent: a
       # write npm acknowledges after this step can still move the veryfront rc
-      # tag, and dispatch reads @veryfront/ext-auth-jwt instead.
+      # tag, and dispatch reads @veryfront/ext-auth-jwt instead. This step also
+      # runs before the GitHub release exists, so a later release-job failure
+      # can leave the npm version without a matching release asset. Install
+      # notes name the exact version, not the rc tag.
       - name: Mirror core package to npm
         if: ${{ success() && steps.core-mode.outputs.suspended == 'false' }}
         env:
@@ -2370,7 +2373,6 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
-          MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
           GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
         run: |
           # Fixed workflow implementation, kept in parity with the tested helper.
@@ -2654,18 +2656,14 @@ jobs:
           The GitHub release is the install source. npm is a mirror.'
             mode=--latest
           else
-            # The release tarball is the package. npm is a mirror of it.
+            # The release tarball is the package. The npm mirror is the exact
+            # version: the rc dist-tag can move after this release is published.
             tarball_url="https://github.com/veryfront/veryfront/releases/download/v${VERSION}/veryfront-${VERSION}.tgz"
-            if [[ "${MAINTENANCE_RELEASE}" == "true" ]]; then
-              mirror_target="veryfront@${VERSION}"
-            else
-              mirror_target="veryfront@rc"
-            fi
             notes='```bash
           npx '"${tarball_url}"'
           ```
 
-          The GitHub release tarball is the package. npm is a mirror: `npx '"${mirror_target}"'` when that publish succeeded.'
+          The GitHub release tarball is the package. npm is a mirror: `npx veryfront@'"${VERSION}"'` when that publish succeeded.'
             mode=--prerelease
           fi
           publish_github_release --repo veryfront/veryfront \

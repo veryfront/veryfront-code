@@ -130,8 +130,9 @@ npx veryfront@latest init <PROJECT_NAME> --template <TEMPLATE>
 <details>
 <summary>Install the CLI globally</summary>
 
-The standalone binary includes the runtime and does not use npm. Downloads
-range from 0.9 to 1.2 GB by platform:
+The standalone binary includes the runtime and does not use npm. Use it when
+you do not want a package manager. Downloads range from 0.9 to 1.2 GB by
+platform:
 
 ```bash
 curl -fsSL https://veryfront.com/install.sh | sh
@@ -139,7 +140,8 @@ curl -fsSL https://veryfront.com/install.sh | sh
 brew install veryfront/tap/veryfront
 ```
 
-npm is a mirror of the GitHub release package:
+npm is a mirror of the GitHub release package. The download is about 6 MB
+before dependencies:
 
 ```bash
 npm install -g veryfront@latest

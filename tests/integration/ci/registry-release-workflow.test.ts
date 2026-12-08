@@ -1215,42 +1215,37 @@ printf '%064d  %s\n' 0 "$1"
         GH_TOKEN: "${{ steps.release-app-token.outputs.token }}",
         VERSION: "${{ steps.version.outputs.version }}",
         IS_STABLE: "${{ needs.version-check.outputs.is_stable }}",
-        MAINTENANCE_RELEASE:
-          "${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}",
       },
     );
     const { suffix } = splitEmbeddedPublisher(String(publish.run));
     const releaseTarball =
       "npx https://github.com/veryfront/veryfront/releases/download/v0.1.2-rc.7/veryfront-0.1.2-rc.7.tgz";
-    for (
-      const [maintenance, mirror] of [
-        ["false", "npx veryfront@rc"],
-        ["true", "npx veryfront@0.1.2-rc.7"],
-      ]
-    ) {
-      await withTempDir(async (stateDir) => {
-        const output = await new Deno.Command("bash", {
-          args: ["-c", 'publish_github_release() { printf "%s\\n" "$@"; }\n' + suffix],
-          cwd: stateDir,
-          env: {
-            IS_STABLE: "false",
-            VERSION: "0.1.2-rc.7",
-            MAINTENANCE_RELEASE: maintenance,
-          },
-          stdout: "piped",
-          stderr: "piped",
-        }).output();
-        assertEquals(output.code, 0, decoder.decode(output.stderr));
-        const notes = decoder.decode(output.stdout);
-        const tarballAt = notes.indexOf(releaseTarball);
-        const mirrorAt = notes.indexOf(mirror);
-        assert(
-          tarballAt >= 0 && mirrorAt > tarballAt,
-          "release notes must install the GitHub tarball and then mention the npm mirror",
-        );
-        assertStringIncludes(notes, "npm is a mirror");
-      });
-    }
+    await withTempDir(async (stateDir) => {
+      const output = await new Deno.Command("bash", {
+        args: ["-c", 'publish_github_release() { printf "%s\\n" "$@"; }\n' + suffix],
+        cwd: stateDir,
+        env: {
+          IS_STABLE: "false",
+          VERSION: "0.1.2-rc.7",
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      const notes = decoder.decode(output.stdout);
+      const tarballAt = notes.indexOf(releaseTarball);
+      const mirrorAt = notes.indexOf("npx veryfront@0.1.2-rc.7");
+      assert(
+        tarballAt >= 0 && mirrorAt > tarballAt,
+        "release notes must install the GitHub tarball and then name the exact npm version",
+      );
+      assertStringIncludes(notes, "npm is a mirror");
+      assertEquals(
+        notes.includes("veryfront@rc"),
+        false,
+        "release notes must not point at the movable rc dist-tag",
+      );
+    });
     assert(
       uploaderSteps.indexOf(download) < uploaderSteps.indexOf(token) &&
         uploaderSteps.indexOf(token) < uploaderSteps.indexOf(publish),
