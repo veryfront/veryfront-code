@@ -86,7 +86,6 @@
     "npm:micromark@4.0.2": "4.0.2",
     "npm:parse5@7.3.0": "7.3.0",
     "npm:pdf-lib@1.17.1": "1.17.1",
-    "npm:playwright@*": "1.61.1",
     "npm:playwright@1.61.1": "1.61.1",
     "npm:postcss-selector-parser@7.1.6": "7.1.6",
     "npm:postcss@8.5.29": "8.5.29",
@@ -1231,7 +1230,7 @@
       "integrity": "sha512-icNBvv2Iqx1SPJDHcVcmkhi/ga/Onb4JjWTfwNUyZxZ4f/x6Ayw+seDjsfWXPFCLdH4eEINGRwuFepX/o2b27w==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation-amqplib",
         "@opentelemetry/instrumentation-aws-lambda",
@@ -1279,7 +1278,7 @@
         "@opentelemetry/resource-detector-azure",
         "@opentelemetry/resource-detector-container",
         "@opentelemetry/resource-detector-gcp",
-        "@opentelemetry/resources",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/sdk-node"
       ]
     },
@@ -1287,7 +1286,7 @@
       "integrity": "sha512-u7fe9VbmpO+30EyZj9wL1TIw2kwv/MmYMdP/h1cumdPjLok9teN1XXYFW6kxoHh73NsGdkyWkppIHV2EdN4wrw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "yaml"
       ]
     },
@@ -1308,28 +1307,28 @@
       "integrity": "sha512-BcMY+HRKk3siLeIpcTjXEzvA5trVeZNkUBTJAfVL7tGLdJVncKSuHtOM8vVA9hSaZ9EblV3Gb+Hqrb4bFCmLmg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/otlp-exporter-base",
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/otlp-grpc-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/sdk-logs"
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-logs@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-logs-otlp-http@0.223.2_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-AU7NQ3rQCFYCGodrF7A/UOBU5skXk+hFShfgC8bi7QjwwSl/zXlEHkhRBBADQEEJ9tWT9UIMMzkfbLr9dV+7fw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/sdk-logs"
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-logs@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-logs-otlp-proto@0.223.2_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-YeLfxkE3tFQOwqeFEmsPOOGUn8OHHPEK1FXrWCjsxqlWyI5l/8viqjX5EpytZRDGZZa6cpfbzdWEKhkTk2vzfQ==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/sdk-logs"
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-logs@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-metrics-otlp-grpc@0.223.2_@opentelemetry+api@1.9.1": {
@@ -1338,18 +1337,18 @@
         "@opentelemetry/api",
         "@opentelemetry/exporter-metrics-otlp-http",
         "@opentelemetry/otlp-grpc-exporter-base",
-        "@opentelemetry/otlp-transformer"
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-metrics-otlp-http@0.223.2_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-m+uLSgSFt2GeWgpRtvgnCCXVpzmvLWaqnJGiCeunv2/ge70P5jhhRk6iT9/VKXjRiZckGbvNquy0TYdYGsv3Ww==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/resources",
-        "@opentelemetry/sdk-metrics"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-metrics@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-metrics-otlp-proto@0.223.2_@opentelemetry+api@1.9.1": {
@@ -1357,17 +1356,17 @@
       "dependencies": [
         "@opentelemetry/api",
         "@opentelemetry/exporter-metrics-otlp-http",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer"
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-prometheus@0.223.2_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-jsboOljxI45d5vaVdRrYfoJBB0kA1710VXI2JlFpPERxaOxQhEwueFrxO+cJJzCw7wXmeiffYgU5Nv6u+WvGTg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
-        "@opentelemetry/sdk-metrics",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-metrics@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1375,37 +1374,37 @@
       "integrity": "sha512-QuI31yjzqKt0N8kNwKwJaPTkPFN+xyadNJtCQxKW/EM9WMMsBXvEmFz4Ash0J2CFDtG0RLQGJ+SBfIJ9don11g==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/otlp-exporter-base",
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/otlp-grpc-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/sdk-trace"
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-trace-otlp-http@0.223.2_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-ERCu66nR7+0x/KzwxI+6GW9m26+u/Ett78yApmB/Oy42AaYJGhJSA0JTyrsFChyKvBQ9Bywo+dPSccYDY48UZQ==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/sdk-trace"
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-trace-otlp-proto@0.223.2_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-5kKIhfB5kFV+OSnFgQb35JPzBZAGqxosKyTlYolZ5ATOdwoCzI/sDEXaHqxOv7OLyrliklos+EQvd739QoGS0A==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer",
-        "@opentelemetry/sdk-trace"
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/exporter-zipkin@2.12.1_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-OVYgxxuOk6Gi++PZVCUO4Nspg6ElT+pBToorq7coxLgkKRaBzQ2va/z1dOY/21tufwvP6ID5TSCxmCFW2HLkiA==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
-        "@opentelemetry/sdk-trace",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1413,7 +1412,7 @@
       "integrity": "sha512-sdnCH0revpLEzaoHR+I4/0c2+uhK4AzC3KbgR5XnEFN3YTJ1dp69bEZlSmcCMMg5iF1Hq7koxqknMctzmNBWwg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1432,7 +1431,7 @@
       "integrity": "sha512-R6OJWMHSdYYyp2Hlw8XnUYyeF/puTj4m2gRLDUoCfv0lGaNt/dBClUGwWJpeqQj89HTeuWL4+xg6BDx8ZYUXTw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1458,7 +1457,7 @@
       "integrity": "sha512-34sw9WpY+bUNoNOchxEfAHdOPcTaJTx3DnDy0n4t9y13van1ZO+qpoYY3c2gLe6TCXHz6+R8Xz9NntxiBcbHJw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions",
         "@types/connect"
@@ -1490,7 +1489,7 @@
       "integrity": "sha512-Pj2WHwSrYAGnEjl7zM4UtYbALgOLEwL0BTa4jNTGW8YGHOx6NpIOwqnD2pn2zJDH8lbiUsc+EI5Jzv3Rq4mbRg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1499,7 +1498,7 @@
       "integrity": "sha512-i6ytsmm8m9dJxpVg5PlaTMPc/rJfqroPWHZ9YAo5o+1mE8KN04Q33Aahiqs/gKtfaQUXJVxIrREyFg9dUUwcyA==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
@@ -1529,7 +1528,7 @@
       "integrity": "sha512-8iiznw3S3BdCG+tBLu3lwfjH3P/bakov/h2bHfoR9a9ul9BZ4mHtELC4sq18eo9COmL37UJD6JD6718EPIVzXg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1546,7 +1545,7 @@
       "integrity": "sha512-e+NFYV7TCI5pandyE+lye03ReGSJRhVZcKDpkhUj4tJ9lciDS+ZxDp3G5YIxawN6La7wselxO7UZjJRas5wdsg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions",
         "forwarded-parse"
@@ -1581,7 +1580,7 @@
       "integrity": "sha512-XBCYn08dBSOpVf+d0ytGsRpzeocgnysR4/21cZRUxbMdGU+M/xbGqCaRz4znKnQ3pj5BAbRkFThkCZCLFFZGfA==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1614,7 +1613,7 @@
       "integrity": "sha512-BUcTULiFZmv6h8XN4uW2GYJ35gDeQaTg0VkZNLOKiWWQDMK/cJTw/BYkwctoMbx6mrB1VCzmzTDw0h3BD9Ymqg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1665,7 +1664,7 @@
       "integrity": "sha512-hHiQ+A3h0W2PKsPshE4PKkSFmpiNS24TkQHfiYbWYHCXYav4+jQ7vzKy/UEkFjudnrdVvXK5zjnIgXaRk3Fhsg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1674,7 +1673,7 @@
       "integrity": "sha512-kcZqfqEMIDTW3SOgtwgR2uiefTalUaTDaLjFscuNuGU12zs5b70n3E09UuRUq2RFA+/yFKWkLkPRUYt2ytPE/Q==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions",
         "@opentelemetry/sql-common",
@@ -1687,7 +1686,7 @@
       "dependencies": [
         "@opentelemetry/api",
         "@opentelemetry/api-logs@0.223.2",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1705,7 +1704,7 @@
       "integrity": "sha512-eLuO3a1SHbJDpjaC3KMAVZHK/ca9IJBcdcL1Csc/SGVUGg9ONIRkmbAgrFq69It9vlxKte8EV8z1c5gVqOEMlA==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1723,7 +1722,7 @@
       "dependencies": [
         "@opentelemetry/api",
         "@opentelemetry/api-logs@0.223.2",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
@@ -1746,7 +1745,7 @@
       "integrity": "sha512-eR4Y9kApgnKmiIoygMtyfABTL4bwAUlt00/Nxkkr5FSC28kcM6MxzTp5mNw+KD1XcVt6dBj3Sz5aoekbTqY9GQ==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
@@ -1781,8 +1780,8 @@
       "integrity": "sha512-xiDR0ECXojG2zq5ZK2gnjP7FeHM0aLSfDVlpokbViY2BcgEySnbvazb/li8Ddd6XnUrt2g3kVVg5PFkvWYpFGw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/otlp-transformer"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/otlp-grpc-exporter-base@0.223.2_@opentelemetry+api@1.9.1": {
@@ -1790,9 +1789,9 @@
       "dependencies": [
         "@grpc/grpc-js",
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/otlp-exporter-base",
-        "@opentelemetry/otlp-transformer"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/otlp-transformer@0.223.2_@opentelemetry+api@1.9.1": {
@@ -1800,11 +1799,11 @@
       "dependencies": [
         "@opentelemetry/api",
         "@opentelemetry/api-logs@0.223.2",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
-        "@opentelemetry/sdk-logs",
-        "@opentelemetry/sdk-metrics",
-        "@opentelemetry/sdk-trace"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-logs@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-metrics@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/propagator-aws-xray@2.2.0_@opentelemetry+api@1.9.1": {
@@ -1817,14 +1816,14 @@
       "integrity": "sha512-CqVrFxnioX9BeQm6T2wk3tSIEwVM3Q3lwlO68R3MyZQOW+fDbuxAogB5XUmV4OJ9JiF3XzxP4aiKmP0SwFUrrw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/propagator-jaeger@2.12.1_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-dLbaELQoQ3irP8FIVxB+7wkk+iqEKldEAVyg82yNG/F67pra74ud7dxPxIERBq5HBTyCxpfQn2a1UPdX4RAvjw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/redis-common@0.38.3": {
@@ -1834,16 +1833,16 @@
       "integrity": "sha512-cYn813U1BU6ZlW43rtqLHIF/m0hlPpeTtmRHQaN3A11O//LIPBVfpvWAh3PuQhScX3gwRrT/IZWS8Tn5HYCkAA==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/resource-detector-aws@2.23.0_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-+wpGu2UafLOGsyQX9LpVtFmSXRit+XlCw/je6c5hHBb0lNk4bHOlbjDG3XaD6yh9hv8eLAlz0HeR0lABUmFr0Q==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1851,8 +1850,8 @@
       "integrity": "sha512-ffbtfiKoV+mGro+BFK5LHa7mApip4jti7Qr4N/CmlP7hNxdCjTfMwoH+rKMm1btNcqUnVgVOqU5pBeYvEGdCwg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1860,16 +1859,16 @@
       "integrity": "sha512-m7eU89Jb9XnC2ieCQBic8L4ovki+Zw+eSXgdwF5ItN0rWUaCfJQz7Ds/luYqLbxha56wY4IP/jsxnz/WM+a53Q==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/resource-detector-gcp@0.58.0_@opentelemetry+api@1.9.1": {
       "integrity": "sha512-ZC+piWIcMqnizT0z9ydiEdpFHrCDRTxxxIp+vaxaHAG2I+5PF0fzfBVxynIvKqcmAZLcfw8RjCL5x/JFPh8qKA==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
         "gcp-metadata"
       ]
     },
@@ -1877,7 +1876,7 @@
       "integrity": "sha512-IwrNcuLCvnJAnNLkXxx0Uw+rjBkVW6VGQrhd7PanNf0LavOzkTk9sDAjdqegM7p/VdxefNRrii6d+wBRJfz35g==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1886,8 +1885,8 @@
       "dependencies": [
         "@opentelemetry/api",
         "@opentelemetry/api-logs@0.223.2",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1895,8 +1894,8 @@
       "integrity": "sha512-HeSblYhpds4QWliBE7ANCfoa2p3QH83uUxX4vO2qtk6BhIcqP7qDYYT36z3LOXftEBpdfbDStZxv+Cw5mqKX5g==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@opentelemetry/sdk-node@0.223.2_@opentelemetry+api@1.9.1": {
@@ -1906,7 +1905,7 @@
         "@opentelemetry/api-logs@0.223.2",
         "@opentelemetry/configuration",
         "@opentelemetry/context-async-hooks",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/exporter-logs-otlp-grpc",
         "@opentelemetry/exporter-logs-otlp-http",
         "@opentelemetry/exporter-logs-otlp-proto",
@@ -1919,14 +1918,14 @@
         "@opentelemetry/exporter-trace-otlp-proto",
         "@opentelemetry/exporter-zipkin",
         "@opentelemetry/instrumentation@0.223.2_@opentelemetry+api@1.9.1",
-        "@opentelemetry/otlp-exporter-base",
+        "@opentelemetry/otlp-exporter-base@0.223.2_@opentelemetry+api@1.9.1",
         "@opentelemetry/otlp-grpc-exporter-base",
         "@opentelemetry/propagator-b3",
         "@opentelemetry/propagator-jaeger",
-        "@opentelemetry/resources",
-        "@opentelemetry/sdk-logs",
-        "@opentelemetry/sdk-metrics",
-        "@opentelemetry/sdk-trace",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-logs@0.223.2_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-metrics@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/sdk-trace-base",
         "@opentelemetry/sdk-trace-node",
         "@opentelemetry/semantic-conventions"
@@ -1936,9 +1935,9 @@
       "integrity": "sha512-CMrcqFxTikYmYQCuHToBO4kQvWIseRk2ztzWidTd7VutIxj1rljvJZCZnFPJEGNOS7FvaSmRL21Jeuu3/wrCAQ==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
-        "@opentelemetry/sdk-trace",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/sdk-trace@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1947,7 +1946,7 @@
       "dependencies": [
         "@opentelemetry/api",
         "@opentelemetry/context-async-hooks",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/sdk-trace-base"
       ]
     },
@@ -1955,8 +1954,8 @@
       "integrity": "sha512-vANdmCYnn+Ka/alBKxwICMl4Koa+aQBlRC9zAZy+Ig1Obbo3RZt2oiyv+8/gET5rrBBYrO3YniPcXfwZrN01rg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
-        "@opentelemetry/resources",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
+        "@opentelemetry/resources@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/semantic-conventions"
       ]
     },
@@ -1967,7 +1966,7 @@
       "integrity": "sha512-nwUwUU+8O8a4bnLqk6CodWeegGMEANgC94KTAhXcpGWLrW/2/hek/0ajNbjXnSOoNuCX+nteUPs46HFHhou9Xw==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core"
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1"
       ]
     },
     "@pdf-lib/standard-fonts@1.0.0": {
@@ -2071,7 +2070,7 @@
       "integrity": "sha512-VreORXnruy8A2SyprZKENAq3ArGwn35KPewLQSQ5dgDXSFtUj2scLuzZoVsZ/Uyt83td0WPvD6Lv0X7MvSYAMQ==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/exporter-trace-otlp-http",
         "@opentelemetry/instrumentation@0.220.0_@opentelemetry+api@1.9.1",
         "@opentelemetry/sdk-trace-base",
@@ -2082,7 +2081,7 @@
       ],
       "optionalPeers": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/exporter-trace-otlp-http",
         "@opentelemetry/instrumentation@0.220.0_@opentelemetry+api@1.9.1",
         "@opentelemetry/sdk-trace-base"
@@ -2106,7 +2105,7 @@
       "integrity": "sha512-JDNH9dacX0MSi7FRvabPCJUAXRMTe16bE/Gajc/7Gfcw7Rwvo4DZ0nd162PCSAW9QoEjUT12upDehEHJuFmsXg==",
       "dependencies": [
         "@opentelemetry/api",
-        "@opentelemetry/core",
+        "@opentelemetry/core@2.12.1_@opentelemetry+api@1.9.1",
         "@opentelemetry/sdk-trace-base",
         "@sentry/conventions",
         "@sentry/core"
