@@ -10,7 +10,7 @@ import {
   sleep,
 } from "#veryfront/utils";
 import type { Message, Plugin } from "veryfront/extensions/bundler";
-import { isAllowedRemoteHost, validateHTTPImports } from "./http-validator.ts";
+import { isAllowedRemoteHost, type SourceAnalyzer, validateHTTPImports } from "./http-validator.ts";
 import { getLoaderForFile } from "./loader-helpers.ts";
 import {
   type ImportMetaSpecifierResolver,
@@ -35,6 +35,8 @@ const HTTP_MODULE_FETCH_RETRY_DELAY_MS = 100;
 
 interface HTTPPluginOptions {
   allowedHosts: string[];
+  /** Runs each fetched module's capability analysis; in-process by default. */
+  analyze?: SourceAnalyzer;
   /** One end-to-end deadline for response headers and the bounded source body. */
   fetchTimeoutMs?: number;
   lockfile?: LockfileManager;
@@ -66,7 +68,8 @@ async function validateRemoteModuleSource(
   contents: string,
   allowedHosts: string[],
   moduleUrl: string,
-  resolveImportMetaSpecifier?: ImportMetaSpecifierResolver,
+  resolveImportMetaSpecifier: ImportMetaSpecifierResolver | undefined,
+  analyze: SourceAnalyzer | undefined,
 ): Promise<{
   readonly contents: string;
   readonly loader: "js" | "jsx" | "ts" | "tsx";
@@ -75,6 +78,7 @@ async function validateRemoteModuleSource(
   const scan = await validateHTTPImports(contents, allowedHosts, {
     commonJS: false,
     path: describeRemoteModuleUrl(moduleUrl),
+    analyze,
   });
   if (scan.localWorkerSpecifiers.length > 0) {
     throw new TypeError(
@@ -126,7 +130,7 @@ async function removeLegacyHTTPModuleCache(projectDir: string | undefined): Prom
 
 export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin {
   const opts: HTTPPluginOptions = Array.isArray(options) ? { allowedHosts: options } : options;
-  const { allowedHosts, resolveImportMetaSpecifier, strict = false } = opts;
+  const { allowedHosts, analyze, resolveImportMetaSpecifier, strict = false } = opts;
   const fetchTimeoutMs = opts.fetchTimeoutMs ?? HTTP_MODULE_FETCH_TIMEOUT_MS;
   if (!Number.isSafeInteger(fetchTimeoutMs) || fetchTimeoutMs <= 0) {
     throw new TypeError("HTTP module fetch timeout must be a positive safe integer");
@@ -366,6 +370,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
                   allowedHosts,
                   res.url,
                   resolveImportMetaSpecifier,
+                  analyze,
                 );
                 return loaded;
               }
@@ -437,6 +442,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           allowedHosts,
           resolvedUrl,
           resolveImportMetaSpecifier,
+          analyze,
         );
 
         await persistLockfileEntry(args.path, {

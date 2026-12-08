@@ -245,10 +245,11 @@ export interface SourceParseOptions {
 async function parseSource(
   source: string,
   options: SourceParseOptions = {},
+  suppliedParser?: ParseOnlyParser,
 ): Promise<ASTNode | null> {
   let parser: ParseOnlyParser;
   try {
-    parser = await getParser();
+    parser = suppliedParser ?? await getParser();
   } catch {
     return null;
   }
@@ -5854,12 +5855,17 @@ function sourceLocation(node: ASTNode): SourceLocation {
  * text scan cannot distinguish from inert strings, comments, types, or local
  * bindings. A null result means the parser could not read the source; callers
  * must retain their conservative fail-closed fallback in that case.
+ *
+ * The analysis is synchronous CPU work that grows faster than the source, so a
+ * server must not run it on its request event loop; see source-analysis-pool.
+ * `parser` lets a worker supply a parser from its static module graph.
  */
 export async function analyzeSourceCapabilities(
   source: string,
   options: SourceParseOptions = {},
+  parser?: ParseOnlyParser,
 ): Promise<SourceCapabilityAnalysis | null> {
-  const program = await parseSource(source, options);
+  const program = await parseSource(source, options, parser);
   if (program === null) return null;
 
   const { nodeScopes, parents } = buildScopes(program);

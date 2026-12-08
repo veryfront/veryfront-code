@@ -24,6 +24,7 @@ const PROJECT_ROOT = fromFileUrl(new URL("../..", import.meta.url));
  */
 export const UNTRACEABLE_WORKER_INCLUDES = [
   "src/config/declarative-evaluator-worker-entry.ts",
+  "src/routing/api/module-loader/source-analysis-worker-entry.ts",
   "extensions/ext-react-ssr/src/worker-renderer.ts",
   "extensions/ext-document-kreuzberg/src/upload-extraction-worker.ts",
   "extensions/ext-document-kreuzberg/src/native-progress-extraction-worker.ts",

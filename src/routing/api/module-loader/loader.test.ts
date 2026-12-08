@@ -39,6 +39,11 @@ import {
   __setCompiledBinaryForTests,
   __setFrameworkResolverForTests,
 } from "#veryfront/security/sandbox/isolation-capability.ts";
+import {
+  __setProjectBuildLimiterForTests,
+  ProjectBuildLimiter,
+  ProjectBuildLimitError,
+} from "./source-analysis-pool.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -811,6 +816,61 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       "2",
       "a second load of an unchanged file must reuse the module, not reset its state",
     );
+  });
+
+  denoIt("analyzes a heavy route off the event loop so other requests keep running", async () => {
+    // Source the capability analysis takes seconds on. Analyzed on the
+    // request event loop, it stalls every other request on the server.
+    const tmpDir = await makeTempDir();
+    const modulePath = join(tmpDir, "heavy-handler.ts");
+    let source = "const o0 = { a: 1 };\n";
+    for (let i = 1; i < 170; i++) source += `const o${i} = { a: o${i - 1}.a, b: o${i - 1} };\n`;
+    await fs.writeTextFile(
+      modulePath,
+      `${source}export default o169;\nexport const GET = () => new Response("heavy");\n`,
+    );
+
+    let maxLagMs = 0;
+    let last = performance.now();
+    const probe = setInterval(() => {
+      const now = performance.now();
+      maxLagMs = Math.max(maxLagMs, now - last - 10);
+      last = now;
+    }, 10);
+    const started = performance.now();
+    try {
+      const route = await loadHandlerModule({
+        projectDir: tmpDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(await getText(route), "heavy");
+    } finally {
+      clearInterval(probe);
+    }
+    assert(performance.now() - started > 500, "the route analysis must take long enough to matter");
+    assert(maxLagMs < 400, `the route build stalled the event loop for ${Math.round(maxLagMs)} ms`);
+  });
+
+  it("fails a route build past its project's budget with a typed error", async () => {
+    const tmpDir = await makeTempDir();
+    const modulePath = join(tmpDir, "budget-handler.ts");
+    await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
+    const never: ProjectBuildLimiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 20 },
+      () => ({ analyze: () => new Promise(() => {}), terminate() {} }),
+    );
+    const previous = __setProjectBuildLimiterForTests(never);
+    try {
+      await assertRejects(
+        () => loadHandlerModule({ projectDir: tmpDir, modulePath, adapter, config: undefined }),
+        ProjectBuildLimitError,
+      );
+    } finally {
+      __setProjectBuildLimiterForTests(previous);
+      never.close();
+    }
   });
 
   denoIt("picks up an edited route module instead of serving the cached one", async () => {
