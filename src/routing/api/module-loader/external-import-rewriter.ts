@@ -21,6 +21,11 @@ import type {
 } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
 import { resolveExportEntry } from "./loader-helpers.ts";
 import { rethrowProjectBoundaryViolation } from "./project-source-snapshot.ts";
+import {
+  isFrameworkSpecifier,
+  resolveWorkerFrameworkModuleUrl,
+  type WorkerFrameworkLinkageOptions,
+} from "#veryfront/security/sandbox/worker-framework-linkage.ts";
 
 const logger = serverLogger.component("api");
 type SourceReader = Pick<FileSystem, "readTextFile">;
@@ -381,13 +386,51 @@ export async function rewriteDenoVeryfrontImports(code: string): Promise<string>
   return await replaceSpecifiers(code, (specifier) => replacements.get(specifier));
 }
 
+/** Where rewritten route source is evaluated, which decides how it links the framework. */
+export type FrameworkLinkage = "host" | "worker";
+
+export interface RewriteExternalImportsOptions {
+  /**
+   * `host` (default) source is imported from a temp file in the host realm.
+   * `worker` source is imported by a project worker from a `data:` URL.
+   */
+  frameworkLinkage?: FrameworkLinkage;
+  /** Override compiled-binary detection, for tests. */
+  compiled?: boolean;
+  /** Override framework module resolution for worker linkage, for tests. */
+  workerFrameworkLinkage?: WorkerFrameworkLinkageOptions;
+}
+
+/**
+ * Link `veryfront` imports in worker-bound source of a compiled binary to the
+ * embedded framework modules' absolute URLs. Every framework import must
+ * resolve inside the worker's framework read scope, or preparation fails.
+ */
+export async function linkCompiledWorkerVeryfrontImports(
+  code: string,
+  options: WorkerFrameworkLinkageOptions = {},
+): Promise<string> {
+  const replacements = new Map<string, string>();
+  for (const imported of await parseImports(code)) {
+    const specifier = imported.n;
+    if (typeof specifier !== "string" || !isFrameworkSpecifier(specifier)) continue;
+    if (replacements.has(specifier)) continue;
+    replacements.set(specifier, resolveWorkerFrameworkModuleUrl(specifier, options));
+  }
+
+  if (replacements.size === 0) return code;
+  return await replaceSpecifiers(code, (specifier) => replacements.get(specifier));
+}
+
 export async function rewriteExternalImports(
   code: string,
   projectDir: string,
   fs: SourceReader,
   userDeps: Map<string, string> = new Map(),
+  options: RewriteExternalImportsOptions = {},
 ): Promise<string> {
   let transformed = code;
+  const compiled = options.compiled ?? isCompiledBinary();
 
   if (isNode) {
     try {
@@ -402,7 +445,7 @@ export async function rewriteExternalImports(
     transformed = rewriteNpmImports(transformed, projectDir);
     transformed = rewriteDenoNodeBuiltinImports(transformed);
 
-    if (!isCompiledBinary()) {
+    if (!compiled) {
       transformed = await rewriteDenoVeryfrontImports(transformed);
     }
 
@@ -411,7 +454,7 @@ export async function rewriteExternalImports(
     // In compiled binaries: use the createRequire-based `require` shim (already
     // injected as a collision-safe bundler symbol) to load CJS packages from node_modules,
     // since npm: specifiers only work for packages embedded at compile time.
-    if (isCompiledBinary()) {
+    if (compiled) {
       const esmDeps = await resolveEsmUserDependencies(projectDir, fs, userDeps);
       transformed = rewriteCompiledBinaryUserDependencyImports(transformed, userDeps, esmDeps);
     } else {
@@ -419,9 +462,17 @@ export async function rewriteExternalImports(
     }
 
     // In compiled binaries, "veryfront" resolves to embedded source that can't be
-    // imported from external temp files. Rewrite to use local runtime shims.
-    if (isCompiledBinary()) {
-      transformed = rewriteCompiledBinaryVeryfrontImports(transformed);
+    // imported from external temp files. Host-realm source links to local
+    // runtime shims written beside it. Worker source is imported from a data:
+    // URL, where those relative shims cannot resolve, so it links to the
+    // embedded framework modules directly.
+    if (compiled) {
+      transformed = options.frameworkLinkage === "worker"
+        ? await linkCompiledWorkerVeryfrontImports(
+          transformed,
+          options.workerFrameworkLinkage,
+        )
+        : rewriteCompiledBinaryVeryfrontImports(transformed);
     }
   }
 

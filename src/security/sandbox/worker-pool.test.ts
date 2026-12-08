@@ -12,7 +12,10 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
-import { __setCompiledBinaryForTests } from "./isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "./isolation-capability.ts";
 import type { ProjectWorker, ProjectWorkerOptions } from "./project-worker.ts";
 import {
   __resetPoolForTests,
@@ -34,6 +37,11 @@ import { DEFAULT_WORKER_POOL_CONFIG, MAX_WORKER_BODY_BYTES } from "./worker-type
 import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import { resolveWorkerGeneration, snapshotWorkerGenerationIdentity } from "./worker-generation.ts";
 import { fromFileUrl, join } from "#veryfront/compat/path";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 // Worker isolation only works in Deno (requires Deno Worker permissions API)
 const testSuite = isDeno ? describe : describe.skip;
@@ -1625,6 +1633,7 @@ describe("Feature flag caching", () => {
       Deno.env.delete(HOST_PROJECT_EXECUTION_OVERRIDE_ENV);
     } catch { /* ok */ }
     __setCompiledBinaryForTests(undefined);
+    __setFrameworkResolverForTests(undefined);
     await __resetPoolForTests();
   });
 
@@ -1634,6 +1643,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_API", "1");
       Deno.env.set(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       assertEquals(isWorkerIsolationEnabled(), true);
@@ -1643,6 +1653,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
       Deno.env.set("WORKER_ISOLATION_API", "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       // Fails closed; must never become host-realm execution.
@@ -1665,6 +1676,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_DATA", "1");
       Deno.env.set(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       assertEquals(isWorkerIsolationEnabled(), true);
@@ -1675,6 +1687,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
       Deno.env.set(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       assertEquals(isWorkerIsolationEnabled(), false);
