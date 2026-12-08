@@ -922,19 +922,22 @@ describe("empty pages that end a scan budget", () => {
       });
       assertEquals((await facade.list("run_demo", query)).next_cursor, next);
     }
-    const next = descendantToken("child_task", 42);
-    const descendant = createCanonicalEventsV1Facade({
-      async request() {
-        return emptyDescendantPage(next);
-      },
-    });
-    assertEquals(
-      (await descendant.list("run_demo", {
-        include_descendants: true,
-        cursor: descendantToken("child_agent", 42),
-      })).next_cursor,
-      next,
-    );
+    for (const sort_order of ["asc", "desc"] as const) {
+      const next = descendantToken("child_task", sort_order === "asc" ? 43 : 41, sort_order);
+      const descendant = createCanonicalEventsV1Facade({
+        async request() {
+          return emptyDescendantPage(next);
+        },
+      });
+      assertEquals(
+        (await descendant.list("run_demo", {
+          include_descendants: true,
+          sort_order,
+          cursor: descendantToken("child_agent", 42, sort_order),
+        })).next_cursor,
+        next,
+      );
+    }
   });
 
   it("refuses empty pages whose cursor does not advance", async () => {
@@ -952,6 +955,14 @@ describe("empty pages that end a scan budget", () => {
         [
           { include_descendants: true, cursor: descendantToken("child_task", 42) },
           emptyDescendantPage(descendantToken("child_agent", 41)),
+        ],
+        [
+          { include_descendants: true, cursor: descendantToken("child_agent", 42) },
+          emptyDescendantPage(descendantToken("child_task", 42)),
+        ],
+        [
+          { include_descendants: true, cursor: descendantToken("child_task", 42) },
+          emptyDescendantPage(descendantToken("child_agent", 42)),
         ],
         [
           { include_descendants: true, after_event_id: 42 },
