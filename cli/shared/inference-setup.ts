@@ -29,7 +29,7 @@ export const NO_INFERENCE_HEADING =
  * The model the runtime gives an agent that sets none (`DEFAULT_AGENT_MODEL`
  * in the agent runtime). Without the gateway it needs `OPENAI_API_KEY`.
  */
-export const DEFAULT_AGENT_MODEL_NAME = "openai/gpt-5-nano";
+export const DEFAULT_AGENT_MODEL_NAME = "openai/gpt-5.4-mini";
 
 /**
  * The `dev` banner warning for provider keys the default model cannot use: an
@@ -64,7 +64,7 @@ export function inferenceSetupOptionLines(): string[] {
     '- Veryfront Cloud AI Gateway: run veryfront login, then run veryfront dev and answer Yes to "Use Veryfront Cloud?". This links a Cloud project, and veryfront dev syncs your source to its Cloud preview.',
     "  To use your own OpenAI or Anthropic key through the gateway, store it in Studio under Account settings > Provider keys.",
     `- Your own key, on this machine: set ${defaultKey} in .env, which works with the default model.`,
-    // The default agent model is openai/gpt-5-nano; another provider's key
+    // The default agent model is openai/gpt-5.4-mini; another provider's key
     // alone fails with default-model-credential-mismatch.
     `  For ${otherKeyNames}, also set your agent's model to "auto" or "<provider>/<model>".`,
   ];

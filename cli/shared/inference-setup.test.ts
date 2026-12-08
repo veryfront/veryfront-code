@@ -39,7 +39,7 @@ describe("shared/inference-setup", () => {
   });
 
   it("says a non-OpenAI key also needs a matching agent model", () => {
-    // The default agent model is openai/gpt-5-nano, so an Anthropic, Google, or
+    // The default agent model is openai/gpt-5.4-mini, so an Anthropic, Google, or
     // Mistral key alone fails with default-model-credential-mismatch.
     assertStringIncludes(text, "set OPENAI_API_KEY in .env, which works with the default model");
     assertStringIncludes(text, 'set your agent\'s model to "auto" or "<provider>/<model>"');
@@ -63,7 +63,8 @@ describe("shared/inference-setup", () => {
   });
 
   it("lists every key the default model cannot use in one sentence", () => {
-    const prefix = 'Agents that set no model use "openai/gpt-5-nano", which needs OPENAI_API_KEY.';
+    const prefix =
+      'Agents that set no model use "openai/gpt-5.4-mini", which needs OPENAI_API_KEY.';
     assertEquals(
       defaultModelKeyMismatchLine(["ANTHROPIC_API_KEY", "MISTRAL_API_KEY"], {
         autoRunsDirect: true,

@@ -119,7 +119,7 @@ describe("commands/dev/inference-status", () => {
   });
 
   describe("agents that leave their model unset", () => {
-    // An agent with no model runs openai/gpt-5-nano. Without the gateway, an
+    // An agent with no model runs openai/gpt-5.4-mini. Without the gateway, an
     // OpenAI key, or an application openai provider, its default request fails
     // with default-model-credential-mismatch.
     const anthropicOnly = { anthropicApiKey: "<API_KEY>", agentModels: [undefined, undefined] };
@@ -136,12 +136,12 @@ describe("commands/dev/inference-status", () => {
       );
       assertEquals(
         defaultModelKeyMismatchLine(["ANTHROPIC_API_KEY"], { autoRunsDirect: true }),
-        'Agents that set no model use "openai/gpt-5-nano", which needs OPENAI_API_KEY. To use ANTHROPIC_API_KEY, set the agent\'s model to "auto" or "<provider>/<model>".',
+        'Agents that set no model use "openai/gpt-5.4-mini", which needs OPENAI_API_KEY. To use ANTHROPIC_API_KEY, set the agent\'s model to "auto" or "<provider>/<model>".',
       );
       // With Veryfront Cloud selected, "auto" prefers the gateway.
       assertEquals(
         defaultModelKeyMismatchLine(["ANTHROPIC_API_KEY"], { autoRunsDirect: false }),
-        'Agents that set no model use "openai/gpt-5-nano", which needs OPENAI_API_KEY. To use ANTHROPIC_API_KEY, set the agent\'s model to "<provider>/<model>".',
+        'Agents that set no model use "openai/gpt-5.4-mini", which needs OPENAI_API_KEY. To use ANTHROPIC_API_KEY, set the agent\'s model to "<provider>/<model>".',
       );
     });
 

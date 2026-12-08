@@ -27,7 +27,7 @@ import { getModelRuntimeProvider } from "#veryfront/provider/runtime-inspection.
 import { hasApplicationModelProvider } from "#veryfront/provider/model-registry.ts";
 
 export const AUTO_AGENT_MODEL = "auto";
-export const DEFAULT_AGENT_MODEL = "openai/gpt-5-nano";
+export const DEFAULT_AGENT_MODEL = "openai/gpt-5.4-mini";
 
 /**
  * Providers this package can also call directly with the vendor's own key. A
@@ -54,9 +54,11 @@ const DIRECT_RUNTIME_PROVIDER_ALIASES = new Map<string, string>([
 // Mistral's current flagship; mistral-small-2503 (Mistral Small 3.1) is not
 // a safe substitute here even though our gateway still serves it under that
 // name -- Mistral itself deprecated it 2025-11-06 and retired it 2025-11-30,
-// so a direct call with the user's own key now 404s.
+// so a direct call with the user's own key now 404s. OpenAI's direct default
+// is gpt-5.4-mini because gpt-5-nano and gpt-5-mini are deprecated
+// (https://developers.openai.com/api/docs/deprecations).
 const DIRECT_AUTO_MODEL_DEFAULTS: Array<{ provider: string; modelId: string }> = [
-  { provider: "openai", modelId: "gpt-5-nano" },
+  { provider: "openai", modelId: "gpt-5.4-mini" },
   { provider: "anthropic", modelId: "claude-sonnet-4-6" },
   { provider: "google-ai-studio", modelId: "gemini-3.5-flash" },
   { provider: "mistral", modelId: "mistral-large-2512" },
@@ -74,6 +76,8 @@ const LEGACY_MODEL_ALIASES = new Map<string, string>([
   ["gpt-5.4", "openai/gpt-5.4"],
   ["gpt-5.4-mini", "openai/gpt-5.4-mini"],
   ["gpt-5.4-nano", "openai/gpt-5.4-nano"],
+  // Explicit bare id. Kept so "gpt-5-nano" is not rewritten to the default
+  // above. "openai/gpt-5-nano" already passes through.
   ["gpt-5-nano", "openai/gpt-5-nano"],
   ["deepseek-v4-flash", "deepseek/deepseek-v4-flash"],
   ["o3-pro", "openai/o3-pro"],
