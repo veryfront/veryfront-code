@@ -1654,6 +1654,41 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals((await item(admitted, 3)).type, "result");
   });
 
+  it("counts single-use worker keys against their project's limits", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 4,
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 1,
+    });
+    pool = controlled.pool;
+    const active = controlled.pool;
+    const keys = ["a", "b", "c", "d"].map((suffix) => `data-ephemeral-${suffix}`);
+    const requests = keys.map((key, index) =>
+      active.execute(key, ["/tmp"], makeRequest(`a-${index}`))
+    );
+    for (const request of requests) request.catch(() => {});
+
+    // Two single-use workers run and one request queues; the fourth is refused.
+    const refused = await limitRejection(item(requests, 3));
+    assertEquals(refused.reason, "project_queue_full");
+    assertEquals(pool.getStats().poolSize, 2);
+
+    // Another project's single-use key is not counted against the first one.
+    const other = pool.execute(
+      "data-ephemeral-other",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    latestWorker(controlled.workers, "data-ephemeral-other").complete("b-1");
+    assertEquals((await other).type, "result");
+
+    latestWorker(controlled.workers, item(keys, 0)).complete("a-0");
+    latestWorker(controlled.workers, item(keys, 1)).complete("a-1");
+    await waitForWorkerGeneration(controlled.workers, item(keys, 2), 1);
+    latestWorker(controlled.workers, item(keys, 2)).complete("a-2");
+    assertEquals((await item(requests, 2)).type, "result");
+  });
+
   it("gives a freed slot to an idle project before a busy project's queue", async () => {
     const controlled = createControlledPool({
       maxPoolSize: 2,

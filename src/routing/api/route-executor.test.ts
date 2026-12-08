@@ -9,6 +9,7 @@ import {
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   __serializeRequestForTests,
+  createAPIRouteErrorResponse,
   executeAppRoute as executeAppRouteRaw,
   executePagesRoute as executePagesRouteRaw,
   executePreparedAppRoute,
@@ -21,7 +22,10 @@ import type { APIContext } from "./context-builder.ts";
 import type { AppRouteContext } from "./module-loader/types.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  __resetPoolForTests,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -1712,6 +1716,24 @@ describe("routing/api/route-executor", () => {
         Error,
         "Prepared API route module has no callable route export",
       );
+    });
+  });
+
+  describe("worker pool limit responses", () => {
+    it("returns 503 with the pool's retry delay", () => {
+      const response = createAPIRouteErrorResponse(
+        new WorkerPoolLimitError("wall_time_budget", "Request exceeded its wall-time budget"),
+        "/api/example",
+        false,
+      );
+      assertEquals(response.status, 503);
+      assertEquals(response.headers.get("retry-after"), "5");
+      assertEquals(response.headers.get("cache-control"), "no-store");
+    });
+
+    it("does not add a retry delay to other errors", () => {
+      const response = createAPIRouteErrorResponse(new Error("boom"), "/api/example", false);
+      assertEquals(response.headers.get("retry-after"), null);
     });
   });
 });

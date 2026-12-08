@@ -24,7 +24,11 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger as logger } from "#veryfront/utils";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
-import { getWorkerPool, isHostRealmApiExecution } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getWorkerPool,
+  isHostRealmApiExecution,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   resolveWorkerGeneration,
   snapshotWorkerGenerationIdentity,
@@ -411,7 +415,13 @@ function handleAPIError(
 
   const ctx = { isLocalProject } as HandlerContext;
   const req = new NativeRequest(`http://localhost${pathname}`);
-  return errorToRFC9457Response(detached, ctx, req);
+  const response = errorToRFC9457Response(detached, ctx, req);
+  // The pool's limit errors are host-created; their retry delay is trusted.
+  if (error instanceof WorkerPoolLimitError) {
+    response.headers.set("retry-after", String(error.retryAfterSeconds));
+    response.headers.set("cache-control", "no-store");
+  }
+  return response;
 }
 
 /** Convert a route-boundary failure through the canonical API error policy. */

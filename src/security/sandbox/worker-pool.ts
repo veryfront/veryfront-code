@@ -257,13 +257,22 @@ export interface WorkerPoolDependencies {
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
 
+const SINGLE_USE_KEY_PATTERN = /^(?:api|data|ssr)-ephemeral-/;
+
 /**
  * The logical project a worker key belongs to. Framed generation keys share
- * their scope across kinds and generations; any other key is its own project.
+ * their scope across kinds and generations. Single-use keys are unique per
+ * request, so they are grouped by their host-owned read roots (the project
+ * directory); otherwise one project could take the whole pool with them. Any
+ * other key is its own project.
  */
-function projectKeyOf(workerKey: string): string {
+function projectKeyOf(workerKey: string, normalizedReadPaths: readonly string[]): string {
   const match = FRAMED_SCOPE_PATTERN.exec(workerKey);
-  return match ? `scope:${match[1]}` : `key:${workerKey}`;
+  if (match) return `scope:${match[1]}`;
+  if (SINGLE_USE_KEY_PATTERN.test(workerKey) && normalizedReadPaths.length > 0) {
+    return `roots:${JSON.stringify(normalizedReadPaths)}`;
+  }
+  return `key:${workerKey}`;
 }
 
 function readProcessMemory(): WorkerPoolMemorySample {
@@ -710,7 +719,7 @@ export class WorkerPool {
       }
     }
 
-    const projectKey = projectKeyOf(projectId);
+    const projectKey = projectKeyOf(projectId, normalizedReadPaths);
     this.ensureCapacityForAdmission(projectKey);
 
     const permissions = buildWorkerPermissions(normalizedReadPaths);
@@ -1386,7 +1395,7 @@ export class WorkerPool {
     readPaths: string[],
     renderer: IsolatedSsrRendererAdmission | undefined,
   ): PoolEntry | Promise<PoolEntry> {
-    const projectKey = projectKeyOf(workerKey);
+    const projectKey = projectKeyOf(workerKey, normalizeReadPaths(readPaths));
     let waitReason: Error;
     try {
       if (this.queue.some((queued) => queued.workerKey === workerKey)) {
