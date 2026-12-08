@@ -36,9 +36,9 @@
 #                    Copy the verified canonical `veryfront` tarball to
 #                    <dir>/veryfront-$VERSION.tgz and write its provenance record
 #                    to <dir>/veryfront-$VERSION.npm-provenance.json, for
-#                    publication as GitHub release assets while npm publication
-#                    of the core is suspended. Requires: VERSION, GITHUB_SHA,
-#                    NPM_PACK_DIR.
+#                    publication as GitHub release assets of every RC, whether
+#                    or not npm also publishes the core. Requires: VERSION,
+#                    GITHUB_SHA, NPM_PACK_DIR.
 #
 # NPM_CORE_PUBLISH_SUSPENDED=true removes the root `veryfront` package from npm
 # publication while every @veryfront/ext-* package still publishes. The release
@@ -1175,7 +1175,8 @@ run_release_publish() {
   wait_for_stable_npm_git_heads "${published_packages[@]}"
 }
 
-# Publish the canonical core tarball as release assets while npm refuses it.
+# Publish the canonical core tarball as release assets of every RC. Framework
+# pins install the core from these assets, so they must not depend on npm.
 # The provenance record carries the same identity the npm registry would:
 # exact name, exact version, SHA-512 integrity of the bytes, source commit and
 # source repository. Consumers verify the tarball against it before installing.

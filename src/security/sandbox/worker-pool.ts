@@ -6,20 +6,37 @@
  * never terminated to admit different work. When every slot is active, new
  * admissions fail explicitly with SERVICE_OVERLOADED.
  *
- * Deno Workers share the host process. Retiring a worker is useful lifecycle
- * hygiene, but it is not a hard memory-containment boundary for retained ESM
- * state or arbitrary top-level allocations. Hard limits require a separate
- * process or container with an enforced memory limit.
+ * Per-project fairness: one project may hold at most `maxWorkersPerProject`
+ * slots and `maxQueuedRequestsPerProject` queued requests. Excess requests are
+ * rejected at once with `WorkerPoolLimitError` (503 + Retry-After). When a slot
+ * frees, waiters from the project holding the fewest slots are served first,
+ * and an idle worker of the project holding the most slots is the one retired,
+ * so a busy project cannot block another project's admission.
+ *
+ * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
+ * When it is exceeded the pool terminates that project's worker, rejects the
+ * request with `WorkerPoolLimitError`, and the next admission starts a fresh
+ * worker. Other workers are not touched.
+ *
+ * Memory: Deno web Workers (the only worker type that accepts scoped
+ * `deno.permissions`) take no per-worker heap limit, and a worker that reaches
+ * the V8 heap limit aborts the whole process. The pool therefore samples
+ * process RSS (minus the host isolate's own heap growth) and attributes each
+ * interval's growth to the workers that were busy, in proportion to busy time.
+ * A worker whose attributed growth exceeds `workerMemoryBudgetBytes` is
+ * terminated. This is a heuristic guard, not a hard boundary: a worker that
+ * allocates faster than one sampling interval can still exhaust the process.
+ * Hard limits require a separate process or container with an enforced limit.
  *
  * @module security/sandbox/worker-pool
  */
 
 import { serverLogger } from "#veryfront/utils";
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
-import { getHostEnv, unrefTimer } from "#veryfront/platform/compat/process.ts";
+import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { SECURITY_VIOLATION, SERVICE_OVERLOADED } from "#veryfront/errors";
+import { SECURITY_VIOLATION, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
 import { basename, dirname, resolve as resolvePath } from "#veryfront/compat/path";
 import { fromFileUrl, toFileUrl } from "#veryfront/compat/path";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
@@ -67,7 +84,112 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "maxRequestsPerWorker",
   "maxWorkerAgeMs",
   "allowInternalEgress",
+  "maxWorkersPerProject",
+  "maxQueuedRequestsPerProject",
+  "maxQueuedRequests",
+  "queueTimeoutMs",
+  "requestWallTimeMs",
+  "workerMemoryBudgetBytes",
+  "memorySampleIntervalMs",
 ]);
+const MIB = 1024 * 1024;
+
+/**
+ * Per-project fairness and runaway limits. Kept beside the pool because they
+ * are pool policy; `WorkerPoolConfig` carries the worker lifecycle settings.
+ */
+export interface WorkerPoolLimitConfig {
+  /** Most worker slots one project may hold at once (default: 4). */
+  maxWorkersPerProject: number;
+  /** Most requests one project may have queued; 0 disables queueing (default: 8). */
+  maxQueuedRequestsPerProject: number;
+  /** Most requests queued across all projects (default: 64). */
+  maxQueuedRequests: number;
+  /** Longest a queued request waits for admission (default: 10_000). */
+  queueTimeoutMs: number;
+  /**
+   * Wall-time budget of one admitted request; on expiry the project's worker
+   * is terminated and replaced (default: `requestTimeoutMs`).
+   */
+  requestWallTimeMs: number;
+  /** Attributed process memory growth after which a worker is terminated (default: 512 MiB). */
+  workerMemoryBudgetBytes: number;
+  /** Interval between process memory samples (default: 250). */
+  memorySampleIntervalMs: number;
+}
+
+export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
+  Omit<WorkerPoolLimitConfig, "requestWallTimeMs">
+> = Object.freeze({
+  maxWorkersPerProject: 4,
+  maxQueuedRequestsPerProject: 8,
+  maxQueuedRequests: 64,
+  queueTimeoutMs: 10_000,
+  workerMemoryBudgetBytes: 512 * MIB,
+  memorySampleIntervalMs: 250,
+});
+
+/** Why the pool refused or stopped a request. */
+export type WorkerPoolLimitReason =
+  | "worker_busy"
+  | "project_worker_limit"
+  | "pool_capacity"
+  | "project_queue_full"
+  | "pool_queue_full"
+  | "queue_timeout"
+  | "wall_time_budget"
+  | "memory_budget"
+  | "shutting_down";
+
+/** Admission conditions that a queued request may wait out. */
+const WAITABLE_LIMIT_REASONS: ReadonlySet<WorkerPoolLimitReason> = new Set([
+  "worker_busy",
+  "project_worker_limit",
+  "pool_capacity",
+]);
+
+const RETRY_AFTER_SECONDS: Readonly<Record<WorkerPoolLimitReason, number>> = Object.freeze({
+  worker_busy: 1,
+  project_worker_limit: 1,
+  pool_capacity: 1,
+  project_queue_full: 1,
+  pool_queue_full: 1,
+  queue_timeout: 1,
+  wall_time_budget: 5,
+  memory_budget: 5,
+  shutting_down: 5,
+});
+
+/**
+ * A request refused or stopped by the pool's per-project limits. Maps to a
+ * 503 with `Retry-After: retryAfterSeconds`, like `ProjectBuildLimitError`.
+ */
+export class WorkerPoolLimitError extends VeryfrontError {
+  readonly reason: WorkerPoolLimitReason;
+  readonly retryAfterSeconds: number;
+
+  constructor(reason: WorkerPoolLimitReason, detail: string) {
+    super(detail, {
+      slug: SERVICE_OVERLOADED.slug,
+      category: SERVICE_OVERLOADED.category,
+      status: SERVICE_OVERLOADED.status,
+      title: SERVICE_OVERLOADED.title,
+      suggestion: "Retry later; the project exceeded its share of the shared worker pool",
+      detail,
+    });
+    this.name = "WorkerPoolLimitError";
+    this.reason = reason;
+    this.retryAfterSeconds = RETRY_AFTER_SECONDS[reason];
+  }
+}
+
+/** Process memory reading used by the per-worker memory guard. */
+export interface WorkerPoolMemorySample {
+  /** Resident set size of the whole process, in bytes. */
+  rss: number;
+  /** Committed heap of the host isolate only, in bytes. */
+  hostHeapTotal: number;
+}
 const nativeRealPathSync = typeof Deno !== "undefined" &&
     typeof Deno.realPathSync === "function"
   ? Deno.realPathSync.bind(Deno)
@@ -89,9 +211,35 @@ interface PoolEntry {
   retired: Promise<void>;
   resolveRetired: () => void;
   retirementSettled: boolean;
+  /** Fairness key: the logical project this worker serves. */
+  projectKey: string;
+  /** When the current request began, or null while idle. */
+  busySince: number | null;
+  /** Busy milliseconds already closed within the current memory interval. */
+  busyMsInInterval: number;
+  /** Process memory growth attributed to this worker so far. */
+  attributedMemoryBytes: number;
+  /** The limit this worker breached; set once, before termination. */
+  limitBreach: WorkerPoolLimitError | null;
+  /** Rejected on breach so in-flight callers observe the typed error. */
+  breached: PromiseWithResolvers<never>;
 }
 
-type ResolvedWorkerPoolConfig = Required<WorkerPoolConfig>;
+interface QueuedAdmission {
+  readonly sequence: number;
+  readonly workerKey: string;
+  readonly projectKey: string;
+  readonly readPaths: string[];
+  readonly renderer: IsolatedSsrRendererAdmission | undefined;
+  readonly resolve: (entry: PoolEntry) => void;
+  readonly reject: (error: unknown) => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  settled: boolean;
+  /** Set when the key's scope is evicted while this request waits. */
+  retireAfterAdmission: boolean;
+}
+
+type ResolvedWorkerPoolConfig = Required<WorkerPoolConfig> & WorkerPoolLimitConfig;
 
 /** @internal Construction seam for deterministic lifecycle tests. */
 export interface WorkerPoolDependencies {
@@ -104,6 +252,33 @@ export interface WorkerPoolDependencies {
   getHeapUsedPercent?: () => number;
   /** Test seam for the extension contract resolved only on SSR admission. */
   resolveIsolatedSsrRendererProvider?: () => unknown;
+  /** Test seam for process memory samples used by the per-worker memory guard. */
+  readMemoryUsage?: () => WorkerPoolMemorySample;
+}
+
+const FRAMED_SCOPE_PATTERN =
+  /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
+
+/**
+ * The logical project a request belongs to, for fairness accounting.
+ *
+ * The caller's host-owned read roots (the project directory) identify the
+ * project independently of the worker's lifecycle key, so API, data and
+ * single-use workers of one project share one budget even though their
+ * execution scopes differ. Without read roots, framed generation keys group
+ * by scope, and any other key is its own project.
+ */
+function projectKeyOf(workerKey: string, normalizedCallerReadPaths: readonly string[]): string {
+  if (normalizedCallerReadPaths.length > 0) {
+    return `roots:${JSON.stringify(normalizedCallerReadPaths)}`;
+  }
+  const match = FRAMED_SCOPE_PATTERN.exec(workerKey);
+  return match ? `scope:${match[1]}` : `key:${workerKey}`;
+}
+
+function readProcessMemory(): WorkerPoolMemorySample {
+  const usage = memoryUsage();
+  return { rss: usage.rss, hostHeapTotal: usage.heapTotal };
 }
 
 interface IsolatedSsrRendererAdmission {
@@ -224,7 +399,7 @@ function valueOrDefault<T>(value: T | undefined, fallback: T): T {
 
 function snapshotWorkerPoolConfig(
   value: unknown,
-): Readonly<Partial<WorkerPoolConfig>> {
+): Readonly<Partial<WorkerPoolConfig & WorkerPoolLimitConfig>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError("Worker pool config must be a plain object");
   }
@@ -261,7 +436,7 @@ function snapshotWorkerPoolConfig(
     }
     snapshot[key] = descriptor.value;
   }
-  return Object.freeze(snapshot) as Readonly<Partial<WorkerPoolConfig>>;
+  return Object.freeze(snapshot) as Readonly<Partial<WorkerPoolConfig & WorkerPoolLimitConfig>>;
 }
 
 function requirePoolBoolean(name: string, value: unknown): boolean {
@@ -362,25 +537,80 @@ export class WorkerPool {
   private readonly createWorker: (options: ProjectWorkerOptions) => ProjectWorker;
   private readonly getHeapUsedPercent: () => number;
   private readonly resolveIsolatedSsrRendererProvider: () => unknown;
+  private readonly readMemoryUsage: () => WorkerPoolMemorySample;
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
+  private readonly queue: QueuedAdmission[] = [];
+  private queueSequence = 0;
+  private pumping = false;
+  private pumpAgain = false;
+  private lastMemorySample: WorkerPoolMemorySample | null = null;
+  private lastMemorySampleAt = 0;
 
   private cleanupInterval: ReturnType<typeof setInterval> | undefined;
   private healthCheckInterval: ReturnType<typeof setInterval> | undefined;
+  private memoryInterval: ReturnType<typeof setInterval> | undefined;
 
   constructor(
-    config: Partial<WorkerPoolConfig> = {},
+    config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {},
     dependencies: WorkerPoolDependencies = {},
   ) {
     const input = snapshotWorkerPoolConfig(config);
+    const maxPoolSize = requirePositivePoolInteger(
+      "maxPoolSize",
+      valueOrDefault(input.maxPoolSize, DEFAULT_WORKER_POOL_CONFIG.maxPoolSize),
+    );
+    const requestTimeoutMs = requirePositivePoolInteger(
+      "requestTimeoutMs",
+      valueOrDefault(input.requestTimeoutMs, DEFAULT_WORKER_POOL_CONFIG.requestTimeoutMs),
+      MAX_TIMER_DELAY_MS,
+    );
     this.config = {
-      maxPoolSize: requirePositivePoolInteger(
-        "maxPoolSize",
+      maxWorkersPerProject: requirePositivePoolInteger(
+        "maxWorkersPerProject",
         valueOrDefault(
-          input.maxPoolSize,
-          DEFAULT_WORKER_POOL_CONFIG.maxPoolSize,
+          input.maxWorkersPerProject,
+          Math.min(DEFAULT_WORKER_POOL_LIMITS.maxWorkersPerProject, maxPoolSize),
+        ),
+        maxPoolSize,
+      ),
+      maxQueuedRequestsPerProject: requireNonNegativePoolInteger(
+        "maxQueuedRequestsPerProject",
+        valueOrDefault(
+          input.maxQueuedRequestsPerProject,
+          DEFAULT_WORKER_POOL_LIMITS.maxQueuedRequestsPerProject,
         ),
       ),
+      maxQueuedRequests: requireNonNegativePoolInteger(
+        "maxQueuedRequests",
+        valueOrDefault(input.maxQueuedRequests, DEFAULT_WORKER_POOL_LIMITS.maxQueuedRequests),
+      ),
+      queueTimeoutMs: requirePositivePoolInteger(
+        "queueTimeoutMs",
+        valueOrDefault(input.queueTimeoutMs, DEFAULT_WORKER_POOL_LIMITS.queueTimeoutMs),
+        MAX_TIMER_DELAY_MS,
+      ),
+      requestWallTimeMs: requirePositivePoolInteger(
+        "requestWallTimeMs",
+        valueOrDefault(input.requestWallTimeMs, requestTimeoutMs),
+        MAX_TIMER_DELAY_MS,
+      ),
+      workerMemoryBudgetBytes: requirePositivePoolInteger(
+        "workerMemoryBudgetBytes",
+        valueOrDefault(
+          input.workerMemoryBudgetBytes,
+          DEFAULT_WORKER_POOL_LIMITS.workerMemoryBudgetBytes,
+        ),
+      ),
+      memorySampleIntervalMs: requirePositivePoolInteger(
+        "memorySampleIntervalMs",
+        valueOrDefault(
+          input.memorySampleIntervalMs,
+          DEFAULT_WORKER_POOL_LIMITS.memorySampleIntervalMs,
+        ),
+        MAX_TIMER_DELAY_MS,
+      ),
+      maxPoolSize,
       idleTimeoutMs: requireNonNegativePoolInteger(
         "idleTimeoutMs",
         valueOrDefault(
@@ -389,14 +619,7 @@ export class WorkerPool {
         ),
         MAX_TIMER_DELAY_MS,
       ),
-      requestTimeoutMs: requirePositivePoolInteger(
-        "requestTimeoutMs",
-        valueOrDefault(
-          input.requestTimeoutMs,
-          DEFAULT_WORKER_POOL_CONFIG.requestTimeoutMs,
-        ),
-        MAX_TIMER_DELAY_MS,
-      ),
+      requestTimeoutMs,
       healthCheckIntervalMs: requirePositivePoolInteger(
         "healthCheckIntervalMs",
         valueOrDefault(
@@ -433,8 +656,10 @@ export class WorkerPool {
       (() => getHeapStats().heapUsedPercent);
     this.resolveIsolatedSsrRendererProvider = dependencies.resolveIsolatedSsrRendererProvider ??
       (() => resolveExtensionContract(IsolatedSsrRendererProviderName));
+    this.readMemoryUsage = dependencies.readMemoryUsage ?? readProcessMemory;
     this.startCleanup();
     this.startHealthChecks();
+    this.startMemorySampling();
   }
 
   /**
@@ -455,6 +680,7 @@ export class WorkerPool {
     projectId: string,
     readPaths: string[],
     renderer?: IsolatedSsrRendererAdmission,
+    callerProjectKey?: string,
   ): ProjectWorker {
     if (this.shuttingDown) {
       throw this.createOverloadError("Worker pool is shutting down");
@@ -496,7 +722,8 @@ export class WorkerPool {
       }
     }
 
-    this.ensureCapacityForAdmission();
+    const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
+    this.ensureCapacityForAdmission(projectKey);
 
     const permissions = buildWorkerPermissions(normalizedReadPaths);
     const worker = this.createWorker({
@@ -529,7 +756,15 @@ export class WorkerPool {
       retired,
       resolveRetired,
       retirementSettled: false,
+      projectKey,
+      busySince: null,
+      busyMsInInterval: 0,
+      attributedMemoryBytes: 0,
+      limitBreach: null,
+      breached: Promise.withResolvers<never>(),
     };
+    // The breach promise is only raced by in-flight requests.
+    entry.breached.promise.catch(() => {});
     entry.releaseIdleListener = worker.onIdle(() => {
       this.handleWorkerIdle(projectId, entry);
     });
@@ -566,6 +801,7 @@ export class WorkerPool {
           )
           : undefined;
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
+        const projectKey = projectKeyOf(projectId, normalizeReadPaths(readPaths));
         const canRetryCapacity = isPreparedApiRequest(request);
         let capacityRolloverConsumed = false;
 
@@ -586,7 +822,10 @@ export class WorkerPool {
 
           let entry: PoolEntry;
           try {
-            entry = this.admitRequest(projectId, admittedReadPaths, renderer);
+            const admitted = this.acquire(projectId, admittedReadPaths, renderer, projectKey);
+            // Immediate admission stays synchronous so the worker receives the
+            // request in the caller's turn; only queued admissions await.
+            entry = admitted instanceof Promise ? await admitted : admitted;
           } catch (error) {
             const current = this.pool.get(projectId);
             if (
@@ -603,7 +842,11 @@ export class WorkerPool {
 
           let response: WorkerResponse;
           try {
-            response = await entry.worker.execute(request);
+            response = await this.runAdmitted(
+              projectId,
+              entry,
+              () => entry.worker.execute(request),
+            );
             if (response.type === "prepared-module-capacity") {
               this.markPreparedModuleCapacityReached(projectId, entry);
             }
@@ -653,20 +896,23 @@ export class WorkerPool {
       projectId,
       [...readPaths, ...renderer.readPaths],
       renderer,
+      projectKeyOf(projectId, normalizeReadPaths(readPaths)),
     );
 
-    let source: ReadableStream<Uint8Array>;
-    try {
-      source = entry.worker.executeStream(request);
-    } catch (error) {
-      this.completeRequest(projectId, entry);
-      throw error;
-    }
+    // Armed before the worker starts its own stream timeout, so with equal
+    // durations the pool's budget fires first and the caller gets the typed
+    // error with retry metadata.
+    const wallTimeBudget = this.startWallTimeBudget(projectId, entry);
 
+    let source: ReadableStream<Uint8Array>;
     let reader: ReadableStreamDefaultReader<Uint8Array>;
     try {
+      // Streams are admitted at once or refused; they never queue, because
+      // callers receive the stream synchronously.
+      source = entry.worker.executeStream(request);
       reader = source.getReader();
     } catch (error) {
+      clearTimeout(wallTimeBudget);
       this.completeRequest(projectId, entry);
       throw error;
     }
@@ -678,6 +924,7 @@ export class WorkerPool {
     const releaseAdmission = () => {
       if (admissionReleased) return;
       admissionReleased = true;
+      clearTimeout(wallTimeBudget);
       releaseIdleListener();
       this.completeRequest(projectId, entry);
     };
@@ -726,7 +973,7 @@ export class WorkerPool {
           } catch (error) {
             releaseAdmission();
             releaseReader();
-            controller.error(error);
+            controller.error(entry.limitBreach ?? error);
           }
         },
         cancel: async (reason) => {
@@ -750,6 +997,7 @@ export class WorkerPool {
    * Evict a specific project's worker.
    */
   evictWorker(projectId: string): void {
+    this.markQueuedForRetirement((workerKey) => workerKey === projectId);
     const entry = this.pool.get(projectId);
     if (!entry) return;
 
@@ -766,6 +1014,9 @@ export class WorkerPool {
   evictWorkerScope(scopeId: string): void {
     if (!scopeId) return;
 
+    this.markQueuedForRetirement((workerKey) =>
+      workerKey === scopeId || isWorkerGenerationInScope(workerKey, scopeId)
+    );
     for (const [projectId, entry] of [...this.pool.entries()]) {
       if (
         projectId !== scopeId &&
@@ -775,6 +1026,13 @@ export class WorkerPool {
       }
       if (this.pool.get(projectId) !== entry) continue;
       this.requestRetirement(projectId, entry, "scope_eviction");
+    }
+  }
+
+  /** Queued requests for evicted keys still run, on a worker retired afterwards. */
+  private markQueuedForRetirement(matches: (workerKey: string) => boolean): void {
+    for (const queued of this.queue) {
+      if (matches(queued.workerKey)) queued.retireAfterAdmission = true;
     }
   }
 
@@ -836,6 +1094,8 @@ export class WorkerPool {
     busyWorkers: number;
     /** Number of crashed workers (cleaned up at next health check) */
     crashedWorkers: number;
+    /** Requests waiting for admission across all projects */
+    queuedRequests: number;
   } {
     let totalRequests = 0;
     let busy = 0;
@@ -853,6 +1113,7 @@ export class WorkerPool {
       totalRequestsProcessed: totalRequests,
       busyWorkers: busy,
       crashedWorkers: crashed,
+      queuedRequests: this.queue.length,
     };
   }
 
@@ -869,8 +1130,17 @@ export class WorkerPool {
 
     if (this.cleanupInterval) clearInterval(this.cleanupInterval);
     if (this.healthCheckInterval) clearInterval(this.healthCheckInterval);
+    if (this.memoryInterval) clearInterval(this.memoryInterval);
     this.cleanupInterval = undefined;
     this.healthCheckInterval = undefined;
+    this.memoryInterval = undefined;
+
+    for (const queued of this.queue.splice(0)) {
+      this.settleQueued(queued);
+      queued.reject(
+        new WorkerPoolLimitError("shutting_down", "Worker pool is shutting down"),
+      );
+    }
 
     const entries = [...this.pool.values()];
     this.pool.clear();
@@ -901,6 +1171,79 @@ export class WorkerPool {
     unrefTimer(this.cleanupInterval);
   }
 
+  private startMemorySampling(): void {
+    // Baseline before any admission, so growth in the first interval is charged.
+    this.sampleMemory();
+    this.memoryInterval = setInterval(() => {
+      this.sampleMemory();
+    }, this.config.memorySampleIntervalMs);
+
+    unrefTimer(this.memoryInterval);
+  }
+
+  /**
+   * Attribute process memory growth since the last sample to the workers that
+   * were busy in that interval, in proportion to busy time, and terminate a
+   * worker whose attributed growth exceeds the budget.
+   *
+   * Deno web Workers expose no per-isolate heap statistics to the host and
+   * accept no heap limit, so this is the closest available per-worker signal.
+   * Growth of the host isolate's own heap is excluded. Idle workers accrue
+   * nothing, so a quiet project is never charged for another's allocation.
+   */
+  private sampleMemory(): void {
+    let sample: WorkerPoolMemorySample;
+    try {
+      sample = this.readMemoryUsage();
+    } catch (error) {
+      logger.debug("Process memory statistics unavailable for worker guard", { error });
+      return;
+    }
+    const now = Date.now();
+    const previous = this.lastMemorySample;
+    const intervalStart = this.lastMemorySampleAt;
+    this.lastMemorySample = sample;
+    this.lastMemorySampleAt = now;
+
+    const busyMs = new Map<PoolEntry, number>();
+    let totalBusyMs = 0;
+    for (const entry of this.pool.values()) {
+      let ms = entry.busyMsInInterval;
+      if (entry.busySince !== null) ms += now - Math.max(entry.busySince, intervalStart);
+      entry.busyMsInInterval = 0;
+      if (ms > 0) {
+        busyMs.set(entry, ms);
+        totalBusyMs += ms;
+      }
+    }
+    if (!previous || totalBusyMs === 0) return;
+    if (!Number.isFinite(sample.rss) || !Number.isFinite(sample.hostHeapTotal)) return;
+
+    const growth = (sample.rss - previous.rss) -
+      Math.max(0, sample.hostHeapTotal - previous.hostHeapTotal);
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
+      const ms = busyMs.get(entry);
+      if (ms === undefined) continue;
+      entry.attributedMemoryBytes = Math.max(
+        0,
+        entry.attributedMemoryBytes + growth * (ms / totalBusyMs),
+      );
+      if (entry.attributedMemoryBytes > this.config.workerMemoryBudgetBytes) {
+        this.breachWorker(
+          projectId,
+          entry,
+          new WorkerPoolLimitError(
+            "memory_budget",
+            `Worker exceeded its ${
+              Math.round(this.config.workerMemoryBudgetBytes / MIB)
+            } MiB memory budget; the worker was replaced`,
+          ),
+        );
+      }
+    }
+  }
+
   private startHealthChecks(): void {
     this.healthCheckInterval = setInterval(() => {
       void this.checkHealth();
@@ -928,33 +1271,70 @@ export class WorkerPool {
     }
   }
 
-  private ensureCapacityForAdmission(): void {
-    if (this.pool.size < this.config.maxPoolSize) return;
-
-    let lruId: string | undefined;
-    let lruEntry: PoolEntry | undefined;
-    let lruTime = Infinity;
-
-    for (const [projectId, entry] of this.pool) {
-      if (
-        (this.isTerminal(entry) || !this.isBusy(entry)) &&
-        entry.lastAccessedAt < lruTime
-      ) {
-        lruTime = entry.lastAccessedAt;
-        lruId = projectId;
-        lruEntry = entry;
+  private ensureCapacityForAdmission(projectKey: string): void {
+    const limit = this.config.maxWorkersPerProject;
+    if (this.countProjectWorkers(projectKey) >= limit) {
+      const victim = this.findIdleVictim((entry) => entry.projectKey === projectKey);
+      if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
+      if (this.countProjectWorkers(projectKey) >= limit) {
+        throw new WorkerPoolLimitError(
+          "project_worker_limit",
+          `Project worker limit reached (${limit}); all of the project's workers are busy`,
+        );
       }
     }
 
-    if (lruId && lruEntry) {
-      this.requestRetirement(lruId, lruEntry, "capacity_lru");
-    }
+    if (this.pool.size < this.config.maxPoolSize) return;
+
+    const victim = this.findIdleVictim(() => true);
+    if (victim) this.requestRetirement(victim[0], victim[1], "capacity_lru");
 
     if (this.pool.size >= this.config.maxPoolSize) {
-      throw this.createOverloadError(
+      throw new WorkerPoolLimitError(
+        "pool_capacity",
         `Worker pool capacity reached (${this.pool.size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
+  }
+
+  private countProjectWorkers(projectKey: string): number {
+    let count = 0;
+    for (const entry of this.pool.values()) {
+      if (entry.projectKey === projectKey) count++;
+    }
+    return count;
+  }
+
+  /**
+   * Choose an idle (or terminal) worker to retire for a new admission. The
+   * project holding the most slots gives one up first, then least recently
+   * used, so a project over its share cannot keep idle workers warm while
+   * others wait.
+   */
+  private findIdleVictim(
+    eligible: (entry: PoolEntry) => boolean,
+  ): [string, PoolEntry] | undefined {
+    const slots = new Map<string, number>();
+    for (const entry of this.pool.values()) {
+      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+    }
+    let best: [string, PoolEntry] | undefined;
+    for (const [projectId, entry] of this.pool) {
+      if (!eligible(entry) || (!this.isTerminal(entry) && this.isBusy(entry))) continue;
+      if (!best) {
+        best = [projectId, entry];
+        continue;
+      }
+      const bestSlots = slots.get(best[1].projectKey) ?? 0;
+      const entrySlots = slots.get(entry.projectKey) ?? 0;
+      if (
+        entrySlots > bestSlots ||
+        (entrySlots === bestSlots && entry.lastAccessedAt < best[1].lastAccessedAt)
+      ) {
+        best = [projectId, entry];
+      }
+    }
+    return best;
   }
 
   private validateRequestModulePaths(readPaths: string[], request: WorkerRequest): void {
@@ -999,9 +1379,10 @@ export class WorkerPool {
   private admitRequest(
     projectId: string,
     readPaths: string[],
-    renderer?: IsolatedSsrRendererAdmission,
+    renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
   ): PoolEntry {
-    const worker = this.getOrCreateWorkerForAdmission(projectId, readPaths, renderer);
+    const worker = this.getOrCreateWorkerForAdmission(projectId, readPaths, renderer, projectKey);
     const entry = this.pool.get(projectId);
     if (!entry || entry.worker !== worker || entry.retirementRequested) {
       throw this.createOverloadError(
@@ -1009,14 +1390,219 @@ export class WorkerPool {
       );
     }
     if (entry.activeRequests >= SERIALIZED_WORKER_REQUEST_CAPACITY) {
-      throw this.createOverloadError(
+      throw new WorkerPoolLimitError(
+        "worker_busy",
         `Worker active request capacity reached (${entry.activeRequests}/${SERIALIZED_WORKER_REQUEST_CAPACITY})`,
       );
     }
 
     entry.activeRequests++;
-    entry.lastAccessedAt = Date.now();
+    const now = Date.now();
+    entry.lastAccessedAt = now;
+    entry.busySince ??= now;
     return entry;
+  }
+
+  /**
+   * Admit now, or queue within the project's bounds until a slot or the
+   * worker frees. Requests for one worker key are admitted in arrival order.
+   */
+  private acquire(
+    workerKey: string,
+    readPaths: string[],
+    renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
+  ): PoolEntry | Promise<PoolEntry> {
+    let waitReason: Error;
+    try {
+      if (this.queue.some((queued) => queued.workerKey === workerKey)) {
+        throw new WorkerPoolLimitError(
+          "worker_busy",
+          "Earlier requests for this worker are queued",
+        );
+      }
+      return this.admitRequest(workerKey, readPaths, renderer, projectKey);
+    } catch (error) {
+      if (!this.canWaitOut(error, workerKey)) throw error;
+      waitReason = error as Error;
+    }
+
+    let projectQueued = 0;
+    for (const queued of this.queue) {
+      if (queued.projectKey === projectKey) projectQueued++;
+    }
+    if (projectQueued >= this.config.maxQueuedRequestsPerProject) {
+      throw new WorkerPoolLimitError(
+        "project_queue_full",
+        `Project request queue is full (${projectQueued}/${this.config.maxQueuedRequestsPerProject}): ${waitReason.message}`,
+      );
+    }
+    if (this.queue.length >= this.config.maxQueuedRequests) {
+      throw new WorkerPoolLimitError(
+        "pool_queue_full",
+        `Worker pool request queue is full (${this.queue.length}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
+      );
+    }
+
+    return new Promise<PoolEntry>((resolve, reject) => {
+      const queued: QueuedAdmission = {
+        sequence: this.queueSequence++,
+        workerKey,
+        projectKey,
+        readPaths,
+        renderer,
+        resolve,
+        reject,
+        timer: undefined,
+        settled: false,
+        retireAfterAdmission: false,
+      };
+      queued.timer = setTimeout(() => {
+        this.settleQueued(queued);
+        reject(
+          new WorkerPoolLimitError(
+            "queue_timeout",
+            `Request waited ${this.config.queueTimeoutMs}ms for a worker without admission`,
+          ),
+        );
+      }, this.config.queueTimeoutMs);
+      this.queue.push(queued);
+    });
+  }
+
+  /**
+   * Whether a refused admission clears by itself: the worker or a slot is
+   * busy, or the key's worker is retiring and will be replaced once idle.
+   */
+  private canWaitOut(error: unknown, workerKey: string): boolean {
+    if (error instanceof WorkerPoolLimitError) return WAITABLE_LIMIT_REASONS.has(error.reason);
+    return error instanceof Error && this.pool.get(workerKey)?.retirementRequested === true;
+  }
+
+  private settleQueued(queued: QueuedAdmission): void {
+    if (queued.settled) return;
+    queued.settled = true;
+    if (queued.timer !== undefined) clearTimeout(queued.timer);
+    const index = this.queue.indexOf(queued);
+    if (index !== -1) this.queue.splice(index, 1);
+  }
+
+  /**
+   * Admit queued requests whenever capacity may have changed. Projects holding
+   * fewer slots go first; within a worker key, arrival order is kept.
+   */
+  private pumpQueue(): void {
+    if (this.pumping) {
+      this.pumpAgain = true;
+      return;
+    }
+    this.pumping = true;
+    try {
+      do {
+        this.pumpAgain = false;
+        if (this.queue.length === 0 || this.shuttingDown) break;
+        // Each admission changes slot counts, so re-rank after every one.
+        this.pumpAgain = this.admitNextQueued();
+      } while (this.pumpAgain);
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  /** Admit the best-ranked queued request that can run now; true if one was. */
+  private admitNextQueued(): boolean {
+    const slots = new Map<string, number>();
+    for (const entry of this.pool.values()) {
+      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+    }
+    const ordered = [...this.queue].sort((left, right) =>
+      (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
+      left.sequence - right.sequence
+    );
+    const blockedKeys = new Set<string>();
+    for (const queued of ordered) {
+      if (queued.settled || blockedKeys.has(queued.workerKey)) continue;
+      let entry: PoolEntry;
+      try {
+        entry = this.admitRequest(
+          queued.workerKey,
+          queued.readPaths,
+          queued.renderer,
+          queued.projectKey,
+        );
+      } catch (error) {
+        if (this.canWaitOut(error, queued.workerKey)) {
+          blockedKeys.add(queued.workerKey);
+        } else {
+          this.settleQueued(queued);
+          queued.reject(error);
+        }
+        continue;
+      }
+      this.settleQueued(queued);
+      if (queued.retireAfterAdmission) {
+        // Its scope was evicted while it waited: serve it, then retire the
+        // worker so the obsolete generation does not stay resident.
+        this.requestRetirement(queued.workerKey, entry, "scope_eviction");
+      }
+      queued.resolve(entry);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Stop one worker that breached a per-request limit. Only this entry is
+   * terminated; its in-flight request observes `error`, and the next
+   * admission for the key starts a fresh worker.
+   */
+  private breachWorker(projectId: string, entry: PoolEntry, error: WorkerPoolLimitError): void {
+    if (entry.limitBreach) return;
+    entry.limitBreach = error;
+    logger.warn("Worker terminated for exceeding a per-request limit", {
+      reason: error.reason,
+    });
+    entry.breached.reject(error);
+    if (this.pool.get(projectId) === entry && !entry.retirementRequested) {
+      entry.retirementRequested = true;
+      entry.retirementReason = error.reason;
+    }
+    void this.terminateEntry(entry);
+    this.tryFinalizeRetirement(projectId, entry);
+  }
+
+  private startWallTimeBudget(
+    projectId: string,
+    entry: PoolEntry,
+  ): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      this.breachWorker(
+        projectId,
+        entry,
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          `Request exceeded its ${this.config.requestWallTimeMs}ms wall-time budget; the worker was replaced`,
+        ),
+      );
+    }, this.config.requestWallTimeMs);
+  }
+
+  /** Run one admitted request under the wall-time budget and breach signal. */
+  private async runAdmitted<T>(
+    projectId: string,
+    entry: PoolEntry,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const timer = this.startWallTimeBudget(projectId, entry);
+    try {
+      const pending = work();
+      pending.catch(() => {});
+      return await Promise.race([pending, entry.breached.promise]);
+    } catch (error) {
+      throw entry.limitBreach ?? error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private shouldRecycle(entry: PoolEntry): boolean {
@@ -1042,6 +1628,18 @@ export class WorkerPool {
 
   private completeRequest(projectId: string, entry: PoolEntry): void {
     if (entry.activeRequests > 0) entry.activeRequests--;
+    if (entry.activeRequests === 0 && entry.busySince !== null) {
+      entry.busyMsInInterval += Date.now() - Math.max(entry.busySince, this.lastMemorySampleAt);
+      entry.busySince = null;
+    }
+    try {
+      this.settleCompletedRequest(projectId, entry);
+    } finally {
+      this.pumpQueue();
+    }
+  }
+
+  private settleCompletedRequest(projectId: string, entry: PoolEntry): void {
     if (this.pool.get(projectId) !== entry) return;
 
     if (this.isTerminal(entry)) {
@@ -1089,6 +1687,7 @@ export class WorkerPool {
 
     this.pool.delete(projectId);
     entry.releaseIdleListener();
+    this.pumpQueue();
     const shutdown = this.terminateEntry(entry);
     void shutdown.then(() => {
       this.settleRetirement(entry);
@@ -1108,6 +1707,7 @@ export class WorkerPool {
 
   private handleWorkerIdle(projectId: string, entry: PoolEntry): void {
     if (this.pool.get(projectId) !== entry) return;
+    if (this.queue.length > 0) queueMicrotask(() => this.pumpQueue());
     if (this.isTerminal(entry)) {
       this.requestRetirement(projectId, entry, "terminal");
       return;
@@ -1173,6 +1773,8 @@ export class WorkerPool {
         healthy = false;
       } finally {
         entry.healthCheckInFlight = false;
+        // The ping kept this worker busy; a queued admission may now evict it.
+        this.pumpQueue();
       }
 
       // The await above may span eviction and re-creation of this project key.
@@ -1441,6 +2043,37 @@ export function isSSRIsolationEnabled(): boolean {
   return _ssrIsolation;
 }
 
+function getHostNonNegativeInteger(key: string): number | undefined {
+  const value = getHostEnv(key);
+  if (value === undefined) return undefined;
+  const parsed = numberFromString(value);
+  if (!numberIsSafeInteger(parsed) || parsed < 0) {
+    throw new RangeError(`${key} must be a non-negative safe integer`);
+  }
+  return parsed;
+}
+
+/** Host-owned per-project limits; unset variables keep the pool defaults. */
+function getHostPoolLimits(): Partial<WorkerPoolLimitConfig> {
+  const limits: Partial<WorkerPoolLimitConfig> = {};
+  const positive: Array<[keyof WorkerPoolLimitConfig, string, number?]> = [
+    ["maxWorkersPerProject", "WORKER_MAX_PER_PROJECT"],
+    ["queueTimeoutMs", "WORKER_QUEUE_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
+    ["requestWallTimeMs", "WORKER_REQUEST_WALL_TIME_MS", MAX_TIMER_DELAY_MS],
+    ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
+    ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
+  ];
+  for (const [option, key, maximum] of positive) {
+    if (getHostEnv(key) === undefined) continue;
+    limits[option] = getHostEnvInteger(key, 0, maximum);
+  }
+  const queuedPerProject = getHostNonNegativeInteger("WORKER_MAX_QUEUED_PER_PROJECT");
+  if (queuedPerProject !== undefined) limits.maxQueuedRequestsPerProject = queuedPerProject;
+  const queued = getHostNonNegativeInteger("WORKER_MAX_QUEUED");
+  if (queued !== undefined) limits.maxQueuedRequests = queued;
+  return limits;
+}
+
 /** Lazy singleton — created on first use when isolation is enabled */
 let _pool: WorkerPool | null = null;
 
@@ -1474,6 +2107,7 @@ export function getWorkerPool(): WorkerPool {
       allowInternalEgress: isInternalEgressOverrideEnabled(
         getHostEnv(WORKER_INTERNAL_EGRESS_OVERRIDE_ENV),
       ),
+      ...getHostPoolLimits(),
     });
   }
   return _pool;
