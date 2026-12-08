@@ -31,11 +31,9 @@ import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 import type {
   IsolatedPageRenderContext,
   PreparedWorkerModule,
+  RenderSSRRequest,
 } from "#veryfront/security/sandbox/worker-types.ts";
-import {
-  resolveDataWorkerAdmission,
-  terminateTimedOutDataWorker,
-} from "#veryfront/data/server-data-fetcher.ts";
+import { resolveDataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
 import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
@@ -261,55 +259,53 @@ export function renderPageInProjectWorker(
 
     const pool = getWorkerPool();
     const readPaths = [input.projectDir];
-    const execute = () =>
-      pool.execute(admission.workerId, readPaths, {
-        type: "render-ssr",
-        id: crypto.randomUUID(),
-        pageModulePath: input.pageInfo.entity.path,
-        layoutModulePaths: layoutPaths,
-        pageProps: pageProps(input),
-        layoutProps: layouts.map((layout) => input.layoutDataMap.get(layout.componentPath!) ?? {}),
-        delivery: "string",
-        dependencyPinningCacheKey: "off",
-        sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
-        pageModule: modules[0]!,
-        layoutModules: modules.slice(1),
-        pageRender: pageRenderContext(input),
-      });
+    const renderRequest = (): RenderSSRRequest => ({
+      type: "render-ssr",
+      id: crypto.randomUUID(),
+      pageModulePath: input.pageInfo.entity.path,
+      layoutModulePaths: layoutPaths,
+      pageProps: pageProps(input),
+      layoutProps: layouts.map((layout) => input.layoutDataMap.get(layout.componentPath!) ?? {}),
+      delivery: "string",
+      dependencyPinningCacheKey: "off",
+      sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
+      pageModule: modules[0]!,
+      layoutModules: modules.slice(1),
+      pageRender: pageRenderContext(input),
+    });
 
     // What is left of the deadline bounds the render itself. Past it, or when
-    // the request is aborted, the worker is stopped: a spinning render must
-    // not keep holding the project's worker.
+    // the request is aborted, this request is cancelled in the pool: queued,
+    // it leaves the queue; running, its own worker is stopped, so a spinning
+    // render does not keep holding it. No other request's worker is touched.
     const renderBudgetMs = remainingMs();
     if (renderBudgetMs <= 0) throw new TimeoutError(label, timeoutMs);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = () => terminateTimedOutDataWorker(admission.workerId, readPaths);
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        stop();
-        reject(new TimeoutError(label, timeoutMs));
-      }, renderBudgetMs);
-    });
-    const onAbort = () => stop();
-    signal?.addEventListener("abort", onAbort, { once: true });
+    const cancel = new AbortController();
+    const timer = setTimeout(
+      () => cancel.abort(new TimeoutError(label, timeoutMs)),
+      renderBudgetMs,
+    );
+    const onAbort = () => cancel.abort(signal?.reason);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    const execute = () =>
+      pool.execute(admission.workerId, readPaths, renderRequest(), { signal: cancel.signal });
     let response;
     try {
-      const run = async () => {
-        try {
-          return await execute();
-        } catch (error) {
-          // A worker full of retained modules (development edits) is
-          // replaced once, as prepared API routes are.
-          if (
-            !(error instanceof Error) || !error.message.includes(PREPARED_MODULE_CAPACITY_MESSAGE)
-          ) {
-            throw error;
-          }
-          pool.evictWorker(admission.workerId);
-          return await execute();
+      try {
+        response = await execute();
+      } catch (error) {
+        // A worker full of retained modules (development edits) is replaced
+        // once, as prepared API routes are.
+        if (
+          cancel.signal.aborted || !(error instanceof Error) ||
+          !error.message.includes(PREPARED_MODULE_CAPACITY_MESSAGE)
+        ) {
+          throw error;
         }
-      };
-      response = await Promise.race([run(), deadline]);
+        pool.evictWorker(admission.workerId);
+        response = await execute();
+      }
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);

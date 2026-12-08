@@ -294,4 +294,59 @@ export default function Page() {
     // Let the abandoned build settle inside the test.
     await new Promise((resolve) => setTimeout(resolve, 450));
   });
+
+  it("cancels only the render that timed out in the queue, not the one running", async () => {
+    await withTestContext("isolated-render-queue-timeout", async (context) => {
+      await enableSsrIsolation();
+      await writePagesProject(context.projectDir, {
+        "pages/index.tsx": `
+export default function Page() {
+  const end = Date.now() + 1_500;
+  while (Date.now() < end) { /* CPU-bound project render */ }
+  return <p id="slow">finished</p>;
+}
+`,
+      });
+      const pagePath = join(context.projectDir, "pages", "index.tsx");
+      const request = (timeoutMs: number) =>
+        runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          () =>
+            renderPageInProjectWorker({
+              slug: "",
+              pageInfo: { entity: { path: pagePath, slug: "" } },
+              nestedLayouts: [],
+              options: {},
+              layoutDataMap: new Map(),
+              resolvedParams: {},
+              dataFetchingProps: undefined,
+              projectDir: context.projectDir,
+              adapter: denoAdapter,
+              config: undefined,
+              pageRenderer: { prepareIsolatedComponentBundle: () => Promise.resolve({}) },
+              ssrOrchestrator: {
+                assembleIsolatedDocument: (html: string) => Promise.resolve({ html }),
+              },
+              // Both requests share the project's one worker.
+              workerScope: "queue-timeout-project",
+              sourceGeneration: "g1",
+              timeoutMs,
+            } as unknown as IsolatedPageRenderInput),
+        );
+
+      // Build the page once so both requests reach the worker promptly.
+      await request(10_000);
+      const running = request(10_000);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // Queued behind the running render, this one runs out of time first.
+      const queuedError = await assertRejects(() => request(400));
+      const runningResult = await running;
+
+      assert(queuedError instanceof TimeoutError, `expected a render timeout, got ${queuedError}`);
+      assertStringIncludes(
+        (runningResult.ssrResult as unknown as { html: string }).html,
+        'id="slow"',
+      );
+    });
+  });
 });

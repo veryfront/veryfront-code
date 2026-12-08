@@ -339,6 +339,44 @@ export default function Page() {
     );
   });
 
+  it("builds page and layout data modules that import stylesheets and assets", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-assets",
+      `import "../globals.css";
+import styles from "./page.module.css";
+import logo from "./logo.svg";
+export function getServerData() {
+  return { props: { styled: typeof styles, logo: typeof logo } };
+}
+export default function Page() {
+  return <img className={styles.hero} src={logo} />;
+}
+`,
+      {
+        "globals.css": '@import "tailwindcss";\n',
+        "pages/page.module.css": ".hero { color: red; }\n",
+        "pages/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n',
+        "pages/layout.tsx": `import "../globals.css";
+export default function Layout({ children }: { children: unknown }) {
+  return children;
+}
+`,
+      },
+    );
+    const layoutPath = join(projectDir, "pages", "layout.tsx");
+
+    const resolution = await resolveData(
+      createPipeline(projectDir, "project-a"),
+      pagePath,
+      "",
+      [{ kind: "tsx", componentPath: layoutPath }],
+    );
+
+    assertEquals(resolution.pageProps, { styled: "function", logo: "function" });
+  });
+
   it("caches getStaticData results from the worker like host-imported ones", async () => {
     enableDataIsolation();
     await __resetPoolForTests();
@@ -432,6 +470,59 @@ export default function Page() {
     // Let the abandoned build settle so the test leaks no timer.
     await new Promise((resolve) => setTimeout(resolve, timeoutMs + 500));
     assert(buildFinished);
+  });
+
+  it("cancels a timed-out request waiting for its worker without stopping the running one", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-queued-deadline",
+      `export function getServerData() {
+  const end = Date.now() + 1_200;
+  while (Date.now() < end) { /* busy */ }
+  return { props: { finished: true } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const prepared = await prepareDataModule({
+      projectDir,
+      modulePath: pagePath,
+      adapter: denoAdapter,
+    });
+    const fetcher = new DataFetcher();
+    const fetchWithin = (timeoutMs: number) => {
+      const url = new URL("http://localhost/");
+      return runWithExactSourceIntegrationPolicy(
+        { schemaVersion: 1, mode: "unrestricted" },
+        () =>
+          fetcher.fetchModuleDataIsolated(
+            { params: {}, query: new URLSearchParams(), request: new Request(url), url },
+            {
+              modulePath: pagePath,
+              projectDir,
+              select: "server-preferred",
+              prepareModule: () => Promise.resolve(prepared),
+              timeoutMs,
+              isLocalProject: true,
+              // One worker for both requests: the second waits for the first.
+              workerScope: "project-a",
+              sourceGeneration: "queued-deadline",
+            },
+          ),
+      );
+    };
+
+    const running = fetchWithin(5_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await assertRejects(() => fetchWithin(300), TimeoutError);
+
+    // The expired request left the queue; the request already running in the
+    // worker was not terminated on its behalf.
+    assertEquals((await running).result, { props: { finished: true } });
+    assertEquals(getWorkerPool().getMetrics().queuedRequests, 0);
   });
 
   it("runs page data in the project worker when only SSR isolation is requested", async () => {

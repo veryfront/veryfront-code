@@ -5,6 +5,7 @@ import {
   assertExists,
   assertInstanceOf,
   assertRejects,
+  assertStrictEquals,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -1815,6 +1816,69 @@ testSuite("WorkerPool - per-project limits", () => {
     latestWorker(controlled.workers, "project-a").complete("a-1");
     await active;
     assertEquals(pool.getMetrics().queuedRequests, 0);
+  });
+
+  it("drops a cancelled queued request without running it or touching the busy worker", async () => {
+    const controlled = createControlledPool({
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 1_000,
+    });
+    pool = controlled.pool;
+    const active = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const cancel = new AbortController();
+    const queued = pool.execute("project-a", ["/tmp"], makeRequest("a-2"), {
+      signal: cancel.signal,
+    });
+    assertEquals(await settled(queued), "pending");
+
+    const reason = new Error("caller deadline");
+    cancel.abort(reason);
+    assertStrictEquals(await queued.catch((error) => error), reason);
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+
+    const worker = latestWorker(controlled.workers, "project-a");
+    assertEquals(worker.terminateCalls, 0);
+    worker.complete("a-1");
+    assertEquals((await active).type, "result");
+    assertEquals(worker.requests.map((request) => request.id), ["a-1"]);
+  });
+
+  it("terminates only the worker running a cancelled request", async () => {
+    const controlled = createControlledPool();
+    pool = controlled.pool;
+    const cancel = new AbortController();
+    const running = pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+      signal: cancel.signal,
+    });
+    const other = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+
+    const reason = new Error("caller deadline");
+    cancel.abort(reason);
+
+    assertStrictEquals(await running.catch((error) => error), reason);
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    workerB.complete("b-1");
+    assertEquals((await other).type, "result");
+  });
+
+  it("refuses an already-cancelled request before admission", async () => {
+    const controlled = createControlledPool();
+    pool = controlled.pool;
+    const reason = new Error("caller deadline");
+
+    const result = await pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+      signal: AbortSignal.abort(reason),
+    }).catch((error) => error);
+
+    assertStrictEquals(result, reason);
+    assertEquals(controlled.workers.get("project-a"), undefined);
   });
 
   it("replaces only the runaway project's worker after its wall-time budget", async () => {
