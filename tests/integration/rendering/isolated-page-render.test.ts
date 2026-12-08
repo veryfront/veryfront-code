@@ -66,6 +66,7 @@ async function writePagesProject(
   });
   await mkdir(join(projectDir, "pages"), { recursive: true });
   for (const [relative, source] of Object.entries(files)) {
+    await mkdir(join(projectDir, relative, ".."), { recursive: true });
     await writeTextFile(join(projectDir, relative), source);
   }
 }
@@ -123,15 +124,30 @@ describe("isolated page rendering", () => {
     await withTestContext("isolated-render", async (context) => {
       await enableSsrIsolation();
       await writePagesProject(context.projectDir, {
+        // A context in a shared module: the layout provides it, the page
+        // reads it, so both must see one module instance.
+        "lib/theme.ts": `import { createContext } from "react";
+export const ThemeContext = createContext<string | null>(null);
+`,
         "pages/layout.tsx": `${REALM_PROBE}
-export default function Layout({ children }: { children: unknown }) {
-  return <div id="site-layout" data-realm={realm()}>{children}</div>;
+import { ThemeContext } from "../lib/theme.ts";
+export function getServerData() {
+  return { props: { siteName: "example-site" } };
+}
+export default function Layout({ children, siteName }: { children: unknown; siteName: string }) {
+  return (
+    <ThemeContext.Provider value="dark">
+      <div id="site-layout" data-realm={realm()} data-site={siteName}>{children}</div>
+    </ThemeContext.Provider>
+  );
 }
 `,
         "pages/index.tsx": `${REALM_PROBE}
 import { useState } from "react";
 import { Head } from "veryfront/head";
 import { useRouter } from "veryfront/router";
+import { useContext } from "react";
+import { ThemeContext } from "../lib/theme.ts";
 (globalThis as Record<string, unknown>).${HOST_MARKER} = "page";
 export function getServerData() {
   return { props: { greeting: "hello" } };
@@ -139,8 +155,10 @@ export function getServerData() {
 export default function Page({ greeting }: { greeting: string }) {
   const [count] = useState(3);
   const router = useRouter();
+  const theme = useContext(ThemeContext);
+  if (theme === null) throw new Error("the layout's context did not reach the page");
   return (
-    <main>
+    <main data-theme={theme}>
       <Head><title>Isolated {greeting}</title></Head>
       <p id="page" data-realm={realm()}>{greeting} {count} at {router.pathname}</p>
     </main>
@@ -152,7 +170,11 @@ export default function Page({ greeting }: { greeting: string }) {
       const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
       const result = await render(renderer, "");
 
-      assertStringIncludes(result.html, 'id="site-layout" data-realm="worker"');
+      assertStringIncludes(
+        result.html,
+        'id="site-layout" data-realm="worker" data-site="example-site"',
+      );
+      assertStringIncludes(result.html, '<main data-theme="dark">');
       assertStringIncludes(result.html, 'id="page" data-realm="worker"');
       assertStringIncludes(result.html, "hello<!-- --> <!-- -->3<!-- --> at <!-- -->/");
       // The head the page registered in the worker, committed by the host.
@@ -160,6 +182,9 @@ export default function Page({ greeting }: { greeting: string }) {
       // The hydration payload and runtime, built on the host from source.
       assertStringIncludes(result.html, '"props":{"greeting":"hello"}');
       assertStringIncludes(result.html, '"pagePath":"pages/index.tsx"');
+      // The layout's data reaches the hydration payload too.
+      assertStringIncludes(result.html, '"layoutProps":');
+      assertStringIncludes(result.html, '"siteName":"example-site"');
       assertStringIncludes(result.html, "/_veryfront/hydration-runtime.");
       assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
     });

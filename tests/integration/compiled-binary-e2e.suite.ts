@@ -1082,26 +1082,30 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
     bMs: number[];
     hostLagMs: number[];
   }> {
-    const aRequest = requestProjectPage(port, "project-a");
+    let aDone = false;
+    const aRequest = requestProjectPage(port, "project-a").finally(() => {
+      aDone = true;
+    });
     // Let project A's request reach its busy loop.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const windowEnd = performance.now() + ISOLATION_BUSY_MS - 800;
+    // Probe until A's response arrives, so both of A's busy phases (data
+    // function and page render) are covered.
     const hostLagMs: number[] = [];
     const probeHost = (async () => {
-      do {
+      while (!aDone) {
         const start = performance.now();
         const response = await fetch(`http://127.0.0.1:${port}/healthz`);
         await response.body?.cancel();
-        hostLagMs.push(performance.now() - start);
+        if (!aDone) hostLagMs.push(performance.now() - start);
         await new Promise((resolve) => setTimeout(resolve, 50));
-      } while (performance.now() < windowEnd);
+      }
     })();
     const bMs: number[] = [];
     let b: Awaited<ReturnType<typeof requestProjectPage>>;
     do {
       b = await requestProjectPage(port, "project-b");
-      bMs.push(b.ms);
-    } while (performance.now() < windowEnd);
+      if (!aDone || bMs.length === 0) bMs.push(b.ms);
+    } while (!aDone);
     await probeHost;
     return { a: await aRequest, b, worstBMs: Math.max(...bMs), bMs, hostLagMs };
   }

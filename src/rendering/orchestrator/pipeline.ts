@@ -1196,6 +1196,14 @@ export class RenderPipeline {
               pageInfo,
               nestedLayouts: layoutResult.nestedLayouts,
               options: mergedOptions,
+              // The document carries the same hydration payload as a host
+              // render, layout data included.
+              hydrationOptions: buildHydrationRenderOptions(
+                mergedOptions,
+                layoutDataMap,
+                serializeLayoutProps(layoutDataMap, this.config.projectDir),
+                undefined,
+              ),
               layoutDataMap,
               resolvedParams,
               dataFetchingProps,

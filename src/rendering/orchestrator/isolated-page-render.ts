@@ -35,7 +35,10 @@ import type {
 } from "#veryfront/security/sandbox/worker-types.ts";
 import { resolveDataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
 import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
-import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
+import {
+  ISOLATED_LAYOUT_PROPS_KEY,
+  UNSUPPORTED_RENDER_IMPORT_PREFIX,
+} from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import { TimeoutError, withTimeoutThrow } from "../utils/stream-utils.ts";
 import { resolveRouterModeForPage } from "../router-detection.ts";
@@ -127,6 +130,8 @@ export interface IsolatedPageRenderInput {
   nestedLayouts: LayoutItem[];
   /** Render options with data props and params merged, as the host uses them. */
   options: RenderOptions;
+  /** `options` plus the serialized layout data the hydration payload carries. */
+  hydrationOptions?: RenderOptions;
   layoutDataMap: Map<string, Record<string, unknown>>;
   resolvedParams: Record<string, string | string[]>;
   dataFetchingProps: Record<string, unknown> | undefined;
@@ -139,7 +144,10 @@ export interface IsolatedPageRenderInput {
   workerScope: string | undefined;
   sourceGeneration: string | undefined;
   /** Build a page or layout module for the worker without evaluating it. */
-  prepareModule?: (modulePath: string) => Promise<PreparedWorkerModule>;
+  prepareModule?: (
+    modulePath: string,
+    layoutPaths: readonly string[],
+  ) => Promise<PreparedWorkerModule>;
   /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a test sets it. */
   timeoutMs?: number;
 }
@@ -217,21 +225,22 @@ export function renderPageInProjectWorker(
     };
     await withinBudget(ensureIsolatedSsrRendererProvider());
 
-    const prepare = input.prepareModule ?? ((modulePath: string) =>
+    const prepare = input.prepareModule ?? ((modulePath, layoutPaths) =>
       prepareRenderModule({
         projectDir: input.projectDir,
         modulePath,
+        layoutPaths,
         adapter: input.adapter,
         config: input.config,
       }));
-    // The layouts arrive outermost first; the worker wraps innermost first.
+    // The layouts arrive outermost first; they wrap the page innermost first.
     const layouts = [...input.nestedLayouts].reverse();
     const layoutPaths = layouts.map((layout) => layout.componentPath!);
-    let modules: PreparedWorkerModule[];
+    // One module holds the page and its layouts, so modules they share
+    // (a context a layout provides and the page reads) exist once.
+    let pageModule: PreparedWorkerModule;
     try {
-      modules = await withinBudget(
-        Promise.all([input.pageInfo.entity.path, ...layoutPaths].map(prepare)),
-      );
+      pageModule = await withinBudget(prepare(input.pageInfo.entity.path, layoutPaths));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
@@ -263,14 +272,19 @@ export function renderPageInProjectWorker(
       type: "render-ssr",
       id: crypto.randomUUID(),
       pageModulePath: input.pageInfo.entity.path,
-      layoutModulePaths: layoutPaths,
-      pageProps: pageProps(input),
-      layoutProps: layouts.map((layout) => input.layoutDataMap.get(layout.componentPath!) ?? {}),
+      layoutModulePaths: [],
+      pageProps: {
+        ...pageProps(input),
+        [ISOLATED_LAYOUT_PROPS_KEY]: layouts.map((layout) =>
+          input.layoutDataMap.get(layout.componentPath!) ?? {}
+        ),
+      },
+      layoutProps: [],
       delivery: "string",
       dependencyPinningCacheKey: "off",
       sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
-      pageModule: modules[0]!,
-      layoutModules: modules.slice(1),
+      pageModule,
+      layoutModules: [],
       pageRender: pageRenderContext(input),
     });
 
@@ -323,7 +337,10 @@ export function renderPageInProjectWorker(
     }
 
     const collectedHead = collectHeadFromWorkerRegistrations(response.head ?? []);
-    const ssrResult = await input.ssrOrchestrator.assembleIsolatedDocument(
+    const documentOptions = input.hydrationOptions ?? input.options;
+    // Document assembly (it may read project files such as stylesheets)
+    // stays inside the same budget.
+    const ssrResult = await withinBudget(input.ssrOrchestrator.assembleIsolatedDocument(
       response.html,
       collectedHead,
       {
@@ -334,10 +351,10 @@ export function renderPageInProjectWorker(
         collectedMetadata: {},
         slug: input.slug,
         cssImports: [],
-        options: input.options,
+        options: documentOptions,
       },
-      input.options,
-    );
+      documentOptions,
+    ));
     return { ssrResult, pageBundle };
   }, { "render.slug": input.slug, "render.isolated": true });
 }

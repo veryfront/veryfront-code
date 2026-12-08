@@ -125,3 +125,39 @@ export function createWorkerRenderPlugin(): Plugin {
     },
   };
 }
+
+/** Page prop carrying each layout's data props, innermost layout first. */
+export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
+
+/**
+ * Source of one render entry that imports the page and its layouts, so they
+ * share a single module graph: a context created in a shared project module
+ * is the same object for the layout that provides it and the page that reads
+ * it. The default export renders the page wrapped in its layouts (innermost
+ * first); it renders no markup of its own. Specifiers are relative to the
+ * page's directory.
+ */
+export function createIsolatedPageEntrySource(
+  pageSpecifier: string,
+  layoutSpecifiers: readonly string[],
+): string {
+  const imports = [`import Page from ${JSON.stringify(pageSpecifier)};`];
+  const names: string[] = [];
+  layoutSpecifiers.forEach((specifier, index) => {
+    names.push(`Layout${index}`);
+    imports.push(`import Layout${index} from ${JSON.stringify(specifier)};`);
+  });
+  const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
+  return `import { createElement } from "react";
+${imports.join("\n")}
+const layouts = [${names.join(", ")}];
+export default function VeryfrontIsolatedPage(props) {
+  const { [${key}]: layoutProps = [], ...pageProps } = props;
+  let element = createElement(Page, pageProps);
+  for (let index = 0; index < layouts.length; index++) {
+    element = createElement(layouts[index], layoutProps[index] ?? {}, element);
+  }
+  return element;
+}
+`;
+}
