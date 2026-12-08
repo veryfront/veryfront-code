@@ -228,15 +228,18 @@ function buildProjectKey(projectDir: string): string {
   return projectId ? `project:${projectId}` : `dir:${projectDir}`;
 }
 
-async function loadModule(args: {
+interface ModuleLoadOptions {
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
   fs: FileSystem;
   config?: VeryfrontConfig;
+  decoratorOptions?: TypeScriptDecoratorOptions;
   allowHostTypeScriptConfigReads: boolean;
   analyze: SourceAnalyzer;
-}): Promise<APIRoute> {
+}
+
+async function loadModule(args: ModuleLoadOptions): Promise<APIRoute> {
   const {
     modulePath,
     projectDir,
@@ -250,16 +253,7 @@ async function loadModule(args: {
   if (modulePath.endsWith(".js")) {
     const bundler = selectedTypeScriptBundler();
     if (!bundler) {
-      return loadValidatedJSModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        undefined,
-        allowHostTypeScriptConfigReads,
-        analyze,
-      );
+      return loadValidatedJSModule(args);
     }
     const decoratorOptions = await readProjectTypeScriptDecoratorOptions(
       projectDir,
@@ -267,41 +261,14 @@ async function loadModule(args: {
       allowHostTypeScriptConfigReads,
     );
     if (!bundlerForcesTypeScript(bundler, decoratorOptions)) {
-      return loadValidatedJSModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-        analyze,
-      );
+      return loadValidatedJSModule({ ...args, decoratorOptions });
     }
-    return loadAndTranspileModule(
-      modulePath,
-      projectDir,
-      adapter,
-      fs,
-      config,
-      decoratorOptions,
-      allowHostTypeScriptConfigReads,
-      analyze,
-    );
+    return loadAndTranspileModule({ ...args, decoratorOptions });
   }
 
   // Always transpile TypeScript in compiled binaries - they can't import raw .ts files
   if (!isDeno || isCompiledBinary()) {
-    return loadAndTranspileModule(
-      modulePath,
-      projectDir,
-      adapter,
-      fs,
-      config,
-      undefined,
-      allowHostTypeScriptConfigReads,
-      analyze,
-    );
+    return loadAndTranspileModule(args);
   }
 
   const fileExistsLocally = await fs.exists(modulePath);
@@ -315,16 +282,7 @@ async function loadModule(args: {
       )
       : undefined;
     if (decoratorOptions && bundlerForcesTypeScript(bundler, decoratorOptions)) {
-      return loadAndTranspileModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-        analyze,
-      );
+      return loadAndTranspileModule({ ...args, decoratorOptions });
     }
 
     // Deno's direct module loader bypasses the HTTP bundler plugin and
@@ -342,16 +300,7 @@ async function loadModule(args: {
         analyze,
       })
     ) {
-      return loadAndTranspileModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-        analyze,
-      );
+      return loadAndTranspileModule({ ...args, decoratorOptions });
     }
 
     try {
@@ -368,32 +317,14 @@ async function loadModule(args: {
         modulePath: projectModuleLabel(modulePath, projectDir),
         error: redactedErrorMessage(error),
       });
-      return loadAndTranspileModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-        analyze,
-      );
+      return loadAndTranspileModule({ ...args, decoratorOptions });
     }
   }
 
   logger.debug(
     `File not local, using adapter-based loading: ${projectModuleLabel(modulePath, projectDir)}`,
   );
-  return loadAndTranspileModule(
-    modulePath,
-    projectDir,
-    adapter,
-    fs,
-    config,
-    undefined,
-    allowHostTypeScriptConfigReads,
-    analyze,
-  );
+  return loadAndTranspileModule(args);
 }
 
 /** @internal Exported for the runtime-selection regression test. */
@@ -1322,42 +1253,35 @@ function lookupSpecifierMapping(
 }
 
 /** Direct .js imports bypass the HTTP bundler plugin exactly like the direct Deno TypeScript path; vet the graph the same way and bundle when it cannot be constrained. */
-async function loadValidatedJSModule(
-  modulePath: string,
-  projectDir: string,
-  adapter: RuntimeAdapter,
-  fs: FileSystem,
-  config: VeryfrontConfig | undefined,
-  decoratorOptions: TypeScriptDecoratorOptions | undefined,
-  allowHostTypeScriptConfigReads: boolean,
-  analyze: SourceAnalyzer,
-): Promise<APIRoute> {
+async function loadValidatedJSModule(options: ModuleLoadOptions): Promise<APIRoute> {
+  const { modulePath, projectDir, adapter, fs, config, analyze } = options;
   const allowedHosts = await loadSecurityConfig(projectDir, adapter, config);
   if (await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts, analyze })) {
     return loadJSModule(modulePath, await moduleRevision(fs, modulePath));
   }
-  return loadAndTranspileModule(
-    modulePath,
-    projectDir,
-    adapter,
-    fs,
-    config,
-    decoratorOptions,
-    allowHostTypeScriptConfigReads,
-    analyze,
-  );
+  return loadAndTranspileModule(options);
 }
 
-function createImportMapPlugin(
-  projectDir: string,
-  sourceSnapshot: ProjectSourceSnapshot,
-  routeModulePath: string,
-  allowedHosts: string[],
-  denoImports: DenoImportMap,
-  workerImportMap: DenoImportMap | null,
-  analyze: SourceAnalyzer,
-  config?: VeryfrontConfig,
-): Plugin {
+function createImportMapPlugin(options: {
+  projectDir: string;
+  sourceSnapshot: ProjectSourceSnapshot;
+  routeModulePath: string;
+  allowedHosts: string[];
+  denoImports: DenoImportMap;
+  workerImportMap: DenoImportMap | null;
+  analyze: SourceAnalyzer;
+  config?: VeryfrontConfig;
+}): Plugin {
+  const {
+    projectDir,
+    sourceSnapshot,
+    routeModulePath,
+    allowedHosts,
+    denoImports,
+    workerImportMap,
+    analyze,
+    config,
+  } = options;
   // A project's own veryfront config wins over its Deno config for the same
   // specifier, matching how the rest of the build reads resolve options.
   const configuredImports = config?.resolve?.importMap?.imports ?? {};
@@ -2077,16 +2001,17 @@ export function buildFailure(
   );
 }
 
-async function loadAndTranspileModule(
-  modulePath: string,
-  projectDir: string,
-  adapter: RuntimeAdapter,
-  fs: FileSystem,
-  config: VeryfrontConfig | undefined,
-  decoratorOptions: TypeScriptDecoratorOptions | undefined,
-  allowHostTypeScriptConfigReads: boolean,
-  analyze: SourceAnalyzer,
-): Promise<APIRoute> {
+async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRoute> {
+  const {
+    modulePath,
+    projectDir,
+    adapter,
+    fs,
+    config,
+    decoratorOptions,
+    allowHostTypeScriptConfigReads,
+    analyze,
+  } = options;
   const source = await buildTranspiledModuleSource(
     modulePath,
     projectDir,
@@ -2273,16 +2198,16 @@ function buildTranspiledModuleSource(
         plugins: [
           createRouteRuntimeShimPlugin(routeRuntimeShim),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
-          createImportMapPlugin(
+          createImportMapPlugin({
             projectDir,
             sourceSnapshot,
-            resolvedPath,
+            routeModulePath: resolvedPath,
             allowedHosts,
             denoImports,
             workerImportMap,
             analyze,
             config,
-          ),
+          }),
           createProjectAliasPlugin(
             sourceSnapshot,
             projectDir,

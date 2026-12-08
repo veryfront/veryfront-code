@@ -100,12 +100,15 @@ function workerEntryUrl(): URL {
   return new URL(`./source-analysis-worker-entry${extension}`, import.meta.url);
 }
 
-/** A permissionless Deno worker running the analysis entry. */
+/**
+ * A Deno worker running the analysis entry. It runs only Veryfront's own
+ * analyzer, which reads project source as text and never executes it. The
+ * worker takes no `deno.permissions` option: that option needs
+ * `--unstable-worker-options`, and without the flag Deno exits the process
+ * instead of throwing, which would take the server down on the first build.
+ */
 export function createDenoAnalysisWorker(): AnalysisWorker {
-  const worker = new Worker(workerEntryUrl(), {
-    type: "module",
-    deno: { permissions: "none" },
-  } as WorkerOptions);
+  const worker = new Worker(workerEntryUrl(), { type: "module" });
   let nextId = 0;
   let pending:
     | {
@@ -121,7 +124,7 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
   };
   worker.addEventListener("message", (event: MessageEvent<SourceAnalysisWorkerResponse>) => {
     const response = event.data;
-    if (!pending || response?.id !== pending.id) return;
+    if (pending?.id === undefined || response?.id !== pending.id) return;
     const current = pending;
     pending = undefined;
     if (response.ok) current.resolve(response.analysis);
@@ -221,17 +224,15 @@ export class ProjectBuildLimiter {
         this.release(projectKey);
       };
       controller.signal.addEventListener("abort", release, { once: true });
-      let work: Promise<T>;
-      try {
-        work = build({
+      // Starting the build inside a promise turns a synchronous throw into a
+      // rejection, so every failure path releases the slot below.
+      const work = Promise.resolve().then(() =>
+        build({
           analyze: (source, options) =>
             this.analyze(projectKey, source, options, controller.signal),
           signal: controller.signal,
-        });
-      } catch (error) {
-        release();
-        throw error;
-      }
+        })
+      );
       work.then(release, release);
       return await raceAbort(work, controller.signal);
     } finally {
@@ -246,7 +247,9 @@ export class ProjectBuildLimiter {
       clearTimeout(timer);
       worker.terminate();
     }
-    for (const worker of [...this.busy]) worker.terminate();
+    // Termination settles each job asynchronously, so `busy` is not changed
+    // while this loop runs.
+    for (const worker of this.busy) worker.terminate();
   }
 
   private admit(projectKey: string, signal: AbortSignal): Promise<void> {
@@ -355,9 +358,8 @@ export class ProjectBuildLimiter {
     try {
       worker = this.acquireWorker();
     } catch (error) {
-      // A runtime that cannot start workers (for example Deno without
-      // --unstable-worker-options) still validates every module, in-process
-      // as before; only the event-loop protection is lost.
+      // A runtime that cannot start workers still validates every module,
+      // in-process as before; only the event-loop protection is lost.
       if (!this.workerUnavailable) {
         this.workerUnavailable = true;
         logger.warn("API route source analysis workers are unavailable; analyzing in-process", {
@@ -448,7 +450,8 @@ let sharedLimiter: ProjectBuildLimiter | undefined;
 
 /** The process-wide limiter every API route build runs under. */
 export function getProjectBuildLimiter(): ProjectBuildLimiter {
-  return sharedLimiter ??= new ProjectBuildLimiter();
+  if (sharedLimiter === undefined) sharedLimiter = new ProjectBuildLimiter();
+  return sharedLimiter;
 }
 
 /** @internal Replace the process-wide limiter in tests; returns the previous one. */

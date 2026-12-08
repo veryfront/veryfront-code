@@ -14,13 +14,15 @@ export async function finalizeNpmWorkerEntrypoints(
   outputRoot: string,
   pkg: { exports?: Record<string, unknown>; dependencies?: Record<string, string> },
 ): Promise<void> {
-  for (const entry of NPM_WORKER_ENTRYPOINTS) {
+  await Promise.all(NPM_WORKER_ENTRYPOINTS.map(async (entry) => {
     const compiled = entry.path.replace(/^\.\//, "").replace(/\.ts$/, ".js");
     const worker = await Deno.stat(`${outputRoot}/esm/${compiled}`);
     if (!worker.isFile) {
       throw new Error(`Compiled worker entry missing: ${compiled}`);
     }
-    if (pkg.exports) delete pkg.exports[entry.name];
+  }));
+  if (pkg.exports) {
+    for (const entry of NPM_WORKER_ENTRYPOINTS) delete pkg.exports[entry.name];
   }
   // First-party dependencies are added after their local packages are built.
   // Installing an unpublished RC parser during DNT postBuild would fail.

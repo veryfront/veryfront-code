@@ -3,9 +3,9 @@
  *
  * The analysis is synchronous CPU work that grows faster than the source, so
  * it runs here rather than on the server's request event loop. The parser is
- * part of this worker's initial module graph, so a Deno worker created with
- * `permissions: "none"` never needs a dynamic import. The worker serves one
- * request at a time; the host terminates it when a build exceeds its budget.
+ * part of this worker's initial module graph, and the source is only parsed,
+ * never executed. The worker serves one request at a time; the host
+ * terminates it when a build exceeds its budget.
  *
  * @module
  */

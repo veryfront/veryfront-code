@@ -115,6 +115,66 @@ describe("ProjectBuildLimiter", () => {
     }
   });
 
+  it("releases the project's slot when a build throws synchronously", async () => {
+    const workers = new ControlledWorkers();
+    const limiter = new ProjectBuildLimiter(
+      { maxConcurrentBuildsPerProject: 1, maxQueuedBuildsPerProject: 0 },
+      workers.factory,
+    );
+    try {
+      await assertRejects(
+        () =>
+          limiter.run("project:a", () => {
+            throw new TypeError("build setup failed");
+          }),
+        TypeError,
+        "build setup failed",
+      );
+      // With no queue, a leaked slot would refuse this build outright.
+      const next = limiter.run("project:a", ({ analyze }) => analyze("after-throw", {}));
+      await tick();
+      workers.finish("after-throw");
+      assertEquals(await next, EMPTY_ANALYSIS);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("still validates in-process when the runtime cannot start a worker", async () => {
+    let attempts = 0;
+    const limiter = new ProjectBuildLimiter({}, () => {
+      attempts++;
+      throw new Error("workers unavailable");
+    });
+    try {
+      const scan = await limiter.run(
+        "project:a",
+        ({ analyze }) =>
+          validateHTTPImports("export const GET = () => new Response('ok');", [], {
+            commonJS: false,
+            analyze,
+          }),
+      );
+      assertEquals(scan.specifiers, []);
+      await assertRejects(
+        () =>
+          limiter.run(
+            "project:a",
+            ({ analyze }) =>
+              validateHTTPImports('import "https://blocked.example/x.js";', [], {
+                commonJS: false,
+                analyze,
+              }),
+          ),
+        Error,
+        "blocked by allow-list",
+      );
+      assertEquals(attempts, 1);
+    } finally {
+      limiter.close();
+    }
+  });
+
   it("dispatches analyses round-robin so one project cannot hold every worker", async () => {
     const workers = new ControlledWorkers();
     const limiter = new ProjectBuildLimiter(
