@@ -995,6 +995,14 @@ it("ApiCacheBackend propagates attempted delete failures", async () => {
   }
 });
 
+/** Runs `fn` in a request context for `projectId`. */
+function inProject<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+  return runWithRequestContext(
+    { projectSlug: projectId, projectId, token: "", productionMode: false },
+    fn,
+  );
+}
+
 it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async () => {
   const { ApiCacheBackend } = await importBackend();
   const reads: string[] = [];
@@ -1023,11 +1031,6 @@ it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async ()
       return Promise.resolve(Response.json({ value: "cached" }));
     }) as typeof fetch,
   );
-  const inProject = <T>(projectId: string, fn: () => Promise<T>) =>
-    runWithRequestContext(
-      { projectSlug: projectId, projectId, token: "", productionMode: false },
-      fn,
-    );
 
   try {
     const cache = new ApiCacheBackend({
@@ -1084,11 +1087,6 @@ it("ApiCacheBackend scopes the read/write breaker to the project", async () => {
       }));
     }) as typeof fetch,
   );
-  const inProject = <T>(projectId: string, fn: () => Promise<T>) =>
-    runWithRequestContext(
-      { projectSlug: projectId, projectId, token: "", productionMode: false },
-      fn,
-    );
 
   try {
     const cache = new ApiCacheBackend({
