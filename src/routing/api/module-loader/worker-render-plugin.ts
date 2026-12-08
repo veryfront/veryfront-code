@@ -20,6 +20,14 @@ import type { Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
+  classifyComponentExport,
+  selectComponentExport,
+} from "#veryfront/modules/react-loader/extract-component.ts";
+import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import { scopedCssModuleProxyExpression } from "#veryfront/transforms/pipeline/stages/ssr-css-strip.ts";
+import { resolveCssModuleKey } from "#veryfront/transforms/css-modules/naming.ts";
+import type { ProjectSourceSnapshot } from "./project-source-snapshot.ts";
+import {
   isSafeFrameworkSourceKey,
   resolveFrameworkSourcePath,
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
@@ -32,6 +40,7 @@ export const UNSUPPORTED_RENDER_IMPORT_PREFIX = "Isolated page rendering does no
 
 const REACT_NAMESPACE = "vf-worker-render-react";
 const FRAMEWORK_NAMESPACE = "vf-worker-render-framework";
+const STYLESHEET_NAMESPACE = "vf-worker-render-stylesheet";
 
 /** Framework entry points bundled into a worker-rendered module. */
 const FRAMEWORK_RUNTIME_KEY = "react/runtime/core";
@@ -84,10 +93,82 @@ function resolveFrameworkImport(specifier: string, importerKey: string): string 
   return isSafeFrameworkSourceKey(key) && !key.startsWith("../") ? key : null;
 }
 
-export function createWorkerRenderPlugin(): Plugin {
+/** Where a worker render build reads stylesheets and reports them. */
+export interface WorkerRenderStylesheetOptions {
+  projectDir: string;
+  /** The build's project view; it refuses any file outside the project. */
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "read">;
+  /** Receives each stylesheet the module graph imports, for the document. */
+  stylesheets: CSSImportReference[];
+}
+
+/**
+ * The module a stylesheet import binds. A plain stylesheet exports nothing.
+ * A CSS module maps every class name to its scoped name, as on the host, for
+ * default, namespace and named imports: it is CommonJS whose prototype is the
+ * class map, so a named import (a property read on esbuild's interop object)
+ * reaches the map without listing the classes.
+ */
+function stylesheetModuleSource(moduleKey: string | undefined): string {
+  if (moduleKey === undefined) return "";
+  return `
+const classes = ${scopedCssModuleProxyExpression(moduleKey)};
+const styles = new Proxy({}, {
+  get(_target, key) {
+    if (typeof key !== "string" || key === "__esModule" || key === "then") return undefined;
+    return classes[key];
+  },
+  getPrototypeOf() { return styles; },
+});
+module.exports = styles;
+`;
+}
+
+function stylesheetPath(specifier: string, resolveDir: string, projectDir: string): string | null {
+  if (specifier.startsWith("./") || specifier.startsWith("../")) {
+    return pathHelper.resolve(resolveDir, specifier);
+  }
+  if (specifier.startsWith("@/")) {
+    return pathHelper.resolve(projectDir, specifier.slice(2).replace(/^\/+/, ""));
+  }
+  return null;
+}
+
+export function createWorkerRenderPlugin(
+  stylesheetOptions?: WorkerRenderStylesheetOptions,
+): Plugin {
   return {
     name: "vf-worker-render",
     setup(build) {
+      // A stylesheet is read through the project view (which refuses a file
+      // outside the project), reported for the document, and bound to a
+      // module with no CSS in it. Package stylesheets are refused for now.
+      build.onResolve({ filter: /\.css(?:\?[^/]*)?$/ }, (args) => {
+        const specifier = args.path.replace(/\?.*$/s, "");
+        const path = stylesheetOptions &&
+          stylesheetPath(specifier, args.resolveDir, stylesheetOptions.projectDir);
+        if (!path) return unsupported(`the stylesheet import "${args.path}"`);
+        return {
+          path,
+          namespace: STYLESHEET_NAMESPACE,
+          pluginData: { specifier, importer: args.importer || path },
+        };
+      });
+      build.onLoad({ filter: /.*/, namespace: STYLESHEET_NAMESPACE }, async (args) => {
+        const { projectDir, sourceSnapshot, stylesheets } = stylesheetOptions!;
+        const { specifier, importer } = args.pluginData as { specifier: string; importer: string };
+        const file = await sourceSnapshot.read(args.path);
+        const moduleKey = specifier.endsWith(".module.css")
+          ? resolveCssModuleKey(specifier, importer, projectDir)
+          : undefined;
+        const contents = file.contents;
+        stylesheets.push({
+          readPath: file.readPath,
+          moduleKey: moduleKey ?? file.readPath,
+          read: () => Promise.resolve(contents),
+        });
+        return { contents: stylesheetModuleSource(moduleKey), loader: "js" };
+      });
       build.onResolve({ filter: /^react(?:\/index(?:\.js)?)?$/ }, () => ({
         path: "react",
         namespace: REACT_NAMESPACE,
@@ -133,24 +214,36 @@ export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
  * Source of one render entry that imports the page and its layouts, so they
  * share a single module graph: a context created in a shared project module
  * is the same object for the layout that provides it and the page that reads
- * it. The default export renders the page wrapped in its layouts (innermost
- * first); it renders no markup of its own. Specifiers are relative to the
- * page's directory.
+ * it. Each module's component is chosen as on the host (`default`, else the
+ * first renderable named export; see `selectComponentExport`). The default
+ * export renders the page wrapped in its layouts (innermost first); it renders
+ * no markup of its own. Specifiers are relative to the page's directory.
  */
 export function createIsolatedPageEntrySource(
   pageSpecifier: string,
   layoutSpecifiers: readonly string[],
 ): string {
-  const imports = [`import Page from ${JSON.stringify(pageSpecifier)};`];
-  const names: string[] = [];
-  layoutSpecifiers.forEach((specifier, index) => {
-    names.push(`Layout${index}`);
-    imports.push(`import Layout${index} from ${JSON.stringify(specifier)};`);
-  });
+  const specifiers = [pageSpecifier, ...layoutSpecifiers];
+  const imports = specifiers.map((specifier, index) =>
+    `import * as Module${index} from ${JSON.stringify(specifier)};`
+  );
+  const components = specifiers.map((specifier, index) =>
+    `component(Module${index}, ${JSON.stringify(specifier)})`
+  );
   const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
   return `import { createElement } from "react";
 ${imports.join("\n")}
-const layouts = [${names.join(", ")}];
+${classifyComponentExport.toString()}
+const selectComponentExport = ${selectComponentExport.toString()};
+function component(namespace, specifier) {
+  // Every import has finished evaluating, so reading the exports at once
+  // cannot meet an uninitialised binding.
+  const named = Object.entries(namespace).map(([name, value]) => [name, () => value]);
+  const found = selectComponentExport(namespace.default, named);
+  if (!found) throw new Error("No component exported from " + specifier);
+  return found;
+}
+const [Page, ...layouts] = [${components.join(", ")}];
 export default function VeryfrontIsolatedPage(props) {
   const { [${key}]: layoutProps = [], ...pageProps } = props;
   let element = createElement(Page, pageProps);

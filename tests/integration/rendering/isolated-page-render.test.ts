@@ -18,14 +18,19 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, remove, writeTextFile } from "#veryfront/compat/fs.ts";
-import { join } from "#veryfront/compat/path";
+import { join, relative as relativePath } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
+import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import {
+  resolveCssModuleKey,
+  toScopedCssModuleClass,
+} from "#veryfront/transforms/css-modules/naming.ts";
 import {
   type IsolatedPageRenderInput,
   renderPageInProjectWorker,
@@ -190,6 +195,126 @@ export default function Page({ greeting }: { greeting: string }) {
     });
   });
 
+  it("renders a page and layout that export their component by name", async () => {
+    await withTestContext("isolated-render-named", async (context) => {
+      await enableSsrIsolation();
+      await writePagesProject(context.projectDir, {
+        "pages/layout.tsx": `export const metadata = { title: "ignored" };
+export function SiteLayout({ children }: { children: unknown }) {
+  return <div id="named-layout">{children}</div>;
+}
+`,
+        "pages/index.tsx": `export function HomePage() {
+  return <p id="named-page">named</p>;
+}
+`,
+      });
+
+      const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
+      const result = await render(renderer, "");
+
+      assertStringIncludes(
+        result.html,
+        '<div id="named-layout"><p id="named-page">named</p></div>',
+      );
+    });
+  });
+
+  it("renders stylesheet and CSS module imports and hands their CSS to the document", async () => {
+    await withTestContext("isolated-render-css", async (context) => {
+      await enableSsrIsolation();
+      await writePagesProject(context.projectDir, {
+        "styles/site.css": ".site-wide { color: rebeccapurple; }\n",
+        "pages/card.module.css": ".card { border: 1px solid; }\n",
+        "pages/index.tsx": `import "@/styles/site.css";
+import styles from "./card.module.css";
+import { card } from "./card.module.css";
+export default function Page() {
+  return <p id="styled" className={styles.card} data-named={card}>styled</p>;
+}
+`,
+      });
+      const pagePath = join(context.projectDir, "pages", "index.tsx");
+      let documentCss: Array<string | CSSImportReference> | undefined;
+      const result = await runWithExactSourceIntegrationPolicy(
+        { schemaVersion: 1, mode: "unrestricted" },
+        () =>
+          renderPageInProjectWorker({
+            slug: "",
+            pageInfo: { entity: { path: pagePath, slug: "" } },
+            nestedLayouts: [],
+            options: {},
+            layoutDataMap: new Map(),
+            resolvedParams: {},
+            dataFetchingProps: undefined,
+            projectDir: context.projectDir,
+            adapter: denoAdapter,
+            config: undefined,
+            pageRenderer: { prepareIsolatedComponentBundle: () => Promise.resolve({}) },
+            ssrOrchestrator: {
+              assembleIsolatedDocument: (
+                html: string,
+                _head: unknown,
+                generation: { cssImports?: Array<string | CSSImportReference> },
+              ) => {
+                documentCss = generation.cssImports;
+                return Promise.resolve({ html });
+              },
+            },
+            workerScope: "css-project",
+            sourceGeneration: "g1",
+          } as unknown as IsolatedPageRenderInput),
+      );
+      const html = (result.ssrResult as unknown as { html: string }).html;
+
+      // The class names the host's CSS module transform gives the same import.
+      const scoped = toScopedCssModuleClass(
+        resolveCssModuleKey("./card.module.css", pagePath, context.projectDir),
+        "card",
+      );
+      assertStringIncludes(html, `class="${scoped}" data-named="${scoped}"`);
+      // Both stylesheets reach document assembly, with the CSS read at build.
+      const references = (documentCss ?? []).filter((entry): entry is CSSImportReference =>
+        typeof entry !== "string"
+      );
+      const css = await Promise.all(references.map((entry) => entry.read!()));
+      assertEquals(references.length, 2);
+      assert(
+        css.some((text) => text.includes("rebeccapurple")),
+        "site.css did not reach the document",
+      );
+      assert(
+        css.some((text) => text.includes(".card")),
+        "card.module.css did not reach the document",
+      );
+    });
+  });
+
+  it("refuses a stylesheet import from outside the project", async () => {
+    await withTestContext("isolated-render-css-outside", async (context) => {
+      await enableSsrIsolation();
+      const outsideDir = await Deno.realPath(await makeTempDir({ prefix: "isolated-render-out-" }));
+      await writeTextFile(join(outsideDir, "secret.css"), ".outside-secret { color: red; }\n");
+      const relativeOutside = relativePath(join(context.projectDir, "pages"), outsideDir);
+      await writePagesProject(context.projectDir, {
+        "pages/index.tsx": `import "${relativeOutside}/secret.css";
+export default function Page() {
+  return <p>page</p>;
+}
+`,
+      });
+
+      const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
+      const outcome = await render(renderer, "").then(
+        (result) => result.html,
+        (error: unknown) => `error: ${error}`,
+      );
+
+      assert(!outcome.includes("outside-secret"), "a stylesheet outside the project was read");
+      assert(outcome.startsWith("error:"), "the render did not fail closed");
+    });
+  });
+
   it("fails closed naming the feature for a page the worker cannot render yet", async () => {
     await withTestContext("isolated-render-mdx", async (context) => {
       await enableSsrIsolation();
@@ -296,7 +421,10 @@ export default function Page() {
       // A build that outlasts the whole budget.
       prepareModule: () =>
         new Promise((resolve) =>
-          setTimeout(() => resolve({ source: "", sha256: "0".repeat(64) }), 600)
+          setTimeout(
+            () => resolve({ module: { source: "", sha256: "0".repeat(64) }, stylesheets: [] }),
+            600,
+          )
         ),
       timeoutMs: 200,
     } as unknown as IsolatedPageRenderInput;
@@ -372,6 +500,58 @@ export default function Page() {
         (runningResult.ssrResult as unknown as { html: string }).html,
         'id="slow"',
       );
+    });
+  });
+
+  it("replaces a worker that reports it is full of modules, and renders once more", async () => {
+    await withTestContext("isolated-render-capacity", async (context) => {
+      await enableSsrIsolation();
+      await writePagesProject(context.projectDir, {
+        "pages/index.tsx": `export default function Page() {
+  return <p id="after-capacity">rendered</p>;
+}
+`,
+      });
+      const pool = getWorkerPool();
+      const execute = pool.execute.bind(pool);
+      const evictWorker = pool.evictWorker.bind(pool);
+      let attempts = 0;
+      let evictions = 0;
+      // A render worker answers a full module cache with an error response,
+      // as the real worker does at its retention limit.
+      pool.execute = ((...args: Parameters<typeof pool.execute>) => {
+        if (args[2].type !== "render-ssr") return execute(...args);
+        attempts++;
+        if (attempts === 1) {
+          return Promise.resolve({
+            type: "error",
+            id: "capacity",
+            error: {
+              name: "Error",
+              message: "Worker prepared-module retention capacity exceeded",
+            },
+          });
+        }
+        return execute(...args);
+      }) as typeof pool.execute;
+      pool.evictWorker = (projectId: string) => {
+        evictions++;
+        evictWorker(projectId);
+      };
+      try {
+        const renderer = await createRenderer({
+          projectDir: context.projectDir,
+          mode: "production",
+        });
+        const result = await render(renderer, "");
+
+        assertStringIncludes(result.html, 'id="after-capacity"');
+        assertEquals(attempts, 2);
+        assert(evictions >= 1, "the full worker was not replaced");
+      } finally {
+        pool.execute = execute;
+        pool.evictWorker = evictWorker;
+      }
     });
   });
 });

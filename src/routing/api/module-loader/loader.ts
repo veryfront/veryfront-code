@@ -1,3 +1,4 @@
+import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { computeCodeHash, computeHash, isCompiledBinary, serverLogger } from "#veryfront/utils";
 import type {
   BuildResult,
@@ -197,11 +198,20 @@ export function prepareRenderModule(
     /** The page's layouts, innermost first, bundled into the same graph. */
     layoutPaths?: readonly string[];
   },
-): Promise<PreparedWorkerModule> {
+): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
     validateModulePath(layoutPath, options.projectDir);
   }
-  return prepareWorkerModule(options, "render", options.layoutPaths ?? []);
+  const stylesheets: CSSImportReference[] = [];
+  return prepareWorkerModule(options, "render", options.layoutPaths ?? [], stylesheets)
+    .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
+}
+
+/** A page render module and the stylesheets its module graph imports. */
+export interface PreparedRenderModule {
+  readonly module: PreparedWorkerModule;
+  /** Read at build time from the project, for the document's styles. */
+  readonly stylesheets: readonly CSSImportReference[];
 }
 
 /** An import specifier for `target` from a module at `fromFile`. */
@@ -226,6 +236,7 @@ function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
   renderLayoutPaths: readonly string[] = [],
+  renderStylesheets?: CSSImportReference[],
 ): Promise<PreparedWorkerModule> {
   return withSpan(
     PREPARED_MODULE_SPANS[kind],
@@ -258,7 +269,7 @@ function prepareWorkerModule(
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
               workerRender: kind === "render",
-              ...(kind === "render" ? { renderLayoutPaths } : {}),
+              ...(kind === "render" ? { renderLayoutPaths, renderStylesheets } : {}),
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -2227,6 +2238,8 @@ function buildTranspiledModuleSource(options: {
    * module graph instead of the page alone (worker render modules only).
    */
   renderLayoutPaths?: readonly string[];
+  /** Receives the stylesheets a worker render module imports. */
+  renderStylesheets?: CSSImportReference[];
 }): Promise<string> {
   const {
     modulePath,
@@ -2240,6 +2253,7 @@ function buildTranspiledModuleSource(options: {
     inertComponentImports = false,
     workerRender = false,
     renderLayoutPaths,
+    renderStylesheets = [],
   } = options;
   return withSpan(
     "api.buildTranspiledModuleSource",
@@ -2409,7 +2423,15 @@ function buildTranspiledModuleSource(options: {
         },
         plugins: [
           ...(inertComponentImports ? [createInertComponentImportsPlugin()] : []),
-          ...(workerRender ? [createWorkerRenderPlugin()] : []),
+          ...(workerRender
+            ? [
+              createWorkerRenderPlugin({
+                projectDir,
+                sourceSnapshot,
+                stylesheets: renderStylesheets,
+              }),
+            ]
+            : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({

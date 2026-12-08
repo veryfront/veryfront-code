@@ -30,11 +30,13 @@ import { IsolatedSsrRendererProviderName } from "#veryfront/extensions/rendering
 import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
 import type {
   IsolatedPageRenderContext,
-  PreparedWorkerModule,
   RenderSSRRequest,
 } from "#veryfront/security/sandbox/worker-types.ts";
 import { resolveDataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
-import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import {
+  type PreparedRenderModule,
+  prepareRenderModule,
+} from "#veryfront/routing/api/module-loader/loader.ts";
 import {
   ISOLATED_LAYOUT_PROPS_KEY,
   UNSUPPORTED_RENDER_IMPORT_PREFIX,
@@ -147,7 +149,7 @@ export interface IsolatedPageRenderInput {
   prepareModule?: (
     modulePath: string,
     layoutPaths: readonly string[],
-  ) => Promise<PreparedWorkerModule>;
+  ) => Promise<PreparedRenderModule>;
   /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a test sets it. */
   timeoutMs?: number;
 }
@@ -238,9 +240,9 @@ export function renderPageInProjectWorker(
     const layoutPaths = layouts.map((layout) => layout.componentPath!);
     // One module holds the page and its layouts, so modules they share
     // (a context a layout provides and the page reads) exist once.
-    let pageModule: PreparedWorkerModule;
+    let prepared: PreparedRenderModule;
     try {
-      pageModule = await withinBudget(prepare(input.pageInfo.entity.path, layoutPaths));
+      prepared = await withinBudget(prepare(input.pageInfo.entity.path, layoutPaths));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
@@ -283,7 +285,7 @@ export function renderPageInProjectWorker(
       delivery: "string",
       dependencyPinningCacheKey: "off",
       sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
-      pageModule,
+      pageModule: prepared.module,
       layoutModules: [],
       pageRender: pageRenderContext(input),
     });
@@ -304,19 +306,24 @@ export function renderPageInProjectWorker(
     else signal?.addEventListener("abort", onAbort, { once: true });
     const execute = () =>
       pool.execute(admission.workerId, readPaths, renderRequest(), { signal: cancel.signal });
+    // A worker full of retained modules (development edits) reports that as
+    // an error response, or rejects; either way it is replaced once, as
+    // prepared API routes are.
+    const isCapacityFailure = (message: unknown) =>
+      !cancel.signal.aborted && typeof message === "string" &&
+      message.includes(PREPARED_MODULE_CAPACITY_MESSAGE);
     let response;
     try {
       try {
         response = await execute();
       } catch (error) {
-        // A worker full of retained modules (development edits) is replaced
-        // once, as prepared API routes are.
-        if (
-          cancel.signal.aborted || !(error instanceof Error) ||
-          !error.message.includes(PREPARED_MODULE_CAPACITY_MESSAGE)
-        ) {
-          throw error;
-        }
+        if (!(error instanceof Error) || !isCapacityFailure(error.message)) throw error;
+        response = undefined;
+      }
+      if (
+        response === undefined ||
+        (response.type === "error" && isCapacityFailure(response.error.message))
+      ) {
         pool.evictWorker(admission.workerId);
         response = await execute();
       }
@@ -350,7 +357,7 @@ export function renderPageInProjectWorker(
         nestedLayouts: input.nestedLayouts,
         collectedMetadata: {},
         slug: input.slug,
-        cssImports: [],
+        cssImports: [...prepared.stylesheets],
         options: documentOptions,
       },
       documentOptions,
