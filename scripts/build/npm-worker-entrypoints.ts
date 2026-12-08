@@ -14,13 +14,15 @@ export async function finalizeNpmWorkerEntrypoints(
   outputRoot: string,
   pkg: { exports?: Record<string, unknown>; dependencies?: Record<string, string> },
 ): Promise<void> {
-  await Promise.all(NPM_WORKER_ENTRYPOINTS.map(async (entry) => {
+  // Check in declared order so the reported failure does not depend on which
+  // stat settles first.
+  for (const entry of NPM_WORKER_ENTRYPOINTS) {
     const compiled = entry.path.replace(/^\.\//, "").replace(/\.ts$/, ".js");
     const worker = await Deno.stat(`${outputRoot}/esm/${compiled}`);
     if (!worker.isFile) {
       throw new Error(`Compiled worker entry missing: ${compiled}`);
     }
-  }));
+  }
   if (pkg.exports) {
     for (const entry of NPM_WORKER_ENTRYPOINTS) delete pkg.exports[entry.name];
   }
