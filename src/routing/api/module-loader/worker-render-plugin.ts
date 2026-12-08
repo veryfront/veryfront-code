@@ -16,7 +16,7 @@
  * @module routing/api/module-loader/worker-render-plugin
  */
 
-import type { Plugin } from "veryfront/extensions/bundler";
+import type { OnLoadArgs, OnResolveArgs, Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
@@ -26,7 +26,11 @@ import {
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { scopedCssModuleProxyExpression } from "#veryfront/transforms/pipeline/stages/ssr-css-strip.ts";
 import { resolveCssModuleKey } from "#veryfront/transforms/css-modules/naming.ts";
-import type { ProjectSourceSnapshot } from "./project-source-snapshot.ts";
+import {
+  type ProjectSourceSnapshot,
+  rethrowProjectBoundaryViolation,
+} from "./project-source-snapshot.ts";
+import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   isSafeFrameworkSourceKey,
   resolveFrameworkSourcePath,
@@ -94,12 +98,115 @@ function resolveFrameworkImport(specifier: string, importerKey: string): string 
 }
 
 /** Where a worker render build reads stylesheets and reports them. */
-export interface WorkerRenderStylesheetOptions {
+export interface WorkerRenderProjectOptions {
   projectDir: string;
   /** The build's project view; it refuses any file outside the project. */
   sourceSnapshot: Pick<ProjectSourceSnapshot, "read">;
   /** Receives each stylesheet the module graph imports, for the document. */
   stylesheets: CSSImportReference[];
+  /** The project's own npm packages, which the build leaves external. */
+  userPackages?: ReadonlySet<string>;
+}
+
+/** React entry points a package can depend on. */
+const REACT_PACKAGES: ReadonlySet<string> = new Set(["react", "react-dom", "preact"]);
+/** Packages walked per question before the answer is "assume it does". */
+const MAX_PACKAGES_WALKED = 500;
+
+/** The package a bare specifier names (`@scope/name` or `name`). */
+function packageNameOf(specifier: string): string {
+  const parts = specifier.split("/");
+  return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+}
+
+interface PackageManifest {
+  dependencies?: Record<string, unknown>;
+  peerDependencies?: Record<string, unknown>;
+  optionalDependencies?: Record<string, unknown>;
+}
+
+async function readPackageManifest(
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "read">,
+  directory: string,
+): Promise<PackageManifest | null> {
+  try {
+    const file = await sourceSnapshot.read(pathHelper.join(directory, "package.json"));
+    return JSON.parse(file.contents) as PackageManifest;
+  } catch (error) {
+    rethrowProjectBoundaryViolation(error);
+    return null;
+  }
+}
+
+/**
+ * Whether an installed package reaches React through its dependencies. The
+ * build leaves such a package external, so in the worker it would load its
+ * own React rather than the renderer's, and its hooks would fail. A package
+ * that cannot be read, or a dependency tree too large to walk, counts as
+ * using React: the render is refused rather than failing later.
+ */
+async function packageUsesReact(
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "read">,
+  projectDir: string,
+  name: string,
+): Promise<boolean> {
+  const nodeModules = pathHelper.join(projectDir, "node_modules");
+  const pending: PendingPackage[] = [
+    { candidates: [pathHelper.join(nodeModules, name)], required: true },
+  ];
+  const seen = new Set<string>();
+  while (pending.length > 0) {
+    const next = pending.shift()!;
+    const found = await readFirstManifest(sourceSnapshot, next.candidates);
+    if (!found) {
+      if (next.required) return true;
+      continue;
+    }
+    if (seen.has(found.directory)) continue;
+    seen.add(found.directory);
+    if (seen.size > MAX_PACKAGES_WALKED) return true;
+    const dependencies = manifestDependencies(found.manifest);
+    if (dependencies.some((dependency) => REACT_PACKAGES.has(dependency.name))) return true;
+    for (const dependency of dependencies) {
+      pending.push({
+        // Nested under its dependent first (a version it pinned), else hoisted.
+        candidates: [
+          pathHelper.join(found.directory, "node_modules", dependency.name),
+          pathHelper.join(nodeModules, dependency.name),
+        ],
+        required: dependency.required,
+      });
+    }
+  }
+  return false;
+}
+
+interface PendingPackage {
+  /** Directories the package may be installed in, in lookup order. */
+  candidates: string[];
+  /** A required dependency that is not installed means "assume React". */
+  required: boolean;
+}
+
+async function readFirstManifest(
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "read">,
+  candidates: readonly string[],
+): Promise<{ directory: string; manifest: PackageManifest } | null> {
+  for (const directory of candidates) {
+    const manifest = await readPackageManifest(sourceSnapshot, directory);
+    if (manifest) return { directory, manifest };
+  }
+  return null;
+}
+
+function manifestDependencies(
+  manifest: PackageManifest,
+): Array<{ name: string; required: boolean }> {
+  return [
+    ...Object.keys(manifest.dependencies ?? {}).map((name) => ({ name, required: true })),
+    ...Object.keys(manifest.peerDependencies ?? {}).map((name) => ({ name, required: false })),
+    ...Object.keys(manifest.optionalDependencies ?? {}).map((name) => ({ name, required: false })),
+  ];
 }
 
 /**
@@ -135,7 +242,7 @@ function stylesheetPath(specifier: string, resolveDir: string, projectDir: strin
 }
 
 export function createWorkerRenderPlugin(
-  stylesheetOptions?: WorkerRenderStylesheetOptions,
+  stylesheetOptions?: WorkerRenderProjectOptions,
 ): Plugin {
   return {
     name: "vf-worker-render",
@@ -154,21 +261,30 @@ export function createWorkerRenderPlugin(
           pluginData: { specifier, importer: args.importer || path },
         };
       });
-      build.onLoad({ filter: /.*/, namespace: STYLESHEET_NAMESPACE }, async (args) => {
-        const { projectDir, sourceSnapshot, stylesheets } = stylesheetOptions!;
-        const { specifier, importer } = args.pluginData as { specifier: string; importer: string };
-        const file = await sourceSnapshot.read(args.path);
-        const moduleKey = specifier.endsWith(".module.css")
-          ? resolveCssModuleKey(specifier, importer, projectDir)
-          : undefined;
-        const contents = file.contents;
-        stylesheets.push({
-          readPath: file.readPath,
-          moduleKey: moduleKey ?? file.readPath,
-          read: () => Promise.resolve(contents),
-        });
-        return { contents: stylesheetModuleSource(moduleKey), loader: "js" };
-      });
+      // Wrapped so the read sees the request's project: esbuild invokes
+      // callbacks outside the caller's async context, and an adapter-backed
+      // project resolves its files through that context.
+      build.onLoad(
+        { filter: /.*/, namespace: STYLESHEET_NAMESPACE },
+        wrapWithCurrentContext(async (args: OnLoadArgs) => {
+          const { projectDir, sourceSnapshot, stylesheets } = stylesheetOptions!;
+          const { specifier, importer } = args.pluginData as {
+            specifier: string;
+            importer: string;
+          };
+          const file = await sourceSnapshot.read(args.path);
+          const moduleKey = specifier.endsWith(".module.css")
+            ? resolveCssModuleKey(specifier, importer, projectDir)
+            : undefined;
+          const contents = file.contents;
+          stylesheets.push({
+            readPath: file.readPath,
+            moduleKey: moduleKey ?? file.readPath,
+            read: () => Promise.resolve(contents),
+          });
+          return { contents: stylesheetModuleSource(moduleKey), loader: "js" as const };
+        }),
+      );
       build.onResolve({ filter: /^react(?:\/index(?:\.js)?)?$/ }, () => ({
         path: "react",
         namespace: REACT_NAMESPACE,
@@ -203,6 +319,29 @@ export function createWorkerRenderPlugin(
         const contents = await createFileSystem().readTextFile(found.path);
         return { contents, loader: /\.tsx(?:\.src)?$/.test(found.path) ? "tsx" : "ts" };
       });
+
+      // A project package stays external, so React inside it would not be the
+      // renderer's. One that reaches React is refused before the render.
+      const userPackages = stylesheetOptions?.userPackages;
+      if (!stylesheetOptions || !userPackages || userPackages.size === 0) return;
+      const { projectDir, sourceSnapshot } = stylesheetOptions;
+      const verdicts = new Map<string, Promise<boolean>>();
+      build.onResolve(
+        { filter: /^(?:@[^/]+\/)?[^./@#][^/]*/ },
+        wrapWithCurrentContext(async (args: OnResolveArgs) => {
+          if (args.namespace === FRAMEWORK_NAMESPACE) return undefined;
+          const name = packageNameOf(args.path);
+          if (!userPackages.has(name) || REACT_PACKAGES.has(name)) return undefined;
+          let verdict = verdicts.get(name);
+          if (!verdict) {
+            verdict = packageUsesReact(sourceSnapshot, projectDir, name);
+            verdicts.set(name, verdict);
+          }
+          return await verdict
+            ? unsupported(`the package "${name}", which uses React,`)
+            : undefined;
+        }),
+      );
     },
   };
 }

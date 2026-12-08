@@ -1089,14 +1089,16 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
     // Let project A's request reach its busy loop.
     await new Promise((resolve) => setTimeout(resolve, 300));
     // Probe until A's response arrives, so both of A's busy phases (data
-    // function and page render) are covered.
+    // function and page render) are covered. Every probe started while A was
+    // pending counts, even one that finishes after A: a probe delayed by a
+    // stall is exactly the sample the assertions need.
     const hostLagMs: number[] = [];
     const probeHost = (async () => {
       while (!aDone) {
         const start = performance.now();
         const response = await fetch(`http://127.0.0.1:${port}/healthz`);
         await response.body?.cancel();
-        if (!aDone) hostLagMs.push(performance.now() - start);
+        hostLagMs.push(performance.now() - start);
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     })();
@@ -1104,7 +1106,7 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
     let b: Awaited<ReturnType<typeof requestProjectPage>>;
     do {
       b = await requestProjectPage(port, "project-b");
-      if (!aDone || bMs.length === 0) bMs.push(b.ms);
+      bMs.push(b.ms);
     } while (!aDone);
     await probeHost;
     return { a: await aRequest, b, worstBMs: Math.max(...bMs), bMs, hostLagMs };

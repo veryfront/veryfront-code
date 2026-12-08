@@ -2429,6 +2429,7 @@ function buildTranspiledModuleSource(options: {
                 projectDir,
                 sourceSnapshot,
                 stylesheets: renderStylesheets,
+                userPackages: new Set(userDeps.keys()),
               }),
             ]
             : []),

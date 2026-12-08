@@ -27,6 +27,14 @@ import { withTestContext } from "../../_helpers/context.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import type { OnLoadArgs, PluginBuild } from "veryfront/extensions/bundler";
+import { createWorkerRenderPlugin } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
+import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import {
+  getCurrentRequestContext,
+  runWithoutRequestContext,
+  runWithRequestContext,
+} from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   resolveCssModuleKey,
   toScopedCssModuleClass,
@@ -313,6 +321,125 @@ export default function Page() {
       assert(!outcome.includes("outside-secret"), "a stylesheet outside the project was read");
       assert(outcome.startsWith("error:"), "the render did not fail closed");
     });
+  });
+
+  it("refuses to build a page importing a project package that uses React, not one that does not", async () => {
+    await withTestContext("isolated-render-packages", async (context) => {
+      await enableSsrIsolation();
+      await writePagesProject(context.projectDir, {
+        "package.json": JSON.stringify({
+          name: "example-site",
+          dependencies: {
+            "example-ui": "1.0.0",
+            "example-util": "1.0.0",
+            "example-widgets": "1.0.0",
+          },
+        }),
+        "node_modules/example-ui/package.json": JSON.stringify({
+          name: "example-ui",
+          version: "1.0.0",
+          type: "module",
+          main: "index.js",
+          peerDependencies: { react: "*" },
+        }),
+        "node_modules/example-ui/index.js": `import { useState } from "react";
+export function useCount() { return useState(1)[0]; }
+`,
+        // Reaches React only through a dependency.
+        "node_modules/example-widgets/package.json": JSON.stringify({
+          name: "example-widgets",
+          version: "1.0.0",
+          type: "module",
+          main: "index.js",
+          dependencies: { "example-ui": "1.0.0" },
+        }),
+        "node_modules/example-widgets/index.js": `export { useCount } from "example-ui";
+`,
+        "pages/widgets.tsx": `import { useCount } from "example-widgets";
+export default function Widgets() {
+  return <p>{useCount()}</p>;
+}
+`,
+        "node_modules/example-util/package.json": JSON.stringify({
+          name: "example-util",
+          version: "1.0.0",
+          type: "module",
+          main: "index.js",
+        }),
+        "node_modules/example-util/index.js":
+          `export function shout(text) { return text.toUpperCase(); }
+`,
+        "pages/index.tsx": `import { useCount } from "example-ui";
+export default function Page() {
+  return <p>{useCount()}</p>;
+}
+`,
+        "pages/plain.tsx": `import { shout } from "example-util";
+export default function Plain() {
+  return <p id="plain">{shout("quiet")}</p>;
+}
+`,
+      });
+
+      // The module build decides; running the package is the worker's job.
+      const prepare = (page: string) =>
+        prepareRenderModule({
+          projectDir: context.projectDir,
+          modulePath: join(context.projectDir, "pages", page),
+          adapter: denoAdapter,
+          layoutPaths: [],
+        });
+      const error = await assertRejects(() => prepare("index.tsx"));
+      assertStringIncludes(
+        String((error as Error).message),
+        'Isolated page rendering does not support the package "example-ui", which uses React,',
+      );
+      const transitive = await assertRejects(() => prepare("widgets.tsx"));
+      assertStringIncludes(
+        String((transitive as Error).message),
+        '"example-widgets", which uses React',
+      );
+      const plain = await prepare("plain.tsx");
+      assertStringIncludes(plain.module.source, "example-util");
+    });
+  });
+
+  it("reads a stylesheet within the request's project context", async () => {
+    const options = {
+      projectDir: "/project",
+      stylesheets: [] as CSSImportReference[],
+      sourceSnapshot: {
+        read(path: string) {
+          // An adapter-backed project resolves its files through this.
+          if (getCurrentRequestContext()?.projectSlug !== "example-project") {
+            return Promise.reject(new Error("no project context for the read"));
+          }
+          return Promise.resolve({ logicalPath: path, readPath: path, contents: ".a {}" });
+        },
+      },
+    };
+    let load: ((args: OnLoadArgs) => Promise<unknown>) | undefined;
+    const build = {
+      onResolve() {},
+      onLoad(options: { namespace?: string }, callback: (args: OnLoadArgs) => Promise<unknown>) {
+        if (options.namespace === "vf-worker-render-stylesheet") load = callback;
+      },
+    };
+    await runWithRequestContext({ projectSlug: "example-project", token: "test" }, () => {
+      createWorkerRenderPlugin(options).setup(build as unknown as PluginBuild);
+      return Promise.resolve();
+    });
+    assert(load, "the plugin did not register a stylesheet loader");
+
+    // esbuild runs the callback outside the caller's async context.
+    await runWithoutRequestContext(() =>
+      load!({
+        path: "/project/pages/a.css",
+        namespace: "vf-worker-render-stylesheet",
+        pluginData: { specifier: "./a.css", importer: "/project/pages/index.tsx" },
+      } as unknown as OnLoadArgs)
+    );
+    assertEquals(options.stylesheets.length, 1);
   });
 
   it("fails closed naming the feature for a page the worker cannot render yet", async () => {
