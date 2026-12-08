@@ -39,7 +39,7 @@ import {
 import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
-import { TimeoutError } from "../utils/stream-utils.ts";
+import { TimeoutError, withTimeoutThrow } from "../utils/stream-utils.ts";
 import { resolveRouterModeForPage } from "../router-detection.ts";
 import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
@@ -142,6 +142,8 @@ export interface IsolatedPageRenderInput {
   sourceGeneration: string | undefined;
   /** Build a page or layout module for the worker without evaluating it. */
   prepareModule?: (modulePath: string) => Promise<PreparedWorkerModule>;
+  /** The whole render's budget; `SSR_RENDER_TIMEOUT_MS` unless a test sets it. */
+  timeoutMs?: number;
 }
 
 export interface IsolatedPageRenderOutput {
@@ -202,7 +204,20 @@ export function renderPageInProjectWorker(
 ): Promise<IsolatedPageRenderOutput> {
   return withSpan("render.isolated_page", async () => {
     const signal = input.options.abortSignal;
-    await ensureIsolatedSsrRendererProvider();
+    // One budget for the whole render: building the modules and the
+    // hydration bundle and admitting the worker count against the same
+    // deadline as the render itself, so a slow build leaves the render less
+    // time instead of a fresh deadline of its own.
+    const label = `SSR rendering for ${input.slug}`;
+    const timeoutMs = input.timeoutMs ?? SSR_RENDER_TIMEOUT_MS;
+    const deadlineAt = performance.now() + timeoutMs;
+    const remainingMs = () => Math.floor(deadlineAt - performance.now());
+    const withinBudget = <T>(work: Promise<T>): Promise<T> => {
+      const budget = remainingMs();
+      if (budget <= 0) return Promise.reject(new TimeoutError(label, timeoutMs));
+      return withTimeoutThrow(work, budget, label);
+    };
+    await withinBudget(ensureIsolatedSsrRendererProvider());
 
     const prepare = input.prepareModule ?? ((modulePath: string) =>
       prepareRenderModule({
@@ -216,7 +231,9 @@ export function renderPageInProjectWorker(
     const layoutPaths = layouts.map((layout) => layout.componentPath!);
     let modules: PreparedWorkerModule[];
     try {
-      modules = await Promise.all([input.pageInfo.entity.path, ...layoutPaths].map(prepare));
+      modules = await withinBudget(
+        Promise.all([input.pageInfo.entity.path, ...layoutPaths].map(prepare)),
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
@@ -228,7 +245,7 @@ export function renderPageInProjectWorker(
     }
     throwIfAborted(signal);
 
-    const [pageBundle, admission] = await Promise.all([
+    const [pageBundle, admission] = await withinBudget(Promise.all([
       input.pageRenderer.prepareIsolatedComponentBundle(input.pageInfo, input.options),
       resolveDataWorkerAdmission(
         {
@@ -239,7 +256,7 @@ export function renderPageInProjectWorker(
         },
         "ssr",
       ),
-    ]);
+    ]));
     throwIfAborted(signal);
 
     const pool = getWorkerPool();
@@ -260,16 +277,18 @@ export function renderPageInProjectWorker(
         pageRender: pageRenderContext(input),
       });
 
-    // One deadline for the render, as on the host. Past it, or when the
-    // request is aborted, the worker is stopped: a spinning render must not
-    // keep holding the project's worker.
+    // What is left of the deadline bounds the render itself. Past it, or when
+    // the request is aborted, the worker is stopped: a spinning render must
+    // not keep holding the project's worker.
+    const renderBudgetMs = remainingMs();
+    if (renderBudgetMs <= 0) throw new TimeoutError(label, timeoutMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => terminateTimedOutDataWorker(admission.workerId, readPaths);
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         stop();
-        reject(new TimeoutError(`SSR rendering for ${input.slug}`, SSR_RENDER_TIMEOUT_MS));
-      }, SSR_RENDER_TIMEOUT_MS);
+        reject(new TimeoutError(label, timeoutMs));
+      }, renderBudgetMs);
     });
     const onAbort = () => stop();
     signal?.addEventListener("abort", onAbort, { once: true });

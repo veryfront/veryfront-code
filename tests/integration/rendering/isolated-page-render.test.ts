@@ -24,6 +24,12 @@ import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts"
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { withTestContext } from "../../_helpers/context.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
+import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
+import {
+  type IsolatedPageRenderInput,
+  renderPageInProjectWorker,
+} from "#veryfront/rendering/orchestrator/isolated-page-render.ts";
 
 const ISOLATION_FLAGS = [
   "WORKER_ISOLATION_ENABLED",
@@ -232,5 +238,60 @@ export default function Page() {
       );
       assert(worstLagMs < 250, `host event loop stalled ${Math.round(worstLagMs)}ms`);
     });
+  });
+
+  it("counts the module build against the render deadline", async () => {
+    await enableSsrIsolation();
+    let laterWork = 0;
+    const input = {
+      slug: "",
+      pageInfo: { entity: { path: "/project-a/pages/index.tsx", slug: "" } },
+      nestedLayouts: [],
+      options: {},
+      layoutDataMap: new Map(),
+      resolvedParams: {},
+      dataFetchingProps: undefined,
+      projectDir: "/project-a",
+      adapter: denoAdapter,
+      config: undefined,
+      pageRenderer: {
+        prepareIsolatedComponentBundle: () => {
+          laterWork++;
+          throw new Error("the hydration bundle must not start past the deadline");
+        },
+      },
+      ssrOrchestrator: {
+        assembleIsolatedDocument: () => {
+          laterWork++;
+          throw new Error("no document past the deadline");
+        },
+      },
+      workerScope: "project-a",
+      sourceGeneration: "g1",
+      // A build that outlasts the whole budget.
+      prepareModule: () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ source: "", sha256: "0".repeat(64) }), 600)
+        ),
+      timeoutMs: 200,
+    } as unknown as IsolatedPageRenderInput;
+
+    const start = performance.now();
+    const error = await assertRejects(() =>
+      runWithExactSourceIntegrationPolicy(
+        { schemaVersion: 1, mode: "unrestricted" },
+        () => renderPageInProjectWorker(input),
+      )
+    );
+    const elapsedMs = performance.now() - start;
+
+    assert(error instanceof TimeoutError, `expected a render timeout, got ${error}`);
+    assert(
+      elapsedMs < 500,
+      `the build was not bounded by the deadline (${Math.round(elapsedMs)}ms)`,
+    );
+    assertEquals(laterWork, 0);
+    // Let the abandoned build settle inside the test.
+    await new Promise((resolve) => setTimeout(resolve, 450));
   });
 });
