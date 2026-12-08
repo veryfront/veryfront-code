@@ -5,7 +5,8 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
-import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import {
@@ -129,23 +130,18 @@ async function serveWhile(
 }
 
 testSuite("WorkerPool per-project limits on real workers", () => {
-  let dirA: string;
-  let dirB: string;
   let harness: Harness | undefined;
-
-  beforeEach(async () => {
-    dirA = await Deno.makeTempDir({ prefix: "vf-pool-a-" });
-    dirB = await Deno.makeTempDir({ prefix: "vf-pool-b-" });
-  });
 
   afterEach(async () => {
     await harness?.pool.shutdown();
     harness = undefined;
-    await Deno.remove(dirA, { recursive: true });
-    await Deno.remove(dirB, { recursive: true });
   });
 
   it("keeps serving project B while project A floods, spins, and allocates", async () => {
+    await withTempDir((dirA) => withTempDir((dirB) => runScenario(dirA, dirB)));
+  });
+
+  async function runScenario(dirA: string, dirB: string): Promise<void> {
     harness = createPool({
       maxWorkersPerProject: 2,
       maxQueuedRequestsPerProject: 4,
@@ -207,5 +203,5 @@ testSuite("WorkerPool per-project limits on real workers", () => {
     const recovered = await pool.execute("project-a", [dirA], request(dirA, "/ok"));
     assertEquals(recovered.type, "result");
     assertEquals(created.get("project-a"), 3);
-  });
+  }
 });
