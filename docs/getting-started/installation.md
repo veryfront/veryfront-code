@@ -161,12 +161,15 @@ deno init --npm veryfront
 
 ## Install the CLI
 
-The canonical package is the `veryfront-<VERSION>.tgz` asset on the
-[GitHub release](https://github.com/veryfront/veryfront/releases). npm is a
-mirror of that tarball. Install the standalone binary below when you do not
-want to use npm. Use the npm commands when you want the package in a Node.js,
-Deno, or Bun project. If `npm view veryfront@<VERSION> version` does not print
-that version, install the release tarball:
+A prerelease (`X.Y.Z-rc.N`) publishes `veryfront-<VERSION>.tgz` on the
+[GitHub release](https://github.com/veryfront/veryfront/releases). That tarball
+is the package. npm is a mirror of it. A stable release (`X.Y.Z`) publishes
+the npm package and the standalone binaries. It does not publish that tarball.
+
+Install the standalone binary below when you do not want to use npm. Use the
+npm commands when you want the package in a Node.js, Deno, or Bun project. For
+a prerelease, if `npm view veryfront@<VERSION> version` does not print that
+version, install the release tarball:
 
 ```bash
 npm install https://github.com/veryfront/veryfront/releases/download/v<VERSION>/veryfront-<VERSION>.tgz

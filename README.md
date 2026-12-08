@@ -140,8 +140,9 @@ curl -fsSL https://veryfront.com/install.sh | sh
 brew install veryfront/tap/veryfront
 ```
 
-npm is a mirror of the GitHub release package. The download is about 6 MB
-before dependencies:
+npm is a mirror of the published package. A prerelease also publishes
+`veryfront-<VERSION>.tgz` on the GitHub release. A stable release does not.
+The npm download is about 6 MB before dependencies:
 
 ```bash
 npm install -g veryfront@latest
