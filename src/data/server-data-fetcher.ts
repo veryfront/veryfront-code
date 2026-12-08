@@ -72,26 +72,6 @@ export interface IsolatedModuleDataResult {
   fetcher: DataFunctionKind;
 }
 
-/**
- * Terminate the worker generation running a timed-out data fetch.
- *
- * Retiring an entry waits for its active request, which a busy loop never
- * finishes, so the worker itself is stopped. Only an existing entry is
- * touched: `getOrCreateWorker` on a missing one would start a new worker.
- */
-function terminateTimedOutDataWorker(workerId: string, readPaths: string[]): void {
-  const pool = getWorkerPool();
-  if (!(workerId in pool.getStats().workers)) return;
-  try {
-    pool.getOrCreateWorker(workerId, readPaths).terminate();
-  } catch (error) {
-    // The entry is already retiring; its own request timeout still applies.
-    serverLogger.warn("DATA_FETCH_TIMEOUT could not terminate the data worker", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
 interface DataWorkerAdmission {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
@@ -248,9 +228,10 @@ export class ServerDataFetcher {
 
   /**
    * One deadline for an isolated data fetch, on both sides of the boundary:
-   * when it passes the host stops waiting and the worker generation running
-   * the fetch is terminated, instead of the worker running on to the pool's
-   * own (longer) request timeout.
+   * when it passes the host stops waiting and the request is cancelled in
+   * the pool. A queued request leaves the queue without running; a running
+   * one has its own worker terminated, instead of running on to the pool's
+   * (longer) request timeout. No other request's worker is touched.
    */
   private async executeWithDeadline(
     options: ServerDataFetchOptions,
@@ -259,20 +240,12 @@ export class ServerDataFetcher {
     timeoutMs: number,
     label: string,
   ): Promise<{ result: DataResult; fetcher?: DataFunctionKind }> {
-    let workerId: string | undefined;
+    const cancel = new AbortController();
     return await withTimeoutThrow(
-      this.executeDataRequest(options, context, prepared, (admitted) => {
-        workerId = admitted;
-      }),
+      this.executeDataRequest(options, context, prepared, cancel.signal),
       timeoutMs,
       label,
-      {
-        onTimeout: () => {
-          if (workerId !== undefined) {
-            terminateTimedOutDataWorker(workerId, [options.projectDir!]);
-          }
-        },
-      },
+      { onTimeout: () => cancel.abort(new TimeoutError(label, timeoutMs)) },
     );
   }
 
@@ -368,7 +341,7 @@ export class ServerDataFetcher {
     options: ServerDataFetchOptions,
     context: DataContext,
     prepared: Pick<FetchDataRequest, "module" | "select">,
-    onAdmitted: (workerId: string) => void,
+    signal?: AbortSignal,
   ): Promise<{ result: DataResult; fetcher?: DataFunctionKind }> {
     const modulePath = options.modulePath!;
     const projectDir = options.projectDir!;
@@ -387,7 +360,6 @@ export class ServerDataFetcher {
     const applicationIdentity = context.applicationIdentity ?? context.identity ?? null;
 
     const admission = await resolveDataWorkerAdmission(options);
-    onAdmitted(admission.workerId);
 
     try {
       const workerResponse: WorkerResponse = await pool.execute(
@@ -415,6 +387,7 @@ export class ServerDataFetcher {
           sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
           projectEnv: admission.projectEnv,
         },
+        { signal },
       );
 
       if (workerResponse.type === "error") {
