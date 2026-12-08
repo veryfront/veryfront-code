@@ -854,21 +854,38 @@ export async function GET() {
     });
   });
 
-  it("fails closed when API isolation conflicts with a broad host execution grant", async () => {
+  // The route reports which realm ran it. A project worker may read only the
+  // project and the framework source, so statting "/" throws there; the host
+  // realm of a compiled binary can read it.
+  const REALM_PROBE_ROUTE = `
+export function GET() {
+  let realm = "host";
+  if (typeof Deno === "undefined") {
+    realm = "worker";
+  } else {
+    try {
+      Deno.statSync("/");
+    } catch {
+      realm = "worker";
+    }
+  }
+  return Response.json({ message: "Hello from API", realm });
+}
+`;
+
+  async function assertApiRouteRealm(
+    name: string,
+    env: Record<string, string>,
+    expectedRealm: "host" | "worker",
+  ): Promise<void> {
     const projectDir = await createTestProject(
-      "isolation-fail-closed-test",
+      name,
       `
 export default function Home() {
   return <div>Home Page</div>;
 }
 `,
-      {
-        "pages/api/hello.ts": `
-export function GET() {
-  return Response.json({ message: "Hello from API" });
-}
-`,
-      },
+      { "pages/api/hello.ts": REALM_PROBE_ROUTE },
     );
 
     await withServer(
@@ -879,63 +896,49 @@ export function GET() {
 
         assertEquals(
           response.status,
-          503,
-          `Should fail closed as 503, not execute in the host realm\nResponse body: ${body}\n${
+          200,
+          `Should serve the API route\nResponse body: ${body}\n${
             server.logs.join("").slice(-16000)
           }`,
         );
-        assertStringIncludes(
-          body,
-          "WORKER_ISOLATION_API",
-          "the response must name the flag",
+        assertEquals(
+          JSON.parse(body),
+          { message: "Hello from API", realm: expectedRealm },
+          `API route ran in the wrong realm\n${server.logs.join("").slice(-16000)}`,
         );
       },
       "production",
+      env,
+    );
+  }
+
+  it("runs API routes in the host realm when API isolation is not requested", async () => {
+    // Control: proves the realm probe tells the host realm from a worker.
+    await assertApiRouteRealm(
+      "isolation-off-realm-test",
+      { VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1" },
+      "host",
+    );
+  });
+
+  it("serves an isolated API route end to end from a project worker", async () => {
+    await assertApiRouteRealm(
+      "isolation-served-test",
+      { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_API: "1" },
+      "worker",
+    );
+  });
+
+  it("keeps API routes in the project worker despite a broad host execution grant", async () => {
+    // The broad grant must never pull an isolated API route into the host realm.
+    await assertApiRouteRealm(
+      "isolation-grant-test",
       {
         WORKER_ISOLATION_ENABLED: "1",
         WORKER_ISOLATION_API: "1",
         VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1",
       },
-    );
-  });
-
-  it("returns a typed 503 for API routes when WORKER_ISOLATION_API is unserviceable and ungranted", async () => {
-    const projectDir = await createTestProject(
-      "isolation-unserviceable-test",
-      `
-export default function Home() {
-  return <div>Home Page</div>;
-}
-`,
-      {
-        "pages/api/hello.ts": `
-export function GET() {
-  return Response.json({ message: "Hello from API" });
-}
-`,
-      },
-    );
-
-    await withServer(
-      projectDir,
-      async (server) => {
-        const response = await fetch(`http://127.0.0.1:${server.port}/api/hello`);
-        const body = await response.text();
-
-        assertEquals(
-          response.status,
-          503,
-          `Should fail closed as 503, not a masked 500\nResponse body: ${body}\n${
-            server.logs.join("").slice(-16000)
-          }`,
-        );
-        assertStringIncludes(body, "WORKER_ISOLATION_API", "the response must name the flag");
-      },
-      "production",
-      {
-        WORKER_ISOLATION_ENABLED: "1",
-        WORKER_ISOLATION_API: "1",
-      },
+      "worker",
     );
   });
 

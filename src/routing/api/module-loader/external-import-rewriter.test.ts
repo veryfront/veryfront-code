@@ -1,11 +1,19 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import type { FileInfo } from "#veryfront/platform/adapters/base.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
   generateCompiledBinaryRequireShim,
   getNodeExternalPackagesToResolve,
+  linkCompiledWorkerVeryfrontImports,
   resolveEsmUserDependencies,
   resolveVeryfrontPackageExport,
   rewriteCompiledBinaryUserDependencyImports,
@@ -13,6 +21,7 @@ import {
   rewriteDenoNodeBuiltinImports,
   rewriteDenoNpmDependencyImports,
   rewriteDenoVeryfrontImports,
+  rewriteExternalImports,
   rewriteNodeExternalImports,
 } from "./external-import-rewriter.ts";
 
@@ -104,6 +113,67 @@ describe("external-import-rewriter", () => {
     it("does not rewrite package names that merely start with 'veryfront'", () => {
       const code = `import x from "veryfront-plugin";`;
       assertEquals(rewriteCompiledBinaryVeryfrontImports(code), code);
+    });
+  });
+
+  // `deno compile` binaries only: other runtimes never take the compiled branch.
+  (isDeno ? describe : describe.skip)("compiled-binary framework linkage", () => {
+    const routeSource = [
+      `import { agent } from "veryfront/agent";`,
+      `import * as root from "veryfront";`,
+      `const tool = import("veryfront/tool");`,
+      `export { agent, root, tool };`,
+    ].join("\n");
+    const noFiles = createFakeFileSystem({});
+
+    it("links host-realm source to the sidecars written beside its temp file", async () => {
+      const out = await rewriteExternalImports(routeSource, "/project", noFiles, new Map(), {
+        compiled: true,
+      });
+
+      assertStringIncludes(out, `from "./_vf_agent.mjs"`);
+      assertStringIncludes(out, `from "./_vf_runtime.mjs"`);
+      assertStringIncludes(out, `import("./_vf_tool.mjs")`);
+    });
+
+    it("links worker source to embedded framework modules, never to sidecars", async () => {
+      const out = await rewriteExternalImports(routeSource, "/project", noFiles, new Map(), {
+        compiled: true,
+        frameworkLinkage: "worker",
+      });
+
+      assert(!out.includes("_vf_"), out);
+      assertStringIncludes(out, `from "${import.meta.resolve("veryfront/agent")}"`);
+      assertStringIncludes(out, `from "${import.meta.resolve("veryfront")}"`);
+      assertStringIncludes(out, `import("${import.meta.resolve("veryfront/tool")}")`);
+    });
+
+    it("fails worker linkage when a framework import leaves the worker read scope", async () => {
+      await assertRejects(
+        () =>
+          rewriteExternalImports(routeSource, "/project", noFiles, new Map(), {
+            compiled: true,
+            frameworkLinkage: "worker",
+            workerFrameworkLinkage: {
+              resolve: () => "file:///elsewhere/index.ts",
+              readRoots: ["/framework/src"],
+            },
+          }),
+        TypeError,
+        "outside the project worker's framework read scope",
+      );
+    });
+
+    it("fails worker linkage for a framework export that does not exist", async () => {
+      await assertRejects(
+        () => linkCompiledWorkerVeryfrontImports(`import { x } from "veryfront/nope";`),
+        TypeError,
+      );
+    });
+
+    it("leaves source without framework imports unchanged", async () => {
+      const source = `import { z } from "zod";\nexport const s = z;`;
+      assertEquals(await linkCompiledWorkerVeryfrontImports(source), source);
     });
   });
 
