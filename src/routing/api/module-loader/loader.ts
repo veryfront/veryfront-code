@@ -45,6 +45,7 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import {
+  type FrameworkLinkage,
   generateCompiledBinaryRequireShim,
   NODE_BUILTINS,
   readProjectDependencies,
@@ -181,13 +182,15 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
         const source = await getProjectBuildLimiter().run(
           buildProjectKey(projectDir),
           ({ analyze }) =>
-            buildTranspiledModuleSource(
+            buildTranspiledModuleSource({
               modulePath,
               projectDir,
               adapter,
               analyze,
               config,
-            ),
+              allowHostTypeScriptConfigReads: false,
+              frameworkLinkage: "worker",
+            }),
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
@@ -2012,15 +2015,16 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
     allowHostTypeScriptConfigReads,
     analyze,
   } = options;
-  const source = await buildTranspiledModuleSource(
+  const source = await buildTranspiledModuleSource({
     modulePath,
     projectDir,
     adapter,
     analyze,
     config,
-    decoratorOptions,
+    resolvedDecoratorOptions: decoratorOptions,
     allowHostTypeScriptConfigReads,
-  );
+    frameworkLinkage: "host",
+  });
   return await loadModuleFromCode(
     source,
     fs,
@@ -2028,15 +2032,26 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   );
 }
 
-function buildTranspiledModuleSource(
-  modulePath: string,
-  projectDir: string,
-  adapter: RuntimeAdapter,
-  analyze: SourceAnalyzer,
-  config?: VeryfrontConfig,
-  resolvedDecoratorOptions?: TypeScriptDecoratorOptions,
-  allowHostTypeScriptConfigReads = false,
-): Promise<string> {
+function buildTranspiledModuleSource(options: {
+  modulePath: string;
+  projectDir: string;
+  adapter: RuntimeAdapter;
+  analyze: SourceAnalyzer;
+  config?: VeryfrontConfig;
+  resolvedDecoratorOptions?: TypeScriptDecoratorOptions;
+  allowHostTypeScriptConfigReads: boolean;
+  frameworkLinkage: FrameworkLinkage;
+}): Promise<string> {
+  const {
+    modulePath,
+    projectDir,
+    adapter,
+    analyze,
+    config,
+    resolvedDecoratorOptions,
+    allowHostTypeScriptConfigReads,
+    frameworkLinkage,
+  } = options;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
@@ -2258,7 +2273,9 @@ function buildTranspiledModuleSource(
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
 
-      return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps);
+      return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
+        frameworkLinkage,
+      });
     },
     { "api.modulePath": modulePath, "api.projectDir": projectDir },
   );

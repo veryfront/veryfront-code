@@ -456,9 +456,14 @@ have their own flags. Agent streams are gated by `allowHostProjectCodeExecution`
 alone.
 
 A runtime that cannot honour a configured isolation flag never fakes it. A
-compiled binary cannot prepare isolated API route source
-(`security/sandbox/isolation-capability.ts`), so `WORKER_ISOLATION_API=1` in a
-compiled deployment keeps the requested isolation posture and API ownership
+compiled binary prepares isolated API route source with its `veryfront` imports
+linked to the embedded framework modules
+(`security/sandbox/worker-framework-linkage.ts`), not to the `./_vf_*.mjs`
+sidecars its host realm uses, which a worker `data:` URL cannot resolve. Each
+link must stay inside the worker's compiled framework read scope. A compiled
+binary whose framework imports do not resolve there cannot prepare isolated API
+route source (`security/sandbox/isolation-capability.ts`), so
+`WORKER_ISOLATION_API=1` keeps the requested isolation posture and API ownership
 returns the typed `project-execution-unavailable` 503 naming it. The broad
 `VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION` grant does not override the
 API-specific isolation flag.

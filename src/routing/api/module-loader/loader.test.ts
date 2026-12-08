@@ -35,7 +35,10 @@ import {
   rewriteNodeExternalImports,
   typeScriptBuildOptions,
 } from "./loader.ts";
-import { __setCompiledBinaryForTests } from "#veryfront/security/sandbox/isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "#veryfront/security/sandbox/isolation-capability.ts";
 import {
   __setProjectBuildLimiterForTests,
   ProjectBuildLimiter,
@@ -63,6 +66,11 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 const fs = createFileSystem();
 const appRouteContext: AppRouteContext = { params: {}, identity: null, env: {} };
@@ -1196,6 +1204,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
 
     __setCompiledBinaryForTests(true);
+    __setFrameworkResolverForTests(unlinkableFramework);
     try {
       const error = await assertRejects(() =>
         prepareHandlerModule({
@@ -1206,8 +1215,29 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         })
       );
       // Names the linkage, not a missing transpiler.
-      assertMatch(String((error as Error).message), /_vf_/);
+      assertMatch(String((error as Error).message), /framework/);
       assertMatch(String((error as Error).message), /data:/);
+    } finally {
+      __setCompiledBinaryForTests(undefined);
+      __setFrameworkResolverForTests(undefined);
+    }
+  });
+
+  it("prepares an isolated handler in a compiled runtime that links the framework", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "compiled-handler.ts");
+    await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
+
+    __setCompiledBinaryForTests(true);
+    try {
+      const prepared = await prepareHandlerModule({
+        projectDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(prepared.sha256.length, 64);
+      assertMatch(prepared.source, /GET/);
     } finally {
       __setCompiledBinaryForTests(undefined);
     }

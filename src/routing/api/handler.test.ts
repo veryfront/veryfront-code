@@ -10,7 +10,10 @@ import {
   sanitizeLoadErrorForResponse,
 } from "./handler.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
-import { __setCompiledBinaryForTests } from "#veryfront/security/sandbox/isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "#veryfront/security/sandbox/isolation-capability.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
@@ -20,6 +23,11 @@ import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/run
 import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 const handlers: APIRouteHandler[] = [];
 const workerDenoEnvGet = "Deno" + ".env.get";
@@ -778,6 +786,7 @@ describe("APIRouteHandler", () => {
     describe("when the runtime cannot prepare an isolated module", () => {
       afterEach(() => {
         __setCompiledBinaryForTests(undefined);
+        __setFrameworkResolverForTests(undefined);
         deleteEnv(HOST_PROJECT_EXECUTION_OVERRIDE_ENV);
       });
 
@@ -805,6 +814,7 @@ describe("APIRouteHandler", () => {
         setEnv("WORKER_ISOLATION_API", "1");
         setEnv(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
         __setCompiledBinaryForTests(true);
+        __setFrameworkResolverForTests(unlinkableFramework);
         await __resetPoolForTests();
 
         const handler = await createInitializedHandler("/test/project", adapter);
@@ -851,6 +861,7 @@ describe("APIRouteHandler", () => {
         setEnv("WORKER_ISOLATION_API", "1");
         // Deliberately no VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION.
         __setCompiledBinaryForTests(true);
+        __setFrameworkResolverForTests(unlinkableFramework);
         await __resetPoolForTests();
 
         const handler = await createInitializedHandler("/test/project", adapter);
@@ -1565,6 +1576,7 @@ describe("APIRouteHandler", () => {
         assertEquals(body.title, "Unknown/unclassified error");
       } finally {
         __setCompiledBinaryForTests(undefined);
+        __setFrameworkResolverForTests(undefined);
       }
     });
 
