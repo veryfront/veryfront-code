@@ -995,6 +995,14 @@ it("ApiCacheBackend propagates attempted delete failures", async () => {
   }
 });
 
+/** Runs `fn` in a request context for `projectId`. */
+function inProject<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+  return runWithRequestContext(
+    { projectSlug: projectId, projectId, token: "", productionMode: false },
+    fn,
+  );
+}
+
 it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async () => {
   const { ApiCacheBackend } = await importBackend();
   const reads: string[] = [];
@@ -1023,11 +1031,6 @@ it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async ()
       return Promise.resolve(Response.json({ value: "cached" }));
     }) as typeof fetch,
   );
-  const inProject = <T>(projectId: string, fn: () => Promise<T>) =>
-    runWithRequestContext(
-      { projectSlug: projectId, projectId, token: "", productionMode: false },
-      fn,
-    );
 
   try {
     const cache = new ApiCacheBackend({
@@ -1060,6 +1063,56 @@ it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async ()
     const attemptsBefore = attemptedDeletes;
     await inProject("project-123", () => assertRejects(() => cache.delByPattern("dir:*")));
     assertEquals(attemptedDeletes, attemptsBefore + 1);
+  } finally {
+    restoreMockFetch();
+  }
+});
+
+it("ApiCacheBackend scopes the read/write breaker to the project", async () => {
+  const { ApiCacheBackend } = await importBackend();
+  const requests: string[] = [];
+  installMockFetch(
+    ((input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      requests.push(url);
+      if (url.includes("/projects/failing-project/")) {
+        return Promise.resolve(new Response("unavailable", { status: 503 }));
+      }
+      return Promise.resolve(Response.json({
+        project_id: "p",
+        key: "k",
+        found: true,
+        value: "cached",
+        expires_at: null,
+      }));
+    }) as typeof fetch,
+  );
+
+  try {
+    const cache = new ApiCacheBackend({
+      apiBaseUrl: "https://93.184.216.34",
+      apiToken: "test-explicit-token",
+      circuitBreakerName: `api-cache-project-breaker-isolation-${crypto.randomUUID()}`,
+    });
+
+    // Enough failures to open the failing project's breaker.
+    await inProject("failing-project", async () => {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        assertEquals(await cache.get("k"), null);
+      }
+    });
+    const failingAttempts = requests.length;
+    // Its breaker is open: the next read fails fast without a request.
+    assertEquals(await inProject("failing-project", () => cache.get("k")), null);
+    assertEquals(requests.length, failingAttempts);
+
+    // Another project's reads and writes still reach the API.
+    assertEquals(await inProject("healthy-project", () => cache.get("k")), "cached");
+    await inProject("healthy-project", () => cache.set("k", "v", 60));
+    assertEquals(
+      requests.slice(failingAttempts).map((url) => new URL(url).pathname.split("/")[2]),
+      ["healthy-project", "healthy-project"],
+    );
   } finally {
     restoreMockFetch();
   }

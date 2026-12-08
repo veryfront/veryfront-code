@@ -48,8 +48,11 @@ const CIRCUIT_BREAKER_OPTIONS = {
   resetTimeoutMs: CIRCUIT_BREAKER_RESET_TIMEOUT_MS,
   successThreshold: CIRCUIT_BREAKER_SUCCESS_THRESHOLD,
 };
-/** Project invalidation breakers one backend keeps, least recently used first out. */
-const MAX_INVALIDATION_CIRCUIT_BREAKERS = 256;
+/**
+ * Project breakers one backend keeps per kind (read/write, invalidation), least
+ * recently used first out.
+ */
+const MAX_PROJECT_CIRCUIT_BREAKERS = 256;
 const ERROR_BODY_MAX_LENGTH = 500;
 const DEFAULT_API_BASE_URL = "https://api.veryfront.com";
 const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
@@ -115,7 +118,7 @@ type CacheRequestOptions = {
    * what it holds to the credential and project that actually fetched them.
    */
   onAuthority?: (authority: ResolvedCacheAuthority) => void;
-  /** Breaker the request runs through; defaults to the read breaker. */
+  /** Breaker the request runs through; defaults to the project's read/write breaker. */
   circuitBreaker?: CircuitBreaker;
   /**
    * A refused credential says nothing about the backend's health, so it must
@@ -184,9 +187,11 @@ export class ApiCacheBackend implements CacheBackend {
   private keyPrefix: string;
   private timeoutMs: number;
   private readonly maxResponseBytes: number;
-  private circuitBreaker: CircuitBreaker;
+  /** Breaker for requests that resolve no project ref. */
+  private readonly sharedCircuitBreaker: CircuitBreaker;
   private readonly circuitBreakerName: string;
   private readonly patternDeleteRounds = new Map<string, PatternDeleteRound>();
+  private readonly projectCircuitBreakers = new Map<string, CircuitBreaker>();
   private readonly invalidationCircuitBreakers = new Map<string, CircuitBreaker>();
   private warnedDotOnlySegmentKey = false;
 
@@ -221,7 +226,7 @@ export class ApiCacheBackend implements CacheBackend {
 
     const breakerName = options.circuitBreakerName ?? "api-cache";
     this.circuitBreakerName = breakerName;
-    this.circuitBreaker = getCircuitBreaker(breakerName, CIRCUIT_BREAKER_OPTIONS);
+    this.sharedCircuitBreaker = getCircuitBreaker(breakerName, CIRCUIT_BREAKER_OPTIONS);
   }
 
   /**
@@ -312,7 +317,10 @@ export class ApiCacheBackend implements CacheBackend {
     }
 
     try {
-      const circuitBreaker = options.circuitBreaker ?? this.circuitBreaker;
+      // Reads and writes run through a breaker scoped to the project, so one
+      // project's failing or timing-out requests cannot make every other
+      // project's cache calls fail fast.
+      const circuitBreaker = options.circuitBreaker ?? this.projectCircuitBreaker(projectRef);
       return await circuitBreaker.execute(async () => {
         const encodedProjectRef = encodeURIComponent(projectRef);
         const apiBaseUrl = tokenSource === "verified-control-plane" ||
@@ -659,27 +667,44 @@ export class ApiCacheBackend implements CacheBackend {
     );
   }
 
+  /** Read/write breaker for `projectRef`; the shared breaker when there is none. */
+  private projectCircuitBreaker(projectRef: string | undefined): CircuitBreaker {
+    if (!projectRef) return this.sharedCircuitBreaker;
+    return this.boundedProjectCircuitBreaker(
+      this.projectCircuitBreakers,
+      `${this.circuitBreakerName}:${projectRef}`,
+      projectRef,
+    );
+  }
+
+  private invalidationCircuitBreaker(projectRef: string): CircuitBreaker {
+    return this.boundedProjectCircuitBreaker(
+      this.invalidationCircuitBreakers,
+      `${this.circuitBreakerName}:invalidation:${projectRef}`,
+      projectRef,
+    );
+  }
+
   /**
    * Kept per backend and bounded, not in the process-wide registry: a runtime
    * serving many short-lived projects must not grow one breaker per project.
-   * Dropping a breaker only forgets its failures, so the next delete is tried.
+   * Dropping a breaker only forgets its failures, so the next request is tried.
    */
-  private invalidationCircuitBreaker(projectRef: string): CircuitBreaker {
-    let breaker = this.invalidationCircuitBreakers.get(projectRef);
+  private boundedProjectCircuitBreaker(
+    breakers: Map<string, CircuitBreaker>,
+    name: string,
+    projectRef: string,
+  ): CircuitBreaker {
+    let breaker = breakers.get(projectRef);
     if (breaker) {
-      this.invalidationCircuitBreakers.delete(projectRef);
+      breakers.delete(projectRef);
     } else {
-      breaker = new CircuitBreaker({
-        ...CIRCUIT_BREAKER_OPTIONS,
-        name: `${this.circuitBreakerName}:invalidation:${projectRef}`,
-      });
+      breaker = new CircuitBreaker({ ...CIRCUIT_BREAKER_OPTIONS, name });
     }
-    this.invalidationCircuitBreakers.set(projectRef, breaker);
-    if (this.invalidationCircuitBreakers.size > MAX_INVALIDATION_CIRCUIT_BREAKERS) {
-      const leastRecentlyUsed = this.invalidationCircuitBreakers.keys().next().value;
-      if (leastRecentlyUsed !== undefined) {
-        this.invalidationCircuitBreakers.delete(leastRecentlyUsed);
-      }
+    breakers.set(projectRef, breaker);
+    if (breakers.size > MAX_PROJECT_CIRCUIT_BREAKERS) {
+      const leastRecentlyUsed = breakers.keys().next().value;
+      if (leastRecentlyUsed !== undefined) breakers.delete(leastRecentlyUsed);
     }
     return breaker;
   }
