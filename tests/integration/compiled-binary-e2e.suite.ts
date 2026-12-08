@@ -1024,7 +1024,7 @@ export default function Page({ realm }: { realm: string }) {
         offset += chunk.length;
       }
       const raw = new TextDecoder().decode(bytes);
-      const status = Number(raw.match(/^HTTP\/1\.[01] (\d{3})/)?.[1] ?? 0);
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(raw)?.[1] ?? 0);
       const separator = raw.indexOf("\r\n\r\n");
       return {
         status,
@@ -1087,7 +1087,9 @@ export default function Page({ realm }: { realm: string }) {
         );
         assert(
           worstBMs < 750,
-          `project B took ${Math.round(worstBMs)}ms while project A's data function spun\n${logs()}`,
+          `project B took ${
+            Math.round(worstBMs)
+          }ms while project A's data function spun\n${logs()}`,
         );
       },
       "production",

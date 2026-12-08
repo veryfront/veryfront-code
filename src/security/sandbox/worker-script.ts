@@ -2813,7 +2813,21 @@ async function runServerData(
   }
 }
 
-type DataFunction = (ctx: unknown) => unknown | Promise<unknown>;
+type DataFunction = (ctx: unknown) => unknown;
+
+/** Digest of the prepared module a request carried, if any. */
+function preparedModuleDigest(request: WorkerRequest): string | undefined {
+  switch (request.type) {
+    case "execute-app-route":
+    case "execute-pages-route":
+    case "inspect-api-route-methods":
+      return request.module.sha256;
+    case "fetch-data":
+      return request.module?.sha256;
+    default:
+      return undefined;
+  }
+}
 
 /**
  * Pick the data function exactly as the host's `DataFetcher.fetchData` does.
@@ -3422,13 +3436,7 @@ async function processWorkerRequest(
       return;
     }
 
-    const dataModuleDigest = request.type === "execute-app-route" ||
-        request.type === "execute-pages-route" ||
-        request.type === "inspect-api-route-methods"
-      ? request.module.sha256
-      : request.type === "fetch-data"
-      ? request.module?.sha256
-      : undefined;
+    const dataModuleDigest = preparedModuleDigest(request);
     const preparedFailure = preparedModuleFailureCause(error);
     const errorResponse: WorkerErrorResponse = {
       type: "error",
