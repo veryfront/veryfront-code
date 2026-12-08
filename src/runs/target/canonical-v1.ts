@@ -194,6 +194,32 @@ async function validateListPage(
   const identities = new Set<string>();
   if (position) identities.add(JSON.stringify([position.producing_run_id, position.event_id]));
   validateListEntries(page, query, previous, identities);
+  if (page.entries.length === 0 && page.next_cursor !== null) {
+    await validateEmptyPageProgress(page.next_cursor, query, previous);
+  }
+}
+
+/**
+ * A page that ends a scan budget without a match must still move the read forward. Its cursor
+ * follows a scan of many stored rows, so it lies strictly past the requested event ID, also for
+ * descendant reads: an empty page that stays on the same ID, in any producing run, could
+ * alternate between equal-ID cursors forever.
+ */
+async function validateEmptyPageProgress(
+  nextCursor: string,
+  query: CanonicalEventsV1ListOptions,
+  previous: number | undefined,
+): Promise<void> {
+  const id = Number(
+    query.include_descendants === true
+      ? (await decodeDescendantCursorV1(nextCursor)).event_id
+      : nextCursor,
+  );
+  if (
+    (query.after_event_id !== undefined && id <= query.after_event_id) ||
+    (previous !== undefined &&
+      eventOrderRegresses(id, previous, { ...query, include_descendants: false }))
+  ) throw new TypeError("An empty page cursor must advance in the requested order");
 }
 
 function validateListEntries(

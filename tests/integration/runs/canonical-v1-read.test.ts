@@ -879,3 +879,107 @@ it("keeps numeric after_event_id exclusive before allowing equal descendant IDs"
     },
   );
 });
+
+describe("empty pages that end a scan budget", () => {
+  const emptyPage = (next_cursor: string) => ({ entries: [], next_cursor, has_more: true });
+  const emptyDescendantPage = (next_cursor: string) => ({
+    cursor_profile: "run-events-descendants-v1",
+    ...emptyPage(next_cursor),
+  });
+
+  it("pages past an empty page to the next match", async () => {
+    const cursors: (string | null)[] = [];
+    await fixture((request) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      cursors.push(cursor);
+      return Response.json(
+        cursor === null
+          ? emptyPage("40")
+          : { entries: [legacy], next_cursor: null, has_more: false },
+      );
+    }, async (sdk) => {
+      const first = await sdk.canonicalEventsV1.list("run_demo");
+      assertEquals(first, { entries: [], next_cursor: "40", has_more: true });
+      const second = await sdk.canonicalEventsV1.list("run_demo", { cursor: "40" });
+      assertEquals(second.entries.map((member) => member.metadata.event_id), [42]);
+    });
+    assertEquals(cursors, [null, "40"]);
+  });
+
+  it("accepts empty pages that advance in the requested order", async () => {
+    for (
+      const [query, next] of [
+        [{}, "1"],
+        [{ cursor: "41" }, "42"],
+        [{ cursor: "43", sort_order: "desc" }, "42"],
+        [{ after_event_id: 41 }, "42"],
+      ] as const
+    ) {
+      const facade = createCanonicalEventsV1Facade({
+        async request() {
+          return emptyPage(next);
+        },
+      });
+      assertEquals((await facade.list("run_demo", query)).next_cursor, next);
+    }
+    for (const sort_order of ["asc", "desc"] as const) {
+      const next = descendantToken("child_task", sort_order === "asc" ? 43 : 41, sort_order);
+      const descendant = createCanonicalEventsV1Facade({
+        async request() {
+          return emptyDescendantPage(next);
+        },
+      });
+      assertEquals(
+        (await descendant.list("run_demo", {
+          include_descendants: true,
+          sort_order,
+          cursor: descendantToken("child_agent", 42, sort_order),
+        })).next_cursor,
+        next,
+      );
+    }
+  });
+
+  it("refuses empty pages whose cursor does not advance", async () => {
+    for (
+      const [query, page] of [
+        [{ cursor: "41" }, emptyPage("41")],
+        [{ cursor: "41" }, emptyPage("40")],
+        [{ cursor: "43", sort_order: "desc" }, emptyPage("43")],
+        [{ cursor: "43", sort_order: "desc" }, emptyPage("44")],
+        [{ after_event_id: 41 }, emptyPage("41")],
+        [
+          { include_descendants: true, cursor: descendantToken("child_task", 42) },
+          emptyDescendantPage(descendantToken("child_task", 42)),
+        ],
+        [
+          { include_descendants: true, cursor: descendantToken("child_task", 42) },
+          emptyDescendantPage(descendantToken("child_agent", 41)),
+        ],
+        [
+          { include_descendants: true, cursor: descendantToken("child_agent", 42) },
+          emptyDescendantPage(descendantToken("child_task", 42)),
+        ],
+        [
+          { include_descendants: true, cursor: descendantToken("child_task", 42) },
+          emptyDescendantPage(descendantToken("child_agent", 42)),
+        ],
+        [
+          { include_descendants: true, after_event_id: 42 },
+          emptyDescendantPage(descendantToken("child_task", 42)),
+        ],
+      ] as const
+    ) {
+      const facade = createCanonicalEventsV1Facade({
+        async request() {
+          return page;
+        },
+      });
+      await assertRejects(
+        () => facade.list("run_demo", query),
+        TypeError,
+        "An empty page cursor must advance in the requested order",
+      );
+    }
+  });
+});
