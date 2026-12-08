@@ -750,7 +750,9 @@ describe("project-env/cache transient upstream failures", () => {
     assertEquals((error as { slug?: string }).slug, "network-error");
   });
 
-  for (const [status, slug] of [[401, "authentication-required"], [403, "permission-denied"]]) {
+  for (
+    const [status, slug] of [[401, "authentication-required"], [403, "permission-denied"]] as const
+  ) {
     it(`fails closed on a ${status} without retrying or serving stale`, async () => {
       const replies = new Map<string, UpstreamReply>([["token-a", "ok"], ["token-b", "ok"]]);
       const { cache, calls } = upstreamCache(
