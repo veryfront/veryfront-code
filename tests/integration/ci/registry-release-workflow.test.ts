@@ -2759,7 +2759,7 @@ describe("npm core publication mode", () => {
       const timeout = `${stateDir}/timeout`;
       await Deno.writeTextFile(
         timeout,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TIMEOUT_LOG\"\nexit 41\n",
+        '#!/bin/sh\nprintf \'%s\\n\' "$*" > "$TIMEOUT_LOG"\nexit 41\n',
       );
       await Deno.chmod(timeout, 0o755);
       const log = `${stateDir}/timeout.log`;
