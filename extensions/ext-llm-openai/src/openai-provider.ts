@@ -1156,6 +1156,15 @@ export function createOpenAIModelRuntime(
 const MAX_OPENAI_RESPONSES_STREAM_REPLAYS = 2;
 const OPENAI_RESPONSES_STREAM_REPLAY_DELAY_MS = 1_000;
 const OPENAI_RESPONSES_STREAM_REPLAY_HEADERS_BUDGET_MS = 10_000;
+/** Replays after a retryable rate limit that arrived before any output. */
+export const MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS = 4;
+/** First rate-limit backoff when the provider gave no hint; doubles per replay. */
+export const OPENAI_RESPONSES_RATE_LIMIT_REPLAY_DELAY_MS = 2_000;
+/**
+ * Total wait for rate-limit replays of one model call. Kept under the agent
+ * stream's 60 s first-progress deadline, so the run's own retry still applies.
+ */
+export const OPENAI_RESPONSES_RATE_LIMIT_WAIT_BUDGET_MS = 45_000;
 
 export function createOpenAIResponsesRuntime(
   config: OpenAIRuntimeConfig,
@@ -1238,8 +1247,10 @@ export function createOpenAIResponsesRuntime(
           DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS -
             (Math.floor(performance.now()) - headersBudgetStartedAt),
         );
-      const issueStream = (replay = false) => {
-        const budget = Math.min(
+      const issueStream = (replay = false, ownBudget = false) => {
+        // A rate-limit replay has already waited out the provider's window, so
+        // it gets its own header budget instead of what the first request left.
+        const budget = ownBudget ? OPENAI_RESPONSES_STREAM_REPLAY_HEADERS_BUDGET_MS : Math.min(
           replay
             ? OPENAI_RESPONSES_STREAM_REPLAY_HEADERS_BUDGET_MS
             : DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS,
@@ -1267,11 +1278,23 @@ export function createOpenAIResponsesRuntime(
         // Match the existing provider retry bound/backoff within one header
         // budget. A single yielded part permanently forbids replay, including
         // tool and reasoning metadata; no consumer-visible work is duplicated.
+        //
+        // A retryable rate limit gets its own, longer schedule: the provider's
+        // token window takes seconds to refill, so the 1 s / 2 s overload
+        // backoff inside the header budget replays straight into the same
+        // limit and ends the agent run. It honors the provider's retry hint,
+        // and a replay that is itself rate limited before any output (HTTP 429
+        // or another in-stream limit) continues the same schedule.
         const replayTransientStream = async function* (): AsyncIterable<unknown> {
-          let currentStream = responseStream;
-          for (let replayCount = 0;; replayCount++) {
+          let currentStream: ReadableStream<Uint8Array> | undefined = responseStream;
+          let nextIssueHasOwnBudget = false;
+          let overloadReplays = 0;
+          let rateLimitReplays = 0;
+          let rateLimitWaitedMs = 0;
+          while (true) {
             let yielded = false;
             try {
+              currentStream ??= await issueStream(true, nextIssueHasOwnBudget);
               for await (
                 const part of streamOpenAIResponsesParts(currentStream, {
                   ...responseContext,
@@ -1284,26 +1307,50 @@ export function createOpenAIResponsesRuntime(
               }
               return;
             } catch (error) {
-              const transient = (error instanceof ProviderOverloadedError ||
-                error instanceof ProviderRateLimitError) && error.retryable;
-              if (yielded || replayCount >= MAX_OPENAI_RESPONSES_STREAM_REPLAYS || !transient) {
+              currentStream = undefined;
+              if (yielded) throw error;
+              providerAbortScope.controller.signal.throwIfAborted();
+              if (error instanceof ProviderRateLimitError && error.retryable) {
+                if (rateLimitReplays >= MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS) throw error;
+                const delayMs = error.retryAfterMs ??
+                  OPENAI_RESPONSES_RATE_LIMIT_REPLAY_DELAY_MS * 2 ** rateLimitReplays;
+                if (rateLimitWaitedMs + delayMs > OPENAI_RESPONSES_RATE_LIMIT_WAIT_BUDGET_MS) {
+                  throw error;
+                }
+                rateLimitReplays++;
+                rateLimitWaitedMs += delayMs;
+                notifyProviderRequestRetry({
+                  providerLabel,
+                  modelId,
+                  reason: "rate limited",
+                  attempt: rateLimitReplays + 1,
+                  maxAttempts: MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS + 1,
+                  delayMs,
+                });
+                await waitForProviderStreamRetry(delayMs, providerAbortScope.controller.signal);
+                providerAbortScope.controller.signal.throwIfAborted();
+                nextIssueHasOwnBudget = true;
+                continue;
+              }
+              const transient = error instanceof ProviderOverloadedError && error.retryable;
+              if (overloadReplays >= MAX_OPENAI_RESPONSES_STREAM_REPLAYS || !transient) {
                 throw error;
               }
-              providerAbortScope.controller.signal.throwIfAborted();
-              const delayMs = OPENAI_RESPONSES_STREAM_REPLAY_DELAY_MS * 2 ** replayCount;
+              const delayMs = OPENAI_RESPONSES_STREAM_REPLAY_DELAY_MS * 2 ** overloadReplays;
               if (delayMs >= remainingHeadersBudgetMs()) throw error;
               notifyProviderRequestRetry({
                 providerLabel,
                 modelId,
                 reason: "stream interrupted",
-                attempt: replayCount + 2,
+                attempt: overloadReplays + 2,
                 maxAttempts: MAX_OPENAI_RESPONSES_STREAM_REPLAYS + 1,
                 delayMs,
               });
+              overloadReplays++;
               await waitForProviderStreamRetry(delayMs, providerAbortScope.controller.signal);
               providerAbortScope.controller.signal.throwIfAborted();
               if (remainingHeadersBudgetMs() <= 0) throw error;
-              currentStream = await issueStream(true);
+              nextIssueHasOwnBudget = false;
             }
           }
         };

@@ -128,6 +128,26 @@ function invalidOpenAIResponsesStream(
   });
 }
 
+/** Longest wait a provider message may ask for before it is ignored. */
+const MAX_OPENAI_RETRY_HINT_MS = 60_000;
+const OPENAI_RETRY_HINT =
+  /\b(?:try again|retry)(?: after| in)+ (\d{1,5}(?:\.\d{1,3})?) ?(ms|s|sec|secs|seconds?)\b/i;
+
+/**
+ * Read the wait a rate-limit message asks for, such as OpenAI's "Please try
+ * again in 1.2s" or Azure's "Please retry after 7 seconds". Returns undefined
+ * for anything else, or for a wait longer than a minute.
+ */
+export function parseOpenAIRetryHintMs(message: string): number | undefined {
+  const match = OPENAI_RETRY_HINT.exec(message.slice(0, 2_048));
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  const delayMs = Math.ceil(match[2]!.toLowerCase() === "ms" ? value : value * 1_000);
+  return Number.isFinite(delayMs) && delayMs >= 0 && delayMs <= MAX_OPENAI_RETRY_HINT_MS
+    ? delayMs
+    : undefined;
+}
+
 function isOpenAIResponsesTerminalEventType(type: string | undefined): boolean {
   return type === "response.completed" ||
     type === "response.failed" ||
@@ -833,7 +853,14 @@ export async function* streamOpenAIResponsesParts(
       if (code === "server_error") {
         failure = new ProviderOverloadedError({ ...options, retryable: true });
       } else if (code === "rate_limit_exceeded") {
-        failure = new ProviderRateLimitError({ ...options, retryable: true });
+        // An in-stream rate limit carries no Retry-After header; OpenAI and
+        // Azure put the wait in the message instead. Only the delay is kept.
+        const retryAfterMs = parseOpenAIRetryHintMs(error.message);
+        failure = new ProviderRateLimitError({
+          ...options,
+          retryable: true,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        });
       } else if (code === "insufficient_quota") {
         failure = new ProviderQuotaError(options);
       } else {
