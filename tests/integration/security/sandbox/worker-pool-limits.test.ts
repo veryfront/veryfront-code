@@ -165,10 +165,9 @@ testSuite("WorkerPool per-project limits on real workers", () => {
     const flood = await Promise.allSettled(
       Array.from({ length: 30 }, () => pool.execute("project-a", [dirA], request(dirA, "/slow"))),
     );
-    const refused = flood.filter((result) => result.status === "rejected");
+    const refused = flood.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     assert(refused.length >= 20, `expected most of the flood refused, got ${refused.length}`);
-    for (const result of refused) {
-      const reason = (result as PromiseRejectedResult).reason;
+    for (const reason of refused) {
       assert(reason instanceof WorkerPoolLimitError, String(reason));
       assertEquals(reason.status, 503);
     }

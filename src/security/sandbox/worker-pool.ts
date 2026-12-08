@@ -529,7 +529,7 @@ export class WorkerPool {
   private readonly readMemoryUsage: () => WorkerPoolMemorySample;
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
-  private queue: QueuedAdmission[] = [];
+  private readonly queue: QueuedAdmission[] = [];
   private queueSequence = 0;
   private pumping = false;
   private pumpAgain = false;
@@ -1111,7 +1111,7 @@ export class WorkerPool {
     this.healthCheckInterval = undefined;
     this.memoryInterval = undefined;
 
-    for (const queued of [...this.queue]) {
+    for (const queued of this.queue.splice(0)) {
       this.settleQueued(queued);
       queued.reject(
         new WorkerPoolLimitError("shutting_down", "Worker pool is shutting down"),
@@ -1195,7 +1195,8 @@ export class WorkerPool {
 
     const growth = (sample.rss - previous.rss) -
       Math.max(0, sample.hostHeapTotal - previous.hostHeapTotal);
-    for (const [projectId, entry] of [...this.pool.entries()]) {
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
       const ms = busyMs.get(entry);
       if (ms === undefined) continue;
       entry.attributedMemoryBytes = Math.max(
@@ -1472,39 +1473,44 @@ export class WorkerPool {
       do {
         this.pumpAgain = false;
         if (this.queue.length === 0 || this.shuttingDown) break;
-        const slots = new Map<string, number>();
-        for (const entry of this.pool.values()) {
-          slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
-        }
-        const ordered = [...this.queue].sort((left, right) =>
-          (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
-          left.sequence - right.sequence
-        );
-        const blockedKeys = new Set<string>();
-        for (const queued of ordered) {
-          if (queued.settled || blockedKeys.has(queued.workerKey)) continue;
-          let entry: PoolEntry;
-          try {
-            entry = this.admitRequest(queued.workerKey, queued.readPaths, queued.renderer);
-          } catch (error) {
-            if (this.canWaitOut(error, queued.workerKey)) {
-              blockedKeys.add(queued.workerKey);
-              continue;
-            }
-            this.settleQueued(queued);
-            queued.reject(error);
-            continue;
-          }
-          this.settleQueued(queued);
-          queued.resolve(entry);
-          // Slot counts changed; re-rank the remaining waiters.
-          this.pumpAgain = true;
-          break;
-        }
+        // Each admission changes slot counts, so re-rank after every one.
+        this.pumpAgain = this.admitNextQueued();
       } while (this.pumpAgain);
     } finally {
       this.pumping = false;
     }
+  }
+
+  /** Admit the best-ranked queued request that can run now; true if one was. */
+  private admitNextQueued(): boolean {
+    const slots = new Map<string, number>();
+    for (const entry of this.pool.values()) {
+      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+    }
+    const ordered = [...this.queue].sort((left, right) =>
+      (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
+      left.sequence - right.sequence
+    );
+    const blockedKeys = new Set<string>();
+    for (const queued of ordered) {
+      if (queued.settled || blockedKeys.has(queued.workerKey)) continue;
+      let entry: PoolEntry;
+      try {
+        entry = this.admitRequest(queued.workerKey, queued.readPaths, queued.renderer);
+      } catch (error) {
+        if (this.canWaitOut(error, queued.workerKey)) {
+          blockedKeys.add(queued.workerKey);
+        } else {
+          this.settleQueued(queued);
+          queued.reject(error);
+        }
+        continue;
+      }
+      this.settleQueued(queued);
+      queued.resolve(entry);
+      return true;
+    }
+    return false;
   }
 
   /**

@@ -1572,6 +1572,12 @@ async function settled<T>(promise: Promise<T>): Promise<"pending" | "settled"> {
   return state;
 }
 
+function item<T>(list: readonly T[], index: number): T {
+  const value = list[index];
+  assertExists(value, `item ${index} must exist`);
+  return value;
+}
+
 async function limitRejection(promise: Promise<unknown>): Promise<WorkerPoolLimitError> {
   const error = await promise.then(() => null, (reason: unknown) => reason);
   assert(error instanceof WorkerPoolLimitError, `expected WorkerPoolLimitError, got ${error}`);
@@ -1626,11 +1632,11 @@ testSuite("WorkerPool - per-project limits", () => {
       latestWorker(controlled.workers, key).complete(`a-${index}`);
       await admitted[index];
     }
-    await waitForWorkerGeneration(controlled.workers, keys[3]!, 1);
-    latestWorker(controlled.workers, keys[2]!).complete("a-2");
-    latestWorker(controlled.workers, keys[3]!).complete("a-3");
-    assertEquals((await admitted[2]!).type, "result");
-    assertEquals((await admitted[3]!).type, "result");
+    await waitForWorkerGeneration(controlled.workers, item(keys, 3), 1);
+    latestWorker(controlled.workers, item(keys, 2)).complete("a-2");
+    latestWorker(controlled.workers, item(keys, 3)).complete("a-3");
+    assertEquals((await item(admitted, 2)).type, "result");
+    assertEquals((await item(admitted, 3)).type, "result");
   });
 
   it("gives a freed slot to an idle project before a busy project's queue", async () => {
@@ -1640,29 +1646,29 @@ testSuite("WorkerPool - per-project limits", () => {
       maxQueuedRequestsPerProject: 4,
     });
     pool = controlled.pool;
-    const [a1, a2, a3] = await Promise.all(
-      ["g1", "g2", "g3"].map((g) => generationKey("project-a", g)),
-    );
+    const a1 = await generationKey("project-a", "g1");
+    const a2 = await generationKey("project-a", "g2");
+    const a3 = await generationKey("project-a", "g3");
 
-    const first = pool.execute(a1!, ["/tmp"], makeRequest("a-1"));
-    const second = pool.execute(a2!, ["/tmp"], makeRequest("a-2"));
-    const queuedA = pool.execute(a3!, ["/tmp"], makeRequest("a-3"));
+    const first = pool.execute(a1, ["/tmp"], makeRequest("a-1"));
+    const second = pool.execute(a2, ["/tmp"], makeRequest("a-2"));
+    const queuedA = pool.execute(a3, ["/tmp"], makeRequest("a-3"));
     const queuedB = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
     assertEquals(await settled(queuedB), "pending");
 
-    latestWorker(controlled.workers, a1!).complete("a-1");
+    latestWorker(controlled.workers, a1).complete("a-1");
     await first;
     // Project A holds one slot, project B none: B is admitted first even
     // though A's request was queued earlier.
     const workerB = latestWorker(controlled.workers, "project-b");
-    assertEquals(controlled.workers.get(a3!), undefined);
+    assertEquals(controlled.workers.get(a3), undefined);
     workerB.complete("b-1");
     assertEquals((await queuedB).type, "result");
 
-    latestWorker(controlled.workers, a2!).complete("a-2");
+    latestWorker(controlled.workers, a2).complete("a-2");
     await second;
-    await waitForWorkerGeneration(controlled.workers, a3!, 1);
-    latestWorker(controlled.workers, a3!).complete("a-3");
+    await waitForWorkerGeneration(controlled.workers, a3, 1);
+    latestWorker(controlled.workers, a3).complete("a-3");
     assertEquals((await queuedA).type, "result");
   });
 
@@ -1673,7 +1679,7 @@ testSuite("WorkerPool - per-project limits", () => {
     });
     pool = controlled.pool;
     const active = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
-    const error = await limitRejection(pool!.execute("project-a", ["/tmp"], makeRequest("a-2")));
+    const error = await limitRejection(pool.execute("project-a", ["/tmp"], makeRequest("a-2")));
     assertEquals(error.reason, "queue_timeout");
     latestWorker(controlled.workers, "project-a").complete("a-1");
     await active;
