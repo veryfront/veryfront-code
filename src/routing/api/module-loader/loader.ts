@@ -212,7 +212,7 @@ function prepareWorkerModule(
               config,
               allowHostTypeScriptConfigReads: false,
               frameworkLinkage: "worker",
-              inertReact: kind === "data",
+              inertComponentImports: kind === "data",
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -1556,6 +1556,54 @@ function createRouteRuntimeShimPlugin(contents: string): Plugin {
 const INERT_REACT_NAMESPACE = "vf-inert-react";
 
 /**
+ * Stylesheets and static assets a page or layout may import for rendering.
+ * A data module never renders, so these resolve to the inert stub instead of
+ * being parsed as JavaScript.
+ */
+const INERT_COMPONENT_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
+  "css",
+  "scss",
+  "sass",
+  "less",
+  "styl",
+  "pcss",
+  "svg",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "avif",
+  "ico",
+  "bmp",
+  "tif",
+  "tiff",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+  "mp4",
+  "webm",
+  "mov",
+  "mp3",
+  "wav",
+  "ogg",
+  "pdf",
+  "txt",
+  "yml",
+  "yaml",
+  "csv",
+]);
+
+function isInertComponentAsset(specifier: string): boolean {
+  const queryIndex = specifier.indexOf("?");
+  const path = queryIndex === -1 ? specifier : specifier.slice(0, queryIndex);
+  const dot = path.lastIndexOf(".");
+  return dot !== -1 && INERT_COMPONENT_ASSET_EXTENSIONS.has(path.slice(dot + 1).toLowerCase());
+}
+
+/**
  * Any export of the stub is a callable, constructible no-op returning the
  * stub, so module-scope React calls (`createContext`, `memo`, JSX) evaluate.
  * `then` is absent so awaiting a value never hangs. It is CommonJS, so any
@@ -1576,14 +1624,21 @@ const inert = new Proxy(function () {}, {
 module.exports = inert;
 `;
 
-function createInertReactPlugin(): Plugin {
+function createInertComponentImportsPlugin(): Plugin {
   return {
-    name: "vf-inert-react",
+    name: "vf-inert-component-imports",
     setup(build) {
       build.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, (args) => ({
         path: args.path,
         namespace: INERT_REACT_NAMESPACE,
       }));
+      build.onResolve(
+        { filter: /\.[A-Za-z0-9]+(?:\?.*)?$/ },
+        (args) =>
+          isInertComponentAsset(args.path)
+            ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
+            : undefined,
+      );
       build.onLoad(
         { filter: /.*/, namespace: INERT_REACT_NAMESPACE },
         () => ({ contents: INERT_REACT_SOURCE, loader: "js" }),
@@ -2103,8 +2158,11 @@ function buildTranspiledModuleSource(options: {
   resolvedDecoratorOptions?: TypeScriptDecoratorOptions;
   allowHostTypeScriptConfigReads: boolean;
   frameworkLinkage: FrameworkLinkage;
-  /** Resolve React to an inert stub (worker data modules only). */
-  inertReact?: boolean;
+  /**
+   * Resolve React, stylesheets and static assets to an inert stub (worker
+   * data modules only, which never render).
+   */
+  inertComponentImports?: boolean;
 }): Promise<string> {
   const {
     modulePath,
@@ -2115,7 +2173,7 @@ function buildTranspiledModuleSource(options: {
     resolvedDecoratorOptions,
     allowHostTypeScriptConfigReads,
     frameworkLinkage,
-    inertReact = false,
+    inertComponentImports = false,
   } = options;
   return withSpan(
     "api.buildTranspiledModuleSource",
@@ -2276,7 +2334,7 @@ function buildTranspiledModuleSource(options: {
           sourcefile: resolvedPath,
         },
         plugins: [
-          ...(inertReact ? [createInertReactPlugin()] : []),
+          ...(inertComponentImports ? [createInertComponentImportsPlugin()] : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({
