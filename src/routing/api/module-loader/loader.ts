@@ -198,16 +198,18 @@ const PREPARED_MODULE_LABELS = {
   render: "page render module",
 } as const;
 
+const PREPARED_MODULE_SPANS = {
+  route: "api.prepareHandlerModule",
+  data: "api.prepareDataModule",
+  render: "api.prepareRenderModule",
+} as const;
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
-    kind === "route"
-      ? "api.prepareHandlerModule"
-      : kind === "data"
-      ? "api.prepareDataModule"
-      : "api.prepareRenderModule",
+    PREPARED_MODULE_SPANS[kind],
     async () => {
       const { projectDir, modulePath, adapter, config } = options;
       const label = PREPARED_MODULE_LABELS[kind];
