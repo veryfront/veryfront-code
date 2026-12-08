@@ -243,7 +243,51 @@ export interface RenderSSRRequest {
   dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   /** Exact source-owned integration policy for this project execution. */
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  /**
+   * Host-prepared page module. When present, the page and every layout are
+   * evaluated from `pageModule` and `layoutModules` (never imported from
+   * `pageModulePath` or `layoutModulePaths`, which stay logical identities),
+   * linked to the renderer's own React, and rendered under `pageRender`.
+   * The three fields are supplied together.
+   */
+  pageModule?: PreparedWorkerModule;
+  /** Prepared layouts, in `layoutModulePaths` order. */
+  layoutModules?: PreparedWorkerModule[];
+  pageRender?: IsolatedPageRenderContext;
 }
+
+/** Request values the framework providers expose to a worker-rendered page. */
+export interface IsolatedPageRenderContext {
+  /** Router seed; the worker adds inert navigation functions. */
+  router: {
+    domain: string;
+    path: string;
+    pathname: string;
+    params: Record<string, string>;
+    query: Record<string, string>;
+    isPreview: boolean;
+  };
+  /** Value of the framework's page context, as the host would provide it. */
+  pageContext: Record<string, unknown>;
+  /** Response CSP nonce for React-owned inline scripts. */
+  nonce?: string;
+}
+
+/**
+ * One `<Head>` payload a worker-rendered page registered, with the commit
+ * token the worker wrote into the page HTML. The host validates both before
+ * any entry reaches the document head.
+ */
+export interface IsolatedHeadRegistration {
+  token: string;
+  payload: string;
+}
+
+/** Maximum `<Head>` registrations one worker-rendered page may return. */
+export const MAX_ISOLATED_HEAD_REGISTRATIONS = 128;
+
+/** Maximum UTF-16 code units across one page's returned head payloads (4 MiB). */
+export const MAX_ISOLATED_HEAD_PAYLOAD_CHARS = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Internal SSR Wire Protocol
@@ -294,6 +338,8 @@ export interface WorkerSSRWireResult {
   token: string;
   sequence: number;
   html: string;
+  /** Head registrations of a page rendered from prepared modules. */
+  head?: IsolatedHeadRegistration[];
 }
 
 /** @internal Bounded worker-side SSR output failure. */
@@ -328,6 +374,8 @@ export interface WorkerSSRResultResponse {
   type: "ssr-result";
   id: string;
   html: string;
+  /** Validated head registrations of a page rendered from prepared modules. */
+  head?: IsolatedHeadRegistration[];
 }
 
 export interface WorkerResultResponse {

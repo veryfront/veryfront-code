@@ -1,12 +1,19 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertNotEquals,
+  assertRejects,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   collectHead,
+  collectHeadFromWorkerRegistrations,
   getHeadCollectorContext,
   getHeadCollectorNonce,
   hasCollectedHead,
   HEAD_COLLECTOR_SYMBOL,
+  resolveCommittedHeadRegistrations,
   runWithHeadCollector,
 } from "./head-collector.ts";
 import {
@@ -522,6 +529,46 @@ describe("head-collector", () => {
       assertEquals(second.result, "result-b");
       assertEquals(second.head.title, "request-b");
       assertEquals(second.head.styles, [".request-b {}"]);
+    });
+  });
+
+  describe("collectHeadFromWorkerRegistrations", () => {
+    const title = (text: string) =>
+      serializeManagedHeadPayload([descriptorFromHeadProps("title", { children: text })!]);
+    const tokenA = "a".repeat(48);
+    const tokenB = "b".repeat(48);
+
+    it("commits only the worker registrations whose token is in the HTML", () => {
+      const head = collectHeadFromWorkerRegistrations([
+        { token: tokenA, payload: title("rendered") },
+        { token: tokenB, payload: title("never rendered") },
+      ]);
+      assertEquals(resolveCommittedHeadRegistrations(head, [tokenA]).title, "rendered");
+      assertEquals(resolveCommittedHeadRegistrations(head, []).title, undefined);
+    });
+
+    it("rejects malformed, repeated or over-budget worker registrations", () => {
+      for (
+        const registrations of [
+          [{ token: "not-a-token", payload: title("x") }],
+          [{ token: tokenA.toUpperCase(), payload: title("x") }],
+          [{ token: tokenA, payload: title("x") }, { token: tokenA, payload: title("y") }],
+          [{ token: tokenA, payload: title("x") }, { token: tokenB, payload: title("x") }],
+          // More entries than one render may commit.
+          Array.from({ length: 129 }, (_, index) => ({
+            token: index.toString(16).padStart(48, "0"),
+            payload: title(`entry ${index}`),
+          })),
+        ]
+      ) {
+        assertThrows(() => collectHeadFromWorkerRegistrations(registrations));
+      }
+    });
+
+    it("rejects a payload that is not managed head JSON", () => {
+      assertThrows(() =>
+        collectHeadFromWorkerRegistrations([{ token: tokenA, payload: "<script>x</script>" }])
+      );
     });
   });
 });

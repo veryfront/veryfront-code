@@ -995,6 +995,63 @@ describe("worker-script request snapshots", () => {
     assertEquals(snapshot.layoutProps, [{ theme: "dark" }]);
   });
 
+  it("snapshots a prepared page render only when every prepared field is present", () => {
+    const module = { source: "export default 1;", sha256: "a".repeat(64) };
+    const base = {
+      type: "render-ssr" as const,
+      id: "render-ssr-prepared",
+      pageModulePath: "/project/pages/index.tsx",
+      layoutModulePaths: ["/project/pages/layout.tsx"],
+      pageProps: {},
+      layoutProps: [{}],
+      delivery: "string" as const,
+      sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+    };
+    const pageRender = {
+      router: {
+        domain: "http://localhost",
+        path: "/",
+        pathname: "/",
+        params: { id: "1" },
+        query: {},
+        isPreview: false,
+      },
+      pageContext: { slug: "", data: { greeting: "hello" } },
+      nonce: "n0nce",
+    };
+
+    const snapshot = snapshotWorkerRequest({
+      ...base,
+      pageModule: module,
+      layoutModules: [module],
+      pageRender,
+    });
+    if (snapshot.type !== "render-ssr") throw new Error("expected render-ssr snapshot");
+    assertEquals(snapshot.pageModule, module);
+    assertEquals(snapshot.layoutModules, [module]);
+    assertEquals(snapshot.pageRender, pageRender);
+
+    for (
+      const invalid of [
+        { pageModule: module },
+        { pageModule: module, layoutModules: [module] },
+        { pageModule: module, layoutModules: [], pageRender },
+        {
+          pageModule: module,
+          layoutModules: [module],
+          pageRender: { ...pageRender, router: { ...pageRender.router, isPreview: "no" } },
+        },
+        {
+          pageModule: module,
+          layoutModules: [module],
+          pageRender: { ...pageRender, router: { ...pageRender.router, extra: 1 } },
+        },
+      ]
+    ) {
+      assertThrows(() => snapshotWorkerRequest({ ...base, ...invalid } as never));
+    }
+  });
+
   it("preserves flag-off renderer identity and fails closed for enabled snapshots", () => {
     const flagOff = snapshotWorkerRequest({
       type: "render-ssr",

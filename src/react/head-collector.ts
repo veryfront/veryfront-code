@@ -330,6 +330,49 @@ export async function runWithHeadCollector<T>(
   return { result, head };
 }
 
+/**
+ * Rebuild a render's head from registrations made in a project worker.
+ *
+ * Each payload is parsed and budgeted exactly as a host render's would be. The
+ * tokens were minted in the worker, which owns the page markup, so the HTML
+ * commit check in `resolveCommittedHeadRegistrations` still decides which
+ * registrations reach the document: only payloads whose token appears on a
+ * rendered `<Head>` element.
+ */
+export function collectHeadFromWorkerRegistrations(
+  registrations: ReadonlyArray<{ readonly token: string; readonly payload: string }>,
+): CollectedHead {
+  const head = createEmpty() as HeadCollectorContext;
+  const state = createRegistrationState();
+  Object.defineProperty(head, HEAD_RENDER_REGISTRATIONS_SYMBOL, {
+    value: state,
+    enumerable: false,
+  });
+  for (const { token, payload } of registrations) {
+    if (!/^[a-f0-9]{48}$/.test(token) || state.byToken.has(token)) {
+      throw new TypeError("Worker head registration has an invalid commit token");
+    }
+    if (state.byPayload.has(payload)) {
+      throw new TypeError("Worker head registration repeats a payload");
+    }
+    const inspected = inspectManagedHeadPayload(payload);
+    state.entryCount += inspected.entryCount;
+    state.descriptorBytes += inspected.descriptorBytes;
+    state.payloadBytes += inspected.payloadBytes;
+    if (
+      state.entryCount > MAX_MANAGED_HEAD_ENTRIES ||
+      state.descriptorBytes > MAX_MANAGED_HEAD_BYTES ||
+      state.payloadBytes > MAX_MANAGED_HEAD_PAYLOAD_BYTES
+    ) {
+      throw new TypeError("Worker head registrations exceed the managed head request limit");
+    }
+    const registration = { token, descriptors: inspected.descriptors };
+    state.byPayload.set(payload, registration);
+    state.byToken.set(token, registration);
+  }
+  return head;
+}
+
 export function getHeadCollectorContext(): CollectedHead | null {
   return headStorage.getStore() ?? null;
 }

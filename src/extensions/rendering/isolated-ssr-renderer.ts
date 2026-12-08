@@ -33,7 +33,17 @@ export interface IsolatedSsrRenderer {
     props: Record<string, unknown> | null,
     ...children: unknown[]
   ): unknown;
-  renderToReadableStream(element: unknown): Promise<ReadableStream<Uint8Array>>;
+  renderToReadableStream(
+    element: unknown,
+    options?: { identifierPrefix?: string; nonce?: string },
+  ): Promise<ReadableStream<Uint8Array>>;
+  /**
+   * The renderer's own React namespace. Project page modules rendered in the
+   * worker link their `react` imports to it, so their hooks dispatch to the
+   * same instance that renders them. Without it, only the legacy path-based
+   * render request is available.
+   */
+  readonly react?: unknown;
 }
 
 export interface IsolatedSsrRendererModule {
