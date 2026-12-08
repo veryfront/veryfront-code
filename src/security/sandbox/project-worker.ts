@@ -27,6 +27,7 @@ import type { WorkerPermissions } from "./worker-permissions.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";
 import { deserializeWorkerError } from "./worker-error-boundary.ts";
 import type {
+  IsolatedHeadRegistration,
   SerializedError,
   WorkerRequest,
   WorkerResponse,
@@ -39,6 +40,8 @@ import type {
   WorkerStreamFrame,
 } from "./worker-types.ts";
 import {
+  MAX_ISOLATED_HEAD_PAYLOAD_CHARS,
+  MAX_ISOLATED_HEAD_REGISTRATIONS,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
@@ -347,6 +350,41 @@ function isOversizedSSRHtml(value: string): boolean {
 function readOwnDataProperty(value: object, key: string): unknown {
   const descriptor = getOwnPropertyDescriptor(value, key);
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
+}
+
+const HEAD_COMMIT_TOKEN_PATTERN = /^[a-f0-9]{48}$/;
+
+/**
+ * Copy a worker's head registrations into host-owned plain records, or return
+ * `null` when they are malformed. `undefined` means none were sent. Payload
+ * contents are validated later by the managed-head parser, under the same
+ * budgets as a host render.
+ */
+function copyIsolatedHeadRegistrations(
+  value: unknown,
+): IsolatedHeadRegistration[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_ISOLATED_HEAD_REGISTRATIONS) return null;
+  const copied: IsolatedHeadRegistration[] = [];
+  const tokens = new Set<string>();
+  let payloadChars = 0;
+  for (let index = 0; index < value.length; index++) {
+    const entry = readOwnDataProperty(value, String(index));
+    if (entry === null || typeof entry !== "object") return null;
+    const token = readOwnDataProperty(entry, "token");
+    const payload = readOwnDataProperty(entry, "payload");
+    if (
+      typeof token !== "string" || !HEAD_COMMIT_TOKEN_PATTERN.test(token) || tokens.has(token) ||
+      typeof payload !== "string"
+    ) {
+      return null;
+    }
+    payloadChars += payload.length;
+    if (payloadChars > MAX_ISOLATED_HEAD_PAYLOAD_CHARS) return null;
+    tokens.add(token);
+    copied.push({ token, payload });
+  }
+  return copied;
 }
 
 function isSSRWireMessage(value: unknown): value is SSRWireMessage {
@@ -1262,6 +1300,11 @@ export class ProjectWorker {
         return;
       }
       const html = readOwnDataProperty(message, "html") as string;
+      const head = copyIsolatedHeadRegistrations(readOwnDataProperty(message, "head"));
+      if (head === null) {
+        this.failWorker("crashed", "Worker returned invalid isolated page head registrations");
+        return;
+      }
       state.terminal = true;
       clearTimeout(pending.timer);
       this.pending.delete(id);
@@ -1271,7 +1314,7 @@ export class ProjectWorker {
         return;
       }
       this.updateIdleStatus();
-      pending.resolve({ type: "ssr-result", id, html });
+      pending.resolve({ type: "ssr-result", id, html, ...(head ? { head } : {}) });
       return;
     }
 

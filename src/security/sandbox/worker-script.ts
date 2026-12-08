@@ -22,6 +22,7 @@ import type {
   ExecutePagesRouteRequest,
   FetchDataRequest,
   InspectApiRouteMethodsRequest,
+  IsolatedHeadRegistration,
   PreparedWorkerModule,
   RenderSSRRequest,
   SerializedDataContext,
@@ -98,6 +99,7 @@ import {
   serializeRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
+import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -523,14 +525,16 @@ function snapshotIsolatedSsrRenderer(value: unknown): Readonly<IsolatedSsrRender
   const renderer = value as Record<string, unknown>;
   const keys = objectKeys(renderer);
   const reflectedKeys = ownKeys(renderer);
+  const hasReact = includesExpectedKey(keys, "react");
+  const expectedKeyCount = hasReact ? 3 : 2;
   if (
-    keys.length !== 2 ||
-    reflectedKeys.length !== 2 ||
+    keys.length !== expectedKeyCount ||
+    reflectedKeys.length !== expectedKeyCount ||
     !includesExpectedKey(keys, "createElement") ||
     !includesExpectedKey(keys, "renderToReadableStream")
   ) {
     throw new NativeTypeError(
-      'Isolated SSR renderer must contain only "createElement" and "renderToReadableStream"',
+      'Isolated SSR renderer must contain only "createElement", "renderToReadableStream" and an optional "react"',
     );
   }
 
@@ -557,9 +561,27 @@ function snapshotIsolatedSsrRenderer(value: unknown): Readonly<IsolatedSsrRender
     );
   }
 
+  let react: unknown;
+  if (hasReact) {
+    const reactDescriptor = getOwnPropertyDescriptor(renderer, "react");
+    react = reactDescriptor && "value" in reactDescriptor ? reactDescriptor.value : undefined;
+    if (
+      !reactDescriptor?.enumerable ||
+      react === null ||
+      typeof react !== "object" ||
+      isProxy(react) ||
+      typeof (getOwnPropertyDescriptor(react, "createElement")?.value) !== "function"
+    ) {
+      throw new NativeTypeError(
+        "Isolated SSR renderer react must be a non-proxy React namespace data property",
+      );
+    }
+  }
+
   return objectFreeze({
     createElement: createElementDescriptor.value as IsolatedSsrRenderer["createElement"],
     renderToReadableStream: renderDescriptor.value as IsolatedSsrRenderer["renderToReadableStream"],
+    ...(hasReact ? { react } : {}),
   });
 }
 
@@ -2006,6 +2028,9 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     [
       "dependencyPinningCacheKey",
       "dependencyPinningDependencies",
+      "pageModule",
+      "layoutModules",
+      "pageRender",
     ],
     "payload",
   );
@@ -2049,6 +2074,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     return invalidWorkerRequest("delivery");
   }
   const dependencyPinning = snapshotSSRDependencyPinning(request);
+  const prepared = snapshotPreparedPageRender(request, layoutModulePaths.length, budget);
   return {
     type,
     id: requireString(
@@ -2072,6 +2098,68 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     delivery,
     ...dependencyPinning,
     sourceIntegrationPolicy,
+    ...prepared,
+  };
+}
+
+/** The prepared-module fields of a render request: all three or none. */
+function snapshotPreparedPageRender(
+  request: DataRecord,
+  layoutCount: number,
+  budget: DataSnapshotBudget,
+): Pick<RenderSSRRequest, "pageModule" | "layoutModules" | "pageRender"> {
+  const pageModule = readOptionalDataProperty(request, "pageModule");
+  const layoutModules = readOptionalDataProperty(request, "layoutModules");
+  const pageRender = readOptionalDataProperty(request, "pageRender");
+  if (!pageModule.present && !layoutModules.present && !pageRender.present) return {};
+  if (!pageModule.present || !layoutModules.present || !pageRender.present) {
+    return invalidWorkerRequest("pageModule");
+  }
+  const rawLayouts = requireDenseArray(layoutModules.value, "layoutModules");
+  if (rawLayouts.length !== layoutCount) return invalidWorkerRequest("layoutModules");
+  const layouts = new NativeArray<PreparedWorkerModule>(rawLayouts.length);
+  for (let index = 0; index < rawLayouts.length; index++) {
+    defineDataProperty(
+      layouts,
+      NativeString(index),
+      snapshotPreparedWorkerModule(arrayElement(rawLayouts, index, "layoutModules")),
+    );
+  }
+
+  const render = requireRecordShape(
+    pageRender.value,
+    ["router", "pageContext"],
+    ["nonce"],
+    "pageRender",
+  );
+  const router = requireRecordShape(
+    readDataProperty(render, "router"),
+    ["domain", "path", "pathname", "params", "query", "isPreview"],
+    [],
+    "pageRender.router",
+  );
+  const isPreview = readDataProperty(router, "isPreview");
+  if (typeof isPreview !== "boolean") return invalidWorkerRequest("pageRender.router");
+  const nonce = readOptionalDataProperty(render, "nonce");
+  return {
+    pageModule: snapshotPreparedWorkerModule(pageModule.value),
+    layoutModules: layouts,
+    pageRender: {
+      router: {
+        domain: requireString(readDataProperty(router, "domain"), "pageRender.router"),
+        path: requireString(readDataProperty(router, "path"), "pageRender.router"),
+        pathname: requireString(readDataProperty(router, "pathname"), "pageRender.router"),
+        params: snapshotStringRecord(
+          readDataProperty(router, "params"),
+          "pageRender.router",
+          false,
+        ),
+        query: snapshotStringRecord(readDataProperty(router, "query"), "pageRender.router", false),
+        isPreview,
+      },
+      pageContext: snapshotStructuredDataRecord(readDataProperty(render, "pageContext"), budget),
+      ...(nonce.present ? { nonce: requireString(nonce.value, "pageRender.nonce", 256) } : {}),
+    },
   };
 }
 
@@ -3007,7 +3095,7 @@ async function handleInspectApiRouteMethods(
 async function handleRenderSSR(
   req: RenderSSRRequest,
   execution: SSRExecutionContext,
-): Promise<string | null> {
+): Promise<SSRRenderOutput> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => await renderSSR(req, execution),
@@ -3218,12 +3306,84 @@ async function consumeSSRByteStream(
   }
 }
 
+/**
+ * Render a page from host-prepared modules: nothing is imported from disk, and
+ * React is the renderer's own instance, published before any module runs.
+ */
+async function renderPreparedPage(
+  req: RenderSSRRequest,
+  renderer: Readonly<IsolatedSsrRenderer>,
+): Promise<{ stream: ReadableStream<Uint8Array>; head: () => IsolatedHeadRegistration[] }> {
+  const react = renderer.react;
+  if (!react || !req.pageModule || !req.layoutModules || !req.pageRender) {
+    throw new NativeError(
+      "The isolated SSR renderer does not expose React for project page modules",
+    );
+  }
+  publishWorkerRenderReact(react);
+  const load = (module: PreparedWorkerModule, logicalModuleId: string) =>
+    loadPreparedModule(module, {
+      logicalModuleId,
+      sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+      kind: "page",
+    });
+  const component = (mod: Record<string, unknown>, label: string): unknown => {
+    const value = mod.default;
+    if (typeof value !== "function" && (value === null || typeof value !== "object")) {
+      throw new NativeTypeError(`${label} module does not export a default component`);
+    }
+    return value;
+  };
+
+  const page = component(await load(req.pageModule, req.pageModulePath), "Page");
+  const layouts = new NativeArray<unknown>(req.layoutModules.length);
+  for (let index = 0; index < req.layoutModules.length; index++) {
+    defineDataProperty(
+      layouts,
+      NativeString(index),
+      component(
+        await load(req.layoutModules[index]!, req.layoutModulePaths[index]!),
+        "Layout",
+      ),
+    );
+  }
+
+  const composed = composeIsolatedPage(
+    react as Parameters<typeof composeIsolatedPage>[0],
+    page,
+    req.pageProps,
+    layouts,
+    req.layoutProps,
+    req.pageRender,
+  );
+  const stream = await renderer.renderToReadableStream(composed.element, {
+    identifierPrefix: "vf",
+    ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
+  });
+  return { stream, head: composed.headRegistrations };
+}
+
+interface SSRRenderOutput {
+  html: string | null;
+  head?: IsolatedHeadRegistration[];
+}
+
 async function renderSSR(
   req: RenderSSRRequest,
   execution: SSRExecutionContext,
-): Promise<string | null> {
+): Promise<SSRRenderOutput> {
   assertIsolatedSsrDependencySnapshotSupported(req);
   const renderer = await getIsolatedSsrRenderer();
+  if (req.pageModule) {
+    // Head registrations return with the string result; frame delivery has
+    // no channel for them, so it would silently drop the page head.
+    if (execution.delivery !== "string") {
+      throw new NativeError("Prepared page rendering requires string delivery");
+    }
+    const prepared = await renderPreparedPage(req, renderer);
+    const html = await collectSSRStream(prepared.stream, execution);
+    return { html, head: prepared.head() };
+  }
   const createElement = renderer.createElement;
   const renderToReadableStream = renderer.renderToReadableStream;
 
@@ -3253,6 +3413,14 @@ async function renderSSR(
   }
 
   const stream = await renderToReadableStream(element);
+  return { html: await collectSSRStream(stream, execution) };
+}
+
+/** Forward frames for streaming delivery, or collect them for string delivery. */
+async function collectSSRStream(
+  stream: ReadableStream<Uint8Array>,
+  execution: SSRExecutionContext,
+): Promise<string | null> {
   if (execution.delivery === "stream") {
     await consumeSSRByteStream(
       stream,
@@ -3310,7 +3478,7 @@ async function processSSRWorkerRequest(
     if (!egressInitialized) {
       throw new NativeError("Worker egress guard is not initialized");
     }
-    const html = await handleRenderSSR(request, execution);
+    const { html, head } = await handleRenderSSR(request, execution);
     if (execution.delivery === "stream") {
       const end: WorkerStreamEnd = {
         type: "stream-end",
@@ -3331,6 +3499,7 @@ async function processSSRWorkerRequest(
         token: execution.token,
         sequence: 0,
         html,
+        ...(head ? { head } : {}),
       };
       sendControlMessage(result);
     }

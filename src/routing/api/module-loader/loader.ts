@@ -10,6 +10,7 @@ import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { createHTTPPlugin } from "./esbuild-plugin.ts";
+import { BUNDLED_FRAMEWORK_SPECIFIERS, createWorkerRenderPlugin } from "./worker-render-plugin.ts";
 import {
   isSeparator,
   redactedErrorMessage,
@@ -179,15 +180,37 @@ export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedW
   return prepareWorkerModule(options, "data");
 }
 
+/**
+ * Build a page or layout module for rendering in its project worker, without
+ * importing or evaluating it in the host realm.
+ *
+ * React links to the worker renderer's own instance and the framework's React
+ * runtime is bundled against it (see `worker-render-plugin.ts`). Imports that
+ * isolated rendering cannot link yet fail the build with a clear reason.
+ */
+export function prepareRenderModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "render");
+}
+
+const PREPARED_MODULE_LABELS = {
+  route: "API handler",
+  data: "data module",
+  render: "page render module",
+} as const;
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
-  kind: "route" | "data",
+  kind: keyof typeof PREPARED_MODULE_LABELS,
 ): Promise<PreparedWorkerModule> {
   return withSpan(
-    kind === "route" ? "api.prepareHandlerModule" : "api.prepareDataModule",
+    kind === "route"
+      ? "api.prepareHandlerModule"
+      : kind === "data"
+      ? "api.prepareDataModule"
+      : "api.prepareRenderModule",
     async () => {
       const { projectDir, modulePath, adapter, config } = options;
-      const label = kind === "route" ? "API handler" : "data module";
+      const label = PREPARED_MODULE_LABELS[kind];
       validateModulePath(modulePath, projectDir);
 
       // Fail-closed backstop. API ownership reports a typed 503 before this.
@@ -213,6 +236,7 @@ function prepareWorkerModule(
               allowHostTypeScriptConfigReads: false,
               frameworkLinkage: "worker",
               inertReact: kind === "data",
+              workerRender: kind === "render",
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -1561,6 +1585,8 @@ const INERT_REACT_NAMESPACE = "vf-inert-react";
  * `then` is absent so awaiting a value never hangs. It is CommonJS, so any
  * named import binds without the stub listing React's exports: esbuild's ESM
  * interop object inherits from the module's prototype, which is the stub.
+ * The framework's React-only entry points (`veryfront/head` and the like)
+ * resolve to it as well.
  */
 const INERT_REACT_SOURCE = `
 const inert = new Proxy(function () {}, {
@@ -1584,6 +1610,15 @@ function createInertReactPlugin(): Plugin {
         path: args.path,
         namespace: INERT_REACT_NAMESPACE,
       }));
+      // The framework's React components (head, router, context) only
+      // render; a data module that shares a file with them gets the stub too.
+      build.onResolve(
+        { filter: /^veryfront\// },
+        (args) =>
+          BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)
+            ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
+            : undefined,
+      );
       build.onLoad(
         { filter: /.*/, namespace: INERT_REACT_NAMESPACE },
         () => ({ contents: INERT_REACT_SOURCE, loader: "js" }),
@@ -2105,6 +2140,8 @@ function buildTranspiledModuleSource(options: {
   frameworkLinkage: FrameworkLinkage;
   /** Resolve React to an inert stub (worker data modules only). */
   inertReact?: boolean;
+  /** Link React and the framework runtime to the worker renderer. */
+  workerRender?: boolean;
 }): Promise<string> {
   const {
     modulePath,
@@ -2116,6 +2153,7 @@ function buildTranspiledModuleSource(options: {
     allowHostTypeScriptConfigReads,
     frameworkLinkage,
     inertReact = false,
+    workerRender = false,
   } = options;
   return withSpan(
     "api.buildTranspiledModuleSource",
@@ -2277,6 +2315,7 @@ function buildTranspiledModuleSource(options: {
         },
         plugins: [
           ...(inertReact ? [createInertReactPlugin()] : []),
+          ...(workerRender ? [createWorkerRenderPlugin()] : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({
