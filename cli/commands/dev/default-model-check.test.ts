@@ -25,7 +25,7 @@ describe("dev default-model check", () => {
     });
 
     it("is true when the runtime resolves the default model", () => {
-      assertEquals(defaultModelRunsHere(() => "openai/gpt-5-nano"), true);
+      assertEquals(defaultModelRunsHere(() => "openai/gpt-5.4-mini"), true);
     });
 
     it("leaves any other resolution failure to the request that meets it", () => {
@@ -36,7 +36,7 @@ describe("dev default-model check", () => {
 
   describe("autoRunsDirectHere", () => {
     it("is true when auto resolves to a provider directly", () => {
-      assertEquals(autoRunsDirectHere(() => "openai/gpt-5-nano"), true);
+      assertEquals(autoRunsDirectHere(() => "openai/gpt-5.4-mini"), true);
     });
 
     it("is false when auto resolves to the Veryfront Cloud gateway", () => {
@@ -75,7 +75,7 @@ describe("dev default-model check", () => {
           defaultModelRuns: () => false,
           autoRunsDirect: () => true,
         }),
-        'Agents that set no model use "openai/gpt-5-nano", which needs OPENAI_API_KEY. To use ANTHROPIC_API_KEY, set the agent\'s model to "auto" or "<provider>/<model>".',
+        'Agents that set no model use "openai/gpt-5.4-mini", which needs OPENAI_API_KEY. To use ANTHROPIC_API_KEY, set the agent\'s model to "auto" or "<provider>/<model>".',
       );
     });
 

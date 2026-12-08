@@ -101,7 +101,7 @@ describe("agent/runtime/model-resolution", () => {
   it("keeps self-hosted auto provider precedence when OpenAI and Mistral keys exist", () => {
     setEnv("OPENAI_API_KEY", "sk-test");
     setEnv("MISTRAL_API_KEY", "mistral-test");
-    assertEquals(resolveRuntimeModel("auto"), "openai/gpt-5-nano");
+    assertEquals(resolveRuntimeModel("auto"), "openai/gpt-5.4-mini");
   });
 
   it("falls back to the direct Mistral default for auto resolution when only a Mistral key exists", () => {
@@ -135,10 +135,10 @@ describe("agent/runtime/model-resolution", () => {
 
   it("resolves the direct OpenAI BYOK default without hitting the gateway's retired-model guard", () => {
     // Same shape as the Mistral case above, for the OpenAI BYOK default.
-    // gpt-5-nano is not on the gateway retirement list, and OpenAI's own API
-    // still serves it (https://developers.openai.com/api/docs/models/gpt-5-nano,
-    // default snapshot gpt-5-nano-2025-08-07), so this is a same-behavior
-    // check rather than a regression for a currently-broken path.
+    // gpt-5.4-mini is not on the gateway retirement list, and OpenAI has not
+    // announced a shutdown for it
+    // (https://developers.openai.com/api/docs/models/gpt-5.4-mini).
+    // gpt-5-nano shuts down 2026-12-11, so it is no longer this default.
     setEnv("OPENAI_API_KEY", "sk-test");
     let result: string | undefined;
     try {
@@ -148,7 +148,16 @@ describe("agent/runtime/model-resolution", () => {
         `expected the direct OpenAI BYOK default to resolve without throwing, got: ${error}`,
       );
     }
-    assertEquals(result, "openai/gpt-5-nano");
+    assertEquals(result, "openai/gpt-5.4-mini");
+  });
+
+  it("keeps an explicit gpt-5-nano selection on that model", () => {
+    // The bare alias still names openai/gpt-5-nano. Rewriting it would change
+    // a project that set the id. The omitted-model default is gpt-5.4-mini.
+    setEnv("OPENAI_API_KEY", "sk-test");
+    assertEquals(resolveConfiguredAgentModel("gpt-5-nano"), "openai/gpt-5-nano");
+    assertEquals(resolveRuntimeModel("gpt-5-nano"), "openai/gpt-5-nano");
+    assertEquals(resolveRuntimeModel("openai/gpt-5-nano"), "openai/gpt-5-nano");
   });
 
   it("reports a default-model mismatch when only another provider has a key", () => {
@@ -215,7 +224,7 @@ describe("agent/runtime/model-resolution", () => {
   it("resolves omitted and auto model config separately", () => {
     assertEquals(
       resolveConfiguredAgentModel(),
-      "openai/gpt-5-nano",
+      "openai/gpt-5.4-mini",
     );
     assertEquals(
       resolveConfiguredAgentModel("auto"),
@@ -253,6 +262,10 @@ describe("agent/runtime/model-resolution", () => {
     assertEquals(
       resolveConfiguredAgentModel("gpt-5.4-mini"),
       "openai/gpt-5.4-mini",
+    );
+    assertEquals(
+      resolveConfiguredAgentModel("gpt-5-nano"),
+      "openai/gpt-5-nano",
     );
     assertEquals(
       resolveConfiguredAgentModel("gemini-3.5-flash"),
@@ -380,7 +393,7 @@ describe("agent/runtime/model-resolution", () => {
 
     assertEquals(
       resolveRuntimeModel(),
-      "openai/gpt-5-nano",
+      "openai/gpt-5.4-mini",
     );
   });
 
