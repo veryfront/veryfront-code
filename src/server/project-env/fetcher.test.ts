@@ -13,6 +13,7 @@ import {
   PROJECT_ENV_RESPONSE_MAX_BYTES,
   projectEnvFetcherInternals,
 } from "#veryfront/server/project-env/fetcher.ts";
+import { isTransientProjectEnvFailure } from "#veryfront/server/project-env/transient-failure.ts";
 
 const INTERNAL_USER_ENV = "VERYFRONT_API_INTERNAL_USER";
 const INTERNAL_PASS_ENV = "VERYFRONT_API_INTERNAL_PASS";
@@ -715,5 +716,77 @@ describe("project-env/fetcher", () => {
         );
       },
     );
+  });
+
+  describe("transient failure classification", () => {
+    async function failureFor(
+      status: number,
+      endpoint: "management" | "internal",
+    ): Promise<unknown> {
+      const { server, port } = createMockServer((req: Request) => {
+        const url = new URL(req.url);
+        if (endpoint === "internal" && url.pathname.startsWith("/projects/")) {
+          return Response.json({ data: [] });
+        }
+        return new Response("upstream detail", { status });
+      });
+      try {
+        return await assertRejects(() =>
+          fetchFromMockApi(
+            port,
+            endpoint === "internal"
+              ? { username: "runtime-user", password: "runtime-pass" }
+              : undefined,
+          )
+        );
+      } finally {
+        await server.shutdown();
+      }
+    }
+
+    for (const endpoint of ["management", "internal"] as const) {
+      for (const status of [408, 429, 502, 503, 504]) {
+        it(`marks a ${status} from the ${endpoint} endpoint as transient`, async () => {
+          assertEquals(isTransientProjectEnvFailure(await failureFor(status, endpoint)), true);
+        });
+      }
+    }
+
+    for (const status of [401, 403, 404, 500]) {
+      it(`does not mark a ${status} from the management endpoint as transient`, async () => {
+        assertEquals(isTransientProjectEnvFailure(await failureFor(status, "management")), false);
+      });
+    }
+
+    it("does not mark a 500 from the internal endpoint as transient", async () => {
+      assertEquals(isTransientProjectEnvFailure(await failureFor(500, "internal")), false);
+    });
+
+    it("marks a connection failure as transient", async () => {
+      await withMockFetch(
+        (() => Promise.reject(new TypeError("connection refused"))) as typeof fetch,
+        async () => {
+          const error = await assertRejects(() =>
+            fetchProjectEnvVars(
+              "https://api.veryfront.test",
+              "my-project",
+              "env-123",
+              "test-token",
+            )
+          );
+          assertEquals(isTransientProjectEnvFailure(error), true);
+        },
+      );
+    });
+
+    it("does not mark an invalid response body as transient", async () => {
+      const { server, port } = createMockServer(() => new Response("not json"));
+      try {
+        const error = await assertRejects(() => fetchFromMockApi(port));
+        assertEquals(isTransientProjectEnvFailure(error), false);
+      } finally {
+        await server.shutdown();
+      }
+    });
   });
 });
