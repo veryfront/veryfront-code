@@ -901,7 +901,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const workerA = latestWorker(controlled.workers, "scope-a");
 
     await assertRejects(
-      () => pool.execute("scope-b", ["/tmp"], makeRequest("b-1")),
+      () => pool.execute("scope-b", ["/var"], makeRequest("b-1", undefined, "/var/module.ts")),
       VeryfrontError,
       "capacity reached",
     );
@@ -913,7 +913,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     assertEquals(response.type, "result");
     assertEquals(workerA.terminateCalls, 0);
 
-    const workerB = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+    const workerB = pool.getOrCreateWorker("scope-b", ["/var"]);
     assert(workerB !== (workerA as unknown as ProjectWorker));
     assertEquals(workerA.terminateCalls, 1);
   });
@@ -927,7 +927,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     assertEquals(workerA.hasPendingRequests, true);
 
     await assertRejects(
-      () => pool.execute("scope-b", ["/tmp"], makeRequest("b-1")),
+      () => pool.execute("scope-b", ["/var"], makeRequest("b-1", undefined, "/var/module.ts")),
       VeryfrontError,
       "capacity reached",
     );
@@ -957,7 +957,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const workerA = latestWorker(controlled.workers, "scope-a");
     workerA.completeStream("stream-a", [new Uint8Array([7, 8])]);
 
-    const workerB = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+    const workerB = pool.getOrCreateWorker("scope-b", ["/var"]);
     assert(workerB !== (workerA as unknown as ProjectWorker));
     assertEquals(workerA.terminateCalls, 1);
 
@@ -976,7 +976,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const workerA = latestWorker(controlled.workers, "scope-a");
     assertEquals(workerA.hasPendingRequests, false);
 
-    const workerB = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+    const workerB = pool.getOrCreateWorker("scope-b", ["/var"]);
     assert(workerB !== (workerA as unknown as ProjectWorker));
     assertEquals(workerA.terminateCalls, 1);
 
@@ -1532,7 +1532,8 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
 
   it("retires only idle workers when real host heap pressure is high", async () => {
     const controlled = createControlledPool(
-      { maxPoolSize: 5 },
+      // Every scope shares one project directory here; lift the per-project cap.
+      { maxPoolSize: 5, maxWorkersPerProject: 5 },
       {},
       { getHeapUsedPercent: () => 75 },
     );
@@ -1639,7 +1640,11 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(pool.getStats().poolSize, 2);
     assertEquals(pool.getMetrics().queuedRequests, 2);
 
-    const served = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
+    const served = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
     latestWorker(controlled.workers, "project-b").complete("b-1");
     assertEquals((await served).type, "result");
 
@@ -1689,6 +1694,50 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals((await item(requests, 2)).type, "result");
   });
 
+  it("shares one budget across a project's API and data worker scopes", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 3,
+      maxWorkersPerProject: 1,
+      maxQueuedRequestsPerProject: 0,
+    });
+    pool = controlled.pool;
+    // Different execution scopes, same host-owned project directory.
+    const apiKey = await generationKey("api-scope-1", "release");
+    const dataKey = (await resolveWorkerGeneration(
+      "data",
+      snapshotWorkerGenerationIdentity("project-a", "release"),
+    )).workerId;
+
+    const api = pool.execute(apiKey, ["/tmp"], makeRequest("a-1"));
+    const refused = await limitRejection(
+      pool.execute(dataKey, ["/tmp"], makeRequest("a-2")),
+    );
+    assertEquals(refused.reason, "project_queue_full");
+    assertEquals(pool.getStats().poolSize, 1);
+
+    latestWorker(controlled.workers, apiKey).complete("a-1");
+    await api;
+  });
+
+  it("retires a worker created for a queued request after its scope is evicted", async () => {
+    const controlled = createControlledPool({ maxQueuedRequestsPerProject: 1 });
+    pool = controlled.pool;
+    const key = await generationKey("scope-evicted", "release");
+
+    const first = pool.execute(key, ["/tmp"], makeRequest("a-1"));
+    const queued = pool.execute(key, ["/tmp"], makeRequest("a-2"));
+    pool.evictWorkerScope("scope-evicted");
+
+    latestWorker(controlled.workers, key).complete("a-1");
+    await first;
+    await waitForWorkerGeneration(controlled.workers, key, 2);
+    latestWorker(controlled.workers, key).complete("a-2");
+    assertEquals((await queued).type, "result");
+
+    assertEquals(pool.getStats().workers[key], undefined);
+    assertEquals(latestWorker(controlled.workers, key).terminateCalls, 1);
+  });
+
   it("gives a freed slot to an idle project before a busy project's queue", async () => {
     const controlled = createControlledPool({
       maxPoolSize: 2,
@@ -1703,7 +1752,11 @@ testSuite("WorkerPool - per-project limits", () => {
     const first = pool.execute(a1, ["/tmp"], makeRequest("a-1"));
     const second = pool.execute(a2, ["/tmp"], makeRequest("a-2"));
     const queuedA = pool.execute(a3, ["/tmp"], makeRequest("a-3"));
-    const queuedB = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
+    const queuedB = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
     assertEquals(await settled(queuedB), "pending");
 
     latestWorker(controlled.workers, a1).complete("a-1");
@@ -1735,7 +1788,11 @@ testSuite("WorkerPool - per-project limits", () => {
     workerA.healthCheckResult = ping.promise;
     const health = runHealthCheck(pool);
 
-    const queued = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
+    const queued = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
     assertEquals(await settled(queued), "pending");
 
     ping.resolve(true);
@@ -1765,7 +1822,11 @@ testSuite("WorkerPool - per-project limits", () => {
     pool = controlled.pool;
 
     const runaway = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
-    const steady = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
+    const steady = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
     const workerA = latestWorker(controlled.workers, "project-a");
     const workerB = latestWorker(controlled.workers, "project-b");
     workerB.complete("b-1");
@@ -1827,7 +1888,11 @@ testSuite("WorkerPool - per-project limits", () => {
     );
     pool = controlled.pool;
 
-    const idle = pool.execute("project-b", ["/tmp"], makeRequest("b-1"));
+    const idle = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
     latestWorker(controlled.workers, "project-b").complete("b-1");
     await idle;
     sampleMemory(pool);

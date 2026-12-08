@@ -235,6 +235,8 @@ interface QueuedAdmission {
   readonly reject: (error: unknown) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
   settled: boolean;
+  /** Set when the key's scope is evicted while this request waits. */
+  retireAfterAdmission: boolean;
 }
 
 type ResolvedWorkerPoolConfig = Required<WorkerPoolConfig> & WorkerPoolLimitConfig;
@@ -257,22 +259,21 @@ export interface WorkerPoolDependencies {
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
 
-const SINGLE_USE_KEY_PATTERN = /^(?:api|data|ssr)-ephemeral-/;
-
 /**
- * The logical project a worker key belongs to. Framed generation keys share
- * their scope across kinds and generations. Single-use keys are unique per
- * request, so they are grouped by their host-owned read roots (the project
- * directory); otherwise one project could take the whole pool with them. Any
- * other key is its own project.
+ * The logical project a request belongs to, for fairness accounting.
+ *
+ * The caller's host-owned read roots (the project directory) identify the
+ * project independently of the worker's lifecycle key, so API, data and
+ * single-use workers of one project share one budget even though their
+ * execution scopes differ. Without read roots, framed generation keys group
+ * by scope, and any other key is its own project.
  */
-function projectKeyOf(workerKey: string, normalizedReadPaths: readonly string[]): string {
-  const match = FRAMED_SCOPE_PATTERN.exec(workerKey);
-  if (match) return `scope:${match[1]}`;
-  if (SINGLE_USE_KEY_PATTERN.test(workerKey) && normalizedReadPaths.length > 0) {
-    return `roots:${JSON.stringify(normalizedReadPaths)}`;
+function projectKeyOf(workerKey: string, normalizedCallerReadPaths: readonly string[]): string {
+  if (normalizedCallerReadPaths.length > 0) {
+    return `roots:${JSON.stringify(normalizedCallerReadPaths)}`;
   }
-  return `key:${workerKey}`;
+  const match = FRAMED_SCOPE_PATTERN.exec(workerKey);
+  return match ? `scope:${match[1]}` : `key:${workerKey}`;
 }
 
 function readProcessMemory(): WorkerPoolMemorySample {
@@ -678,6 +679,7 @@ export class WorkerPool {
     projectId: string,
     readPaths: string[],
     renderer?: IsolatedSsrRendererAdmission,
+    callerProjectKey?: string,
   ): ProjectWorker {
     if (this.shuttingDown) {
       throw this.createOverloadError("Worker pool is shutting down");
@@ -719,7 +721,7 @@ export class WorkerPool {
       }
     }
 
-    const projectKey = projectKeyOf(projectId, normalizedReadPaths);
+    const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
     this.ensureCapacityForAdmission(projectKey);
 
     const permissions = buildWorkerPermissions(normalizedReadPaths);
@@ -798,6 +800,7 @@ export class WorkerPool {
           )
           : undefined;
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
+        const projectKey = projectKeyOf(projectId, normalizeReadPaths(readPaths));
         const canRetryCapacity = isPreparedApiRequest(request);
         let capacityRolloverConsumed = false;
 
@@ -818,7 +821,7 @@ export class WorkerPool {
 
           let entry: PoolEntry;
           try {
-            const admitted = this.acquire(projectId, admittedReadPaths, renderer);
+            const admitted = this.acquire(projectId, admittedReadPaths, renderer, projectKey);
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
@@ -892,6 +895,7 @@ export class WorkerPool {
       projectId,
       [...readPaths, ...renderer.readPaths],
       renderer,
+      projectKeyOf(projectId, normalizeReadPaths(readPaths)),
     );
 
     // Armed before the worker starts its own stream timeout, so with equal
@@ -992,6 +996,7 @@ export class WorkerPool {
    * Evict a specific project's worker.
    */
   evictWorker(projectId: string): void {
+    this.markQueuedForRetirement((workerKey) => workerKey === projectId);
     const entry = this.pool.get(projectId);
     if (!entry) return;
 
@@ -1008,6 +1013,9 @@ export class WorkerPool {
   evictWorkerScope(scopeId: string): void {
     if (!scopeId) return;
 
+    this.markQueuedForRetirement((workerKey) =>
+      workerKey === scopeId || isWorkerGenerationInScope(workerKey, scopeId)
+    );
     for (const [projectId, entry] of [...this.pool.entries()]) {
       if (
         projectId !== scopeId &&
@@ -1017,6 +1025,13 @@ export class WorkerPool {
       }
       if (this.pool.get(projectId) !== entry) continue;
       this.requestRetirement(projectId, entry, "scope_eviction");
+    }
+  }
+
+  /** Queued requests for evicted keys still run, on a worker retired afterwards. */
+  private markQueuedForRetirement(matches: (workerKey: string) => boolean): void {
+    for (const queued of this.queue) {
+      if (matches(queued.workerKey)) queued.retireAfterAdmission = true;
     }
   }
 
@@ -1363,9 +1378,10 @@ export class WorkerPool {
   private admitRequest(
     projectId: string,
     readPaths: string[],
-    renderer?: IsolatedSsrRendererAdmission,
+    renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
   ): PoolEntry {
-    const worker = this.getOrCreateWorkerForAdmission(projectId, readPaths, renderer);
+    const worker = this.getOrCreateWorkerForAdmission(projectId, readPaths, renderer, projectKey);
     const entry = this.pool.get(projectId);
     if (!entry || entry.worker !== worker || entry.retirementRequested) {
       throw this.createOverloadError(
@@ -1394,8 +1410,8 @@ export class WorkerPool {
     workerKey: string,
     readPaths: string[],
     renderer: IsolatedSsrRendererAdmission | undefined,
+    projectKey: string,
   ): PoolEntry | Promise<PoolEntry> {
-    const projectKey = projectKeyOf(workerKey, normalizeReadPaths(readPaths));
     let waitReason: Error;
     try {
       if (this.queue.some((queued) => queued.workerKey === workerKey)) {
@@ -1404,7 +1420,7 @@ export class WorkerPool {
           "Earlier requests for this worker are queued",
         );
       }
-      return this.admitRequest(workerKey, readPaths, renderer);
+      return this.admitRequest(workerKey, readPaths, renderer, projectKey);
     } catch (error) {
       if (!this.canWaitOut(error, workerKey)) throw error;
       waitReason = error as Error;
@@ -1438,6 +1454,7 @@ export class WorkerPool {
         reject,
         timer: undefined,
         settled: false,
+        retireAfterAdmission: false,
       };
       queued.timer = setTimeout(() => {
         this.settleQueued(queued);
@@ -1506,7 +1523,12 @@ export class WorkerPool {
       if (queued.settled || blockedKeys.has(queued.workerKey)) continue;
       let entry: PoolEntry;
       try {
-        entry = this.admitRequest(queued.workerKey, queued.readPaths, queued.renderer);
+        entry = this.admitRequest(
+          queued.workerKey,
+          queued.readPaths,
+          queued.renderer,
+          queued.projectKey,
+        );
       } catch (error) {
         if (this.canWaitOut(error, queued.workerKey)) {
           blockedKeys.add(queued.workerKey);
@@ -1517,6 +1539,11 @@ export class WorkerPool {
         continue;
       }
       this.settleQueued(queued);
+      if (queued.retireAfterAdmission) {
+        // Its scope was evicted while it waited: serve it, then retire the
+        // worker so the obsolete generation does not stay resident.
+        this.requestRetirement(queued.workerKey, entry, "scope_eviction");
+      }
       queued.resolve(entry);
       return true;
     }
