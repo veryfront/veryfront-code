@@ -1,5 +1,6 @@
 import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   API_CLIENT_ERROR,
@@ -503,6 +504,14 @@ describe("ssr-outcome.ts", () => {
         status: 503,
         error: overloaded,
       });
+    });
+
+    it("classifies a shared worker pool refusal as an overload", () => {
+      const limit = new WorkerPoolLimitError("pool_queue_full", "pool queue is full");
+
+      const outcome = resolveSSRFailure(limit, { isLocalProject: false });
+
+      assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 503, error: limit });
     });
 
     it("prefers app-router boundary HTML over a wrapped branded control result", () => {

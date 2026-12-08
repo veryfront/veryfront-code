@@ -1,4 +1,5 @@
-import { RENDER_ERROR, VeryfrontError } from "#veryfront/errors";
+import { RENDER_ERROR, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import * as React from "react";
@@ -1254,6 +1255,54 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
 
       assertEquals(result.continue, false);
       assertEquals(result.response!.status, 500);
+    });
+
+    it("tells the client when to retry a page refused by the shared worker pool", async () => {
+      const limit = new WorkerPoolLimitError("project_queue_full", "project queue is full");
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 503,
+            html: "<html>busy</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: { kind: "overloaded", status: 503, error: limit } as const,
+            slug: "busy",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/busy"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 503);
+      assertEquals(result.response?.headers.get("retry-after"), String(limit.retryAfterSeconds));
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+    });
+
+    it("sends no pool retry hint for other overloads", async () => {
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 503,
+            html: "<html>busy</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: {
+              kind: "overloaded",
+              status: 503,
+              error: SERVICE_OVERLOADED.create({ detail: "render admission exhausted" }),
+            } as const,
+            slug: "busy",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/busy"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 503);
+      assertEquals(result.response?.headers.get("retry-after"), null);
     });
 
     it("returns app-router error boundary HTML without probing legacy error pages", async () => {
