@@ -1048,6 +1048,149 @@ printf '%064d  %s\n' 0 "$1"
     assertEquals(registry.needs, ["prerelease", "version-check", "tested-run"]);
   });
 
+  it("attaches the core tarball and provenance to every RC release, whatever the npm core mode", async () => {
+    const jobs = await readJobs();
+    const github = asRecord(jobs["github-prerelease"], "GitHub prerelease job");
+    const githubSteps = steps(github, "GitHub prerelease job");
+    const download = namedStep(
+      github,
+      "Download tested npm compatibility artifact for core release assets",
+    );
+    const coreAssets = namedStep(github, "Prepare core release assets");
+    const upload = namedStep(github, "Upload public release assets");
+    // Framework pins in other repositories fetch the core from the release,
+    // so these steps must not depend on whether npm also has it.
+    for (const step of [download, coreAssets, upload]) {
+      assertEquals(step.if, undefined, `${String(step.name)} must run for every RC`);
+    }
+    assertEquals(asRecord(download.with, "core artifact download inputs"), {
+      name: "npm-compatibility-${{ github.sha }}",
+      path: "dist/npm-compatibility",
+      "run-id": "${{ needs.tested-run.outputs.run_id || github.run_id }}",
+      "github-token": "${{ github.token }}",
+    });
+    assertEquals(asRecord(coreAssets.env, "core release asset environment"), {
+      VERSION: "${{ needs.prerelease.outputs.version }}",
+      NPM_PACK_DIR: "${{ github.workspace }}/dist/npm-compatibility",
+    });
+    assertEquals(
+      coreAssets.run,
+      "scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release",
+    );
+    assert(
+      githubSteps.indexOf(namedStep(github, "Prepare public release assets")) <
+        githubSteps.indexOf(download),
+    );
+    assert(githubSteps.indexOf(download) < githubSteps.indexOf(coreAssets));
+    assert(githubSteps.indexOf(coreAssets) < githubSteps.indexOf(upload));
+    assertEquals(
+      asRecord(upload.with, "public release upload inputs").path,
+      "dist/public-release/",
+    );
+  });
+
+  it("attaches the core tarball and provenance to every stable release", async () => {
+    const jobs = await readJobs();
+    const release = asRecord(jobs.release, "stable release job");
+    const releaseSteps = steps(release, "stable release job");
+    const download = namedStep(release, "Download tested npm compatibility artifact");
+    const prepare = namedStep(release, "Prepare public release assets");
+    assertEquals(prepare.if, undefined);
+    const run = String(prepare.run);
+    const coreAssets = run.indexOf(
+      "scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release",
+    );
+    assert(coreAssets > 0, "stable release must prepare the core release assets");
+    assertStringIncludes(run, 'NPM_PACK_DIR="${GITHUB_WORKSPACE}/dist/npm-compatibility"');
+    // The checksum list covers the core tarball as well.
+    assert(coreAssets < run.indexOf("> SHA256SUMS"));
+    assert(releaseSteps.indexOf(download) < releaseSteps.indexOf(prepare));
+    assertEquals(
+      asRecord(prepare.env, "stable public release asset environment").VERSION,
+      "${{ steps.version.outputs.version }}",
+    );
+  });
+
+  describe("core release asset guard", () => {
+    const version = "1.2.3-rc.4";
+    const gitHead = "0123456789abcdef0123456789abcdef01234567";
+
+    async function runGuard(
+      prepare: (dir: string) => Promise<void>,
+    ): Promise<Deno.CommandOutput> {
+      const jobs = await readJobs();
+      const publish = asRecord(jobs["publish-public-release"], "public release job");
+      const guard = namedStep(publish, "Require core release assets");
+      const publishSteps = steps(publish, "public release job");
+      assertEquals(guard.if, undefined);
+      assert(
+        publishSteps.indexOf(guard) <
+          publishSteps.indexOf(namedStep(publish, "Create GitHub releases")),
+        "the guard must run before anything is published",
+      );
+      return await withTempDir(async (dir) => {
+        await Deno.mkdir(`${dir}/public-release-assets`);
+        await prepare(`${dir}/public-release-assets`);
+        return await new Deno.Command("bash", {
+          args: ["-c", String(guard.run)],
+          cwd: dir,
+          env: { VERSION: version, GIT_HEAD: gitHead, PATH: Deno.env.get("PATH") ?? "" },
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
+      });
+    }
+
+    async function writeAssets(
+      dir: string,
+      overrides: {
+        tarball?: boolean;
+        provenance?: boolean;
+        integrityOf?: Uint8Array<ArrayBuffer>;
+      } = {},
+    ): Promise<void> {
+      const tarball = new TextEncoder().encode("core package bytes");
+      if (overrides.tarball !== false) {
+        await Deno.writeFile(`${dir}/veryfront-${version}.tgz`, tarball);
+      }
+      if (overrides.provenance === false) return;
+      const digest = new Uint8Array(
+        await crypto.subtle.digest("SHA-512", overrides.integrityOf ?? tarball),
+      );
+      const integrity = `sha512-${btoa(String.fromCharCode(...digest))}`;
+      await Deno.writeTextFile(
+        `${dir}/veryfront-${version}.npm-provenance.json`,
+        JSON.stringify({
+          schema_version: 1,
+          package: { name: "veryfront", version, integrity },
+          git_head: gitHead,
+          repository: "https://github.com/veryfront/veryfront-code",
+        }),
+      );
+    }
+
+    it("accepts a release that carries the core tarball and its provenance", async () => {
+      const output = await runGuard((dir) => writeAssets(dir));
+      assertEquals(output.code, 0, decoder.decode(output.stdout) + decoder.decode(output.stderr));
+    });
+
+    for (const missing of ["tarball", "provenance"] as const) {
+      it(`refuses a release without the core ${missing}`, async () => {
+        const output = await runGuard((dir) => writeAssets(dir, { [missing]: false }));
+        assertEquals(output.code, 1);
+        assertStringIncludes(decoder.decode(output.stdout), "is missing; refusing to publish");
+      });
+    }
+
+    it("refuses provenance that does not describe the attached tarball", async () => {
+      const output = await runGuard((dir) =>
+        writeAssets(dir, { integrityOf: new TextEncoder().encode("other bytes") })
+      );
+      assertEquals(output.code, 1);
+      assertStringIncludes(decoder.decode(output.stdout), "does not describe");
+    });
+  });
+
   it("keeps publisher repository execution off release-App runners", async () => {
     const jobs = await readJobs();
     for (const jobName of ["prerelease", "github-prerelease", "release"]) {
@@ -2462,6 +2605,8 @@ describe("canonical public RC material verification", () => {
     "veryfront-linux-arm64",
     "veryfront-proxy-linux-x64",
     "veryfront-proxy-linux-arm64",
+    "veryfront-0.1.0-rc.1.tgz",
+    "veryfront-0.1.0-rc.1.npm-provenance.json",
   ];
   for (const failure of ["", ...assets, "mismatched-bytes"]) {
     it(`blocks RC consumption for ${failure || "no missing or mismatched assets"}`, async () => {
