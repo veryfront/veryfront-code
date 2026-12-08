@@ -21,6 +21,10 @@ import {
   getProjectEnvInternalAuthorization,
   requiresProjectEnvInternalAuthorization,
 } from "./internal-authorization.ts";
+import {
+  isTransientProjectEnvStatus,
+  markTransientProjectEnvFailure,
+} from "./transient-failure.ts";
 
 const baseLogger = getBaseLogger("PROJECT-ENV");
 
@@ -175,11 +179,16 @@ async function fetchEnvironmentVariables(
         : new DOMException("Project environment request was cancelled", "AbortError");
     }
     if (isVeryfrontError(error)) throw error;
-    throw NETWORK_ERROR.create({
-      detail: "Project environment request failed",
-      cause: error,
-    });
+    throw connectionFailureError(error);
   }
+}
+
+/** A connection failure says nothing about the credential, so a retry may succeed. */
+function connectionFailureError(cause: unknown): Error {
+  return markTransientProjectEnvFailure(NETWORK_ERROR.create({
+    detail: "Project environment request failed",
+    cause,
+  }));
 }
 
 function projectAuthorizationError(status: number): Error {
@@ -193,9 +202,10 @@ function projectAuthorizationError(status: number): Error {
       detail: "Project credential is not authorized for the requested environment",
     });
   }
-  return NETWORK_ERROR.create({
+  const error = NETWORK_ERROR.create({
     detail: "Project environment authorization request failed",
   });
+  return isTransientProjectEnvStatus(status) ? markTransientProjectEnvFailure(error) : error;
 }
 
 /**
@@ -280,7 +290,10 @@ export async function fetchProjectEnvVars(
       environmentId,
       status: response.status,
     });
-    throw NETWORK_ERROR.create({ detail: "Internal project environment request failed" });
+    const error = NETWORK_ERROR.create({ detail: "Internal project environment request failed" });
+    throw isTransientProjectEnvStatus(response.status)
+      ? markTransientProjectEnvFailure(error)
+      : error;
   }
 
   try {
@@ -307,8 +320,8 @@ export async function fetchProjectEnvVars(
 }
 
 /**
- * Test-only access to the privileged fetch helper. Never import this outside
- * `fetcher.test.ts`.
+ * Test-only access to the privileged fetch helper and the failure mapping.
+ * Never import this outside `fetcher.test.ts` and `cache.test.ts`.
  *
  * The header-authority regression it guards (authoritative `Authorization`/
  * `Accept` must be set after merging optional caller headers) is unobservable
@@ -319,5 +332,7 @@ export async function fetchProjectEnvVars(
  * @internal
  */
 export const projectEnvFetcherInternals = {
+  connectionFailureError,
   fetchEnvironmentVariables,
+  projectAuthorizationError,
 } as const;

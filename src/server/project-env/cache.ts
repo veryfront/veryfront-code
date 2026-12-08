@@ -5,17 +5,31 @@
  * tenant-supplied environment ID nor a reusable platform credential may alias a
  * different project's cached secrets.
  *
+ * A transient upstream failure (an attempt timeout, a connection failure, or a
+ * 408/429/502/503/504 response) is retried with jittered backoff inside one
+ * total deadline. If every attempt fails transiently, the last value fetched
+ * for the exact same scope is served for a bounded staleness window. Any other
+ * failure, including a rejected credential, is never retried, drops the
+ * retained value and fails closed.
+ *
  * @module server/project-env/cache
  */
 
 import { createProjectEnvSnapshot } from "./snapshot.ts";
+import {
+  isTransientProjectEnvFailure,
+  markTransientProjectEnvFailure,
+} from "./transient-failure.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
+import { getBaseLogger } from "#veryfront/utils";
 import {
   CACHE_ERROR,
   SERVICE_OVERLOADED,
   TIMEOUT_ERROR,
   type VeryfrontError,
 } from "#veryfront/errors";
+
+const logger = getBaseLogger("PROJECT-ENV").component("project-env-cache");
 
 export interface ProjectEnvironmentScope {
   /** Canonical project slug authorized by the credential. */
@@ -69,8 +83,23 @@ type Fetcher = (
 ) => Promise<Record<string, string>>;
 
 export interface EnvironmentVariableCacheOptions {
-  /** Maximum time allowed for one cache-owned upstream fetch. */
+  /** Maximum time allowed for one upstream attempt. */
   fetchTimeoutMs?: number;
+  /** Maximum time for all attempts and backoff of one cache-owned fetch. */
+  totalFetchTimeoutMs?: number;
+  /** Maximum upstream attempts per fetch, including the first. One disables retry. */
+  maxAttempts?: number;
+  /** Backoff ceiling before the second attempt; it doubles for each later attempt. */
+  retryBaseDelayMs?: number;
+  /** Upper bound for one backoff delay. */
+  retryMaxDelayMs?: number;
+  /**
+   * How long past its TTL a value may still be served when a refresh fails
+   * transiently. Zero disables stale-if-error.
+   */
+  staleIfErrorMs?: number;
+  /** Random source in [0, 1) for backoff jitter. */
+  random?: () => number;
   /** Maximum number of distinct upstream fetches across all projects. */
   maxInflight?: number;
   /** Maximum number of distinct upstream fetches for one canonical project. */
@@ -87,7 +116,25 @@ export interface EnvironmentVariableCacheOptions {
 
 /** Max number of scoped environments to cache. Evicts oldest entry when exceeded. */
 const DEFAULT_MAX_ENTRIES = 100;
-const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+/**
+ * Retry budget. The runtime request deadline (75 s by default) wraps page
+ * rendering and control-plane run execution, and the environment load runs
+ * inside it before the handler. Three attempts of at most 8 s, with at most
+ * 250 ms and 500 ms of backoff, fit a 20 s total, which leaves most of the
+ * request deadline for the handler itself.
+ */
+const DEFAULT_FETCH_TIMEOUT_MS = 8_000;
+const DEFAULT_TOTAL_FETCH_TIMEOUT_MS = 20_000;
+const DEFAULT_MAX_ATTEMPTS = 3;
+const DEFAULT_RETRY_BASE_DELAY_MS = 250;
+const DEFAULT_RETRY_MAX_DELAY_MS = 1_000;
+/** Do not start an attempt with less time than this left in the total deadline. */
+const MIN_ATTEMPT_BUDGET_MS = 1_000;
+/**
+ * Long enough to bridge an upstream restart or database failover, short
+ * enough that a lasting outage still surfaces as a failure.
+ */
+const DEFAULT_STALE_IF_ERROR_MS = 5 * 60_000;
 const DEFAULT_FAILURE_TTL_MS = 5_000;
 const DEFAULT_MAX_INFLIGHT = 100;
 const DEFAULT_MAX_INFLIGHT_PER_PROJECT = 10;
@@ -143,6 +190,28 @@ interface Epoch {
   environment: number;
 }
 
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(abortReason(signal));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timeoutId);
+      reject(abortReason(signal));
+    };
+    const timeoutId = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 interface InflightEntry {
   controller: AbortController;
   environmentId: string;
@@ -194,6 +263,12 @@ export class EnvironmentVariableCache {
   private ttlMs: number;
   private maxEntries: number;
   private fetchTimeoutMs: number;
+  private totalFetchTimeoutMs: number;
+  private maxAttempts: number;
+  private retryBaseDelayMs: number;
+  private retryMaxDelayMs: number;
+  private staleIfErrorMs: number;
+  private random: () => number;
   private maxInflight: number;
   private maxInflightPerProject: number;
   private failureTtlMs: number;
@@ -214,6 +289,30 @@ export class EnvironmentVariableCache {
       options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS,
       "fetchTimeoutMs",
     );
+    this.totalFetchTimeoutMs = positiveInteger(
+      options.totalFetchTimeoutMs ?? DEFAULT_TOTAL_FETCH_TIMEOUT_MS,
+      "totalFetchTimeoutMs",
+    );
+    this.maxAttempts = positiveInteger(
+      options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+      "maxAttempts",
+    );
+    this.retryBaseDelayMs = nonNegativeInteger(
+      options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+      "retryBaseDelayMs",
+    );
+    this.retryMaxDelayMs = nonNegativeInteger(
+      options.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS,
+      "retryMaxDelayMs",
+    );
+    this.staleIfErrorMs = nonNegativeInteger(
+      options.staleIfErrorMs ?? DEFAULT_STALE_IF_ERROR_MS,
+      "staleIfErrorMs",
+    );
+    if (options.random !== undefined && typeof options.random !== "function") {
+      throw new TypeError("random must be a function");
+    }
+    this.random = options.random ?? Math.random;
     this.maxInflight = positiveInteger(
       options.maxInflight ?? DEFAULT_MAX_INFLIGHT,
       "maxInflight",
@@ -259,10 +358,15 @@ export class EnvironmentVariableCache {
 
     // Rethrow a recent upstream failure instead of starting another fetch so a
     // persistent refusal produces one upstream fetch per TTL window instead of
-    // one per request. Still fails closed: no stale or empty data is served.
+    // one per request. Only a transient failure may serve this scope's own
+    // retained value; every other failure fails closed.
     const failure = this.failures.get(key);
     if (failure) {
       if (now - failure.failedAt < this.failureTtlMs) {
+        if (isTransientProjectEnvFailure(failure.error)) {
+          const stale = this.staleValue(key, now);
+          if (stale) return stale;
+        }
         if (this.markFailureReplays) {
           throw new ReplayedProjectEnvironmentFailure(failure.error);
         }
@@ -324,10 +428,107 @@ export class EnvironmentVariableCache {
 
   private async fetch(entry: InflightEntry): Promise<Record<string, string>> {
     const { controller, scope } = entry;
-    const timeoutError = TIMEOUT_ERROR.create({
+    const deadline = Date.now() + this.totalFetchTimeoutMs;
+    const minAttemptBudgetMs = Math.min(MIN_ATTEMPT_BUDGET_MS, this.fetchTimeoutMs);
+
+    try {
+      for (let attempt = 1;; attempt++) {
+        let fetched: Record<string, string>;
+        try {
+          fetched = await this.attempt(
+            entry,
+            Math.min(this.fetchTimeoutMs, Math.max(1, deadline - Date.now())),
+          );
+        } catch (error) {
+          if (!this.mayRetry(entry, error, attempt)) throw error;
+          const delayMs = this.retryDelay(attempt);
+          if (deadline - Date.now() - delayMs < minAttemptBudgetMs) throw error;
+          logger.warn("Retrying project environment fetch after a transient failure", {
+            projectSlug: scope.projectSlug,
+            environmentId: scope.environmentId,
+            attempt,
+            delayMs,
+            error: errorMessage(error),
+          });
+          await sleep(delayMs, controller.signal);
+          continue;
+        }
+
+        if (controller.signal.aborted) throw abortReason(controller.signal);
+        if (!this.isCurrentEpoch(scope.environmentId, entry.epoch)) {
+          throw invalidatedError();
+        }
+
+        const vars = createProjectEnvSnapshot(fetched) as Record<string, string>;
+
+        // Recheck immediately before commit. Invalidation aborts registered work,
+        // while the epoch prevents an older result from racing a replacement.
+        if (controller.signal.aborted) throw abortReason(controller.signal);
+        if (!this.isCurrentEpoch(scope.environmentId, entry.epoch)) {
+          throw invalidatedError();
+        }
+
+        this.failures.delete(entry.key);
+        this.cache.delete(entry.key);
+        this.cache.set(entry.key, {
+          vars,
+          fetchedAt: Date.now(),
+          environmentId: scope.environmentId,
+        });
+        this.evictIfNeeded();
+        return vars;
+      }
+    } catch (error) {
+      // Invalidated work must neither poison the newer epoch with its
+      // cancellation error nor touch values the newer epoch owns.
+      if (!this.isCurrentEpoch(scope.environmentId, entry.epoch)) throw error;
+
+      const transient = isTransientProjectEnvFailure(error);
+      // Environment variables are an authorization-sensitive input. After a
+      // refusal or an invalid response the retained value must never be
+      // served again, or credential revocation would fail open.
+      if (!transient) this.cache.delete(entry.key);
+
+      if (this.failureTtlMs > 0) {
+        this.failures.delete(entry.key);
+        this.failures.set(entry.key, {
+          error,
+          failedAt: Date.now(),
+          environmentId: scope.environmentId,
+        });
+        this.evictFailuresIfNeeded();
+      }
+
+      const stale = transient ? this.staleValue(entry.key, Date.now()) : undefined;
+      if (stale) {
+        logger.warn("Serving the last project environment after a transient fetch failure", {
+          projectSlug: scope.projectSlug,
+          environmentId: scope.environmentId,
+          staleForMs: Date.now() - (this.cache.get(entry.key)?.fetchedAt ?? Date.now()),
+          error: errorMessage(error),
+        });
+        return stale;
+      }
+      throw error;
+    } finally {
+      this.removeInflight(entry);
+    }
+  }
+
+  /** Run one upstream attempt under its own deadline and the entry's cancellation. */
+  private async attempt(
+    entry: InflightEntry,
+    timeoutMs: number,
+  ): Promise<Record<string, string>> {
+    const parent = entry.controller.signal;
+    const controller = new AbortController();
+    const timeoutError = markTransientProjectEnvFailure(TIMEOUT_ERROR.create({
       detail: "Project environment fetch timed out",
-    });
-    const timeoutId = setTimeout(() => controller.abort(timeoutError), this.fetchTimeoutMs);
+    }));
+    const timeoutId = setTimeout(() => controller.abort(timeoutError), timeoutMs);
+    const onParentAbort = () => controller.abort(parent.reason);
+    if (parent.aborted) onParentAbort();
+    else parent.addEventListener("abort", onParentAbort, { once: true });
 
     let removeAbortListener = () => {};
     const aborted = new Promise<never>((_resolve, reject) => {
@@ -341,58 +542,42 @@ export class EnvironmentVariableCache {
     });
 
     try {
-      // Fetch failures are deliberately not replaced by stale or empty data.
-      // Environment variables are an authorization-sensitive input; continuing
-      // after credential revocation or an identity mismatch would fail open.
       const fetched = await Promise.race([
-        this.fetcher(scope, controller.signal),
+        this.fetcher(entry.scope, controller.signal),
         aborted,
       ]);
-
       if (controller.signal.aborted) throw abortReason(controller.signal);
-      if (!this.isCurrentEpoch(scope.environmentId, entry.epoch)) {
-        throw invalidatedError();
-      }
-
-      const vars = createProjectEnvSnapshot(fetched) as Record<string, string>;
-
-      // Recheck immediately before commit. Invalidation aborts registered work,
-      // while the epoch prevents an older result from racing a replacement.
-      if (controller.signal.aborted) throw abortReason(controller.signal);
-      if (!this.isCurrentEpoch(scope.environmentId, entry.epoch)) {
-        throw invalidatedError();
-      }
-
-      this.failures.delete(entry.key);
-      this.cache.delete(entry.key);
-      this.cache.set(entry.key, {
-        vars,
-        fetchedAt: Date.now(),
-        environmentId: scope.environmentId,
-      });
-      this.evictIfNeeded();
-      return vars;
-    } catch (error) {
-      // Record only failures from the current epoch: invalidated work must not
-      // poison the newer epoch with its cancellation error.
-      if (
-        this.failureTtlMs > 0 &&
-        this.isCurrentEpoch(scope.environmentId, entry.epoch)
-      ) {
-        this.failures.delete(entry.key);
-        this.failures.set(entry.key, {
-          error,
-          failedAt: Date.now(),
-          environmentId: scope.environmentId,
-        });
-        this.evictFailuresIfNeeded();
-      }
-      throw error;
+      return fetched;
     } finally {
       clearTimeout(timeoutId);
       removeAbortListener();
-      this.removeInflight(entry);
+      parent.removeEventListener("abort", onParentAbort);
     }
+  }
+
+  private mayRetry(entry: InflightEntry, error: unknown, attempt: number): boolean {
+    return attempt < this.maxAttempts &&
+      isTransientProjectEnvFailure(error) &&
+      !entry.controller.signal.aborted &&
+      this.isCurrentEpoch(entry.scope.environmentId, entry.epoch);
+  }
+
+  /** Full-jitter exponential backoff before attempt `attempt + 1`. */
+  private retryDelay(attempt: number): number {
+    const ceiling = Math.min(
+      this.retryMaxDelayMs,
+      this.retryBaseDelayMs * 2 ** (attempt - 1),
+    );
+    const jitter = Math.min(Math.max(this.random(), 0), 1);
+    return Math.floor(ceiling * jitter);
+  }
+
+  /** The exact scope's retained value, while it is inside the staleness window. */
+  private staleValue(key: string, now: number): Record<string, string> | undefined {
+    if (this.staleIfErrorMs === 0) return undefined;
+    const entry = this.cache.get(key);
+    if (!entry || now - entry.fetchedAt >= this.ttlMs + this.staleIfErrorMs) return undefined;
+    return entry.vars;
   }
 
   private captureEpoch(environmentId: string): Epoch {

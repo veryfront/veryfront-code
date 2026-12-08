@@ -4,9 +4,11 @@ import { describe, it } from "#veryfront/testing/bdd";
 import { FakeTime } from "#std/testing/time";
 import {
   EnvironmentVariableCache,
+  type EnvironmentVariableCacheOptions,
   type ProjectEnvironmentScope,
   unwrapReplayedProjectEnvironmentFailure,
 } from "./cache.ts";
+import { projectEnvFetcherInternals } from "./fetcher.ts";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -438,7 +440,7 @@ describe("project-env/cache", () => {
       60_000,
       100,
       // This test's subject is in-flight capacity cleanup, not retry pacing.
-      { fetchTimeoutMs: 10, maxInflight: 1, failureTtlMs: 0 },
+      { fetchTimeoutMs: 10, maxInflight: 1, failureTtlMs: 0, maxAttempts: 1 },
     );
 
     await assertRejects(
@@ -609,5 +611,251 @@ describe("project-env/cache", () => {
       4,
       "the oldest failure is evicted once the map exceeds maxEntries and refetches",
     );
+  });
+});
+
+/** Retry pacing that keeps real-time tests fast. */
+const FAST_RETRY: EnvironmentVariableCacheOptions = { retryBaseDelayMs: 1, retryMaxDelayMs: 1 };
+
+type UpstreamReply = number | "connection-failure" | "ok";
+
+/** The error the real fetcher raises for `reply`. */
+function upstreamError(reply: Exclude<UpstreamReply, "ok">): Error {
+  if (reply === "connection-failure") {
+    return projectEnvFetcherInternals.connectionFailureError(new TypeError("connection refused"));
+  }
+  return projectEnvFetcherInternals.projectAuthorizationError(reply);
+}
+
+/**
+ * A cache over an injected upstream. `reply` picks each request's outcome from
+ * the credential; an `ok` reply returns the credential as the PRINCIPAL value
+ * so a test can see whose data it got.
+ */
+function upstreamCache(
+  reply: (token: string) => UpstreamReply,
+  options: EnvironmentVariableCacheOptions = {},
+  ttlMs = 60_000,
+): { cache: EnvironmentVariableCache; calls: Map<string, number> } {
+  const calls = new Map<string, number>();
+  const cache = new EnvironmentVariableCache(
+    (input) => {
+      calls.set(input.token, (calls.get(input.token) ?? 0) + 1);
+      const outcome = reply(input.token);
+      if (outcome === "ok") return Promise.resolve({ PRINCIPAL: input.token });
+      return Promise.reject(upstreamError(outcome));
+    },
+    ttlMs,
+    100,
+    { ...FAST_RETRY, ...options },
+  );
+  return { cache, calls };
+}
+
+describe("project-env/cache transient upstream failures", () => {
+  it("retries an attempt that timed out and returns the next attempt's value", async () => {
+    let fetchCount = 0;
+    const cache = new EnvironmentVariableCache(
+      async () => {
+        fetchCount++;
+        if (fetchCount === 1) return await new Promise<Record<string, string>>(() => {});
+        return { VALUE: "recovered" };
+      },
+      60_000,
+      100,
+      { ...FAST_RETRY, fetchTimeoutMs: 10 },
+    );
+
+    assertEquals(await cache.get(scope()), { VALUE: "recovered" });
+    assertEquals(fetchCount, 2);
+  });
+
+  it("shares one retrying fetch between concurrent callers", async () => {
+    let fetchCount = 0;
+    const cache = new EnvironmentVariableCache(
+      async () => {
+        fetchCount++;
+        if (fetchCount === 1) return await new Promise<Record<string, string>>(() => {});
+        return { VALUE: "recovered" };
+      },
+      60_000,
+      100,
+      { ...FAST_RETRY, fetchTimeoutMs: 10 },
+    );
+
+    assertEquals(await Promise.all([cache.get(scope()), cache.get(scope())]), [
+      { VALUE: "recovered" },
+      { VALUE: "recovered" },
+    ]);
+    assertEquals(fetchCount, 2);
+  });
+
+  for (const status of [408, 429, 502, 503, 504] as const) {
+    it(`retries a ${status} response from the environment API`, async () => {
+      let replies = 0;
+      const { cache, calls } = upstreamCache(() => ++replies === 1 ? status : "ok");
+      assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+      assertEquals(calls.get("token-a"), 2);
+    });
+  }
+
+  it("retries a connection failure", async () => {
+    let replies = 0;
+    const { cache, calls } = upstreamCache(() => ++replies === 1 ? "connection-failure" : "ok");
+    assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+    assertEquals(calls.get("token-a"), 2);
+  });
+
+  it("stops after the attempt limit and surfaces the last transient failure", async () => {
+    const { cache, calls } = upstreamCache(() => 503, { maxAttempts: 3 });
+    const error = await assertRejects(() => cache.get(scope()));
+    assertEquals((error as { slug?: string }).slug, "network-error");
+    assertEquals(calls.get("token-a"), 3);
+  });
+
+  it("serves the last value of the same scope when a refresh fails transiently", async () => {
+    let apiDown = false;
+    const { cache, calls } = upstreamCache(() => apiDown ? 503 : "ok", { maxAttempts: 2 }, 1);
+    assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+    await delay(5);
+    apiDown = true;
+
+    assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+    assertEquals(calls.get("token-a"), 3, "the refresh retried before serving stale");
+    // A failure replay within the failure TTL keeps serving the stale value.
+    assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+    assertEquals(calls.get("token-a"), 3);
+
+    // Another credential, project or environment never receives that value.
+    await assertRejects(() => cache.get(scope({ token: "token-b" })));
+    await assertRejects(() =>
+      cache.get(scope({ projectSlug: "project-b", projectId: "project-id-b" }))
+    );
+    await assertRejects(() => cache.get(scope({ environmentId: "env-other" })));
+  });
+
+  it("stops serving a stale value once the staleness window has passed", async () => {
+    let apiDown = false;
+    const { cache } = upstreamCache(
+      () => apiDown ? 503 : "ok",
+      { maxAttempts: 1, failureTtlMs: 0, staleIfErrorMs: 50 },
+      1,
+    );
+    assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+    await delay(5);
+    apiDown = true;
+    assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+    await delay(60);
+    const error = await assertRejects(() => cache.get(scope()));
+    assertEquals((error as { slug?: string }).slug, "network-error");
+  });
+
+  for (
+    const [status, slug] of [[401, "authentication-required"], [403, "permission-denied"]] as const
+  ) {
+    it(`fails closed on a ${status} without retrying or serving stale`, async () => {
+      const replies = new Map<string, UpstreamReply>([["token-a", "ok"], ["token-b", "ok"]]);
+      const { cache, calls } = upstreamCache(
+        (token) => replies.get(token) ?? "ok",
+        { failureTtlMs: 0 },
+        1,
+      );
+      const revoked = scope();
+      const control = scope({ token: "token-b" });
+      await cache.get(revoked);
+      await cache.get(control);
+      await delay(5);
+
+      replies.set("token-a", status);
+      replies.set("token-b", 503);
+      const error = await assertRejects(() => cache.get(revoked));
+      assertEquals((error as { slug?: string }).slug, slug);
+      assertEquals(calls.get("token-a"), 2, "the refusal is not retried");
+      // The control scope proves a transient failure would have served stale.
+      assertEquals(await cache.get(control), { PRINCIPAL: "token-b" });
+
+      // The refusal drops the retained value: a later transient failure for
+      // the same scope must not resurrect it.
+      replies.set("token-a", 503);
+      const later = await assertRejects(() => cache.get(revoked));
+      assertEquals((later as { slug?: string }).slug, "network-error");
+    });
+  }
+
+  it("does not retry a 404", async () => {
+    let controlReplies = 0;
+    const { cache, calls } = upstreamCache((token) =>
+      token === "token-a" ? 404 : ++controlReplies === 1 ? 503 : "ok"
+    );
+    const error = await assertRejects(() => cache.get(scope()));
+    assertEquals((error as { slug?: string }).slug, "permission-denied");
+    assertEquals(calls.get("token-a"), 1);
+
+    // Control: the same cache retries a transient status.
+    assertEquals(await cache.get(scope({ token: "token-b" })), { PRINCIPAL: "token-b" });
+    assertEquals(calls.get("token-b"), 2);
+  });
+
+  it("stops retrying when the environment is invalidated during backoff", async () => {
+    let fetchCount = 0;
+    const firstFailed = deferred<void>();
+    const cache = new EnvironmentVariableCache(
+      async () => {
+        fetchCount++;
+        firstFailed.resolve();
+        return await new Promise<Record<string, string>>(() => {});
+      },
+      60_000,
+      100,
+      { fetchTimeoutMs: 10, retryBaseDelayMs: 1_000, retryMaxDelayMs: 1_000, random: () => 1 },
+    );
+
+    const pending = cache.get(scope());
+    pending.catch(() => {});
+    await firstFailed.promise;
+    await delay(30);
+    cache.invalidate("env-shared");
+    await assertRejects(() => pending, Error, "Project environment fetch was invalidated");
+    assertEquals(fetchCount, 1);
+  });
+
+  it("keeps every attempt and backoff inside the total deadline", async () => {
+    using time = new FakeTime(Date.now());
+    let fetchCount = 0;
+    const started = deferred<void>();
+    const cache = new EnvironmentVariableCache(
+      () => {
+        fetchCount++;
+        started.resolve();
+        return new Promise<Record<string, string>>(() => {});
+      },
+      60_000,
+      100,
+      {
+        fetchTimeoutMs: 8_000,
+        totalFetchTimeoutMs: 20_000,
+        maxAttempts: 3,
+        retryBaseDelayMs: 1_000,
+        retryMaxDelayMs: 1_000,
+        random: () => 1,
+      },
+    );
+
+    const startedAt = Date.now();
+    let settledAt: number | undefined;
+    const pending = cache.get(scope()).finally(() => {
+      settledAt = Date.now();
+    });
+    pending.catch(() => {});
+    await started.promise;
+    while (settledAt === undefined && Date.now() - startedAt < 60_000) {
+      await time.tickAsync(100);
+    }
+
+    await assertRejects(() => pending, Error, "Project environment fetch timed out");
+    assertEquals(fetchCount, 3);
+    const elapsed = settledAt! - startedAt;
+    assertEquals(elapsed <= 20_000, true, `waited ${elapsed} ms`);
+    assertEquals(elapsed >= 19_900, true, `the last attempt used the remaining budget`);
   });
 });
