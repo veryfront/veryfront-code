@@ -1,4 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
+/**
+ * Worker-realm page composition. Integration rather than unit: it installs
+ * the server-render context registry and the worker React key on globalThis,
+ * and the React key cannot be removed once published.
+ */
 import { assert, assertEquals, assertMatch, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { WORKER_RENDER_REACT_KEY as PLUGIN_REACT_KEY } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
@@ -6,8 +11,8 @@ import {
   composeIsolatedPage,
   publishWorkerRenderReact,
   WORKER_RENDER_REACT_KEY,
-} from "./worker-page-render.ts";
-import { MAX_ISOLATED_HEAD_REGISTRATIONS } from "./worker-types.ts";
+} from "#veryfront/security/sandbox/worker-page-render.ts";
+import { MAX_ISOLATED_HEAD_REGISTRATIONS } from "#veryfront/security/sandbox/worker-types.ts";
 
 const REGISTRY_KEY = Symbol.for("veryfront.react.server-render-context-registry.v2");
 
