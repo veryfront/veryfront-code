@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: API route builds run in workers with a per-project budget
+
+Veryfront now validates an API route's modules in a worker, so a large route no
+longer pauses other requests on the same server. Each project runs at most two
+route builds at a time, and each build has a 60-second budget. A build that
+exceeds its budget, or arrives when 32 builds of the same project are already
+queued, gets a `503` with `Retry-After`. A route that loaded before still loads
+the same way.
+
 ### Changed: agents that omit a model use openai/gpt-5.4-mini
 
 An agent that sets no `model` now runs `openai/gpt-5.4-mini`. `"auto"` does the

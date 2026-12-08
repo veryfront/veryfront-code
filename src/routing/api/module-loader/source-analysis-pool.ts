@@ -1,0 +1,461 @@
+/**
+ * Per-project limits for API route builds, and the worker pool that runs their
+ * source capability analysis off the request event loop.
+ *
+ * The analysis is synchronous CPU work that grows faster than the source: a
+ * few kilobytes can take seconds. On a shared server every project's requests
+ * share one event loop, so the analysis runs in workers, and each project gets
+ * a bounded share of builds and workers:
+ *
+ * - A project runs at most `maxConcurrentBuildsPerProject` builds; further
+ *   builds queue behind that project's own builds, up to a queue bound.
+ * - Each build has a wall-clock budget. When it runs out, the build fails with
+ *   a typed overload error and its running analysis worker is terminated.
+ * - Analysis jobs are dispatched round-robin across projects, and one project
+ *   holds at most `maxWorkersPerProject` workers at a time.
+ *
+ * @module
+ */
+
+import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import { serverLogger } from "#veryfront/utils";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { unrefTimer } from "#veryfront/platform/compat/process/lifecycle.ts";
+import type { SourceAnalyzer } from "./http-validator.ts";
+import {
+  analyzeSourceCapabilities,
+  type SourceCapabilityAnalysis,
+  type SourceParseOptions,
+} from "./source-capability-analyzer.ts";
+
+const logger = serverLogger.component("api");
+
+export interface SourceAnalysisWorkerRequest {
+  readonly id: number;
+  readonly source: string;
+  readonly commonJS?: boolean;
+}
+
+export type SourceAnalysisWorkerResponse =
+  | { readonly id: number; readonly ok: true; readonly analysis: SourceCapabilityAnalysis | null }
+  | { readonly id: number; readonly ok: false; readonly error: string };
+
+/** One analysis worker. It serves one request at a time. */
+export interface AnalysisWorker {
+  analyze(source: string, options: SourceParseOptions): Promise<SourceCapabilityAnalysis | null>;
+  terminate(): void;
+}
+
+export type AnalysisWorkerFactory = () => AnalysisWorker;
+
+export interface ProjectBuildLimits {
+  readonly maxConcurrentBuildsPerProject: number;
+  readonly maxQueuedBuildsPerProject: number;
+  /** Wall-clock budget for one build, including its time in the queue. */
+  readonly buildBudgetMs: number;
+  readonly maxWorkers: number;
+  readonly maxWorkersPerProject: number;
+  readonly idleWorkerTtlMs: number;
+}
+
+export const DEFAULT_PROJECT_BUILD_LIMITS: ProjectBuildLimits = Object.freeze({
+  maxConcurrentBuildsPerProject: 2,
+  maxQueuedBuildsPerProject: 32,
+  buildBudgetMs: 60_000,
+  maxWorkers: 2,
+  maxWorkersPerProject: 1,
+  idleWorkerTtlMs: 30_000,
+});
+
+/** What a build receives: its analyzer and its budget signal. */
+export interface ProjectBuild {
+  readonly analyze: SourceAnalyzer;
+  readonly signal: AbortSignal;
+}
+
+/** A build refused or stopped by its project's limits. Maps to a 503. */
+export class ProjectBuildLimitError extends VeryfrontError {
+  constructor(detail: string) {
+    super(detail, {
+      slug: SERVICE_OVERLOADED.slug,
+      category: SERVICE_OVERLOADED.category,
+      status: SERVICE_OVERLOADED.status,
+      title: SERVICE_OVERLOADED.title,
+      suggestion: "Retry later, or reduce the size of the route's module graph",
+      detail,
+    });
+    this.name = "ProjectBuildLimitError";
+  }
+}
+
+export class SourceAnalysisWorkerError extends Error {
+  constructor(reason: string) {
+    super(`[API] handler build failed: source analysis failed (${reason})`);
+    this.name = "SourceAnalysisWorkerError";
+  }
+}
+
+function workerEntryUrl(): URL {
+  const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+  return new URL(`./source-analysis-worker-entry${extension}`, import.meta.url);
+}
+
+/** A permissionless Deno worker running the analysis entry. */
+export function createDenoAnalysisWorker(): AnalysisWorker {
+  const worker = new Worker(workerEntryUrl(), {
+    type: "module",
+    deno: { permissions: "none" },
+  } as WorkerOptions);
+  let nextId = 0;
+  let pending:
+    | {
+      id: number;
+      resolve: (value: SourceCapabilityAnalysis | null) => void;
+      reject: (error: Error) => void;
+    }
+    | undefined;
+  const fail = (reason: string) => {
+    const current = pending;
+    pending = undefined;
+    current?.reject(new SourceAnalysisWorkerError(reason));
+  };
+  worker.addEventListener("message", (event: MessageEvent<SourceAnalysisWorkerResponse>) => {
+    const response = event.data;
+    if (!pending || response?.id !== pending.id) return;
+    const current = pending;
+    pending = undefined;
+    if (response.ok) current.resolve(response.analysis);
+    else current.reject(new SourceAnalysisWorkerError(response.error));
+  });
+  worker.addEventListener("error", (event) => {
+    event.preventDefault();
+    fail("worker error");
+  });
+  worker.addEventListener("messageerror", () => fail("unreadable worker response"));
+
+  return {
+    analyze(source, options) {
+      if (pending) return Promise.reject(new SourceAnalysisWorkerError("worker busy"));
+      return new Promise((resolve, reject) => {
+        const id = ++nextId;
+        pending = { id, resolve, reject };
+        const request: SourceAnalysisWorkerRequest = options.commonJS === undefined
+          ? { id, source }
+          : { id, source, commonJS: options.commonJS };
+        worker.postMessage(request);
+      });
+    },
+    terminate() {
+      fail("worker terminated");
+      worker.terminate();
+    },
+  };
+}
+
+interface AnalysisJob {
+  readonly projectKey: string;
+  readonly source: string;
+  readonly options: SourceParseOptions;
+  readonly signal: AbortSignal;
+  readonly resolve: (value: SourceCapabilityAnalysis | null) => void;
+  readonly reject: (error: unknown) => void;
+  readonly cancelQueued: () => void;
+}
+
+interface ProjectBuildState {
+  active: number;
+  readonly waiters: Array<{ admit: () => void; cancel: () => void }>;
+}
+
+interface IdleWorker {
+  readonly worker: AnalysisWorker;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+export class ProjectBuildLimiter {
+  private readonly limits: ProjectBuildLimits;
+  private readonly projects = new Map<string, ProjectBuildState>();
+  /** Insertion order is the round-robin order; a served project moves last. */
+  private readonly jobs = new Map<string, AnalysisJob[]>();
+  private readonly workersPerProject = new Map<string, number>();
+  private readonly idle: IdleWorker[] = [];
+  private readonly busy = new Set<AnalysisWorker>();
+  private closed = false;
+  /** Set when this runtime cannot start a worker at all. */
+  private workerUnavailable = false;
+
+  constructor(
+    limits: Partial<ProjectBuildLimits> = {},
+    /** Null analyzes in-process: the runtime has no worker support. */
+    private readonly createWorker: AnalysisWorkerFactory | null = isDeno
+      ? createDenoAnalysisWorker
+      : null,
+  ) {
+    this.limits = { ...DEFAULT_PROJECT_BUILD_LIMITS, ...limits };
+  }
+
+  /**
+   * Run one build for `projectKey` within that project's limits. Rejects with
+   * `ProjectBuildLimitError` when the project's queue is full or the build's
+   * budget runs out; other projects are unaffected either way.
+   */
+  async run<T>(projectKey: string, build: (scope: ProjectBuild) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const budget = setTimeout(() => {
+      controller.abort(
+        new ProjectBuildLimitError(
+          `API route build exceeded its ${this.limits.buildBudgetMs} ms budget`,
+        ),
+      );
+    }, this.limits.buildBudgetMs);
+    try {
+      await this.admit(projectKey, controller.signal);
+      // The slot frees when the build settles or its budget runs out. A build
+      // abandoned at its deadline can no longer use a worker: every analysis
+      // it still requests is refused by the aborted signal.
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        controller.signal.removeEventListener("abort", release);
+        this.release(projectKey);
+      };
+      controller.signal.addEventListener("abort", release, { once: true });
+      let work: Promise<T>;
+      try {
+        work = build({
+          analyze: (source, options) =>
+            this.analyze(projectKey, source, options, controller.signal),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        release();
+        throw error;
+      }
+      work.then(release, release);
+      return await raceAbort(work, controller.signal);
+    } finally {
+      clearTimeout(budget);
+    }
+  }
+
+  /** Terminate every worker. Builds still running fail closed. */
+  close(): void {
+    this.closed = true;
+    for (const { worker, timer } of this.idle.splice(0)) {
+      clearTimeout(timer);
+      worker.terminate();
+    }
+    for (const worker of [...this.busy]) worker.terminate();
+  }
+
+  private admit(projectKey: string, signal: AbortSignal): Promise<void> {
+    let state = this.projects.get(projectKey);
+    if (!state) {
+      state = { active: 0, waiters: [] };
+      this.projects.set(projectKey, state);
+    }
+    if (state.active < this.limits.maxConcurrentBuildsPerProject) {
+      state.active++;
+      return Promise.resolve();
+    }
+    if (state.waiters.length >= this.limits.maxQueuedBuildsPerProject) {
+      return Promise.reject(
+        new ProjectBuildLimitError("Too many API route builds are queued for this project"),
+      );
+    }
+    const waiters = state.waiters;
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        admit: () => {
+          signal.removeEventListener("abort", waiter.cancel);
+          resolve();
+        },
+        cancel: () => {
+          const index = waiters.indexOf(waiter);
+          if (index !== -1) waiters.splice(index, 1);
+          reject(signal.reason);
+        },
+      };
+      waiters.push(waiter);
+      signal.addEventListener("abort", waiter.cancel, { once: true });
+    });
+  }
+
+  private release(projectKey: string): void {
+    const state = this.projects.get(projectKey);
+    if (!state) return;
+    const next = state.waiters.shift();
+    // Hand the slot straight to the next queued build of the same project.
+    if (next) return next.admit();
+    state.active--;
+    if (state.active === 0) this.projects.delete(projectKey);
+  }
+
+  private analyze(
+    projectKey: string,
+    source: string,
+    options: SourceParseOptions,
+    signal: AbortSignal,
+  ): Promise<SourceCapabilityAnalysis | null> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (!this.createWorker || this.workerUnavailable) {
+      return analyzeSourceCapabilities(source, options);
+    }
+    if (this.closed) return Promise.reject(new SourceAnalysisWorkerError("pool closed"));
+    return new Promise((resolve, reject) => {
+      const job: AnalysisJob = {
+        projectKey,
+        source,
+        options,
+        signal,
+        resolve,
+        reject,
+        cancelQueued: () => {
+          const queue = this.jobs.get(projectKey);
+          const index = queue?.indexOf(job) ?? -1;
+          if (queue && index !== -1) {
+            queue.splice(index, 1);
+            if (queue.length === 0) this.jobs.delete(projectKey);
+          }
+          reject(signal.reason);
+        },
+      };
+      const queue = this.jobs.get(projectKey);
+      if (queue) queue.push(job);
+      else this.jobs.set(projectKey, [job]);
+      signal.addEventListener("abort", job.cancelQueued, { once: true });
+      this.dispatch();
+    });
+  }
+
+  private dispatch(): void {
+    while (!this.closed && this.busy.size < this.limits.maxWorkers) {
+      const job = this.nextJob();
+      if (!job) return;
+      this.start(job);
+    }
+  }
+
+  private nextJob(): AnalysisJob | undefined {
+    for (const [projectKey, queue] of this.jobs) {
+      const held = this.workersPerProject.get(projectKey) ?? 0;
+      if (held >= this.limits.maxWorkersPerProject) continue;
+      const job = queue.shift() as AnalysisJob;
+      this.jobs.delete(projectKey);
+      if (queue.length > 0) this.jobs.set(projectKey, queue);
+      return job;
+    }
+    return undefined;
+  }
+
+  private start(job: AnalysisJob): void {
+    job.signal.removeEventListener("abort", job.cancelQueued);
+    let worker: AnalysisWorker;
+    try {
+      worker = this.acquireWorker();
+    } catch (error) {
+      // A runtime that cannot start workers (for example Deno without
+      // --unstable-worker-options) still validates every module, in-process
+      // as before; only the event-loop protection is lost.
+      if (!this.workerUnavailable) {
+        this.workerUnavailable = true;
+        logger.warn("API route source analysis workers are unavailable; analyzing in-process", {
+          reason: error instanceof Error ? error.name : typeof error,
+        });
+      }
+      analyzeSourceCapabilities(job.source, job.options).then(job.resolve, job.reject);
+      return;
+    }
+    const { projectKey } = job;
+    this.busy.add(worker);
+    this.workersPerProject.set(projectKey, (this.workersPerProject.get(projectKey) ?? 0) + 1);
+
+    let settled = false;
+    const finish = (reusable: boolean): void => {
+      settled = true;
+      job.signal.removeEventListener("abort", onAbort);
+      this.busy.delete(worker);
+      const held = (this.workersPerProject.get(projectKey) ?? 1) - 1;
+      if (held > 0) this.workersPerProject.set(projectKey, held);
+      else this.workersPerProject.delete(projectKey);
+      if (reusable && !this.closed) this.park(worker);
+      else worker.terminate();
+      this.dispatch();
+    };
+    // Terminating the worker is what stops the CPU work; rejecting alone
+    // would leave it spinning with the slot already handed on.
+    const onAbort = (): void => {
+      if (settled) return;
+      finish(false);
+      job.reject(job.signal.reason);
+    };
+    job.signal.addEventListener("abort", onAbort, { once: true });
+
+    worker.analyze(job.source, job.options).then(
+      (analysis) => {
+        if (settled) return;
+        finish(true);
+        job.resolve(analysis);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        finish(false);
+        job.reject(error);
+      },
+    );
+  }
+
+  private acquireWorker(): AnalysisWorker {
+    const idle = this.idle.pop();
+    if (idle) {
+      clearTimeout(idle.timer);
+      return idle.worker;
+    }
+    return (this.createWorker as AnalysisWorkerFactory)();
+  }
+
+  private park(worker: AnalysisWorker): void {
+    const timer = setTimeout(() => {
+      const index = this.idle.findIndex((entry) => entry.worker === worker);
+      if (index !== -1) this.idle.splice(index, 1);
+      worker.terminate();
+    }, this.limits.idleWorkerTtlMs);
+    unrefTimer(timer);
+    this.idle.push({ worker, timer });
+  }
+}
+
+function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+let sharedLimiter: ProjectBuildLimiter | undefined;
+
+/** The process-wide limiter every API route build runs under. */
+export function getProjectBuildLimiter(): ProjectBuildLimiter {
+  return sharedLimiter ??= new ProjectBuildLimiter();
+}
+
+/** @internal Replace the process-wide limiter in tests; returns the previous one. */
+export function __setProjectBuildLimiterForTests(
+  limiter: ProjectBuildLimiter | undefined,
+): ProjectBuildLimiter | undefined {
+  const previous = sharedLimiter;
+  sharedLimiter = limiter;
+  return previous;
+}

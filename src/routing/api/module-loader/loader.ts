@@ -22,11 +22,13 @@ import { rewriteImportMetaLocations } from "./source-capability-analyzer.ts";
 import {
   type LocalWorkerSpecifier,
   restrictedRuntimeModuleReason,
+  type SourceAnalyzer,
   type ValidatedModuleScan,
   validateHTTPImports,
   validateModuleSpecifierHosts,
 } from "./http-validator.ts";
 import { loadSecurityConfig } from "./security-config.ts";
+import { getProjectBuildLimiter, ProjectBuildLimitError } from "./source-analysis-pool.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
 import { createError, toError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
@@ -118,16 +120,23 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
       validateModulePath(modulePath, projectDir);
 
       try {
-        const module = await loadModule({
-          modulePath,
-          projectDir,
-          adapter,
-          fs,
-          config,
-          allowHostTypeScriptConfigReads: true,
-        });
+        const module = await getProjectBuildLimiter().run(
+          buildProjectKey(projectDir),
+          ({ analyze }) =>
+            loadModule({
+              modulePath,
+              projectDir,
+              adapter,
+              fs,
+              config,
+              allowHostTypeScriptConfigReads: true,
+              analyze,
+            }),
+        );
         return extractAPIRouteHandlers(module);
       } catch (error: unknown) {
+        // Typed, so the handler answers 503 instead of a load failure.
+        if (error instanceof ProjectBuildLimitError) throw error;
         const errorMsg = redactedErrorMessage(error);
         // The reason, not the error: its stack names host-absolute paths.
         logger.error(
@@ -169,11 +178,16 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
       }
 
       try {
-        const source = await buildTranspiledModuleSource(
-          modulePath,
-          projectDir,
-          adapter,
-          config,
+        const source = await getProjectBuildLimiter().run(
+          buildProjectKey(projectDir),
+          ({ analyze }) =>
+            buildTranspiledModuleSource(
+              modulePath,
+              projectDir,
+              adapter,
+              analyze,
+              config,
+            ),
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
@@ -186,6 +200,7 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
           sha256: await computeHash(source),
         });
       } catch (error: unknown) {
+        if (error instanceof ProjectBuildLimitError) throw error;
         const errorMsg = redactedErrorMessage(error);
         logger.error(
           `Failed to prepare isolated API handler ${projectModuleLabel(modulePath, projectDir)}:`,
@@ -203,6 +218,16 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
   );
 }
 
+/**
+ * The project a build counts against. A hosted request names its project; a
+ * single-project server falls back to the project directory.
+ */
+function buildProjectKey(projectDir: string): string {
+  const context = trustedRequestContextAccessor();
+  const projectId = context?.projectId ?? context?.projectSlug;
+  return projectId ? `project:${projectId}` : `dir:${projectDir}`;
+}
+
 async function loadModule(args: {
   modulePath: string;
   projectDir: string;
@@ -210,6 +235,7 @@ async function loadModule(args: {
   fs: FileSystem;
   config?: VeryfrontConfig;
   allowHostTypeScriptConfigReads: boolean;
+  analyze: SourceAnalyzer;
 }): Promise<APIRoute> {
   const {
     modulePath,
@@ -218,6 +244,7 @@ async function loadModule(args: {
     fs,
     config,
     allowHostTypeScriptConfigReads,
+    analyze,
   } = args;
 
   if (modulePath.endsWith(".js")) {
@@ -231,6 +258,7 @@ async function loadModule(args: {
         config,
         undefined,
         allowHostTypeScriptConfigReads,
+        analyze,
       );
     }
     const decoratorOptions = await readProjectTypeScriptDecoratorOptions(
@@ -247,6 +275,7 @@ async function loadModule(args: {
         config,
         decoratorOptions,
         allowHostTypeScriptConfigReads,
+        analyze,
       );
     }
     return loadAndTranspileModule(
@@ -257,6 +286,7 @@ async function loadModule(args: {
       config,
       decoratorOptions,
       allowHostTypeScriptConfigReads,
+      analyze,
     );
   }
 
@@ -270,6 +300,7 @@ async function loadModule(args: {
       config,
       undefined,
       allowHostTypeScriptConfigReads,
+      analyze,
     );
   }
 
@@ -292,6 +323,7 @@ async function loadModule(args: {
         config,
         decoratorOptions,
         allowHostTypeScriptConfigReads,
+        analyze,
       );
     }
 
@@ -301,7 +333,15 @@ async function loadModule(args: {
     // cannot fully constrain must bundle instead, where the HTTP plugin
     // enforces every remote fetch.
     const allowedHosts = await loadSecurityConfig(projectDir, adapter, config);
-    if (!await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts })) {
+    if (
+      !await canDirectImportModuleGraph({
+        modulePath,
+        projectDir,
+        fs,
+        allowedHosts,
+        analyze,
+      })
+    ) {
       return loadAndTranspileModule(
         modulePath,
         projectDir,
@@ -310,6 +350,7 @@ async function loadModule(args: {
         config,
         decoratorOptions,
         allowHostTypeScriptConfigReads,
+        analyze,
       );
     }
 
@@ -335,6 +376,7 @@ async function loadModule(args: {
         config,
         decoratorOptions,
         allowHostTypeScriptConfigReads,
+        analyze,
       );
     }
   }
@@ -350,6 +392,7 @@ async function loadModule(args: {
     config,
     undefined,
     allowHostTypeScriptConfigReads,
+    analyze,
   );
 }
 
@@ -605,8 +648,9 @@ async function canDirectImportModuleGraph(args: {
   projectDir: string;
   fs: FileSystem;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
 }): Promise<boolean> {
-  const { projectDir, fs, allowedHosts } = args;
+  const { projectDir, fs, allowedHosts, analyze } = args;
   const projectRoot = pathHelper.resolve(projectDir);
   const canonicalProjectRoot = await canonicalDirectGraphPath(projectRoot);
   if (canonicalProjectRoot === null) return false;
@@ -628,6 +672,7 @@ async function canDirectImportModuleGraph(args: {
         canonicalProjectRoot,
         fs,
         allowedHosts,
+        analyze,
         importMap,
         pending,
       });
@@ -667,6 +712,7 @@ async function inspectDirectGraphModule(options: {
   canonicalProjectRoot: string;
   fs: FileSystem;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   importMap: DenoImportMap | null;
   pending: string[];
 }): Promise<DirectSpecifierResult> {
@@ -691,6 +737,7 @@ async function inspectDirectGraphModule(options: {
   const scan = await validateHTTPImports(source, allowedHosts, {
     commonJS: mayBeCommonJSDependency(filePath),
     path: projectModuleLabel(filePath, projectRoot),
+    analyze: options.analyze,
   });
   if (scan.hasUnconstrainedDynamicImport || scan.requiresBundling) return "bundle";
 
@@ -1280,12 +1327,13 @@ async function loadValidatedJSModule(
   projectDir: string,
   adapter: RuntimeAdapter,
   fs: FileSystem,
-  config?: VeryfrontConfig,
-  decoratorOptions?: TypeScriptDecoratorOptions,
-  allowHostTypeScriptConfigReads = false,
+  config: VeryfrontConfig | undefined,
+  decoratorOptions: TypeScriptDecoratorOptions | undefined,
+  allowHostTypeScriptConfigReads: boolean,
+  analyze: SourceAnalyzer,
 ): Promise<APIRoute> {
   const allowedHosts = await loadSecurityConfig(projectDir, adapter, config);
-  if (await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts })) {
+  if (await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts, analyze })) {
     return loadJSModule(modulePath, await moduleRevision(fs, modulePath));
   }
   return loadAndTranspileModule(
@@ -1296,6 +1344,7 @@ async function loadValidatedJSModule(
     config,
     decoratorOptions,
     allowHostTypeScriptConfigReads,
+    analyze,
   );
 }
 
@@ -1306,6 +1355,7 @@ function createImportMapPlugin(
   allowedHosts: string[],
   denoImports: DenoImportMap,
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
   config?: VeryfrontConfig,
 ): Plugin {
   // A project's own veryfront config wins over its Deno config for the same
@@ -1423,6 +1473,7 @@ function createImportMapPlugin(
           routeModulePath,
           errorLabel: "file via import map",
           allowedHosts,
+          analyze,
           workerImportMap,
         }),
       );
@@ -1436,6 +1487,7 @@ function createNamespaceOnLoadHandler(options: {
   routeModulePath: string;
   errorLabel: string;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   workerImportMap: DenoImportMap | null;
 }) {
   const {
@@ -1444,6 +1496,7 @@ function createNamespaceOnLoadHandler(options: {
     routeModulePath,
     errorLabel,
     allowedHosts,
+    analyze,
     workerImportMap,
   } = options;
 
@@ -1463,6 +1516,7 @@ function createNamespaceOnLoadHandler(options: {
         const scan = await validateHTTPImports(contents, allowedHosts, {
           commonJS: mayBeCommonJSDependency(filePath),
           path: projectModuleLabel(filePath, projectDir),
+          analyze,
         });
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
@@ -1471,6 +1525,7 @@ function createNamespaceOnLoadHandler(options: {
           modulePath: filePath,
           scan,
           allowedHosts,
+          analyze,
           importMap: workerImportMap,
         });
       }
@@ -1597,6 +1652,7 @@ async function validateBundledLocalWorkerEntries(options: {
   modulePath: string;
   scan: ValidatedModuleScan;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   importMap: DenoImportMap | null;
 }): Promise<void> {
   const {
@@ -1606,6 +1662,7 @@ async function validateBundledLocalWorkerEntries(options: {
     modulePath,
     scan,
     allowedHosts,
+    analyze,
     importMap,
   } = options;
   const visited = new Set<string>();
@@ -1617,6 +1674,7 @@ async function validateBundledLocalWorkerEntries(options: {
       projectDir,
       entryPath: workerPath,
       allowedHosts,
+      analyze,
       importMap,
       visited,
     });
@@ -1637,10 +1695,12 @@ async function validateBundledLocalWorkerGraph(options: {
   projectDir: string;
   entryPath: string;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   importMap: DenoImportMap | null;
   visited: Set<string>;
 }): Promise<void> {
-  const { sourceSnapshot, projectDir, entryPath, allowedHosts, importMap, visited } = options;
+  const { sourceSnapshot, projectDir, entryPath, allowedHosts, analyze, importMap, visited } =
+    options;
   const pending = [entryPath];
 
   while (pending.length > 0) {
@@ -1659,6 +1719,7 @@ async function validateBundledLocalWorkerGraph(options: {
     const scan = await validateHTTPImports(contents, allowedHosts, {
       commonJS: mayBeCommonJSDependency(filePath),
       path: projectModuleLabel(filePath, projectDir),
+      analyze,
     });
     for (const specifier of scan.specifiers) {
       const localTarget = bundledWorkerImportTarget({
@@ -1769,6 +1830,7 @@ function createProjectAliasPlugin(
   routeModulePath: string,
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Plugin {
   const projectRoot = pathHelper.resolve(projectDir);
 
@@ -1802,6 +1864,7 @@ function createProjectAliasPlugin(
           routeModulePath,
           errorLabel: "via project alias",
           allowedHosts,
+          analyze,
           workerImportMap,
         }),
       );
@@ -1816,6 +1879,7 @@ function createAdapterResolvePlugin(
   routeModulePath: string,
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Plugin {
   return {
     name: "vf-adapter-resolve",
@@ -1865,6 +1929,7 @@ function createAdapterResolvePlugin(
           routeModulePath,
           errorLabel: "via adapter",
           allowedHosts,
+          analyze,
           workerImportMap,
         }),
       );
@@ -1905,6 +1970,7 @@ function createProjectBoundaryPlugin(
   routeModulePath: string,
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Plugin {
   return {
     name: "vf-project-boundary",
@@ -1918,6 +1984,7 @@ function createProjectBoundaryPlugin(
             const scan = await validateHTTPImports(source.contents, allowedHosts, {
               commonJS: mayBeCommonJSDependency(source.logicalPath),
               path: projectModuleLabel(source.logicalPath, projectDir),
+              analyze,
             });
             await validateBundledLocalWorkerEntries({
               sourceSnapshot,
@@ -1926,6 +1993,7 @@ function createProjectBoundaryPlugin(
               modulePath: source.logicalPath,
               scan,
               allowedHosts,
+              analyze,
               importMap: workerImportMap,
             });
           }
@@ -2014,14 +2082,16 @@ async function loadAndTranspileModule(
   projectDir: string,
   adapter: RuntimeAdapter,
   fs: FileSystem,
-  config?: VeryfrontConfig,
-  decoratorOptions?: TypeScriptDecoratorOptions,
-  allowHostTypeScriptConfigReads = false,
+  config: VeryfrontConfig | undefined,
+  decoratorOptions: TypeScriptDecoratorOptions | undefined,
+  allowHostTypeScriptConfigReads: boolean,
+  analyze: SourceAnalyzer,
 ): Promise<APIRoute> {
   const source = await buildTranspiledModuleSource(
     modulePath,
     projectDir,
     adapter,
+    analyze,
     config,
     decoratorOptions,
     allowHostTypeScriptConfigReads,
@@ -2037,6 +2107,7 @@ function buildTranspiledModuleSource(
   modulePath: string,
   projectDir: string,
   adapter: RuntimeAdapter,
+  analyze: SourceAnalyzer,
   config?: VeryfrontConfig,
   resolvedDecoratorOptions?: TypeScriptDecoratorOptions,
   allowHostTypeScriptConfigReads = false,
@@ -2068,6 +2139,7 @@ function buildTranspiledModuleSource(
       const sourceScan = await validateHTTPImports(source, allowedHosts, {
         commonJS: mayBeCommonJSDependency(resolvedPath),
         path: projectModuleLabel(resolvedPath, projectDir),
+        analyze,
       });
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
@@ -2076,6 +2148,7 @@ function buildTranspiledModuleSource(
         modulePath: resolvedPath,
         scan: sourceScan,
         allowedHosts,
+        analyze,
         importMap: workerImportMap,
       });
 
@@ -2207,6 +2280,7 @@ function buildTranspiledModuleSource(
             allowedHosts,
             denoImports,
             workerImportMap,
+            analyze,
             config,
           ),
           createProjectAliasPlugin(
@@ -2215,6 +2289,7 @@ function buildTranspiledModuleSource(
             resolvedPath,
             allowedHosts,
             workerImportMap,
+            analyze,
           ),
           createAdapterResolvePlugin(
             sourceSnapshot,
@@ -2222,9 +2297,11 @@ function buildTranspiledModuleSource(
             resolvedPath,
             allowedHosts,
             workerImportMap,
+            analyze,
           ),
           createHTTPPlugin({
             allowedHosts,
+            analyze,
             projectDir,
             resolveImportMetaSpecifier: (specifier, referrer) =>
               resolveBundledImportMetaSpecifier(specifier, referrer, denoImports),
@@ -2235,6 +2312,7 @@ function buildTranspiledModuleSource(
             resolvedPath,
             allowedHosts,
             workerImportMap,
+            analyze,
           ),
         ],
         // Only the opt-in decorator transform needs a working directory: adding

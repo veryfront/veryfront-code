@@ -13,7 +13,7 @@
 
 import { build, emptyDir } from "#dnt";
 import { normalizeBrowserPackage } from "./browser-package.ts";
-import { finalizeNpmWorkerEntrypoints, NPM_WORKER_ENTRYPOINT } from "./npm-worker-entrypoints.ts";
+import { finalizeNpmWorkerEntrypoints, NPM_WORKER_ENTRYPOINTS } from "./npm-worker-entrypoints.ts";
 import { STANDARD_ROOT_NPM_EXTENSION_DIRECTORIES } from "#veryfront/extensions/first-party-defaults.ts";
 import { PUBLISHED_RUNTIME_HELPERS } from "../../src/platform/compat/published-runtime-helpers.ts";
 import {
@@ -92,7 +92,7 @@ const reactRange = npmDependencyRange(
 );
 
 await build({
-	entryPoints: [...entryPoints, NPM_WORKER_ENTRYPOINT],
+	entryPoints: [...entryPoints, ...NPM_WORKER_ENTRYPOINTS],
 	outDir: "./npm",
 
 	// Don't run tests during build (they're Deno-specific)

@@ -5,6 +5,7 @@ import { getConfig } from "#veryfront/config";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import {
   createError,
+  createErrorResponse,
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
   toError,
@@ -16,6 +17,7 @@ import { type APIContext } from "./context-builder.ts";
 import { ApiRouteMatcher, type RouteMatch } from "./api-route-matcher.ts";
 import type { APIRoute } from "./module-loader/types.ts";
 import { loadHandlerModule, prepareHandlerModule } from "./module-loader/loader.ts";
+import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
 import {
   resolveStaticRouteMethods as resolveStaticRouteMethodsFromSource,
   resolveStaticRouteOptionsCapability,
@@ -165,6 +167,8 @@ export type APIHandler = (ctx: APIContext) => Promise<Response> | Response;
 interface LoadAttempt {
   route: LoadedRoute | null;
   errorMessage: string | null;
+  /** The project's build limits refused or stopped the build. */
+  limitError?: ProjectBuildLimitError;
 }
 
 type LoadedRoute =
@@ -174,6 +178,10 @@ type LoadedRoute =
 export class APIRouteHandler {
   private router = new ApiRouteMatcher();
   private routeCache = new LRUCache<string, LoadedRoute>({ maxEntries: HANDLER_CACHE_MAX_ENTRIES });
+  /** One load per route at a time: concurrent requests share the build. */
+  private inflightLoads = new Map<string, Promise<LoadAttempt>>();
+  /** Bumped by clearCache, so a load started before it cannot repopulate the cache. */
+  private cacheGeneration = 0;
   private readonly applicationAuth = createApplicationAuthRequestHandler();
   private readonly httpAuth = new AuthHandler();
   private executionScopeId = crypto.randomUUID();
@@ -469,7 +477,21 @@ export class APIRouteHandler {
           }) ?? unservable;
         }
 
-        const { route, errorMessage } = await this.loadRoute(match, useHostRealm);
+        const { route, errorMessage, limitError } = await this.loadRoute(match, useHostRealm);
+        if (limitError) {
+          logger.warn("API route build refused by its project's build limits", {
+            pathname,
+            reason: limitError.message,
+          });
+          const overloaded = createErrorResponse(limitError);
+          overloaded.headers.set("cache-control", "no-store");
+          overloaded.headers.set("retry-after", "5");
+          return await applyCORSHeaders({
+            request,
+            response: overloaded,
+            config: this.corsConfig ?? undefined,
+          }) ?? overloaded;
+        }
         if (!route) {
           const msg = errorMessage ?? "Handler not found";
 
@@ -592,8 +614,25 @@ export class APIRouteHandler {
   }
 
   private loadRoute(match: RouteMatch, useHostRealm: boolean): Promise<LoadAttempt> {
+    const cacheKey = `${useHostRealm ? "host" : "isolated"}:${match.route.page}`;
+    const inflight = this.inflightLoads.get(cacheKey);
+    if (inflight) return inflight;
+
+    const attempt = this.loadRouteOnce(match, useHostRealm, cacheKey, this.cacheGeneration)
+      .finally(() => {
+        if (this.inflightLoads.get(cacheKey) === attempt) this.inflightLoads.delete(cacheKey);
+      });
+    this.inflightLoads.set(cacheKey, attempt);
+    return attempt;
+  }
+
+  private loadRouteOnce(
+    match: RouteMatch,
+    useHostRealm: boolean,
+    cacheKey: string,
+    generation: number,
+  ): Promise<LoadAttempt> {
     const modulePath = match.route.page;
-    const cacheKey = `${useHostRealm ? "host" : "isolated"}:${modulePath}`;
 
     return withSpan(
       "api.loadRoute",
@@ -614,7 +653,7 @@ export class APIRouteHandler {
               config: this.config ?? undefined,
             });
             const prepared: LoadedRoute = Object.freeze({ kind: "isolated", module });
-            this.routeCache.set(cacheKey, prepared);
+            if (generation === this.cacheGeneration) this.routeCache.set(cacheKey, prepared);
             return { route: prepared, errorMessage: null };
           }
 
@@ -632,11 +671,16 @@ export class APIRouteHandler {
           const usable = handler && Object.keys(handler).length > 0
             ? Object.freeze({ kind: "host", handler }) satisfies LoadedRoute
             : null;
-          if (usable) this.routeCache.set(cacheKey, usable);
+          if (usable && generation === this.cacheGeneration) {
+            this.routeCache.set(cacheKey, usable);
+          }
 
           return { route: usable, errorMessage: null };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
+          if (error instanceof ProjectBuildLimitError) {
+            return { route: null, errorMessage: msg, limitError: error };
+          }
           logger.error(`[API] Failed to load handler for ${modulePath}: ${msg}`);
           return { route: null, errorMessage: msg };
         }
@@ -759,6 +803,8 @@ export class APIRouteHandler {
     const previousScopeId = this.executionScopeId;
     this.executionScopeId = crypto.randomUUID();
     evictWorkerScopeIfPresent(previousScopeId);
+    this.cacheGeneration++;
+    this.inflightLoads.clear();
     this.routeCache.clear();
     this.router.clearCache();
   }

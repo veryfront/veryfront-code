@@ -13,6 +13,7 @@ import { createError, toError } from "#veryfront/errors";
 import {
   analyzeSourceCapabilities,
   describeSourceParseFailure,
+  type SourceCapabilityAnalysis,
   type SourceLocation,
   type SourceParseOptions,
   type WorkerUrlClassification,
@@ -182,9 +183,21 @@ export interface LocalWorkerSpecifier {
 }
 
 /** Options for {@linkcode validateHTTPImports}. */
+/** Runs the capability analysis, possibly off the calling thread. */
+export type SourceAnalyzer = (
+  source: string,
+  options: SourceParseOptions,
+) => Promise<SourceCapabilityAnalysis | null>;
+
 export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */
   readonly path?: string;
+  /**
+   * Where the analysis runs. A server build passes its project-scoped worker
+   * analyzer so the analysis cannot block the request event loop. Defaults to
+   * analyzing in-process.
+   */
+  readonly analyze?: SourceAnalyzer;
 }
 
 const GENERIC_DYNAMIC_CODE_MESSAGE =
@@ -219,7 +232,10 @@ export async function validateHTTPImports(
   allowedHosts: string[],
   options: HTTPImportValidationOptions = {},
 ): Promise<ValidatedModuleScan> {
-  const analysis = await analyzeSourceCapabilities(source, options);
+  const parseOptions: SourceParseOptions = options.commonJS === undefined
+    ? {}
+    : { commonJS: options.commonJS };
+  const analysis = await (options.analyze ?? analyzeSourceCapabilities)(source, parseOptions);
   if (analysis === null) {
     const failure = await describeSourceParseFailure();
     throw toError(
