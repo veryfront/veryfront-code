@@ -1,7 +1,13 @@
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CacheManager } from "./data-fetching-cache.ts";
-import type { ServerDataFetcher, ServerDataFetchOptions } from "./server-data-fetcher.ts";
+import type {
+  IsolatedModuleDataFetchOptions,
+  IsolatedModuleDataResult,
+  ServerDataFetcher,
+  ServerDataFetchOptions,
+} from "./server-data-fetcher.ts";
+import type { DataFunctionSelection } from "#veryfront/security/sandbox/worker-types.ts";
 import { StaticDataFetcher } from "./static-data-fetcher.ts";
 import { StaticPathsFetcher } from "./static-paths-fetcher.ts";
 import type { DataContext, DataResult, PageWithData, StaticPathsResult } from "./types.ts";
@@ -23,6 +29,19 @@ export interface FetchDataOptions {
   workerScope?: string;
   /** Immutable release or source-snapshot identity for reusable workers. */
   sourceGeneration?: string;
+}
+
+/**
+ * The data function selection `fetchData` makes from a module's exports,
+ * expressed so a project worker can make it without the host importing the
+ * module.
+ */
+export function selectDataFunctionFor(
+  mode: "development" | "production",
+  staticDataOnly = false,
+): DataFunctionSelection {
+  if (staticDataOnly) return "static-only";
+  return mode === "development" ? "server-preferred" : "static-preferred";
 }
 
 export class DataFetcher {
@@ -90,6 +109,21 @@ export class DataFetcher {
         "data.pathname": context.url?.pathname ?? "unknown",
       },
     );
+  }
+
+  /**
+   * Fetch a module's data entirely inside its project worker: the module is
+   * imported there, not here, and the worker picks the data function.
+   */
+  async fetchModuleDataIsolated(
+    context: DataContext,
+    options: IsolatedModuleDataFetchOptions,
+  ): Promise<IsolatedModuleDataResult> {
+    if (this.serverFetcher === undefined) {
+      const { ServerDataFetcher } = await import("./server-data-fetcher.ts");
+      this.serverFetcher = new ServerDataFetcher();
+    }
+    return await this.serverFetcher.fetchIsolatedModule(context, options);
   }
 
   getStaticPaths(pageModule: PageWithData): Promise<StaticPathsResult | null> {

@@ -455,7 +455,11 @@ function expectedResponseTypes(request: WorkerRequest): readonly string[] {
     case "inspect-api-route-methods":
       return ["api-route-methods", "prepared-module-capacity", "error"];
     case "fetch-data":
-      return ["data-result", "error"];
+      // A prepared page module can hit the same retained-module capacity as a
+      // prepared API route; the legacy path-import shape never can.
+      return request.module === undefined
+        ? ["data-result", "error"]
+        : ["data-result", "prepared-module-capacity", "error"];
     case "render-ssr":
       return ["ssr-wire-result", "ssr-wire-error", "ssr-output-limit"];
     default:

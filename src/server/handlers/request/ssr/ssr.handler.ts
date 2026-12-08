@@ -54,6 +54,10 @@ import {
 } from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import {
+  isHostPageRenderingRefused,
+  SSR_ISOLATION_UNAVAILABLE_DETAIL,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { appendDataResponseMetadata } from "#veryfront/data/response-metadata.ts";
 import {
   ensurePreviewDocumentSourceSnapshot,
@@ -111,12 +115,16 @@ export class SSRHandler extends BaseHandler {
       return Promise.resolve(this.continue());
     }
 
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    // Isolated SSR is checked first: with it requested, no fallback (custom
+    // 404 or error page) may render project code on the host either.
+    const ssrIsolationRefused = isHostPageRenderingRefused();
+    if (ssrIsolationRefused || requiresIsolatedProjectRuntime(ctx)) {
       const problem = createErrorResponseFromDefinition(
         PROJECT_EXECUTION_UNAVAILABLE,
         {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for server rendering",
+          detail: ssrIsolationRefused
+            ? SSR_ISOLATION_UNAVAILABLE_DETAIL
+            : "Shared runtimes require a dedicated isolated project runtime for server rendering",
           instance: pathname,
         },
       );

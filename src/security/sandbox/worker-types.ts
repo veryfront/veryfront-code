@@ -181,10 +181,37 @@ export interface InspectApiRouteMethodsRequest {
   projectEnv?: Record<string, string>;
 }
 
+/**
+ * Which data function a worker-side data fetch may call.
+ *
+ * Mirrors the host's selection in `data/data-fetcher.ts`, which needs the
+ * module's exports and so cannot run on the host when the module itself must
+ * stay out of the host realm.
+ */
+export type DataFunctionSelection =
+  | "server-preferred"
+  | "static-preferred"
+  | "static-only";
+
+/** The data function a worker-side data fetch actually called. */
+export type DataFunctionKind = "server" | "static" | "none";
+
 export interface FetchDataRequest {
   type: "fetch-data";
   id: string;
+  /**
+   * Logical module identity. Imported from disk only when `module` is absent
+   * (the legacy wire shape); never imported when `module` is supplied.
+   */
   modulePath: string;
+  /**
+   * Host-prepared module source. When present the worker evaluates this
+   * content-addressed source instead of importing `modulePath`, so the module
+   * graph is built without being evaluated in the host realm.
+   */
+  module?: PreparedWorkerModule;
+  /** Omitted is the legacy shape: call `getServerData` only. */
+  select?: DataFunctionSelection;
   context: SerializedDataContext;
   /** Exact source-owned integration policy for this project execution. */
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
@@ -320,6 +347,8 @@ export interface WorkerDataResultResponse {
   type: "data-result";
   id: string;
   result: SerializedDataResult;
+  /** Which data function ran; present when the request carried `select`. */
+  fetcher?: DataFunctionKind;
 }
 
 export interface WorkerErrorResponse {

@@ -60,6 +60,14 @@ import type { LayoutOrchestrator } from "./layout.ts";
 import type { SSROrchestrator } from "./ssr-orchestrator.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./types.ts";
 import { DataFetcher, type FetchDataOptions } from "#veryfront/data/index.ts";
+import { selectDataFunctionFor } from "#veryfront/data/data-fetcher.ts";
+import {
+  isDataIsolationEnabled,
+  isSSRIsolationEnabled,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
+import { assertHostPageRenderingAllowed } from "../ssr-isolation-gate.ts";
 import type {
   DataContext,
   DataResponseMetadata,
@@ -210,6 +218,19 @@ interface DataWorkerIdentity {
 }
 
 const PRE_RESOLVED_DATA = Symbol("veryfront.preResolvedData");
+
+/** Bound on prepared page/layout module sources kept per pipeline. */
+const MAX_PREPARED_DATA_MODULES = 256;
+
+/**
+ * Whether page and layout data functions must run in the project worker.
+ *
+ * Isolated SSR implies isolated data: fetching data on the host would import
+ * the very module SSR isolation keeps out of the host realm.
+ */
+function isIsolatedDataPath(): boolean {
+  return isDataIsolationEnabled() || isSSRIsolationEnabled();
+}
 
 type InternalRenderOptions = RenderOptions & {
   [PRE_RESOLVED_DATA]?: DataResolutionResult;
@@ -373,6 +394,8 @@ export class RenderPipeline {
   private readonly config: RenderPipelineConfig;
   private readonly dataFetcher: DataFetcher;
   private readonly moduleLoaderConfig: ModuleLoaderConfig;
+  /** Prepared (built, never host-evaluated) data module sources. */
+  private readonly preparedDataModules = new Map<string, Promise<PreparedWorkerModule>>();
 
   constructor(config: RenderPipelineConfig) {
     this.config = config;
@@ -510,6 +533,46 @@ export class RenderPipeline {
   clearModuleCache(): void {
     this.moduleLoaderConfig.moduleCache.clear();
     this.moduleLoaderConfig.esmCache.clear();
+    this.preparedDataModules.clear();
+  }
+
+  /**
+   * Build a page or layout module for its project worker without evaluating
+   * it here. Production builds are reused until the module cache is cleared,
+   * exactly like host-loaded modules; development rebuilds every request so
+   * an edit is never served stale.
+   */
+  private prepareDataModule(
+    modulePath: string,
+    options: RenderOptions | undefined,
+  ): Promise<PreparedWorkerModule> {
+    const prepare = () =>
+      prepareDataModule({
+        projectDir: this.config.projectDir,
+        modulePath,
+        adapter: this.config.adapter,
+        config: this.config.config,
+      });
+    if (this.config.mode === "development") return prepare();
+
+    const key = JSON.stringify([
+      options?.projectId ?? this.config.projectId ?? null,
+      options?.contentSourceId ?? this.config.contentSourceId ?? null,
+      options?.releaseId ?? null,
+      modulePath,
+    ]);
+    const cached = this.preparedDataModules.get(key);
+    if (cached) return cached;
+    if (this.preparedDataModules.size >= MAX_PREPARED_DATA_MODULES) {
+      const oldest = this.preparedDataModules.keys().next().value;
+      if (oldest !== undefined) this.preparedDataModules.delete(oldest);
+    }
+    const pending = prepare();
+    this.preparedDataModules.set(key, pending);
+    pending.catch(() => {
+      if (this.preparedDataModules.get(key) === pending) this.preparedDataModules.delete(key);
+    });
+    return pending;
   }
 
   private loadModule(
@@ -687,6 +750,21 @@ export class RenderPipeline {
       return { params, pageProps, layoutProps };
     }
 
+    if (isIsolatedDataPath()) {
+      const dataResults = await this.fetchIsolatedModuleData(
+        modulesToLoad,
+        dataContext,
+        options,
+      );
+      const responseMetadata = this.applyFetchedDataResults(
+        slug,
+        dataResults,
+        pageProps,
+        layoutProps,
+      );
+      return { params, pageProps, layoutProps, ...responseMetadata };
+    }
+
     const loadedModules = await profilePhase(
       "render.load_modules",
       () =>
@@ -761,6 +839,87 @@ export class RenderPipeline {
     );
 
     return { params, pageProps, layoutProps, ...responseMetadata };
+  }
+
+  /**
+   * Run every page and layout data function in the project worker.
+   *
+   * Nothing is imported on the host: each module is built, sent to the
+   * worker, and the worker reports which data function (if any) it ran. The
+   * modules run one after another because a project worker serves one request
+   * at a time, and they share one `DATA_FETCH_TIMEOUT_MS` budget, the same
+   * deadline the host path applies, enforced by terminating the worker.
+   */
+  private async fetchIsolatedModuleData(
+    modulesToLoad: ReadonlyArray<{ type: "page" | "layout"; id: string; path: string }>,
+    dataContext: DataContext,
+    options: RenderOptions,
+  ): Promise<FetchedDataResult[]> {
+    const identity = await this.resolveIsolatedDataWorkerIdentity(options);
+    const select = selectDataFunctionFor(this.config.mode, options.staticDataOnly === true);
+    const deadline = performance.now() + DATA_FETCH_TIMEOUT_MS;
+
+    return await profilePhase(
+      "render.fetch_data",
+      () =>
+        withSpan(
+          SpanNames.RENDER_FETCH_DATA,
+          async () => {
+            const results: FetchedDataResult[] = [];
+            for (const job of modulesToLoad) {
+              throwIfAborted(options.abortSignal);
+              const remainingMs = Math.max(1, Math.round(deadline - performance.now()));
+              try {
+                const { result, fetcher } = await this.dataFetcher.fetchModuleDataIsolated(
+                  dataContext,
+                  {
+                    modulePath: job.path,
+                    projectDir: this.config.projectDir,
+                    select,
+                    prepareModule: () => this.prepareDataModule(job.path, options),
+                    timeoutMs: remainingMs,
+                    ...identity,
+                  },
+                );
+                if (fetcher === "none") continue;
+                results.push({ type: job.type, id: job.id, result, error: null });
+              } catch (error) {
+                results.push({ type: job.type, id: job.id, result: null, error: error as Error });
+                // A failed module decides the render; later modules would
+                // only spend the project's budget on a page that cannot be
+                // served.
+                break;
+              }
+            }
+            return results;
+          },
+          { "render.data_job_count": modulesToLoad.length, "render.data_isolated": true },
+        ),
+    );
+  }
+
+  /**
+   * Worker identity for prepared data modules.
+   *
+   * A prepared module is content-addressed inside the worker, so one worker
+   * per project (and per immutable env/policy context, which the fetcher adds)
+   * can serve successive source versions without importing a stale graph.
+   */
+  private async resolveIsolatedDataWorkerIdentity(
+    options: RenderOptions,
+  ): Promise<DataWorkerIdentity> {
+    const base = await this.resolveDataWorkerIdentity(options);
+    if (base.workerScope !== undefined) return base;
+    return {
+      ...base,
+      workerScope: this.config.projectId ?? this.config.projectDir,
+      sourceGeneration: JSON.stringify({
+        prepared: true,
+        releaseId: options.releaseId ?? null,
+        contentSourceId: options.contentSourceId ?? this.config.contentSourceId ?? null,
+        environment: options.environment ?? null,
+      }),
+    };
   }
 
   /**
@@ -1178,6 +1337,8 @@ export class RenderPipeline {
   }
 
   async renderPage(slug: string, options?: RenderOptions): Promise<RenderResult> {
+    // Before any page module is resolved, loaded or rendered on the host.
+    assertHostPageRenderingAllowed();
     const reactPeers = (!isNode && !isBun) || getRuntimeModuleLoader(this.config.adapter)
       ? undefined
       : options?.reactPeers ?? captureLocalReactPeers();
@@ -1302,6 +1463,7 @@ export class RenderPipeline {
 
   /** Resolve page data for SPA client-side navigation without rendering HTML. */
   async resolvePageData(slug: string, options?: RenderOptions): Promise<PageDataResponse> {
+    assertHostPageRenderingAllowed();
     setupSSRGlobals();
     const dependencyPinningSource = options?.dependencyPinningSource ??
       this.getDependencyPinningSource();

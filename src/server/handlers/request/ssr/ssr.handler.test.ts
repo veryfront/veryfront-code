@@ -27,6 +27,7 @@ import {
   __trackedRequestIdsForTests,
 } from "#veryfront/utils/perf-timer.ts";
 import { __injectDepsForTests as injectMemoryPressureDeps } from "#veryfront/server/shared/renderer/memory/pressure.ts";
+import { __setHostPageRenderingRefusedForTests } from "#veryfront/rendering/ssr-isolation-gate.ts";
 
 describe("server/handlers/request/ssr/ssr.handler", () => {
   describe("SSRHandler metadata", () => {
@@ -885,6 +886,38 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
         "https://veryfront.com/docs/code/guides/errors#project-execution-unavailable",
       );
       assertEquals(renderCalls, 0);
+    });
+
+    it("refuses page rendering with a typed 503 while SSR isolation is requested", async () => {
+      // Isolated SSR is not available yet, so the flag must never leave a
+      // project page rendering on the host: not the page, and not a project
+      // 404 or error page fallback.
+      __setHostPageRenderingRefusedForTests(true);
+      try {
+        let renderCalls = 0;
+        const handler = new SSRHandler(createMockSSRService({
+          renderPage: () => {
+            renderCalls++;
+            throw new Error("isolated SSR reached the host renderer");
+          },
+        }));
+        const result = await handler.handle(
+          new Request("http://localhost/private-page"),
+          makeCtx({ isLocalProject: true }),
+        );
+
+        assertEquals(result.response?.status, 503);
+        assertEquals(result.response?.headers.get("cache-control"), "no-store");
+        const problem = await result.response?.json() as { type?: string; detail?: string };
+        assertEquals(
+          problem.type,
+          "https://veryfront.com/docs/code/guides/errors#project-execution-unavailable",
+        );
+        assertStringIncludes(problem.detail ?? "", "WORKER_ISOLATION_SSR");
+        assertEquals(renderCalls, 0);
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
     });
 
     it("renders once the host grants execution", async () => {

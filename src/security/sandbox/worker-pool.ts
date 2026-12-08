@@ -351,7 +351,8 @@ function captureIsolatedSsrRendererAdmission(value: unknown): IsolatedSsrRendere
 function isPreparedApiRequest(request: WorkerRequest): boolean {
   return request.type === "execute-app-route" ||
     request.type === "execute-pages-route" ||
-    request.type === "inspect-api-route-methods";
+    request.type === "inspect-api-route-methods" ||
+    (request.type === "fetch-data" && request.module !== undefined);
 }
 
 export class WorkerPool {
@@ -1352,6 +1353,15 @@ function resolveFlags(): void {
       workerIsolationSsr: _ssrIsolation,
       apiPreparationSupported: preparationSupported,
     });
+  }
+
+  if (_ssrIsolation) {
+    // Say at startup what the flag does today, so nobody reads it as
+    // "pages render in workers": data runs isolated, page renders are refused.
+    logger.error(
+      "WORKER_ISOLATION_SSR is set: page data runs in project workers and every project page render fails closed with 503, because page rendering in a project worker is not available yet",
+      { flag: "WORKER_ISOLATION_SSR", requested: true, effective: true },
+    );
   }
 
   if (apiRequested && !preparationSupported) {

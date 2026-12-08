@@ -751,6 +751,38 @@ describe("ServerDataFetcher", () => {
       assertEquals(result.props, { ok: true });
     });
 
+    it("keeps one project's failures out of another project's circuit breaker", async () => {
+      // The application request carries no routing headers, so only the
+      // host-owned project scope can tell two projects apart.
+      const fetcher = new ServerDataFetcher();
+      const run = crypto.randomUUID();
+      const failingPage: PageWithData = {
+        default: () => null,
+        getServerData: () => {
+          throw new Error("intentional failure in project a");
+        },
+      };
+      const okPage: PageWithData = {
+        default: () => null,
+        getServerData: () => ({ props: { ok: true } }),
+      };
+
+      for (let i = 0; i < 5; i++) {
+        await assertRejects(() =>
+          fetcher.fetch(failingPage, createContext(), {
+            workerScope: `project-a-${run}`,
+            sourceGeneration: "g",
+          })
+        );
+      }
+
+      const result = await fetcher.fetch(okPage, createContext(), {
+        workerScope: `project-b-${run}`,
+        sourceGeneration: "g",
+      });
+      assertEquals(result.props, { ok: true });
+    });
+
     // Worker isolation is the configuration operators are told to use for
     // untrusted project code, so the in-process path alone is not enough. A
     // control result thrown inside the worker is a plain object, and the worker
