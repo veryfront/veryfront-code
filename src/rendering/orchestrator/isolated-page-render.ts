@@ -205,6 +205,45 @@ function pageRenderContext(input: IsolatedPageRenderInput): IsolatedPageRenderCo
 }
 
 /**
+ * The 503 for a module build that refused an import isolated rendering
+ * cannot link yet, naming it; `undefined` for any other failure.
+ */
+function unsupportedImportRefusal(error: unknown): Error | undefined {
+  const message = error instanceof Error ? error.message : String(error);
+  const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
+  if (unsupported === -1) return undefined;
+  // "Isolated page rendering does not support <what> yet": name <what>.
+  const feature = message.slice(unsupported + UNSUPPORTED_RENDER_IMPORT_PREFIX.length)
+    .replace(/ yet[\s\S]*$/, "").trim();
+  return isolatedRenderUnsupported(feature);
+}
+
+/**
+ * Run a render request; when the worker reports it is full of retained
+ * modules, by rejecting or with an error response, replace it and run the
+ * request once more.
+ */
+async function executeWithCapacityRetry<R extends { type: string; error?: { message: string } }>(
+  execute: () => Promise<R>,
+  isCapacityFailure: (message: unknown) => boolean,
+  replaceWorker: () => void,
+): Promise<R> {
+  let response: R;
+  try {
+    response = await execute();
+  } catch (error) {
+    if (!(error instanceof Error) || !isCapacityFailure(error.message)) throw error;
+    replaceWorker();
+    return execute();
+  }
+  if (response.type === "error" && isCapacityFailure(response.error?.message)) {
+    replaceWorker();
+    return execute();
+  }
+  return response;
+}
+
+/**
  * Render the page in its project worker and assemble the document on the host.
  */
 export function renderPageInProjectWorker(
@@ -244,13 +283,7 @@ export function renderPageInProjectWorker(
     try {
       prepared = await withinBudget(prepare(input.pageInfo.entity.path, layoutPaths));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
-      if (unsupported === -1) throw error;
-      // "Isolated page rendering does not support <what> yet": name <what>.
-      const feature = message.slice(unsupported + UNSUPPORTED_RENDER_IMPORT_PREFIX.length)
-        .replace(/ yet[\s\S]*$/, "").trim();
-      throw isolatedRenderUnsupported(feature);
+      throw unsupportedImportRefusal(error) ?? error;
     }
     throwIfAborted(signal);
 
@@ -314,19 +347,11 @@ export function renderPageInProjectWorker(
       message.includes(PREPARED_MODULE_CAPACITY_MESSAGE);
     let response;
     try {
-      try {
-        response = await execute();
-      } catch (error) {
-        if (!(error instanceof Error) || !isCapacityFailure(error.message)) throw error;
-        response = undefined;
-      }
-      if (
-        response === undefined ||
-        (response.type === "error" && isCapacityFailure(response.error.message))
-      ) {
-        pool.evictWorker(admission.workerId);
-        response = await execute();
-      }
+      response = await executeWithCapacityRetry(
+        execute,
+        isCapacityFailure,
+        () => pool.evictWorker(admission.workerId),
+      );
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
