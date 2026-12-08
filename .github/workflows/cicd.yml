@@ -36,7 +36,7 @@ jobs:
   # CD: Reuse the tested merge-queue run (main only)
   # The merge queue tests the exact commit that lands on main. When its run
   # of this workflow succeeded and its artifacts still exist, main skips the
-  # tests, keeps the Sonar gate on the queue's coverage, and publishes the
+  # tests, re-checks the merged coverage report from the queue's coverage, and publishes the
   # queue's npm artifact under the queue run's RC number. Otherwise main runs
   # the full pipeline. The release-number artifact keeps RC numbers in landing
   # order across main runs (see scripts/ci/tested-merge-queue-run.ts).
@@ -267,6 +267,34 @@ jobs:
       - name: Run Runs fixture generator regression tests
         if: ${{ matrix.check == 'typecheck' }}
         run: deno task test:file scripts/generate-runs-fixtures.test.ts
+
+  # Static-analysis gate: oxlint, radarlint-js, actionlint, zizmor, shellcheck
+  # and gitleaks through the pinned .qlty/qlty.toml. It fails only on issues in
+  # lines this change adds or edits, so findings already on main never block a
+  # merge. It is read-only and needs no secrets. The merge queue checks the
+  # queued commit against the main it lands on.
+  qlty-check:
+    name: qlty check
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # qlty diffs against the base commit to find the changed lines.
+          fetch-depth: 0
+      - name: Install qlty
+        run: scripts/ci/install-qlty.sh
+      - name: Check changed lines
+        env:
+          UPSTREAM: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
+          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check --summary
 
   # ============================================
   # CI: Tests
@@ -646,9 +674,7 @@ jobs:
           name: unit
           fail_ci_if_error: false
 
-  # Merges every coverage report into the one LCOV file Sonar reads. Merging
-  # runs repository code (`deno task coverage:ci:merge`), so it happens here,
-  # in a job with no secrets, and hands the scan job only the finished report.
+  # Current-source coverage producers for the merged coverage report below.
   # These producers run checked-out source, not the public pool's main definition.
   source-coverage-context-ownership:
     name: Source coverage (context-ownership)
@@ -814,10 +840,13 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  sonar-coverage:
+  # Merges every coverage report (unit shards, native executor, integration
+  # client and the current-source producers) into one LCOV file, after checking
+  # that each current-source receipt belongs to this run and attempt.
+  merged-coverage:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
-    name: Sonar coverage report
+    name: merged coverage report
     needs: [
       tested-run,
       version-check,
@@ -831,7 +860,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-    steps: &sonar-coverage-steps
+    steps: &merged-coverage-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -869,7 +898,7 @@ jobs:
           deno run --config=scripts/test.deno.json --no-npm --allow-read --allow-write
           --allow-env=GITHUB_SHA,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT
           scripts/ci/source-coverage-artifacts.ts select source-coverage-receipts coverage-profiles
-      - name: Merge coverage reports for SonarQube
+      - name: Merge every coverage report
         run: |
           deno task coverage:ci:merge -- --threshold=0 \
             coverage-profiles/coverage-shard-* \
@@ -877,212 +906,31 @@ jobs:
             coverage-profiles/coverage-integration-client \
             coverage-profiles/coverage-context-ownership \
             coverage-profiles/coverage-connected-local
-      - name: Upload merged Sonar coverage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-sonar
-          path: coverage/lcov.info
-          retention-days: 1
 
-  sonar-coverage-main:
+  merged-coverage-main:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
-    name: Reused main Sonar coverage report
+    name: Reused main merged coverage report
     needs: [tested-run, version-check, source-coverage-context-ownership, source-coverage-connected-local]
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.source-coverage-context-ownership.result == 'success' && needs.source-coverage-connected-local.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       actions: read
       contents: read
-    steps: *sonar-coverage-steps
+    steps: *merged-coverage-steps
 
-  # Automatic Analysis runs on Sonar's servers and cannot see coverage, which is
-  # only produced where the tests run. This job holds SONAR_TOKEN, so it runs no
-  # repository code: it downloads the merged report from `sonar-coverage` and
-  # calls the scan action.
-  #
-  # Skipped for forks and for Dependabot: both reach the scan without SONAR_TOKEN
-  # (Dependabot branches live in this repository, but Actions secrets are not
-  # exposed to Dependabot-triggered runs), and an empty token fails the scan.
-  # The scan waits up to 20 minutes for SonarCloud's server-side Quality Gate
-  # before this required job succeeds; the remaining 8 minutes cover checkout,
-  # the report download and analysis upload. Main scans now exceed 28 minutes.
-  # Main gets two bounded 38-minute attempts plus cleanup/setup. PR/queue
-  # attempts retain 27 minutes inside the existing 28-minute job budget.
-  # Only the existing explicit server-error cases may retry.
-  sonar:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 85 || 28 }}
-    name: SonarQube Cloud scan
-    needs: [sonar-coverage, tested-run, version-check]
-    if: ${{ !cancelled() && (needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false') && needs.sonar-coverage.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
-    permissions:
-      contents: read
-    steps: &sonar-scan-steps
-      - name: Record the monotonic Sonar job deadline
-        id: sonar-clock
-        shell: bash
-        env:
-          SONAR_EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          read -r uptime _ < /proc/uptime
-          job_started=${uptime%%.*}
-          case "$SONAR_EVENT_NAME" in
-            push|workflow_dispatch) job_seconds=$((85 * 60)) ;;
-            *) job_seconds=$((28 * 60)) ;;
-          esac
-          # Leave one minute for the gate fold, action post steps and job cleanup.
-          echo "deadline=$((job_started + job_seconds - 60))" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # Sonar reads git history for new-code and blame.
-          fetch-depth: 0
-      - name: Download merged Sonar coverage
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: coverage-sonar
-          path: coverage
-      - name: Set up Node for the pinned Sonar action
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      - name: Fetch the pinned official Sonar action outside the scan workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          action_dir="$RUNNER_TEMP/sonarqube-scan-action"
-          action_ref=SonarSource/sonarqube-scan-action@22918119ff8e1ca75a623e15c8296b6ea4fbe28f # v8.2.1
-          action_repository="${action_ref%@*}"
-          action_sha="${action_ref##*@}"
-          git init "$action_dir"
-          git -C "$action_dir" fetch --depth=1 "https://github.com/$action_repository.git" "$action_sha"
-          test "$(git -C "$action_dir" rev-parse FETCH_HEAD)" = "$action_sha"
-          git -C "$action_dir" checkout --detach FETCH_HEAD
-      - name: Scan with one Sonar server-error retry
-        id: sonar-scan
-        shell: bash
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_JOB_DEADLINE: ${{ steps.sonar-clock.outputs.deadline }}
-          SONAR_EVENT_NAME: ${{ github.event_name }}
-          SONAR_REF_NAME: ${{ github.ref_name }}
-          INPUT_ARGS: ""
-          INPUT_PROJECTBASEDIR: "."
-          INPUT_SCANNERVERSION: "8.1.0.6389"
-          INPUT_SCANNERBINARIESURL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli
-          INPUT_SKIPSIGNATUREVERIFICATION: "false"
-          INPUT_SCANNERBINARIESAUTHHEADER: ""
-        run: |
-          set -euo pipefail
-          # Queue scans replace the originating PR decoration, never main.
-          # PR mode reuses the analysis cache for the exact queue checkout.
-          if [ "$SONAR_EVENT_NAME" = "merge_group" ]; then
-            if [[ ! "$SONAR_REF_NAME" =~ ^gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]+$ ]]; then
-              echo "::error::Invalid merge queue ref for Sonar PR analysis"
-              exit 1
-            fi
-            export INPUT_ARGS="-Dsonar.pullrequest.key=${BASH_REMATCH[1]} -Dsonar.pullrequest.branch=$SONAR_REF_NAME -Dsonar.pullrequest.base=main"
-          fi
-          # Preserve the official action and its signature verification. Only a
-          # failed Compute Engine task or a scanner exit 3 from a report upload
-          # that timed out (or got a 502/503/504 from api/ce/submit) before any
-          # quality gate result may retry; a red quality gate, crash, OOM or
-          # other exit never does.
-          write_sonar_summary() {
-            [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
-            {
-              echo '### Sonar scanner output (last 200 non-DEBUG lines)'
-              echo '```text'
-              cat "$RUNNER_TEMP"/sonar-attempt-*.log 2>/dev/null | grep -Ev '(^|[[:space:]])DEBUG[[:space:]]' | tail -n 200 || true
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY" || true
-          }
-          trap write_sonar_summary EXIT
-          attempt_seconds=$((27 * 60))
-          case "$SONAR_EVENT_NAME" in
-            push|workflow_dispatch) attempt_seconds=$((38 * 60)) ;;
-          esac
-          [[ "$SONAR_JOB_DEADLINE" =~ ^[0-9]{1,12}$ ]] || exit 1
-          status=124
-          for attempt in 1 2; do
-            read -r uptime _ < /proc/uptime
-            remaining_seconds=$((SONAR_JOB_DEADLINE - ${uptime%%.*}))
-            if [ "$attempt" -gt 1 ] && [ "$remaining_seconds" -lt "$((attempt_seconds + 30))" ]; then
-              echo "::error::Insufficient budget for a complete Sonar attempt; refusing an automatic retry"
-              exit "$status"
-            fi
-            timeout_seconds=$((remaining_seconds - 30))
-            if [ "$timeout_seconds" -gt "$attempt_seconds" ]; then timeout_seconds=$attempt_seconds; fi
-            if [ "$timeout_seconds" -le 0 ]; then
-              echo "::error::Sonar job budget exhausted during setup; refusing to start a scanner"
-              exit "$status"
-            fi
-            log="$RUNNER_TEMP/sonar-attempt-$attempt.log"
-            echo "Sonar scan attempt $attempt of 2"
-            set +e
-            timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" node "$RUNNER_TEMP/sonarqube-scan-action/dist/index.js" 2>&1 | tee "$log"
-            statuses=("${PIPESTATUS[@]}")
-            set -e
-            if [ "${statuses[1]}" -ne 0 ]; then
-              exit "${statuses[1]}"
-            fi
-            status="${statuses[0]}"
-            if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-              echo "::error::Sonar attempt exceeded its ${timeout_seconds}-second bound; refusing an automatic retry"
-              exit "$status"
-            fi
-            if [ "$status" -eq 0 ] || [ "$attempt" -eq 2 ]; then
-              exit "$status"
-            fi
-            if grep -Fq 'CE Task finished abnormally' "$log" && ! grep -Fq 'QUALITY GATE STATUS: FAILED' "$log"; then
-              echo "::warning::Retrying Sonar once after CE Task finished abnormally"
-              continue
-            fi
-            # The action exits 1 and reports the scanner's own exit 3 in its log.
-            if { [ "$status" -eq 3 ] || grep -Eq "sonar-scanner' failed with exit code 3([^0-9]|$)" "$log"; } \
-              && grep -Fq 'ReportPublisher.upload' "$log" \
-              && { grep -Fq 'HttpTimeoutException' "$log" || grep -Eq '(api/ce/submit[]:[:space:]]+(HTTP[[:space:]]+)?50[234]([^0-9]|$))|((Error|HTTP|status)[[:space:]:]+50[234][^0-9].*api/ce/submit)' "$log"; } \
-              && ! grep -Fq 'QUALITY GATE STATUS' "$log"; then
-              echo "::warning::Retrying Sonar once after report upload timeout"
-              continue
-            fi
-            exit "$status"
-          done
-
-      - name: Require server-side quality gate
-        if: ${{ always() }}
-        env:
-          SONAR_RESULT: ${{ steps.sonar-scan.outcome }}
-        run: |
-          if [ "$SONAR_RESULT" != "success" ]; then
-            echo "::error::Server-side SonarQube Cloud quality gate finished with $SONAR_RESULT"
-            exit 1
-          fi
-
-  sonar-main:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    timeout-minutes: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 85 || 28 }}
-    name: Reused main SonarQube Cloud scan
-    needs: [sonar-coverage-main, tested-run, version-check]
-    if: ${{ !cancelled() && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.sonar-coverage-main.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
-    permissions:
-      contents: read
-    steps: *sonar-scan-steps
-
-  sonar-quality-gate:
-    name: SonarQube Cloud quality gate
+  merged-coverage-gate:
+    name: merged coverage gate
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 2
-    needs: [sonar, sonar-main, tested-run, version-check]
+    needs: [merged-coverage, merged-coverage-main, tested-run, version-check]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
-      - name: Require server-side quality gate
+      - name: Require the merged coverage report
         env:
-          SONAR_RESULT: ${{ needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.sonar-main.result || needs.sonar.result }}
+          MERGED_COVERAGE_RESULT: ${{ needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.merged-coverage-main.result || needs.merged-coverage.result }}
         run: |
-          if [ "$SONAR_RESULT" != "success" ]; then
-            echo "::error::Server-side SonarQube Cloud quality gate finished with $SONAR_RESULT"
+          if [ "$MERGED_COVERAGE_RESULT" != "success" ]; then
+            echo "::error::Merged coverage report finished with $MERGED_COVERAGE_RESULT"
             exit 1
           fi
 
@@ -1176,7 +1024,7 @@ jobs:
             VERYFRONT_BINARY_FRESH=1 deno task test:e2e:binary
 
   # Failure observers have one prerequisite each, so they never wait for
-  # unrelated tests or Sonar. Only these no-checkout jobs can cancel runs, and
+  # unrelated tests. Only these no-checkout jobs can cancel runs, and
   # they run the callee pinned to an immutable reviewed main commit, never the queued
   # revision; jobs executing repository code keep their read permissions.
   cancel-after-ci:
@@ -1235,8 +1083,8 @@ jobs:
       actions: write
     uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
 
-  cancel-after-sonar-quality-gate:
-    needs: [sonar-quality-gate]
+  cancel-after-merged-coverage-gate:
+    needs: [merged-coverage-gate]
     if: ${{ failure() && github.event_name == 'merge_group' }}
     permissions:
       actions: write
@@ -1291,8 +1139,8 @@ jobs:
       actions: write
     uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
 
-  cancel-after-sonar:
-    needs: [sonar]
+  cancel-after-qlty-check:
+    needs: [qlty-check]
     if: ${{ failure() && github.event_name == 'merge_group' }}
     permissions:
       actions: write
@@ -1312,8 +1160,8 @@ jobs:
       actions: write
     uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
 
-  cancel-after-sonar-coverage:
-    needs: [sonar-coverage]
+  cancel-after-merged-coverage:
+    needs: [merged-coverage]
     if: ${{ failure() && github.event_name == 'merge_group' }}
     permissions:
       actions: write
@@ -1346,21 +1194,26 @@ jobs:
       - tests-bun
       - tests-binary-e2e
       - tests-e2e-rsc-browser
-      - sonar-quality-gate
+      - merged-coverage-gate
+      - qlty-check
       - tested-run
     if: ${{ always() && github.event_name != 'push' }}
     steps:
       - name: Require merge correctness dependencies
         env:
           # A main run that reuses its merge-queue run skips the tests that run
-          # already passed on this commit; Sonar still has to pass here.
+          # already passed on this commit; the merged coverage gate still has to pass here.
           REUSED_RUN_ID: ${{ needs.tested-run.outputs.reuse == 'true' && needs.tested-run.outputs.run_id || '' }}
-          # Sonar needs SONAR_TOKEN, so fork and Dependabot PRs intentionally
-          # skip it. Pushes, merge-group runs, and trusted PRs must block on it.
-          SONAR_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
+          # The current-source coverage producers skip fork and Dependabot PRs.
+          # Pushes, merge-group runs, and trusted PRs must block on the gate.
+          MERGED_COVERAGE_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
+          # qlty check compares changed lines with a base commit, so it runs on
+          # pull requests and merge-group runs only.
+          QLTY_REQUIRED: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
           SOURCE_CHECKS_RESULT: ${{ needs.ci.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
-          SONAR_RESULT: ${{ needs.sonar-quality-gate.result }}
+          MERGED_COVERAGE_RESULT: ${{ needs.merged-coverage-gate.result }}
+          QLTY_RESULT: ${{ needs.qlty-check.result }}
           INTEGRATION_TESTS_RESULT: ${{ needs.tests.result }}
           NODE_RUNTIME_TESTS_RESULT: ${{ needs.tests-node.result }}
           NODE_SANDBOX_TESTS_RESULT: ${{ needs.tests-node-sandbox.result }}
@@ -1372,7 +1225,8 @@ jobs:
           for result_name in \
             SOURCE_CHECKS_RESULT \
             COVERAGE_RESULT \
-            SONAR_RESULT \
+            MERGED_COVERAGE_RESULT \
+            QLTY_RESULT \
             INTEGRATION_TESTS_RESULT \
             NODE_RUNTIME_TESTS_RESULT \
             NODE_SANDBOX_TESTS_RESULT \
@@ -1381,10 +1235,13 @@ jobs:
             RSC_BROWSER_E2E_RESULT
           do
             result="${!result_name}"
-            if [ "$result_name" = "SONAR_RESULT" ] && [ "$SONAR_REQUIRED" != "true" ]; then
+            if [ "$result_name" = "MERGED_COVERAGE_RESULT" ] && [ "$MERGED_COVERAGE_REQUIRED" != "true" ]; then
               continue
             fi
-            if [ -n "$REUSED_RUN_ID" ] && [ "$result_name" != "SONAR_RESULT" ] && [ "$result" = "skipped" ]; then
+            if [ "$result_name" = "QLTY_RESULT" ] && [ "$QLTY_REQUIRED" != "true" ]; then
+              continue
+            fi
+            if [ -n "$REUSED_RUN_ID" ] && [ "$result_name" != "MERGED_COVERAGE_RESULT" ] && [ "$result" = "skipped" ]; then
               echo "$result_name passed in merge-queue run $REUSED_RUN_ID"
               continue
             fi
@@ -1819,7 +1676,7 @@ jobs:
       tests-bun,
       tests-binary-e2e,
       tests-e2e-rsc-browser,
-      sonar,
+      merged-coverage,
       quality-gate-artifact,
       quality-gate-release,
       tested-run,
@@ -1840,14 +1697,14 @@ jobs:
       - name: Require merge correctness dependencies
         env:
           # A main run that reuses its merge-queue run skips the tests that run
-          # already passed on this commit; dispatch waits for the fresh main Sonar gate.
+          # already passed on this commit; dispatch waits for the fresh main merged coverage gate.
           REUSED_RUN_ID: ${{ needs.tested-run.outputs.reuse == 'true' && needs.tested-run.outputs.run_id || '' }}
-          # Sonar needs SONAR_TOKEN, so fork and Dependabot PRs intentionally
-          # skip it. Pushes, merge-group runs, and trusted PRs must block on it.
-          SONAR_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
+          # The current-source coverage producers skip fork and Dependabot PRs.
+          # Pushes, merge-group runs, and trusted PRs must block on the report.
+          MERGED_COVERAGE_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
           SOURCE_CHECKS_RESULT: ${{ needs.ci.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
-          SONAR_RESULT: ${{ needs.sonar.result }}
+          MERGED_COVERAGE_RESULT: ${{ needs.merged-coverage.result }}
           INTEGRATION_TESTS_RESULT: ${{ needs.tests.result }}
           NODE_RUNTIME_TESTS_RESULT: ${{ needs.tests-node.result }}
           NODE_SANDBOX_TESTS_RESULT: ${{ needs.tests-node-sandbox.result }}
@@ -1859,7 +1716,7 @@ jobs:
           for result_name in \
             SOURCE_CHECKS_RESULT \
             COVERAGE_RESULT \
-            SONAR_RESULT \
+            MERGED_COVERAGE_RESULT \
             INTEGRATION_TESTS_RESULT \
             NODE_RUNTIME_TESTS_RESULT \
             NODE_SANDBOX_TESTS_RESULT \
@@ -1868,7 +1725,7 @@ jobs:
             RSC_BROWSER_E2E_RESULT
           do
             result="${!result_name}"
-            if [ "$result_name" = "SONAR_RESULT" ] && [ "$SONAR_REQUIRED" != "true" ]; then
+            if [ "$result_name" = "MERGED_COVERAGE_RESULT" ] && [ "$MERGED_COVERAGE_REQUIRED" != "true" ]; then
               continue
             fi
             if [ -n "$REUSED_RUN_ID" ] && [ "$result" = "skipped" ]; then
@@ -2116,7 +1973,7 @@ jobs:
       tests-bun,
       tests-binary-e2e,
       tests-e2e-rsc-browser,
-      sonar,
+      merged-coverage,
       quality-gate-artifact,
       quality-gate-release,
       build-binaries,
@@ -2135,14 +1992,14 @@ jobs:
       - name: Require merge correctness dependencies
         env:
           # A main run that reuses its merge-queue run skips the tests that run
-          # already passed on this commit; Sonar still has to pass here.
+          # already passed on this commit; the merged coverage report still has to pass here.
           REUSED_RUN_ID: ${{ needs.tested-run.outputs.reuse == 'true' && needs.tested-run.outputs.run_id || '' }}
-          # Sonar needs SONAR_TOKEN, so fork and Dependabot PRs intentionally
-          # skip it. Pushes, merge-group runs, and trusted PRs must block on it.
-          SONAR_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
+          # The current-source coverage producers skip fork and Dependabot PRs.
+          # Pushes, merge-group runs, and trusted PRs must block on the report.
+          MERGED_COVERAGE_REQUIRED: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
           SOURCE_CHECKS_RESULT: ${{ needs.ci.result }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
-          SONAR_RESULT: ${{ needs.sonar.result }}
+          MERGED_COVERAGE_RESULT: ${{ needs.merged-coverage.result }}
           INTEGRATION_TESTS_RESULT: ${{ needs.tests.result }}
           NODE_RUNTIME_TESTS_RESULT: ${{ needs.tests-node.result }}
           NODE_SANDBOX_TESTS_RESULT: ${{ needs.tests-node-sandbox.result }}
@@ -2154,7 +2011,7 @@ jobs:
           for result_name in \
             SOURCE_CHECKS_RESULT \
             COVERAGE_RESULT \
-            SONAR_RESULT \
+            MERGED_COVERAGE_RESULT \
             INTEGRATION_TESTS_RESULT \
             NODE_RUNTIME_TESTS_RESULT \
             NODE_SANDBOX_TESTS_RESULT \
@@ -2163,10 +2020,10 @@ jobs:
             RSC_BROWSER_E2E_RESULT
           do
             result="${!result_name}"
-            if [ "$result_name" = "SONAR_RESULT" ] && [ "$SONAR_REQUIRED" != "true" ]; then
+            if [ "$result_name" = "MERGED_COVERAGE_RESULT" ] && [ "$MERGED_COVERAGE_REQUIRED" != "true" ]; then
               continue
             fi
-            if [ -n "$REUSED_RUN_ID" ] && [ "$result_name" != "SONAR_RESULT" ] && [ "$result" = "skipped" ]; then
+            if [ -n "$REUSED_RUN_ID" ] && [ "$result_name" != "MERGED_COVERAGE_RESULT" ] && [ "$result" = "skipped" ]; then
               echo "$result_name passed in merge-queue run $REUSED_RUN_ID"
               continue
             fi
@@ -2839,7 +2696,7 @@ jobs:
     name: quality gate (registry)
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && (needs.version-check.outputs.is_stable == 'false' || needs.version-check.outputs.stable_release_requested == 'true') }}
     needs: [
-      sonar-quality-gate,
+      merged-coverage-gate,
       prerelease,
       github-prerelease,
       registry-validation-rc,
@@ -2854,12 +2711,12 @@ jobs:
       # Set only when this run dispatched its release to the components.
       current_release: ${{ steps.sandbox-dispatch.outcome == 'success' && steps.version.outputs.version || '' }}
     steps:
-      - name: Require fresh Sonar quality gate
+      - name: Require fresh merged coverage gate
         env:
-          SONAR_RESULT: ${{ needs.sonar-quality-gate.result }}
+          MERGED_COVERAGE_RESULT: ${{ needs.merged-coverage-gate.result }}
         run: |
-          if [ "$SONAR_RESULT" != "success" ]; then
-            echo "::error::Fresh SonarQube Cloud quality gate finished with $SONAR_RESULT"
+          if [ "$MERGED_COVERAGE_RESULT" != "success" ]; then
+            echo "::error::Fresh merged coverage gate finished with $MERGED_COVERAGE_RESULT"
             exit 1
           fi
       - name: Report selected release result
@@ -3352,12 +3209,12 @@ jobs:
 
   publish-platform-component:
     name: Publish platform component
-    needs: [component-contracts, quality-gate-release, sonar-quality-gate, quality-gate-registry, version-check, prerelease, release]
+    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, release]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           inputs.maintenance_release_number == '' &&
           needs.component-contracts.result == 'success' &&
-          needs.quality-gate-release.result == 'success' && needs.sonar-quality-gate.result == 'success' &&
+          needs.quality-gate-release.result == 'success' && needs.merged-coverage-gate.result == 'success' &&
           needs.version-check.result == 'success' &&
           ((needs.version-check.outputs.is_stable == 'true' &&
             needs.version-check.outputs.stable_release_requested == 'false') ||

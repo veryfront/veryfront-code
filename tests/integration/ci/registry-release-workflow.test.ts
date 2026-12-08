@@ -942,9 +942,9 @@ printf '%064d  %s\n' 0 "$1"
         `${jobName} must require the canonical artifact quality gate`,
       );
       assert(
-        job.needs.includes("sonar") &&
+        job.needs.includes("merged-coverage") &&
           namedStep(job, "Require merge correctness dependencies") !== undefined,
-        `${jobName} must evaluate the complete merge correctness gate after Sonar`,
+        `${jobName} must evaluate the complete merge correctness gate after the merged coverage report`,
       );
       for (const dependency of MERGE_CORRECTNESS_DEPENDENCIES) {
         assertEquals(
@@ -1334,7 +1334,7 @@ printf '%064d  %s\n' 0 "$1"
     assertEquals(
       gate.needs,
       [
-        "sonar-quality-gate",
+        "merged-coverage-gate",
         "prerelease",
         "github-prerelease",
         "registry-validation-rc",
@@ -1346,8 +1346,8 @@ printf '%064d  %s\n' 0 "$1"
     );
     assertEquals(
       gateSteps[0]?.name,
-      "Require fresh Sonar quality gate",
-      "Sonar must pass before registry or dispatch code runs",
+      "Require fresh merged coverage gate",
+      "the merged coverage gate must pass before registry or dispatch code runs",
     );
     assert(
       gateSteps.findIndex((step) => String(step.uses).startsWith("actions/checkout@")) > 0,
@@ -1542,7 +1542,7 @@ printf '%064d  %s\n' 0 "$1"
     assertEquals(
       registrySteps.map((step) => String(step.name ?? step.uses).split(" #")[0]),
       [
-        "Require fresh Sonar quality gate",
+        "Require fresh merged coverage gate",
         "Report selected release result",
         "Require RC release dependencies",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -1997,7 +1997,7 @@ fi
     const tokenStep = namedStep(dispatch, "Create release GitHub App token");
 
     assertEquals(dispatch.needs, [
-      "sonar-quality-gate",
+      "merged-coverage-gate",
       "prerelease",
       "github-prerelease",
       "registry-validation-rc",
@@ -2242,7 +2242,7 @@ describe("parallel RC registry validation with folded stable dispatch", () => {
     const jobs = await readJobs();
     const join = asRecord(jobs["quality-gate-registry"], "registry and publication join");
     assertEquals(join.needs, [
-      "sonar-quality-gate",
+      "merged-coverage-gate",
       "prerelease",
       "github-prerelease",
       "registry-validation-rc",
@@ -2359,7 +2359,7 @@ describe("bounded RC publication and deferred metadata verification", () => {
     assertEquals(
       asRecord(jobs["quality-gate-registry"], "required registry join").needs,
       [
-        "sonar-quality-gate",
+        "merged-coverage-gate",
         "prerelease",
         "github-prerelease",
         "registry-validation-rc",
@@ -2381,56 +2381,20 @@ async function parallelJobs(): Promise<Record<string, ParallelJob>> {
   return workflow.jobs;
 }
 
-describe("RC publication alongside the reused main Sonar scan", () => {
-  it("bounds main retries while retaining a full queue quality-gate allowance", async () => {
+describe("RC publication alongside the reused main merged coverage report", () => {
+  it("keeps the reused coverage report out of publication ancestors and retains the fallback report", async () => {
     const graph = await parallelJobs();
-    for (const name of ["sonar", "sonar-main"]) {
-      const job = asRecord(graph[name], name);
-      const step = graph[name].steps.find((entry) => entry.id === "sonar-scan");
-      assert(step, "each scanner job must retain the production wrapper");
-      const wrapper = String(step.run);
-      assertStringIncludes(
-        wrapper,
-        'timeout --signal=TERM --kill-after=30s "${timeout_seconds}s" node',
-      );
-      assertStringIncludes(wrapper, "attempt_seconds=$((27 * 60))");
-      assertStringIncludes(wrapper, "attempt_seconds=$((38 * 60))");
-      assertStringIncludes(wrapper, "push|workflow_dispatch) attempt_seconds=$((38 * 60))");
-      assertEquals(
-        job["timeout-minutes"],
-        "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 85 || 28 }}",
-      );
-      assert(85 >= 2 * (38 + 0.5) + 5, "main admits two full attempts plus setup");
-      assertStringIncludes(wrapper, "timeout_seconds=$((remaining_seconds - 30))");
-      assertStringIncludes(
-        wrapper,
-        'if [ "$timeout_seconds" -gt "$attempt_seconds" ]; then timeout_seconds=$attempt_seconds; fi',
-      );
-      assertStringIncludes(wrapper, 'if [ "$timeout_seconds" -le 0 ]; then');
-      assertEquals(graph[name].steps[0].id, "sonar-clock");
-      assertStringIncludes(
-        wrapper,
-        "remaining_seconds=$((SONAR_JOB_DEADLINE - ${uptime%%.*}))",
-      );
-      assertStringIncludes(
-        wrapper,
-        'if [ "$attempt" -gt 1 ] && [ "$remaining_seconds" -lt "$((attempt_seconds + 30))" ]; then',
-      );
-      assertStringIncludes(wrapper, 'if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then');
-    }
-  });
-
-  it("keeps the reused scan out of publication ancestors and retains fallback scanning", async () => {
-    const graph = await parallelJobs();
-    assert(graph["sonar-main"], "reuse must have its own parallel scan");
-    assertEquals(graph["sonar-coverage-main"].needs, [
+    assert(graph["merged-coverage-main"], "reuse must have its own parallel coverage report");
+    assertEquals(graph["merged-coverage-main"].needs, [
       "tested-run",
       "version-check",
       "source-coverage-context-ownership",
       "source-coverage-connected-local",
     ]);
-    assertStringIncludes(graph["sonar-coverage"].if, "needs.tested-run.outputs.reuse != 'true'");
-    assertStringIncludes(graph["sonar-main"].if, "needs.tested-run.outputs.reuse == 'true'");
+    assertStringIncludes(
+      graph["merged-coverage-main"].if,
+      "needs.tested-run.outputs.reuse == 'true'",
+    );
     const visit = (name: string): string[] => [name, ...(graph[name].needs ?? []).flatMap(visit)];
     for (
       const name of [
@@ -2440,49 +2404,50 @@ describe("RC publication alongside the reused main Sonar scan", () => {
         "publish-public-release",
       ]
     ) {
-      assertEquals(visit(name).includes("sonar-main"), false);
+      assertEquals(visit(name).includes("merged-coverage-main"), false);
     }
-    assert(graph.prerelease.needs.includes("sonar"));
+    assert(graph.prerelease.needs.includes("merged-coverage"));
     assertEquals(graph.prerelease.needs.includes("build-binaries"), false);
     assert(graph["github-prerelease"].needs.includes("build-binaries"));
     assertStringIncludes(graph["github-prerelease"].if, "needs.build-binaries.result == 'success'");
-    assert(graph.release.needs.includes("sonar"));
-    assertEquals(graph["sonar-main"].steps, graph.sonar.steps);
-    assertEquals(graph["sonar-coverage-main"].steps, graph["sonar-coverage"].steps);
+    assert(graph.release.needs.includes("merged-coverage"));
+    assertEquals(graph["merged-coverage-main"].steps, graph["merged-coverage"].steps);
   });
 
-  it("selects the parallel scan only for RC reuse and preserves stable reused coverage", async () => {
+  it("selects the parallel report only for RC reuse and preserves stable reused coverage", async () => {
     const graph = await parallelJobs();
     const parallel =
       "needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false'";
     const original =
       "(needs.tested-run.outputs.reuse != 'true' || needs.version-check.outputs.is_stable != 'false')";
-    for (const name of ["sonar-main", "sonar-coverage-main"]) {
-      assertStringIncludes(graph[name].if, parallel);
-      assert(graph[name].needs.includes("version-check"));
-    }
-    for (const name of ["sonar", "sonar-coverage"]) {
-      assertStringIncludes(graph[name].if, original);
-      assert(graph[name].needs.includes("version-check"));
-    }
-    assertStringIncludes(graph["sonar-coverage"].if, "needs.tested-run.outputs.reuse == 'true' ||");
-    const gate = graph["sonar-quality-gate"].steps[0];
+    assertStringIncludes(graph["merged-coverage-main"].if, parallel);
+    assert(graph["merged-coverage-main"].needs.includes("version-check"));
+    assertStringIncludes(graph["merged-coverage"].if, original);
+    assert(graph["merged-coverage"].needs.includes("version-check"));
+    assertStringIncludes(
+      graph["merged-coverage"].if,
+      "needs.tested-run.outputs.reuse == 'true' ||",
+    );
+    const gate = graph["merged-coverage-gate"].steps[0];
     assertEquals(gate.env, {
-      SONAR_RESULT: "${{ " + parallel + " && needs.sonar-main.result || needs.sonar.result }}",
+      MERGED_COVERAGE_RESULT: "${{ " + parallel +
+        " && needs.merged-coverage-main.result || needs.merged-coverage.result }}",
     });
   });
 
-  it("blocks dispatch for every unsuccessful fresh Sonar result", async () => {
+  it("blocks dispatch for every unsuccessful fresh merged coverage result", async () => {
     const graph = await parallelJobs();
     const dispatch = graph["quality-gate-registry"];
-    assert(dispatch.needs.includes("sonar-quality-gate"));
+    assert(dispatch.needs.includes("merged-coverage-gate"));
     const guard = dispatch.steps[0];
-    assertEquals(guard.name, "Require fresh Sonar quality gate");
-    assertEquals(guard.env, { SONAR_RESULT: "${{ needs.sonar-quality-gate.result }}" });
+    assertEquals(guard.name, "Require fresh merged coverage gate");
+    assertEquals(guard.env, {
+      MERGED_COVERAGE_RESULT: "${{ needs.merged-coverage-gate.result }}",
+    });
     for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
       const output = await new Deno.Command("bash", {
         args: ["-c", String(guard.run)],
-        env: { SONAR_RESULT: result },
+        env: { MERGED_COVERAGE_RESULT: result },
         stdout: "piped",
         stderr: "piped",
       }).output();
