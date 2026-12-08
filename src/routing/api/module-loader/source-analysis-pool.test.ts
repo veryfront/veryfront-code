@@ -115,6 +115,38 @@ describe("ProjectBuildLimiter", () => {
     }
   });
 
+  it("does not start a build's queued analyses after its budget runs out", async () => {
+    const workers = new ControlledWorkers();
+    const limiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 30, maxWorkers: 1, maxWorkersPerProject: 1 },
+      workers.factory,
+    );
+    try {
+      // One analysis runs; two queue behind it. The running job's abort
+      // handler frees its worker before the queued jobs hear the abort.
+      await assertRejects(
+        () =>
+          limiter.run(
+            "project:a",
+            ({ analyze }) => Promise.all(["a1", "a2", "a3"].map((source) => analyze(source, {}))),
+          ),
+        ProjectBuildLimitError,
+      );
+      await tick();
+      assertEquals(workers.started, ["a1"]);
+      assertEquals(workers.terminated, 1);
+
+      // The worker slot is free for the next build at once.
+      const other = limiter.run("project:b", ({ analyze }) => analyze("b1", {}));
+      await tick();
+      assertEquals(workers.started, ["a1", "b1"]);
+      workers.finish("b1");
+      assertEquals(await other, EMPTY_ANALYSIS);
+    } finally {
+      limiter.close();
+    }
+  });
+
   it("releases the project's slot when a build throws synchronously", async () => {
     const workers = new ControlledWorkers();
     const limiter = new ProjectBuildLimiter(

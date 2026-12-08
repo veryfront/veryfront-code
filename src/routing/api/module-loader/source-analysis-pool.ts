@@ -223,6 +223,11 @@ export class ProjectBuildLimiter {
         controller.signal.removeEventListener("abort", release);
         this.release(projectKey);
       };
+      // The budget can run out while the build waits for its slot.
+      if (controller.signal.aborted) {
+        release();
+        throw controller.signal.reason;
+      }
       controller.signal.addEventListener("abort", release, { once: true });
       // Starting the build inside a promise turns a synchronous throw into a
       // rejection, so every failure path releases the slot below.
@@ -253,6 +258,7 @@ export class ProjectBuildLimiter {
   }
 
   private admit(projectKey: string, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(signal.reason);
     let state = this.projects.get(projectKey);
     if (!state) {
       state = { active: 0, waiters: [] };
@@ -352,7 +358,20 @@ export class ProjectBuildLimiter {
     return undefined;
   }
 
+  /**
+   * Refuse a job whose build was aborted while it waited. An abort listener
+   * added during the abort event never fires, so a job dequeued from inside
+   * another job's abort handler must be checked here, before it takes a slot.
+   */
+  private rejectIfAborted(job: AnalysisJob): boolean {
+    if (!job.signal.aborted) return false;
+    job.signal.removeEventListener("abort", job.cancelQueued);
+    job.reject(job.signal.reason);
+    return true;
+  }
+
   private start(job: AnalysisJob): void {
+    if (this.rejectIfAborted(job)) return;
     job.signal.removeEventListener("abort", job.cancelQueued);
     let worker: AnalysisWorker;
     try {
