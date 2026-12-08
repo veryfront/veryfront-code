@@ -58,10 +58,20 @@ function resolveProjectId(context: DataContext, fallback: string): string {
   return context.request?.headers?.get("x-project-id") ?? context.url?.hostname ?? fallback;
 }
 
-type StaticDataHandler = NonNullable<PageWithData["getStaticData"]>;
+/** The context a static data function sees: no request, no query. */
+export type StaticDataContext = Omit<DataContext, "request" | "query">;
+
+/** Runs a static data function within `timeoutMs`. */
+type StaticDataHandler = (context: StaticDataContext, timeoutMs: number) => unknown;
 
 export interface StaticDataFetchOptions {
   modulePath?: string;
+  /**
+   * Runs the module's `getStaticData` somewhere other than this realm, such as
+   * its project worker. The cache and revalidation behave exactly as they do
+   * for a function the host imported.
+   */
+  runStaticData?: (context: StaticDataContext, timeoutMs: number) => Promise<unknown>;
 }
 
 export class StaticDataFetcher {
@@ -70,12 +80,16 @@ export class StaticDataFetcher {
   constructor(private cacheManager: CacheManager) {}
 
   async fetch(
-    pageModule: PageWithData,
+    pageModule: Pick<PageWithData, "getStaticData">,
     context: DataContext,
     options: StaticDataFetchOptions = {},
   ): Promise<StaticDataResult> {
-    const getStaticData = pageModule.getStaticData;
-    if (typeof getStaticData !== "function") return { props: {} };
+    const hostStaticData = pageModule.getStaticData;
+    const getStaticData: StaticDataHandler | undefined = options.runStaticData ??
+      (typeof hostStaticData === "function"
+        ? (staticContext) => hostStaticData(staticContext)
+        : undefined);
+    if (getStaticData === undefined) return { props: {} };
 
     const pathname = context.url?.pathname ?? "unknown";
     const cacheKey = this.cacheManager.createCacheKey(context, options.modulePath);
@@ -117,9 +131,22 @@ export class StaticDataFetcher {
     return cached.data;
   }
 
+  /**
+   * Cache a result the caller already fetched with `getStaticData`, exactly
+   * as a cache miss would have stored it.
+   */
+  store(
+    context: DataContext,
+    result: StaticDataResult,
+    options: StaticDataFetchOptions = {},
+  ): void {
+    const cacheKey = this.cacheManager.createCacheKey(context, options.modulePath);
+    if (cacheKey) this.storeCacheEntry(cacheKey, result);
+  }
+
   private createStaticDataContext(
     context: DataContext,
-  ): Omit<DataContext, "request" | "query"> {
+  ): StaticDataContext {
     return { params: context.params, url: context.url };
   }
 
@@ -131,7 +158,7 @@ export class StaticDataFetcher {
   ): Promise<StaticDataResult> {
     try {
       const result = await withTimeoutThrow(
-        Promise.resolve(getStaticData(this.createStaticDataContext(context))),
+        Promise.resolve(getStaticData(this.createStaticDataContext(context), timeoutMs)),
         timeoutMs,
         label,
       );

@@ -9,6 +9,9 @@ import type {
 } from "./server-data-fetcher.ts";
 import type { DataFunctionSelection } from "#veryfront/security/sandbox/worker-types.ts";
 import { StaticDataFetcher } from "./static-data-fetcher.ts";
+import { validateDataResult } from "./data-result-validation.ts";
+import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
+import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { StaticPathsFetcher } from "./static-paths-fetcher.ts";
 import type { DataContext, DataResult, PageWithData, StaticPathsResult } from "./types.ts";
 
@@ -44,6 +47,9 @@ export function selectDataFunctionFor(
   return mode === "development" ? "server-preferred" : "static-preferred";
 }
 
+/** Upper bound on remembered static-data modules per fetcher. */
+const MAX_REMEMBERED_STATIC_MODULES = 512;
+
 export class DataFetcher {
   private cacheManager: CacheManager;
   // Constructed lazily: the server fetcher pulls the sandbox worker pool,
@@ -51,6 +57,12 @@ export class DataFetcher {
   private serverFetcher: ServerDataFetcher | undefined;
   private staticFetcher: StaticDataFetcher;
   private pathsFetcher: StaticPathsFetcher;
+  /**
+   * Prepared modules (by digest and selection) whose worker run chose
+   * `getStaticData`. Only the host knows this after a first run, because the
+   * host never imports the module to look at its exports.
+   */
+  private readonly isolatedStaticModules = new Set<string>();
 
   constructor(_adapter?: unknown) {
     this.cacheManager = new CacheManager();
@@ -123,7 +135,68 @@ export class DataFetcher {
       const { ServerDataFetcher } = await import("./server-data-fetcher.ts");
       this.serverFetcher = new ServerDataFetcher();
     }
-    return await this.serverFetcher.fetchIsolatedModule(context, options);
+    const serverFetcher = this.serverFetcher;
+    const timeoutMs = options.timeoutMs ?? DATA_FETCH_TIMEOUT_MS;
+    const deadlineAt = performance.now() + timeoutMs;
+    const pathname = context.url?.pathname ?? "unknown";
+
+    // The module is built once per call; its digest says which data function
+    // an earlier run of exactly this module chose.
+    const module = await withTimeoutThrow(
+      options.prepareModule(),
+      timeoutMs,
+      `data module build for ${pathname}`,
+    );
+    const prepareModule = () => Promise.resolve(module);
+    const kindKey = `${module.sha256}|${options.select}`;
+    const remainingMs = () => Math.floor(deadlineAt - performance.now());
+
+    if (this.isolatedStaticModules.has(kindKey)) {
+      // The module's data comes from `getStaticData`: serve it through the
+      // same cache and revalidation as a host-imported module, running the
+      // function in the worker only on a miss or a revalidation.
+      let inRequest = true;
+      try {
+        const result = await this.staticFetcher.fetch({}, context, {
+          modulePath: options.modulePath,
+          runStaticData: async (staticContext, staticTimeoutMs) => {
+            const budget = inRequest ? Math.min(staticTimeoutMs, remainingMs()) : staticTimeoutMs;
+            if (budget <= 0) throw new TimeoutError(`getStaticData for ${pathname}`, timeoutMs);
+            const isolated = await serverFetcher.fetchIsolatedModule(
+              staticContext as DataContext,
+              { ...options, select: "static-only", prepareModule, timeoutMs: budget },
+            );
+            return isolated.result;
+          },
+        });
+        return { result, fetcher: "static" };
+      } finally {
+        inRequest = false;
+      }
+    }
+
+    const budget = remainingMs();
+    if (budget <= 0) throw new TimeoutError(`data fetch for ${pathname}`, timeoutMs);
+    const isolated = await serverFetcher.fetchIsolatedModule(context, {
+      ...options,
+      prepareModule,
+      timeoutMs: budget,
+    });
+    if (isolated.fetcher === "static") {
+      const result = validateDataResult(isolated.result, "getStaticData");
+      this.rememberStaticModule(kindKey);
+      this.staticFetcher.store(context, result, { modulePath: options.modulePath });
+      return { result, fetcher: "static" };
+    }
+    return isolated;
+  }
+
+  private rememberStaticModule(kindKey: string): void {
+    this.isolatedStaticModules.delete(kindKey);
+    this.isolatedStaticModules.add(kindKey);
+    if (this.isolatedStaticModules.size <= MAX_REMEMBERED_STATIC_MODULES) return;
+    const oldest = this.isolatedStaticModules.values().next().value;
+    if (oldest !== undefined) this.isolatedStaticModules.delete(oldest);
   }
 
   getStaticPaths(pageModule: PageWithData): Promise<StaticPathsResult | null> {

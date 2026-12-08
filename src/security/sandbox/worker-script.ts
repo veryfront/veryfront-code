@@ -2959,9 +2959,14 @@ async function handleFetchData(
       if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
 
       const context = deserializeDataContext(req.context);
+      // As on the host, getStaticData sees only params and url: its result is
+      // cached and shared, so it must not depend on one request.
+      const dataContext = selected.kind === "static"
+        ? { params: context.params, url: context.url }
+        : context;
       return {
         result: snapshotDataResultForBoundary(
-          await runServerData(selected.fn, context),
+          await runServerData(selected.fn, dataContext),
         ),
         fetcher: selected.kind,
       };
