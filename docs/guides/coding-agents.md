@@ -148,7 +148,7 @@ For any MCP-aware client that supports HTTP transport, point it at `http://local
 veryfront mcp
 ```
 
-The stdio transport reads JSON-RPC requests on `stdin` and writes responses on `stdout`. Agents that only accept a command path can use the binary that `npm install -g veryfront` puts on `PATH`.
+The stdio transport reads JSON-RPC requests on `stdin` and writes responses on `stdout`. Agents that only accept a command path can use the standalone binary from the GitHub release, or the binary the npm mirror installs with `npm install -g veryfront`.
 
 ## What the agent can do
 

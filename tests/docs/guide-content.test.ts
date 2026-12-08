@@ -69,10 +69,11 @@ describe("guide content contracts", () => {
     );
 
     assertStringIncludes(readme, "npm install -g veryfront@latest");
+    assertStringIncludes(readme, "npm is a mirror");
     assert(
-      readme.indexOf("npm install -g veryfront@latest") <
-        readme.indexOf("https://veryfront.com/install.sh"),
-      "the recommended npm installation must appear before the standalone binary",
+      readme.indexOf("https://veryfront.com/install.sh") <
+        readme.indexOf("npm install -g veryfront@latest"),
+      "the GitHub release installer must appear before the npm mirror",
     );
     assertStringIncludes(installation, "0.9 to 1.2 GB");
     assertStringIncludes(installation, "Model weights are not included");

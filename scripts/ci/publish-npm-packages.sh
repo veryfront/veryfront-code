@@ -40,10 +40,11 @@
 #                    of the core is suspended. Requires: VERSION, GITHUB_SHA,
 #                    NPM_PACK_DIR.
 #
-# NPM_CORE_PUBLISH_SUSPENDED=true removes the root `veryfront` package from npm
-# publication while every @veryfront/ext-* package still publishes. The release
-# workflow sets it from an owner-controlled repository variable when npm refuses
-# the core package. Stable publication fails closed in that state.
+# NPM_CORE_PUBLISH_SUSPENDED=true removes the root `veryfront` package from this
+# batch while every @veryfront/ext-* package still publishes. The RC workflow
+# always sets it here: the core tarball ships on the GitHub release, and a later
+# step mirrors that tarball to npm outside this lock. Stable publication fails
+# closed while the repository variable suspends the core package.
 set -euo pipefail
 
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
@@ -1175,8 +1176,8 @@ run_release_publish() {
   wait_for_stable_npm_git_heads "${published_packages[@]}"
 }
 
-# Publish the canonical core tarball as release assets while npm refuses it.
-# The provenance record carries the same identity the npm registry would:
+# Publish the canonical core tarball as GitHub release assets. npm is a mirror
+# of these bytes. The provenance record carries the same identity the registry would:
 # exact name, exact version, SHA-512 integrity of the bytes, source commit and
 # source repository. Consumers verify the tarball against it before installing.
 run_core_release_assets() {

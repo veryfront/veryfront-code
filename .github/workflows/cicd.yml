@@ -1829,9 +1829,11 @@ jobs:
     environment: production
     outputs:
       version: ${{ steps.version.outputs.version }}
-      # Later jobs use this mode, never the mutable repository variable, so one
-      # release cannot mix suspended and normal steps.
-      npm_core_suspended: ${{ steps.core-mode.outputs.suspended }}
+      # Later jobs install the core package from the GitHub release tarball.
+      # Keep this true when the npm mirror runs, so those jobs never require npm.
+      # The repository variable only decides whether this job also mirrors the
+      # tarball to npm. One release cannot mix the two distribution paths.
+      npm_core_suspended: ${{ 'true' }}
     permissions:
       actions: read
       contents: read
@@ -1944,7 +1946,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          # Extensions stay in the publication lock. The core package is mirrored
+          # later and must not join this intent (issue-inbox#4564).
+          NPM_CORE_PUBLISH_SUSPENDED: "true"
           # Lists and reads rc-publication artifacts (actions: read).
           GH_TOKEN: ${{ github.token }}
           RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
@@ -1992,9 +1996,9 @@ jobs:
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_GIT_HEAD_WAIT_TOTAL_SECONDS: "180"
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
-          # While npm refuses the core package, publish extensions only and
-          # ship the core as release assets.
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          # Extensions only. The core tarball is a GitHub release asset, and the
+          # npm copy is a later mirror that must stay out of this lock.
+          NPM_CORE_PUBLISH_SUSPENDED: "true"
           RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
           # "Check earlier RC publications" materialized the tarballs into npm/.
@@ -2030,6 +2034,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+
+      # Best-effort mirror of the canonical GitHub tarball. A failure here warns
+      # and the release continues. The publish stays out of the RC intent: a
+      # write npm acknowledges after this step can still move the veryfront rc
+      # tag, and dispatch reads @veryfront/ext-auth-jwt instead.
+      - name: Mirror core package to npm
+        if: ${{ success() && steps.core-mode.outputs.suspended == 'false' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
+          NPM_CORE_PUBLISH_SUSPENDED: "false"
+          NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
+          NPM_PUBLISH_CONFLICT_ATTEMPTS: "3"
+          NPM_PUBLISH_CONFLICT_DELAY_SECONDS: "5"
+          NPM_GIT_HEAD_WAIT_ATTEMPTS: "2"
+          NPM_GIT_HEAD_WAIT_DELAY_SECONDS: "5"
+          NPM_GIT_HEAD_WAIT_TOTAL_SECONDS: "30"
+        run: |
+          mirror_status=0
+          timeout --signal=TERM --kill-after=10s 8m bash -euo pipefail -c \
+            'source scripts/ci/publish-npm-packages.sh; run_rc_publish_package npm' || mirror_status=$?
+          if [[ "$mirror_status" != 0 ]]; then
+            echo "::warning::npm mirror publish of veryfront@${VERSION} failed (status ${mirror_status}). The GitHub release tarball remains the canonical package."
+          fi
 
   github-prerelease:
     name: GitHub prerelease
@@ -2076,7 +2104,6 @@ jobs:
           cp scripts/install.sh dist/public-release/
 
       - name: Download tested npm compatibility artifact for core release assets
-        if: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -2084,8 +2111,7 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Prepare core release assets while npm publication is suspended
-        if: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
+      - name: Prepare core release assets
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
@@ -2345,9 +2371,6 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
           MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
-          # npm has no new core while suspended, so the notes point at the
-          # tarball attached to this release instead of the npm rc tag.
-          NPM_CORE_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
           GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
         run: |
           # Fixed workflow implementation, kept in parity with the tested helper.
@@ -2624,20 +2647,25 @@ jobs:
           # macOS/Linux
           curl -fsSL https://veryfront.com/install.sh | sh
 
-          # npm
+          # npm mirror
           npm install -g veryfront
-          ```'
+          ```
+
+          The GitHub release is the install source. npm is a mirror.'
             mode=--latest
           else
-            install_target="veryfront@rc"
-            if [[ "${NPM_CORE_SUSPENDED}" == "true" ]]; then
-              install_target="https://github.com/veryfront/veryfront/releases/download/v${VERSION}/veryfront-${VERSION}.tgz"
-            elif [[ "${MAINTENANCE_RELEASE}" == "true" ]]; then
-              install_target="veryfront@${VERSION}"
+            # The release tarball is the package. npm is a mirror of it.
+            tarball_url="https://github.com/veryfront/veryfront/releases/download/v${VERSION}/veryfront-${VERSION}.tgz"
+            if [[ "${MAINTENANCE_RELEASE}" == "true" ]]; then
+              mirror_target="veryfront@${VERSION}"
+            else
+              mirror_target="veryfront@rc"
             fi
             notes='```bash
-          npx '"${install_target}"'
-          ```'
+          npx '"${tarball_url}"'
+          ```
+
+          The GitHub release tarball is the package. npm is a mirror: `npx '"${mirror_target}"'` when that publish succeeded.'
             mode=--prerelease
           fi
           publish_github_release --repo veryfront/veryfront \

@@ -963,33 +963,34 @@ printf '%064d  %s\n' 0 "$1"
     // The intent is recorded before the first npm write and cleared only
     // after npm shows this run's rc tags (issue-inbox#4564).
     assertEquals(
-      npmSteps.slice(-4).map((step) => step.name),
+      npmSteps.slice(-5).map((step) => step.name),
       [
         "Check earlier RC publications",
         "Record RC publication intent",
         "Publish tested RC npm artifact",
         "Record settled RC publication",
+        "Mirror core package to npm",
       ],
     );
     assertEquals(
-      asRecord(npmSteps.at(-3)?.with, "intent upload").name,
+      asRecord(npmSteps.at(-4)?.with, "intent upload").name,
       "rc-publication-intent",
     );
     // A re-run keeps its earlier attempt's intent: replacing it would delete
     // it before the new upload is durable.
     assertEquals(
-      asRecord(npmSteps.at(-3)?.with, "intent upload").overwrite,
+      asRecord(npmSteps.at(-4)?.with, "intent upload").overwrite,
       undefined,
     );
     assertStringIncludes(
-      String(npmSteps.at(-3)?.if),
+      String(npmSteps.at(-4)?.if),
       "steps.rc-check.outputs.record-intent != 'false'",
     );
     assertEquals(
-      asRecord(npmSteps.at(-1)?.with, "settled upload").name,
+      asRecord(npmSteps.at(-2)?.with, "settled upload").name,
       "rc-publication-settled",
     );
-    assertStringIncludes(String(npmSteps.at(-1)?.if), "success()");
+    assertStringIncludes(String(npmSteps.at(-2)?.if), "success()");
     assertEquals(npmSteps.some((step) => step.id === "release-app-token"), false);
 
     const github = asRecord(jobs["github-prerelease"], "GitHub prerelease job");
@@ -1216,24 +1217,15 @@ printf '%064d  %s\n' 0 "$1"
         IS_STABLE: "${{ needs.version-check.outputs.is_stable }}",
         MAINTENANCE_RELEASE:
           "${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}",
-        NPM_CORE_SUSPENDED: "${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}",
       },
     );
     const { suffix } = splitEmbeddedPublisher(String(publish.run));
+    const releaseTarball =
+      "npx https://github.com/veryfront/veryfront/releases/download/v0.1.2-rc.7/veryfront-0.1.2-rc.7.tgz";
     for (
-      const [suspended, maintenance, expected] of [
-        ["false", "false", "npx veryfront@rc"],
-        ["false", "true", "npx veryfront@0.1.2-rc.7"],
-        [
-          "true",
-          "false",
-          "npx https://github.com/veryfront/veryfront/releases/download/v0.1.2-rc.7/veryfront-0.1.2-rc.7.tgz",
-        ],
-        [
-          "true",
-          "true",
-          "npx https://github.com/veryfront/veryfront/releases/download/v0.1.2-rc.7/veryfront-0.1.2-rc.7.tgz",
-        ],
+      const [maintenance, mirror] of [
+        ["false", "npx veryfront@rc"],
+        ["true", "npx veryfront@0.1.2-rc.7"],
       ]
     ) {
       await withTempDir(async (stateDir) => {
@@ -1244,15 +1236,19 @@ printf '%064d  %s\n' 0 "$1"
             IS_STABLE: "false",
             VERSION: "0.1.2-rc.7",
             MAINTENANCE_RELEASE: maintenance,
-            NPM_CORE_SUSPENDED: suspended,
           },
           stdout: "piped",
           stderr: "piped",
         }).output();
         assertEquals(output.code, 0, decoder.decode(output.stderr));
         const notes = decoder.decode(output.stdout);
-        assertStringIncludes(notes, expected);
-        if (suspended === "true") assertEquals(notes.includes("veryfront@"), false);
+        const tarballAt = notes.indexOf(releaseTarball);
+        const mirrorAt = notes.indexOf(mirror);
+        assert(
+          tarballAt >= 0 && mirrorAt > tarballAt,
+          "release notes must install the GitHub tarball and then mention the npm mirror",
+        );
+        assertStringIncludes(notes, "npm is a mirror");
       });
     }
     assert(
@@ -2691,14 +2687,20 @@ describe("npm core publication mode", () => {
     assertEquals(mode.id, "core-mode");
     assertEquals(
       asRecord(prerelease.outputs, "prerelease outputs").npm_core_suspended,
-      "${{ steps.core-mode.outputs.suspended }}",
+      "${{ 'true' }}",
     );
     const prereleaseSteps = steps(prerelease, "npm prerelease job");
     const publish = namedStep(prerelease, "Publish tested RC npm artifact");
+    const earlier = namedStep(prerelease, "Check earlier RC publications");
     assert(prereleaseSteps.indexOf(mode) < prereleaseSteps.indexOf(publish));
+    // The lock publishes extensions only. The core package is not part of it.
     assertEquals(
       asRecord(publish.env, "publish environment").NPM_CORE_PUBLISH_SUSPENDED,
-      "${{ steps.core-mode.outputs.suspended }}",
+      "true",
+    );
+    assertEquals(
+      asRecord(earlier.env, "earlier publications environment").NPM_CORE_PUBLISH_SUSPENDED,
+      "true",
     );
     for (
       const [raw, code, expected] of [
@@ -2732,6 +2734,58 @@ describe("npm core publication mode", () => {
       workflow.match(/vars\.NPM_CORE_PUBLISH_SUSPENDED/g)?.length,
       3,
     );
+  });
+
+  it("mirrors the core package to npm without failing the release", async () => {
+    const jobs = await readJobs();
+    const prerelease = asRecord(jobs.prerelease, "npm prerelease job");
+    const mirror = namedStep(prerelease, "Mirror core package to npm");
+    const settled = namedStep(prerelease, "Record settled RC publication");
+    const prereleaseSteps = steps(prerelease, "npm prerelease job");
+    assert(
+      prereleaseSteps.indexOf(settled) < prereleaseSteps.indexOf(mirror),
+      "the npm mirror must run after the extension publication lock is settled",
+    );
+    assertEquals(
+      mirror.if,
+      "${{ success() && steps.core-mode.outputs.suspended == 'false' }}",
+    );
+    assertEquals(
+      asRecord(mirror.env, "mirror environment").NPM_CORE_PUBLISH_SUSPENDED,
+      "false",
+    );
+    const run = String(mirror.run);
+    assertStringIncludes(run, "run_rc_publish_package npm");
+    assertStringIncludes(run, "::warning::");
+    assertEquals(run.includes("vars.NPM_CORE_PUBLISH_SUSPENDED"), false);
+    assertEquals(/exit\b/.test(run), false, "a failed core mirror must not fail the release");
+
+    await withTempDir(async (stateDir) => {
+      const timeout = `${stateDir}/timeout`;
+      await Deno.writeTextFile(
+        timeout,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$TIMEOUT_LOG\"\nexit 41\n",
+      );
+      await Deno.chmod(timeout, 0o755);
+      const log = `${stateDir}/timeout.log`;
+      const output = await new Deno.Command("bash", {
+        args: ["-c", run],
+        cwd: stateDir,
+        env: {
+          PATH: `${stateDir}:${Deno.env.get("PATH")}`,
+          TIMEOUT_LOG: log,
+          VERSION: "0.1.2-rc.7",
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertStringIncludes(
+        decoder.decode(output.stdout),
+        "::warning::npm mirror publish of veryfront@0.1.2-rc.7 failed (status 41).",
+      );
+      assertStringIncludes(await Deno.readTextFile(log), "run_rc_publish_package npm");
+    });
   });
 
   it("reads the dispatch rc tag from the package the publisher completes last", async () => {

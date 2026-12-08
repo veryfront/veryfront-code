@@ -130,19 +130,19 @@ npx veryfront@latest init <PROJECT_NAME> --template <TEMPLATE>
 <details>
 <summary>Install the CLI globally</summary>
 
-Install through npm for local development commands and the TUI:
-
-```bash
-npm install -g veryfront@latest
-```
-
-The standalone binary includes the runtime. Downloads range from 0.9 to 1.2 GB
-by platform:
+The standalone binary includes the runtime and does not use npm. Downloads
+range from 0.9 to 1.2 GB by platform:
 
 ```bash
 curl -fsSL https://veryfront.com/install.sh | sh
 # or
 brew install veryfront/tap/veryfront
+```
+
+npm is a mirror of the GitHub release package:
+
+```bash
+npm install -g veryfront@latest
 ```
 
 </details>

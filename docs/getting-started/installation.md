@@ -161,19 +161,25 @@ deno init --npm veryfront
 
 ## Install the CLI
 
+The canonical package is the `veryfront-<VERSION>.tgz` asset on the
+[GitHub release](https://github.com/veryfront/veryfront/releases). npm is a
+mirror of that tarball. Install the standalone binary below when you do not
+want to use npm. Use the npm mirror when you want the package in a Node.js,
+Deno, or Bun project and the registry has that version.
+
 Install the CLI globally when you use Veryfront commands often.
 
-| Method            | Use when                                          | Approximate size                            |
-| ----------------- | ------------------------------------------------- | ------------------------------------------- |
-| npm package       | You use Node.js, Deno, Bun, or another npm client | 6 MB download, 28 MB before dependencies    |
-| Standalone binary | You need one executable with an included runtime  | 0.9 to 1.2 GB for the downloaded executable |
+| Method            | Use when                                                | Approximate size                            |
+| ----------------- | ------------------------------------------------------- | ------------------------------------------- |
+| Standalone binary | You need one executable, or you do not want to use npm | 0.9 to 1.2 GB for the downloaded executable |
+| npm mirror        | You want the package from the npm mirror               | 6 MB download, 28 MB before dependencies    |
 
 These measurements describe recent releases and vary by platform and package
 manager. A clean global npm installation used approximately 145 MB in one
 measurement. Model weights are not included. The optional embedded ONNX runtime
 adds approximately 500 MB, and supported model weights add 0.9 to 6 GB.
 
-### npm (recommended)
+### npm mirror
 
 ```bash
 npm install -g veryfront@latest react@19.2.4 react-dom@19.2.4
@@ -222,8 +228,8 @@ bun add -g veryfront react@19.2.4 react-dom@19.2.4
 deno install -gArf npm:veryfront
 ```
 
-The CLI is published to npm only, so install it through Deno's `npm:`
-specifier. Deno resolves that specifier from the current working directory, so
+Deno installs the CLI from the npm mirror, so use the `npm:` specifier.
+Deno resolves that specifier from the current working directory, so
 inside a project that depends on `veryfront` the global binary runs that
 project's version instead. Run `veryfront --version` outside any project
 directory to see the globally installed version.
