@@ -79,7 +79,7 @@ export interface IsolatedModuleDataResult {
  * finishes, so the worker itself is stopped. Only an existing entry is
  * touched: `getOrCreateWorker` on a missing one would start a new worker.
  */
-function terminateTimedOutDataWorker(workerId: string, readPaths: string[]): void {
+export function terminateTimedOutDataWorker(workerId: string, readPaths: string[]): void {
   const pool = getWorkerPool();
   if (!(workerId in pool.getStats().workers)) return;
   try {
@@ -92,7 +92,7 @@ function terminateTimedOutDataWorker(workerId: string, readPaths: string[]): voi
   }
 }
 
-interface DataWorkerAdmission {
+export interface DataWorkerAdmission {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   readonly workerId: string;
@@ -103,8 +103,14 @@ function appendIdentityPart(parts: string[], value: string): void {
   parts.push(`${value.length}:${value}`);
 }
 
-async function resolveDataWorkerAdmission(
+/**
+ * The project worker a data fetch (or, with kind `"ssr"`, a page render) runs
+ * in. Both kinds share one identity: the same project, source generation,
+ * integration policy and env, in separate workers.
+ */
+export async function resolveDataWorkerAdmission(
   options: ServerDataFetchOptions,
+  kind: "data" | "ssr" = "data",
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const projectEnv = getTrustedProjectEnvSnapshot();
@@ -117,7 +123,7 @@ async function resolveDataWorkerAdmission(
   }
 
   if (!hasScope || !hasGeneration) {
-    const generation = await resolveWorkerGeneration("data");
+    const generation = await resolveWorkerGeneration(kind);
     return {
       projectEnv,
       sourceIntegrationPolicy,
@@ -142,7 +148,7 @@ async function resolveDataWorkerAdmission(
     await digestWorkerGenerationMaterial(semanticParts.join("|")),
   );
   if (!identity) throw new TypeError("Data worker generation identity is required");
-  const generation = await resolveWorkerGeneration("data", identity);
+  const generation = await resolveWorkerGeneration(kind, identity);
   return {
     projectEnv,
     sourceIntegrationPolicy,

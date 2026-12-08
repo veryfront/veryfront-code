@@ -171,6 +171,12 @@ export function resolveSSRFailure(
     return { kind: "overloaded", status: error.status ?? 503, error: errorObj };
   }
 
+  // Isolated rendering refused a page it cannot serve yet: a 503 the SSR
+  // handler answers with the refusal's detail, not a render failure.
+  if (error instanceof VeryfrontError && error.slug === "project-execution-unavailable") {
+    return { kind: "overloaded", status: 503, error: errorObj };
+  }
+
   if (context.isLocalProject) {
     return { kind: "runtime", exposure: "development-overlay", error: errorObj };
   }

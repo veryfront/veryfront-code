@@ -29,6 +29,8 @@ import {
 } from "#veryfront/utils/perf-timer.ts";
 import { __injectDepsForTests as injectMemoryPressureDeps } from "#veryfront/server/shared/renderer/memory/pressure.ts";
 import { __setHostPageRenderingRefusedForTests } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import { isolatedRenderUnsupported } from "#veryfront/rendering/orchestrator/isolated-page-render.ts";
+import { resolveSSRFailure } from "#veryfront/rendering/ssr-outcome.ts";
 
 describe("server/handlers/request/ssr/ssr.handler", () => {
   describe("SSRHandler metadata", () => {
@@ -889,17 +891,28 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(renderCalls, 0);
     });
 
-    it("refuses page rendering with a typed 503 while SSR isolation is requested", async () => {
-      // Isolated SSR is not available yet, so the flag must never leave a
-      // project page rendering on the host: not the page, and not a project
-      // 404 or error page fallback.
+    it("maps an isolated-render refusal to a typed 503 while SSR isolation is requested", async () => {
+      // With WORKER_ISOLATION_SSR the page renders in the project worker. A
+      // feature that cannot run there yet fails closed with a typed 503 that
+      // names it; the handler must surface that refusal, never a host render
+      // or a project 404/error page fallback.
       __setHostPageRenderingRefusedForTests(true);
       try {
         let renderCalls = 0;
         const handler = new SSRHandler(createMockSSRService({
           renderPage: () => {
             renderCalls++;
-            throw new Error("isolated SSR reached the host renderer");
+            const failure = resolveSSRFailure(isolatedRenderUnsupported("MDX pages"), {
+              isLocalProject: true,
+            });
+            return Promise.resolve({
+              status: 503,
+              html: "",
+              isStreaming: false,
+              cacheStrategy: "no-cache" as const,
+              failure,
+              slug: "private-page",
+            });
           },
         }));
         const result = await handler.handle(
@@ -915,7 +928,54 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
           "https://veryfront.com/docs/code/guides/errors#project-execution-unavailable",
         );
         assertStringIncludes(problem.detail ?? "", "WORKER_ISOLATION_SSR");
-        assertEquals(renderCalls, 0);
+        assertStringIncludes(problem.detail ?? "", "MDX pages");
+        assertEquals(renderCalls, 1);
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
+    });
+
+    it("serves the framework 404 without probing project 404 or error pages while SSR isolation is requested", async () => {
+      // Custom 404 and error pages would render project code on the host.
+      __setHostPageRenderingRefusedForTests(true);
+      const probed: string[] = [];
+      const adapter = createMockAdapter();
+      adapter.fs.stat = (path: string) => {
+        probed.push(path);
+        return Promise.resolve({
+          isFile: true,
+          isDirectory: true,
+          isSymlink: false,
+          size: 1,
+          mtime: null,
+        });
+      };
+      adapter.fs.exists = (path: string) => {
+        probed.push(path);
+        return Promise.resolve(true);
+      };
+      try {
+        const handler = new SSRHandler(createMockSSRService({
+          renderPage: () =>
+            Promise.resolve({
+              status: 404,
+              html: "<html>not found</html>",
+              isStreaming: false,
+              cacheStrategy: "no-cache" as const,
+              failure: { kind: "not-found" as const },
+              slug: "missing-page",
+            }),
+        }));
+        const result = await handler.handle(
+          new Request("http://localhost/missing-page"),
+          makeCtx({ adapter, isLocalProject: true }),
+        );
+
+        assertEquals(result.response?.status, 404);
+        assertEquals(
+          probed.filter((path) => /404|500|_error|not-found|error\.|\/app(\/|$)/.test(path)),
+          [],
+        );
       } finally {
         __setHostPageRenderingRefusedForTests(undefined);
       }

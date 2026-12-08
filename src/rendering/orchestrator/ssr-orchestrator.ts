@@ -10,7 +10,7 @@ import { computeHash } from "../utils/index.ts";
 import type { HTMLGenerationContext, HTMLGenerator } from "./html.ts";
 import type { LayoutOrchestrator } from "./layout.ts";
 import type { RenderOptions } from "./types.ts";
-import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
+import { type CollectedHead, runWithHeadCollector } from "#veryfront/react/head-collector.ts";
 import {
   endRenderSession,
   hasRenderSession,
@@ -215,6 +215,45 @@ export class SSROrchestrator {
     return {
       fullHtml,
       finalStream: wantsStream ? this.createStream(fullHtml) : null,
+      ssrHash,
+    };
+  }
+
+  /**
+   * Assemble the document around a body rendered in the project worker.
+   *
+   * The same HTML generation as a host render that produced a string body:
+   * the head is the worker's registrations, committed only where their tokens
+   * appear in `html`. No project code runs here.
+   */
+  async assembleIsolatedDocument(
+    html: string,
+    collectedHead: CollectedHead,
+    generationContext: Omit<HTMLGenerationContext, "html" | "ssrHash">,
+    options: RenderOptions,
+  ): Promise<SSRRenderingResult> {
+    throwIfAborted(options.abortSignal);
+    const ssrHash = await computeHash(html);
+    const fullHtml = await withSpan(
+      SpanNames.SSR_HTML_GENERATE,
+      () =>
+        this.config.htmlGenerator.generateFullHTML({
+          ...generationContext,
+          html,
+          ssrHash,
+          options: {
+            ...generationContext.options,
+            ...options,
+            props: { ...generationContext.options?.props, ...options.props },
+          },
+          collectedHead,
+        }),
+      { "ssr.hash": ssrHash, "ssr.isolated": true },
+    );
+    throwIfAborted(options.abortSignal);
+    return {
+      fullHtml,
+      finalStream: options.delivery === "stream" ? this.createStream(fullHtml) : null,
       ssrHash,
     };
   }

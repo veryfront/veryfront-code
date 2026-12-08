@@ -361,13 +361,14 @@ export default function Page() {
     assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
   });
 
-  it("never renders a project page on the host while SSR isolation is requested", async () => {
+  it("refuses SPA page data on the host while SSR isolation is requested", async () => {
+    // Pages render in the project worker (tests/integration/rendering/
+    // isolated-page-render.test.ts); SPA page data still evaluates the page on
+    // the host, so it fails closed before any page work starts.
     Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
     Deno.env.set("WORKER_ISOLATION_SSR", "1");
     await __resetPoolForTests();
     let hostPageWork = 0;
-    // Stands in for the host-side work a page render starts with: resolving,
-    // and then evaluating, project A's page module. Project A spins.
     const busyResolver = {
       resolvePage: () => {
         hostPageWork++;
@@ -377,19 +378,13 @@ export default function Page() {
       },
     } as unknown as RenderPipelineConfig["pageResolver"];
     const pipeline = createPipeline("/project-a", "project-a", busyResolver);
-    const loop = watchEventLoop();
     const start = performance.now();
 
-    const renderError = await assertRejects(() => pipeline.renderPage("", {}));
     const pageDataError = await assertRejects(() => pipeline.resolvePageData("", {}));
     const elapsedMs = performance.now() - start;
-    const worstLagMs = loop.stop();
 
-    for (const error of [renderError, pageDataError]) {
-      assertStringIncludes(String((error as Error).message), "WORKER_ISOLATION_SSR");
-    }
+    assertStringIncludes(String((pageDataError as Error).message), "WORKER_ISOLATION_SSR");
     assertEquals(hostPageWork, 0, "no project page work may start on the host");
     assert(elapsedMs < 250, `refusal took ${Math.round(elapsedMs)}ms`);
-    assert(worstLagMs < 250, `host event loop stalled ${Math.round(worstLagMs)}ms`);
   });
 });

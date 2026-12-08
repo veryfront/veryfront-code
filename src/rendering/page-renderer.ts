@@ -9,7 +9,7 @@ import { createDefaultMDXComponents } from "./utils/index.ts";
 import { extractRouteParams } from "#veryfront/utils/route-path-utils.ts";
 import type { ComponentProps, EntityInfo, MDXComponents, PageBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import { handleComponentPage } from "./component-handling.ts";
+import { handleComponentPage, prepareComponentPageBundle } from "./component-handling.ts";
 import { handleMDXPage } from "./page-rendering.ts";
 import { handleScriptPage } from "./script-page-handling.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -183,6 +183,42 @@ export class PageRenderer {
     }
 
     return { type: "mdx", extension };
+  }
+
+  /**
+   * The hydration bundle of a TSX/JSX page rendered in its project worker.
+   * Transforms the page for the browser without importing it on the host.
+   */
+  async prepareIsolatedComponentBundle(
+    pageInfo: EntityInfo,
+    options?: PageRenderOptions,
+  ): Promise<PageBundle> {
+    const reactVersion = await awaitAbortable(
+      this.getReactVersion(
+        options?.dependencyPinningCacheKey,
+        options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
+        options?.reactPeers,
+      ),
+      options?.abortSignal,
+    );
+    return await prepareComponentPageBundle(pageInfo, this.projectDir, this.adapter, {
+      moduleServerUrl: this.moduleServerUrl,
+      moduleServerOrigin: options?.url?.origin,
+      projectId: options?.projectId,
+      studioEmbed: options?.studioEmbed,
+      mode: this.mode,
+      environment: options?.environment ?? this.environment,
+      contentSourceId: options?.contentSourceId,
+      reactVersion,
+      reactPeers: options?.reactPeers,
+      dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
+      dependencyPinningDependencies: options?.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
+      dependencyPinningSource: options?.dependencyPinningSource,
+      serverExternalPackages: this.config.build?.serverExternalPackages,
+      signal: options?.abortSignal,
+    });
   }
 
   preparePageBundles(
