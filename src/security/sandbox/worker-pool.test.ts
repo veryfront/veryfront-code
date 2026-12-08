@@ -66,6 +66,8 @@ interface ControlledWorkerBehavior {
   completeStreamsSynchronously?: boolean;
   notifyIdleOnSubscription?: boolean;
   shutdownCompletion?: Promise<void>;
+  /** Mirror ProjectWorker: fail a stream with a plain error after requestTimeoutMs. */
+  streamTimeout?: boolean;
 }
 
 function deferred<T>(): {
@@ -145,6 +147,8 @@ class ControlledWorker {
   readonly allowInternalEgress: boolean | undefined;
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
+  readonly requestTimeoutMs: number;
+  readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
   status: "idle" | "busy" | "crashed" | "terminated" = "idle";
   readonly requests: WorkerRequest[] = [];
   requestCount = 0;
@@ -168,6 +172,7 @@ class ControlledWorker {
     this.allowInternalEgress = options.allowInternalEgress;
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
+    this.requestTimeoutMs = options.requestTimeoutMs;
     this.behavior = behavior;
   }
 
@@ -204,6 +209,16 @@ class ControlledWorker {
     this.requests.push(request);
     this.requestCount++;
     this.status = "busy";
+    if (this.behavior.streamTimeout) {
+      const timer = setTimeout(() => {
+        const controller = this.streams.get(request.id);
+        if (!controller) return;
+        this.streams.delete(request.id);
+        controller.error(new Error("worker stream timed out"));
+        this.terminate();
+      }, this.requestTimeoutMs);
+      this.streamTimers.push(timer);
+    }
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         if (this.behavior.completeStreamsSynchronously) {
@@ -1707,6 +1722,41 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(controlled.workers.get("project-a")?.length, 2);
     latestWorker(controlled.workers, "project-a").complete("a-2");
     assertEquals((await next).type, "result");
+  });
+
+  it("charges growth in the first sampling interval against a startup baseline", async () => {
+    const memory = { rss: 100 * 1024 * 1024, hostHeapTotal: 50 * 1024 * 1024 };
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      { readMemoryUsage: () => ({ ...memory }) },
+    );
+    pool = controlled.pool;
+
+    const allocating = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    memory.rss += 100 * 1024 * 1024;
+    // The first periodic sample must already see the growth since startup.
+    sampleMemory(pool);
+
+    const error = await limitRejection(allocating);
+    assertEquals(error.reason, "memory_budget");
+  });
+
+  it("stops a stalled stream with the pool budget before the worker's own timeout", async () => {
+    const controlled = createControlledPool(
+      { requestTimeoutMs: 40, requestWallTimeMs: 40 },
+      { streamTimeout: true },
+    );
+    pool = controlled.pool;
+
+    const stream = pool.executeStream("project-a", ["/tmp"], makeSSRRequest("stream-a"));
+    const error = await limitRejection(new Response(stream).arrayBuffer());
+    assertEquals(error.reason, "wall_time_budget");
+    assertEquals(error.retryAfterSeconds, 5);
+    const worker = latestWorker(controlled.workers, "project-a");
+    assertEquals(worker.terminateCalls, 1);
+    for (const timer of worker.streamTimers) clearTimeout(timer);
   });
 
   it("charges memory growth to the busy worker and never to an idle one", async () => {

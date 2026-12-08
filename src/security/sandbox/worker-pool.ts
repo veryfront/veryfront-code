@@ -885,20 +885,20 @@ export class WorkerPool {
       renderer,
     );
 
+    // Armed before the worker starts its own stream timeout, so with equal
+    // durations the pool's budget fires first and the caller gets the typed
+    // error with retry metadata.
+    const wallTimeBudget = this.startWallTimeBudget(projectId, entry);
+
     let source: ReadableStream<Uint8Array>;
+    let reader: ReadableStreamDefaultReader<Uint8Array>;
     try {
       // Streams are admitted at once or refused; they never queue, because
       // callers receive the stream synchronously.
       source = entry.worker.executeStream(request);
-    } catch (error) {
-      this.completeRequest(projectId, entry);
-      throw error;
-    }
-
-    let reader: ReadableStreamDefaultReader<Uint8Array>;
-    try {
       reader = source.getReader();
     } catch (error) {
+      clearTimeout(wallTimeBudget);
       this.completeRequest(projectId, entry);
       throw error;
     }
@@ -906,7 +906,6 @@ export class WorkerPool {
     let admissionReleased = false;
     let readerReleased = false;
     let releaseIdleListener = () => {};
-    const wallTimeBudget = this.startWallTimeBudget(projectId, entry);
 
     const releaseAdmission = () => {
       if (admissionReleased) return;
@@ -1148,6 +1147,8 @@ export class WorkerPool {
   }
 
   private startMemorySampling(): void {
+    // Baseline before any admission, so growth in the first interval is charged.
+    this.sampleMemory();
     this.memoryInterval = setInterval(() => {
       this.sampleMemory();
     }, this.config.memorySampleIntervalMs);
