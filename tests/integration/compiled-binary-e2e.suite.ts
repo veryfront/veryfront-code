@@ -1097,8 +1097,7 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
       } while (performance.now() < windowEnd);
     })();
     const bMs: number[] = [];
-    let b = await requestProjectPage(port, "project-b");
-    bMs.push(b.ms);
+    let b: Awaited<ReturnType<typeof requestProjectPage>>;
     do {
       b = await requestProjectPage(port, "project-b");
       bMs.push(b.ms);

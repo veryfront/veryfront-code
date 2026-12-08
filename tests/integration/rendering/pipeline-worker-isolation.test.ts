@@ -27,6 +27,7 @@ import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/
 import { DataFetcher } from "#veryfront/data/data-fetcher.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import {
   RenderPipeline,
   type RenderPipelineConfig,
@@ -336,6 +337,101 @@ export default function Page() {
       workers.every((worker) => worker.status === "terminated" || worker.status === "crashed"),
       `a timed-out data worker must not keep running: ${JSON.stringify(workers)}`,
     );
+  });
+
+  it("caches getStaticData results from the worker like host-imported ones", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-static-cache",
+      `let runs = 0;
+export function getStaticData(ctx: Record<string, unknown>) {
+  runs++;
+  return {
+    props: { runs, sawRequest: "request" in ctx, sawQuery: "query" in ctx },
+    revalidate: false,
+  };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const pipeline = createPipeline(projectDir, "project-a");
+    const resolveCached = () =>
+      runWithCacheKeyContext(
+        { projectId: "project-a", mode: "production", versionId: "rel_1" },
+        () => resolveData(pipeline, pagePath, ""),
+      );
+
+    const first = await resolveCached();
+    const second = await resolveCached();
+
+    // Like a host-imported module, the function sees no request and runs once
+    // while its result is fresh.
+    assertEquals(first.pageProps, { runs: 1, sawRequest: false, sawQuery: false });
+    assertEquals(second.pageProps, first.pageProps);
+  });
+
+  it("counts the module build against the data deadline", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-slow-build",
+      `export function getServerData() {
+  return { props: { ran: true } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const url = new URL("http://localhost/");
+    const timeoutMs = 300;
+    let buildFinished = false;
+    const start = performance.now();
+
+    await assertRejects(
+      () =>
+        runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          () =>
+            new DataFetcher().fetchModuleDataIsolated(
+              { params: {}, query: new URLSearchParams(), request: new Request(url), url },
+              {
+                modulePath: pagePath,
+                projectDir,
+                select: "server-preferred",
+                // A build slower than the whole budget.
+                prepareModule: async () => {
+                  const prepared = await prepareDataModule({
+                    projectDir,
+                    modulePath: pagePath,
+                    adapter: denoAdapter,
+                  });
+                  await new Promise((resolve) => setTimeout(resolve, timeoutMs + 400));
+                  buildFinished = true;
+                  return prepared;
+                },
+                timeoutMs,
+                isLocalProject: true,
+                workerScope: "project-a",
+                sourceGeneration: "slow-build",
+              },
+            ),
+        ),
+      TimeoutError,
+    );
+    const elapsedMs = performance.now() - start;
+
+    assert(
+      elapsedMs < timeoutMs + 250,
+      `the build overran the deadline: ${Math.round(elapsedMs)}ms`,
+    );
+    assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 0);
+    // Let the abandoned build settle so the test leaks no timer.
+    await new Promise((resolve) => setTimeout(resolve, timeoutMs + 500));
+    assert(buildFinished);
   });
 
   it("runs page data in the project worker when only SSR isolation is requested", async () => {

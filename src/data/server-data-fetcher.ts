@@ -230,15 +230,21 @@ export class ServerDataFetcher {
   ): Promise<IsolatedModuleDataResult> {
     const pathname = context.url?.pathname ?? "unknown";
     const timeoutMs = options.timeoutMs ?? DATA_FETCH_TIMEOUT_MS;
+    // One budget for building and running the module: a slow build must not
+    // leave the data function a fresh deadline of its own.
+    const deadlineAt = performance.now() + timeoutMs;
     let fetcher: DataFunctionKind = "none";
     const result = await this.runGuarded(context, options.workerScope, true, async () => {
-      const module = await options.prepareModule();
+      const label = `data fetch for ${pathname}`;
+      const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label);
+      const remainingMs = Math.floor(deadlineAt - performance.now());
+      if (remainingMs <= 0) throw new TimeoutError(label, timeoutMs);
       const isolated = await this.executeWithDeadline(
         options,
         context,
         { module, select: options.select },
-        timeoutMs,
-        `data fetch for ${pathname}`,
+        remainingMs,
+        label,
       );
       fetcher = isolated.fetcher ?? "none";
       return isolated.result;

@@ -89,6 +89,7 @@ import { setupSSRGlobals } from "../ssr-globals.ts";
 import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
 import {
   type ProgressTimeoutControl,
+  TimeoutError,
   withProgressTimeoutThrow,
   withTimeout,
   withTimeoutThrow,
@@ -872,8 +873,13 @@ export class RenderPipeline {
             const results: FetchedDataResult[] = [];
             for (const job of modulesToLoad) {
               throwIfAborted(options.abortSignal);
-              const remainingMs = Math.max(1, Math.round(deadline - performance.now()));
+              const remainingMs = Math.floor(deadline - performance.now());
               try {
+                // Once the shared budget is spent, no further module is built
+                // or started.
+                if (remainingMs <= 0) {
+                  throw new TimeoutError("page data fetch", DATA_FETCH_TIMEOUT_MS);
+                }
                 const { result, fetcher } = await this.dataFetcher.fetchModuleDataIsolated(
                   dataContext,
                   {
