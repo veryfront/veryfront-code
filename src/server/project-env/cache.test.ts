@@ -2,11 +2,14 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { FakeTime } from "#std/testing/time";
+import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   EnvironmentVariableCache,
+  type EnvironmentVariableCacheOptions,
   type ProjectEnvironmentScope,
   unwrapReplayedProjectEnvironmentFailure,
 } from "./cache.ts";
+import { fetchProjectEnvVars } from "./fetcher.ts";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -438,7 +441,7 @@ describe("project-env/cache", () => {
       60_000,
       100,
       // This test's subject is in-flight capacity cleanup, not retry pacing.
-      { fetchTimeoutMs: 10, maxInflight: 1, failureTtlMs: 0 },
+      { fetchTimeoutMs: 10, maxInflight: 1, failureTtlMs: 0, maxAttempts: 1 },
     );
 
     await assertRejects(
@@ -609,5 +612,274 @@ describe("project-env/cache", () => {
       4,
       "the oldest failure is evicted once the map exceeds maxEntries and refetches",
     );
+  });
+});
+
+const API_BASE_URL = "https://api.veryfront.test";
+const INTERNAL_CREDENTIAL_ENVS = ["VERYFRONT_API_INTERNAL_USER", "VERYFRONT_API_INTERNAL_PASS"];
+/** Retry pacing that keeps real-time tests fast. */
+const FAST_RETRY: EnvironmentVariableCacheOptions = { retryBaseDelayMs: 1, retryMaxDelayMs: 1 };
+
+type MockReply = number | "reject" | "ok";
+
+/**
+ * Run `fn` with the management endpoint stubbed. `reply` picks the outcome of
+ * each request from the bearer credential; an `ok` reply returns the
+ * credential as the PRINCIPAL value so a test can see whose data it got.
+ */
+async function withEnvironmentApi(
+  reply: (token: string) => MockReply,
+  fn: (calls: Map<string, number>) => Promise<void>,
+): Promise<void> {
+  const previous = INTERNAL_CREDENTIAL_ENVS.map((name) => [name, Deno.env.get(name)] as const);
+  for (const name of INTERNAL_CREDENTIAL_ENVS) Deno.env.delete(name);
+  const calls = new Map<string, number>();
+  const mock = ((_input: string | URL | Request, init?: RequestInit) => {
+    const authorization = new Headers(observeFetchRequestInit(init).headers).get("authorization");
+    const token = authorization?.replace(/^Bearer /, "") ?? "";
+    calls.set(token, (calls.get(token) ?? 0) + 1);
+    const outcome = reply(token);
+    if (outcome === "reject") return Promise.reject(new TypeError("connection refused"));
+    if (outcome === "ok") {
+      return Promise.resolve(Response.json({ data: [{ key: "PRINCIPAL", value: token }] }));
+    }
+    return Promise.resolve(new Response("upstream detail", { status: outcome }));
+  }) as typeof fetch;
+  try {
+    await withMockFetch(mock, () => fn(calls));
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) Deno.env.delete(name);
+      else Deno.env.set(name, value);
+    }
+  }
+}
+
+function apiCache(
+  options: EnvironmentVariableCacheOptions = {},
+  ttlMs = 60_000,
+): EnvironmentVariableCache {
+  return new EnvironmentVariableCache(
+    (input, signal) =>
+      fetchProjectEnvVars(
+        API_BASE_URL,
+        input.projectSlug,
+        input.environmentId,
+        input.token,
+        signal,
+      ),
+    ttlMs,
+    100,
+    { ...FAST_RETRY, ...options },
+  );
+}
+
+describe("project-env/cache transient upstream failures", () => {
+  it("retries an attempt that timed out and returns the next attempt's value", async () => {
+    let fetchCount = 0;
+    const cache = new EnvironmentVariableCache(
+      async () => {
+        fetchCount++;
+        if (fetchCount === 1) return await new Promise<Record<string, string>>(() => {});
+        return { VALUE: "recovered" };
+      },
+      60_000,
+      100,
+      { ...FAST_RETRY, fetchTimeoutMs: 10 },
+    );
+
+    assertEquals(await cache.get(scope()), { VALUE: "recovered" });
+    assertEquals(fetchCount, 2);
+  });
+
+  it("shares one retrying fetch between concurrent callers", async () => {
+    let fetchCount = 0;
+    const cache = new EnvironmentVariableCache(
+      async () => {
+        fetchCount++;
+        if (fetchCount === 1) return await new Promise<Record<string, string>>(() => {});
+        return { VALUE: "recovered" };
+      },
+      60_000,
+      100,
+      { ...FAST_RETRY, fetchTimeoutMs: 10 },
+    );
+
+    assertEquals(await Promise.all([cache.get(scope()), cache.get(scope())]), [
+      { VALUE: "recovered" },
+      { VALUE: "recovered" },
+    ]);
+    assertEquals(fetchCount, 2);
+  });
+
+  for (const status of [408, 429, 502, 503, 504] as const) {
+    it(`retries a ${status} response from the environment API`, async () => {
+      let replies = 0;
+      await withEnvironmentApi(() => ++replies === 1 ? status : "ok", async (calls) => {
+        assertEquals(await apiCache().get(scope()), { PRINCIPAL: "token-a" });
+        assertEquals(calls.get("token-a"), 2);
+      });
+    });
+  }
+
+  it("retries a connection failure", async () => {
+    let replies = 0;
+    await withEnvironmentApi(() => ++replies === 1 ? "reject" : "ok", async (calls) => {
+      assertEquals(await apiCache().get(scope()), { PRINCIPAL: "token-a" });
+      assertEquals(calls.get("token-a"), 2);
+    });
+  });
+
+  it("stops after the attempt limit and surfaces the last transient failure", async () => {
+    await withEnvironmentApi(() => 503, async (calls) => {
+      const error = await assertRejects(() => apiCache({ maxAttempts: 3 }).get(scope()));
+      assertEquals((error as { slug?: string }).slug, "network-error");
+      assertEquals(calls.get("token-a"), 3);
+    });
+  });
+
+  it("serves the last value of the same scope when a refresh fails transiently", async () => {
+    let apiDown = false;
+    await withEnvironmentApi(() => apiDown ? 503 : "ok", async (calls) => {
+      const cache = apiCache({ maxAttempts: 2 }, 1);
+      assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+      await delay(5);
+      apiDown = true;
+
+      assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+      assertEquals(calls.get("token-a"), 3, "the refresh retried before serving stale");
+      // A failure replay within the failure TTL keeps serving the stale value.
+      assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+      assertEquals(calls.get("token-a"), 3);
+
+      // Another credential, project or environment never receives that value.
+      await assertRejects(() => cache.get(scope({ token: "token-b" })));
+      await assertRejects(() =>
+        cache.get(scope({ projectSlug: "project-b", projectId: "project-id-b" }))
+      );
+      await assertRejects(() => cache.get(scope({ environmentId: "env-other" })));
+    });
+  });
+
+  it("stops serving a stale value once the staleness window has passed", async () => {
+    let apiDown = false;
+    await withEnvironmentApi(() => apiDown ? 503 : "ok", async () => {
+      const cache = apiCache({ maxAttempts: 1, failureTtlMs: 0, staleIfErrorMs: 50 }, 1);
+      assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+      await delay(5);
+      apiDown = true;
+      assertEquals(await cache.get(scope()), { PRINCIPAL: "token-a" });
+      await delay(60);
+      const error = await assertRejects(() => cache.get(scope()));
+      assertEquals((error as { slug?: string }).slug, "network-error");
+    });
+  });
+
+  for (const [status, slug] of [[401, "authentication-required"], [403, "permission-denied"]]) {
+    it(`fails closed on a ${status} without retrying or serving stale`, async () => {
+      const replies = new Map<string, MockReply>([["token-a", "ok"], ["token-b", "ok"]]);
+      await withEnvironmentApi((token) => replies.get(token) ?? "ok", async (calls) => {
+        const cache = apiCache({ failureTtlMs: 0 }, 1);
+        const revoked = scope();
+        const control = scope({ token: "token-b" });
+        await cache.get(revoked);
+        await cache.get(control);
+        await delay(5);
+
+        replies.set("token-a", status);
+        replies.set("token-b", 503);
+        const error = await assertRejects(() => cache.get(revoked));
+        assertEquals((error as { slug?: string }).slug, slug);
+        assertEquals(calls.get("token-a"), 2, "the refusal is not retried");
+        // The control scope proves a transient failure would have served stale.
+        assertEquals(await cache.get(control), { PRINCIPAL: "token-b" });
+
+        // The refusal drops the retained value: a later transient failure for
+        // the same scope must not resurrect it.
+        replies.set("token-a", 503);
+        const later = await assertRejects(() => cache.get(revoked));
+        assertEquals((later as { slug?: string }).slug, "network-error");
+      });
+    });
+  }
+
+  it("does not retry a 404", async () => {
+    let controlReplies = 0;
+    await withEnvironmentApi(
+      (token) => token === "token-a" ? 404 : ++controlReplies === 1 ? 503 : "ok",
+      async (calls) => {
+        const cache = apiCache();
+        const error = await assertRejects(() => cache.get(scope()));
+        assertEquals((error as { slug?: string }).slug, "permission-denied");
+        assertEquals(calls.get("token-a"), 1);
+
+        // Control: the same cache retries a transient status.
+        assertEquals(await cache.get(scope({ token: "token-b" })), { PRINCIPAL: "token-b" });
+        assertEquals(calls.get("token-b"), 2);
+      },
+    );
+  });
+
+  it("stops retrying when the environment is invalidated during backoff", async () => {
+    let fetchCount = 0;
+    const firstFailed = deferred<void>();
+    const cache = new EnvironmentVariableCache(
+      async () => {
+        fetchCount++;
+        firstFailed.resolve();
+        return await new Promise<Record<string, string>>(() => {});
+      },
+      60_000,
+      100,
+      { fetchTimeoutMs: 10, retryBaseDelayMs: 1_000, retryMaxDelayMs: 1_000, random: () => 1 },
+    );
+
+    const pending = cache.get(scope());
+    pending.catch(() => {});
+    await firstFailed.promise;
+    await delay(30);
+    cache.invalidate("env-shared");
+    await assertRejects(() => pending, Error, "Project environment fetch was invalidated");
+    assertEquals(fetchCount, 1);
+  });
+
+  it("keeps every attempt and backoff inside the total deadline", async () => {
+    using time = new FakeTime(Date.now());
+    let fetchCount = 0;
+    const started = deferred<void>();
+    const cache = new EnvironmentVariableCache(
+      () => {
+        fetchCount++;
+        started.resolve();
+        return new Promise<Record<string, string>>(() => {});
+      },
+      60_000,
+      100,
+      {
+        fetchTimeoutMs: 8_000,
+        totalFetchTimeoutMs: 20_000,
+        maxAttempts: 3,
+        retryBaseDelayMs: 1_000,
+        retryMaxDelayMs: 1_000,
+        random: () => 1,
+      },
+    );
+
+    const startedAt = Date.now();
+    let settledAt: number | undefined;
+    const pending = cache.get(scope()).finally(() => {
+      settledAt = Date.now();
+    });
+    pending.catch(() => {});
+    await started.promise;
+    while (settledAt === undefined && Date.now() - startedAt < 60_000) {
+      await time.tickAsync(100);
+    }
+
+    await assertRejects(() => pending, Error, "Project environment fetch timed out");
+    assertEquals(fetchCount, 3);
+    const elapsed = settledAt! - startedAt;
+    assertEquals(elapsed <= 20_000, true, `waited ${elapsed} ms`);
+    assertEquals(elapsed >= 19_900, true, `the last attempt used the remaining budget`);
   });
 });

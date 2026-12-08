@@ -21,6 +21,10 @@ import {
   getProjectEnvInternalAuthorization,
   requiresProjectEnvInternalAuthorization,
 } from "./internal-authorization.ts";
+import {
+  isTransientProjectEnvStatus,
+  markTransientProjectEnvFailure,
+} from "./transient-failure.ts";
 
 const baseLogger = getBaseLogger("PROJECT-ENV");
 
@@ -175,10 +179,11 @@ async function fetchEnvironmentVariables(
         : new DOMException("Project environment request was cancelled", "AbortError");
     }
     if (isVeryfrontError(error)) throw error;
-    throw NETWORK_ERROR.create({
+    // A connection failure says nothing about the credential, so a retry may succeed.
+    throw markTransientProjectEnvFailure(NETWORK_ERROR.create({
       detail: "Project environment request failed",
       cause: error,
-    });
+    }));
   }
 }
 
@@ -193,9 +198,10 @@ function projectAuthorizationError(status: number): Error {
       detail: "Project credential is not authorized for the requested environment",
     });
   }
-  return NETWORK_ERROR.create({
+  const error = NETWORK_ERROR.create({
     detail: "Project environment authorization request failed",
   });
+  return isTransientProjectEnvStatus(status) ? markTransientProjectEnvFailure(error) : error;
 }
 
 /**
@@ -280,7 +286,10 @@ export async function fetchProjectEnvVars(
       environmentId,
       status: response.status,
     });
-    throw NETWORK_ERROR.create({ detail: "Internal project environment request failed" });
+    const error = NETWORK_ERROR.create({ detail: "Internal project environment request failed" });
+    throw isTransientProjectEnvStatus(response.status)
+      ? markTransientProjectEnvFailure(error)
+      : error;
   }
 
   try {
