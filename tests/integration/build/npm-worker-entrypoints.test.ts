@@ -56,3 +56,29 @@ Deno.test("npm worker finalization rejects a directory in place of the worker", 
     await Deno.remove(root, { recursive: true });
   }
 });
+
+Deno.test("npm worker finalization reports the first invalid worker in declared order", async () => {
+  const root = await makeTempDir();
+  const stat = Deno.stat;
+  try {
+    // The first entry is invalid but slow to stat; the second is missing and
+    // fails fast. The reported error must not depend on which stat settles first.
+    await Deno.mkdir(`${root}/esm/src/config/declarative-evaluator-worker-entry.js`, {
+      recursive: true,
+    });
+    Deno.stat = async (path) => {
+      if (String(path).includes("declarative-evaluator-worker-entry")) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      return await stat(path);
+    };
+    await assertRejects(
+      () => finalizeNpmWorkerEntrypoints(root, { exports: {} }),
+      Error,
+      "Compiled worker entry missing: src/config/declarative-evaluator-worker-entry.js",
+    );
+  } finally {
+    Deno.stat = stat;
+    await Deno.remove(root, { recursive: true });
+  }
+});
