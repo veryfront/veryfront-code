@@ -174,10 +174,13 @@ interface LoadAttempt {
 /**
  * The project identity the worker pool counts this request against. A hosted
  * runtime serves many projects from one base directory, so the directory
- * cannot tell them apart; the host-resolved project id can.
+ * cannot tell them apart; the host-resolved project id can. It matches the
+ * key page data and render workers use, so a project has one budget. A slug
+ * is namespaced so it can never equal another project's id.
  */
 function workerProjectKey(ctx: HandlerContext | undefined): string | undefined {
-  return ctx?.projectId || ctx?.projectSlug || undefined;
+  if (ctx?.projectId) return ctx.projectId;
+  return ctx?.projectSlug ? `slug:${ctx.projectSlug}` : undefined;
 }
 
 /** Construction options for {@link APIRouteHandler}. */

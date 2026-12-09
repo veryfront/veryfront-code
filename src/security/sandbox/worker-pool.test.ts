@@ -107,6 +107,21 @@ function makeRequest(
   };
 }
 
+function makeDataRequest(id: string): WorkerRequest {
+  return {
+    type: "fetch-data",
+    id,
+    modulePath: "/tmp/page.ts",
+    context: {
+      params: {},
+      query: "",
+      request: { url: "http://localhost/page", method: "GET", headers: [], body: null },
+      url: "http://localhost/page",
+    },
+    sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+  };
+}
+
 /**
  * Narrow a request the pool forwarded to its app-route member.
  *
@@ -1929,6 +1944,57 @@ testSuite("WorkerPool - per-project limits", () => {
       await Promise.resolve();
     }
     assertEquals(pool.getStats().workers["project-a"]?.activeRequests, 0);
+  });
+
+  it("admits a project's own API call while its data requests fill their in-flight bound", async () => {
+    const controlled = createControlledPool(
+      {
+        maxConcurrentRequestsPerWorker: 8,
+        maxActiveRequestsPerProject: 2,
+        maxQueuedRequestsPerProject: 2,
+      },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+    );
+    pool = controlled.pool;
+    const project = { projectKey: "project-a" };
+    const data = ["d-1", "d-2"].map((id) =>
+      pool!.execute("data-a", ["/tmp"], makeDataRequest(id), project)
+    );
+    // Each page data function calls the project's own API.
+    const api = pool.execute("api-a", ["/tmp"], makeRequest("api-1"), project);
+    const apiWorker = latestWorker(controlled.workers, "api-a");
+    assertEquals(apiWorker.requests.map((request) => request.id), ["api-1"]);
+
+    apiWorker.complete("api-1");
+    assertEquals((await api).type, "result");
+    const dataWorker = latestWorker(controlled.workers, "data-a");
+    dataWorker.complete("d-1");
+    dataWorker.complete("d-2");
+    await Promise.all(data);
+  });
+
+  it("keeps bounding a released request's wall time until its worker settles it", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 2,
+      requestWallTimeMs: 30,
+    });
+    pool = controlled.pool;
+    const cancel = new AbortController();
+    const released = pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+      signal: cancel.signal,
+    });
+    const sibling = pool.execute("project-a", ["/tmp"], makeRequest("a-2"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    cancel.abort(new Error("caller deadline"));
+    await released.catch(() => {});
+    worker.complete("a-2");
+    assertEquals((await sibling).type, "result");
+    assertEquals(worker.terminateCalls, 0);
+
+    // The released request is still running on the worker past its budget.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assertEquals(worker.terminateCalls, 1);
   });
 
   it("keeps a page render worker to one request at a time", async () => {

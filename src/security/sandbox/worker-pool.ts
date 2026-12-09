@@ -8,7 +8,8 @@
  *
  * Per-project fairness: one project may hold at most `maxWorkersPerProject`
  * slots (busy or warm), have at most `maxActiveRequestsPerProject` requests in
- * flight, and queue at most `maxQueuedRequestsPerProject` requests. Excess
+ * flight per kind of work, and queue at most `maxQueuedRequestsPerProject`
+ * requests. Excess
  * requests are rejected at once with `WorkerPoolLimitError` (503 +
  * Retry-After). When capacity frees, waiters from the project with the fewest
  * requests in flight are served first (then the project holding the fewest
@@ -26,10 +27,10 @@
  * `max(1, floor(cpus / 2))` threads busy per kind of work (API, data, page
  * render), where `cpus` is the CPU budget the process may actually use (the
  * cgroup CFS quota in a container, see `cpu-budget.ts`), capped by
- * `maxWorkersPerProject`. Further requests share a busy thread or wait. The
- * limit is per kind because those kinds call each other: a page's data
+ * `maxWorkersPerProject`. Further requests share a busy thread or wait. Both
+ * limits are per kind because those kinds call each other: a page's data
  * function may call the project's own API, and a request must never wait for
- * a thread its own caller holds.
+ * a thread or an in-flight slot its own caller holds.
  *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
@@ -124,7 +125,10 @@ const MIB = 1024 * 1024;
 export interface WorkerPoolLimitConfig {
   /** Most worker slots one project may hold at once, busy or idle (default: 4). */
   maxWorkersPerProject: number;
-  /** Most requests one project may have in flight at once (default: 8). */
+  /**
+   * Most requests one project may have in flight at once per kind of work
+   * (API, data, page render) (default: 8).
+   */
   maxActiveRequestsPerProject: number;
   /**
    * Most busy worker threads one project may hold per kind of work (API,
@@ -1492,11 +1496,11 @@ export class WorkerPool {
     }
   }
 
-  /** Requests a project has in flight across its workers. */
-  private countProjectActive(projectKey: string): number {
+  /** Requests a project has in flight across its workers of one kind. */
+  private countProjectActive(projectKey: string, kind: WorkerWorkKind): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (entry.projectKey === projectKey) count += entry.activeRequests;
+      if (entry.projectKey === projectKey && entry.kind === kind) count += entry.activeRequests;
     }
     return count;
   }
@@ -1630,7 +1634,7 @@ export class WorkerPool {
       );
     }
     const activeLimit = this.config.maxActiveRequestsPerProject;
-    if (this.countProjectActive(projectKey) >= activeLimit) {
+    if (this.countProjectActive(projectKey, kind) >= activeLimit) {
       throw new WorkerPoolLimitError(
         "project_concurrency_limit",
         `Project in-flight request limit reached (${activeLimit})`,
@@ -1909,16 +1913,28 @@ export class WorkerPool {
     released?: Promise<never>,
   ): Promise<T> {
     const timer = this.startWallTimeBudget(projectId, entry);
+    let pending: Promise<T> | undefined;
+    let callerReleased = false;
     try {
-      const pending = work();
+      pending = work();
       pending.catch(() => {});
-      return await Promise.race(
-        released ? [pending, entry.breached.promise, released] : [pending, entry.breached.promise],
-      );
+      if (!released) return await Promise.race([pending, entry.breached.promise]);
+      const release = released.catch((reason) => {
+        callerReleased = true;
+        throw reason;
+      });
+      return await Promise.race([pending, entry.breached.promise, release]);
     } catch (error) {
       throw entry.limitBreach ?? error;
     } finally {
-      clearTimeout(timer);
+      // A released caller leaves its request running on the worker; the
+      // wall-time budget keeps bounding it until the worker settles it.
+      if (callerReleased && pending) {
+        const clear = () => clearTimeout(timer);
+        pending.then(clear, clear);
+      } else {
+        clearTimeout(timer);
+      }
     }
   }
 

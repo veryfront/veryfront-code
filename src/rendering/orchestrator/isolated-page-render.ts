@@ -342,7 +342,7 @@ export function renderPageInProjectWorker(
         signal: cancel.signal,
         // The host-owned worker scope names the project; the shared base
         // directory of a hosted runtime does not.
-        projectKey: input.workerScope,
+        projectKey: input.workerScope || undefined,
       });
     // A worker full of retained modules (development edits) reports that as
     // an error response, or rejects; either way it is replaced once, as
