@@ -192,7 +192,6 @@ async function resolveSharedApiWorkerScope(ctx: HandlerContext): Promise<string 
   const scopeId = `api-shared:${
     Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
   }`;
-  rememberSharedApiWorkerScope(scopeId, ctx);
   return scopeId;
 }
 
@@ -202,38 +201,84 @@ interface SharedApiWorkerScopeOwner {
   projectSlug: string | undefined;
 }
 
+/** A shared worker scope and the live handlers that can start its workers. */
+interface SharedApiWorkerScopeEntry {
+  owner: SharedApiWorkerScopeOwner;
+  handlers: Set<APIRouteHandler>;
+}
+
+/** The shared scope a handler was built with. */
+interface HandlerSharedScope {
+  scopeId: string;
+  owner: SharedApiWorkerScopeOwner;
+}
+
 /**
- * Most shared scopes remembered for resets. Past this, the least recently used
- * scope's workers are retired, as a reset would, so the map stays bounded.
+ * Most idle shared scopes remembered for resets. Past this, the least recently
+ * used scope that no live handler holds has its workers retired, as a reset
+ * would, so the map stays bounded by the live handlers plus this many.
  */
 const MAX_SHARED_API_WORKER_SCOPES = 1024;
 
 /**
  * Shared worker scopes in use, least recently used first. No handler owns a
  * shared scope, so a reset is what retires its workers; without this the
- * project's warm worker would outlive every reset.
+ * project's warm worker would outlive every reset. A scope stays registered
+ * while any live handler holds it, because that handler can start a new
+ * worker in it on its next request.
  */
-const sharedApiWorkerScopes = new Map<string, SharedApiWorkerScopeOwner>();
+const sharedApiWorkerScopes = new Map<string, SharedApiWorkerScopeEntry>();
+const handlerSharedScopes = new WeakMap<APIRouteHandler, HandlerSharedScope>();
 
-function rememberSharedApiWorkerScope(scopeId: string, ctx: HandlerContext): void {
-  sharedApiWorkerScopes.delete(scopeId);
-  sharedApiWorkerScopes.set(scopeId, {
-    projectDir: ctx.projectDir,
-    projectSlug: ctx.projectSlug,
-  });
+/**
+ * Register the handler's shared scope and mark it most recently used. Every
+ * acquisition calls this, cached handlers included, so a scope dropped by a
+ * reset is registered again before the handler can start a worker in it.
+ */
+function holdSharedApiWorkerScope(handler: APIRouteHandler): void {
+  const held = handlerSharedScopes.get(handler);
+  if (!held) return;
+  const entry = sharedApiWorkerScopes.get(held.scopeId) ??
+    { owner: held.owner, handlers: new Set<APIRouteHandler>() };
+  entry.handlers.add(handler);
+  sharedApiWorkerScopes.delete(held.scopeId);
+  sharedApiWorkerScopes.set(held.scopeId, entry);
+  trimSharedApiWorkerScopes();
+}
+
+/**
+ * Drop a destroyed handler's hold on its shared scope. A handler whose hold a
+ * reset already dropped may have started a worker after that reset, so its
+ * scope's workers are retired instead of left for the next handler.
+ */
+function releaseSharedApiWorkerScope(handler: APIRouteHandler): void {
+  const held = handlerSharedScopes.get(handler);
+  if (!held) return;
+  handlerSharedScopes.delete(handler);
+  const entry = sharedApiWorkerScopes.get(held.scopeId);
+  if (!entry?.handlers.delete(handler)) {
+    evictWorkerScopeIfPresent(held.scopeId);
+    return;
+  }
+  trimSharedApiWorkerScopes();
+}
+
+function trimSharedApiWorkerScopes(): void {
   if (sharedApiWorkerScopes.size <= MAX_SHARED_API_WORKER_SCOPES) return;
-  const oldest = sharedApiWorkerScopes.keys().next().value;
-  if (oldest === undefined) return;
-  sharedApiWorkerScopes.delete(oldest);
-  evictWorkerScopeIfPresent(oldest);
+  for (const [scopeId, entry] of sharedApiWorkerScopes) {
+    if (sharedApiWorkerScopes.size <= MAX_SHARED_API_WORKER_SCOPES) return;
+    if (entry.handlers.size > 0) continue;
+    sharedApiWorkerScopes.delete(scopeId);
+    evictWorkerScopeIfPresent(scopeId);
+  }
 }
 
 /** Retire the workers of every shared scope whose owner matches. */
 function evictSharedApiWorkerScopes(
   matches: (owner: SharedApiWorkerScopeOwner) => boolean,
 ): void {
-  for (const [scopeId, owner] of sharedApiWorkerScopes) {
-    if (!matches(owner)) continue;
+  for (const [scopeId, entry] of sharedApiWorkerScopes) {
+    if (!matches(entry.owner)) continue;
     sharedApiWorkerScopes.delete(scopeId);
     evictWorkerScopeIfPresent(scopeId);
   }
@@ -251,7 +296,19 @@ async function createApiHandler(
   const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config, {
     sharedWorkerScope,
   });
-  await handler.initialize();
+  if (sharedWorkerScope) {
+    handlerSharedScopes.set(handler, {
+      scopeId: sharedWorkerScope,
+      owner: { projectDir: ctx.projectDir, projectSlug: ctx.projectSlug },
+    });
+    holdSharedApiWorkerScope(handler);
+  }
+  try {
+    await handler.initialize();
+  } catch (error) {
+    releaseSharedApiWorkerScope(handler);
+    throw error;
+  }
   return handler;
 }
 
@@ -273,7 +330,11 @@ function destroyHandlerNow(
   state.destroyPromise = (async () => {
     try {
       const handler = await promise;
-      handler.destroy?.();
+      try {
+        handler.destroy?.();
+      } finally {
+        releaseSharedApiWorkerScope(handler);
+      }
     } catch (error) {
       try {
         logger.debug("Failed to destroy handler", error);
@@ -330,7 +391,9 @@ function getApiHandlerPromise(
 }
 
 export async function getApiHandler(ctx: HandlerContext): Promise<APIRouteHandler> {
-  return await getApiHandlerPromise(ctx).promise;
+  const handler = await getApiHandlerPromise(ctx).promise;
+  holdSharedApiWorkerScope(handler);
+  return handler;
 }
 
 /**
@@ -347,7 +410,9 @@ export async function withApiHandler<T>(
   const release = retainHandler(promise);
 
   try {
-    return await use(await promise);
+    const handler = await promise;
+    holdSharedApiWorkerScope(handler);
+    return await use(handler);
   } finally {
     if (!cached) await destroyHandler(promise);
     await release();

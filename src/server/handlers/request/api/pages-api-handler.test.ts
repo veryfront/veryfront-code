@@ -632,6 +632,66 @@ describe("server/handlers/request/api/pages-api-handler", () => {
       assertEquals(projectKeys, ["project-a-id", "project-b-id"]);
     });
 
+    it("retires a cached handler's shared worker on reset after many other scopes", {
+      ignore: !isDeno,
+    }, async () => {
+      const module = await preparedModule(
+        "export function GET() { return new Response('pong'); }",
+      );
+      __injectApiRouteDepsForTests({
+        loadHandlerModule: () => {
+          throw new Error("isolated route reached host import");
+        },
+        prepareHandlerModule: () => Promise.resolve(module),
+      });
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/project-dir/pages/api/ping.ts",
+        "export function GET() { return new Response('discovery-only'); }",
+      );
+      const ctx: HandlerContext = {
+        ...createHandlerContext({
+          adapter,
+          projectSlug: "my-project",
+          mode: "production",
+          releaseId: "release-1",
+        }),
+        allowHostProjectCodeExecution: false,
+        isLocalProject: false,
+      };
+      const ping = () =>
+        runWithExactSourceIntegrationPolicy(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+          () =>
+            withApiHandler(
+              ctx,
+              (handler) => handler.handle(new Request("http://localhost/api/ping"), ctx),
+            ),
+        );
+
+      assertEquals(await (await ping())?.text(), "pong");
+      // More shared scopes than the registry keeps idle, all used after the
+      // cached handler's scope.
+      for (let project = 0; project < 1025; project++) {
+        const otherCtx = createHandlerContext({
+          adapter: createMockAdapter(),
+          projectSlug: `other-${project}`,
+          mode: "preview",
+        });
+        await withApiHandler(otherCtx, () => undefined);
+      }
+      // The cached handler serves again: from its warm worker, or from a new
+      // one if its scope was dropped.
+      assertEquals(await (await ping())?.text(), "pong");
+      assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 1);
+
+      await resetApiHandler();
+
+      // The reset must reach the worker the cached handler uses now; left
+      // running, a replacement handler would reuse its pre-reset state.
+      assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 0);
+    });
+
     it("should not reuse stale preview route maps after source changes", async () => {
       const adapter = createMockAdapter();
       let refreshCalls = 0;
