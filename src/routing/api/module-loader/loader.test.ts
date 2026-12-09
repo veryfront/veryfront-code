@@ -25,6 +25,7 @@ import {
   loadHandlerModule as loadHandlerModuleRaw,
   loadModuleFromCode,
   lookupImportMapEntry,
+  prepareDataModule,
   prepareHandlerModule,
   readDenoImportMap,
   resolveEsmUserDependencies,
@@ -45,8 +46,9 @@ import {
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
-import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
+import { cwd, env, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import {
   __resetLoggerConfigForTests,
@@ -5785,5 +5787,46 @@ describe("isSpecifierResolutionError", () => {
   it("ignores non-Error values", () => {
     assertEquals(isSpecifierResolutionError(null), false);
     assertEquals(isSpecifierResolutionError("not a dependency"), false);
+  });
+});
+
+describe("prepareDataModule", { sanitizeResources: false, sanitizeOps: false }, () => {
+  afterAll(async () => {
+    const { stop } = await import("veryfront/extensions/bundler");
+    await stop();
+  });
+
+  // A hosted project has no host files: the server runs with the project
+  // directory at its working directory and the API adapter serves the source,
+  // so the router hands over a page as "app/page.tsx", relative to it.
+  it("resolves a project-relative page's imports from the page's own directory", async () => {
+    const projectDir = cwd();
+    const hosted = createMockAdapter();
+    hosted.fs.files.set(
+      join(projectDir, "app", "page.tsx"),
+      `import { marker } from "./helper.ts";
+export function getServerData() {
+  return { props: { marker } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    hosted.fs.files.set(
+      join(projectDir, "app", "helper.ts"),
+      `export const marker = "hosted-relative-import";\n`,
+    );
+
+    const prepared = await prepareDataModule({
+      projectDir,
+      modulePath: "app/page.tsx",
+      adapter: hosted,
+    });
+
+    assert(
+      prepared.source.includes("hosted-relative-import"),
+      "the page's ./helper.ts import must resolve beside app/page.tsx",
+    );
   });
 });

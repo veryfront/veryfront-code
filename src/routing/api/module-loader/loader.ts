@@ -286,7 +286,9 @@ function prepareWorkerModule(
         if (error instanceof ProjectBuildLimitError) throw error;
         const errorMsg = redactedErrorMessage(error);
         logger.error(
-          `Failed to prepare isolated ${label} ${projectModuleLabel(modulePath, projectDir)}:`,
+          `Failed to prepare isolated ${label} ${
+            projectModuleLabel(modulePath, projectDir)
+          }: ${errorMsg}`,
           { reason: errorMsg },
         );
         throw toError(
@@ -2242,7 +2244,6 @@ function buildTranspiledModuleSource(options: {
   renderStylesheets?: CSSImportReference[];
 }): Promise<string> {
   const {
-    modulePath,
     projectDir,
     adapter,
     analyze,
@@ -2252,9 +2253,17 @@ function buildTranspiledModuleSource(options: {
     frameworkLinkage,
     inertComponentImports = false,
     workerRender = false,
-    renderLayoutPaths,
     renderStylesheets = [],
   } = options;
+  // A hosted project's router names its modules relative to the project
+  // ("app/page.tsx"). The bundler resolves a relative entry `sourcefile`
+  // against the entry's `resolveDir`, so the entry would claim to live at
+  // "app/app/page.tsx" and its relative imports would resolve one directory
+  // too deep. Every path the build sees is absolute from here on.
+  const modulePath = pathHelper.resolve(projectDir, options.modulePath);
+  const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
+    pathHelper.resolve(projectDir, layoutPath)
+  );
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
@@ -2278,7 +2287,8 @@ function buildTranspiledModuleSource(options: {
         throw toError(
           createError({
             type: "file",
-            message: `File not found: ${modulePath} (tried extensions: .ts, .tsx, .js, .jsx, .mjs)`,
+            message:
+              `File not found: ${options.modulePath} (tried extensions: .ts, .tsx, .js, .jsx, .mjs)`,
           }),
         );
       }
@@ -2499,7 +2509,7 @@ function buildTranspiledModuleSource(options: {
         frameworkLinkage,
       });
     },
-    { "api.modulePath": modulePath, "api.projectDir": projectDir },
+    { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
   );
 }
 

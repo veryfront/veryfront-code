@@ -303,6 +303,26 @@ export default function Page() {
     assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
   });
 
+  it("skips the worker for a page that exports no data function", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    // Building or evaluating this page for the worker fails, as a page
+    // rendering <Chat> did on hosted apps (veryfront-issue-inbox#5346).
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-none",
+      `import { Missing } from "./not-there.tsx";
+throw new Error("evaluated for data it does not have");
+export default function Page() {
+  return Missing;
+}
+`,
+    );
+
+    const resolved = await resolveData(createPipeline(projectDir, "project-a"), pagePath, "");
+    assertEquals(resolved.pageProps, {});
+    assertEquals(resolved.serverData, undefined);
+  });
+
   it("stops the worker at the data deadline instead of letting it spin on", async () => {
     enableDataIsolation();
     await __resetPoolForTests();

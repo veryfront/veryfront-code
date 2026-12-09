@@ -48,7 +48,7 @@ import {
   serializeLayoutProps,
   serializeLayouts,
 } from "./pipeline-helpers.ts";
-import { join } from "#veryfront/compat/path";
+import { isAbsolute, join } from "#veryfront/compat/path";
 import type { EntityInfo, LayoutItem, MdxBundle, PageBundle } from "#veryfront/types";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -140,6 +140,11 @@ import {
   type ModuleToLoad,
   SSR_RENDER_TIMEOUT_MS,
 } from "./module-collection.ts";
+
+/** The data functions a page or layout can export for the isolated data path. */
+const DATA_FUNCTION_NAME = /\b(?:getServerData|getStaticData)\b/;
+/** A re-export that could pass a data function through under its own name. */
+const EXPORT_ALL = /\bexport\s*\*/;
 
 const renderPageLog = logger.component("render-page");
 const renderPipelineLog = logger.component("render-pipeline");
@@ -905,6 +910,10 @@ export class RenderPipeline {
                 if (remainingMs <= 0) {
                   throw new TimeoutError("page data fetch", DATA_FETCH_TIMEOUT_MS);
                 }
+                // A page or layout without a data function has nothing to
+                // fetch: building it for the worker would evaluate its whole
+                // import graph (a `<Chat>` page's included) for no data.
+                if (!(await this.mayExportDataFunction(job.path))) continue;
                 const { result, fetcher } = await this.dataFetcher.fetchModuleDataIsolated(
                   dataContext,
                   {
@@ -937,6 +946,25 @@ export class RenderPipeline {
           { "render.data_job_count": modulesToLoad.length, "render.data_isolated": true },
         ),
     );
+  }
+
+  /**
+   * Whether a page or layout may export `getServerData` or `getStaticData`,
+   * read from its source without building or running it. A module can only
+   * export one under that name if the name appears in its source, or if it
+   * re-exports with `export *`. A source that can't be read may: the worker
+   * then decides, as before.
+   */
+  private async mayExportDataFunction(modulePath: string): Promise<boolean> {
+    try {
+      const filePath = isAbsolute(modulePath)
+        ? modulePath
+        : join(this.config.projectDir, modulePath);
+      const source = await this.config.adapter.fs.readFile(filePath);
+      return DATA_FUNCTION_NAME.test(source) || EXPORT_ALL.test(source);
+    } catch {
+      return true;
+    }
   }
 
   /**
