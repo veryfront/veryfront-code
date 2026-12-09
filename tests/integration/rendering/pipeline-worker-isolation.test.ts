@@ -63,6 +63,7 @@ function createPipeline(
 interface DataResolution {
   pageProps: Record<string, unknown>;
   layoutProps: Map<string, Record<string, unknown>>;
+  serverData?: boolean;
 }
 
 function resolveData(
@@ -409,6 +410,37 @@ export default function Page() {
     // while its result is fresh.
     assertEquals(first.pageProps, { runs: 1, sawRequest: false, sawQuery: false });
     assertEquals(second.pageProps, first.pageProps);
+  });
+
+  it("runs getServerData in the worker on every request and marks the render uncacheable", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-server-data-per-request",
+      `let runs = 0;
+export function getServerData() {
+  runs++;
+  return { props: { runs } };
+}
+export default function Page() {
+  return null;
+}
+`,
+    );
+    const pipeline = createPipeline(projectDir, "project-a");
+    const resolveCached = () =>
+      runWithCacheKeyContext(
+        { projectId: "project-a", mode: "production", versionId: "rel_1" },
+        () => resolveData(pipeline, pagePath, ""),
+      );
+
+    const first = await resolveCached();
+    const second = await resolveCached();
+
+    assertEquals(first.pageProps, { runs: 1 });
+    assertEquals(second.pageProps, { runs: 2 });
+    assertEquals(first.serverData, true);
+    assertEquals(second.serverData, true);
   });
 
   it("counts the module build against the data deadline", async () => {

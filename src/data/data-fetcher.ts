@@ -47,6 +47,17 @@ export function selectDataFunctionFor(
   return mode === "development" ? "server-preferred" : "static-preferred";
 }
 
+/**
+ * Whether `fetchData` runs the module's `getServerData`. Development prefers
+ * `getServerData`; otherwise `getStaticData` wins when both are exported.
+ */
+export function selectsServerData(
+  pageModule: Partial<PageWithData>,
+  mode: "development" | "production",
+): boolean {
+  return (mode === "development" || !pageModule.getStaticData) && !!pageModule.getServerData;
+}
+
 /** Upper bound on remembered static-data modules per fetcher. */
 const MAX_REMEMBERED_STATIC_MODULES = 512;
 
@@ -81,8 +92,7 @@ export class DataFetcher {
     mode: "development" | "production" = "production",
     options?: FetchDataOptions,
   ): Promise<DataResult> {
-    const preferServerData = mode === "development" || !pageModule.getStaticData;
-    const useServer = preferServerData && !!pageModule.getServerData;
+    const useServer = selectsServerData(pageModule, mode);
     const useStatic = !useServer && !!pageModule.getStaticData;
 
     const fetchType: "server" | "static" | "none" = useServer

@@ -385,7 +385,10 @@ export class SSRService implements SSRServiceLike {
       };
       const setsCookies = (responseMetadata.cookies?.length ?? 0) > 0;
       const setsCustomHeaders = Object.keys(responseMetadata.headers ?? {}).length > 0;
-      const responseMustNotCache = mustNotCache || setsCookies || setsCustomHeaders;
+      // getServerData output reflects this request, so the response is not
+      // marked cacheable either.
+      const responseMustNotCache = mustNotCache || setsCookies || setsCustomHeaders ||
+        result.serverData === true;
       const cacheStrategy = responseMustNotCache ? "no-cache" : "short";
       const etag = isStreaming || responseMustNotCache
         ? undefined

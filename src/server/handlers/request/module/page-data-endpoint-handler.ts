@@ -57,6 +57,8 @@ interface PageDataCacheEntry {
   etag: string;
   expiresAt: number;
   staleUntil: number;
+  /** False when the payload came from `getServerData`: it must not be reused. */
+  cacheable: boolean;
 }
 
 const pageDataCache = new Map<string, PageDataCacheEntry>();
@@ -219,7 +221,8 @@ export function handlePageDataEndpoint(
               ctx.applicationIdentity ?? null,
             )
           );
-        const cacheStrategy = cacheKey && resolvedDependencySnapshot.cacheKey === "off"
+        const cacheStrategy = cacheKey && payload.cacheable &&
+            resolvedDependencySnapshot.cacheKey === "off"
           ? {
             maxAge: cachePolicy!.maxAgeSeconds,
             public: true,
@@ -359,7 +362,8 @@ async function resolveCachedPageData(
   }
 
   markRequestProfilePhase("page_data.cache_miss");
-  return await pageDataFlight.do(cacheKey, async () => {
+  const isFollower = pageDataFlight.has(cacheKey);
+  const shared = await pageDataFlight.do(cacheKey, async () => {
     const concurrentCached = getCachedPageData(cacheKey);
     if (concurrentCached?.state === "fresh") {
       markRequestProfilePhase("page_data.cache_hit_after_wait");
@@ -376,6 +380,12 @@ async function resolveCachedPageData(
     setCachedPageData(cacheKey, payload);
     return payload;
   });
+  // A getServerData payload belongs to the request that produced it; a
+  // request that joined that flight resolves its own.
+  if (isFollower && !shared.cacheable) {
+    return await resolveUncachedPageData(resolve, cachePolicy);
+  }
+  return shared;
 }
 
 async function resolveUncachedPageData(
@@ -387,7 +397,8 @@ async function resolveUncachedPageData(
   markRequestProfilePhase("page_data.resolve", performance.now() - startedAt);
 
   const bodyStart = performance.now();
-  const body = JSON.stringify(pageData);
+  const { serverData, ...clientPageData } = pageData;
+  const body = JSON.stringify(clientPageData);
   const etag = computeEtag(body);
   markRequestProfilePhase("page_data.serialize", performance.now() - bodyStart);
 
@@ -396,6 +407,7 @@ async function resolveUncachedPageData(
     etag,
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
+    cacheable: serverData !== true,
   };
 }
 
@@ -425,6 +437,11 @@ function getCachedPageData(
 
 function setCachedPageData(cacheKey: string, entry: PageDataCacheEntry): void {
   if (!isPageDataCacheEnabled()) return;
+  if (!entry.cacheable) {
+    // The page now runs getServerData; drop any entry an earlier version left.
+    pageDataCache.delete(cacheKey);
+    return;
+  }
 
   if (pageDataCache.size >= PAGE_DATA_CACHE_MAX_ENTRIES && !pageDataCache.has(cacheKey)) {
     const oldestKey = pageDataCache.keys().next().value;

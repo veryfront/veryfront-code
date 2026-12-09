@@ -133,6 +133,21 @@ describe("rendering/shared/context-aware-cache", () => {
       assertEquals(lookup.cachedResult?.ssrHash, "abc123");
     });
 
+    it("never stores a render whose data came from getServerData", async () => {
+      const store = createInMemoryStore();
+      const cache = new ContextAwareCacheCoordinator({ store });
+      const ctx = makeMockCtx();
+
+      await cache.persistResult(
+        { html: "<h1>Per request</h1>", frontmatter: {}, stream: null, serverData: true },
+        "server-data",
+        ctx,
+      );
+
+      assertEquals(store.data.size, 0);
+      assertEquals((await cache.checkCache("server-data", ctx)).hit, false);
+    });
+
     it("rebinds cached inline nonce slots without touching application tags", async () => {
       const store = createInMemoryStore();
       const cache = new ContextAwareCacheCoordinator({ store });

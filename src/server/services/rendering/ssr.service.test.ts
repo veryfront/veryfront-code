@@ -432,6 +432,29 @@ describe("server/services/rendering/ssr.service", () => {
         assertEquals(result.cacheStrategy, "short");
       });
 
+      it("forces no-cache and suppresses etags when a render ran getServerData", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () =>
+            Promise.resolve({
+              html: "<html>request data</html>",
+              stream: undefined,
+              ssrHash: "hash123",
+              frontmatter: {},
+              serverData: true,
+            }),
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(
+          makeCtx(),
+          makeRenderOptions({ useNoCache: false }),
+        );
+        assertEquals(result.cacheStrategy, "no-cache");
+        assertEquals(result.etag, undefined);
+      });
+
       it("forces no-cache and suppresses etags when a render sets cookies", async () => {
         const adapter = createMockRendererAdapter({
           renderPage: () =>
