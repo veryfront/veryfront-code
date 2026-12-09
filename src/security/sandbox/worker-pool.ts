@@ -304,6 +304,15 @@ interface QueuedAdmission {
 type ResolvedWorkerPoolConfig = Required<WorkerPoolConfig> & WorkerPoolLimitConfig;
 
 /** The error a cancelled request rejects with. */
+function ignoreSettlement(): undefined {
+  return undefined;
+}
+
+/** A promise that fulfils once `promise` settles, either way. */
+function settlementOf(promise: Promise<unknown>): Promise<void> {
+  return promise.then(ignoreSettlement, ignoreSettlement);
+}
+
 function abortReason(signal: AbortSignal): Error {
   const reason: unknown = signal.reason;
   return reason instanceof Error ? reason : new Error(String(reason));
@@ -990,49 +999,7 @@ export class WorkerPool {
             throw error;
           }
 
-          let response: WorkerResponse;
-          // A cancelled request alone on its worker stops that worker. One
-          // sharing the worker with other requests releases only its caller:
-          // stopping the worker would fail the others, and the request stays
-          // counted until the worker finishes it.
-          const admittedEntry = entry;
-          const detached = Promise.withResolvers<never>();
-          detached.promise.catch(() => {});
-          let callerDetached = false;
-          let workerSettled: Promise<void> | undefined;
-          const onAbort = () => {
-            if (!signal) return;
-            if (admittedEntry.activeRequests > 1) {
-              callerDetached = true;
-              detached.reject(abortReason(signal));
-              return;
-            }
-            this.abortAdmitted(projectId, admittedEntry, abortReason(signal));
-          };
-          try {
-            signal?.throwIfAborted();
-            signal?.addEventListener("abort", onAbort, { once: true });
-            response = await this.runAdmitted(
-              projectId,
-              entry,
-              () => {
-                const pending = entry.worker.execute(request);
-                workerSettled = pending.then(() => {}, () => {});
-                return pending;
-              },
-              detached.promise,
-            );
-            if (response.type === "prepared-module-capacity") {
-              this.markPreparedModuleCapacityReached(projectId, entry);
-            }
-          } finally {
-            signal?.removeEventListener("abort", onAbort);
-            if (callerDetached && workerSettled) {
-              void workerSettled.then(() => this.completeRequest(projectId, admittedEntry));
-            } else {
-              this.completeRequest(projectId, entry);
-            }
-          }
+          const response = await this.runForCaller(projectId, entry, request, signal);
 
           if (response.type !== "prepared-module-capacity") return response;
 
@@ -1871,6 +1838,64 @@ export class WorkerPool {
     }
     void this.terminateEntry(entry);
     this.tryFinalizeRetirement(projectId, entry);
+  }
+
+  /**
+   * Run an admitted request for its caller and complete it. A cancelled
+   * request alone on its worker stops that worker. One sharing the worker
+   * with other requests releases only its caller: stopping the worker would
+   * fail the others, and the request stays counted until the worker finishes
+   * it.
+   */
+  private async runForCaller(
+    projectId: string,
+    entry: PoolEntry,
+    request: WorkerRequest,
+    signal: AbortSignal | undefined,
+  ): Promise<WorkerResponse> {
+    const release = Promise.withResolvers<never>();
+    release.promise.catch(ignoreSettlement);
+    let workerSettled: Promise<void> | undefined;
+    let released = false;
+    const onAbort = () => {
+      if (!signal) return;
+      if (entry.activeRequests > 1) {
+        released = true;
+        release.reject(abortReason(signal));
+      } else {
+        this.abortAdmitted(projectId, entry, abortReason(signal));
+      }
+    };
+    const run = () => {
+      const pending = entry.worker.execute(request);
+      workerSettled = settlementOf(pending);
+      return pending;
+    };
+    try {
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const response = await this.runAdmitted(projectId, entry, run, release.promise);
+      if (response.type === "prepared-module-capacity") {
+        this.markPreparedModuleCapacityReached(projectId, entry);
+      }
+      return response;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      this.completeAfter(projectId, entry, released ? workerSettled : undefined);
+    }
+  }
+
+  /** Complete a request now, or once its worker settles it. */
+  private completeAfter(
+    projectId: string,
+    entry: PoolEntry,
+    workerSettled: Promise<void> | undefined,
+  ): void {
+    if (workerSettled === undefined) {
+      this.completeRequest(projectId, entry);
+      return;
+    }
+    void workerSettled.then(() => this.completeRequest(projectId, entry));
   }
 
   /** Stop the worker running an admitted request whose caller cancelled it. */

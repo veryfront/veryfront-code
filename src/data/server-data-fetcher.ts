@@ -395,7 +395,7 @@ export class ServerDataFetcher {
         },
         // The host-owned worker scope names the project; a hosted runtime's
         // shared base directory does not.
-        { signal, projectKey: options.workerScope || undefined },
+        { signal, projectKey: options.workerScope === "" ? undefined : options.workerScope },
       );
 
       if (workerResponse.type === "error") {
