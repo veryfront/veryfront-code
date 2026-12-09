@@ -489,7 +489,7 @@ function expectedResponseTypes(request: WorkerRequest): readonly string[] {
   switch (request.type) {
     case "execute-app-route":
     case "execute-pages-route":
-      return ["result", "prepared-module-capacity", "error"];
+      return ["result", "agent-handoff", "prepared-module-capacity", "error"];
     case "inspect-api-route-methods":
       return ["api-route-methods", "prepared-module-capacity", "error"];
     case "fetch-data":

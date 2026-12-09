@@ -2511,6 +2511,15 @@ export function evictWorkerScopeIfPresent(scopeId: string): void {
 }
 
 /**
+ * Install the pool `getWorkerPool()` returns — for testing only. Call after
+ * `__resetPoolForTests()`; the next reset shuts this pool down.
+ */
+export function __setWorkerPoolForTests(pool: WorkerPool): void {
+  if (_pool) throw new Error("Reset the worker pool before installing a test pool");
+  _pool = pool;
+}
+
+/**
  * Reset the singleton and cached flags — for testing only.
  *
  * Callers must await the returned promise before changing worker-related host

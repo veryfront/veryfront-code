@@ -64,6 +64,15 @@ itself, but an enabled isolation surface runs its project worker with the Deno
 credential. Run local integration sources outside effective isolated worker
 surfaces.
 
+With `WORKER_ISOLATION_API=1`, API routes run in the project worker, but the
+project's agents stay registered in the host process. A route that serves an
+agent by id, such as `createAgUiHandler("assistant")`, resolves its `context`
+in the worker and then hands the request to the host, which runs the agent and
+streams the AG-UI response. The `context` value must be plain data. The
+`beforeStream`, `onComplete` and `runtimeRestrictions` options, and injected
+tools with a `sessionManager`, run route code during the stream, so an isolated
+route that uses them answers `501`.
+
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:
 

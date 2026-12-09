@@ -58,6 +58,7 @@ import {
   hasAgUiRuntimeRestrictions,
 } from "./runtime-restrictions.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
+import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
 
 export {
   type AgUiRuntimeRestrictions,
@@ -1060,6 +1061,71 @@ function mergeConfig(
   return { ...options, ...config };
 }
 
+/**
+ * Resolve, inside a project API worker, what the host cannot: the route's
+ * handler context. The host owns the agent and runs it for this request.
+ *
+ * The worker parses the request first so a malformed body fails here exactly
+ * as it does on the host, and calls a `context` function with the same
+ * consumed request the host passes it. Options that run route code during or
+ * after the stream cannot cross to the host, so a request that needs them is
+ * refused instead of running without them.
+ */
+async function handOffAgUiRequestToHost(
+  agentId: string,
+  request: Request,
+  options: AgUiHandlerOptions | undefined,
+): Promise<Response> {
+  if (options?.beforeStream || options?.onComplete || options?.runtimeRestrictions) {
+    return Response.json(
+      { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
+      { status: 501 },
+    );
+  }
+
+  try {
+    const parseRequest = request.clone();
+    const parsed = await parseAgUiRequestOrError(parseRequest);
+    if (isResponseLike(parsed)) return parsed;
+
+    if (parsed.tools.length > 0) {
+      if (options?.sessionManager) {
+        return Response.json(
+          { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
+          { status: 501 },
+        );
+      }
+      // The host refuses injected tools without a session manager before it
+      // resolves any context, so none is resolved here either.
+      return createHostAgentHandoffResponse({ agentId, request });
+    }
+
+    const context = typeof options?.context === "function"
+      ? await options.context(parseRequest)
+      : options?.context;
+    if (context !== undefined) {
+      try {
+        structuredClone(context);
+      } catch {
+        return Response.json(
+          {
+            error:
+              "AG-UI handler context must be plain data to run an agent from an isolated API route",
+          },
+          { status: 500 },
+        );
+      }
+    }
+    return createHostAgentHandoffResponse({ agentId, request, context });
+  } catch (error) {
+    return createAgUiRequestErrorResponse(error);
+  }
+}
+
+const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
+  "beforeStream, onComplete, runtimeRestrictions and injected tools are not supported " +
+  "for an agent referenced by id from an isolated API route";
+
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
   agentId: string,
@@ -1095,6 +1161,9 @@ export function createAgUiHandler(
         agent = getAgent(agentId);
       } catch {
         return Response.json({ error: "Agent not found" }, { status: 404 });
+      }
+      if (!agent && isHostAgentHandoffEnabled()) {
+        return await handOffAgUiRequestToHost(agentId, applicationRequest, options);
       }
     }
 
