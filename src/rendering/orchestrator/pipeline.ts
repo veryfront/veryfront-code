@@ -68,6 +68,10 @@ import {
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import { assertHostPageRenderingAllowed } from "../ssr-isolation-gate.ts";
+import {
+  assertIsolatedRenderSupported,
+  renderPageInProjectWorker,
+} from "./isolated-page-render.ts";
 import type {
   DataContext,
   DataResponseMetadata,
@@ -1092,9 +1096,28 @@ export class RenderPipeline {
       );
       timing.layoutCollect = Math.round(performance.now() - layoutCollectStart);
 
-      const layoutPreloadPromise = !skipLayouts && layoutResult.nestedLayouts.length > 0
-        ? this.preloadRenderLayouts(layoutResult, options)
-        : Promise.resolve();
+      const isolatedRender = isSSRIsolationEnabled();
+      if (isolatedRender) {
+        // Refuse a page this worker render cannot serve before its data runs.
+        await assertIsolatedRenderSupported({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          layoutBundle: layoutResult.layoutBundle,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          options,
+          hasClientPageIsland: async () =>
+            (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
+              null,
+        });
+      }
+
+      // Preloading imports layout modules on the host.
+      const layoutPreloadPromise =
+        !isolatedRender && !skipLayouts && layoutResult.nestedLayouts.length > 0
+          ? this.preloadRenderLayouts(layoutResult, options)
+          : Promise.resolve();
       // An earlier failure leaves this unawaited; a cancelled preload rejects.
       layoutPreloadPromise.catch(() => {});
 
@@ -1161,6 +1184,58 @@ export class RenderPipeline {
         dataFetchingProps,
         resolvedParams,
       );
+
+      if (isolatedRender) {
+        const ssrStart = performance.now();
+        const identity = await this.resolveIsolatedDataWorkerIdentity(options);
+        const { ssrResult, pageBundle } = await profilePhase(
+          "render.ssr_isolated",
+          () =>
+            renderPageInProjectWorker({
+              slug,
+              pageInfo,
+              nestedLayouts: layoutResult.nestedLayouts,
+              options: mergedOptions,
+              // The document carries the same hydration payload as a host
+              // render, layout data included.
+              hydrationOptions: buildHydrationRenderOptions(
+                mergedOptions,
+                layoutDataMap,
+                serializeLayoutProps(layoutDataMap, this.config.projectDir),
+                undefined,
+              ),
+              layoutDataMap,
+              resolvedParams,
+              dataFetchingProps,
+              projectDir: this.config.projectDir,
+              adapter: this.config.adapter,
+              config: this.config.config,
+              pageRenderer: this.config.pageRenderer,
+              ssrOrchestrator: this.config.ssrOrchestrator,
+              workerScope: identity.workerScope,
+              sourceGeneration: identity.sourceGeneration,
+            }),
+        );
+        timing.ssr = Math.round(performance.now() - ssrStart);
+        const result = assembleRenderResult({
+          slug,
+          cacheKey,
+          ssrResult,
+          pageBundle,
+          clientModuleCode: pageBundle.clientModuleCode,
+          pageModuleType: "component",
+          shouldCache,
+          skipCachePersist: options?.skipCachePersist,
+          cacheCoordinator: this.config.cacheCoordinator,
+          logger: renderPipelineLog,
+          nonce: mergedOptions.nonce,
+          headers: responseHeaders,
+          cookies: responseCookies,
+        });
+        timing.total = Math.round(performance.now() - pipelineStartTime);
+        renderPipelineLog.debug("Complete (project worker)", { slug, timing });
+        return result;
+      }
 
       const bundlePrepStart = performance.now();
       const pageBundleResult = await profilePhase(
@@ -1343,8 +1418,8 @@ export class RenderPipeline {
   }
 
   async renderPage(slug: string, options?: RenderOptions): Promise<RenderResult> {
-    // Before any page module is resolved, loaded or rendered on the host.
-    assertHostPageRenderingAllowed();
+    // Under WORKER_ISOLATION_SSR, renderPageAttempt renders in the project
+    // worker; no page module is loaded on the host.
     const reactPeers = (!isNode && !isBun) || getRuntimeModuleLoader(this.config.adapter)
       ? undefined
       : options?.reactPeers ?? captureLocalReactPeers();

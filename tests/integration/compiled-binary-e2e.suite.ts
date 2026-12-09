@@ -947,24 +947,54 @@ export default function Home() {
   // module never ran on the host.
   const ISOLATION_BUSY_MS = 2_500;
 
-  function isolationProjectPage(name: string, busyData: boolean, busyRender: boolean): string {
+  function isolationProjectPage(
+    name: string,
+    busyData: boolean,
+    busyRender: boolean,
+    hostImportMarker: string,
+  ): string {
     return `
-export async function getServerData() {
-  ${busyData ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
-  let realm = "host";
+function realm() {
   try {
     Deno.statSync("/");
+    return "host";
   } catch {
-    realm = "worker";
+    return "worker";
   }
-  return { props: { realm } };
 }
 
-export default function Page({ realm }: { realm: string }) {
+// A project worker cannot write files: the marker appears only if the host
+// realm ever imports this module.
+try {
+  Deno.writeTextFileSync(${JSON.stringify(hostImportMarker)}, "imported");
+} catch {
+  // project worker
+}
+
+export async function getServerData() {
+  ${busyData ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
+  return { props: { realm: realm() } };
+}
+
+export default function Page({ realm: dataRealm }: { realm: string }) {
   ${busyRender ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
-  return <div id="out">${name} data realm: {realm}</div>;
+  return <div id="out">${name} data realm: {dataRealm}, render realm: {realm()}</div>;
 }
 `;
+  }
+
+  function hostImportMarker(root: string, project: string): string {
+    return join(root, `${project}.host-imported`);
+  }
+
+  async function exists(path: string): Promise<boolean> {
+    try {
+      await Deno.stat(path);
+      return true;
+    } catch (error) {
+      if (error instanceof Deno.errors.NotFound) return false;
+      throw error;
+    }
   }
 
   /** Two projects under one served root, addressed by `<slug>.localhost`. */
@@ -987,7 +1017,7 @@ export default function Page({ realm }: { realm: string }) {
       );
       await Deno.writeTextFile(
         join(dir, "pages", "index.tsx"),
-        isolationProjectPage(name, busy, busy && busyRender),
+        isolationProjectPage(name, busy, busy && busyRender, hostImportMarker(root, name)),
       );
     }
     return root;
@@ -1000,7 +1030,7 @@ export default function Page({ realm }: { realm: string }) {
   async function requestProjectPage(
     port: number,
     project: string,
-  ): Promise<{ status: number; body: string; ms: number }> {
+  ): Promise<{ status: number; body: string; ms: number; timing?: string }> {
     const start = performance.now();
     const conn = await Deno.connect({ hostname: "127.0.0.1", port });
     try {
@@ -1030,6 +1060,7 @@ export default function Page({ realm }: { realm: string }) {
         status,
         body: separator === -1 ? "" : stripReactSSRMarkers(raw.slice(separator + 4)),
         ms: performance.now() - start,
+        timing: /\r\nserver-timing: ([^\r]*)/i.exec(raw.slice(0, separator))?.[1],
       };
     } finally {
       try {
@@ -1041,25 +1072,80 @@ export default function Page({ realm }: { realm: string }) {
   }
 
   /**
-   * Request project B repeatedly while project A's request is in flight and
-   * return A's response with B's worst latency over that window.
+   * Request project B repeatedly while project A's request is busy and return
+   * A's response with B's latencies over that window. A host-only endpoint is
+   * probed alongside: its latency is the host event-loop lag. Every probe
+   * started inside the window counts, even one that finishes after it.
+   *
+   * `until` sets the window's end:
+   * - `"a-data-spin"` stops well before A's data function stops spinning
+   *   (300 ms to 2,000 ms of its 2,500 ms). With only data isolated, A's page
+   *   then renders on the host by design, which is not what that test measures.
+   * - `"a-response"` runs until A's response arrives, covering both of A's
+   *   busy phases when its page also renders in its worker.
+   *
+   * `timeline` lists each probe as `<kind>@<start ms>+<duration ms>` with B's
+   * Server-Timing phases, for a failure message.
    */
-  async function measureWhileProjectABusy(port: number): Promise<{
+  async function measureWhileProjectABusy(
+    port: number,
+    until: "a-data-spin" | "a-response",
+  ): Promise<{
     a: { status: number; body: string; ms: number };
     b: { status: number; body: string; ms: number };
     worstBMs: number;
+    bMs: number[];
+    hostLagMs: number[];
+    timeline: string;
   }> {
-    const aRequest = requestProjectPage(port, "project-a");
+    let aDone = false;
+    const origin = performance.now();
+    let aDoneAt = 0;
+    const aRequest = requestProjectPage(port, "project-a").finally(() => {
+      aDone = true;
+      aDoneAt = performance.now() - origin;
+    });
+    const windowEnd = origin + ISOLATION_BUSY_MS - 500;
+    const inWindow = () => until === "a-response" ? !aDone : performance.now() < windowEnd;
+    const events: string[] = [];
+    const note = (kind: string, start: number, ms: number, timing?: string) => {
+      const phases = (timing ?? "").split(", ").filter((m) => !/dur=0\.\d\d$/.test(m));
+      events.push(
+        `${kind}@${Math.round(start - origin)}+${Math.round(ms)}` +
+          (phases.length > 1 ? `[${phases.join(" ")}]` : ""),
+      );
+    };
     // Let project A's request reach its busy loop.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    let worstBMs = 0;
+    const hostLagMs: number[] = [];
+    const probeHost = (async () => {
+      while (inWindow()) {
+        const start = performance.now();
+        const response = await fetch(`http://127.0.0.1:${port}/healthz`);
+        await response.body?.cancel();
+        const ms = performance.now() - start;
+        hostLagMs.push(ms);
+        note("host", start, ms);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    })();
+    const bMs: number[] = [];
     let b: Awaited<ReturnType<typeof requestProjectPage>>;
-    const windowEnd = performance.now() + ISOLATION_BUSY_MS - 800;
     do {
+      const start = performance.now();
       b = await requestProjectPage(port, "project-b");
-      worstBMs = Math.max(worstBMs, b.ms);
-    } while (performance.now() < windowEnd);
-    return { a: await aRequest, b, worstBMs };
+      bMs.push(b.ms);
+      note("b", start, b.ms, b.timing);
+    } while (inWindow());
+    await probeHost;
+    const a = await aRequest;
+    const timeline = `A done @${Math.round(aDoneAt)}ms; ${events.join(" ")}`;
+    return { a, b, worstBMs: Math.max(...bMs), bMs, hostLagMs, timeline };
+  }
+
+  function median(values: number[]): number {
+    const sorted = [...values].sort((x, y) => x - y);
+    return sorted[Math.floor(sorted.length / 2)]!;
   }
 
   it("serves another project promptly while one project's page data spins in its worker", async () => {
@@ -1074,12 +1160,15 @@ export default function Page({ realm }: { realm: string }) {
           assertEquals(warm.status, 200, `warm-up of ${project} failed\n${warm.body}\n${logs()}`);
         }
 
-        const { a, b, worstBMs } = await measureWhileProjectABusy(server.port);
+        const { a, b, worstBMs, timeline } = await measureWhileProjectABusy(
+          server.port,
+          "a-data-spin",
+        );
 
         assertEquals(a.status, 200, `project A failed\n${a.body}\n${logs()}`);
-        assertStringIncludes(a.body, "project-a data realm: worker");
+        assertStringIncludes(a.body, "project-a data realm: worker,");
         assertEquals(b.status, 200, `project B failed\n${b.body}\n${logs()}`);
-        assertStringIncludes(b.body, "project-b data realm: worker");
+        assertStringIncludes(b.body, "project-b data realm: worker,");
         assert(a.ms >= ISOLATION_BUSY_MS, `project A did not spin (${Math.round(a.ms)}ms)`);
         console.log(
           `[isolation-e2e] data: project A ${Math.round(a.ms)}ms, ` +
@@ -1089,36 +1178,80 @@ export default function Page({ realm }: { realm: string }) {
           worstBMs < 750,
           `project B took ${
             Math.round(worstBMs)
-          }ms while project A's data function spun\n${logs()}`,
+          }ms while project A's data function spun\ntimeline: ${timeline}\n${logs()}`,
         );
       },
       "production",
-      { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_DATA: "1" },
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        VERYFRONT_ENABLE_PERF_PROFILING: "1",
+        VERYFRONT_ENABLE_SERVER_TIMING: "1",
+      },
     );
   });
 
-  it("refuses project page renders instead of running them on the host under SSR isolation", async () => {
+  it("renders each project's pages in its own worker under SSR isolation", async () => {
     const root = await createTwoProjectRoot(true);
     await withServer(
       root,
       async (server) => {
         const logs = () => server.logs.join("").slice(-16000);
-        const { a, b, worstBMs } = await measureWhileProjectABusy(server.port);
-
-        // Isolated page rendering is not available yet: the request fails
-        // closed with a typed 503 and project A's render loop never starts.
-        for (const response of [a, b]) {
-          assertEquals(response.status, 503, `expected a fail-closed 503\n${response.body}`);
-          assertStringIncludes(response.body, "WORKER_ISOLATION_SSR");
+        // Build both projects once, so the measurement is request handling.
+        // Project A's render spins on every request, warm-up included.
+        for (const project of ["project-a", "project-b"]) {
+          const warm = await requestProjectPage(server.port, project);
+          assertEquals(warm.status, 200, `warm-up of ${project} failed\n${warm.body}\n${logs()}`);
         }
-        assert(a.ms < 750, `project A's refusal took ${Math.round(a.ms)}ms\n${logs()}`);
-        assert(worstBMs < 750, `project B took ${Math.round(worstBMs)}ms\n${logs()}`);
+
+        const { a, b, bMs, hostLagMs, timeline } = await measureWhileProjectABusy(
+          server.port,
+          "a-response",
+        );
+
+        assertEquals(a.status, 200, `project A failed\n${a.body}\n${logs()}`);
+        assertStringIncludes(a.body, "project-a data realm: worker, render realm: worker");
+        assertEquals(b.status, 200, `project B failed\n${b.body}\n${logs()}`);
+        assertStringIncludes(b.body, "project-b data realm: worker, render realm: worker");
+        assert(
+          a.ms >= ISOLATION_BUSY_MS,
+          `project A's render did not spin (${Math.round(a.ms)}ms)`,
+        );
+        for (const project of ["project-a", "project-b"]) {
+          assertEquals(
+            await exists(hostImportMarker(root, project)),
+            false,
+            `${project}'s page module was imported in the host realm`,
+          );
+        }
+        console.log(
+          `[isolation-e2e] render: project A ${Math.round(a.ms)}ms; project B ` +
+            `${bMs.length} requests p50 ${Math.round(median(bMs))}ms max ${
+              Math.round(Math.max(...bMs))
+            }ms; host probe p50 ${Math.round(median(hostLagMs))}ms max ${
+              Math.round(Math.max(...hostLagMs))
+            }ms while A was busy`,
+        );
+        assert(
+          Math.max(...bMs) < 750,
+          `project B took ${
+            Math.round(Math.max(...bMs))
+          }ms while project A's render spun\ntimeline: ${timeline}\n${logs()}`,
+        );
+        assert(
+          Math.max(...hostLagMs) < 250,
+          `host stalled ${
+            Math.round(Math.max(...hostLagMs))
+          }ms while project A's render spun\ntimeline: ${timeline}`,
+        );
       },
       "production",
       {
         WORKER_ISOLATION_ENABLED: "1",
         WORKER_ISOLATION_DATA: "1",
         WORKER_ISOLATION_SSR: "1",
+        VERYFRONT_ENABLE_PERF_PROFILING: "1",
+        VERYFRONT_ENABLE_SERVER_TIMING: "1",
       },
     );
   });

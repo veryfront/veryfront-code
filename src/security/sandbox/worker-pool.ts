@@ -2019,10 +2019,10 @@ function resolveFlags(): void {
   }
 
   if (_ssrIsolation) {
-    // Say at startup what the flag does today, so nobody reads it as
-    // "pages render in workers": data runs isolated, page renders are refused.
-    logger.error(
-      "WORKER_ISOLATION_SSR is set: page data runs in project workers and every project page render fails closed with 503, because page rendering in a project worker is not available yet",
+    // Say at startup what the flag covers today: pages it cannot render in a
+    // worker yet are refused with a 503 naming the missing feature.
+    logger.warn(
+      "WORKER_ISOLATION_SSR is set: page data and TSX/JSX Pages Router pages render in project workers; other page kinds, custom 404/error pages and SPA page data fail closed with 503 until they are supported",
       { flag: "WORKER_ISOLATION_SSR", requested: true, effective: true },
     );
   }

@@ -1,3 +1,4 @@
+import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { computeCodeHash, computeHash, isCompiledBinary, serverLogger } from "#veryfront/utils";
 import type {
   BuildResult,
@@ -10,7 +11,11 @@ import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { createHTTPPlugin } from "./esbuild-plugin.ts";
-import { BUNDLED_FRAMEWORK_SPECIFIERS, createWorkerRenderPlugin } from "./worker-render-plugin.ts";
+import {
+  BUNDLED_FRAMEWORK_SPECIFIERS,
+  createIsolatedPageEntrySource,
+  createWorkerRenderPlugin,
+} from "./worker-render-plugin.ts";
 import {
   isSeparator,
   redactedErrorMessage,
@@ -188,8 +193,31 @@ export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedW
  * runtime is bundled against it (see `worker-render-plugin.ts`). Imports that
  * isolated rendering cannot link yet fail the build with a clear reason.
  */
-export function prepareRenderModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "render");
+export function prepareRenderModule(
+  options: LoadModuleOptions & {
+    /** The page's layouts, innermost first, bundled into the same graph. */
+    layoutPaths?: readonly string[];
+  },
+): Promise<PreparedRenderModule> {
+  for (const layoutPath of options.layoutPaths ?? []) {
+    validateModulePath(layoutPath, options.projectDir);
+  }
+  const stylesheets: CSSImportReference[] = [];
+  return prepareWorkerModule(options, "render", options.layoutPaths ?? [], stylesheets)
+    .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
+}
+
+/** A page render module and the stylesheets its module graph imports. */
+export interface PreparedRenderModule {
+  readonly module: PreparedWorkerModule;
+  /** Read at build time from the project, for the document's styles. */
+  readonly stylesheets: readonly CSSImportReference[];
+}
+
+/** An import specifier for `target` from a module at `fromFile`. */
+function relativeImportSpecifier(fromFile: string, target: string): string {
+  const specifier = pathHelper.relative(pathHelper.dirname(fromFile), target).replaceAll("\\", "/");
+  return specifier.startsWith(".") ? specifier : `./${specifier}`;
 }
 
 const PREPARED_MODULE_LABELS = {
@@ -207,6 +235,8 @@ const PREPARED_MODULE_SPANS = {
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
+  renderLayoutPaths: readonly string[] = [],
+  renderStylesheets?: CSSImportReference[],
 ): Promise<PreparedWorkerModule> {
   return withSpan(
     PREPARED_MODULE_SPANS[kind],
@@ -239,6 +269,7 @@ function prepareWorkerModule(
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
               workerRender: kind === "render",
+              ...(kind === "render" ? { renderLayoutPaths, renderStylesheets } : {}),
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -2202,6 +2233,13 @@ function buildTranspiledModuleSource(options: {
   inertComponentImports?: boolean;
   /** Link React and the framework runtime to the worker renderer. */
   workerRender?: boolean;
+  /**
+   * Build a render entry that composes the page with these layouts in one
+   * module graph instead of the page alone (worker render modules only).
+   */
+  renderLayoutPaths?: readonly string[];
+  /** Receives the stylesheets a worker render module imports. */
+  renderStylesheets?: CSSImportReference[];
 }): Promise<string> {
   const {
     modulePath,
@@ -2214,17 +2252,27 @@ function buildTranspiledModuleSource(options: {
     frameworkLinkage,
     inertComponentImports = false,
     workerRender = false,
+    renderLayoutPaths,
+    renderStylesheets = [],
   } = options;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
       const sourceSnapshot = await createProjectSourceSnapshot(projectDir, adapter);
-      const { filePath: resolvedPath, contents: source } = await readFileWithExtensions(
+      const { filePath: resolvedPath, contents: moduleSource } = await readFileWithExtensions(
         sourceSnapshot,
         modulePath,
         FILE_EXTENSIONS,
         projectDir,
       );
+      // A render entry imports the page and its layouts from the page's
+      // directory, so the bundle holds one copy of every shared module.
+      const source = moduleSource && renderLayoutPaths
+        ? createIsolatedPageEntrySource(
+          relativeImportSpecifier(resolvedPath, resolvedPath),
+          renderLayoutPaths.map((layoutPath) => relativeImportSpecifier(resolvedPath, layoutPath)),
+        )
+        : moduleSource;
 
       if (!source) {
         throw toError(
@@ -2375,7 +2423,16 @@ function buildTranspiledModuleSource(options: {
         },
         plugins: [
           ...(inertComponentImports ? [createInertComponentImportsPlugin()] : []),
-          ...(workerRender ? [createWorkerRenderPlugin()] : []),
+          ...(workerRender
+            ? [
+              createWorkerRenderPlugin({
+                projectDir,
+                sourceSnapshot,
+                stylesheets: renderStylesheets,
+                userPackages: new Set(userDeps.keys()),
+              }),
+            ]
+            : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
           ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
           createImportMapPlugin({

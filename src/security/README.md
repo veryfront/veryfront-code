@@ -543,17 +543,33 @@ isolation:
 published agents run in the shared process, as project agents already do there
 under the execution override.
 
-Page rendering in a project worker is not available yet. `WORKER_ISOLATION_SSR=1`
-therefore fails closed: page data runs in the project worker as with
-`WORKER_ISOLATION_DATA=1`, and every page render, including a custom 404 or
-error page, is refused with the typed `project-execution-unavailable` 503
-before any page module is resolved (`rendering/ssr-isolation-gate.ts`). Flag
-resolution logs this at startup. Rendering in a worker will additionally
-require explicit registration of an `IsolatedSsrRendererProvider`, which
-supplies a local, offline renderer bundle through the isolated-SSR contract.
-Core does not import React, and there is no host-rendering or remote-import
-fallback. API and data workers do not resolve or receive the renderer
-contract.
+`WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
+(`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing,
+page and layout resolution, the hydration bundle (a source transform), document
+assembly and caching; it never imports the page or layout module. The host
+prepares each page and layout as a content-addressed worker module whose
+`react` and `react/jsx-runtime` imports resolve to the worker renderer's React
+and whose `veryfront/head`, `veryfront/router` and `veryfront/context` imports
+are bundled from framework source. The worker composes the tree with the
+router, page and server-render context providers, renders it with the
+extension's offline renderer and returns the HTML with the head payloads the
+page registered. The host validates those payloads (token format, uniqueness,
+count and size) before committing any of them. Page data still runs in the
+project worker as with `WORKER_ISOLATION_DATA=1`. Renders are admitted and
+time-limited by the same worker pool budget; a render that overruns
+`SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its worker.
+
+Features the worker cannot render yet (MDX and Markdown pages, frontmatter
+layouts, the App Router, a custom App component, client page islands,
+dependency pinning, other `react-dom` or `veryfront` imports) fail closed with
+the typed `project-execution-unavailable` 503 naming the feature. Custom 404
+and error pages are not rendered: the framework's own pages are served. No path
+falls back to rendering on the host. The renderer comes from an
+`IsolatedSsrRendererProvider`, which supplies a local, offline renderer bundle
+through the isolated-SSR contract; when none is registered the first-party
+React provider is registered on first use. Core does not import React, and
+there is no remote-import fallback. API and data workers do not resolve or
+receive the renderer contract.
 
 Deno Workers share the host process. Worker retirement is lifecycle hygiene,
 not a hard per-worker memory or CPU boundary. They are therefore limited to

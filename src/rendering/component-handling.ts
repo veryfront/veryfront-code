@@ -99,6 +99,65 @@ async function buildComponentHydrationCacheHash(
   return (await computeHash(cacheIdentity)).slice(0, 16);
 }
 
+function createComponentPageBundle(
+  pageInfo: EntityInfo,
+  clientModuleCode: string | undefined,
+): PageBundle {
+  const pageBundle: PageBundle = {
+    compiledCode: "",
+    frontmatter: pageInfo.entity.frontmatter ?? {},
+    globals: {},
+    headings: [],
+    nodeMap: new Map(),
+  };
+  if (clientModuleCode) pageBundle.clientModuleCode = clientModuleCode;
+  return pageBundle;
+}
+
+type ComponentPageOptions = NonNullable<Parameters<typeof handleComponentPage>[5]>;
+
+/**
+ * Build a TSX/JSX page's hydration bundle without importing the page.
+ *
+ * The page component itself renders in the project worker; the host only
+ * transforms the source for the browser, exactly as `handleComponentPage`
+ * does before it loads the component.
+ */
+export async function prepareComponentPageBundle(
+  pageInfo: EntityInfo,
+  projectDir: string,
+  adapter: RuntimeAdapter,
+  options: Omit<ComponentPageOptions, "props" | "cachedClientModule">,
+): Promise<PageBundle> {
+  const fileContent = await awaitAbortable(
+    adapter.fs.readFile(pageInfo.entity.path),
+    options.signal,
+  );
+  const dependencyPinningCacheKey = options.dependencyPinningCacheKey ??
+    await awaitAbortable(getDependencyPinningCacheKey(projectDir), options.signal);
+  const clientModuleCode = await awaitAbortable(
+    bundleComponentForClient(
+      fileContent,
+      pageInfo.entity.path,
+      projectDir,
+      adapter,
+      options.moduleServerUrl,
+      options.projectId,
+      options.reactVersion,
+      undefined,
+      options.moduleServerOrigin,
+      dependencyPinningCacheKey,
+      options.dependencyPinningDependencies,
+      options.dependencyPinningSource,
+      options.serverExternalPackages,
+      options.mode === "development",
+      options.dependencyPinningConfiguredVersions,
+    ),
+    options.signal,
+  );
+  return createComponentPageBundle(pageInfo, clientModuleCode);
+}
+
 /**
  * Load and render a TSX/JSX component page
  */
@@ -227,15 +286,7 @@ export async function handleComponentPage(
       options?.props ?? {},
     ) as BundledReact.ReactElement;
 
-    const pageBundle: PageBundle = {
-      compiledCode: "",
-      frontmatter: pageInfo.entity.frontmatter ?? {},
-      globals: {},
-      headings: [],
-      nodeMap: new Map(),
-    };
-
-    if (clientModuleCode) pageBundle.clientModuleCode = clientModuleCode;
+    const pageBundle = createComponentPageBundle(pageInfo, clientModuleCode);
 
     logger.debug(`Successfully loaded TSX/JSX component for ${slug}`);
     return { pageElement, pageBundle };
