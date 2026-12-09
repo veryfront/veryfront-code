@@ -1587,7 +1587,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("does not leak projectEnv overlays between queued back-to-back requests", async () => {
+  it("does not leak projectEnv between overlapping requests", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const requestAKey = "VERYFRONT_TEST_REQUEST_A_SECRET";

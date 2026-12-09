@@ -134,14 +134,15 @@ export function resolveCpuBudget(
 }
 
 /**
- * Concurrent requests one project may run in workers: half the CPU budget,
- * rounded down, and at least one.
+ * Worker threads one project may keep busy per kind of work: half the CPU
+ * budget, rounded down, and at least one.
  *
- * Each running request occupies one worker thread, and CPU-bound project code
- * keeps that thread on a core. Capping one project at half the budget leaves
- * the other half for the host's own event loop and for other projects, so a
- * project running CPU-bound code cannot take every core. With a budget of 1
- * or 2 CPUs a project runs one request at a time; with 4, two; with 8, four.
+ * A worker is one thread, and CPU-bound project code keeps that thread on a
+ * core. Capping one project at half the budget leaves the other half for the
+ * host's own event loop and for other projects, so a project running
+ * CPU-bound code cannot take every core. With a budget of 1 or 2 CPUs a
+ * project keeps one thread busy; with 4, two; with 8, four. Requests waiting
+ * on I/O share a busy thread, so this bounds CPU, not requests in flight.
  */
 export function projectConcurrencyForCpuBudget(cpus: number): number {
   if (!Number.isFinite(cpus) || cpus <= 0) return 1;
