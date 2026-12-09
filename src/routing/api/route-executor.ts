@@ -1047,6 +1047,7 @@ function executeAppRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
 
@@ -1084,6 +1085,7 @@ function executeAppRouteIsolated(
             projectEnv: semanticContext.projectEnv,
             applicationIdentity: workerApplicationIdentity,
           },
+          { projectKey },
         );
 
         if (
@@ -1121,6 +1123,7 @@ function executePagesRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
 
@@ -1166,6 +1169,7 @@ function executePagesRouteIsolated(
             projectEnv: semanticContext.projectEnv,
             applicationIdentity: workerApplicationIdentity,
           },
+          { projectKey },
         );
 
         if (
@@ -1225,6 +1229,8 @@ export interface PreparedRouteExecutionOptions {
   readonly projectDir: string;
   readonly isLocalProject: boolean;
   readonly applicationIdentity?: ApplicationIdentity | null;
+  /** Host-owned project identity for the worker pool's per-project limits. */
+  readonly projectKey?: string;
 }
 
 export function executePreparedAppRoute(
@@ -1243,6 +1249,7 @@ export function executePreparedAppRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.projectKey,
   );
 }
 
@@ -1262,6 +1269,7 @@ export function executePreparedPagesRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.projectKey,
   );
 }
 
@@ -1303,6 +1311,7 @@ export async function resolvePreparedRouteMethods(
           sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
           projectEnv: semanticContext.projectEnv,
         },
+        { projectKey: options.projectKey },
       );
 
       if (workerResponse.type === "error") {
@@ -1366,6 +1375,8 @@ export function executeAppRoute(
         routeOptions.projectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        // No project key: route options carry no project identity, so the
+        // pool counts the request by its read roots.
       );
     }
     return resolvePromise(
@@ -1446,6 +1457,8 @@ export function executePagesRoute(
         isolatedProjectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        // No project key: route options carry no project identity, so the
+        // pool counts the request by its read roots.
       );
     }
     return resolvePromise(

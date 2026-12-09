@@ -3648,13 +3648,28 @@ function snapshotControlMessageId(value: unknown): string {
     : "";
 }
 
+function ignoreRequestFailure(): void {
+  // processWorkerRequest reports each request's failure to the host itself.
+}
+
+/**
+ * Start one request. API, data and method-inspection requests run
+ * concurrently: every piece of per-request state they use (env, identity,
+ * source policy, trace scope) is passed in the request or held in an
+ * AsyncLocalStorage scope, so while one awaits I/O another can run. Page
+ * renders keep their serialized queue, because their wire protocol pairs one
+ * open execution with one request.
+ */
 function enqueueWorkerRequest(
   request: WorkerRequest,
   ssrExecution?: SSRExecutionContext,
 ): void {
-  // Project code may mutate Promise.prototype after its first import. Invoke
-  // the captured intrinsic directly so the serialized env overlay queue
-  // remains framework-owned.
+  if (request.type !== "render-ssr") {
+    // Project code may mutate Promise.prototype after its first import, so
+    // invoke the captured intrinsic directly.
+    apply(promiseThen, processWorkerRequest(request), [undefined, ignoreRequestFailure]);
+    return;
+  }
   requestQueue = apply(promiseThen, requestQueue, [
     () => processWorkerRequest(request, ssrExecution),
     () => processWorkerRequest(request, ssrExecution),

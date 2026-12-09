@@ -338,7 +338,12 @@ export function renderPageInProjectWorker(
     if (signal?.aborted) onAbort();
     else signal?.addEventListener("abort", onAbort, { once: true });
     const execute = () =>
-      pool.execute(admission.workerId, readPaths, renderRequest(), { signal: cancel.signal });
+      pool.execute(admission.workerId, readPaths, renderRequest(), {
+        signal: cancel.signal,
+        // The host-owned worker scope names the project; the shared base
+        // directory of a hosted runtime does not.
+        projectKey: input.workerScope === "" ? undefined : input.workerScope,
+      });
     // A worker full of retained modules (development edits) reports that as
     // an error response, or rejects; either way it is replaced once, as
     // prepared API routes are.

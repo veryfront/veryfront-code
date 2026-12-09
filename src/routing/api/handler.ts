@@ -171,6 +171,28 @@ interface LoadAttempt {
   limitError?: ProjectBuildLimitError;
 }
 
+/**
+ * The project identity the worker pool counts this request against. A hosted
+ * runtime serves many projects from one base directory, so the directory
+ * cannot tell them apart; the host-resolved project id can. It matches the
+ * key page data and render workers use, so a project has one budget. A slug
+ * is namespaced so it can never equal another project's id.
+ */
+function workerProjectKey(ctx: HandlerContext | undefined): string | undefined {
+  if (ctx?.projectId) return ctx.projectId;
+  return ctx?.projectSlug ? `slug:${ctx.projectSlug}` : undefined;
+}
+
+/** Construction options for {@link APIRouteHandler}. */
+export interface APIRouteHandlerOptions {
+  /**
+   * Host-owned worker scope shared by every handler created for one project
+   * context. The handler neither rotates nor evicts a shared scope; its
+   * workers retire on the pool's own limits (idle timeout, memory, capacity).
+   */
+  sharedWorkerScope?: string;
+}
+
 type LoadedRoute =
   | { readonly kind: "host"; readonly handler: APIRoute }
   | { readonly kind: "isolated"; readonly module: PreparedWorkerModule };
@@ -184,7 +206,14 @@ export class APIRouteHandler {
   private cacheGeneration = 0;
   private readonly applicationAuth = createApplicationAuthRequestHandler();
   private readonly httpAuth = new AuthHandler();
-  private executionScopeId = crypto.randomUUID();
+  /**
+   * Worker scope of this handler's isolated routes. By default each handler
+   * owns a fresh scope and retires its workers when it is cleared or
+   * destroyed. A caller that recreates handlers per request supplies a shared
+   * scope instead, so successive handlers of one project reuse its warm worker.
+   */
+  private executionScopeId: string;
+  private readonly ownsExecutionScope: boolean;
   private activeRequests = 0;
   private destroyRequested = false;
   private destroyed = false;
@@ -203,7 +232,10 @@ export class APIRouteHandler {
     private projectDir: string,
     adapter?: RuntimeAdapter,
     config?: Awaited<ReturnType<typeof getConfig>>,
+    options: APIRouteHandlerOptions = {},
   ) {
+    this.ownsExecutionScope = options.sharedWorkerScope === undefined;
+    this.executionScopeId = options.sharedWorkerScope ?? crypto.randomUUID();
     this.adapter = adapter ?? null;
     this.adapterPromise = adapter ? Promise.resolve(adapter) : null;
     this.config = config ?? null;
@@ -538,6 +570,7 @@ export class APIRouteHandler {
                 match.route.page,
                 route.module,
                 requestedMethod,
+                workerProjectKey(ctx),
               )
               : resolveExecutableRouteMethods(route.handler, requestedMethod, {
                 includeFrameworkOptions: false,
@@ -555,34 +588,31 @@ export class APIRouteHandler {
           denyHeaders: ctx?.applicationIdentityHeaderNames,
         });
         const applicationIdentity = ctx?.applicationIdentity ?? null;
-        const response = route.kind === "isolated"
-          ? isAppRoute
-            ? await executePreparedAppRoute(applicationRequest, match, pathname, {
-              executionScopeId: this.executionScopeId,
-              module: route.module,
-              modulePath: match.route.page,
-              projectDir: this.projectDir,
-              isLocalProject,
-              applicationIdentity,
-            })
-            : await executePreparedPagesRoute(applicationRequest, match, pathname, {
-              executionScopeId: this.executionScopeId,
-              module: route.module,
-              modulePath: match.route.page,
-              projectDir: this.projectDir,
-              isLocalProject,
-              applicationIdentity,
-            })
-          : isAppRoute
-          ? await executeAppRoute(
+        let response: Response;
+        if (route.kind === "isolated") {
+          const preparedOptions = {
+            executionScopeId: this.executionScopeId,
+            module: route.module,
+            modulePath: match.route.page,
+            projectDir: this.projectDir,
+            isLocalProject,
+            applicationIdentity,
+            projectKey: workerProjectKey(ctx),
+          };
+          response = isAppRoute
+            ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)
+            : await executePreparedPagesRoute(applicationRequest, match, pathname, preparedOptions);
+        } else if (isAppRoute) {
+          response = await executeAppRoute(
             route.handler,
             applicationRequest,
             match,
             pathname,
             adapter,
             { ...isolationOptions, applicationIdentity },
-          )
-          : await executePagesRoute(
+          );
+        } else {
+          response = await executePagesRoute(
             route.handler,
             applicationRequest,
             match,
@@ -591,6 +621,7 @@ export class APIRouteHandler {
             this.projectDir,
             { ...isolationOptions, applicationIdentity },
           );
+        }
 
         const corsResponse = method === "OPTIONS" &&
             executableOptionsMethods &&
@@ -693,12 +724,14 @@ export class APIRouteHandler {
     modulePath: string,
     module: PreparedWorkerModule,
     requestedMethod: string | undefined,
+    projectKey: string | undefined,
   ): Promise<readonly string[]> {
     return await getDeps().resolvePreparedRouteMethods(requestedMethod, {
       executionScopeId: this.executionScopeId,
       module,
       modulePath,
       projectDir: this.projectDir,
+      projectKey,
     }, { includeFrameworkOptions: false });
   }
 
@@ -800,9 +833,14 @@ export class APIRouteHandler {
   }
 
   clearCache(): void {
-    const previousScopeId = this.executionScopeId;
-    this.executionScopeId = crypto.randomUUID();
-    evictWorkerScopeIfPresent(previousScopeId);
+    // A shared scope outlives this handler: prepared route modules are
+    // content-addressed in the worker, so changed source never reuses a stale
+    // module, and other handlers of the project may be using the worker now.
+    if (this.ownsExecutionScope) {
+      const previousScopeId = this.executionScopeId;
+      this.executionScopeId = crypto.randomUUID();
+      evictWorkerScopeIfPresent(previousScopeId);
+    }
     this.cacheGeneration++;
     this.inflightLoads.clear();
     this.routeCache.clear();
@@ -829,7 +867,7 @@ export class APIRouteHandler {
     if (this.destroyed) return;
 
     this.destroyed = true;
-    evictWorkerScopeIfPresent(this.executionScopeId);
+    if (this.ownsExecutionScope) evictWorkerScopeIfPresent(this.executionScopeId);
     this.routeCache.destroy();
     this.router.destroy();
   }

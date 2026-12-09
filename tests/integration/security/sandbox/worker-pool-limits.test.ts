@@ -1,7 +1,8 @@
 /**
  * End-to-end per-project limits of the shared worker pool, on real Deno
  * workers: one project floods, spins past its wall-time budget, and allocates
- * memory while another project keeps being served.
+ * memory while another project keeps being served; and, on a one-CPU host, a
+ * project's own calls back into itself and its long requests do not block it.
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
@@ -16,6 +17,7 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { WorkerPoolConfig, WorkerRequest } from "#veryfront/security/sandbox/worker-types.ts";
 import { join } from "#veryfront/compat/path";
+import { computeHash } from "#veryfront/utils";
 
 const testSuite = isDeno ? describe : describe.skip;
 const MIB = 1024 * 1024;
@@ -157,12 +159,16 @@ testSuite("WorkerPool per-project limits on real workers", () => {
     let done = false;
     const latenciesB = serveWhile(pool, dirB, () => !done);
 
-    // Flood: one key, 30 concurrent requests. Excess fails fast and typed.
+    // Flood: one key, 30 concurrent requests. Beyond the project's in-flight
+    // bound (8 by default) and its queue (4), requests fail fast and typed.
     const flood = await Promise.allSettled(
       Array.from({ length: 30 }, () => pool.execute("project-a", [dirA], request(dirA, "/slow"))),
     );
     const refused = flood.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
-    assert(refused.length >= 20, `expected most of the flood refused, got ${refused.length}`);
+    assert(
+      refused.length >= 30 - 8 - 4,
+      `expected most of the flood refused, got ${refused.length}`,
+    );
     for (const reason of refused) {
       assert(reason instanceof WorkerPoolLimitError, String(reason));
       assertEquals(reason.status, 503);
@@ -204,4 +210,185 @@ testSuite("WorkerPool per-project limits on real workers", () => {
     assertEquals(recovered.type, "result");
     assertEquals(created.get("project-a"), 3);
   }
+});
+
+/** A pool of real project workers on a host whose CPU budget is one CPU. */
+function createOneCpuPool(): WorkerPool {
+  return new WorkerPool(
+    {
+      maxPoolSize: 4,
+      idleTimeoutMs: 60_000,
+      requestTimeoutMs: 20_000,
+      healthCheckIntervalMs: 60_000,
+      maxRequestsPerWorker: 10_000,
+      maxWorkerAgeMs: 600_000,
+      maxQueuedRequestsPerProject: 4,
+      // A request that cannot be admitted fails fast instead of hanging.
+      queueTimeoutMs: 3_000,
+      // Self-calls arrive on loopback, as they do behind a local proxy.
+      allowInternalEgress: true,
+    },
+    { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+  );
+}
+
+async function writeModule(dir: string, name: string, source: string) {
+  const modulePath = join(dir, name);
+  await Deno.writeTextFile(modulePath, source);
+  return { modulePath, module: { source, sha256: await computeHash(source) } };
+}
+
+async function apiRequest(
+  dir: string,
+  name: string,
+  source: string,
+  url: string,
+): Promise<WorkerRequest> {
+  const { modulePath, module } = await writeModule(dir, name, source);
+  return {
+    type: "execute-app-route",
+    id: `request-${++requestCounter}`,
+    module,
+    modulePath,
+    method: "GET",
+    request: { url, method: "GET", headers: [], body: null },
+    params: {},
+    projectDir: dir,
+    sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+    applicationIdentity: null,
+  };
+}
+
+function responseJson(response: Awaited<ReturnType<WorkerPool["execute"]>>): unknown {
+  if (response.type !== "result") throw new Error(`expected a result, got ${response.type}`);
+  return JSON.parse(new TextDecoder().decode(response.response.body ?? new Uint8Array()));
+}
+
+const API_SCOPE = "project-a-api";
+const DATA_SCOPE = "project-a-data";
+const PROJECT = { projectKey: "project-a" };
+
+/**
+ * Serve the project's `/api/inner` route through the pool, the way the server
+ * routes a request the project's own code sends back to itself.
+ */
+function serveOwnApi(pool: WorkerPool, dir: string): Deno.HttpServer<Deno.NetAddr> {
+  return Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async (req) => {
+    const inner = await apiRequest(
+      dir,
+      "inner.mjs",
+      `export function GET() { return Response.json({ inner: true }); }`,
+      req.url,
+    );
+    const response = await pool.execute(API_SCOPE, [dir], inner, PROJECT);
+    return Response.json(responseJson(response));
+  });
+}
+
+testSuite("WorkerPool on a one-CPU host with real workers", () => {
+  let pool: WorkerPool | undefined;
+  let server: Deno.HttpServer<Deno.NetAddr> | undefined;
+
+  afterEach(async () => {
+    await server?.shutdown();
+    server = undefined;
+    await pool?.shutdown();
+    pool = undefined;
+  });
+
+  it("completes a page data function that fetches the project's own API", async () => {
+    await withTempDir(async (tempDir) => {
+      // Workers are granted the resolved path; a symlinked temp dir is not it.
+      const dir = await Deno.realPath(tempDir);
+      pool = createOneCpuPool();
+      server = serveOwnApi(pool, dir);
+      const innerUrl = `http://127.0.0.1:${server.addr.port}/api/inner`;
+      const { modulePath } = await writeModule(
+        dir,
+        "page.mjs",
+        `export async function getServerData() {
+          const response = await fetch(${JSON.stringify(innerUrl)});
+          return { props: await response.json() };
+        }`,
+      );
+
+      const response = await pool.execute(DATA_SCOPE, [dir], {
+        type: "fetch-data",
+        id: `request-${++requestCounter}`,
+        modulePath,
+        context: {
+          params: {},
+          query: "",
+          request: { url: "http://localhost/page", method: "GET", headers: [], body: null },
+          url: "http://localhost/page",
+        },
+        sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+      }, PROJECT);
+
+      assertEquals(response.type, "data-result", JSON.stringify(response));
+      if (response.type !== "data-result") throw new Error("expected a data result");
+      assertEquals(response.result, { props: { inner: true } });
+    });
+  });
+
+  it("completes an API route that fetches the project's own API", async () => {
+    await withTempDir(async (tempDir) => {
+      // Workers are granted the resolved path; a symlinked temp dir is not it.
+      const dir = await Deno.realPath(tempDir);
+      pool = createOneCpuPool();
+      server = serveOwnApi(pool, dir);
+      const innerUrl = `http://127.0.0.1:${server.addr.port}/api/inner`;
+      const outer = await apiRequest(
+        dir,
+        "outer.mjs",
+        `export async function GET() {
+          const response = await fetch(${JSON.stringify(innerUrl)});
+          return Response.json({ outer: await response.json() });
+        }`,
+        "http://localhost/api/outer",
+      );
+
+      const response = await pool.execute(API_SCOPE, [dir], outer, PROJECT);
+
+      assertEquals(responseJson(response), { outer: { inner: true } });
+    });
+  });
+
+  it("answers a second API call while a long one of the same project runs", async () => {
+    await withTempDir(async (tempDir) => {
+      // Workers are granted the resolved path; a symlinked temp dir is not it.
+      const dir = await Deno.realPath(tempDir);
+      pool = createOneCpuPool();
+      const slow = await apiRequest(
+        dir,
+        "slow.mjs",
+        `export async function GET() {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return Response.json({ slow: true });
+        }`,
+        "http://localhost/api/slow",
+      );
+      const fast = await apiRequest(
+        dir,
+        "fast.mjs",
+        `export function GET() { return Response.json({ fast: true }); }`,
+        "http://localhost/api/fast",
+      );
+
+      const slowResponse = pool.execute(API_SCOPE, [dir], slow, PROJECT);
+      const order: string[] = [];
+      const slowDone = slowResponse.then((response) => {
+        order.push("slow");
+        return response;
+      });
+      const fastResponse = await pool.execute(API_SCOPE, [dir], fast, PROJECT);
+      order.push("fast");
+
+      assertEquals(responseJson(fastResponse), { fast: true });
+      assertEquals(responseJson(await slowDone), { slow: true });
+      assertEquals(order, ["fast", "slow"]);
+      // Both ran on the one worker thread the CPU budget allows.
+      assertEquals(pool.getStats().poolSize, 1);
+    });
+  });
 });

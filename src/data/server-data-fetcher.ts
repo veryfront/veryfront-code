@@ -393,7 +393,9 @@ export class ServerDataFetcher {
           sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
           projectEnv: admission.projectEnv,
         },
-        { signal },
+        // The host-owned worker scope names the project; a hosted runtime's
+        // shared base directory does not.
+        { signal, projectKey: options.workerScope === "" ? undefined : options.workerScope },
       );
 
       if (workerResponse.type === "error") {
