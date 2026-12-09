@@ -1,6 +1,7 @@
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 /** Host-only bounded retrieval for an authenticated native project invocation. @internal */
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
+import { matchesTokenBinding, RUN_BINDING } from "#veryfront/agent/service/token-binding.ts";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-extensions.ts";
 import {
   privateByteLength,
@@ -252,6 +253,7 @@ async function invocationExpiry(
       nbf: read(payload, "nbf"),
       tokenUse: read(payload, "tokenUse"),
       grantId: read(payload, "grantId"),
+      audience: read(payload, "aud"),
     };
     if (
       claims.actorType !== "service_account" ||
@@ -262,7 +264,8 @@ async function invocationExpiry(
       typeof claims.exp !== "number" || !safeInteger(claims.exp) ||
       claims.exp <= dateNow() / 1000 ||
       (claims.nbf !== undefined &&
-        (typeof claims.nbf !== "number" || claims.nbf > dateNow() / 1000))
+        (typeof claims.nbf !== "number" || claims.nbf > dateNow() / 1000)) ||
+      !matchesTokenBinding({ audience: claims.audience, type: read(header, "typ") }, [RUN_BINDING])
     ) return undefined;
     if (claims.tokenUse === "project_scoped_service_account") {
       if (claims.serviceAccountId !== getHostBootEnv("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID")) {

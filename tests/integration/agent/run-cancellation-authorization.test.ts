@@ -295,11 +295,15 @@ it("refuses the cancellation-only bearer in the base authenticator", async () =>
 });
 
 it("refuses the cancellation-only bearer without a configured public key", async () => {
-  // Outside production the authenticator decodes an unsigned token. That path
+  // Outside production, when explicitly allowed, the authenticator decodes an unsigned token. That path
   // must apply the same token-use rule as the verified one.
   const { narrowToken, sessionToken } = createRouteRefusalFixture();
   const auth = createHostedServiceAuth({
-    getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.test", NODE_ENV: "development" }),
+    getConfig: () => ({
+      VERYFRONT_API_URL: "https://api.example.test",
+      NODE_ENV: "development",
+      VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: true,
+    }),
   });
   assertEquals((await auth.verifyJwt(narrowToken)).success, false);
   const refused = await auth.authenticateRequest(routeRequest("POST", "/api/ag-ui", narrowToken));

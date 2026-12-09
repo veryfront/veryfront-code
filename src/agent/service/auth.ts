@@ -20,6 +20,14 @@ import {
 } from "./platform-tool-dependency-claims.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  isAdmittedRequestToken,
+  matchesTokenBinding,
+  readTokenType,
+  RUN_BINDING,
+  RUN_CONTROL_BINDING,
+  RUN_EVENTS_BINDING,
+} from "./token-binding.ts";
+import {
   getVerifiedControlPlanePlatformDependencies,
   type VerifiedControlPlaneRequestClaims,
 } from "#veryfront/internal-agents/control-plane-auth.ts";
@@ -316,6 +324,11 @@ export type HostedServiceAuthConfig = {
   OAUTH_PUBLIC_KEY?: string | null;
   SERVICE_ACCOUNT_VERYFRONT_SERVER_ID?: string | null;
   NODE_ENV?: string | null;
+  /**
+   * Local development only: accept service JWTs without signature verification when no public key is
+   * configured. Ignored when `NODE_ENV` is `production`. Unset, a missing public key refuses every token.
+   */
+  VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT?: boolean | null;
   VERYFRONT_API_URL: string;
 };
 
@@ -423,11 +436,27 @@ export function admitRunCancellationBearer(request: Request): void {
   runCancellationAuthenticationRequests.set(request, true);
 }
 
-function isRefusedTokenUse(tokenUse: unknown, admitRunCancellationUse: boolean): boolean {
-  return !admitRunCancellationUse && tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE;
+function refuseUnadmittedRequestToken(
+  token: string,
+  payload: Record<string, unknown>,
+  admitRunCancellationUse: boolean,
+): HostedServiceJwtError | undefined {
+  const tokenUse = readOwnDataProperty(payload, "tokenUse", "Token claims", false);
+  const admitted = isAdmittedRequestToken({
+    tokenUse,
+    audience: readOwnDataProperty(payload, "aud", "Token claims", false),
+    type: readTokenType(token, decodeBase64Url),
+  }, admitRunCancellationUse);
+  if (admitted) return undefined;
+  return makeUnauthenticatedError(
+    tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE
+      ? RUN_CANCELLATION_ONLY_MESSAGE
+      : TOKEN_NOT_ACCEPTED_MESSAGE,
+  );
 }
 
 const RUN_CANCELLATION_ONLY_MESSAGE = "Invalid token: valid for run cancellation only";
+const TOKEN_NOT_ACCEPTED_MESSAGE = "Invalid token: not accepted by this service";
 
 function hasExactScopes(scopes: unknown, expected: readonly string[]): boolean {
   return hasExactCancellationScopes(scopes, expected, "Token scopes");
@@ -568,7 +597,11 @@ async function readOperatorWriterDependencies(input: HostedServiceRunEventAppend
       read("serviceAccountId") !== serviceAccountId || read("userId") !== serviceAccountId ||
       read("projectId") !== input.projectId || read("runId") !== input.runId ||
       (input.agentId !== undefined && read("agentId") !== input.agentId) || !exactScopes ||
-      read("runEventWriterTokenPurpose") !== undefined
+      read("runEventWriterTokenPurpose") !== undefined ||
+      !matchesTokenBinding(
+        { audience: read("aud"), type: readTokenType(input.token, decodeBase64Url) },
+        [RUN_EVENTS_BINDING],
+      )
     ) return undefined;
     const claim = read("platformToolDependencies");
     const agentId = read("agentId");
@@ -697,9 +730,8 @@ function decodeHostedServiceJwtWithoutVerify(
       };
     }
 
-    if (isRefusedTokenUse(payload.tokenUse, admitRunCancellationUse)) {
-      return { success: false, error: makeUnauthenticatedError(RUN_CANCELLATION_ONLY_MESSAGE) };
-    }
+    const refusal = refuseUnadmittedRequestToken(token, payload, admitRunCancellationUse);
+    if (refusal) return { success: false, error: refusal };
 
     return {
       success: true,
@@ -851,17 +883,20 @@ export function createHostedServiceAuth(
       const config = options.getConfig();
 
       if (!config.OAUTH_PUBLIC_KEY) {
-        if (config.NODE_ENV === "production") {
-          return {
-            success: false,
-            error: {
-              statusCode: 500,
-              errorCode: "SERVER_ERROR",
-              message: "JWT public key not configured",
-            },
-          };
+        if (
+          config.NODE_ENV !== "production" &&
+          config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT === true
+        ) {
+          return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
         }
-        return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
+        return {
+          success: false,
+          error: {
+            statusCode: 500,
+            errorCode: "SERVER_ERROR",
+            message: "JWT public key not configured",
+          },
+        };
       }
 
       try {
@@ -889,12 +924,12 @@ export function createHostedServiceAuth(
           };
         }
 
-        if (isRefusedTokenUse(payload.tokenUse, admitRunCancellationUse)) {
-          return {
-            success: false,
-            error: makeUnauthenticatedError(RUN_CANCELLATION_ONLY_MESSAGE),
-          };
-        }
+        const refusal = refuseUnadmittedRequestToken(
+          token,
+          payload as Record<string, unknown>,
+          admitRunCancellationUse,
+        );
+        if (refusal) return { success: false, error: refusal };
 
         return {
           success: true,
@@ -960,6 +995,7 @@ export function createHostedServiceAuth(
   ): Promise<
     | null
     | {
+      binding: { audience: unknown; type: unknown };
       serverId: unknown;
       userId: string;
       scope: unknown;
@@ -1005,7 +1041,9 @@ export function createHostedServiceAuth(
       typeof exp !== "number" || !NumberIsFinite(exp) || exp * 1000 <= DateNow() ||
       read("scopes", false) !== undefined
     ) return null;
+    const binding = { audience: read("aud", false), type: readTokenType(token, decodeBase64Url) };
     return {
+      binding,
       serverId,
       userId,
       scope: read("scope"),
@@ -1023,8 +1061,9 @@ export function createHostedServiceAuth(
     try {
       const verified = await readRunControlClaims(input, "Cancellation");
       if (!verified) return false;
-      const { serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId } =
+      const { binding, serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId } =
         verified;
+      if (!matchesTokenBinding(binding, [RUN_CONTROL_BINDING])) return false;
       // Match the mintRuntimeCancellationAuthToken contracts. The
       // API authorizes the actor before minting this exact-run server authority.
       if (actorType === "service_account") {
@@ -1061,8 +1100,18 @@ export function createHostedServiceAuth(
     try {
       const verified = await readRunControlClaims(input, "Resume");
       if (!verified) return false;
-      const { serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId, read } =
-        verified;
+      const {
+        binding,
+        serverId,
+        userId,
+        scope,
+        tokenUse,
+        actorType,
+        serviceAccountId,
+        projectId,
+        read,
+      } = verified;
+      if (!matchesTokenBinding(binding, [RUN_BINDING])) return false;
       const grantId = read("grantId", false);
       if (
         actorType !== "service_account" || userId !== serviceAccountId ||
@@ -1136,6 +1185,10 @@ export function createHostedServiceAuth(
           ) !== null &&
         typeof dispatchNonce === "string" && !!dispatchNonce &&
         typeof exp === "number" && NumberIsFinite(exp) && exp * 1000 > DateNow() &&
+        matchesTokenBinding(
+          { audience: read("aud"), type: readTokenType(token, decodeBase64Url) },
+          [RUN_EVENTS_BINDING],
+        ) &&
         read("scope") === undefined && (hasExactScopes(scopes, ["agent-runs:terminal:complete"]) ||
           hasExactScopes(scopes, ["agent-runs:terminal:complete", "agent-runs:terminal:cancel"]));
     } catch {
@@ -1164,7 +1217,11 @@ export function createHostedServiceAuth(
           { algorithms: ["RS256"] },
         ) as TokenPayload;
 
-        const verified = hasValidRunEventWriterIdentity(payload, config, input);
+        const verified = hasValidRunEventWriterIdentity(payload, config, input) &&
+          matchesTokenBinding({
+            audience: readOwnDataProperty(payload, "aud", "Writer claims", false),
+            type: readTokenType(input.token, decodeBase64Url),
+          }, [RUN_EVENTS_BINDING]);
 
         if (!verified) {
           return { verified: false };

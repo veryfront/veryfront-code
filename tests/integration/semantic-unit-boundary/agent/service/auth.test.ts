@@ -2079,7 +2079,40 @@ describe("agent/agent-service-auth", () => {
     assertEquals(result.error.message, "JWT public key not configured");
   });
 
-  it("decodes unsigned JWTs outside production when no public key is configured", async () => {
+  it("refuses every token outside production without a public key unless decoding is allowed", async () => {
+    const token = createUnsignedJwt({ userId: "user-1" });
+    for (const NODE_ENV of ["development", "test", undefined]) {
+      const auth = createHostedServiceAuth({
+        getConfig: () => ({ NODE_ENV, VERYFRONT_API_URL: "https://api.example.test" }),
+      });
+
+      const result = await auth.verifyJwt(token);
+
+      assertEquals(result.success, false);
+      if (result.success) throw new Error("Expected JWT verification to fail");
+      assertEquals(result.error.statusCode, 500);
+      assertEquals(result.error.errorCode, "SERVER_ERROR");
+      assertEquals(result.error.message, "JWT public key not configured");
+    }
+  });
+
+  it("ignores the unverified decoding allowance in production", async () => {
+    const auth = createHostedServiceAuth({
+      getConfig: () => ({
+        NODE_ENV: "production",
+        VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: true,
+        VERYFRONT_API_URL: "https://api.example.test",
+      }),
+    });
+
+    const result = await auth.verifyJwt(createUnsignedJwt({ userId: "user-1" }));
+
+    assertEquals(result.success, false);
+    if (result.success) throw new Error("Expected JWT verification to fail");
+    assertEquals(result.error.message, "JWT public key not configured");
+  });
+
+  it("decodes unsigned JWTs outside production only when explicitly allowed", async () => {
     const token = createUnsignedJwt({
       userId: "user-åäö",
       email: "åäö@example.test",
@@ -2087,6 +2120,7 @@ describe("agent/agent-service-auth", () => {
     const auth = createHostedServiceAuth({
       getConfig: () => ({
         NODE_ENV: "development",
+        VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: true,
         VERYFRONT_API_URL: "https://api.example.test",
       }),
     });
@@ -2104,6 +2138,7 @@ describe("agent/agent-service-auth", () => {
     const auth = createHostedServiceAuth({
       getConfig: () => ({
         NODE_ENV: "development",
+        VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: true,
         VERYFRONT_API_URL: "https://api.example.test",
       }),
     });
@@ -2119,6 +2154,7 @@ describe("agent/agent-service-auth", () => {
     const auth = createHostedServiceAuth({
       getConfig: () => ({
         NODE_ENV: "development",
+        VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: true,
         VERYFRONT_API_URL: "https://api.example.test",
       }),
     });
