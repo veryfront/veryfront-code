@@ -679,6 +679,35 @@ describe("tool/host-tools", () => {
       assertEquals((executed[0] as { when: unknown }).when instanceof Date, true);
     });
 
+    it("still checks an ungated definition's own schema when its execute parses with a looser one", async () => {
+      const executed: unknown[] = [];
+      const loose = tool({
+        id: "read_file",
+        description: "Read a file",
+        inputSchema: defineSchema((v) => v.object({ path: v.string() }))(),
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const { read_file } = createToolsFromHostDefinitions({
+        read_file: {
+          description: "Read a file under /safe",
+          inputSchema: defineSchema((v) => v.object({ path: v.string().regex(/^\/safe\//) }))(),
+          execute: loose.execute,
+        },
+      });
+      await assertRejects(
+        () => read_file!.execute({ path: "/etc/passwd" }, { toolCallId: "call-1" }),
+        Error,
+        "input validation failed",
+      );
+      assertEquals(await read_file!.execute({ path: "/safe/a" }, { toolCallId: "call-2" }), {
+        ok: true,
+      });
+      assertEquals(executed, [{ path: "/safe/a" }]);
+    });
+
     it("widens the declared output contract of a plain gated definition with the refusal", () => {
       const { transfer } = createToolsFromHostDefinitions({
         transfer: {

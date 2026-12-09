@@ -370,8 +370,9 @@ export function createToolsFromHostDefinitions(
         // input its schema rejects.
         const parseInput = captureHostInputParser(definition.inputSchema);
         // An execute that parses its own input (a `tool()` or `dynamicTool()` execute, or this
-        // gated execute reached through an alias) gets the input as called, so it is parsed once
-        // for the run: parsing the parsed value again could reject it or transform it twice.
+        // gated execute reached through an alias) gets the input as called, so what runs is one
+        // parse of the approved input: parsing the parsed value again could reject it or transform
+        // it twice. The check above still runs the definition's schema first, its result unused.
         const forwardsAsCalled = isSelfParsingExecute(definition.execute);
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
@@ -409,12 +410,17 @@ export function createToolsFromHostDefinitions(
         markSelfParsingExecute(materializedTool.execute);
       }
       if (materializedTool && !approval && isSelfParsingExecute(definition.execute)) {
-        // An ungated execute that parses its own input gets the input as called, so it is parsed
-        // once: parsing the parsed value again could reject it or transform it twice.
+        // An ungated execute that parses its own input gets the input as called, so it never
+        // parses a parsed value (which could reject it or transform it twice). The definition's own
+        // schema still checks the input first, so a stricter schema than the inner tool's holds.
+        const checkInput = captureHostInputParser(definition.inputSchema);
         materializedTool.execute = async (
           input: unknown,
           context: ToolExecutionContext | undefined,
-        ) => await execute(input, context);
+        ) => {
+          checkInput?.(toolName, input);
+          return await execute(input, context);
+        };
         markSelfParsingExecute(materializedTool.execute);
       }
       const advertisedSchemaGetter = materializedTool && !definition.inputSchemaJson
