@@ -488,7 +488,7 @@ describe("server/handlers/request/api/pages-api-handler", () => {
       },
     );
 
-    it("keeps different projects' uncached handlers on separate workers", {
+    it("keeps projects that share a base directory on separate workers and budgets", {
       ignore: !isDeno,
     }, async () => {
       const module = await preparedModule(
@@ -500,17 +500,25 @@ describe("server/handlers/request/api/pages-api-handler", () => {
         },
         prepareHandlerModule: () => Promise.resolve(module),
       });
+      const pool = getWorkerPool();
+      const execute = pool.execute.bind(pool);
+      const projectKeys: Array<string | undefined> = [];
+      pool.execute = (workerKey, readPaths, request, options) => {
+        projectKeys.push(options?.projectKey);
+        return execute(workerKey, readPaths, request, options);
+      };
+      // A hosted runtime serves every project from the same base directory.
       for (const slug of ["project-a", "project-b"]) {
         const adapter = createMockAdapter();
         adapter.fs.files.set(
-          `/${slug}/pages/api/ping.ts`,
+          "/shared-base/pages/api/ping.ts",
           "export function GET() { return new Response('discovery-only'); }",
         );
         const ctx: HandlerContext = {
           ...createHandlerContext({
             adapter,
             projectSlug: slug,
-            projectDir: `/${slug}`,
+            projectDir: "/shared-base",
             mode: "preview",
           }),
           allowHostProjectCodeExecution: false,
@@ -527,9 +535,10 @@ describe("server/handlers/request/api/pages-api-handler", () => {
         assertEquals(await response?.text(), "pong");
       }
 
-      const workers = Object.values(getWorkerPool().getStats().workers);
+      const workers = Object.values(pool.getStats().workers);
       assertEquals(workers.length, 2);
       assertEquals(workers.map((worker) => worker.requestCount), [1, 1]);
+      assertEquals(projectKeys, ["project-a-id", "project-b-id"]);
     });
 
     it("should not reuse stale preview route maps after source changes", async () => {

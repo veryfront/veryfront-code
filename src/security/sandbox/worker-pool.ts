@@ -14,7 +14,9 @@
  * fewest requests are served first (then the project holding the fewest
  * slots, then arrival order), so admissions rotate across projects and one
  * project's backlog cannot delay another project's first request. An idle
- * worker of the project holding the most slots is the one retired.
+ * worker of the project holding the most slots is the one retired. A project
+ * is the caller's `projectKey` (the host-resolved project id) or, without
+ * one, the request's read roots.
  *
  * CPU: each running request occupies one worker thread. By default a project
  * may run `max(1, floor(cpus / 2))` requests at once, where `cpus` is the CPU
@@ -280,6 +282,14 @@ export interface WorkerExecuteOptions {
    * rejects with the signal's reason.
    */
   signal?: AbortSignal;
+  /**
+   * Host-owned identity of the project the request belongs to, such as its
+   * project id. Per-project limits count every request with the same key
+   * together, whatever its worker key or read roots. Pass it whenever several
+   * projects share read roots (a hosted runtime serving many projects from
+   * one base directory); without it, the read roots identify the project.
+   */
+  projectKey?: string;
 }
 
 /** @internal Construction seam for deterministic lifecycle tests. */
@@ -302,8 +312,18 @@ export interface WorkerPoolDependencies {
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
 
+/** Fairness key from a caller-supplied project identity. */
+function explicitProjectKey(projectKey: string | undefined): string | undefined {
+  if (projectKey === undefined) return undefined;
+  if (typeof projectKey !== "string" || projectKey.length === 0) {
+    throw new TypeError("Worker pool projectKey must be a non-empty string");
+  }
+  return `project:${projectKey}`;
+}
+
 /**
- * The logical project a request belongs to, for fairness accounting.
+ * The logical project a request belongs to, for fairness accounting, when the
+ * caller supplied no `projectKey`.
  *
  * The caller's host-owned read roots (the project directory) identify the
  * project independently of the worker's lifecycle key, so API, data and
@@ -851,8 +871,10 @@ export class WorkerPool {
     options: WorkerExecuteOptions = {},
   ): Promise<WorkerResponse> {
     const { signal } = options;
+    let callerProjectKey: string | undefined;
     try {
       this.validateRequestModulePaths(readPaths, request);
+      callerProjectKey = explicitProjectKey(options.projectKey);
       signal?.throwIfAborted();
     } catch (error) {
       return Promise.reject(error);
@@ -867,7 +889,8 @@ export class WorkerPool {
           )
           : undefined;
         const admittedReadPaths = renderer ? [...readPaths, ...renderer.readPaths] : readPaths;
-        const projectKey = projectKeyOf(projectId, normalizeReadPaths(readPaths));
+        const projectKey = callerProjectKey ??
+          projectKeyOf(projectId, normalizeReadPaths(readPaths));
         const canRetryCapacity = isPreparedApiRequest(request);
         let capacityRolloverConsumed = false;
 

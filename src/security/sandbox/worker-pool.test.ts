@@ -1818,6 +1818,35 @@ testSuite("WorkerPool - per-project limits", () => {
     }
   });
 
+  it("counts projects by their caller key, not by read roots they share", async () => {
+    const controlled = createControlledPool(
+      { maxPoolSize: 4, maxWorkersPerProject: 2, maxQueuedRequestsPerProject: 2 },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+    );
+    pool = controlled.pool;
+    // Two projects served from one shared base directory.
+    const a = pool.execute("a-1", ["/tmp"], makeRequest("a-1"), { projectKey: "project-a" });
+    const b = pool.execute("b-1", ["/tmp"], makeRequest("b-1"), { projectKey: "project-b" });
+    const a2 = pool.execute("a-2", ["/tmp"], makeRequest("a-2"), { projectKey: "project-a" });
+    a2.catch(() => {});
+    // B runs beside A; A's second request waits on A's own limit.
+    assertEquals(latestWorker(controlled.workers, "b-1").requests.length, 1);
+    assertEquals(controlled.workers.get("a-2"), undefined);
+    latestWorker(controlled.workers, "b-1").complete("b-1");
+    latestWorker(controlled.workers, "a-1").complete("a-1");
+    assertEquals((await b).type, "result");
+    assertEquals((await a).type, "result");
+    await waitForWorkerGeneration(controlled.workers, "a-2", 1);
+    latestWorker(controlled.workers, "a-2").complete("a-2");
+    assertEquals((await a2).type, "result");
+    await assertRejects(
+      () => pool!.execute("c-1", ["/tmp"], makeRequest("c-1"), { projectKey: "" }),
+      TypeError,
+      "projectKey",
+    );
+  });
+
   it("lets an explicit per-project concurrency override the CPU budget", () => {
     let budgetReads = 0;
     const controlled = createControlledPool(

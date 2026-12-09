@@ -171,6 +171,15 @@ interface LoadAttempt {
   limitError?: ProjectBuildLimitError;
 }
 
+/**
+ * The project identity the worker pool counts this request against. A hosted
+ * runtime serves many projects from one base directory, so the directory
+ * cannot tell them apart; the host-resolved project id can.
+ */
+function workerProjectKey(ctx: HandlerContext | undefined): string | undefined {
+  return ctx?.projectId || ctx?.projectSlug || undefined;
+}
+
 /** Construction options for {@link APIRouteHandler}. */
 export interface APIRouteHandlerOptions {
   /**
@@ -558,6 +567,7 @@ export class APIRouteHandler {
                 match.route.page,
                 route.module,
                 requestedMethod,
+                workerProjectKey(ctx),
               )
               : resolveExecutableRouteMethods(route.handler, requestedMethod, {
                 includeFrameworkOptions: false,
@@ -584,6 +594,7 @@ export class APIRouteHandler {
               projectDir: this.projectDir,
               isLocalProject,
               applicationIdentity,
+              projectKey: workerProjectKey(ctx),
             })
             : await executePreparedPagesRoute(applicationRequest, match, pathname, {
               executionScopeId: this.executionScopeId,
@@ -592,6 +603,7 @@ export class APIRouteHandler {
               projectDir: this.projectDir,
               isLocalProject,
               applicationIdentity,
+              projectKey: workerProjectKey(ctx),
             })
           : isAppRoute
           ? await executeAppRoute(
@@ -713,12 +725,14 @@ export class APIRouteHandler {
     modulePath: string,
     module: PreparedWorkerModule,
     requestedMethod: string | undefined,
+    projectKey: string | undefined,
   ): Promise<readonly string[]> {
     return await getDeps().resolvePreparedRouteMethods(requestedMethod, {
       executionScopeId: this.executionScopeId,
       module,
       modulePath,
       projectDir: this.projectDir,
+      projectKey,
     }, { includeFrameworkOptions: false });
   }
 
