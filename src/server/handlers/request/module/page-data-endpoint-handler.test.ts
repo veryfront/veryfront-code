@@ -1012,6 +1012,33 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(calls, 1);
   });
 
+  it("resolves getServerData page data on every request without caching it", async () => {
+    let calls = 0;
+    setRendererInitializer(
+      createInitializer((slug) =>
+        Promise.resolve({ ...createPageData(slug, ++calls), serverData: true })
+      ),
+    );
+
+    const ctx = makeCtx();
+    const first = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      ctx,
+    );
+    const second = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      ctx,
+    );
+
+    assertEquals(calls, 2);
+    assertEquals(first.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+    assertEquals(second.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+    const secondBody = await second.json();
+    assertEquals(secondBody.frontmatter, { sequence: 2 });
+    assertEquals("serverData" in secondBody, false);
+    await first.body?.cancel();
+  });
+
   it("does not cache requests with sensitive cookies", async () => {
     let calls = 0;
     setRendererInitializer(

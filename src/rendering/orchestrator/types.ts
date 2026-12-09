@@ -147,4 +147,9 @@ export interface PageDataResponse {
    * instead of serving broken pages with no indication of the problem.
    */
   cssError?: string;
+  /**
+   * True when page or layout data came from `getServerData`. The page-data
+   * endpoint never caches such a payload and does not send this field.
+   */
+  serverData?: boolean;
 }

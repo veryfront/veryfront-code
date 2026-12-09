@@ -485,6 +485,90 @@ describe("Renderer response metadata", () => {
     assertEquals(store.data.size, 0);
   });
 
+  it("renders a getServerData page on every request without caching it", async () => {
+    const store = createInMemoryStore();
+    const renderer = new Renderer({ cache: { store } });
+    (renderer as unknown as { initialized: boolean }).initialized = true;
+    let renderCalls = 0;
+    (renderer as unknown as {
+      createServicesForContext: () => {
+        pipeline: { renderPage: () => Promise<RenderResult> };
+      };
+    }).createServicesForContext = () => ({
+      pipeline: {
+        renderPage: () => {
+          renderCalls++;
+          return Promise.resolve({
+            html: `<html>run ${renderCalls}</html>`,
+            frontmatter: {},
+            stream: null,
+            serverData: true,
+          });
+        },
+      },
+    });
+    const options = {
+      environment: "production" as const,
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+    };
+
+    const first = await renderer.renderPage("/server-data", makeRenderContext(), options);
+    const second = await renderer.renderPage("/server-data", makeRenderContext(), options);
+
+    assertEquals(first.html, "<html>run 1</html>");
+    assertEquals(second.html, "<html>run 2</html>");
+    assertEquals(second.serverData, true);
+    assertEquals(renderCalls, 2);
+    assertEquals(store.data.size, 0);
+  });
+
+  it("rerenders singleflight followers when the leader ran getServerData", async () => {
+    const store = createInMemoryStore();
+    const renderer = new Renderer({ cache: { store } });
+    (renderer as unknown as { initialized: boolean }).initialized = true;
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let renderCalls = 0;
+    (renderer as unknown as {
+      createServicesForContext: () => {
+        pipeline: { renderPage: () => Promise<RenderResult> };
+      };
+    }).createServicesForContext = () => ({
+      pipeline: {
+        renderPage: async () => {
+          const call = ++renderCalls;
+          if (call === 1) {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+          }
+          return {
+            html: `<html>run ${call}</html>`,
+            frontmatter: {},
+            stream: null,
+            serverData: true,
+          };
+        },
+      },
+    });
+    const options = {
+      environment: "production" as const,
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+    };
+
+    const leader = renderer.renderPage("/server-data-concurrent", makeRenderContext(), options);
+    await firstStarted.promise;
+    const follower = renderer.renderPage("/server-data-concurrent", makeRenderContext(), options);
+    releaseFirst.resolve();
+
+    const [leaderResult, followerResult] = await Promise.all([leader, follower]);
+    assertEquals(leaderResult.html, "<html>run 1</html>");
+    assertEquals(followerResult.html, "<html>run 2</html>");
+    assertEquals(renderCalls, 2);
+    assertEquals(store.data.size, 0);
+  });
+
   it("rerenders singleflight followers when the leader throws with headers", async () => {
     const renderer = new Renderer({ cache: { store: createInMemoryStore() } });
     (renderer as unknown as { initialized: boolean }).initialized = true;
