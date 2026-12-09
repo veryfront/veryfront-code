@@ -588,36 +588,31 @@ export class APIRouteHandler {
           denyHeaders: ctx?.applicationIdentityHeaderNames,
         });
         const applicationIdentity = ctx?.applicationIdentity ?? null;
-        const response = route.kind === "isolated"
-          ? isAppRoute
-            ? await executePreparedAppRoute(applicationRequest, match, pathname, {
-              executionScopeId: this.executionScopeId,
-              module: route.module,
-              modulePath: match.route.page,
-              projectDir: this.projectDir,
-              isLocalProject,
-              applicationIdentity,
-              projectKey: workerProjectKey(ctx),
-            })
-            : await executePreparedPagesRoute(applicationRequest, match, pathname, {
-              executionScopeId: this.executionScopeId,
-              module: route.module,
-              modulePath: match.route.page,
-              projectDir: this.projectDir,
-              isLocalProject,
-              applicationIdentity,
-              projectKey: workerProjectKey(ctx),
-            })
-          : isAppRoute
-          ? await executeAppRoute(
+        let response: Response;
+        if (route.kind === "isolated") {
+          const preparedOptions = {
+            executionScopeId: this.executionScopeId,
+            module: route.module,
+            modulePath: match.route.page,
+            projectDir: this.projectDir,
+            isLocalProject,
+            applicationIdentity,
+            projectKey: workerProjectKey(ctx),
+          };
+          response = isAppRoute
+            ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)
+            : await executePreparedPagesRoute(applicationRequest, match, pathname, preparedOptions);
+        } else if (isAppRoute) {
+          response = await executeAppRoute(
             route.handler,
             applicationRequest,
             match,
             pathname,
             adapter,
             { ...isolationOptions, applicationIdentity },
-          )
-          : await executePagesRoute(
+          );
+        } else {
+          response = await executePagesRoute(
             route.handler,
             applicationRequest,
             match,
@@ -626,6 +621,7 @@ export class APIRouteHandler {
             this.projectDir,
             { ...isolationOptions, applicationIdentity },
           );
+        }
 
         const corsResponse = method === "OPTIONS" &&
             executableOptionsMethods &&
