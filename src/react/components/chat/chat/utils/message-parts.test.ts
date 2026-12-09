@@ -148,6 +148,7 @@ describe("message-parts", () => {
       assertEquals(extractSourcesFromParts(parts), [
         {
           title: "Moby-Dick",
+          page: 52,
           snippet: "Father Mapple rose, and in a mild voice of unassuming authority ordered.",
         },
       ]);

@@ -12,6 +12,8 @@ export interface Source {
   score?: number;
   /** Short excerpt shown in the hover preview popover. */
   snippet?: string;
+  /** Page of a document source, shown after its title (`report.pdf · p. 4`). */
+  page?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +188,9 @@ export function SourcePill(
           {index + 1}
         </span>
         <span className="ml-0.5 max-w-[150px] truncate">{source.title}</span>
+        {source.page != null && (
+          <span className="shrink-0 text-[var(--soft)]">{`· p. ${source.page}`}</span>
+        )}
         {source.score != null && (
           <span className="ml-0.5 flex shrink-0 items-center gap-1">
             <span
