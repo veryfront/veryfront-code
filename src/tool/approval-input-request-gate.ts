@@ -276,9 +276,17 @@ export function createInputRequestApprovalGate(
       ? dispatched.occurrenceId
       : undefined;
     // Keyed by tool name as well: a host that runs a second tool under the same call id (a create
-    // falling back to an update, say) asks for that tool's own approval.
+    // falling back to an update, say) asks for that tool's own approval. The canonical arguments are
+    // part of the key, so a call with other arguments never replays this call's request.
+    const argumentsHash = await computeHash(canonicalJson(request.input));
     const callHash = await computeHash(
-      privateJsonStringify([options.runId, toolCallId, request.toolName, occurrence ?? null])!,
+      privateJsonStringify([
+        options.runId,
+        toolCallId,
+        request.toolName,
+        occurrence ?? null,
+        argumentsHash,
+      ])!,
     );
     const rules: ResponderRules = {
       exclude_run_starters: true,
@@ -297,8 +305,8 @@ export function createInputRequestApprovalGate(
     const open = async (): Promise<InputRequestResource> => {
       const { response, body } = await send(runRequests, {
         method: "POST",
-        // Keyed by run, tool call, tool and occurrence, so a retry after a lost response gets the
-        // committed request back instead of a conflict with it.
+        // Keyed by run, tool call, tool, occurrence and arguments, so a retry after a lost response
+        // gets the committed request back instead of a conflict with it.
         headers: {
           "Idempotency-Key": `tool-approval:${callHash}`,
         },
