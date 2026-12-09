@@ -1,0 +1,112 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { describe, it } from "#veryfront/testing/bdd";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert";
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { tool } from "./factory.ts";
+import type { ToolApprovalRequest } from "./approval.ts";
+import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+import { formatToolApprovalTitle } from "./approval-summary.ts";
+
+const SUMMARY = "Transfer {amount} {currency} to {recipient}";
+
+function transferTool(summary: unknown) {
+  return tool({
+    id: "transfer_funds",
+    description: "Move money",
+    approval: { summary } as never,
+    inputSchema: defineSchema((v) =>
+      v.object({ amount: v.number(), currency: v.string(), recipient: v.string() })
+    )(),
+    execute: () => ({ ok: true }),
+  });
+}
+
+/** The title the input request gate sends for one call. */
+async function askedTitle(input: Record<string, unknown>, summary?: string): Promise<unknown> {
+  let body: Record<string, unknown> | undefined;
+  const gate = createInputRequestApprovalGate({
+    apiUrl: "http://api.test",
+    authToken: "maker-token",
+    runId: "run-1",
+    pollIntervalMs: 1,
+    fetch: (_input, init) => {
+      body ??= JSON.parse(String(init?.body));
+      return Promise.resolve(
+        new Response(JSON.stringify({
+          input_request_id: "ir-1",
+          status: "submitted",
+          response: { values: { decision: "approve" } },
+        })),
+      );
+    },
+  });
+  await gate({
+    toolName: "transfer_funds",
+    toolCallId: "call-1",
+    input,
+    policy: summary === undefined ? {} : { summary },
+  });
+  return body?.title;
+}
+
+describe("tool approval summary", () => {
+  it("titles the approval with the tool's summary, filled from the call's arguments", async () => {
+    assertEquals(
+      await askedTitle({ amount: 120, currency: "USD", recipient: "Acme Ltd" }, SUMMARY),
+      "Transfer 120 USD to Acme Ltd",
+    );
+  });
+
+  it("keeps today's title for a tool without a summary", async () => {
+    assertEquals(await askedTitle({ amount: 120 }), "Approve transfer_funds");
+  });
+
+  it("keeps today's title when an argument the summary names is missing or not a plain value", async () => {
+    assertEquals(
+      await askedTitle({ amount: 120, currency: "USD" }, SUMMARY),
+      "Approve transfer_funds",
+    );
+    assertEquals(
+      await askedTitle({ amount: 120, currency: "USD", recipient: { name: "Acme" } }, SUMMARY),
+      "Approve transfer_funds",
+    );
+  });
+
+  it("keeps a filled summary on one bounded line", () => {
+    assertEquals(
+      formatToolApprovalTitle("pay", "Pay {to}", { to: "Acme\nLtd\u0000 " }),
+      "Pay Acme Ltd",
+    );
+    const long = formatToolApprovalTitle("pay", "Pay {to}", { to: "x".repeat(500) });
+    assertEquals(long.length, 200);
+    assertEquals(long.endsWith("…"), true);
+  });
+
+  it("leaves braces that are not argument placeholders as written", () => {
+    assertEquals(
+      formatToolApprovalTitle("pay", "Pay {amount} {} {not valid}", { amount: true }),
+      "Pay true {} {not valid}",
+    );
+  });
+
+  it("hands the summary to the approval channel with the rest of the policy", async () => {
+    const asked: ToolApprovalRequest[] = [];
+    await transferTool(SUMMARY).execute(
+      { amount: 120, currency: "USD", recipient: "Acme Ltd" },
+      {
+        toolCallId: "call-1",
+        requestToolApproval: (request) => {
+          asked.push(request);
+          return Promise.resolve({ approved: true, outcome: "approved" });
+        },
+      },
+    );
+    assertEquals(asked[0]!.policy, { summary: SUMMARY });
+  });
+
+  it("rejects a summary that is not one line of at most 200 characters", () => {
+    for (const summary of ["", "   ", 42, "Pay\n{to}", "x".repeat(201)]) {
+      assertThrows(() => transferTool(summary), Error, "approval.summary");
+    }
+  });
+});

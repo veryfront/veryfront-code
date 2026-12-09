@@ -16,6 +16,7 @@ import type {
   ExecutorOperationContext,
 } from "#veryfront/agent/executor/channel.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { MAX_TOOL_APPROVAL_SUMMARY_LENGTH } from "#veryfront/tool/approval-summary.ts";
 import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import {
   EXECUTOR_TOOL_LIMITS,
@@ -48,6 +49,7 @@ const getRequestSchema = defineSchema((v) =>
     policy: v.object({
       stepUpSeconds: v.number().int().positive().optional(),
       expiresInSeconds: v.number().int().positive().optional(),
+      summary: v.string().min(1).max(MAX_TOOL_APPROVAL_SUMMARY_LENGTH).optional(),
     }).strict(),
   }).strict()
 );

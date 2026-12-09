@@ -9,6 +9,7 @@ import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
+import { formatToolApprovalTitle } from "./approval-summary.ts";
 
 export interface InputRequestApprovalGateOptions {
   /** Veryfront API base URL. */
@@ -294,7 +295,7 @@ export function createInputRequestApprovalGate(
         },
         signal,
         body: privateJsonStringify({
-          title: `Approve ${request.toolName}`,
+          title: formatToolApprovalTitle(request.toolName, request.policy.summary, request.input),
           requested_responder_type: "human",
           tool_call_id: toolCallId,
           fields: DECISION_FIELDS,

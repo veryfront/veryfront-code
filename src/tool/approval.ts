@@ -10,6 +10,7 @@ import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { isContractSchema } from "#veryfront/schemas/schema-input.ts";
 import type { ToolExecutionContext } from "./types.ts";
+import { snapshotToolApprovalSummary } from "./approval-summary.ts";
 
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
@@ -17,6 +18,12 @@ export interface ToolApprovalPolicy {
   stepUpSeconds?: number;
   /** How long the call waits for a decision. The platform default is 30 minutes. */
   expiresInSeconds?: number;
+  /**
+   * One line the checker reads instead of `Approve <tool>`, filled from the call's arguments:
+   * `"Transfer {amount} {currency} to {recipient}"`. Each `{name}` is a top-level argument; when
+   * one is missing or not a string, number or boolean, the title stays `Approve <tool>`.
+   */
+  summary?: string;
 }
 
 /** One gated call, as shown to the checker. */
@@ -149,7 +156,7 @@ export function snapshotToolApprovalPolicy(
   const keys = objectKeys(record);
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index];
-    if (key !== "stepUpSeconds" && key !== "expiresInSeconds") {
+    if (key !== "stepUpSeconds" && key !== "expiresInSeconds" && key !== "summary") {
       throw INVALID_ARGUMENT.create({
         detail: `Tool "${toolId}" approval has unknown key "${key}"`,
       });
@@ -168,9 +175,11 @@ export function snapshotToolApprovalPolicy(
   };
   const stepUpSeconds = seconds("stepUpSeconds", MAX_STEP_UP_SECONDS);
   const expiresInSeconds = seconds("expiresInSeconds", MAX_EXPIRY_SECONDS);
+  const summary = snapshotToolApprovalSummary(record.summary, toolId);
   return objectFreeze({
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
+    ...(summary === undefined ? {} : { summary }),
   });
 }
 
