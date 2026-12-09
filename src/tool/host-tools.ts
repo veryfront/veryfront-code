@@ -1,5 +1,5 @@
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
-import { dynamicTool, isSelfParsingExecute, markSelfParsingExecute, tool } from "./factory.ts";
+import { dynamicTool, markSelfParsingExecute, readSelfParsingExecute, tool } from "./factory.ts";
 import { createError, getErrorMessage, toError } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
@@ -21,6 +21,7 @@ import { inheritProviderObservedSkillBodies } from "./provider-observed-skill-bo
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
 import {
   askToolCallApproval,
+  combineToolApprovalPolicies,
   grantToolCallApproval,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
@@ -348,9 +349,22 @@ export function createToolsFromHostDefinitions(
       const approval = materializedTool
         ? snapshotHostToolApproval(declaredApproval, toolName, materializedTool.inputSchemaJson)
         : undefined;
-      if (materializedTool && approval) {
+      // An execute that parses its own input with the definition's own schema (a `tool()` or
+      // `dynamicTool()` execute, or a gated host execute reached through an alias) gets the input as
+      // called, so what runs is one parse of it: parsing the parsed value again could reject it or
+      // transform it twice. An execute with another schema gets the definition's parsed input, so
+      // that schema's defaults and transforms still apply.
+      const inner = readSelfParsingExecute(definition.execute);
+      const forwardsAsCalled = inner !== undefined && inner.inputSchema === definition.inputSchema;
+      // When the definition runs a gated execute, one request satisfies both gates: each
+      // strictness wins, and the grant below covers the inner policy, so the inner gate never
+      // opens a second request for the same call.
+      const askPolicy = approval && inner?.approval
+        ? combineToolApprovalPolicies(approval, inner.approval)
+        : approval;
+      if (materializedTool && askPolicy) {
         // The materialized tool stays gated, and a later alias of it asks under the outer name.
-        defineOwnDataProperty(materializedTool, "approval", approval, {
+        defineOwnDataProperty(materializedTool, "approval", askPolicy, {
           enumerable: true,
           configurable: true,
           writable: false,
@@ -369,11 +383,6 @@ export function createToolsFromHostDefinitions(
         // asking: a checker never approves a call that could not run, and the call never runs on
         // input its schema rejects.
         const parseInput = captureHostInputParser(definition.inputSchema);
-        // An execute that parses its own input (a `tool()` or `dynamicTool()` execute, or this
-        // gated execute reached through an alias) gets the input as called, so what runs is one
-        // parse of the approved input: parsing the parsed value again could reject it or transform
-        // it twice. The check above still runs the definition's schema first, its result unused.
-        const forwardsAsCalled = isSelfParsingExecute(definition.execute);
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
@@ -385,7 +394,7 @@ export function createToolsFromHostDefinitions(
           const executionContext = normalizeExecutionContext(toolName, context, options);
           const args = snapshotToolApprovalArguments(name, input);
           const validated = parseInput ? parseInput(name, args) : args;
-          const refusal = await askToolCallApproval(this, name, approval, args, executionContext);
+          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext);
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
           const receiver = receiverNamed(name);
@@ -395,7 +404,7 @@ export function createToolsFromHostDefinitions(
           grantToolCallApproval(
             receiver,
             name,
-            approval,
+            askPolicy,
             forwardsAsCalled ? args : grantableArguments(name, validated, args),
           );
           try {
@@ -407,21 +416,29 @@ export function createToolsFromHostDefinitions(
             revokeToolCallApproval(receiver);
           }
         };
-        markSelfParsingExecute(materializedTool.execute);
+        markSelfParsingExecute(materializedTool.execute, {
+          inputSchema: definition.inputSchema,
+          approval: askPolicy,
+        });
       }
-      if (materializedTool && !approval && isSelfParsingExecute(definition.execute)) {
-        // An ungated execute that parses its own input gets the input as called, so it never
-        // parses a parsed value (which could reject it or transform it twice). The definition's own
-        // schema still checks the input first, so a stricter schema than the inner tool's holds.
-        const checkInput = captureHostInputParser(definition.inputSchema);
-        materializedTool.execute = async (
+      if (materializedTool && !askPolicy && forwardsAsCalled) {
+        // The inner execute parses with this same schema, so it gets the input as called. It is a
+        // framework execute that reads only the name from its receiver, so the receiver an alias
+        // calls with is passed on: an approval the alias granted on it reaches an inner gate.
+        materializedTool.execute = async function (
+          this: unknown,
           input: unknown,
           context: ToolExecutionContext | undefined,
-        ) => {
-          checkInput?.(toolName, input);
-          return await execute(input, context);
+        ) {
+          return await apply(definition.execute, this ?? originalDefinition, [
+            input,
+            normalizeExecutionContext(toolName, context, options),
+          ]);
         };
-        markSelfParsingExecute(materializedTool.execute);
+        markSelfParsingExecute(materializedTool.execute, {
+          inputSchema: definition.inputSchema,
+          approval: inner.approval,
+        });
       }
       const advertisedSchemaGetter = materializedTool && !definition.inputSchemaJson
         ? getTrustedAdvertisedSchemaGetter(originalDefinition)

@@ -751,22 +751,78 @@ describe("tool/host-tools", () => {
       assertEquals(executed, [{ amount: 5 }]);
     });
 
-    it("still asks the inner tool when a host definition declares a different policy", async () => {
-      const asked: ToolApprovalRequest[] = [];
-      const gated = tool({
-        description: "Move money",
-        approval: { stepUpSeconds: 300 },
-        inputSchema: amountSchema,
-        execute: () => ({ ok: true }),
-      });
-      const { transfer } = createToolsFromHostDefinitions({
-        transfer: { ...gated, approval: {} },
-      });
-      await transfer!.execute({ amount: 5 }, {
-        toolCallId: "call-1",
-        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
-      });
-      assertEquals(asked.map((request) => request.policy), [{}, { stepUpSeconds: 300 }]);
+    it("asks once, under the stricter of both policies, when a host definition overrides an inner gated tool's", async () => {
+      for (
+        const [outer, innerPolicy, expected] of [
+          [{}, { stepUpSeconds: 300 }, { stepUpSeconds: 300 }],
+          [
+            { stepUpSeconds: 60, summary: "Move {amount}" },
+            { stepUpSeconds: 300, expiresInSeconds: 600 },
+            { stepUpSeconds: 60, expiresInSeconds: 600, summary: "Move {amount}" },
+          ],
+        ] as const
+      ) {
+        const executed: unknown[] = [];
+        let requests = 0;
+        const gated = tool({
+          description: "Move money",
+          approval: innerPolicy,
+          inputSchema: amountSchema,
+          execute: (input) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        });
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: { ...gated, approval: outer },
+        });
+        const policies: unknown[] = [];
+        // Like the hosted approval receiver, this channel refuses a second request for one call.
+        const result = await transfer!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: (request) => {
+            if (++requests > 1) return Promise.reject(new Error("second approval request"));
+            policies.push(request.policy);
+            return Promise.resolve({ approved: true, outcome: "approved" });
+          },
+        });
+        assertEquals(result, { ok: true });
+        assertEquals(policies, [expected]);
+        assertEquals(executed, [{ amount: 5 }]);
+      }
+    });
+
+    it("hands an execute with another schema the input the definition's schema parsed", async () => {
+      for (const approval of [undefined, {}]) {
+        const executed: unknown[] = [];
+        const inner = tool({
+          id: "transfer",
+          description: "Move money",
+          inputSchema: defineSchema((v) =>
+            v.object({ amount: v.number(), currency: v.string() })
+          )(),
+          execute: (input) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        });
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: {
+            description: "Move money",
+            inputSchema: defineSchema((v) =>
+              v.object({ amount: v.number(), currency: v.string().default("EUR") })
+            )(),
+            ...(approval ? { approval } : {}),
+            execute: inner.execute,
+          },
+        });
+        const result = await transfer!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: () => Promise.resolve({ approved: true, outcome: "approved" }),
+        });
+        assertEquals(result, { ok: true });
+        assertEquals(executed, [{ amount: 5, currency: "EUR" }]);
+      }
     });
 
     it("rejects an invalid approval policy on a host definition", () => {

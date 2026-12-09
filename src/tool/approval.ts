@@ -297,7 +297,7 @@ type ToolCallReceiver = { readonly id?: unknown };
 
 interface GrantedToolCall {
   toolName: string;
-  policy: string;
+  stepUpSeconds: number | undefined;
   input: string;
 }
 
@@ -307,17 +307,45 @@ interface GrantedToolCall {
  */
 const grantedToolCalls = createPrivateWeakStore<ToolCallReceiver, GrantedToolCall | undefined>();
 
-function policyKey(policy: ToolApprovalPolicy): string {
-  return privateJsonStringify([
-    policy.stepUpSeconds ?? null,
-    policy.expiresInSeconds ?? null,
-    policy.summary ?? null,
-  ])!;
+/**
+ * Whether an approval granted under `granted`'s step-up covers a call whose policy is `policy`: the
+ * checker signed in at least as recently as the call requires. Expiry and summary only shape how
+ * the request is shown and how long it waits, never who may approve it.
+ */
+function grantCovers(granted: number | undefined, policy: ToolApprovalPolicy): boolean {
+  if (policy.stepUpSeconds === undefined) return true;
+  return granted !== undefined && granted <= policy.stepUpSeconds;
+}
+
+function minDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return a < b ? a : b;
+}
+
+/**
+ * @internal One policy for a call two gates guard: an outer host definition and the gated tool it
+ * runs. Each strictness wins (the shorter step-up and the shorter wait), so asking once under it
+ * satisfies both and the inner gate never opens a second request. The outer summary is shown.
+ */
+export function combineToolApprovalPolicies(
+  outer: ToolApprovalPolicy,
+  inner: ToolApprovalPolicy,
+): ToolApprovalPolicy {
+  const stepUpSeconds = minDefined(outer.stepUpSeconds, inner.stepUpSeconds);
+  const expiresInSeconds = minDefined(outer.expiresInSeconds, inner.expiresInSeconds);
+  const summary = outer.summary ?? inner.summary;
+  return objectFreeze({
+    ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
+    ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
+    ...(summary === undefined ? {} : { summary }),
+  });
 }
 
 /**
  * @internal Record that `receiver` carries an approved call, so a gated execute it reaches with the
- * same name, policy and arguments does not ask a second time. Revoke it once the call settles.
+ * same name and arguments, under a policy no stricter, does not ask a second time. Revoke it once
+ * the call settles.
  */
 export function grantToolCallApproval(
   receiver: ToolCallReceiver,
@@ -327,7 +355,7 @@ export function grantToolCallApproval(
 ): void {
   grantedToolCalls.set(receiver, {
     toolName,
-    policy: policyKey(policy),
+    stepUpSeconds: policy.stepUpSeconds,
     input: privateJsonStringify(input)!,
   });
 }
@@ -339,7 +367,8 @@ export function revokeToolCallApproval(receiver: ToolCallReceiver): void {
 
 /**
  * @internal Ask for a gated call's approval, unless the receiver already carries an approval of
- * this exact call (same name, policy and arguments). That approval is used once.
+ * this exact call (same name and arguments) under a policy at least as strict. That approval is
+ * used once.
  */
 export async function askToolCallApproval(
   receiver: unknown,
@@ -353,7 +382,7 @@ export async function askToolCallApproval(
     if (granted !== undefined) {
       revokeToolCallApproval(receiver as ToolCallReceiver);
       if (
-        granted.toolName === toolName && granted.policy === policyKey(policy) &&
+        granted.toolName === toolName && grantCovers(granted.stepUpSeconds, policy) &&
         granted.input === privateJsonStringify(input)
       ) {
         return undefined;

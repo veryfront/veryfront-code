@@ -36,22 +36,36 @@ const structuredCloneValue = globalThis.structuredClone;
 const objectDefineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const sealedPlatformDependencies = createPrivateWeakStore<object, true>();
-/** Executes that parse their own input; module-private, so project code cannot mark one. */
-const selfParsingExecutes = createPrivateWeakStore<object, true>();
+/** @internal The contract an execute that parses its own input runs under. */
+export interface SelfParsingExecuteContract {
+  /** The schema the execute parses its input with. */
+  readonly inputSchema: unknown;
+  /** The approval the execute asks for before it runs, if it is gated. */
+  readonly approval: ToolApprovalPolicy | undefined;
+}
 
-/** @internal Record that `execute` parses its own input with its tool's schema. */
-export function markSelfParsingExecute<T extends object>(execute: T): T {
-  selfParsingExecutes.set(execute, true);
+/** Executes that parse their own input; module-private, so project code cannot mark one. */
+const selfParsingExecutes = createPrivateWeakStore<object, SelfParsingExecuteContract>();
+
+/** @internal Record that `execute` parses its own input with `inputSchema`, gated by `approval`. */
+export function markSelfParsingExecute<T extends object>(
+  execute: T,
+  contract: SelfParsingExecuteContract,
+): T {
+  selfParsingExecutes.set(execute, objectFreeze({ ...contract }));
   return execute;
 }
 
 /**
- * @internal Whether `execute` parses its own input, so a caller that already parsed the input must
- * hand it the input as called: parsing a parsed value again can reject it or change it.
+ * @internal The contract of an execute that parses its own input, or undefined for any other. A
+ * caller that parsed the input with the same schema hands it the input as called, since parsing a
+ * parsed value again can reject it or change it; one with another schema hands it its own result.
  */
-export function isSelfParsingExecute(execute: unknown): boolean {
-  return (typeof execute === "function" || (typeof execute === "object" && execute !== null)) &&
-    selfParsingExecutes.get(execute as object) === true;
+export function readSelfParsingExecute(execute: unknown): SelfParsingExecuteContract | undefined {
+  if (typeof execute !== "function" && (typeof execute !== "object" || execute === null)) {
+    return undefined;
+  }
+  return selfParsingExecutes.get(execute as object);
 }
 
 /** @internal Retain immutable wrapper identity and dependency requests across host copies. */
@@ -349,7 +363,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     },
     mcp,
   };
-  markSelfParsingExecute(createdTool.execute);
+  markSelfParsingExecute(createdTool.execute, { inputSchema, approval });
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }
@@ -427,7 +441,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     },
     mcp,
   };
-  markSelfParsingExecute(createdTool.execute);
+  markSelfParsingExecute(createdTool.execute, { inputSchema, approval: undefined });
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }
