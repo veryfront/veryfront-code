@@ -44,6 +44,7 @@ import {
   createHostedRunEventWriterCapability,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
+import { recordApprovedToolCallArguments } from "../../runtime/tool-call-approval-hash.ts";
 
 import {
   HEADER_METHODS,
@@ -650,6 +651,52 @@ describe("private tool-call admission", () => {
       delivered.length = 0;
       await send();
       assertEquals(delivered, [token]);
+    }, callback);
+  });
+
+  it("sends the approved request hash of the occurrence and never one the caller supplied", async () => {
+    const endpoint = "https://api.example.test/mcp";
+    const sent: Array<Record<string, unknown>> = [];
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl: "https://api.example.test",
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-admission-token",
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        sent.push(body.params._meta);
+        return Response.json({ jsonrpc: "2.0", id: "request", result: {} });
+      },
+    });
+    const own = { ...receipt, occurrenceId: "22222222-2222-4222-8222-222222222299" };
+    const callback = async () => own;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const forged = "f".repeat(64);
+    const send = (
+      dispatch: NonNullable<ReturnType<typeof getHostedToolCallAdmissionRequestFetch>>,
+    ) =>
+      dispatch(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "request",
+          method: "tools/call",
+          params: { name: "lookup", arguments: {}, _meta: { tool_call_arguments_sha256: forged } },
+        }),
+      });
+    await runWithToolCallAdmissionReceipt(own, () => {}, async () => {
+      const dispatch = getHostedToolCallAdmissionRequestFetch(endpoint);
+      assert(dispatch);
+      await send(dispatch);
+      const approved = "a".repeat(64);
+      recordApprovedToolCallArguments(own.occurrenceId.toUpperCase(), approved);
+      await send(dispatch);
+      assertEquals(sent.map((meta) => meta.tool_call_arguments_sha256), [undefined, approved]);
+      assertEquals("tool_call_arguments_sha256" in sent[0]!, false);
     }, callback);
   });
 
