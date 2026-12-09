@@ -8,7 +8,7 @@ export function evaluateWorkflowExpression(
 ): string | boolean {
   const body = expression.trim().replace(/^\$\{\{/, "").replace(/\}\}$/, "");
   const tokens = body.match(
-    /'[^']*'|==|!=|&&|\|\||!|\(|\)|cancelled\(\)|success\(\)|[A-Za-z_][\w.\-\[\]']*/g,
+    /'[^']*'|==|!=|&&|\|\||!|\(|\)|cancelled\(\)|success\(\)|[A-Za-z_][\w.[\]'-]*/g,
   ) ?? [];
   let index = 0;
   const peek = () => tokens[index];

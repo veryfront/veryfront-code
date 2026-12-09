@@ -2318,7 +2318,6 @@ export async function publishAutomatedReviewStatus({
       // A lifecycle change whose event the events API has not listed yet already shows in the
       // pull request's own draft and open state.
       if (pullRequestLifecycle(current?.data) !== pullSnapshotLifecycle) {
-        review = undefined;
         throw new Error(
           "Pull request lifecycle changed while checking review evidence",
         );
@@ -2327,7 +2326,6 @@ export async function publishAutomatedReviewStatus({
       // evidence read again still proves a clean review of this head.
       const refreshed = await reevaluateReview?.();
       if (!refreshed) {
-        review = undefined;
         throw new Error(
           "Pull request changed while checking review evidence",
         );
