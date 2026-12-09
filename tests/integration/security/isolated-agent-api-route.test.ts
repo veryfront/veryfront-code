@@ -6,18 +6,11 @@
  * compare each isolated answer with the host path's answer for the same route.
  */
 import "#veryfront/schemas/_test-setup.ts";
-import {
-  assert,
-  assertEquals,
-  assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
-import {
-  __injectDepsForTests,
-  APIRouteHandler,
-} from "#veryfront/routing/api/handler.ts";
+import { __injectDepsForTests, APIRouteHandler } from "#veryfront/routing/api/handler.ts";
 import { __snapshotAgentHandoffForTests } from "#veryfront/routing/api/route-executor.ts";
 import type { WorkerAgentHandoffResponse } from "#veryfront/security/sandbox/worker-types.ts";
 import {
@@ -29,10 +22,7 @@ import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
-import {
-  agentRegistry,
-  registerAgent,
-} from "#veryfront/agent/composition/index.ts";
+import { agentRegistry, registerAgent } from "#veryfront/agent/composition/index.ts";
 import { createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import {
@@ -48,10 +38,8 @@ function it(name: string, fn: () => void | Promise<void>): void {
   bddIt(name, { ignore: !isDeno }, fn);
 }
 
-const AGENT_MODULE_URL =
-  new URL("../../../src/agent/index.ts", import.meta.url).href;
-const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url))
-  .replace(/\/$/, "");
+const AGENT_MODULE_URL = new URL("../../../src/agent/index.ts", import.meta.url).href;
+const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 /**
  * The project's own directory. The route source comes prepared from the host
  * and the mock adapter serves discovery, so it need not exist on disk.
@@ -79,32 +67,20 @@ function dataEvent(payload: Record<string, unknown>): Uint8Array {
 }
 
 /** An agent that streams `reply`, or streams one event and then waits when `hold` is set. */
-function createFakeAgent(
-  id: string,
-  reply: string,
-  options: { hold?: boolean } = {},
-): FakeAgent {
+function createFakeAgent(id: string, reply: string, options: { hold?: boolean } = {}): FakeAgent {
   const contexts: Array<Record<string, unknown> | undefined> = [];
   let cancelled = false;
   const agent: Agent = {
     id,
-    config: {
-      id,
-      system: "Test agent.",
-      model: "anthropic/claude-sonnet-4-6",
-    } as Agent["config"],
+    config: { id, system: "Test agent.", model: "anthropic/claude-sonnet-4-6" } as Agent["config"],
     generate: () => Promise.reject(new Error("not used")),
     stream: (input) => {
       contexts.push(input.context);
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(
-            dataEvent({ type: "message-start", messageId: "msg-1" }),
-          );
+          controller.enqueue(dataEvent({ type: "message-start", messageId: "msg-1" }));
           controller.enqueue(dataEvent({ type: "text-start", id: "text-1" }));
-          controller.enqueue(
-            dataEvent({ type: "text-delta", id: "text-1", delta: reply }),
-          );
+          controller.enqueue(dataEvent({ type: "text-delta", id: "text-1", delta: reply }));
           if (options.hold) return;
           controller.enqueue(dataEvent({ type: "text-end", id: "text-1" }));
           controller.close();
@@ -115,9 +91,7 @@ function createFakeAgent(
       });
       return Promise.resolve({
         toDataStreamResponse: () =>
-          new Response(body, {
-            headers: { "Content-Type": "text/event-stream" },
-          }),
+          new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
       } as Awaited<ReturnType<Agent["stream"]>>);
     },
     respond: () => Promise.resolve(new Response("not used")),
@@ -125,24 +99,15 @@ function createFakeAgent(
       throw new Error("not used");
     },
     getMemoryStats: () =>
-      Promise.resolve({
-        totalMessages: 0,
-        estimatedTokens: 0,
-        type: "conversation",
-      }),
+      Promise.resolve({ totalMessages: 0, estimatedTokens: 0, type: "conversation" }),
     clearMemory: () => Promise.resolve(),
   };
   return { agent, contexts, cancelled: () => cancelled };
 }
 
-async function prepareSource(
-  source: string,
-): Promise<{ source: string; sha256: string }> {
+async function prepareSource(source: string): Promise<{ source: string; sha256: string }> {
   const digest = await crypto.subtle.digest("SHA-256", encoder.encode(source));
-  const sha256 = Array.from(
-    new Uint8Array(digest),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  )
+  const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0"))
     .join("");
   return { source, sha256 };
 }
@@ -167,11 +132,7 @@ function defaultAgUiBody(): Record<string, unknown> {
   return {
     threadId: "8c4f0b8e-2a63-4c55-9d43-0f5a4b8e7c11",
     runId: "0b5e9a7c-3d2f-4e18-8a6b-1c9d2e3f4a5b",
-    messages: [{
-      id: "user-1",
-      role: "user",
-      parts: [{ type: "text", text: "hello" }],
-    }],
+    messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "hello" }] }],
   };
 }
 
@@ -194,10 +155,7 @@ async function createRouteHandler(setup: RouteSetup): Promise<{
   ctx: HandlerContext;
 }> {
   const adapter = createMockAdapter();
-  adapter.fs.files.set(
-    `${setup.projectDir}/${setup.routeFile}`,
-    "export const POST = 1;",
-  );
+  adapter.fs.files.set(`${setup.projectDir}/${setup.routeFile}`, "export const POST = 1;");
   const prepared = await prepareSource(setup.workerSource);
   __injectDepsForTests({
     loadHandlerModule: () => Promise.resolve(setup.hostModule),
@@ -208,12 +166,7 @@ async function createRouteHandler(setup: RouteSetup): Promise<{
   await handler.initialize();
   return {
     handler,
-    ctx: {
-      projectDir: setup.projectDir,
-      adapter,
-      securityConfig: null,
-      isLocalProject: true,
-    },
+    ctx: { projectDir: setup.projectDir, adapter, securityConfig: null, isLocalProject: true },
   };
 }
 
@@ -223,63 +176,18 @@ function handleIn(
   ctx: HandlerContext,
   request: Request,
 ): Promise<Response | null> {
-  return runWithCacheKeyContext(
-    projectScope(projectId),
-    () =>
-      runWithExactSourceIntegrationPolicy(
-        normalizeSourceIntegrationPolicy({ allow: {} }),
-        () => handler.handle(request, ctx),
-      ),
-  );
+  return runWithCacheKeyContext(projectScope(projectId), () =>
+    runWithExactSourceIntegrationPolicy(
+      normalizeSourceIntegrationPolicy({ allow: {} }),
+      () => handler.handle(request, ctx),
+    ));
 }
 
 function registerIn(projectId: string, agent: Agent): void {
-  runWithCacheKeyContext(
-    projectScope(projectId),
-    () => registerAgent(agent.id, agent),
-  );
-}
-
-function debugScanReadRoots(): void {
-  const roots = FRAMEWORK_READ_ROOTS.map((root) => Deno.realPathSync(root));
-  const pending = [...roots];
-  const found: string[] = [];
-  while (pending.length > 0 && found.length < 20) {
-    const current = pending.pop()!;
-    let entries: Deno.DirEntry[];
-    try {
-      entries = [...Deno.readDirSync(current)];
-    } catch (error) {
-      found.push(`readDir ${current}: ${error}`);
-      continue;
-    }
-    for (const entry of entries) {
-      const path = `${current}/${entry.name}`;
-      if (entry.isSymlink) {
-        let target = "";
-        try {
-          target = Deno.realPathSync(path);
-        } catch (error) {
-          found.push(
-            `dangling ${path} -> ${Deno.readLinkSync(path)}: ${error}`,
-          );
-          continue;
-        }
-        if (
-          !roots.some((root) =>
-            target === root || target.startsWith(`${root}/`)
-          )
-        ) {
-          found.push(`escape ${path} -> ${target}`);
-        }
-      } else if (entry.isDirectory) pending.push(path);
-    }
-  }
-  console.error(`DEBUG read-root scan: ${JSON.stringify(found)}`);
+  runWithCacheKeyContext(projectScope(projectId), () => registerAgent(agent.id, agent));
 }
 
 async function enableApiIsolation(): Promise<void> {
-  debugScanReadRoots();
   setEnv("WORKER_ISOLATION_ENABLED", "1");
   setEnv("WORKER_ISOLATION_API", "1");
   await __resetPoolForTests();
@@ -291,9 +199,7 @@ async function enableApiIsolation(): Promise<void> {
           permissions: {
             ...options.permissions,
             read: [
-              ...(Array.isArray(options.permissions.read)
-                ? options.permissions.read
-                : []),
+              ...(Array.isArray(options.permissions.read) ? options.permissions.read : []),
               ...FRAMEWORK_READ_ROOTS,
             ],
           },
@@ -328,10 +234,7 @@ async function answerOnBothPaths(
   setup: RouteSetup,
   request: () => Request,
 ): Promise<
-  {
-    host: Awaited<ReturnType<typeof answerOf>>;
-    worker: Awaited<ReturnType<typeof answerOf>>;
-  }
+  { host: Awaited<ReturnType<typeof answerOf>>; worker: Awaited<ReturnType<typeof answerOf>> }
 > {
   await disableApiIsolation();
   const host = await createRouteHandler(setup);
@@ -356,10 +259,7 @@ afterEach(async () => {
 
 describe("agent-backed API routes in project workers", () => {
   it("streams a project agent's AG-UI response from an isolated App Router route as on the host", async () => {
-    registerIn(
-      "project-a",
-      createFakeAgent("assistant", "hello from project a").agent,
-    );
+    registerIn("project-a", createFakeAgent("assistant", "hello from project a").agent);
 
     const { host, worker } = await answerOnBothPaths({
       projectId: "project-a",
@@ -376,19 +276,14 @@ describe("agent-backed API routes in project workers", () => {
   });
 
   it("streams a project agent from an isolated Pages Router route as on the host", async () => {
-    registerIn(
-      "project-a",
-      createFakeAgent("assistant", "hello from pages").agent,
-    );
+    registerIn("project-a", createFakeAgent("assistant", "hello from pages").agent);
 
     const { host, worker } = await answerOnBothPaths({
       projectId: "project-a",
       projectDir: PROJECT_DIR,
       routeFile: "pages/api/ag-ui.ts",
       workerSource: [
-        `import { createAgUiHandler } from ${
-          JSON.stringify(AGENT_MODULE_URL)
-        };`,
+        `import { createAgUiHandler } from ${JSON.stringify(AGENT_MODULE_URL)};`,
         `const handler = createAgUiHandler("assistant");`,
         `export function POST(ctx) { return handler(ctx); }`,
       ].join("\n"),
@@ -403,14 +298,8 @@ describe("agent-backed API routes in project workers", () => {
   });
 
   it("keeps same-id agents of two projects separate", async () => {
-    registerIn(
-      "project-a",
-      createFakeAgent("assistant", "reply from project a").agent,
-    );
-    registerIn(
-      "project-b",
-      createFakeAgent("assistant", "reply from project b").agent,
-    );
+    registerIn("project-a", createFakeAgent("assistant", "reply from project a").agent);
+    registerIn("project-b", createFakeAgent("assistant", "reply from project b").agent);
     await enableApiIsolation();
 
     const workerSource = appRouteSource(`createAgUiHandler("assistant")`);
@@ -429,15 +318,9 @@ describe("agent-backed API routes in project workers", () => {
     }
 
     assertStringIncludes(answers["project-a"]!, "reply from project a");
-    assert(
-      !answers["project-a"]!.includes("project b"),
-      "project a must not reach project b",
-    );
+    assert(!answers["project-a"]!.includes("project b"), "project a must not reach project b");
     assertStringIncludes(answers["project-b"]!, "reply from project b");
-    assert(
-      !answers["project-b"]!.includes("project a"),
-      "project b must not reach project a",
-    );
+    assert(!answers["project-b"]!.includes("project a"), "project b must not reach project a");
 
     // A project without the agent gets no other project's agent of that id.
     const { handler, ctx } = await createRouteHandler({
@@ -525,18 +408,11 @@ describe("agent-backed API routes in project workers", () => {
     assert(response, "the route must answer");
     assertEquals(response.status, 501);
     assertStringIncludes((await response.json()).error, "beforeStream");
-    assertEquals(
-      fake.contexts.length,
-      0,
-      "the agent must not run without the callback",
-    );
+    assertEquals(fake.contexts.length, 0, "the agent must not run without the callback");
   });
 
   it("streams events to the client before the agent finishes", async () => {
-    registerIn(
-      "project-a",
-      createFakeAgent("assistant", "first chunk", { hold: true }).agent,
-    );
+    registerIn("project-a", createFakeAgent("assistant", "first chunk", { hold: true }).agent);
     await enableApiIsolation();
 
     const { handler, ctx } = await createRouteHandler({
@@ -586,9 +462,7 @@ describe("agent-backed API routes in project workers", () => {
         signal: client.signal,
       });
       const admissionStarted = Promise.withResolvers<void>();
-      const releaseAdmission = Promise.withResolvers<
-        ApplicationInferenceAdmission
-      >();
+      const releaseAdmission = Promise.withResolvers<ApplicationInferenceAdmission>();
       let finalized: string | undefined;
 
       const pending = runWithApplicationInferenceAdmission(
@@ -620,20 +494,14 @@ describe("agent-backed API routes in project workers", () => {
 
       assertEquals(response?.status, 500);
       assertEquals(finalized, "cancelled");
-      assertEquals(
-        fake.contexts.length,
-        0,
-        "the agent must not start after the client aborted",
-      );
+      assertEquals(fake.contexts.length, 0, "the agent must not start after the client aborted");
     });
   }
 });
 
 describe("agent handoff from a project worker", () => {
   const signal = new AbortController().signal;
-  function handoff(
-    overrides: Record<string, unknown> = {},
-  ): WorkerAgentHandoffResponse {
+  function handoff(overrides: Record<string, unknown> = {}): WorkerAgentHandoffResponse {
     return {
       type: "agent-handoff",
       id: "request-1",
@@ -649,17 +517,11 @@ describe("agent handoff from a project worker", () => {
   }
 
   bddIt("accepts a well-formed handoff and binds the client signal", () => {
-    const snapshot = __snapshotAgentHandoffForTests(
-      handoff({ context: { a: 1 } }),
-      signal,
-    );
+    const snapshot = __snapshotAgentHandoffForTests(handoff({ context: { a: 1 } }), signal);
     assertEquals(snapshot?.agentId, "assistant");
     assertEquals(snapshot?.context, { a: 1 });
     assertEquals(snapshot?.request.signal.aborted, false);
-    assertEquals(
-      snapshot?.request.headers.get("content-type"),
-      "application/json",
-    );
+    assertEquals(snapshot?.request.headers.get("content-type"), "application/json");
   });
 
   const invalid: Record<string, Record<string, unknown>> = {
@@ -668,20 +530,10 @@ describe("agent handoff from a project worker", () => {
     "a non-string agent id": { agentId: 7 },
     "a non-record context": { context: ["not", "a", "record"] },
     "a non-HTTP URL": {
-      request: {
-        url: "file:///etc/passwd",
-        method: "POST",
-        headers: [],
-        body: null,
-      },
+      request: { url: "file:///etc/passwd", method: "POST", headers: [], body: null },
     },
     "a malformed header list": {
-      request: {
-        url: "http://localhost/",
-        method: "POST",
-        headers: [["a"]],
-        body: null,
-      },
+      request: { url: "http://localhost/", method: "POST", headers: [["a"]], body: null },
     },
     "an invalid header name": {
       request: {
@@ -692,12 +544,7 @@ describe("agent handoff from a project worker", () => {
       },
     },
     "a non-byte body": {
-      request: {
-        url: "http://localhost/",
-        method: "POST",
-        headers: [],
-        body: "text",
-      },
+      request: { url: "http://localhost/", method: "POST", headers: [], body: "text" },
     },
     "an oversized body": {
       request: {
@@ -708,20 +555,12 @@ describe("agent handoff from a project worker", () => {
       },
     },
     "a body on GET": {
-      request: {
-        url: "http://localhost/",
-        method: "GET",
-        headers: [],
-        body: encoder.encode("x"),
-      },
+      request: { url: "http://localhost/", method: "GET", headers: [], body: encoder.encode("x") },
     },
   };
   for (const [name, overrides] of Object.entries(invalid)) {
     bddIt(`rejects a handoff with ${name}`, () => {
-      assertEquals(
-        __snapshotAgentHandoffForTests(handoff(overrides), signal),
-        null,
-      );
+      assertEquals(__snapshotAgentHandoffForTests(handoff(overrides), signal), null);
     });
   }
 });
