@@ -47,7 +47,8 @@ request context wins.
 ## Emit eval metrics
 
 Eval definitions still use `veryfront/eval` metrics for pass/fail, scores, and
-reports. Add project metrics when you also want aggregate dashboards:
+reports. Add project metrics when you also want aggregate counts that you can
+query over time:
 
 ```ts
 import { datasets, evalAgent, metrics as evalMetrics } from "veryfront/eval";
@@ -87,6 +88,13 @@ Use a small allowlist per metric. Do not put tenant identity, project identity,
 credentials, or personally identifiable data into user-supplied labels.
 Project, environment, and preview branch labels are injected by the platform.
 
+You can emit any low-cardinality label, but a query can filter only on a fixed
+set of label names, such as `environment`, `branch`, `status`, `route`,
+`outcome`, `model`, `provider`, and `eval_id`. Labels such as `plan`, `source`,
+`step`, or `queue` from the examples above are stored with the metric, but a
+query that filters on them is rejected. The error message lists the label names
+you can filter on.
+
 ## Relationship to OpenTelemetry
 
 `veryfront/metrics` writes to the active OpenTelemetry metrics API. Export
@@ -109,7 +117,7 @@ Langfuse, LangSmith, Braintrust, and similar systems should use explicit eval
 report exporters from `veryfront/extensions/eval`. Those exporters receive the
 completed, redacted `EvalReport` only when an eval run selects them.
 
-Project metrics are aggregate signals for dashboards and alerts. They are not
+Project metrics are aggregate signals that you query over time. They are not
 the report transport and should not include eval inputs, outputs, traces, or
 judge evidence.
 
@@ -134,14 +142,14 @@ the `project.metrics.read` permission:
 
 The query takes these fields:
 
-| Field         | Description                                                                                        |
-| ------------- | -------------------------------------------------------------------------------------------------- |
-| `metric`      | Required. The Prometheus metric name. Raw PromQL is not accepted.                                  |
-| `start`       | Optional RFC 3339 start time. Defaults to one hour ago.                                            |
-| `end`         | Optional RFC 3339 end time. Defaults to now.                                                       |
-| `step`        | Optional query step, for example `60s`. Defaults to `60s`.                                         |
-| `aggregation` | Optional. One of `none`, `sum`, `avg`, `min`, `max`, or `count`. Defaults to `none`.               |
-| `labels`      | Optional label filters, such as `environment`, `eval_id`, or `outcome`. Other labels are rejected. |
+| Field         | Description                                                                                                                                           |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metric`      | Required. The Prometheus metric name. Raw PromQL is not accepted.                                                                                     |
+| `start`       | Optional RFC 3339 start time. Defaults to one hour ago.                                                                                               |
+| `end`         | Optional RFC 3339 end time. Defaults to now.                                                                                                          |
+| `step`        | Optional query step, for example `60s`. Defaults to `60s`.                                                                                            |
+| `aggregation` | Optional. One of `none`, `sum`, `avg`, `min`, `max`, or `count`. Defaults to `none`.                                                                  |
+| `labels`      | Optional label filters, such as `environment`, `eval_id`, or `outcome`. Filters on other label names are rejected; see [Label policy](#label-policy). |
 
 For example, this REST request body sums the failed-result counter from the
 eval above:
