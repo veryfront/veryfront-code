@@ -739,6 +739,36 @@ async function removeIfExists(path: string): Promise<void> {
   }
 }
 
+/** The last test file deno test reported, from its `./path.test.ts => ...` progress lines. */
+export function lastReportedTestFile(output: string): string | undefined {
+  let last: string | undefined;
+  for (
+    const match of output.matchAll(/(?:^|\s)(\.\/\S+\.test\.[cm]?[jt]sx?) =>/gm)
+  ) last = match[1];
+  return last;
+}
+
+/**
+ * Why a deno child failed. A signal exit (status.signal, or a code above 128 from the shell)
+ * is a runtime crash, reported apart from test failures so it is not read as missing coverage.
+ */
+export function describeDenoExit(
+  args: string[],
+  status: { code: number; signal: Deno.Signal | null },
+  lastTestFile?: string,
+): string {
+  const command = `deno ${args.join(" ")}`;
+  const signalNumber = status.code > 128 ? status.code - 128 : undefined;
+  if (status.signal === null && signalNumber === undefined) {
+    return `${command} exited with ${status.code}`;
+  }
+  const signal = status.signal ??
+    (signalNumber === 11 ? "SIGSEGV" : `signal ${signalNumber}`);
+  const after = lastTestFile ? ` after ${lastTestFile} passed` : "";
+  return `Deno runtime crash: ${command} died with ${signal} (exit ${status.code})${after}. ` +
+    "This is a runtime crash, not a test failure or a coverage shortfall; rerun the shard.";
+}
+
 async function runDeno(
   args: string[],
   env?: Record<string, string>,
@@ -747,12 +777,28 @@ async function runDeno(
     args,
     clearEnv: true,
     env: buildTestProcessEnv(Deno.env.toObject(), env),
-    stdout: "inherit",
+    stdout: "piped",
     stderr: "inherit",
   }).spawn();
+  // Stream stdout through unchanged, keeping the tail to name the last file reported before a crash.
+  const decoder = new TextDecoder();
+  let tail = "";
+  for await (const chunk of child.stdout) {
+    await Deno.stdout.write(chunk);
+    tail = (tail + decoder.decode(chunk, { stream: true })).slice(-64 * 1024);
+  }
   const status = await child.status;
   if (!status.success) {
-    throw new Error(`deno ${args.join(" ")} exited with ${status.code}`);
+    const message = describeDenoExit(args, status, lastReportedTestFile(tail));
+    const summary = Deno.env.get("GITHUB_STEP_SUMMARY");
+    if (summary && message.startsWith("Deno runtime crash")) {
+      await Deno.writeTextFile(
+        summary,
+        `### Coverage shard: runtime crash\n\n${message}\n`,
+        { append: true },
+      );
+    }
+    throw new Error(message);
   }
 }
 

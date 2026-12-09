@@ -2415,6 +2415,91 @@ describe("automated review publication", () => {
     assertEquals(fixture.published[0]?.state, "pending");
   });
 
+  it("keeps clean exact-head evidence when only benign pull request activity lands meanwhile", async () => {
+    // A reply comment or reaction advances updated_at without changing head, base or review epoch.
+    const fixture = githubFixture({
+      pages: { comments: [[codexComment(HEAD.slice(0, 10), { id: 101 })]] },
+      pullResponses: [
+        associatedPull({
+          user: { login: "pull-author" },
+          updated_at: "2026-09-06T14:40:00Z",
+        }),
+        associatedPull({
+          user: { login: "pull-author" },
+          updated_at: "2026-09-06T14:41:00Z",
+        }),
+      ],
+      commit: HEAD,
+    });
+    const result = await publishAutomatedReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      headSha: HEAD,
+      pullUrl: "https://example.test/pr/1",
+    });
+    assertEquals(result.state, "success");
+    assertEquals(fixture.published.at(-1)?.state, "success");
+  });
+
+  it("discards evidence when a finding lands while the review evidence is checked", async () => {
+    const clean = codexComment(HEAD.slice(0, 10), { id: 101 });
+    const fixture = githubFixture({
+      pageResponses: {
+        comments: [[[clean]], [[clean, codexFindingComment(HEAD.slice(0, 10), { id: 102 })]]],
+      },
+      pullResponses: [
+        associatedPull({ user: { login: "pull-author" }, updated_at: "2026-09-06T14:40:00Z" }),
+        associatedPull({ user: { login: "pull-author" }, updated_at: "2026-09-06T14:41:00Z" }),
+      ],
+      commit: HEAD,
+    });
+    const result = await publishAutomatedReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      headSha: HEAD,
+      pullUrl: "https://example.test/pr/1",
+    });
+    assert(result.state !== "success", `a finding posted during the check must not publish success`);
+    assertEquals(result.review, undefined);
+  });
+
+  it("still discards evidence when the review epoch changes during the check", async () => {
+    const fixture = githubFixture({
+      pages: { comments: [[codexComment(HEAD.slice(0, 10), { id: 101 })]] },
+      pullResponses: [
+        associatedPull({
+          user: { login: "pull-author" },
+          updated_at: "2026-09-06T14:40:00Z",
+        }),
+        associatedPull({
+          user: { login: "pull-author" },
+          updated_at: "2026-09-06T14:41:00Z",
+        }),
+      ],
+      pageResponses: {
+        events: [[[]], [[{
+          event: "ready_for_review",
+          id: 42,
+          created_at: "2026-09-06T14:40:30Z",
+        }]]],
+      },
+      commit: HEAD,
+    });
+    const result = await publishAutomatedReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      headSha: HEAD,
+      pullUrl: "https://example.test/pr/1",
+    });
+    assertEquals(result.state, "failure");
+  });
+
   it("cancels reaction retry when the head, base, or lifecycle changes", async () => {
     const changedSnapshots = [
       githubFixture({
@@ -4985,9 +5070,10 @@ describe("automated review publication", () => {
         })]],
         events: [[oldEpoch]],
       },
+      // The lifecycle event is not listed yet, but the pull request itself already changed state.
       pullResponses: [
-        associatedPull({ updated_at: "2026-08-25T08:00:00Z" }),
-        associatedPull({ updated_at: "2026-08-25T09:00:00Z" }),
+        associatedPull({ draft: false, updated_at: "2026-08-25T08:00:00Z" }),
+        associatedPull({ draft: true, updated_at: "2026-08-25T09:00:00Z" }),
       ],
       commit: HEAD,
     });
