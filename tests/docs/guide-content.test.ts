@@ -1620,6 +1620,24 @@ describe("guide content contracts", () => {
     assertStringIncludes(readme, "`npx veryfront --version`");
     assertEquals(readme.includes("Verify your deployed runtime version"), false);
   });
+
+  it("reads project metrics through the API rather than a Studio panel", async () => {
+    const raw = await Deno.readTextFile(
+      new URL("docs/guides/project-metrics.md", repoRoot),
+    );
+    const guide = raw.replace(/\s+/g, " ");
+    assertEquals(/Metrics panel/i.test(guide), false);
+    assertEquals(guide.includes("discover in Studio"), false);
+
+    const verify = verifyItWorkedSection(raw);
+    assertStringIncludes(verify, "POST /projects/{project_reference}/metrics/query");
+    assertStringIncludes(verify, "`Query.projectMetrics`");
+    assertStringIncludes(verify, "`veryfront__query_project_metrics`");
+    assertStringIncludes(verify, "`project.metrics.read`");
+    assertStringIncludes(verify, "Studio does not have a metrics view yet");
+    const example = firstFencedBlockContaining(raw, '"metric": "vf_eval_result_total"');
+    assert(example, "the guide must show a query body for vf_eval_result_total");
+  });
 });
 
 /**
