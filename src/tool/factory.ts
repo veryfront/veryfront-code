@@ -1,5 +1,6 @@
 import {
-  requireToolApproval,
+  askToolCallApproval,
+  snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
   type ToolApprovalPolicy,
@@ -13,7 +14,6 @@ import { zodToJsonSchema } from "./schema/zod-json-schema.ts";
 import { agentLogger } from "#veryfront/utils";
 import { createError, getErrorMessage, INVALID_ARGUMENT, toError } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { slicePrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
@@ -320,24 +320,12 @@ export function tool<TInput = unknown, TOutput = unknown>(
       // One JSON snapshot of the arguments as called is what the checker approves, so a caller still
       // holding them cannot change them while the approval is pending. It is parsed once, before
       // asking, and that parse is what runs: a stateful transform cannot change the approved call.
-      const snapshot = snapshotBoundedJsonValue(input);
-      if (
-        !snapshot.success || snapshot.value === null || typeof snapshot.value !== "object" ||
-        arrayIsArray(snapshot.value)
-      ) {
-        throw INVALID_ARGUMENT.create({
-          detail: `Tool "${id}" requires approval, so its arguments must be a JSON object`,
-        });
-      }
-      // Read back from the JSON the checker is shown, so a value JSON cannot carry (-0, say) never
-      // runs as something other than what was approved.
-      const args = privateJsonParse(privateJsonStringify(snapshot.value)!) as Record<
-        string,
-        unknown
-      >;
+      const args = snapshotToolApprovalArguments(id, input);
       const validated = parse(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      const refusal = await requireToolApproval(toolName, approval, args, context);
+      // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so the
+      // call is not asked twice.
+      const refusal = await askToolCallApproval(this, toolName, approval, args, context);
       if (refusal) return refusal;
       throwIfRunCancelled(context);
       return await execute(validated, context);

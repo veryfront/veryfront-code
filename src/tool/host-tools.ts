@@ -18,6 +18,16 @@ import {
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { inheritProviderObservedSkillBodies } from "./provider-observed-skill-bodies.ts";
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
+import {
+  askToolCallApproval,
+  grantToolCallApproval,
+  revokeToolCallApproval,
+  snapshotToolApprovalArguments,
+  snapshotToolApprovalPolicy,
+  throwIfRunCancelled,
+  type ToolApprovalPolicy,
+  withToolApprovalRefusalOutput,
+} from "./approval.ts";
 
 const apply = Reflect.apply;
 const arrayIsArray = Array.isArray;
@@ -57,6 +67,11 @@ export type HostToolDefinition = {
   providerOptions?: unknown;
   execute?: Tool["execute"] | HostToolExecute;
   mcp?: ToolConfig["mcp"];
+  /**
+   * Require a person other than the run starter to approve each call before it runs. Without an
+   * approval channel in the execution context the call fails.
+   */
+  approval?: ToolApprovalPolicy;
 };
 
 /** Public API contract for host tool set. */
@@ -226,7 +241,7 @@ export function createToolsFromHostDefinitions(
 
     // A gated tool asks under the name it is exposed as, which its execute reads from `this.id`
     // (see below); every other tool keeps its original receiver.
-    const gated = objectHasOwn(definition, "approval");
+    const declaredApproval = objectHasOwn(definition, "approval") ? definition.approval : undefined;
     const receiverNamed = (name: string) =>
       objectCreate(originalDefinition as object, { id: { value: name, enumerable: true } });
     const execute = async (input: unknown, context: ToolExecutionContext | undefined) =>
@@ -235,6 +250,8 @@ export function createToolsFromHostDefinitions(
         normalizeExecutionContext(toolName, context, options),
       ]);
 
+    // An invalid approval policy is a definition error, never a reason to drop the gate quietly.
+    let validatingApproval = false;
     try {
       let materializedTool: Tool | undefined;
       if (definition.inputSchemaJson) {
@@ -273,23 +290,48 @@ export function createToolsFromHostDefinitions(
           materializedTool.outputSchemaJson = outputSchemaJson;
         }
       }
-      if (materializedTool && gated) {
+      validatingApproval = true;
+      const approval = materializedTool
+        ? snapshotToolApprovalPolicy(declaredApproval, toolName, materializedTool.inputSchemaJson)
+        : undefined;
+      validatingApproval = false;
+      if (materializedTool && approval) {
         // The materialized tool stays gated, and a later alias of it asks under the outer name.
-        defineOwnDataProperty(materializedTool, "approval", (definition as Tool).approval, {
+        defineOwnDataProperty(materializedTool, "approval", approval, {
           enumerable: true,
           configurable: true,
           writable: false,
         });
+        const output = withToolApprovalRefusalOutput(
+          materializedTool.outputSchema,
+          materializedTool.outputSchemaJson,
+        );
+        if (materializedTool.outputSchema !== undefined) {
+          materializedTool.outputSchema = output.outputSchema;
+        }
+        if (materializedTool.outputSchemaJson !== undefined) {
+          materializedTool.outputSchemaJson = output.outputSchemaJson;
+        }
+        // The gate is enforced here, whatever built the definition's execute. When that execute
+        // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
           this: { id?: unknown } | undefined,
           input: unknown,
           context: ToolExecutionContext | undefined,
         ) {
           const name = typeof this?.id === "string" && this.id.length > 0 ? this.id : toolName;
-          return await apply(definition.execute, receiverNamed(name), [
-            input,
-            normalizeExecutionContext(toolName, context, options),
-          ]);
+          const executionContext = normalizeExecutionContext(toolName, context, options);
+          const args = snapshotToolApprovalArguments(name, input);
+          const refusal = await askToolCallApproval(this, name, approval, args, executionContext);
+          if (refusal) return refusal;
+          throwIfRunCancelled(executionContext);
+          const receiver = receiverNamed(name);
+          grantToolCallApproval(receiver, name, approval, args);
+          try {
+            return await apply(definition.execute, receiver, [args, executionContext]);
+          } finally {
+            revokeToolCallApproval(receiver);
+          }
         };
       }
       const advertisedSchemaGetter = materializedTool && !definition.inputSchemaJson
@@ -315,6 +357,7 @@ export function createToolsFromHostDefinitions(
         );
       }
     } catch (error) {
+      if (validatingApproval) throw error;
       agentLogger.warn("Skipping host tool: schema conversion failed", {
         toolName,
         errorName: error instanceof Error ? error.name : typeof error,

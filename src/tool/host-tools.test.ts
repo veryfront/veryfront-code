@@ -1,9 +1,16 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
+import { tool } from "./factory.ts";
+import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
 import { getRemoteToolProvenance } from "./remote-tool-provenance.ts";
@@ -505,5 +512,147 @@ describe("tool/host-tools", () => {
       Object.keys(toolToProviderDefinition(tools.untrusted!).parameters.properties ?? {}),
       ["query"],
     );
+  });
+
+  describe("approval", () => {
+    const amountSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+
+    function plainGatedTool(executed: unknown[]): HostToolSet {
+      return {
+        transfer: {
+          description: "Move money",
+          inputSchema: amountSchema,
+          approval: {},
+          execute: (input: unknown) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        },
+      };
+    }
+
+    function gate(decision: ToolApprovalDecision, asked: ToolApprovalRequest[]) {
+      return (request: ToolApprovalRequest) => {
+        asked.push(request);
+        return Promise.resolve(decision);
+      };
+    }
+
+    it("fails closed for a plain gated definition when the host has no approval channel", async () => {
+      const executed: unknown[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      await assertRejects(
+        () => transfer!.execute({ amount: 5 }, { toolCallId: "call-1" }),
+        Error,
+        "requires approval",
+      );
+      assertEquals(executed, []);
+    });
+
+    it("returns the refusal and never runs a plain gated definition the checker denied", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      const result = await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: false, outcome: "denied" }, asked),
+      });
+      assertEquals((result as { status?: string }).status, "not_approved");
+      assertEquals((result as { outcome?: string }).outcome, "denied");
+      assertEquals(asked.map((request) => request.toolName), ["transfer"]);
+      assertEquals(executed, []);
+    });
+
+    it("runs a plain gated definition on the approved arguments", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      const result = await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(result, { ok: true });
+      assertEquals(asked.map((request) => [request.toolName, request.input]), [
+        ["transfer", { amount: 5 }],
+      ]);
+      assertEquals(executed, [{ amount: 5 }]);
+    });
+
+    it("widens the declared output contract of a plain gated definition with the refusal", () => {
+      const { transfer } = createToolsFromHostDefinitions({
+        transfer: {
+          description: "Move money",
+          inputSchemaJson: emptyJsonSchema,
+          outputSchemaJson: { type: "object", properties: { ok: { type: "boolean" } } },
+          approval: {},
+          execute: () => ({ ok: true }),
+        },
+      });
+      const anyOf = (transfer!.outputSchemaJson as { anyOf?: JsonSchema[] }).anyOf ?? [];
+      assertEquals(anyOf.length, 2);
+      assertEquals(
+        (anyOf[1] as { properties?: { status?: unknown } }).properties?.status,
+        { const: "not_approved" },
+      );
+    });
+
+    it("asks once for a definition built by tool() with approval", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const gated = tool({
+        description: "Move money",
+        approval: {},
+        inputSchema: amountSchema,
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const { transfer } = createToolsFromHostDefinitions({ transfer: gated });
+      assertEquals(
+        (transfer!.outputSchemaJson as { anyOf?: unknown[] } | undefined)?.anyOf?.length,
+        gated.outputSchemaJson === undefined ? undefined : 2,
+      );
+      await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(asked.map((request) => request.toolName), ["transfer"]);
+      assertEquals(executed, [{ amount: 5 }]);
+    });
+
+    it("still asks the inner tool when a host definition declares a different policy", async () => {
+      const asked: ToolApprovalRequest[] = [];
+      const gated = tool({
+        description: "Move money",
+        approval: { stepUpSeconds: 300 },
+        inputSchema: amountSchema,
+        execute: () => ({ ok: true }),
+      });
+      const { transfer } = createToolsFromHostDefinitions({
+        transfer: { ...gated, approval: {} },
+      });
+      await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(asked.map((request) => request.policy), [{}, { stepUpSeconds: 300 }]);
+    });
+
+    it("rejects an invalid approval policy on a host definition", () => {
+      assertThrows(
+        () =>
+          createToolsFromHostDefinitions({
+            transfer: {
+              description: "Move money",
+              inputSchema: amountSchema,
+              approval: { stepUp: 300 } as never,
+              execute: () => ({ ok: true }),
+            },
+          }),
+        Error,
+        'unknown key "stepUp"',
+      );
+    });
   });
 });
