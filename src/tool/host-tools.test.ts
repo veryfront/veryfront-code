@@ -1,9 +1,16 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
+import { tool } from "./factory.ts";
+import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
 import { getRemoteToolProvenance } from "./remote-tool-provenance.ts";
@@ -505,5 +512,333 @@ describe("tool/host-tools", () => {
       Object.keys(toolToProviderDefinition(tools.untrusted!).parameters.properties ?? {}),
       ["query"],
     );
+  });
+
+  describe("approval", () => {
+    const amountSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+
+    function plainGatedTool(executed: unknown[]): HostToolSet {
+      return {
+        transfer: {
+          description: "Move money",
+          inputSchema: amountSchema,
+          approval: {},
+          execute: (input: unknown) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        },
+      };
+    }
+
+    function gate(decision: ToolApprovalDecision, asked: ToolApprovalRequest[]) {
+      return (request: ToolApprovalRequest) => {
+        asked.push(request);
+        return Promise.resolve(decision);
+      };
+    }
+
+    it("fails closed for a plain gated definition when the host has no approval channel", async () => {
+      const executed: unknown[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      await assertRejects(
+        () => transfer!.execute({ amount: 5 }, { toolCallId: "call-1" }),
+        Error,
+        "requires approval",
+      );
+      assertEquals(executed, []);
+    });
+
+    it("returns the refusal and never runs a plain gated definition the checker denied", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      const result = await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: false, outcome: "denied" }, asked),
+      });
+      assertEquals((result as { status?: string }).status, "not_approved");
+      assertEquals((result as { outcome?: string }).outcome, "denied");
+      assertEquals(asked.map((request) => request.toolName), ["transfer"]);
+      assertEquals(executed, []);
+    });
+
+    it("runs a plain gated definition on the approved arguments", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      const result = await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(result, { ok: true });
+      assertEquals(asked.map((request) => [request.toolName, request.input]), [
+        ["transfer", { amount: 5 }],
+      ]);
+      assertEquals(executed, [{ amount: 5 }]);
+    });
+
+    it("rejects input its schema refuses before asking, and never runs a plain gated definition on it", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      await assertRejects(
+        () =>
+          transfer!.execute({ amount: "a lot" }, {
+            toolCallId: "call-1",
+            requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+          }),
+        Error,
+        "input validation failed",
+      );
+      assertEquals(asked, []);
+      assertEquals(executed, []);
+    });
+
+    it("runs a plain gated definition on the input its schema parsed", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions({
+        transfer: {
+          description: "Move money",
+          inputSchema: defineSchema((v) =>
+            v.object({ amount: v.number(), currency: v.string().default("EUR") })
+          )(),
+          approval: {},
+          execute: (input: unknown) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        },
+      });
+      await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(asked.map((request) => request.input), [{ amount: 5 }]);
+      assertEquals(executed, [{ amount: 5, currency: "EUR" }]);
+    });
+
+    it("parses the input once when a gated definition built by tool() transforms it", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const schedule = tool({
+        id: "schedule",
+        description: "Schedule a payment",
+        inputSchema: defineSchema((v) =>
+          v.object({
+            when: v.string().transform((at) => new Date(at)),
+            amount: v.number().transform((amount) => amount * 100),
+          })
+        )(),
+        approval: {},
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const first = createToolsFromHostDefinitions({ schedule });
+      // Materializing the materialized tool again, as an alias does, still parses once.
+      const { schedule: aliased } = createToolsFromHostDefinitions({ schedule: first.schedule! });
+      for (const materialized of [first.schedule!, aliased!]) {
+        executed.length = 0;
+        const result = await materialized.execute(
+          { when: "2026-12-09T00:00:00.000Z", amount: 5 },
+          {
+            toolCallId: "call-1",
+            requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+          },
+        );
+        assertEquals(result, { ok: true });
+        assertEquals(executed.length, 1);
+        const input = executed[0] as { when: unknown; amount: unknown };
+        assertEquals(input.when instanceof Date, true);
+        assertEquals(input.amount, 500);
+      }
+      assertEquals(asked.length, 2);
+    });
+
+    it("parses the input once when an ungated definition built by tool() transforms it", async () => {
+      const executed: unknown[] = [];
+      const schedule = tool({
+        id: "schedule",
+        description: "Schedule a payment",
+        inputSchema: defineSchema((v) =>
+          v.object({ when: v.string().transform((at) => new Date(at)) })
+        )(),
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const { schedule: materialized } = createToolsFromHostDefinitions({ schedule });
+      assertEquals(
+        await materialized!.execute({ when: "2026-12-09T00:00:00.000Z" }, { toolCallId: "call-1" }),
+        { ok: true },
+      );
+      assertEquals((executed[0] as { when: unknown }).when instanceof Date, true);
+    });
+
+    it("still checks an ungated definition's own schema when its execute parses with a looser one", async () => {
+      const executed: unknown[] = [];
+      const loose = tool({
+        id: "read_file",
+        description: "Read a file",
+        inputSchema: defineSchema((v) => v.object({ path: v.string() }))(),
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const { read_file } = createToolsFromHostDefinitions({
+        read_file: {
+          description: "Read a file under /safe",
+          inputSchema: defineSchema((v) => v.object({ path: v.string().regex(/^\/safe\//) }))(),
+          execute: loose.execute,
+        },
+      });
+      await assertRejects(
+        () => read_file!.execute({ path: "/etc/passwd" }, { toolCallId: "call-1" }),
+        Error,
+        "input validation failed",
+      );
+      assertEquals(await read_file!.execute({ path: "/safe/a" }, { toolCallId: "call-2" }), {
+        ok: true,
+      });
+      assertEquals(executed, [{ path: "/safe/a" }]);
+    });
+
+    it("widens the declared output contract of a plain gated definition with the refusal", () => {
+      const { transfer } = createToolsFromHostDefinitions({
+        transfer: {
+          description: "Move money",
+          inputSchemaJson: emptyJsonSchema,
+          outputSchemaJson: { type: "object", properties: { ok: { type: "boolean" } } },
+          approval: {},
+          execute: () => ({ ok: true }),
+        },
+      });
+      const anyOf = (transfer!.outputSchemaJson as { anyOf?: JsonSchema[] }).anyOf ?? [];
+      assertEquals(anyOf.length, 2);
+      assertEquals(
+        (anyOf[1] as { properties?: { status?: unknown } }).properties?.status,
+        { const: "not_approved" },
+      );
+    });
+
+    it("asks once for a definition built by tool() with approval", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const gated = tool({
+        description: "Move money",
+        approval: {},
+        inputSchema: amountSchema,
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const { transfer } = createToolsFromHostDefinitions({ transfer: gated });
+      assertEquals(
+        (transfer!.outputSchemaJson as { anyOf?: unknown[] } | undefined)?.anyOf?.length,
+        gated.outputSchemaJson === undefined ? undefined : 2,
+      );
+      await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(asked.map((request) => request.toolName), ["transfer"]);
+      assertEquals(executed, [{ amount: 5 }]);
+    });
+
+    it("asks once, under the stricter of both policies, when a host definition overrides an inner gated tool's", async () => {
+      for (
+        const [outer, innerPolicy, expected] of [
+          [{}, { stepUpSeconds: 300 }, { stepUpSeconds: 300 }],
+          [
+            { stepUpSeconds: 60, summary: "Move {amount}" },
+            { stepUpSeconds: 300, expiresInSeconds: 600 },
+            { stepUpSeconds: 60, expiresInSeconds: 600, summary: "Move {amount}" },
+          ],
+        ] as const
+      ) {
+        const executed: unknown[] = [];
+        let requests = 0;
+        const gated = tool({
+          description: "Move money",
+          approval: innerPolicy,
+          inputSchema: amountSchema,
+          execute: (input) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        });
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: { ...gated, approval: outer },
+        });
+        const policies: unknown[] = [];
+        // Like the hosted approval receiver, this channel refuses a second request for one call.
+        const result = await transfer!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: (request) => {
+            if (++requests > 1) return Promise.reject(new Error("second approval request"));
+            policies.push(request.policy);
+            return Promise.resolve({ approved: true, outcome: "approved" });
+          },
+        });
+        assertEquals(result, { ok: true });
+        assertEquals(policies, [expected]);
+        assertEquals(executed, [{ amount: 5 }]);
+      }
+    });
+
+    it("hands an execute with another schema the input the definition's schema parsed", async () => {
+      for (const approval of [undefined, {}]) {
+        const executed: unknown[] = [];
+        const inner = tool({
+          id: "transfer",
+          description: "Move money",
+          inputSchema: defineSchema((v) =>
+            v.object({ amount: v.number(), currency: v.string() })
+          )(),
+          execute: (input) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        });
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: {
+            description: "Move money",
+            inputSchema: defineSchema((v) =>
+              v.object({ amount: v.number(), currency: v.string().default("EUR") })
+            )(),
+            ...(approval ? { approval } : {}),
+            execute: inner.execute,
+          },
+        });
+        const result = await transfer!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: () => Promise.resolve({ approved: true, outcome: "approved" }),
+        });
+        assertEquals(result, { ok: true });
+        assertEquals(executed, [{ amount: 5, currency: "EUR" }]);
+      }
+    });
+
+    it("rejects an invalid approval policy on a host definition", () => {
+      assertThrows(
+        () =>
+          createToolsFromHostDefinitions({
+            transfer: {
+              description: "Move money",
+              inputSchema: amountSchema,
+              approval: { stepUp: 300 } as never,
+              execute: () => ({ ok: true }),
+            },
+          }),
+        Error,
+        'unknown key "stepUp"',
+      );
+    });
   });
 });

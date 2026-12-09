@@ -387,6 +387,44 @@ describe("tool approval", () => {
     assertEquals((gated.outputSchemaJson as { anyOf?: unknown[] }).anyOf?.[0], contract);
   });
 
+  it("widens an output union whose not_approved branch does not accept the framework refusal", () => {
+    const projectRefusal = {
+      type: "object",
+      properties: { status: { const: "not_approved" }, reason: { type: "string" } },
+      required: ["status", "reason"],
+    };
+    const contract = {
+      anyOf: [{ type: "object", properties: { ok: { type: "boolean" } } }, projectRefusal],
+    };
+    const gated = tool({
+      id: "transfer",
+      description: "Move money",
+      approval: {},
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      outputSchema: contract as never,
+      execute: () => ({ ok: true }),
+    });
+    const anyOf = (gated.outputSchemaJson as { anyOf?: unknown[] }).anyOf ?? [];
+    assertEquals(anyOf.length, 2);
+    assertEquals(anyOf[0], contract);
+    assertEquals((anyOf[1] as { required?: string[] }).required, [
+      "status",
+      "outcome",
+      "tool",
+      "message",
+    ]);
+    // A contract already widened with the framework refusal is not widened again.
+    const regated = tool({
+      id: "transfer",
+      description: "Move money",
+      approval: {},
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      outputSchema: gated.outputSchemaJson as never,
+      execute: () => ({ ok: true }),
+    });
+    assertEquals(regated.outputSchemaJson, gated.outputSchemaJson);
+  });
+
   it("gives each gated tool its own refusal contract", () => {
     const gated = () =>
       tool({
