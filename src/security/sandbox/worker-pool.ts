@@ -66,6 +66,7 @@ import {
   snapshotIsolatedSsrRendererProvider,
 } from "#veryfront/extensions/rendering/index.ts";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
+import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { ProjectWorker, type ProjectWorkerOptions } from "./project-worker.ts";
 import {
   isInternalEgressOverrideEnabled,
@@ -365,6 +366,36 @@ export interface WorkerPoolDependencies {
 
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
+
+const WORKER_KEY_PARTS_PATTERN =
+  /^veryfront-worker:v1:kind=\d+:([a-z]+):scope=\d+:([A-Za-z0-9_=-]*):generation=\d+:([0-9a-f]+)$/;
+const EPHEMERAL_WORKER_KEY_PATTERN = /^([a-z]+)-ephemeral-/;
+
+/**
+ * Short digests of a worker key's parts, for logs. Requests that should share
+ * a worker log the same digests, so the part whose digest differs between two
+ * `Worker created` lines is the part that changed. The digests are 32-bit
+ * one-way hashes: the generation part is already a SHA-256 of the env and
+ * source policy, and no env value or credential reaches the log.
+ */
+function describeWorkerKey(workerKey: string, projectKey: string): Record<string, string> {
+  const projectDigest = fnv1aHash(projectKey);
+  const framed = WORKER_KEY_PARTS_PATTERN.exec(workerKey);
+  if (framed) {
+    return {
+      keyKind: framed[1]!,
+      scopeDigest: fnv1aHash(framed[2]!),
+      generationDigest: fnv1aHash(framed[3]!),
+      projectDigest,
+    };
+  }
+  const ephemeral = EPHEMERAL_WORKER_KEY_PATTERN.exec(workerKey);
+  return {
+    keyKind: ephemeral ? `${ephemeral[1]}-ephemeral` : "unframed",
+    keyDigest: fnv1aHash(workerKey),
+    projectDigest,
+  };
+}
 
 /** Fairness key from a caller-supplied project identity. */
 function explicitProjectKey(projectKey: string | undefined): string | undefined {
@@ -926,6 +957,9 @@ export class WorkerPool {
     this.pool.set(projectId, entry);
 
     logger.debug("Worker created", {
+      ...describeWorkerKey(projectId, projectKey),
+      workKind: kind,
+      projectWorkers: this.countProjectWorkers(projectKey),
       poolSize: this.pool.size,
     });
 
@@ -2031,6 +2065,7 @@ export class WorkerPool {
       entry.retirementRequested = true;
       entry.retirementReason = reason;
       logger.debug("Worker retirement requested", {
+        ...describeWorkerKey(projectId, entry.projectKey),
         reason,
         pending: this.isBusy(entry),
       });

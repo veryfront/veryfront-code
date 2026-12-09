@@ -209,8 +209,9 @@ export class APIRouteHandler {
   /**
    * Worker scope of this handler's isolated routes. By default each handler
    * owns a fresh scope and retires its workers when it is cleared or
-   * destroyed. A caller that recreates handlers per request supplies a shared
-   * scope instead, so successive handlers of one project reuse its warm worker.
+   * destroyed. A caller that serves a project through more than one handler
+   * supplies the project's shared scope instead, so every handler of the
+   * project reuses its warm worker.
    */
   private executionScopeId: string;
   private readonly ownsExecutionScope: boolean;

@@ -158,15 +158,19 @@ interface ApiHandlerOptions {
 }
 
 /**
- * The worker scope shared by every per-request handler of one project context.
+ * The worker scope shared by every handler of one project context.
  *
- * Uncached handlers are recreated for every request. With a handler-owned
- * scope each request would start a cold worker and retire it afterwards, so a
- * project's warm worker could never serve a second request. The scope names
- * the project and its environment only: the worker key adds the env and
- * source-policy generation, and prepared route modules are content-addressed
- * inside the worker, so changed source never runs a stale module. A context
- * without a project identity keeps a handler-owned scope.
+ * The worker key must not depend on which handler instance serves a request.
+ * Uncached handlers are recreated for every request, and a cached handler is
+ * replaced whenever its context's config snapshot changes identity: a hosted
+ * release without a config file gets a fresh defaults object on every
+ * request. With a handler-owned scope each new handler would start a cold
+ * worker, and the replaced handlers' workers would fill the project's worker
+ * slots. The scope names the project, its release or branch and its
+ * environment only: the worker key adds the env and source-policy generation,
+ * and prepared route modules are content-addressed inside the worker, so
+ * changed source never runs a stale module. A context without a project
+ * identity keeps a handler-owned scope.
  */
 async function resolveSharedApiWorkerScope(ctx: HandlerContext): Promise<string | undefined> {
   if (!ctx.projectSlug && !ctx.projectId) return undefined;
@@ -235,21 +239,15 @@ function evictSharedApiWorkerScopes(
   }
 }
 
-/** Whose worker scope a handler uses: its own, or its project context's. */
-type ApiHandlerWorkerScope = "handler" | "project";
-
 async function createApiHandler(
   ctx: HandlerContext,
   options: ApiHandlerOptions = {},
-  workerScope: ApiHandlerWorkerScope = "handler",
 ): Promise<APIRouteHandler> {
   if (!options.sourceSnapshotReady) {
     await ensurePreviewSourceSnapshotFresh(ctx);
   }
 
-  const sharedWorkerScope = workerScope === "project"
-    ? await resolveSharedApiWorkerScope(ctx)
-    : undefined;
+  const sharedWorkerScope = await resolveSharedApiWorkerScope(ctx);
   const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config, {
     sharedWorkerScope,
   });
@@ -316,7 +314,7 @@ function getApiHandlerPromise(
   options: ApiHandlerOptions = {},
 ): { promise: Promise<APIRouteHandler>; cached: boolean } {
   if (!shouldCacheApiHandler(ctx)) {
-    return { promise: createApiHandler(ctx, options, "project"), cached: false };
+    return { promise: createApiHandler(ctx, options), cached: false };
   }
 
   const cache = getCache();
