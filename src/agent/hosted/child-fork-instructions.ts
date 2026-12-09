@@ -37,6 +37,7 @@ export const HOSTED_CHILD_FORK_INSTRUCTIONS_BASE =
 - The sandbox is ephemeral, files in /workspace are temporary and lost when the session ends.
 - Requested project artifacts persist in the project; sandbox files are temporary.
 - The sandbox has $VERYFRONT_API_URL, $VERYFRONT_API_TOKEN, and $VERYFRONT_PROJECT_SLUG.
+- $VERYFRONT_API_TOKEN is a short-lived credential for this sandbox's commands. It reads the project, its files and uploads, and writes project files; it cannot manage sandboxes, runs or conversations.
 
 ## Uploads
 - Native file parts in user messages are already attached. Uploaded file references identify storage-backed content.

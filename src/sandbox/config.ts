@@ -20,6 +20,45 @@ const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const stringReplace = String.prototype.replace;
 const urlOriginGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "origin")?.get;
+const stringSplit = String.prototype.split;
+const stringCharCodeAt = String.prototype.charCodeAt;
+const nativeAtob = globalThis.atob;
+const nativeJsonParse = JSON.parse;
+const NativeTextDecoder = TextDecoder;
+const NativeUint8Array = Uint8Array;
+
+/** The token use of the credential a sandbox command holds as `VERYFRONT_API_TOKEN`. */
+const SANDBOX_EXECUTION_TOKEN_USE = "sandbox_execution";
+
+/**
+ * Reads `tokenUse` from a JWT without verifying it. It only decides that a
+ * sandbox command's credential is not offered for sandbox calls; it grants
+ * nothing.
+ */
+function readUnverifiedTokenUse(token: string): unknown {
+  const parts = applyIntrinsic(stringSplit, token, ["."]) as string[];
+  const payload = parts[1];
+  if (parts.length !== 3 || !payload) return undefined;
+  try {
+    const normalized = applyIntrinsic(stringReplace, payload, [/-/g, "+"]) as string;
+    const base64 = applyIntrinsic(stringReplace, normalized, [/_/g, "/"]) as string;
+    const binary = applyIntrinsic(nativeAtob, globalThis, [
+      base64 + "=".repeat((4 - (base64.length % 4)) % 4),
+    ]) as string;
+    const bytes = new NativeUint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) {
+      bytes[index] = applyIntrinsic(stringCharCodeAt, binary, [index]) as number;
+    }
+    const claims: unknown = applyIntrinsic(nativeJsonParse, JSON, [
+      new NativeTextDecoder().decode(bytes),
+    ]);
+    return claims && typeof claims === "object"
+      ? (claims as { tokenUse?: unknown }).tokenUse
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 function trimString(value: string | undefined): string | undefined {
   return value === undefined ? undefined : applyIntrinsic(stringTrim, value, []) as string;
 }
@@ -116,7 +155,22 @@ function resolveEnvironmentSandboxAuthToken(
   return undefined;
 }
 
+/**
+ * Resolves the credential the sandbox client sends. A sandbox command's own
+ * credential is refused: it is minted for one command's API calls and never
+ * creates or controls sandboxes.
+ */
 export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): string {
+  const token = resolveSandboxAuthTokenCandidate(options);
+  if (readUnverifiedTokenUse(token) === SANDBOX_EXECUTION_TOKEN_USE) {
+    throw CONFIG_INVALID.create({
+      detail: "A sandbox command credential cannot create or control sandboxes.",
+    });
+  }
+  return token;
+}
+
+function resolveSandboxAuthTokenCandidate(options: SandboxClientOptions): string {
   const explicitToken = trimString(options.authToken);
   if (explicitToken) return explicitToken;
 
