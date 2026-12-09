@@ -7,11 +7,7 @@
  */
 import { getProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import "../../_helpers/contract-init.ts";
-import {
-  assert,
-  assertEquals,
-  assertNotEquals,
-} from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
 import { resetApiHandler } from "#veryfront/server/handlers/request/api/pages-api-handler.ts";

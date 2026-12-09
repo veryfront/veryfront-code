@@ -12,10 +12,8 @@ const SCENARIOS: Record<string, string> = {
   "production-release":
     "serves sequential requests for one release without a config file from one worker",
   "preview": "serves sequential preview requests from one worker",
-  "new-release":
-    "starts one new worker for a new release and keeps each release warm",
-  "env-change":
-    "starts one new worker when an env value changes and never serves the old value",
+  "new-release": "starts one new worker for a new release and keeps each release warm",
+  "env-change": "starts one new worker when an env value changes and never serves the old value",
   "two-projects": "never lets two projects share a worker",
 };
 

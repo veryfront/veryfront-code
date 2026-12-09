@@ -32,6 +32,7 @@ import {
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
+import { exists } from "#veryfront/platform/compat/fs.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -48,11 +49,18 @@ const PROJECT_DIR = "/test/isolated-agent-project";
 /**
  * A compiled runtime grants its project workers read access to the embedded
  * framework source. A source run grants only project roots, so the test pool
- * adds the framework's source roots that a prepared route links to.
+ * adds the framework's source roots that a prepared route links to. The Node
+ * test runner links `node_modules` packages into `npm/node_modules`, so that
+ * directory is a dependency root too wherever it exists; without it the
+ * worker read-scope audit rejects those links as escapes.
  */
-const FRAMEWORK_READ_ROOTS = ["src", "extensions", "node_modules"].map((dir) =>
-  `${REPOSITORY_ROOT}/${dir}`
-);
+const FRAMEWORK_READ_ROOT_CANDIDATES = ["src", "extensions", "node_modules", "npm/node_modules"]
+  .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
+
+async function existingFrameworkReadRoots(): Promise<string[]> {
+  const present = await Promise.all(FRAMEWORK_READ_ROOT_CANDIDATES.map((root) => exists(root)));
+  return FRAMEWORK_READ_ROOT_CANDIDATES.filter((_, index) => present[index]);
+}
 const encoder = new TextEncoder();
 const handlers: APIRouteHandler[] = [];
 
@@ -188,6 +196,7 @@ function registerIn(projectId: string, agent: Agent): void {
 }
 
 async function enableApiIsolation(): Promise<void> {
+  const frameworkReadRoots = await existingFrameworkReadRoots();
   setEnv("WORKER_ISOLATION_ENABLED", "1");
   setEnv("WORKER_ISOLATION_API", "1");
   await __resetPoolForTests();
@@ -200,7 +209,7 @@ async function enableApiIsolation(): Promise<void> {
             ...options.permissions,
             read: [
               ...(Array.isArray(options.permissions.read) ? options.permissions.read : []),
-              ...FRAMEWORK_READ_ROOTS,
+              ...frameworkReadRoots,
             ],
           },
         }),
