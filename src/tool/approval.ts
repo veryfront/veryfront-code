@@ -116,14 +116,17 @@ export function withToolApprovalRefusal(
   };
 }
 
-/** Whether a declared output contract was already widened with the refusal. */
+/**
+ * Whether a declared output contract was already widened with the refusal: one of its branches is
+ * the framework's refusal contract exactly. A project branch that only shares `status` (and, say,
+ * requires another field) does not accept the generated refusal, so it is not enough.
+ */
 function acceptsToolApprovalRefusal(outputSchemaJson: JsonSchema): boolean {
   const branches = (outputSchemaJson as { anyOf?: unknown }).anyOf;
   if (!isArray(branches)) return false;
+  const refusal = privateJsonStringify(refusalJsonSchema());
   for (let index = 0; index < branches.length; index++) {
-    const status = (branches[index] as { properties?: { status?: { const?: unknown } } } | null)
-      ?.properties?.status;
-    if (status?.const === "not_approved") return true;
+    if (privateJsonStringify(branches[index]) === refusal) return true;
   }
   return false;
 }

@@ -619,6 +619,66 @@ describe("tool/host-tools", () => {
       assertEquals(executed, [{ amount: 5, currency: "EUR" }]);
     });
 
+    it("parses the input once when a gated definition built by tool() transforms it", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const schedule = tool({
+        id: "schedule",
+        description: "Schedule a payment",
+        inputSchema: defineSchema((v) =>
+          v.object({
+            when: v.string().transform((at) => new Date(at)),
+            amount: v.number().transform((amount) => amount * 100),
+          })
+        )(),
+        approval: {},
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const first = createToolsFromHostDefinitions({ schedule });
+      // Materializing the materialized tool again, as an alias does, still parses once.
+      const { schedule: aliased } = createToolsFromHostDefinitions({ schedule: first.schedule! });
+      for (const materialized of [first.schedule!, aliased!]) {
+        executed.length = 0;
+        const result = await materialized.execute(
+          { when: "2026-12-09T00:00:00.000Z", amount: 5 },
+          {
+            toolCallId: "call-1",
+            requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+          },
+        );
+        assertEquals(result, { ok: true });
+        assertEquals(executed.length, 1);
+        const input = executed[0] as { when: unknown; amount: unknown };
+        assertEquals(input.when instanceof Date, true);
+        assertEquals(input.amount, 500);
+      }
+      assertEquals(asked.length, 2);
+    });
+
+    it("parses the input once when an ungated definition built by tool() transforms it", async () => {
+      const executed: unknown[] = [];
+      const schedule = tool({
+        id: "schedule",
+        description: "Schedule a payment",
+        inputSchema: defineSchema((v) =>
+          v.object({ when: v.string().transform((at) => new Date(at)) })
+        )(),
+        execute: (input) => {
+          executed.push(input);
+          return { ok: true };
+        },
+      });
+      const { schedule: materialized } = createToolsFromHostDefinitions({ schedule });
+      assertEquals(
+        await materialized!.execute({ when: "2026-12-09T00:00:00.000Z" }, { toolCallId: "call-1" }),
+        { ok: true },
+      );
+      assertEquals((executed[0] as { when: unknown }).when instanceof Date, true);
+    });
+
     it("widens the declared output contract of a plain gated definition with the refusal", () => {
       const { transfer } = createToolsFromHostDefinitions({
         transfer: {

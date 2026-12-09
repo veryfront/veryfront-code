@@ -1,5 +1,5 @@
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
-import { dynamicTool, tool } from "./factory.ts";
+import { dynamicTool, isSelfParsingExecute, markSelfParsingExecute, tool } from "./factory.ts";
 import { createError, getErrorMessage, toError } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
@@ -369,6 +369,10 @@ export function createToolsFromHostDefinitions(
         // asking: a checker never approves a call that could not run, and the call never runs on
         // input its schema rejects.
         const parseInput = captureHostInputParser(definition.inputSchema);
+        // An execute that parses its own input (a `tool()` or `dynamicTool()` execute, or this
+        // gated execute reached through an alias) gets the input as called, so it is parsed once
+        // for the run: parsing the parsed value again could reject it or transform it twice.
+        const forwardsAsCalled = isSelfParsingExecute(definition.execute);
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
@@ -384,21 +388,34 @@ export function createToolsFromHostDefinitions(
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
           const receiver = receiverNamed(name);
-          // An inner gated `tool()` execute receives the validated input and matches the grant
-          // against it, so the grant names that input. Input that is not plain JSON cannot be
-          // granted, and the inner tool then asks itself.
+          // The grant names the input the inner execute receives: a self-parsing execute matches
+          // it against the input as called, anything else gets the validated input. Validated
+          // input that is not plain JSON cannot be granted, and an inner gated tool then asks.
           grantToolCallApproval(
             receiver,
             name,
             approval,
-            grantableArguments(name, validated, args),
+            forwardsAsCalled ? args : grantableArguments(name, validated, args),
           );
           try {
-            return await apply(definition.execute, receiver, [validated, executionContext]);
+            return await apply(definition.execute, receiver, [
+              forwardsAsCalled ? args : validated,
+              executionContext,
+            ]);
           } finally {
             revokeToolCallApproval(receiver);
           }
         };
+        markSelfParsingExecute(materializedTool.execute);
+      }
+      if (materializedTool && !approval && isSelfParsingExecute(definition.execute)) {
+        // An ungated execute that parses its own input gets the input as called, so it is parsed
+        // once: parsing the parsed value again could reject it or transform it twice.
+        materializedTool.execute = async (
+          input: unknown,
+          context: ToolExecutionContext | undefined,
+        ) => await execute(input, context);
+        markSelfParsingExecute(materializedTool.execute);
       }
       const advertisedSchemaGetter = materializedTool && !definition.inputSchemaJson
         ? getTrustedAdvertisedSchemaGetter(originalDefinition)

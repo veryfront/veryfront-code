@@ -36,6 +36,23 @@ const structuredCloneValue = globalThis.structuredClone;
 const objectDefineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const sealedPlatformDependencies = createPrivateWeakStore<object, true>();
+/** Executes that parse their own input; module-private, so project code cannot mark one. */
+const selfParsingExecutes = createPrivateWeakStore<object, true>();
+
+/** @internal Record that `execute` parses its own input with its tool's schema. */
+export function markSelfParsingExecute<T extends object>(execute: T): T {
+  selfParsingExecutes.set(execute, true);
+  return execute;
+}
+
+/**
+ * @internal Whether `execute` parses its own input, so a caller that already parsed the input must
+ * hand it the input as called: parsing a parsed value again can reject it or change it.
+ */
+export function isSelfParsingExecute(execute: unknown): boolean {
+  return (typeof execute === "function" || (typeof execute === "object" && execute !== null)) &&
+    selfParsingExecutes.get(execute as object) === true;
+}
 
 /** @internal Retain immutable wrapper identity and dependency requests across host copies. */
 export function sealToolPlatformDependencies<T extends Tool>(createdTool: T): T {
@@ -332,6 +349,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     },
     mcp,
   };
+  markSelfParsingExecute(createdTool.execute);
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }
@@ -409,6 +427,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     },
     mcp,
   };
+  markSelfParsingExecute(createdTool.execute);
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }
