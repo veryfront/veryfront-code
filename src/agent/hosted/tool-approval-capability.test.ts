@@ -13,6 +13,7 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { getApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
+import { runWithToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 
 describe("agent/hosted/tool-approval-capability", () => {
   afterEach(() => setRunHoldProvider(undefined));
@@ -93,4 +94,47 @@ describe("agent/hosted/tool-approval-capability", () => {
       );
     });
   }
+  it("asks and records an admitted call under its admitted occurrence when no engine scope is current", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const carrier = { runId: "synthetic-run" };
+    registerHostedToolApprovalCapability(carrier, {
+      apiUrl: "https://api.example.test",
+      authToken: "synthetic-host-only-approval",
+      runId: "synthetic-run",
+      fetch: (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        bodies.push(body);
+        return Promise.resolve(Response.json({
+          ...body,
+          input_request_id: crypto.randomUUID(),
+          status: "submitted",
+          response: { values: { decision: "approve" }, actor: { type: "human", id: "checker" } },
+        }, { status: 201 }));
+      },
+    });
+    const gate = getHostedToolApprovalCapability(carrier, "synthetic-run")!;
+    const receipt = {
+      occurrenceId: "44444444-4444-4444-8444-444444444444",
+      projectId: "22222222-2222-4222-8222-222222222222",
+      runId: "33333333-3333-4333-8333-333333333333",
+      toolCallId: "provider-call-admitted",
+      publicToolCallId: "canonical-call-9",
+      startEventId: "9007199254740993125",
+      admissionEventId: "9007199254740993126",
+    };
+    const request = {
+      toolName: "transfer_funds",
+      input: { to: "alice", amount: 120 },
+      toolCallId: receipt.toolCallId,
+      policy: {},
+    };
+
+    await runWithToolCallAdmissionReceipt(receipt, () => {}, () => gate(request));
+
+    assertEquals(bodies[0]?.metadata, { tool_call_occurrence: receipt.occurrenceId });
+    assertEquals(
+      getApprovedToolCallArguments(receipt.occurrenceId),
+      await toolCallRequestSha256("transfer_funds", request.input),
+    );
+  });
 });

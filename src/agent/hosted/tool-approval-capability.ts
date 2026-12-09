@@ -7,7 +7,9 @@ import type { TrustedManagedRuntimeOptions } from "./trusted-managed-runtime-con
 import type { RuntimePreparationSource } from "./runtime-preparation-core.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { holdRun } from "#veryfront/agent/runtime/run-hold.ts";
+import { getCurrentToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import {
+  bindToolCallStartOccurrence,
   getCurrentToolCallOccurrenceIdentity,
   introduceToolCallOccurrence,
   runWithToolCallOccurrenceDispatch,
@@ -85,11 +87,17 @@ export function registerHostedToolApprovalCapability(
     if (!request.toolCallId || occurrence?.toolCallId === request.toolCallId) {
       return ask().finally(release);
     }
-    // Metadata-only channel dispatch may have no local engine scope. Each admitted request
-    // then gets a fresh host occurrence; a reused provider id cannot replay a previous approval.
+    // Metadata-only channel dispatch may have no local engine scope. A call the platform admitted
+    // is asked under its admitted occurrence, the one its platform requests name; any other gets a
+    // fresh host occurrence. Either way a reused provider id cannot replay a previous approval.
     const call = { id: request.toolCallId };
+    const admitted = getCurrentToolCallAdmissionReceipt();
     return runWithToolCallOccurrences(() => {
-      introduceToolCallOccurrence(call);
+      if (admitted && admitted.toolCallId === request.toolCallId) {
+        bindToolCallStartOccurrence(call, admitted.occurrenceId);
+      } else {
+        introduceToolCallOccurrence(call);
+      }
       return runWithToolCallOccurrenceDispatch(call, ask);
     }).finally(release);
   };
