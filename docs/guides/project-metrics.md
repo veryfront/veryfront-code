@@ -4,8 +4,9 @@ description: "Emit project-scoped counters, histograms, and gauges from app and 
 order: 170
 ---
 
-Project metrics are custom application and eval measurements that show up in
-the Veryfront Metrics panel. They are separate from runtime traces and logs:
+Project metrics are custom application and eval measurements scoped to one
+project. You read them back through the Veryfront API, as shown in
+[Verify it worked](#verify-it-worked). They are separate from runtime traces and logs:
 the runtime installs the OpenTelemetry meter provider, while project code emits
 named instruments through `veryfront/metrics`.
 
@@ -35,7 +36,7 @@ metrics.gauge("vf_queue_depth", 42, {
 
 Use counters for totals, histograms for durations and sizes, and gauges for
 current values. Prefer stable `vf_`-prefixed metric names so they are easy to
-discover in Studio.
+find when you query them.
 
 When code runs inside Veryfront, the SDK adds request-scoped labels for
 `project_id`, `project_slug`, `environment`, and `branch` for preview requests.
@@ -46,7 +47,8 @@ request context wins.
 ## Emit eval metrics
 
 Eval definitions still use `veryfront/eval` metrics for pass/fail, scores, and
-reports. Add project metrics when you also want aggregate dashboards:
+reports. Add project metrics when you also want aggregate counts that you can
+query over time:
 
 ```ts
 import { datasets, evalAgent, metrics as evalMetrics } from "veryfront/eval";
@@ -86,6 +88,13 @@ Use a small allowlist per metric. Do not put tenant identity, project identity,
 credentials, or personally identifiable data into user-supplied labels.
 Project, environment, and preview branch labels are injected by the platform.
 
+You can emit any low-cardinality label, but a query can filter only on a fixed
+set of label names, such as `environment`, `branch`, `status`, `route`,
+`outcome`, `model`, `provider`, and `eval_id`. Labels such as `plan`, `source`,
+`step`, or `queue` from the examples above are stored with the metric, but a
+query that filters on them is rejected. The error message lists the label names
+you can filter on.
+
 ## Relationship to OpenTelemetry
 
 `veryfront/metrics` writes to the active OpenTelemetry metrics API. Export
@@ -108,7 +117,7 @@ Langfuse, LangSmith, Braintrust, and similar systems should use explicit eval
 report exporters from `veryfront/extensions/eval`. Those exporters receive the
 completed, redacted `EvalReport` only when an eval run selects them.
 
-Project metrics are aggregate signals for dashboards and alerts. They are not
+Project metrics are aggregate signals that you query over time. They are not
 the report transport and should not include eval inputs, outputs, traces, or
 judge evidence.
 
@@ -121,12 +130,43 @@ redaction in one framework path.
 
 ## Verify it worked
 
-Deploy or run the code path that emits the metric, then open the project
-Metrics panel in Studio and query the metric name, for example
-`vf_eval_result_total`.
+Deploy or run the code path that emits the metric, then query the metric name
+through the Veryfront API. Studio does not have a metrics view yet.
+
+The same project metrics query is available on three surfaces. Each one needs
+the `project.metrics.read` permission:
+
+- REST: `POST /projects/{project_reference}/metrics/query`
+- GraphQL: `Query.projectMetrics`
+- MCP: the `veryfront__query_project_metrics` tool
+
+The query takes these fields:
+
+| Field         | Description                                                                                                                                           |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metric`      | Required. The Prometheus metric name. Raw PromQL is not accepted.                                                                                     |
+| `start`       | Optional RFC 3339 start time. Defaults to one hour ago.                                                                                               |
+| `end`         | Optional RFC 3339 end time. Defaults to now.                                                                                                          |
+| `step`        | Optional query step, for example `60s`. Defaults to `60s`.                                                                                            |
+| `aggregation` | Optional. One of `none`, `sum`, `avg`, `min`, `max`, or `count`. Defaults to `none`.                                                                  |
+| `labels`      | Optional label filters, such as `environment`, `eval_id`, or `outcome`. Filters on other label names are rejected; see [Label policy](#label-policy). |
+
+For example, this REST request body sums the failed-result counter from the
+eval above:
+
+```json
+{
+  "metric": "vf_eval_result_total",
+  "aggregation": "sum",
+  "labels": {
+    "eval_id": "support",
+    "outcome": "fail"
+  }
+}
+```
 
 If no series appears, check that metrics export is enabled for the runtime
-environment and that the selected time range includes the emitted sample. In
+environment and that the query's `start` and `end` include the emitted sample. In
 shared Veryfront runtimes, platform telemetry env vars control export. In
 dedicated runtimes, check the deployment environment variables for the project
 runtime process.
