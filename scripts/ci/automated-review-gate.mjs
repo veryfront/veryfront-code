@@ -118,6 +118,11 @@ export function reviewBaseBinding(baseRepositoryId, baseRef) {
     .digest("hex");
 }
 
+/** The pull request fields a ready, draft, close or reopen changes as soon as it happens. */
+function pullRequestLifecycle(pullRequest) {
+  return JSON.stringify([pullRequest?.state ?? null, pullRequest?.draft ?? null]);
+}
+
 function pullRequestBaseBinding(pullRequest) {
   return reviewBaseBinding(
     pullRequest?.base?.repo?.id,
@@ -1953,6 +1958,8 @@ export async function publishAutomatedReviewStatus({
   let failure;
   let pullAuthor;
   let pullSnapshotUpdatedAt;
+  let pullSnapshotLifecycle;
+  let reevaluateReview;
   let baseBinding;
   let baseRef;
   let isDraft = false;
@@ -2010,6 +2017,7 @@ export async function publishAutomatedReviewStatus({
       }
       pullAuthor = current?.data?.user?.login;
       pullSnapshotUpdatedAt = current?.data?.updated_at;
+      pullSnapshotLifecycle = pullRequestLifecycle(current?.data);
       baseBinding = pullRequestBaseBinding(current?.data);
       if (
         retrySnapshot !== undefined &&
@@ -2139,19 +2147,40 @@ export async function publishAutomatedReviewStatus({
           (!runBoundResetPending &&
             REVIEW_EPOCH_EVENTS.has(reviewBoundary?.kind)))
       ) {
-        review = await findAutomatedReview(
+        const evaluateReview = (evidence) =>
+          findAutomatedReview(
+            evidence,
+            headSha,
+            (ref) => resolveCommitRef(github, common, ref),
+            (login) =>
+              isCurrentlyTrustedHuman(github, {
+                ...common,
+                login,
+                pullAuthor,
+              }),
+            reviewNotBefore,
+            runBoundRequest !== undefined,
+          );
+        review = await evaluateReview(
           { reviews, comments, reactions, events, timeline, reviewThreads },
-          headSha,
-          (ref) => resolveCommitRef(github, common, ref),
-          (login) =>
-            isCurrentlyTrustedHuman(github, {
-              ...common,
-              login,
-              pullAuthor,
-            }),
-          reviewNotBefore,
-          runBoundRequest !== undefined,
         );
+        // Reads the evidence again when the pull request changed during this check.
+        reevaluateReview = async () => {
+          const fresh = await collectAutomatedReviewEvidence(
+            github,
+            common,
+            pullNumber,
+            headSha,
+          );
+          return evaluateReview({
+            reviews: fresh.reviews,
+            comments: fresh.comments,
+            reactions: fresh.reactions,
+            events: fresh.events,
+            timeline: fresh.timeline,
+            reviewThreads: fresh.reviewThreads,
+          });
+        };
         if (
           !review &&
           reactionRetryAttempt < CODEX_REACTION_RETRY_DELAYS_MS.length
@@ -2286,10 +2315,22 @@ export async function publishAutomatedReviewStatus({
       );
     }
     if (review && pullSnapshotAdvanced(pullSnapshotUpdatedAt, current)) {
-      review = undefined;
-      throw new Error(
-        "Pull request changed while checking review evidence",
-      );
+      // A lifecycle change whose event the events API has not listed yet already shows in the
+      // pull request's own draft and open state.
+      if (pullRequestLifecycle(current?.data) !== pullSnapshotLifecycle) {
+        throw new Error(
+          "Pull request lifecycle changed while checking review evidence",
+        );
+      }
+      // Other activity (a comment, reaction, finding or summary edit) is accepted only if the
+      // evidence read again still proves a clean review of this head.
+      const refreshed = await reevaluateReview?.();
+      if (!refreshed) {
+        throw new Error(
+          "Pull request changed while checking review evidence",
+        );
+      }
+      review = refreshed;
     }
     if (review) {
       const finalEvents = await collectAll(

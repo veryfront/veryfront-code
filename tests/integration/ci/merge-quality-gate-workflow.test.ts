@@ -4,6 +4,7 @@ import { parse } from "#std/yaml/parse";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import { normalizeLcovSourcePaths } from "../../../scripts/test/coverage-ci.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { evaluateWorkflowCondition } from "./workflow-condition.ts";
 
 type YamlRecord = Record<string, unknown>;
 
@@ -1246,6 +1247,74 @@ describe("main release gate folding", () => {
       assertEquals((await run(reused)).code, 1);
     }
   });
+
+  it("rejects a failed correctness job before the publisher requests the production environment", async () => {
+    const jobs = asRecord((await readWorkflow()).jobs, "jobs");
+    const correctness = [
+      "ci",
+      "coverage",
+      "tests",
+      "tests-node",
+      "tests-node-sandbox",
+      "tests-bun",
+      "tests-binary-e2e",
+      "tests-e2e-rsc-browser",
+      "merged-coverage",
+    ];
+    for (const name of ["prerelease", "release"]) {
+      const job = asRecord(jobs[name], name);
+      assertEquals(job.environment, "production");
+      const admitted = (results: Record<string, string>, reuse = false) =>
+        evaluateWorkflowCondition(String(job.if), {
+          "github.event_name": "push",
+          "github.repository": "veryfront/veryfront-code",
+          "github.event.pull_request.head.repo.full_name": "",
+          "github.event.pull_request.user.login": "",
+          "needs.tested-run.result": "success",
+          "needs.tested-run.outputs.reuse": reuse ? "true" : "false",
+          "needs.version-check.result": "success",
+          "needs.version-check.outputs.is_stable": name === "release" ? "true" : "false",
+          "needs.version-check.outputs.stable_release_requested": "true",
+          "needs.quality-gate-artifact.result": "success",
+          "needs.quality-gate-release.result": "success",
+          "needs.build-binaries.result": "success",
+          ...Object.fromEntries(
+            correctness.map((need) => [`needs.${need}.result`, "success"]),
+          ),
+          ...results,
+        });
+      assertEquals(admitted({}), true, `${name} admits a green run`);
+      for (const need of correctness) {
+        for (const result of ["failure", "cancelled", "skipped"]) {
+          assertEquals(
+            admitted({ [`needs.${need}.result`]: result }),
+            false,
+            `${name} ${need}=${result}`,
+          );
+        }
+        assertEquals(
+          admitted({ [`needs.${need}.result`]: "failure" }, true),
+          false,
+          `${name} reused ${need} failure`,
+        );
+      }
+      // A reused run skips the tests; the stable release still needs fresh merged coverage.
+      const reusedSkips = Object.fromEntries(
+        correctness.filter((need) => need !== "merged-coverage").map((
+          need,
+        ) => [`needs.${need}.result`, "skipped"]),
+      );
+      assertEquals(
+        admitted(reusedSkips, true),
+        true,
+        `${name} admits reused skips`,
+      );
+      assertEquals(
+        admitted({ ...reusedSkips, "needs.merged-coverage.result": "skipped" }, true),
+        name === "prerelease",
+      );
+    }
+  });
 });
 
 describe("trusted merge-group cancellation workflow", () => {
@@ -1267,18 +1336,29 @@ describe("trusted merge-group cancellation workflow", () => {
     }]);
   });
 
-  it("observes every merge and artifact gate prerequisite independently without privileged test jobs", async () => {
+  it("observes both aggregate gates and every prerequisite independently without privileged test jobs", async () => {
     const jobs = asRecord((await readWorkflow()).jobs, "workflow jobs");
-    const artifactGate = asRecord(jobs["quality-gate-artifact"], "artifact quality gate");
     const ancestors = new Set<string>();
     const visit = (name: string) => {
       if (ancestors.has(name)) return;
       ancestors.add(name);
-      for (const dependency of jobNeeds(asRecord(jobs[name], name), name)) visit(dependency);
+      for (const dependency of jobNeeds(asRecord(jobs[name], name), name)) {
+        visit(dependency);
+      }
     };
     for (const name of REQUIRED_DEPENDENCIES) visit(name);
-    for (const name of jobNeeds(artifactGate, "quality-gate-artifact")) visit(name);
-    for (const name of ["tests-npm-install-smoke", "tests-runtime-critical-flow"]) {
+    // An aggregate gate can fail on its own after its prerequisites passed, so it is observed too.
+    for (const name of ["quality-gate-merge", "quality-gate-artifact"]) {
+      visit(name);
+    }
+    for (
+      const name of [
+        "quality-gate-merge",
+        "quality-gate-artifact",
+        "tests-npm-install-smoke",
+        "tests-runtime-critical-flow",
+      ]
+    ) {
       assert(ancestors.has(name), `${name} must be observed`);
     }
     for (const name of ancestors) {
@@ -1296,9 +1376,15 @@ describe("trusted merge-group cancellation workflow", () => {
         );
         continue; // These jobs cannot run on merge_group, where reuse is false.
       }
-      const observer = asRecord(jobs[`cancel-after-${name}`], `${name} failure observer`);
+      const observer = asRecord(
+        jobs[`cancel-after-${name}`],
+        `${name} failure observer`,
+      );
       assertEquals(observer.needs, [name]);
-      assertEquals(observer.if, "${{ failure() && github.event_name == 'merge_group' }}");
+      assertEquals(
+        observer.if,
+        "${{ failure() && github.event_name == 'merge_group' }}",
+      );
       assertEquals(observer.uses, TRUSTED_CANCELLATION_WORKFLOW);
       assertEquals(observer.permissions, { actions: "write" });
       assertEquals(observer.steps, undefined);

@@ -10,6 +10,12 @@ import {
 import { DEFAULT_SMOKE_BUDGET_MS, ESM_SH_OUTAGE } from "../../../scripts/test/npm-install-smoke.ts";
 import { SUSPENDED_RC_MARKER_PACKAGE } from "../../../scripts/ci/publish-rc-packages.ts";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
+import { evaluateWorkflowCondition, evaluateWorkflowExpression } from "./workflow-condition.ts";
+
+const SELECTED_PUBLICATION_SUCCEEDED =
+  "needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success'))";
+// Release approval is requested only when the selected publication succeeded and dispatch can follow.
+const REGISTRY_ENVIRONMENT = `\${{ ${SELECTED_PUBLICATION_SUCCEEDED} && 'production' || '' }}`;
 
 type YamlRecord = Record<string, unknown>;
 const MERGE_CORRECTNESS_DEPENDENCIES = [
@@ -1720,7 +1726,7 @@ printf '%064d  %s\n' 0 "$1"
       true,
       "registry gate creates the downstream token only after isolated validation",
     );
-    assertEquals(registry.environment, "production");
+    assertEquals(registry.environment, REGISTRY_ENVIRONMENT);
 
     // The downstream App token is created only after the container terminates.
     // Every subsequent step is fixed workflow code or a pinned remote action.
@@ -2160,7 +2166,7 @@ fi
     );
     assertEquals(
       dispatch.environment,
-      "production",
+      REGISTRY_ENVIRONMENT,
       "release dispatch must remain inside the production approval boundary",
     );
     assertEquals(versionStep.id, "version");
@@ -2336,7 +2342,7 @@ describe("folded registry dispatch", () => {
     const validate = namedStep(gate, "Validate exact registry release");
     const token = namedStep(gate, "Create release GitHub App token");
     assert(jobSteps.indexOf(validate) < jobSteps.indexOf(token));
-    assertEquals(gate.environment, "production");
+    assertEquals(gate.environment, REGISTRY_ENVIRONMENT);
     const dispatchSteps = jobSteps.slice(jobSteps.indexOf(validate) + 1);
     for (const step of dispatchSteps) {
       assertEquals(
@@ -2874,6 +2880,100 @@ describe("npm core publication mode", () => {
         false,
         `${status} must fail the smoke`,
       );
+    }
+  });
+});
+
+describe("registry gate approval boundary", () => {
+  const publication = [
+    "prerelease",
+    "github-prerelease",
+    "registry-validation-rc",
+    "release",
+    "publish-public-release",
+  ];
+  const context = (stable: boolean, results: Record<string, string>) => ({
+    "github.event_name": "push",
+    "inputs.maintenance_release_number": "",
+    "needs.version-check.outputs.is_stable": stable ? "true" : "false",
+    "steps.current.outputs.dispatch": "true",
+    "steps.payload.outputs.payload": "payload",
+    ...Object.fromEntries(
+      publication.map((
+        need,
+      ) => [
+        `needs.${need}.result`,
+        stable && need !== "release" && need !== "publish-public-release" ? "skipped" : "success",
+      ]),
+    ),
+    ...results,
+  });
+
+  it("reaches failed-publication diagnostics without requesting the production environment", async () => {
+    const gate = asRecord(
+      (await readJobs())["quality-gate-registry"],
+      "registry",
+    );
+    const environment = String(gate.environment);
+    for (const stable of [false, true]) {
+      assertEquals(
+        evaluateWorkflowExpression(environment, context(stable, {})),
+        "production",
+      );
+      const selected = stable
+        ? ["release", "publish-public-release"]
+        : publication.filter((need) => need !== "release");
+      for (const need of selected) {
+        for (const result of ["failure", "cancelled", "skipped"]) {
+          assertEquals(
+            evaluateWorkflowExpression(
+              environment,
+              context(stable, { [`needs.${need}.result`]: result }),
+            ),
+            "",
+            `stable=${stable} ${need}=${result} must not wait for release approval`,
+          );
+        }
+      }
+    }
+    assertEquals(
+      String(namedStep(gate, "Report selected release result").if ?? ""),
+      "",
+    );
+  });
+
+  it("keeps every privileged step behind the production environment", async () => {
+    const gate = asRecord(
+      (await readJobs())["quality-gate-registry"],
+      "registry",
+    );
+    const environment = String(gate.environment);
+    const privileged = steps(gate, "registry").filter((step) =>
+      typeof step.if === "string" &&
+      step.if.includes("needs.publish-public-release.result")
+    );
+    assert(
+      privileged.length > 0,
+      "the dispatch steps must name the selected publication",
+    );
+    const outcomes = ["success", "failure", "cancelled", "skipped"];
+    for (const stable of [false, true]) {
+      for (const need of publication) {
+        for (const result of outcomes) {
+          const values = context(stable, { [`needs.${need}.result`]: result });
+          const approved = evaluateWorkflowExpression(environment, values) === "production";
+          for (const step of privileged) {
+            if (evaluateWorkflowCondition(String(step.if), values)) {
+              assert(
+                approved,
+                `${
+                  String(step.name)
+                } can run for stable=${stable} ${need}=${result} without approval`,
+              );
+            }
+          }
+        }
+      }
     }
   });
 });

@@ -2,6 +2,7 @@ import { fromFileUrl } from "#std/path";
 import {
   assert,
   assertEquals,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -9,6 +10,8 @@ import {
   annotateLcovWorkspace,
   buildCoverageCommandArgs,
   buildDenoTestCommandArgs,
+  describeDenoExit,
+  lastReportedTestFile,
   LOOPBACK_ALLOW_NET,
   mergeLcovReports,
   normalizeLcovArtifacts,
@@ -716,5 +719,43 @@ describe("coverage artifact producer provenance", () => {
       ),
       [native],
     );
+  });
+});
+
+describe("coverage shard runtime crash", () => {
+  it("reports a signal exit as a runtime crash naming the last passing file", () => {
+    const output = [
+      "running 3 tests from ./src/rendering/app-route-resolver.test.ts",
+      "./src/rendering/app-route-resolver.test.ts => resolves nested routes ... ok (81ms)",
+      "",
+    ].join("\n");
+    const last = lastReportedTestFile(output);
+    assertEquals(last, "./src/rendering/app-route-resolver.test.ts");
+    for (
+      const status of [{ code: 139, signal: null }, {
+        code: 139,
+        signal: "SIGSEGV" as Deno.Signal,
+      }]
+    ) {
+      const message = describeDenoExit(["test", "--coverage"], status, last);
+      assertStringIncludes(message, "Deno runtime crash");
+      assertStringIncludes(message, "SIGSEGV (exit 139)");
+      assertStringIncludes(
+        message,
+        "after ./src/rendering/app-route-resolver.test.ts passed",
+      );
+      assertStringIncludes(
+        message,
+        "not a test failure or a coverage shortfall",
+      );
+    }
+  });
+
+  it("keeps an ordinary failing exit as a plain failure", () => {
+    assertEquals(
+      describeDenoExit(["test"], { code: 1, signal: null }),
+      "deno test exited with 1",
+    );
+    assertEquals(lastReportedTestFile("no progress lines"), undefined);
   });
 });

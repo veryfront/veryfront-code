@@ -1181,6 +1181,22 @@ jobs:
       actions: write
     uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
 
+  # The aggregate gates can fail on their own (runner, timeout or shell failure) after
+  # every prerequisite passed; observe them directly so the other lane stops too.
+  cancel-after-quality-gate-merge:
+    needs: [quality-gate-merge]
+    if: ${{ failure() && github.event_name == 'merge_group' }}
+    permissions:
+      actions: write
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+
+  cancel-after-quality-gate-artifact:
+    needs: [quality-gate-artifact]
+    if: ${{ failure() && github.event_name == 'merge_group' }}
+    permissions:
+      actions: write
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+
   quality-gate-merge:
     name: quality gate (merge)
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
@@ -1666,7 +1682,9 @@ jobs:
     concurrency:
       group: veryfront-rc-publication
       queue: max
-    if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.version-check.result == 'success' && needs.quality-gate-artifact.result == 'success' && needs.quality-gate-release.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.outputs.is_stable == 'false' }}
+    # Admission rejects a failed, cancelled or unjustifiably skipped correctness job here, before
+    # the production environment is requested; the first step repeats the check fail-closed.
+    if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.version-check.result == 'success' && needs.quality-gate-artifact.result == 'success' && needs.quality-gate-release.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.outputs.is_stable == 'false' && (needs.ci.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.ci.result == 'skipped')) && (needs.coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.coverage.result == 'skipped')) && (needs.tests.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests.result == 'skipped')) && (needs.tests-node.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node.result == 'skipped')) && (needs.tests-node-sandbox.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node-sandbox.result == 'skipped')) && (needs.tests-bun.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-bun.result == 'skipped')) && (needs.tests-binary-e2e.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-binary-e2e.result == 'skipped')) && (needs.tests-e2e-rsc-browser.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-e2e-rsc-browser.result == 'skipped')) && (needs.merged-coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.merged-coverage.result == 'skipped') || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')) }}
     needs: [
       ci,
       coverage,
@@ -1964,7 +1982,9 @@ jobs:
   # ============================================
 
   release:
-    if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.version-check.result == 'success' && needs.quality-gate-artifact.result == 'success' && needs.quality-gate-release.result == 'success' && needs.build-binaries.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' }}
+    # Admission rejects a failed, cancelled or unjustifiably skipped correctness job here, before
+    # the production environment is requested; the first step repeats the check fail-closed.
+    if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.version-check.result == 'success' && needs.quality-gate-artifact.result == 'success' && needs.quality-gate-release.result == 'success' && needs.build-binaries.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && (needs.ci.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.ci.result == 'skipped')) && (needs.coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.coverage.result == 'skipped')) && (needs.tests.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests.result == 'skipped')) && (needs.tests-node.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node.result == 'skipped')) && (needs.tests-node-sandbox.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node-sandbox.result == 'skipped')) && (needs.tests-bun.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-bun.result == 'skipped')) && (needs.tests-binary-e2e.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-binary-e2e.result == 'skipped')) && (needs.tests-e2e-rsc-browser.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-e2e-rsc-browser.result == 'skipped')) && (needs.merged-coverage.result == 'success' || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')) }}
     needs: [
       ci,
       coverage,
@@ -2740,7 +2760,10 @@ jobs:
       version-check,
     ]
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
-    environment: production
+    # Request release approval only when the selected publication succeeded and dispatch can
+    # follow; a failed, skipped or cancelled publisher reaches its warning and registry
+    # validation without waiting for approval. The dispatch steps require the same results.
+    environment: ${{ needs.publish-public-release.result == 'success' && ((needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success') || (needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success' && needs.registry-validation-rc.result == 'success')) && 'production' || '' }}
     timeout-minutes: 65
     outputs:
       # Set only when this run dispatched its release to the components.
