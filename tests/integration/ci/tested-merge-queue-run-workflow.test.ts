@@ -501,6 +501,8 @@ describe("tested merge-queue run workflow", () => {
       "cancel-after-source-coverage-connected-local",
       "cancel-after-coverage-node-executor",
       "cancel-after-coverage-integration-client",
+      "cancel-after-quality-gate-merge",
+      "cancel-after-quality-gate-artifact",
     ];
     const jobs = await readJobs();
     for (const name of observers) {

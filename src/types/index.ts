@@ -199,6 +199,12 @@ export interface RenderResult {
   headers?: Record<string, string>;
   /** Distinct cookies serialized as separate Set-Cookie response fields. */
   cookies?: ResponseCookie[];
+  /**
+   * True when page or layout data came from `getServerData`. Such a render
+   * reflects one request, so it is never stored in or served from the render
+   * cache, and its response is not marked cacheable.
+   */
+  serverData?: boolean;
 }
 
 export type {

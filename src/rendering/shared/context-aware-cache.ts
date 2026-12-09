@@ -310,7 +310,8 @@ export class ContextAwareCacheCoordinator {
     nonce?: string,
     cacheKeyKind: "route" | "alias" = isScopedOverride(cacheKeyOverride) ? "route" : "alias",
   ): Promise<void> {
-    if (!result || result.stream || this.destroyed) return;
+    // A getServerData render reflects one request and is never stored.
+    if (!result || result.stream || result.serverData || this.destroyed) return;
     // Scoped entries require store-level prefix deletion, including across
     // coordinators/restarts. An unsupported store remains usable for legacy keys.
     if (

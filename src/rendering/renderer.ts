@@ -238,6 +238,7 @@ interface CachedRenderData {
   headers?: RenderResult["headers"];
   cookies?: RenderResult["cookies"];
   stream?: RenderResult["stream"];
+  serverData?: boolean;
 }
 
 function getStreamAllReady(stream: RenderResult["stream"]): Promise<unknown> | null {
@@ -1009,9 +1010,12 @@ export class Renderer {
 
     if (
       isFollower &&
-      (cachedData.cookies?.length || Object.keys(cachedData.headers ?? {}).length > 0)
+      (cachedData.cookies?.length || Object.keys(cachedData.headers ?? {}).length > 0 ||
+        cachedData.serverData)
     ) {
-      logger.debug("Rerendering follower after response-metadata-bearing render", {
+      // Response metadata and getServerData output belong to the request that
+      // produced them, so a follower renders its own.
+      logger.debug("Rerendering follower after a request-specific render", {
         slug,
         projectId: ctx.projectId,
       });
@@ -1048,6 +1052,7 @@ export class Renderer {
       pageModule: cachedData.pageModule,
       ...(cachedData.headers ? { headers: cachedData.headers } : {}),
       ...(cachedData.cookies ? { cookies: cachedData.cookies } : {}),
+      ...(cachedData.serverData ? { serverData: true } : {}),
       stream: cachedData.stream ?? null,
     };
   }
@@ -1180,10 +1185,12 @@ export class Renderer {
         },
       );
 
+      // A getServerData render reflects one request: never store it.
       if (
         cacheKey !== null &&
         !result.cookies?.length &&
-        Object.keys(result.headers ?? {}).length === 0
+        Object.keys(result.headers ?? {}).length === 0 &&
+        !result.serverData
       ) {
         await this.cache.persistResult(
           result,
@@ -1217,6 +1224,7 @@ export class Renderer {
         pageModule: result.pageModule,
         ...(result.headers ? { headers: result.headers } : {}),
         ...(result.cookies ? { cookies: result.cookies } : {}),
+        ...(result.serverData ? { serverData: true } : {}),
         ...(cacheKey === null && result.stream ? { stream: result.stream } : {}),
       };
     } finally {

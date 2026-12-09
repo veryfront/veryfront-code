@@ -60,7 +60,7 @@ import type { LayoutOrchestrator } from "./layout.ts";
 import type { SSROrchestrator } from "./ssr-orchestrator.ts";
 import type { PageDataResponse, RenderOptions, RenderResult } from "./types.ts";
 import { DataFetcher, type FetchDataOptions } from "#veryfront/data/index.ts";
-import { selectDataFunctionFor } from "#veryfront/data/data-fetcher.ts";
+import { selectDataFunctionFor, selectsServerData } from "#veryfront/data/data-fetcher.ts";
 import {
   isDataIsolationEnabled,
   isSSRIsolationEnabled,
@@ -195,6 +195,8 @@ interface DataResolutionResult {
   layoutProps: Map<string, Record<string, unknown>>;
   headers?: Record<string, string>;
   cookies?: ResponseCookie[];
+  /** Some page or layout data came from `getServerData`. */
+  serverData?: boolean;
 }
 
 interface MdxMetadataResult {
@@ -213,6 +215,8 @@ interface FetchedDataResult {
   id: string;
   result: Awaited<ReturnType<RenderPipeline["dataFetcher"]["fetchData"]>> | null;
   error: Error | null;
+  /** The result came from `getServerData`. */
+  serverData?: boolean;
 }
 
 interface DataWorkerIdentity {
@@ -271,6 +275,11 @@ function throwRenderAttemptError(
   throw error;
 }
 
+/** `{ serverData: true }` when any data result came from `getServerData`. */
+function serverDataFlag(results: readonly FetchedDataResult[]): { serverData?: true } {
+  return results.some((result) => result.serverData === true) ? { serverData: true } : {};
+}
+
 function mergeRenderDataOptions(
   renderInputOptions: RenderOptions,
   dataFetchingProps: Record<string, unknown> | undefined,
@@ -292,6 +301,7 @@ function mergeScriptRenderResponse(
   pageBundleResult: Awaited<ReturnType<PageRenderer["preparePageBundles"]>>,
   responseHeaders: Record<string, string> | undefined,
   responseCookies: ResponseCookie[] | undefined,
+  serverData: boolean,
 ): RenderResult {
   const scriptResponseMetadata = mergeDataResponseMetadata([
     {
@@ -307,7 +317,11 @@ function mergeScriptRenderResponse(
       ...(responseCookies ? { cookies: responseCookies } : {}),
     },
   ]);
-  return { ...pageBundleResult.scriptResult!, ...scriptResponseMetadata };
+  return {
+    ...pageBundleResult.scriptResult!,
+    ...scriptResponseMetadata,
+    ...(serverData ? { serverData: true } : {}),
+  };
 }
 
 type CriticalModuleFailure = {
@@ -767,7 +781,13 @@ export class RenderPipeline {
         pageProps,
         layoutProps,
       );
-      return { params, pageProps, layoutProps, ...responseMetadata };
+      return {
+        params,
+        pageProps,
+        layoutProps,
+        ...responseMetadata,
+        ...serverDataFlag(dataResults),
+      };
     }
 
     const loadedModules = await profilePhase(
@@ -823,7 +843,12 @@ export class RenderPipeline {
                         this.config.mode,
                         fetchOptions,
                       );
-                    return { ...job, result, error: null as Error | null };
+                    return {
+                      ...job,
+                      result,
+                      error: null as Error | null,
+                      serverData: selectsServerData(job.mod as PageWithData, this.config.mode),
+                    };
                   } catch (error) {
                     return { ...job, result: null, error: error as Error };
                   }
@@ -843,7 +868,7 @@ export class RenderPipeline {
       layoutProps,
     );
 
-    return { params, pageProps, layoutProps, ...responseMetadata };
+    return { params, pageProps, layoutProps, ...responseMetadata, ...serverDataFlag(dataResults) };
   }
 
   /**
@@ -892,7 +917,13 @@ export class RenderPipeline {
                   },
                 );
                 if (fetcher === "none") continue;
-                results.push({ type: job.type, id: job.id, result, error: null });
+                results.push({
+                  type: job.type,
+                  id: job.id,
+                  result,
+                  error: null,
+                  serverData: fetcher === "server",
+                });
               } catch (error) {
                 results.push({ type: job.type, id: job.id, result: null, error: error as Error });
                 // A failed module decides the render; later modules would
@@ -1076,6 +1107,7 @@ export class RenderPipeline {
     );
     let responseHeaders: Record<string, string> | undefined;
     let responseCookies: ResponseCookie[] | undefined;
+    let serverData = false;
 
     try {
       const skipLayouts = isDotPath({
@@ -1142,6 +1174,7 @@ export class RenderPipeline {
         layoutDataMap = internalPreResolvedData.layoutProps;
         responseHeaders = internalPreResolvedData.headers;
         responseCookies = internalPreResolvedData.cookies;
+        serverData = internalPreResolvedData.serverData === true;
       } else if (options?.url && (options.request || options.staticDataOnly)) {
         await profilePhase(
           "render.data_fetching",
@@ -1163,6 +1196,7 @@ export class RenderPipeline {
                   layoutDataMap = dataResolution.layoutProps;
                   responseHeaders = dataResolution.headers;
                   responseCookies = dataResolution.cookies;
+                  serverData = dataResolution.serverData === true;
                 } catch (error) {
                   if (error instanceof VeryfrontError) throw error;
 
@@ -1231,6 +1265,7 @@ export class RenderPipeline {
           nonce: mergedOptions.nonce,
           headers: responseHeaders,
           cookies: responseCookies,
+          serverData,
         });
         timing.total = Math.round(performance.now() - pipelineStartTime);
         renderPipelineLog.debug("Complete (project worker)", { slug, timing });
@@ -1257,7 +1292,12 @@ export class RenderPipeline {
 
       throwIfAborted(options?.abortSignal);
       if (pageBundleResult.scriptResult) {
-        return mergeScriptRenderResponse(pageBundleResult, responseHeaders, responseCookies);
+        return mergeScriptRenderResponse(
+          pageBundleResult,
+          responseHeaders,
+          responseCookies,
+          serverData,
+        );
       }
 
       if (!pageBundleResult.pageElement || !pageBundleResult.pageBundle) {
@@ -1405,6 +1445,7 @@ export class RenderPipeline {
         nonce: renderOptions.nonce,
         headers: responseHeaders,
         cookies: responseCookies,
+        serverData,
       });
 
       timing.total = Math.round(performance.now() - pipelineStartTime);
@@ -1712,6 +1753,7 @@ export class RenderPipeline {
       css,
       cssAction,
       cssError,
+      ...(dataResolution.serverData ? { serverData: true } : {}),
     };
   }
 
