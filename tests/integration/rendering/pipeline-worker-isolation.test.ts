@@ -85,6 +85,18 @@ function resolveData(
   );
 }
 
+/** Resolves a page's data inside one production release cache context. */
+function releaseResolver(
+  pipeline: RenderPipeline,
+  pagePath: string,
+): () => Promise<DataResolution> {
+  return () =>
+    runWithCacheKeyContext(
+      { projectId: "project-a", mode: "production", versionId: "rel_1" },
+      () => resolveData(pipeline, pagePath, ""),
+    );
+}
+
 async function writeProject(
   name: string,
   pageSource: string,
@@ -396,12 +408,7 @@ export default function Page() {
 }
 `,
     );
-    const pipeline = createPipeline(projectDir, "project-a");
-    const resolveCached = () =>
-      runWithCacheKeyContext(
-        { projectId: "project-a", mode: "production", versionId: "rel_1" },
-        () => resolveData(pipeline, pagePath, ""),
-      );
+    const resolveCached = releaseResolver(createPipeline(projectDir, "project-a"), pagePath);
 
     const first = await resolveCached();
     const second = await resolveCached();
@@ -427,12 +434,7 @@ export default function Page() {
 }
 `,
     );
-    const pipeline = createPipeline(projectDir, "project-a");
-    const resolveCached = () =>
-      runWithCacheKeyContext(
-        { projectId: "project-a", mode: "production", versionId: "rel_1" },
-        () => resolveData(pipeline, pagePath, ""),
-      );
+    const resolveCached = releaseResolver(createPipeline(projectDir, "project-a"), pagePath);
 
     const first = await resolveCached();
     const second = await resolveCached();
