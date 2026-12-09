@@ -275,7 +275,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     : undefined;
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
-  const approval = snapshotToolApprovalPolicy(config.approval, id);
+  const approval = snapshotToolApprovalPolicy(config.approval, id, inputSchemaJson);
   const output = approval
     ? withToolApprovalRefusalOutput(outputSchema as Schema<TOutput> | undefined, outputSchemaJson)
     : {

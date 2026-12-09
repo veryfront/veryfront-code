@@ -360,3 +360,37 @@ it("request cancellation also stops the host gate while its progress acknowledge
     await assertRejects(() => waiting);
   }
 });
+
+it("project approval delivers the tool's approval summary to the host gate", async () => {
+  const f = fixture();
+  const summary = "Transfer {amount} to {recipient}";
+  const call = f.receiver.forCall("project-transfer", {
+    toolCallId: "call-1",
+    publishDataEvent: async (event) => {
+      await handleProjectToolApproval(event, {
+        toolName: "project-transfer",
+        toolCallId: "call-1",
+        channel: {
+          request: async (operation, value, options) => {
+            const context = {
+              ...operationContext(),
+              ...(options?.signal ? { signal: options.signal } : {}),
+            };
+            return await (operation === PROJECT_TOOL_APPROVAL_REQUEST
+              ? f.read(value, context)
+              : f.reply(value, context));
+          },
+        },
+        gate: (input) => {
+          assertEquals(input.policy, { summary });
+          return Promise.resolve(approved);
+        },
+      });
+    },
+  });
+  try {
+    assertEquals(await call.gate({ ...request, policy: { summary } }), approved);
+  } finally {
+    call.close();
+  }
+});
