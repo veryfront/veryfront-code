@@ -251,6 +251,25 @@ function grantableArguments(
   }
 }
 
+/** Marks an invalid approval policy, so tool creation rethrows it instead of skipping the tool. */
+class InvalidHostToolApproval extends Error {
+  override readonly cause: unknown;
+  constructor(cause: unknown) {
+    super("Invalid host tool approval policy");
+    this.cause = cause;
+  }
+}
+
+function snapshotHostToolApproval(
+  ...args: Parameters<typeof snapshotToolApprovalPolicy>
+): ReturnType<typeof snapshotToolApprovalPolicy> {
+  try {
+    return snapshotToolApprovalPolicy(...args);
+  } catch (error) {
+    throw new InvalidHostToolApproval(error);
+  }
+}
+
 /** Create tools from host definitions. */
 export function createToolsFromHostDefinitions(
   definitions: HostToolSet,
@@ -288,8 +307,6 @@ export function createToolsFromHostDefinitions(
         normalizeExecutionContext(toolName, context, options),
       ]);
 
-    // An invalid approval policy is a definition error, never a reason to drop the gate quietly.
-    let validatingApproval = false;
     try {
       let materializedTool: Tool | undefined;
       if (definition.inputSchemaJson) {
@@ -328,11 +345,9 @@ export function createToolsFromHostDefinitions(
           materializedTool.outputSchemaJson = outputSchemaJson;
         }
       }
-      validatingApproval = true;
       const approval = materializedTool
-        ? snapshotToolApprovalPolicy(declaredApproval, toolName, materializedTool.inputSchemaJson)
+        ? snapshotHostToolApproval(declaredApproval, toolName, materializedTool.inputSchemaJson)
         : undefined;
-      validatingApproval = false;
       if (materializedTool && approval) {
         // The materialized tool stays gated, and a later alias of it asks under the outer name.
         defineOwnDataProperty(materializedTool, "approval", approval, {
@@ -408,7 +423,8 @@ export function createToolsFromHostDefinitions(
         );
       }
     } catch (error) {
-      if (validatingApproval) throw error;
+      // An invalid approval policy is a definition error, never a reason to drop the gate quietly.
+      if (error instanceof InvalidHostToolApproval) throw error.cause;
       agentLogger.warn("Skipping host tool: schema conversion failed", {
         toolName,
         errorName: error instanceof Error ? error.name : typeof error,
