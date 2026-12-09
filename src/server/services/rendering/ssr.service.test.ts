@@ -1512,6 +1512,51 @@ describe("server/services/rendering/ssr.service", () => {
         assertEquals(result.html?.includes("Service Temporarily Unavailable"), true);
       });
 
+      it("logs why it refused a render with 503, without project data", async () => {
+        const entries: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+        try {
+          const adapter = createMockRendererAdapter({
+            renderPage: () => {
+              throw SERVICE_OVERLOADED.create({
+                detail: "Hosted configuration evaluation is temporarily unavailable",
+                context: {
+                  configFile: "/private/project/veryfront.config.ts",
+                  code: "evaluator-unavailable",
+                  phase: "worker",
+                  reason: "worker-unavailable",
+                  retryable: true,
+                },
+              });
+            },
+          });
+          const service = new SSRService({ rendererProvider: createMockRendererProvider(adapter) });
+
+          const result = await service.renderPage(makeCtx(), makeRenderOptions());
+
+          assertEquals(result.status, 503);
+          const refusals = entries.filter((entry) =>
+            entry.message === "SSR refused render: service unavailable"
+          );
+          assertEquals(refusals.length, 1);
+          assertEquals(refusals[0]?.level, "warn");
+          assertEquals(refusals[0]?.context?.errorSlug, "service-overloaded");
+          assertEquals(
+            refusals[0]?.context?.detail,
+            "Hosted configuration evaluation is temporarily unavailable",
+          );
+          assertEquals(refusals[0]?.context?.configEvaluation, {
+            code: "evaluator-unavailable",
+            phase: "worker",
+            reason: "worker-unavailable",
+            retryable: true,
+          });
+          assertEquals(JSON.stringify(refusals[0]).includes("/private/project"), false);
+        } finally {
+          unsubscribe();
+        }
+      });
+
       it("returns runtime error overlay in dev mode", async () => {
         const adapter = createMockRendererAdapter({
           renderPage: () => {
