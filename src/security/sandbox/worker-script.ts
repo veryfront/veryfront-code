@@ -31,6 +31,7 @@ import type {
   SerializedPagesContext,
   SerializedRequest,
   SerializedResponse,
+  WorkerAgentHandoffResponse,
   WorkerDataResultResponse,
   WorkerErrorResponse,
   WorkerPreparedModuleCapacityResponse,
@@ -103,6 +104,11 @@ import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-ren
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import {
+  enableHostAgentHandoff,
+  type HostAgentHandoff,
+  takeHostAgentHandoff,
+} from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 
 type InitializeEgressMessage = {
   type: "initialize-egress";
@@ -177,6 +183,11 @@ const readableStreamGetReader = ReadableStream.prototype.getReader;
 const readableStreamReaderCancel = ReadableStreamDefaultReader.prototype.cancel;
 const readableStreamReaderRead = ReadableStreamDefaultReader.prototype.read;
 const readableStreamReaderReleaseLock = ReadableStreamDefaultReader.prototype.releaseLock;
+const requestUrlGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
+const requestMethodGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
+const requestHeadersGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
+const requestBodyGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get;
+const headersForEach = Headers.prototype.forEach;
 const arrayPush = Array.prototype.push;
 const mapDelete = Map.prototype.delete;
 const mapGet = Map.prototype.get;
@@ -2809,7 +2820,102 @@ function runWithWorkerSourceIntegrationPolicy<T>(
   return runWithExactSourceIntegrationPolicy(policy, fn);
 }
 
-async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<SerializedResponse> {
+/** An agent request the route handed back to the host, ready to post. */
+type SerializedAgentHandoff = Pick<
+  WorkerAgentHandoffResponse,
+  "agentId" | "request" | "context"
+>;
+
+/** What a route invocation produced: a response, or an agent handoff. */
+type RouteOutcome =
+  | { kind: "response"; response: SerializedResponse }
+  | { kind: "handoff"; handoff: SerializedAgentHandoff };
+
+async function readHandoffRequestBody(
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> {
+  const reader = apply(readableStreamGetReader, stream, []) as ReadableStreamDefaultReader<
+    Uint8Array
+  >;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const result = await apply(readableStreamReaderRead, reader, []) as ReadableStreamReadResult<
+        Uint8Array
+      >;
+      if (result.done) break;
+      const chunk = copyUint8Array(result.value, "agent handoff body", MAX_WORKER_BODY_BYTES);
+      total += byteLengthOf(chunk);
+      if (total > MAX_WORKER_BODY_BYTES) {
+        throw new NativeError("Agent request body exceeds the worker limit");
+      }
+      apply(arrayPush, chunks, [chunk]);
+    }
+  } catch (error) {
+    try {
+      await apply(readableStreamReaderCancel, reader, [error]);
+    } catch (cancelError) {
+      // The read failure is the outcome; a failed cancel adds nothing to it.
+      void cancelError;
+    }
+    throw error;
+  } finally {
+    apply(readableStreamReaderReleaseLock, reader, []);
+  }
+
+  const body = new NativeUint8Array(total);
+  let offset = 0;
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index]!;
+    apply(setBytes, body, [chunk, offset]);
+    offset += byteLengthOf(chunk);
+  }
+  return body;
+}
+
+async function serializeAgentHandoff(
+  handoff: HostAgentHandoff,
+): Promise<SerializedAgentHandoff> {
+  if (
+    !requestUrlGetter || !requestMethodGetter || !requestHeadersGetter || !requestBodyGetter
+  ) {
+    throw new NativeError("Request accessors are unavailable");
+  }
+  const request = handoff.request;
+  const headers: [string, string][] = [];
+  apply(headersForEach, apply(requestHeadersGetter, request, []), [
+    (value: string, name: string) => {
+      apply(arrayPush, headers, [[name, value]]);
+    },
+  ]);
+  const stream = apply(requestBodyGetter, request, []) as ReadableStream<Uint8Array> | null;
+  return {
+    agentId: handoff.agentId,
+    request: {
+      url: apply(requestUrlGetter, request, []) as string,
+      method: apply(requestMethodGetter, request, []) as string,
+      headers,
+      body: stream === null ? null : await readHandoffRequestBody(stream),
+    },
+    ...(handoff.context === undefined ? {} : { context: handoff.context }),
+  };
+}
+
+/**
+ * Serialize what a route returned. The AG-UI handler's placeholder for an
+ * agent this worker cannot resolve becomes a handoff to the host instead.
+ */
+async function settleRouteResponse(
+  response: unknown,
+  requestMethod: string,
+): Promise<RouteOutcome> {
+  const handoff = takeHostAgentHandoff(response);
+  if (handoff) return { kind: "handoff", handoff: await serializeAgentHandoff(handoff) };
+  return { kind: "response", response: await serializeResponse(response, requestMethod) };
+}
+
+async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<RouteOutcome> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
@@ -2833,10 +2939,13 @@ async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<SerializedRe
         | undefined;
 
       if (!handlerFn) {
-        return serializeResponse(
-          createAppRouteMethodNotAllowed(mod),
-          req.method,
-        );
+        return {
+          kind: "response",
+          response: await serializeResponse(
+            createAppRouteMethodNotAllowed(mod),
+            req.method,
+          ),
+        };
       }
 
       const pendingResponse = handlerFn(deserializeRequest(req.request), {
@@ -2848,7 +2957,7 @@ async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<SerializedRe
       const response = isTrustedRouteResponsePromise(pendingResponse)
         ? await pendingResponse
         : pendingResponse;
-      return serializeResponse(response, req.method);
+      return await settleRouteResponse(response, req.method);
     },
   );
 }
@@ -2974,7 +3083,7 @@ async function handleFetchData(
   );
 }
 
-async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<SerializedResponse> {
+async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<RouteOutcome> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
@@ -2990,10 +3099,13 @@ async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<Serializ
         | undefined;
 
       if (!handlerFn) {
-        return serializeResponse(
-          createPagesRouteMethodNotAllowed(mod),
-          req.method,
-        );
+        return {
+          kind: "response",
+          response: await serializeResponse(
+            createPagesRouteMethodNotAllowed(mod),
+            req.method,
+          ),
+        };
       }
 
       const { request, params, cookies } = deserializePagesRequest(req.context);
@@ -3057,7 +3169,7 @@ async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<Serializ
       const response = isTrustedRouteResponsePromise(pendingResponse)
         ? await pendingResponse
         : pendingResponse;
-      return serializeResponse(response, req.method);
+      return await settleRouteResponse(response, req.method);
     },
   );
 }
@@ -3591,12 +3703,23 @@ async function processWorkerRequest(
       request.type === "execute-app-route"
         ? handleAppRoute(request)
         : handlePagesRoute(request as ExecutePagesRouteRequest);
-    const serializedResponse = await (recorder ? recorder.run(executeRoute) : executeRoute());
+    const outcome = await (recorder ? recorder.run(executeRoute) : executeRoute());
+
+    if (outcome.kind === "handoff") {
+      const handoff: WorkerAgentHandoffResponse = {
+        type: "agent-handoff",
+        id: request.id,
+        ...outcome.handoff,
+        traceRecords: recorder?.finish(),
+      };
+      sendControlMessage(handoff);
+      return;
+    }
 
     const result: WorkerResultResponse = {
       type: "result",
       id: request.id,
-      response: serializedResponse,
+      response: outcome.response,
       traceRecords: recorder?.finish(),
     };
     sendControlMessage(result);
@@ -4055,6 +4178,8 @@ function handleWorkerBootstrapMessage(
   ]);
 
   installWorkerEgressGuard(options);
+  // Agents live in the host realm; this worker hands their requests back.
+  enableHostAgentHandoff();
   egressInitialized = true;
 }
 

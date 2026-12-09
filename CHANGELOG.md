@@ -6,6 +6,16 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: isolated API routes serve agents by id
+
+With `WORKER_ISOLATION_API=1`, a route such as `createAgUiHandler("assistant")`
+answered `404` because the project worker has no agent registry. The worker now
+hands the request to the host, which runs the project's agent and streams the
+response. Before you enable API isolation, check routes that pass
+`beforeStream`, `onComplete` or `runtimeRestrictions`, accept injected tools
+with a `sessionManager`, or build a `context` that is not plain data. An
+isolated route answers `501` (or `500` for such a `context`) for those.
+
 ### Changed: API route builds run in workers with a per-project budget
 
 Veryfront now validates an API route's modules in a worker, so a large route no

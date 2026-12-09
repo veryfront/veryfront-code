@@ -1,0 +1,76 @@
+/**
+ * Hand an AG-UI agent request from a project API worker back to its host.
+ *
+ * The host discovers a project's agents and registers them in its own realm,
+ * next to their tools, model credentials and per-request inference admission.
+ * A project API worker runs the route module but has no agent registry, so
+ * `createAgUiHandler(agentId)` cannot resolve the agent there. Inside an API
+ * worker it returns a placeholder response tagged with a handoff instead. The
+ * worker reports the handoff in place of the placeholder, and the host runs
+ * the agent for the same request in that request's project scope, streaming
+ * the AG-UI response from the host.
+ *
+ * Only the worker script enables handoff. Everywhere else, and whenever a
+ * route reads or wraps the placeholder instead of returning it, the
+ * placeholder is an ordinary 404 "Agent not found" response.
+ *
+ * @module agent/ag-ui/host-agent-handoff
+ */
+
+const apply = Reflect.apply;
+const NativeWeakMap = WeakMap;
+const weakMapGet = WeakMap.prototype.get;
+const weakMapSet = WeakMap.prototype.set;
+const weakMapDelete = WeakMap.prototype.delete;
+const objectFreeze = Object.freeze;
+const createJsonResponse = Response.json.bind(Response);
+
+/** An agent request the host must run on behalf of a project API worker. */
+export interface HostAgentHandoff {
+  readonly agentId: string;
+  /** The request the route passed to the AG-UI handler, body unread. */
+  readonly request: Request;
+  /** Handler context, resolved in the worker before the handoff. */
+  readonly context?: Record<string, unknown>;
+}
+
+let handoffEnabled = false;
+const handoffs = new NativeWeakMap<object, HostAgentHandoff>();
+
+/** Enable handoff for this realm. Only the project worker script calls this. */
+export function enableHostAgentHandoff(): void {
+  handoffEnabled = true;
+}
+
+/** Whether an unresolved agent id should be handed to the host. */
+export function isHostAgentHandoffEnabled(): boolean {
+  return handoffEnabled;
+}
+
+/**
+ * Create the placeholder response a route returns for a handed-off agent.
+ * Its status and body match the response for an unknown agent, so a route
+ * that does not return it unchanged sees the same result as before.
+ */
+export function createHostAgentHandoffResponse(handoff: HostAgentHandoff): Response {
+  const response = createJsonResponse({ error: "Agent not found" }, { status: 404 });
+  apply(weakMapSet, handoffs, [
+    response,
+    objectFreeze({
+      agentId: handoff.agentId,
+      request: handoff.request,
+      ...(handoff.context === undefined ? {} : { context: handoff.context }),
+    }),
+  ]);
+  return response;
+}
+
+/** Claim the handoff a route response carries, at most once. */
+export function takeHostAgentHandoff(value: unknown): HostAgentHandoff | undefined {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+    return undefined;
+  }
+  const handoff = apply(weakMapGet, handoffs, [value]) as HostAgentHandoff | undefined;
+  if (handoff) apply(weakMapDelete, handoffs, [value]);
+  return handoff;
+}
