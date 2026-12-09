@@ -176,8 +176,11 @@ export interface ProjectKnowledgeLookupItem {
   path: string;
   matched_fields: string[];
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
-  /** Document text around the best match, present when the query matched the document text. */
-  passages?: { text: string }[];
+  /**
+   * Document text around the best match, present when the query matched the document text. `page` is the page the
+   * passage starts on, present for paged documents such as ingested PDFs.
+   */
+  passages?: { text: string; page?: number }[];
   content?: string;
 }
 
@@ -1420,7 +1423,7 @@ export function createSearchKnowledgeTool(
     description: description ??
       (frameworkSearch
         ? "Search authorized knowledge by path and frontmatter, and in Veryfront Cloud by document text. " +
-          "A document-text match returns the matching passage. Use the opaque next cursor to continue."
+          "A document-text match returns the matching passage and, for a paged document, its page. Use the opaque next cursor to continue."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
     inputSchema: frameworkSearch
       ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
