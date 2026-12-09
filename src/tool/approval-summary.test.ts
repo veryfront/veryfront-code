@@ -114,6 +114,11 @@ describe("tool approval summary", () => {
       fillToolApprovalSummary("{n} {m} {k}", { n: 1e21, m: 1e-7, k: -1.5e-7 }),
       "1000000000000000000000 0.0000001 -0.00000015",
     );
+    assertEquals(
+      fillToolApprovalSummary("Transfer {n} USD to {to}", { n: 1e300, to: "Acme Ltd" }),
+      "Transfer 1e+300 USD to Acme Ltd",
+    );
+    assertEquals(fillToolApprovalSummary("{n}", { n: -1e-300 }), "-1e-300");
     assertEquals(fillToolApprovalSummary("Pay {n}", { n: Number.NaN }), undefined);
     assertEquals(fillToolApprovalSummary("Pay {n}", { n: Infinity }), undefined);
   });

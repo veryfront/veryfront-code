@@ -135,7 +135,10 @@ export function snapshotToolApprovalSummary(
   return value;
 }
 
-/** A number as written in full, never in exponent form: 1e21 reads 1000000000000000000000. */
+/**
+ * A number as written in full (1e21 reads 1000000000000000000000), or in exponent form when the full
+ * form would pass the per-argument limit: a cut number would misstate the amount.
+ */
 function numberText(value: number): string | undefined {
   if (!isFiniteNumber(value)) return undefined;
   const text = NativeString(value);
@@ -150,6 +153,7 @@ function numberText(value: number): string | undefined {
   const full = exponent < 0
     ? "0." + zeros(-exponent - 1) + digits
     : digits + zeros(exponent - (digits.length - 1));
+  if (full.length + (negative ? 1 : 0) > MAX_TOOL_APPROVAL_ARGUMENT_LENGTH) return text;
   return negative ? "-" + full : full;
 }
 
