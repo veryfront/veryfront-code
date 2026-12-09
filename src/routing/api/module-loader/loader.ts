@@ -1771,6 +1771,10 @@ function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
         if (!PROJECT_SOURCE_NAMESPACES.has(args.namespace) || resolved.has(args.path)) {
           return undefined;
         }
+        // A JSON import (`@/labels.json` with `{ type: "json" }`) keeps the
+        // JSON loader it had before: a JavaScript placeholder would not match
+        // its import attributes. JSON has no imports of its own to defer.
+        if (args.path.endsWith(".json")) return undefined;
         return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
       });
       // CommonJS, so a named import keeps a reference to the placeholder that
@@ -2341,14 +2345,15 @@ function buildTranspiledModuleSource(options: {
     workerRender = false,
     renderStylesheets = [],
   } = options;
-  // A hosted project's router names its modules relative to the project
-  // ("app/page.tsx"). The bundler resolves a relative entry `sourcefile`
-  // against the entry's `resolveDir`, so the entry would claim to live at
-  // "app/app/page.tsx" and its relative imports would resolve one directory
-  // too deep. Every path the build sees is absolute from here on.
-  const modulePath = pathHelper.resolve(projectDir, options.modulePath);
+  // The bundler resolves a relative entry `sourcefile` against the entry's
+  // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
+  // live at "app/app/page.tsx" and its relative imports would resolve one
+  // directory too deep. Every path the build sees is absolute from here on,
+  // resolved from the working directory as validateModulePath() and the
+  // source reader resolve it, not from the project directory.
+  const modulePath = pathHelper.resolve(options.modulePath);
   const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
-    pathHelper.resolve(projectDir, layoutPath)
+    pathHelper.resolve(layoutPath)
   );
   return withSpan(
     "api.buildTranspiledModuleSource",

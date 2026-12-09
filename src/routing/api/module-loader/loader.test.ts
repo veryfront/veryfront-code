@@ -5831,6 +5831,28 @@ export default function Page() {
     );
   });
 
+  // A module path is relative to the working directory, as validateModulePath()
+  // reads it, even when the project is a folder below it.
+  it("resolves a module path relative to the working directory, not the project", async () => {
+    const projectDir = join(cwd(), "site");
+    const adapter = createMockAdapter();
+    adapter.fs.files.set(
+      join(projectDir, "app", "page.tsx"),
+      `export function getServerData() {
+  return { props: { marker: "cwd-relative-module-path" } };
+}
+`,
+    );
+
+    const prepared = await prepareDataModule({
+      projectDir,
+      modulePath: join("site", "app", "page.tsx"),
+      adapter,
+    });
+
+    assertStringIncludes(prepared.source, "cwd-relative-module-path");
+  });
+
   /** A hosted project: its adapter serves these files under the working directory. */
   function hostedProject(files: Record<string, string>) {
     const projectDir = cwd();
@@ -5873,6 +5895,45 @@ export function getServerData() {
     assertStringIncludes(prepared.source, "chat-page-data");
     assertEquals(prepared.source.includes("react-markdown"), false);
     assertEquals(prepared.source.includes("veryfront/chat"), false);
+  });
+
+  it("keeps a JSON import its data function uses through a project alias", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+import labels from "@/labels.json" with { type: "json" };
+export function getServerData() {
+  return { props: { title: labels.title } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "labels.json": `{ "title": "json-alias-import" }\n`,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "json-alias-import");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
+
+  it("keeps a JSON import its data function uses through an import-map key", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "deno.json": `{ "imports": { "@data/": "./data/" } }\n`,
+        "app/page.tsx": `${CHAT_PAGE}
+import labels from "@data/labels.json" with { type: "json" };
+export function getServerData() {
+  return { props: { title: labels.title } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "data/labels.json": `{ "title": "json-import-map-import" }\n`,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "json-import-map-import");
+    assertEquals(prepared.source.includes("react-markdown"), false);
   });
 
   it("builds a page that exports no data function", async () => {
