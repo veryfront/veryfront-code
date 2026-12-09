@@ -17,6 +17,7 @@ import {
 import type { HandlerContext } from "../../types.ts";
 import { ensurePreviewSourceSnapshotFresh } from "../source-snapshot-freshness.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
+import { evictWorkerScopeIfPresent } from "#veryfront/security/sandbox/worker-pool.ts";
 
 const logger = serverLogger.component("reset-api-handler");
 
@@ -184,7 +185,54 @@ async function resolveSharedApiWorkerScope(ctx: HandlerContext): Promise<string 
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material)),
   );
-  return `api-shared:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const scopeId = `api-shared:${
+    Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  }`;
+  rememberSharedApiWorkerScope(scopeId, ctx);
+  return scopeId;
+}
+
+/** Who a shared worker scope belongs to, so a reset can find it. */
+interface SharedApiWorkerScopeOwner {
+  projectDir: string;
+  projectSlug: string | undefined;
+}
+
+/**
+ * Most shared scopes remembered for resets. Past this, the least recently used
+ * scope's workers are retired, as a reset would, so the map stays bounded.
+ */
+const MAX_SHARED_API_WORKER_SCOPES = 1024;
+
+/**
+ * Shared worker scopes in use, least recently used first. No handler owns a
+ * shared scope, so a reset is what retires its workers; without this the
+ * project's warm worker would outlive every reset.
+ */
+const sharedApiWorkerScopes = new Map<string, SharedApiWorkerScopeOwner>();
+
+function rememberSharedApiWorkerScope(scopeId: string, ctx: HandlerContext): void {
+  sharedApiWorkerScopes.delete(scopeId);
+  sharedApiWorkerScopes.set(scopeId, {
+    projectDir: ctx.projectDir,
+    projectSlug: ctx.projectSlug,
+  });
+  if (sharedApiWorkerScopes.size <= MAX_SHARED_API_WORKER_SCOPES) return;
+  const oldest = sharedApiWorkerScopes.keys().next().value;
+  if (oldest === undefined) return;
+  sharedApiWorkerScopes.delete(oldest);
+  evictWorkerScopeIfPresent(oldest);
+}
+
+/** Retire the workers of every shared scope whose owner matches. */
+function evictSharedApiWorkerScopes(
+  matches: (owner: SharedApiWorkerScopeOwner) => boolean,
+): void {
+  for (const [scopeId, owner] of sharedApiWorkerScopes) {
+    if (!matches(owner)) continue;
+    sharedApiWorkerScopes.delete(scopeId);
+    evictWorkerScopeIfPresent(scopeId);
+  }
 }
 
 /** Whose worker scope a handler uses: its own, or its project context's. */
@@ -314,12 +362,14 @@ export async function resetApiHandler(projectDir?: string): Promise<void> {
   if (projectDir) {
     const cached = cache.get(projectDir);
     cache.delete(projectDir);
+    evictSharedApiWorkerScopes((owner) => owner.projectDir === projectDir);
     await destroyHandler(cached);
     return;
   }
 
   const handlers = Array.from(cache.values());
   cache.clear();
+  evictSharedApiWorkerScopes(() => true);
   await Promise.all(handlers.map(destroyHandler));
 }
 
@@ -345,5 +395,6 @@ export async function resetApiHandlerForProject(
     }
   }
 
+  evictSharedApiWorkerScopes((owner) => owner.projectSlug === projectSlug);
   await Promise.all(toDestroy.map(destroyHandler));
 }

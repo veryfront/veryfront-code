@@ -488,6 +488,97 @@ describe("server/handlers/request/api/pages-api-handler", () => {
       },
     );
 
+    for (
+      const [name, reset] of [
+        ["resetApiHandler()", () => resetApiHandler()],
+        ["resetApiHandler(projectDir)", () => resetApiHandler("/project-dir")],
+        ["resetApiHandlerForProject(slug)", () => resetApiHandlerForProject("my-project")],
+      ] as const
+    ) {
+      it(`retires the warm shared project worker on ${name}`, { ignore: !isDeno }, async () => {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set(
+          "/project-dir/pages/api/ping.ts",
+          "export function GET() { return new Response('discovery-only'); }",
+        );
+        const module = await preparedModule(
+          "export function GET() { return new Response('pong'); }",
+        );
+        __injectApiRouteDepsForTests({
+          loadHandlerModule: () => {
+            throw new Error("isolated route reached host import");
+          },
+          prepareHandlerModule: () => Promise.resolve(module),
+        });
+        const ctx: HandlerContext = {
+          ...createHandlerContext({ adapter, projectSlug: "my-project", mode: "preview" }),
+          allowHostProjectCodeExecution: false,
+          isLocalProject: false,
+        };
+        const response = await runWithExactSourceIntegrationPolicy(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+          () =>
+            withApiHandler(
+              ctx,
+              (handler) => handler.handle(new Request("http://localhost/api/ping"), ctx),
+            ),
+        );
+        assertEquals(await response?.text(), "pong");
+        assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 1);
+
+        await reset();
+
+        // A reset drops the project's API runtime, including the worker its
+        // uncached handlers share; nothing else would ever stop that worker.
+        assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 0);
+      });
+    }
+
+    it("leaves other projects' shared workers running on a project reset", {
+      ignore: !isDeno,
+    }, async () => {
+      const module = await preparedModule(
+        "export function GET() { return new Response('pong'); }",
+      );
+      __injectApiRouteDepsForTests({
+        loadHandlerModule: () => {
+          throw new Error("isolated route reached host import");
+        },
+        prepareHandlerModule: () => Promise.resolve(module),
+      });
+      for (const slug of ["project-a", "project-b"]) {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set(
+          "/shared-base/pages/api/ping.ts",
+          "export function GET() { return new Response('discovery-only'); }",
+        );
+        const ctx: HandlerContext = {
+          ...createHandlerContext({
+            adapter,
+            projectSlug: slug,
+            projectDir: "/shared-base",
+            mode: "preview",
+          }),
+          allowHostProjectCodeExecution: false,
+          isLocalProject: false,
+        };
+        const response = await runWithExactSourceIntegrationPolicy(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+          () =>
+            withApiHandler(
+              ctx,
+              (handler) => handler.handle(new Request("http://localhost/api/ping"), ctx),
+            ),
+        );
+        assertEquals(await response?.text(), "pong");
+      }
+      assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 2);
+
+      await resetApiHandlerForProject("project-a");
+
+      assertEquals(Object.keys(getWorkerPool().getStats().workers).length, 1);
+    });
+
     it("keeps projects that share a base directory on separate workers and budgets", {
       ignore: !isDeno,
     }, async () => {
