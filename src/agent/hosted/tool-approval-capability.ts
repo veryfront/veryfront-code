@@ -14,7 +14,11 @@ import {
   runWithToolCallOccurrences,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import {
+  createInputRequestApprovalGate,
+  toolCallRequestSha256,
+} from "#veryfront/tool/approval-input-request-gate.ts";
+import { recordApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
@@ -63,15 +67,30 @@ export function registerHostedToolApprovalCapability(
     // the session's idle timeout is not cut short.
     const release = holdRun(input.runId);
     const occurrence = getCurrentToolCallOccurrenceIdentity();
+    // An approved call's platform requests name the hash of the exact request that was approved.
+    const ask = async () => {
+      const decision = await gate(request, combined);
+      const approvedOccurrence = getCurrentToolCallOccurrenceIdentity();
+      if (
+        decision.approved && decision.outcome === "approved" && approvedOccurrence &&
+        approvedOccurrence.toolCallId === request.toolCallId
+      ) {
+        recordApprovedToolCallArguments(
+          approvedOccurrence.occurrenceId,
+          await toolCallRequestSha256(request.toolName, request.input),
+        );
+      }
+      return decision;
+    };
     if (!request.toolCallId || occurrence?.toolCallId === request.toolCallId) {
-      return gate(request, combined).finally(release);
+      return ask().finally(release);
     }
     // Metadata-only channel dispatch may have no local engine scope. Each admitted request
     // then gets a fresh host occurrence; a reused provider id cannot replay a previous approval.
     const call = { id: request.toolCallId };
     return runWithToolCallOccurrences(() => {
       introduceToolCallOccurrence(call);
-      return runWithToolCallOccurrenceDispatch(call, () => gate(request, combined));
+      return runWithToolCallOccurrenceDispatch(call, ask);
     }).finally(release);
   };
   capabilities.set(target, freeze({ runId: input.runId, gate: bound }));

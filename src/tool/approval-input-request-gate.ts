@@ -404,6 +404,14 @@ export function createInputRequestApprovalGate(
   };
 }
 
+/**
+ * The hex SHA-256 of a call's canonical request, `{ name, arguments }` with object keys sorted: the hash the
+ * platform stores with the call's approval and compares the call's platform requests against.
+ */
+export function toolCallRequestSha256(toolName: string, input: unknown): Promise<string> {
+  return computeHash(canonicalJson({ name: toolName, arguments: input }));
+}
+
 function positiveMs(name: string, value: number | undefined, fallback: number): number {
   const ms = value ?? fallback;
   // Zero, negative or non-finite values would poll back to back or never wait at all.
