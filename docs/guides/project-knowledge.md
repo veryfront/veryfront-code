@@ -47,12 +47,16 @@ of 8 and a maximum of 12. It does not expose a model-controlled project or
 exact-document target. Use the public lookup helper below for exact document
 reads.
 
-Ordinary native hosted agent streams use a scoped search request bound to the
-verified run and its persisted knowledge scope. Each decoded response is limited
-to 256 KiB; authentication, schema, size, and cancellation errors fail the lookup
-without downloading a manifest. Custom selectors, shared-source agents, and
-other hosted ingress paths retain their existing manifest lookup behavior. Those
-paths do not yet have the same bounded hosted transfer.
+Native hosted agent streams use scoped search requests bound to the verified run
+and its persisted knowledge scope. Each decoded response is limited to 256 KiB;
+authentication, schema, size, and cancellation errors fail the lookup without
+downloading a manifest. Custom selectors also require the authorized exact-document
+API to preserve document lookup. Shared-source streams require separate execution
+and source credentials and the run-scoped knowledge API. Missing companions fail
+closed. Shared sources whose selectors cannot be read from their structured agent
+definition, or whose managed source registration has changed, are unsupported by
+that API. Other hosted ingress paths and public helpers retain their existing
+manifest lookup behavior and do not yet have the same bounded hosted transfer.
 
 The initial prompt does not include document bodies or the full file catalog.
 Search returns compact metadata pages. In Veryfront Cloud the search also

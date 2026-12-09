@@ -429,11 +429,16 @@ export async function verifyControlPlaneRequest(
                 verificationOptions,
                 pinnedKey,
               ))
-          ? await prepareHostedKnowledgeLookup(rawBody, {
-            projectId: claims.project_id,
-            projectReference: claims.aud,
-            runId: claims.sub,
-          }, readIngressCredential(req, INGRESS_API_TOKEN_HEADER))
+          ? await prepareHostedKnowledgeLookup(
+            rawBody,
+            {
+              projectId: claims.project_id,
+              projectReference: claims.aud,
+              runId: claims.sub,
+            },
+            readIngressCredential(req, INGRESS_API_TOKEN_HEADER),
+            headerSourceToken,
+          )
           : null,
         expiresAt: claims.exp,
       }),
