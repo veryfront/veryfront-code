@@ -386,7 +386,10 @@ jobs:
   tests:
     name: tests (integration)
     needs: [tested-run, tests-integration]
-    if: ${{ always() }}
+    # Like every job it summarizes, this one does not run on a fork pull request.
+    # A skipped required check reports as not run there; the merge-group run of
+    # an enqueued fork pull request runs every shard and this check fails closed.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:
@@ -1213,7 +1216,9 @@ jobs:
       - merged-coverage-gate
       - qlty-check
       - tested-run
-    if: ${{ always() && github.event_name != 'push' }}
+    # Skipped, not failed, on a fork pull request, where every dependency is
+    # skipped by the same guard. The merge-group run is the gate for fork code.
+    if: ${{ always() && github.event_name != 'push' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - name: Require merge correctness dependencies
         env:
@@ -1320,7 +1325,9 @@ jobs:
       - tests-npm-install-smoke
       - tests-runtime-critical-flow
       - tested-run
-    if: ${{ always() }}
+    # Skipped, not failed, on a fork pull request, where every dependency is
+    # skipped by the same guard. The merge-group run is the gate for fork code.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - name: Require canonical artifact compatibility
         env:
