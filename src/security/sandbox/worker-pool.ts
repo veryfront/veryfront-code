@@ -158,6 +158,16 @@ export interface WorkerPoolLimitConfig {
   memorySampleIntervalMs: number;
 }
 
+/** The per-project limits reported by {@link WorkerPool.getLimits}. */
+export type WorkerPoolProjectLimitKey =
+  | "maxWorkersPerProject"
+  | "maxActiveRequestsPerProject"
+  | "maxWorkerThreadsPerProject"
+  | "maxConcurrentRequestsPerWorker";
+
+/** The per-project limits a pool enforces. */
+export type WorkerPoolProjectLimits = Pick<WorkerPoolLimitConfig, WorkerPoolProjectLimitKey>;
+
 export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   Omit<WorkerPoolLimitConfig, "requestWallTimeMs" | "maxWorkerThreadsPerProject">
 > = Object.freeze({
@@ -1185,15 +1195,7 @@ export class WorkerPool {
   }
 
   /** The per-project limits in force, after defaults and clamping. */
-  getLimits(): Readonly<
-    Pick<
-      WorkerPoolLimitConfig,
-      | "maxWorkersPerProject"
-      | "maxActiveRequestsPerProject"
-      | "maxWorkerThreadsPerProject"
-      | "maxConcurrentRequestsPerWorker"
-    >
-  > {
+  getLimits(): Readonly<WorkerPoolProjectLimits> {
     return Object.freeze({
       maxWorkersPerProject: this.config.maxWorkersPerProject,
       maxActiveRequestsPerProject: this.config.maxActiveRequestsPerProject,

@@ -1047,7 +1047,7 @@ function executeAppRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
-  projectKey: string | undefined,
+  projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
 
@@ -1123,7 +1123,7 @@ function executePagesRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
-  projectKey: string | undefined,
+  projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
 
@@ -1375,8 +1375,8 @@ export function executeAppRoute(
         routeOptions.projectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
-        // Route options carry no project identity; the read roots stand in.
-        undefined,
+        // No project key: route options carry no project identity, so the
+        // pool counts the request by its read roots.
       );
     }
     return resolvePromise(
@@ -1457,8 +1457,8 @@ export function executePagesRoute(
         isolatedProjectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
-        // Route options carry no project identity; the read roots stand in.
-        undefined,
+        // No project key: route options carry no project identity, so the
+        // pool counts the request by its read roots.
       );
     }
     return resolvePromise(
