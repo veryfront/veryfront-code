@@ -3648,6 +3648,10 @@ function snapshotControlMessageId(value: unknown): string {
     : "";
 }
 
+function ignoreRequestFailure(): void {
+  // processWorkerRequest reports each request's failure to the host itself.
+}
+
 /**
  * Start one request. API, data and method-inspection requests run
  * concurrently: every piece of per-request state they use (env, identity,
@@ -3663,7 +3667,7 @@ function enqueueWorkerRequest(
   if (request.type !== "render-ssr") {
     // Project code may mutate Promise.prototype after its first import, so
     // invoke the captured intrinsic directly.
-    apply(promiseThen, processWorkerRequest(request), [undefined, () => {}]);
+    apply(promiseThen, processWorkerRequest(request), [undefined, ignoreRequestFailure]);
     return;
   }
   requestQueue = apply(promiseThen, requestQueue, [

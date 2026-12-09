@@ -304,8 +304,8 @@ interface QueuedAdmission {
 type ResolvedWorkerPoolConfig = Required<WorkerPoolConfig> & WorkerPoolLimitConfig;
 
 /** The error a cancelled request rejects with. */
-function ignoreSettlement(): undefined {
-  return undefined;
+function ignoreSettlement(): void {
+  // Only that the promise settled matters, not how.
 }
 
 /** A promise that fulfils once `promise` settles, either way. */
