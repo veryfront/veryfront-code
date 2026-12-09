@@ -28,6 +28,7 @@ function authReturning(claims: TokenPayload) {
       OAUTH_PUBLIC_KEY: "public-key",
       NODE_ENV: "production",
       VERYFRONT_API_URL: "https://api.example.test",
+      SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: "server",
     }),
   });
 }
@@ -209,6 +210,63 @@ describe("agent/service/auth request token admission", () => {
       });
     assertEquals(await verify({ aud: "veryfront-runtime" }, "vf-run-control+jwt"), true);
     assertEquals(await verify({ aud: "veryfront-api" }), false);
+    assertEquals(await verify({}, "vf-run+jwt"), false);
+  });
+
+  it("verifies resume only with the run binding when one is present", async () => {
+    const claims = {
+      userId: "service-account",
+      serviceAccountId: "service-account",
+      actorType: "service_account",
+      tokenUse: "run_scoped_service_account",
+      grantId: "grant",
+      projectId: "project",
+      runId: "run",
+      scope: [
+        "projects:read",
+        "files:read",
+        "pages:read",
+        "components:read",
+        "cache:read",
+        "cache:write",
+        "conversations:read",
+        "conversations:write",
+        "runs:read",
+      ],
+      exp: Math.floor(Date.now() / 1000) + 60,
+    };
+    const verify = (extra: Record<string, unknown>, typ?: string) =>
+      authReturning({ ...claims, ...extra } as unknown as TokenPayload).verifyRunResumeToken({
+        token: tokenWithType(typ),
+        runId: "run",
+      });
+    assertEquals(await verify({ aud: "veryfront-api" }, "vf-run+jwt"), true);
+    assertEquals(await verify({ aud: "veryfront-runtime" }, "vf-run-control+jwt"), false);
+    assertEquals(await verify({}, "vf-run-events+jwt"), false);
+  });
+
+  it("verifies the terminal token only with the run-events binding when one is present", async () => {
+    const claims = {
+      userId: "server",
+      serviceAccountId: "server",
+      actorType: "service_account",
+      tokenUse: "run_event_writer",
+      writerPurpose: "current_run_terminal",
+      projectId: "project",
+      runId: "run",
+      canonicalRunId: "00000000-0000-4000-8000-000000000001",
+      dispatchNonce: "nonce",
+      scopes: ["agent-runs:terminal:complete"],
+      exp: Math.floor(Date.now() / 1000) + 60,
+    };
+    const verify = (extra: Record<string, unknown>, typ?: string) =>
+      authReturning({ ...claims, ...extra } as unknown as TokenPayload).verifyRunTerminalToken({
+        token: tokenWithType(typ),
+        projectId: "project",
+        runId: "run",
+      });
+    assertEquals(await verify({ aud: "veryfront-api/run-events" }, "vf-run-events+jwt"), true);
+    assertEquals(await verify({ aud: "veryfront-api" }, "vf-run-events+jwt"), false);
     assertEquals(await verify({}, "vf-run+jwt"), false);
   });
 });
