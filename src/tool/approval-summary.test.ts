@@ -5,7 +5,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
 import type { ToolApprovalRequest } from "./approval.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
-import { formatToolApprovalTitle } from "./approval-summary.ts";
+import { fillToolApprovalSummary } from "./approval-summary.ts";
 
 const SUMMARY = "Transfer {amount} {currency} to {recipient}";
 
@@ -74,18 +74,62 @@ describe("tool approval summary", () => {
 
   it("keeps a filled summary on one bounded line", () => {
     assertEquals(
-      formatToolApprovalTitle("pay", "Pay {to}", { to: "Acme\nLtd\u0000 " }),
+      fillToolApprovalSummary("Pay {to}", { to: "Acme\nLtd\u0000 " }),
       "Pay Acme Ltd",
     );
-    const long = formatToolApprovalTitle("pay", "Pay {to}", { to: "x".repeat(500) });
+    const long = fillToolApprovalSummary("x".repeat(180) + " {a} {b}", {
+      a: "y".repeat(60),
+      b: "z".repeat(60),
+    })!;
     assertEquals(long.length, 200);
     assertEquals(long.endsWith("…"), true);
   });
 
+  it("caps each argument so a long one cannot push a later one off the title", () => {
+    const title = fillToolApprovalSummary("Pay {recipient} {amount}", {
+      recipient: "A".repeat(190),
+      amount: 10000,
+    })!;
+    assertEquals(title, `Pay ${"A".repeat(59)}… 10000`);
+  });
+
+  it("drops bidi controls and invisible characters from arguments", () => {
+    for (const hidden of ["\u202e", "\u2066", "\u200f", "\u061c", "\u200b", "\ufeff", "\u00ad"]) {
+      assertEquals(
+        fillToolApprovalSummary("Pay {recipient} {amount}", {
+          recipient: `Acme${hidden}`,
+          amount: 10000,
+        }),
+        "Pay Acme 10000",
+      );
+    }
+    assertEquals(
+      fillToolApprovalSummary("Pay {to}", { to: "Acme\u{E0041}\u{E0042} Ltd" }),
+      "Pay Acme Ltd",
+    );
+  });
+
+  it("writes numbers in full, and keeps the default title for one that is not finite", () => {
+    assertEquals(
+      fillToolApprovalSummary("{n} {m} {k}", { n: 1e21, m: 1e-7, k: -1.5e-7 }),
+      "1000000000000000000000 0.0000001 -0.00000015",
+    );
+    assertEquals(fillToolApprovalSummary("Pay {n}", { n: Number.NaN }), undefined);
+    assertEquals(fillToolApprovalSummary("Pay {n}", { n: Infinity }), undefined);
+  });
+
   it("leaves braces that are not argument placeholders as written", () => {
     assertEquals(
-      formatToolApprovalTitle("pay", "Pay {amount} {} {not valid}", { amount: true }),
-      "Pay true {} {not valid}",
+      fillToolApprovalSummary("Pay {amount} {} {not valid} {{amount}}", { amount: true }),
+      "Pay true {} {not valid} {true}",
+    );
+  });
+
+  it("rejects a summary that names an argument the tool does not declare", () => {
+    assertThrows(
+      () => transferTool("Transfer {amount} to {recipent}"),
+      Error,
+      'names "{recipent}"',
     );
   });
 
@@ -105,7 +149,7 @@ describe("tool approval summary", () => {
   });
 
   it("rejects a summary that is not one line of at most 200 characters", () => {
-    for (const summary of ["", "   ", 42, "Pay\n{to}", "x".repeat(201)]) {
+    for (const summary of ["", "   ", 42, "Pay\n{amount}", "Pay \u202e{amount}", "x".repeat(201)]) {
       assertThrows(() => transferTool(summary), Error, "approval.summary");
     }
   });

@@ -20,8 +20,9 @@ export interface ToolApprovalPolicy {
   expiresInSeconds?: number;
   /**
    * One line the checker reads instead of `Approve <tool>`, filled from the call's arguments:
-   * `"Transfer {amount} {currency} to {recipient}"`. Each `{name}` is a top-level argument; when
-   * one is missing or not a string, number or boolean, the title stays `Approve <tool>`.
+   * `"Transfer {amount} {currency} to {recipient}"`. Each `{name}` must be a top-level argument the
+   * input schema declares; one argument fills at most 60 characters. When an argument is missing or
+   * not a string, finite number or boolean, the title stays `Approve <tool>` and a warning is logged.
    */
   summary?: string;
 }
@@ -147,6 +148,7 @@ const MAX_EXPIRY_SECONDS = 7 * 86_400;
 export function snapshotToolApprovalPolicy(
   policy: unknown,
   toolId: string,
+  inputSchemaJson?: JsonSchema,
 ): ToolApprovalPolicy | undefined {
   if (policy === undefined) return undefined;
   if (policy === null || typeof policy !== "object" || isArray(policy)) {
@@ -175,7 +177,7 @@ export function snapshotToolApprovalPolicy(
   };
   const stepUpSeconds = seconds("stepUpSeconds", MAX_STEP_UP_SECONDS);
   const expiresInSeconds = seconds("expiresInSeconds", MAX_EXPIRY_SECONDS);
-  const summary = snapshotToolApprovalSummary(record.summary, toolId);
+  const summary = snapshotToolApprovalSummary(record.summary, toolId, inputSchemaJson);
   return objectFreeze({
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),

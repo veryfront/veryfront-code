@@ -9,7 +9,7 @@ import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
-import { formatToolApprovalTitle } from "./approval-summary.ts";
+import { fillToolApprovalSummary } from "./approval-summary.ts";
 
 export interface InputRequestApprovalGateOptions {
   /** Veryfront API base URL. */
@@ -285,6 +285,15 @@ export function createInputRequestApprovalGate(
       required_capability: "project.approvals.decide",
       ...(request.policy.stepUpSeconds ? { step_up_seconds: request.policy.stepUpSeconds } : {}),
     };
+    const summary = fillToolApprovalSummary(request.policy.summary, request.input);
+    if (request.policy.summary !== undefined && summary === undefined) {
+      // Never log the arguments: they can be private.
+      agentLogger.warn(
+        "Tool approval summary names an argument the call lacks or cannot show; using the default title",
+        { toolName: request.toolName },
+      );
+    }
+    const title = summary ?? `Approve ${request.toolName}`;
     const open = async (): Promise<InputRequestResource> => {
       const { response, body } = await send(runRequests, {
         method: "POST",
@@ -295,7 +304,7 @@ export function createInputRequestApprovalGate(
         },
         signal,
         body: privateJsonStringify({
-          title: formatToolApprovalTitle(request.toolName, request.policy.summary, request.input),
+          title,
           requested_responder_type: "human",
           tool_call_id: toolCallId,
           fields: DECISION_FIELDS,
