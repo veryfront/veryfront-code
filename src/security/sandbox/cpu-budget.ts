@@ -103,6 +103,18 @@ function defaultHardwareConcurrency(): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
+/** The visible core count, or undefined when it is missing or unusable. */
+function visibleCores(hardwareConcurrency: () => number | undefined): number | undefined {
+  let value: number | undefined;
+  try {
+    value = hardwareConcurrency();
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) return undefined;
+  return Math.floor(value);
+}
+
 /**
  * Resolve the CPUs this process may use: the cgroup CFS quota when one is
  * set, capped by the visible cores; otherwise the visible cores; otherwise 1.
@@ -112,16 +124,7 @@ export function resolveCpuBudget(
   read: CpuBudgetFileReader = defaultReader,
   hardwareConcurrency: () => number | undefined = defaultHardwareConcurrency,
 ): CpuBudget {
-  let cores: number | undefined;
-  try {
-    const value = hardwareConcurrency();
-    if (typeof value === "number" && Number.isFinite(value) && value >= 1) {
-      cores = Math.floor(value);
-    }
-  } catch {
-    cores = undefined;
-  }
-
+  const cores = visibleCores(hardwareConcurrency);
   const quota = readCgroupQuota(read);
   if (quota) {
     return {
