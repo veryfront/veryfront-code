@@ -9,6 +9,7 @@ import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { serverLogger, timeAsync } from "#veryfront/utils";
 import { computeSSRETag } from "../../handlers/request/ssr/etag-handler.ts";
 import type { SSRFailureOutcome } from "#veryfront/rendering/ssr-outcome.ts";
+import { ssrRefusalLogFields } from "#veryfront/rendering/ssr-refusal-diagnostics.ts";
 import {
   findSSRControlOutcome,
   isMissingProjectSourceError,
@@ -556,6 +557,12 @@ export class SSRService implements SSRServiceLike {
           ...responseMetadata,
         };
       case "overloaded":
+        // The refusal page carries no cause, so this line is the only record of why.
+        logger.warn("SSR refused render: service unavailable", {
+          status: outcome.status,
+          projectSlug: ctx.projectSlug,
+          ...ssrRefusalLogFields(outcome.error),
+        });
         return {
           status: outcome.status,
           html: ErrorPages.memoryPressure(),
