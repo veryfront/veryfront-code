@@ -27,6 +27,7 @@ import {
   normalizeChatUiMessageStream,
 } from "../../chat/chat-ui-message-helpers.ts";
 import { deriveKnowledgeSourceDocumentChunk } from "../../chat/knowledge-source-document.ts";
+import { KnowledgePassageCitations } from "../../chat/knowledge-passage-citations.ts";
 import {
   bindRuntimeObservation,
   getPrivateRuntimeObservationSchema,
@@ -437,6 +438,8 @@ function observeChatStreamEvent(input: {
         mediaType: event.mediaType,
         title: event.title,
         ...(event.filename ? { filename: event.filename } : {}),
+        ...(event.page !== undefined ? { page: event.page } : {}),
+        ...(event.passage !== undefined ? { passage: event.passage } : {}),
         order: existingSource?.order ?? state.nextOrder,
       });
       if (!existingSource) {
@@ -766,6 +769,8 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
   });
   const materializedToolCallIds = new Set<string>();
   const derivedSourceDocumentIds = new Set<string>();
+  const passageCitations = new KnowledgePassageCitations();
+  const toolNameOf = (toolCallId: string) => state.toolParts.get(toolCallId)?.toolName;
   let finishReason: ChatFinishReason = "stop";
   let manuallyPaused = false;
   const dedupeReasoning = createChatUiMessageChunkDeduper<MessageMetadata>();
@@ -815,7 +820,9 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
           materializedToolCallIds,
           event,
         });
-        const chatEvents = chatEventEncoder.encode(event);
+        const chatEvents = chatEventEncoder.encode(event).flatMap((chatEvent) =>
+          passageCitations.apply(chatEvent, toolNameOf)
+        );
         finishReason = chatEventEncoder.state.finishReason;
         for (const chatEvent of chatEvents) {
           const replacesDerivedSourceDocument = chatEvent.type === "source-document" &&

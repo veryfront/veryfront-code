@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { knowledgeDocumentSourceId } from "#veryfront/chat/knowledge-source-document.ts";
 import { assertEquals, assertObjectMatch, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
@@ -2903,10 +2904,9 @@ describe("agent/hosted-chat-execution-runtime", () => {
 
     const sourceChunk = {
       type: "source-document" as const,
-      sourceId: knowledgePath,
+      sourceId: knowledgeDocumentSourceId(knowledgePath),
       mediaType: "text/markdown",
-      title: knowledgePath,
-      filename: knowledgePath,
+      title: "Limits",
     };
     assertEquals(
       outputChunks.filter((chunk) => chunk.type === "source-document"),

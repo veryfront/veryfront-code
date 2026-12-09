@@ -1,0 +1,243 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import type { ChatStreamEvent } from "./protocol.ts";
+import {
+  KnowledgePassageCitations,
+  MAX_CITED_PASSAGE_LENGTH,
+  readSearchKnowledgePassages,
+  trimCitedPassage,
+} from "./knowledge-passage-citations.ts";
+
+const BOOK_PATH = "knowledge/source-01JF8Q2M7Z4K9X3V5N6B8C0D1E.md";
+const UPLOAD_ID = "01JF8Q2M7Z4K9X3V5N6B8C0D1E";
+
+// A 300-character search window, cut mid-word at both ends, as the API returns it.
+const PULPIT_WINDOW = "he floor, seriously contract the already small area of the chapel, " +
+  "the architect, it seemed, had acted upon the hint of Father Mapple, and finished the " +
+  "pulpit without a stairs, substituting a perpendicular side ladder, like those used in " +
+  "mounting a ship from a boat at sea. The wife of a whaling capt";
+
+const PULPIT_PASSAGE = "…floor, seriously contract the already small area of the chapel, " +
+  "the architect, it seemed, had acted upon the hint of Father Mapple, and finished the " +
+  "pulpit without a stairs, substituting a perpendicular side ladder, like those used in " +
+  "mounting a ship from a boat at sea…";
+
+const CHAPEL_WINDOW = "Moreover, it was a whaleman's chapel, and the sea-captains came to it " +
+  "before every voyage. The chaplain was a sailor in his youth and knew the harpoon well.";
+
+/** A `veryfront__search_knowledge` result recorded from the Moby-Dick agent on staging. */
+const SEARCH_RESULT = {
+  data: [
+    {
+      path: BOOK_PATH,
+      matched_fields: ["content"],
+      frontmatter: [
+        { key: "title", value: "Moby-Dick" },
+        { key: "source_upload_id", value: UPLOAD_ID },
+      ],
+      passages: [
+        { text: PULPIT_WINDOW, page: 52 },
+        { text: CHAPEL_WINDOW, page: 51 },
+      ],
+    },
+  ],
+};
+
+const toolNames = new Map([["search-1", "veryfront__search_knowledge"]]);
+const toolNameOf = (toolCallId: string) => toolNames.get(toolCallId);
+
+function run(events: ChatStreamEvent[]): ChatStreamEvent[] {
+  const citations = new KnowledgePassageCitations();
+  return events.flatMap((event) => citations.apply(event, toolNameOf));
+}
+
+function searchOutput(output: unknown = SEARCH_RESULT): ChatStreamEvent {
+  return { type: "tool-output-available", toolCallId: "search-1", output };
+}
+
+function answer(...deltas: string[]): ChatStreamEvent[] {
+  return [
+    { type: "text-start", id: "text-1" },
+    ...deltas.map((delta) => ({ type: "text-delta" as const, id: "text-1", delta })),
+    { type: "text-end", id: "text-1" },
+  ];
+}
+
+function textOf(events: ChatStreamEvent[]): string {
+  return events.map((event) => event.type === "text-delta" ? event.delta : "").join("");
+}
+
+function sourcesOf(events: ChatStreamEvent[]) {
+  return events.filter((event) => event.type === "source-document");
+}
+
+describe("chat/knowledge-passage-citations", () => {
+  it("cites the quoted passage with its title, page and whole sentences", () => {
+    const events = run([
+      searchOutput(),
+      ...answer(
+        "He climbs a perpendicular side ladder, like those used in mounting a ship ",
+        "from a boat at sea. Then he pulls the ladder up after him.",
+      ),
+    ]);
+
+    assertEquals(
+      textOf(events),
+      "He climbs a perpendicular side ladder, like those used in mounting a ship " +
+        "from a boat at sea.[1] Then he pulls the ladder up after him.",
+    );
+    const sources = sourcesOf(events);
+    assertEquals(sources.length, 1);
+    assertEquals(sources[0], {
+      type: "source-document",
+      sourceId: sources[0]!.type === "source-document" ? sources[0]!.sourceId : "",
+      mediaType: "text/markdown",
+      title: "Moby-Dick",
+      page: 52,
+      passage: PULPIT_PASSAGE,
+    });
+  });
+
+  it("never names the knowledge path or the upload id", () => {
+    const events = run([
+      searchOutput(),
+      ...answer("He used a perpendicular side ladder, like those used in mounting a ship."),
+    ]);
+    const serialized = JSON.stringify(sourcesOf(events));
+    assert(sourcesOf(events).length === 1);
+    assert(!serialized.includes("knowledge/"), serialized);
+    assert(!serialized.includes(UPLOAD_ID), serialized);
+  });
+
+  it("marks the sentence end even when the boundary arrives in a later delta", () => {
+    const events = run([
+      searchOutput(),
+      ...answer(
+        'Melville writes that the architect "finished the pulpit without a stairs."',
+        " Next.",
+      ),
+    ]);
+    assertEquals(
+      textOf(events),
+      'Melville writes that the architect "finished the pulpit without a stairs."[1] Next.',
+    );
+  });
+
+  it("marks the last sentence at the end of the text", () => {
+    const events = run([
+      searchOutput(),
+      ...answer("He climbs a perpendicular side ladder, like those used in mounting a ship"),
+    ]);
+    assertEquals(
+      textOf(events),
+      "He climbs a perpendicular side ladder, like those used in mounting a ship[1]",
+    );
+    assertEquals(events.at(-1)?.type, "text-end");
+  });
+
+  it("numbers passages in the order the answer cites them and reuses a number", () => {
+    const events = run([
+      searchOutput(),
+      ...answer(
+        "The chapel served whalemen, and the sea-captains came to it before every voyage. ",
+        "He used a perpendicular side ladder, like those used in mounting a ship. ",
+        "Again: the sea-captains came to it before every voyage.",
+      ),
+    ]);
+    assertEquals(
+      textOf(events),
+      "The chapel served whalemen, and the sea-captains came to it before every voyage.[1] " +
+        "He used a perpendicular side ladder, like those used in mounting a ship.[2] " +
+        "Again: the sea-captains came to it before every voyage.[1]",
+    );
+    assertEquals(
+      sourcesOf(events).map((source) => source.type === "source-document" ? source.page : 0),
+      [51, 52],
+    );
+  });
+
+  it("lists two passages one sentence rests on in one marker", () => {
+    const events = run([
+      searchOutput(),
+      ...answer(
+        "The sea-captains came to it before every voyage, and the pulpit had a " +
+          "perpendicular side ladder, like those used in mounting a ship.",
+      ),
+    ]);
+    assert(textOf(events).endsWith("ship.[1, 2]"), textOf(events));
+  });
+
+  it("does not cite passages the answer does not quote", () => {
+    const events = run([
+      searchOutput(),
+      ...answer("Father Mapple climbs a ladder into the pulpit. He then pulls it up."),
+    ]);
+    assertEquals(sourcesOf(events), []);
+    assertEquals(
+      textOf(events),
+      "Father Mapple climbs a ladder into the pulpit. He then pulls it up.",
+    );
+  });
+
+  it("reads only successful search_knowledge results with a frontmatter title", () => {
+    assertEquals(
+      readSearchKnowledgePassages({ toolName: "get_file", output: SEARCH_RESULT }),
+      [],
+    );
+    assertEquals(
+      readSearchKnowledgePassages({
+        toolName: "search_knowledge",
+        output: { data: [{ ...SEARCH_RESULT.data[0], frontmatter: [] }] },
+      }),
+      [],
+    );
+    assertEquals(
+      readSearchKnowledgePassages({
+        toolName: "veryfront__search_knowledge",
+        output: { structuredContent: SEARCH_RESULT },
+      }).length,
+      2,
+    );
+    assertEquals(
+      readSearchKnowledgePassages({
+        toolName: "veryfront__search_knowledge",
+        output: JSON.stringify(SEARCH_RESULT),
+      }).length,
+      2,
+    );
+  });
+
+  it("gives the same passage the same opaque source id", () => {
+    const [first] = readSearchKnowledgePassages({
+      toolName: "veryfront__search_knowledge",
+      output: SEARCH_RESULT,
+    });
+    const [second] = readSearchKnowledgePassages({
+      toolName: "veryfront__search_knowledge",
+      output: SEARCH_RESULT,
+    });
+    assertEquals(first?.sourceId, second?.sourceId);
+    assert(/^kp_[0-9a-f]+$/u.test(first?.sourceId ?? ""), first?.sourceId);
+  });
+
+  it("ignores search results until a tool output names them", () => {
+    const events = run([
+      ...answer("He used a perpendicular side ladder, like those used in mounting a ship."),
+    ]);
+    assertEquals(sourcesOf(events), []);
+  });
+
+  it("trims a passage to whole sentences and caps its length", () => {
+    assertEquals(
+      trimCitedPassage("One sentence here. Two is the quoted one. Three", [3, 4, 5]),
+      "…Two is the quoted one…",
+    );
+    assertEquals(
+      trimCitedPassage("Whole first sentence. And the second.", [0, 1]),
+      "Whole first sentence…",
+    );
+    const long = `${"word ".repeat(600)}end.`;
+    assert(trimCitedPassage(long, [0]).length <= MAX_CITED_PASSAGE_LENGTH);
+  });
+});

@@ -185,6 +185,8 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
       title: v.string(),
       mediaType: v.string().optional(),
       filename: v.string().optional(),
+      page: v.number().int().min(1).optional(),
+      passage: v.string().max(2_000).optional(),
     }).strict(),
   ]);
   return v.object({

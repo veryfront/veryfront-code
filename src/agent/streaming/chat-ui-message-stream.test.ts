@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { knowledgeDocumentSourceId } from "../../chat/knowledge-source-document.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatUiMessageChunk } from "../../chat/types.ts";
@@ -490,10 +491,9 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     );
     const expectedSource = {
       type: "source-document" as const,
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Exact source",
     };
 
     assertEquals(
@@ -506,18 +506,109 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     );
   });
 
+  it("cites the search passage an answer quotes and persists it with the message", async () => {
+    const bookPath = "knowledge/source-01JF8Q2M7Z4K9X3V5N6B8C0D1E.md";
+    const uploadId = "01JF8Q2M7Z4K9X3V5N6B8C0D1E";
+    // Recorded veryfront__search_knowledge result for "How does Father Mapple get up into his pulpit?"
+    const searchResult = {
+      data: [{
+        path: bookPath,
+        matched_fields: ["content"],
+        frontmatter: [
+          { key: "title", value: "Moby-Dick" },
+          { key: "source_upload_id", value: uploadId },
+        ],
+        passages: [{
+          text: "he floor, seriously contract the already small area of the chapel, the " +
+            "architect, it seemed, had acted upon the hint of Father Mapple, and finished the " +
+            "pulpit without a stairs, substituting a perpendicular side ladder, like those used " +
+            "in mounting a ship from a boat at sea. The wife of a whaling capt",
+          page: 52,
+        }],
+      }],
+    };
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const stream = createSseStream([
+      { type: "message-start", messageId: "framework-message" },
+      {
+        type: "tool-input-available",
+        toolCallId: "search-1",
+        toolName: "veryfront__search_knowledge",
+        input: { query: "Father Mapple pulpit ladder" },
+      },
+      { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+      { type: "text-start", id: "text-1" },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "Father Mapple climbs a perpendicular side ladder, like those used in ",
+      },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "mounting a ship from a boat at sea. He then hauls it up after him.",
+      },
+      { type: "text-end", id: "text-1" },
+      { type: "message-finish" },
+    ]);
+
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream(
+        { stream },
+        {
+          generateMessageId: () => "assistant-message",
+          onFinish: (value) => {
+            finish = value;
+          },
+        },
+      ),
+    );
+
+    const sources = chunks.filter((chunk) => chunk.type === "source-document");
+    assertEquals(sources.length, 1);
+    const [source] = sources;
+    assertEquals(source && { ...source, sourceId: "<opaque>" }, {
+      type: "source-document",
+      sourceId: "<opaque>",
+      mediaType: "text/markdown",
+      title: "Moby-Dick",
+      page: 52,
+      passage: "…floor, seriously contract the already small area of the chapel, the " +
+        "architect, it seemed, had acted upon the hint of Father Mapple, and finished the " +
+        "pulpit without a stairs, substituting a perpendicular side ladder, like those used " +
+        "in mounting a ship from a boat at sea…",
+    });
+    const answer = "Father Mapple climbs a perpendicular side ladder, like those used in " +
+      "mounting a ship from a boat at sea.[1] He then hauls it up after him.";
+    assertEquals(
+      chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+      answer,
+    );
+    assertEquals(
+      finish?.responseMessage.parts.filter((part) =>
+        part.type === "text" || part.type === "source-document"
+      ),
+      [{ type: "text", text: answer }, source!],
+    );
+    const citationParts = JSON.stringify([
+      ...sources,
+      ...(finish?.responseMessage.parts.filter((part) => part.type === "source-document") ?? []),
+    ]);
+    assertEquals(citationParts.includes("knowledge/"), false);
+    assertEquals(citationParts.includes(uploadId), false);
+  });
+
   it("replaces a derived source with richer upstream metadata", async () => {
     const path = "knowledge/product/limits.md";
     const fallbackSource = {
       type: "source-document" as const,
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Limits",
     };
     const upstreamSource = {
       type: "source-document" as const,
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/x-markdown",
       title: "Curated product limits",
       filename: "limits.md",

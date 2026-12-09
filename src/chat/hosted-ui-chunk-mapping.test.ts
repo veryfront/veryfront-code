@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { knowledgeDocumentSourceId } from "./knowledge-source-document.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { mapHostedStreamPartToChatUiChunks } from "./hosted-ui-chunk-mapping.ts";
@@ -77,10 +78,9 @@ describe("chat/hosted-ui-chunk-mapping", () => {
         },
         {
           type: "source-document",
-          sourceId: knowledgePath,
+          sourceId: knowledgeDocumentSourceId(knowledgePath),
           mediaType: "text/markdown",
-          title: knowledgePath,
-          filename: knowledgePath,
+          title: "Exact source",
         },
       ],
     );
