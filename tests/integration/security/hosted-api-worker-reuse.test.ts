@@ -26,6 +26,10 @@ describe("hosted API worker reuse", () => {
         args: [
           "run",
           "--no-check",
+          // Other test files in this process scan node_modules; a child run
+          // that re-links it can race them. Use the installed tree as is.
+          "--node-modules-dir=manual",
+          "--frozen",
           "--unstable-worker-options",
           "--unstable-net",
           "--allow-read",
