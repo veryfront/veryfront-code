@@ -260,7 +260,7 @@ describe("agent/service/auth request token admission", () => {
       exp: Math.floor(Date.now() / 1000) + 60,
     };
     const verify = (extra: Record<string, unknown>, typ?: string) =>
-      authReturning({ ...claims, ...extra } as unknown as TokenPayload).verifyRunTerminalToken({
+      authReturning({ ...claims, ...extra } as unknown as TokenPayload).verifyRunTerminalToken!({
         token: tokenWithType(typ),
         projectId: "project",
         runId: "run",
