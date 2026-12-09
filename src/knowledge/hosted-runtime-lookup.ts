@@ -155,8 +155,11 @@ const outputSchema = defineSchema((z) => {
         matched_fields: z.array(z.string()),
         frontmatter: z.array(z.object({ key: z.string(), value: z.string().max(160) }).strict())
           .max(6),
-        // Document text around the best match, sent when the query matched the body.
-        passages: z.array(z.object({ text: z.string().max(MAX_PASSAGE_LENGTH) }).strict())
+        // Document text around the best match, sent when the query matched the body. A paged
+        // document (an ingested PDF) also sends the page the passage starts on, which a citation names.
+        passages: z.array(
+          z.object({ text: z.string().max(MAX_PASSAGE_LENGTH), page: integer.optional() }).strict(),
+        )
           .max(MAX_PASSAGES).optional(),
       }).strict(),
     ).max(12),

@@ -366,12 +366,35 @@ describe("verified hosted framework knowledge", () => {
       assertEquals(result, withPassage);
     });
   });
+  it("returns the page the API sends on a passage from a paged document", async () => {
+    const withPage = {
+      ...response,
+      data: [{
+        ...response.data[0]!,
+        matched_fields: ["content"],
+        passages: [{
+          text: "finished the pulpit without a stairs, substituting a perpendicular side ladder",
+          page: 52,
+        }],
+      }],
+    };
+    await withMockFetch(() => Promise.resolve(Response.json(withPage)), async () => {
+      const claims = await verified();
+      const result = await runWithVerifiedHostedKnowledge(
+        claims,
+        () => tool().execute({ query: "returns" }),
+      );
+      assertEquals(result, withPage);
+    });
+  });
   it("refuses passages outside the bounded passage contract", async () => {
     for (
       const passages of [
         [{ text: "x".repeat(301) }],
         [{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }],
         [{ text: "a", score: 1 }],
+        [{ text: "a", page: -1 }],
+        [{ text: "a", page: 1.5 }],
       ]
     ) {
       const malformed = { ...response, data: [{ ...response.data[0]!, passages }] };
