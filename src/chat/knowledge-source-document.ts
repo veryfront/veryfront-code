@@ -85,25 +85,33 @@ function unquote(value: string): string {
     : trimmed;
 }
 
+function frontmatterLines(lines: readonly string[]): readonly string[] | null {
+  if (lines[0]?.trim() !== "---") return null;
+  const close = lines.indexOf("---", 1);
+  return close < 0 ? null : lines.slice(1, close);
+}
+
 /** The document's title: its frontmatter `title`, else its first top-level heading. */
 function readDocumentTitle(content: string): string | null {
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
-  if (frontmatter) {
-    for (const line of frontmatter[1]!.split(/\r?\n/u)) {
-      const field = /^title:\s*(.+)$/u.exec(line);
-      const title = field ? unquote(field[1]!) : "";
-      if (title.length > 0) return title;
-    }
+  const lines = content.split("\n").map((line) => line.trimEnd());
+  const frontmatter = frontmatterLines(lines);
+  for (const line of frontmatter ?? []) {
+    if (!line.startsWith("title:")) continue;
+    const title = unquote(line.slice("title:".length));
+    if (title.length > 0) return title;
   }
-  const body = frontmatter ? content.slice(frontmatter[0].length) : content;
-  const heading = /^#[ \t]+(.+?)[ \t#]*$/mu.exec(body);
-  const title = heading?.[1]?.trim() ?? "";
-  return title.length > 0 ? title : null;
+  const body = frontmatter ? lines.slice(frontmatter.length + 2) : lines;
+  for (const line of body) {
+    if (!line.startsWith("# ")) continue;
+    const title = line.slice(2).trim();
+    if (title.length > 0) return title;
+  }
+  return null;
 }
 
 /** Opaque citation id for a knowledge document: stable for one path, never the path itself. */
 export function knowledgeDocumentSourceId(path: string): string {
-  return `kd_${fnv1aHash(`a:${path}`)}${fnv1aHash(`b:${path}`)}`;
+  return "kd_" + fnv1aHash("a:" + path) + fnv1aHash("b:" + path);
 }
 
 /**

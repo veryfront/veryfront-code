@@ -64,6 +64,10 @@ function answer(...deltas: string[]): ChatStreamEvent[] {
   ];
 }
 
+function answerEvents(text: string): ChatStreamEvent[] {
+  return answer(text);
+}
+
 function textOf(events: ChatStreamEvent[]): string {
   return events.map((event) => event.type === "text-delta" ? event.delta : "").join("");
 }
@@ -133,7 +137,75 @@ describe("chat/knowledge-passage-citations", () => {
       textOf(events),
       "He climbs a perpendicular side ladder, like those used in mounting a ship[1]",
     );
-    assertEquals(events.at(-1)?.type, "text-end");
+    assertEquals(events.slice(-3).map((event) => event.type), [
+      "text-delta",
+      "text-end",
+      "source-document",
+    ]);
+  });
+
+  it("never puts a marker inside a fenced code block", () => {
+    const answer = "Here:\n```\nHe used a perpendicular side ladder, like those used in " +
+      "mounting a ship.\n```\nDone.";
+    const events = run([searchOutput(), ...answerEvents(answer)]);
+    assertEquals(textOf(events), answer);
+    assertEquals(sourcesOf(events), []);
+  });
+
+  it("keeps every quoted sentence when a later sentence reuses a citation", () => {
+    const text = "First choose the desired account from this list. Then select the blue " +
+      "button to confirm your choice.";
+    const events = run([
+      searchOutput({
+        data: [{
+          path: "knowledge/guide.md",
+          matched_fields: ["content"],
+          frontmatter: [{ key: "title", value: "Guide" }],
+          passages: [{ text }],
+        }],
+      }),
+      ...answerEvents(text),
+    ]);
+    assertEquals(
+      textOf(events),
+      "First choose the desired account from this list.[1] Then select the blue button to " +
+        "confirm your choice.[1]",
+    );
+    assertEquals(
+      sourcesOf(events).map((source) => source.type === "source-document" && source.passage),
+      [text],
+    );
+  });
+
+  it("starts over when a text block restarts", () => {
+    const events = run([
+      searchOutput(),
+      { type: "text-start", id: "text-1" },
+      { type: "text-delta", id: "text-1", delta: "He used a perpendicular" },
+      { type: "text-start", id: "text-1" },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "He used a perpendicular side ladder, like those used in mounting a ship.",
+      },
+      { type: "text-end", id: "text-1" },
+    ]);
+    assert(textOf(events).endsWith("mounting a ship.[1]"), textOf(events));
+  });
+
+  it("does not cite a common phrase the answer shares with a passage", () => {
+    const events = run([
+      searchOutput({
+        data: [{
+          path: "knowledge/town.md",
+          matched_fields: ["content"],
+          frontmatter: [{ key: "title", value: "Town" }],
+          passages: [{ text: "In the middle of the night it was one of the most quiet places." }],
+        }],
+      }),
+      ...answerEvents("And in the middle of the night it was, he said, very loud."),
+    ]);
+    assertEquals(sourcesOf(events), []);
   });
 
   it("numbers passages in the order the answer cites them and reuses a number", () => {

@@ -5,6 +5,31 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { mapHostedStreamPartToChatUiChunks } from "./hosted-ui-chunk-mapping.ts";
 
 describe("chat/hosted-ui-chunk-mapping", () => {
+  it("keeps a passage citation's page and passage", () => {
+    assertEquals(
+      mapHostedStreamPartToChatUiChunks(
+        {
+          type: "source",
+          id: "kp_1",
+          sourceType: "document",
+          mediaType: "text/markdown",
+          title: "Moby-Dick",
+          page: 52,
+          passage: "…substituting a perpendicular side ladder…",
+        },
+        { sendSources: true },
+      ),
+      [{
+        type: "source-document",
+        sourceId: "kp_1",
+        mediaType: "text/markdown",
+        title: "Moby-Dick",
+        page: 52,
+        passage: "…substituting a perpendicular side ladder…",
+      }],
+    );
+  });
+
   it("suppresses the complete reasoning lifecycle when reasoning is disabled", () => {
     const options = { sendReasoning: false };
 

@@ -18,18 +18,33 @@ const SEARCH_KNOWLEDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Consecutive words an answer sentence must share with a passage to quote it. */
-const MIN_QUOTED_WORDS = 5;
+const MIN_QUOTED_WORDS = 6;
+/** Words of at least this length in a quoted run, so common phrases never cite. */
+const MIN_CONTENT_WORDS = 3;
+const MIN_CONTENT_WORD_LENGTH = 4;
 /** Longest passage a citation carries. */
 export const MAX_CITED_PASSAGE_LENGTH = 2_000;
-/** Longest unfinished sentence kept while waiting for its end. */
-const MAX_PENDING_SENTENCE_LENGTH = 8_000;
+/** Longest unfinished sentence or line kept while waiting for its end. */
+const MAX_PENDING_TEXT_LENGTH = 8_000;
 const ELLIPSIS = "…";
 
-const SENTENCE_TERMINATORS = new Set([".", "!", "?", ELLIPSIS]);
-const SENTENCE_CLOSERS = new Set(['"', "'", "”", "’", ")", "]", "»", "*", "_"]);
+const SENTENCE_TERMINATORS: ReadonlySet<string> = new Set([".", "!", "?", ELLIPSIS]);
+const SENTENCE_CLOSERS: ReadonlySet<string> = new Set([
+  '"',
+  "'",
+  "”",
+  "’",
+  ")",
+  "]",
+  "»",
+  "*",
+  "_",
+]);
 const WORD_PATTERN = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
-const SENTENCE_BOUNDARY_PATTERN = /[.!?…]["'”’)\]»]*\s+/gu;
+const WHITESPACE_PATTERN = /\s/u;
+const TRIMMED_EDGE_CHARACTERS: ReadonlySet<string> = new Set([" ", ",", ";", ":"]);
 
+/** A citation the runtime emits for one quoted search passage. */
 export type KnowledgePassageSourceDocument = {
   type: "source-document";
   sourceId: string;
@@ -45,11 +60,19 @@ type SearchPassage = {
   title: string;
   page?: number;
   text: string;
-  words: string[];
   gramIndex: Map<string, number[]>;
 };
 
 type Word = { value: string; start: number; end: number };
+
+type TextState = {
+  sentence: string;
+  line: string;
+  afterTerminator: boolean;
+  inFence: boolean;
+};
+
+type Citation = { passage: SearchPassage; quoted: Set<number>; emitted: boolean };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -82,17 +105,20 @@ function words(text: string): Word[] {
   return found;
 }
 
-function gramKey(values: readonly string[], start: number): string {
-  return values.slice(start, start + MIN_QUOTED_WORDS).join(" ");
+function gramKey(values: readonly string[], start: number): string | null {
+  const gram = values.slice(start, start + MIN_QUOTED_WORDS);
+  const contentWords = gram.filter((value) => value.length >= MIN_CONTENT_WORD_LENGTH).length;
+  return contentWords >= MIN_CONTENT_WORDS ? gram.join(" ") : null;
 }
 
 function indexGrams(values: readonly string[]): Map<string, number[]> {
   const index = new Map<string, number[]>();
   for (let start = 0; start + MIN_QUOTED_WORDS <= values.length; start++) {
     const key = gramKey(values, start);
-    const positions = index.get(key);
-    if (positions) positions.push(start);
-    else index.set(key, [start]);
+    if (key === null) continue;
+    const positions = index.get(key) ?? [];
+    positions.push(start);
+    index.set(key, positions);
   }
   return index;
 }
@@ -113,8 +139,34 @@ function isPage(value: unknown): value is number {
 
 /** Opaque citation id: stable for the same passage, never the document's path. */
 function passageSourceId(path: string, page: number | undefined, text: string): string {
-  const identity = `${path}\n${page ?? ""}\n${text}`;
-  return `kp_${fnv1aHash(`a:${identity}`)}${fnv1aHash(`b:${identity}`)}`;
+  const identity = path + "\n" + String(page ?? "") + "\n" + text;
+  return "kp_" + fnv1aHash("a:" + identity) + fnv1aHash("b:" + identity);
+}
+
+function readItemPassages(item: unknown): SearchPassage[] {
+  if (!isRecord(item) || typeof item.path !== "string" || !Array.isArray(item.passages)) {
+    return [];
+  }
+  const title = frontmatterTitle(item.frontmatter);
+  if (!title) return [];
+  const path = item.path;
+  const mediaType = lookupMediaType(path) ?? "text/plain";
+  const passages: SearchPassage[] = [];
+  for (const passage of item.passages) {
+    if (!isRecord(passage) || typeof passage.text !== "string") continue;
+    const page = isPage(passage.page) ? passage.page : undefined;
+    const gramIndex = indexGrams(words(passage.text).map((word) => word.value));
+    if (gramIndex.size === 0) continue;
+    passages.push({
+      sourceId: passageSourceId(path, page, passage.text),
+      mediaType,
+      title,
+      ...(page === undefined ? {} : { page }),
+      text: passage.text,
+      gramIndex,
+    });
+  }
+  return passages;
 }
 
 /** Read the passages a successful `search_knowledge` call returned. */
@@ -125,49 +177,57 @@ export function readSearchKnowledgePassages(input: {
   if (!input.toolName || !SEARCH_KNOWLEDGE_TOOL_NAMES.has(input.toolName)) return [];
   const output = resolveSearchOutput(input.output);
   if (!output || !Array.isArray(output.data)) return [];
-
-  const passages: SearchPassage[] = [];
-  for (const item of output.data) {
-    if (!isRecord(item) || typeof item.path !== "string" || !Array.isArray(item.passages)) {
-      continue;
-    }
-    const title = frontmatterTitle(item.frontmatter);
-    if (!title) continue;
-    const mediaType = lookupMediaType(item.path) ?? "text/plain";
-    for (const passage of item.passages) {
-      if (!isRecord(passage) || typeof passage.text !== "string") continue;
-      const text = passage.text;
-      const page = isPage(passage.page) ? passage.page : undefined;
-      const values = words(text).map((word) => word.value);
-      if (values.length < MIN_QUOTED_WORDS) continue;
-      passages.push({
-        sourceId: passageSourceId(item.path, page, text),
-        mediaType,
-        title,
-        ...(page === undefined ? {} : { page }),
-        text,
-        words: values,
-        gramIndex: indexGrams(values),
-      });
-    }
-  }
-  return passages;
+  return output.data.flatMap(readItemPassages);
 }
 
-function startsMidWord(text: string): boolean {
-  return /^\p{Ll}/u.test(text);
+function stripClosers(text: string): string {
+  let end = text.length;
+  while (end > 0 && SENTENCE_CLOSERS.has(text[end - 1]!)) end -= 1;
+  return text.slice(0, end);
 }
 
 function endsSentence(text: string): boolean {
-  return /[.!?…]["'”’)\]»]*$/u.test(text);
+  const last = stripClosers(text).at(-1);
+  return last !== undefined && SENTENCE_TERMINATORS.has(last);
+}
+
+/** Offsets where each sentence of the text starts. */
+function sentenceStarts(text: string): number[] {
+  const starts = [0];
+  let afterTerminator = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (afterTerminator && char === " ") {
+      starts.push(index + 1);
+      afterTerminator = false;
+    } else if (SENTENCE_TERMINATORS.has(char)) {
+      afterTerminator = true;
+    } else if (!(afterTerminator && SENTENCE_CLOSERS.has(char))) {
+      afterTerminator = false;
+    }
+  }
+  return starts;
+}
+
+function sentenceAt(starts: readonly number[], offset: number): number {
+  let sentence = 0;
+  while (sentence + 1 < starts.length && starts[sentence + 1]! <= offset) sentence += 1;
+  return sentence;
+}
+
+function trimEdges(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && TRIMMED_EDGE_CHARACTERS.has(text[start]!)) start += 1;
+  while (end > start && TRIMMED_EDGE_CHARACTERS.has(text[end - 1]!)) end -= 1;
+  return text.slice(start, end);
 }
 
 function clipToLength(text: string): string {
   if (text.length <= MAX_CITED_PASSAGE_LENGTH) return text;
-  const room = MAX_CITED_PASSAGE_LENGTH - ELLIPSIS.length;
-  const cut = text.slice(0, room);
+  const cut = text.slice(0, MAX_CITED_PASSAGE_LENGTH - ELLIPSIS.length);
   const lastSpace = cut.lastIndexOf(" ");
-  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd()}${ELLIPSIS}`;
+  return (lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd() + ELLIPSIS;
 }
 
 /**
@@ -176,36 +236,22 @@ function clipToLength(text: string): string {
  * that can start and end mid-word; the cut words are dropped.
  */
 export function trimCitedPassage(text: string, quotedWordIndexes: readonly number[]): string {
-  const normalized = text.replace(/\s+/gu, " ").trim();
+  const normalized = text.replaceAll(/\s+/gu, " ").trim();
   const allWords = words(normalized);
   const quoted = quotedWordIndexes.filter((index) => index >= 0 && index < allWords.length);
   if (allWords.length === 0 || quoted.length === 0) return clipToLength(normalized);
 
-  const sentenceStarts = [0];
-  for (const boundary of normalized.matchAll(SENTENCE_BOUNDARY_PATTERN)) {
-    sentenceStarts.push((boundary.index ?? 0) + boundary[0].length);
-  }
-  const sentenceOf = (offset: number): number => {
-    let sentence = 0;
-    while (sentence + 1 < sentenceStarts.length && sentenceStarts[sentence + 1]! <= offset) {
-      sentence += 1;
-    }
-    return sentence;
-  };
+  const starts = sentenceStarts(normalized);
+  const firstSentence = sentenceAt(starts, allWords[Math.min(...quoted)]!.start);
+  const lastSentence = sentenceAt(starts, allWords[Math.max(...quoted)]!.start);
+  let start = starts[firstSentence]!;
+  const end = starts[lastSentence + 1] ?? normalized.length;
 
-  const firstSentence = sentenceOf(allWords[Math.min(...quoted)]!.start);
-  const lastSentence = sentenceOf(allWords[Math.max(...quoted)]!.start);
-  let start = sentenceStarts[firstSentence]!;
-  const end = lastSentence + 1 < sentenceStarts.length
-    ? sentenceStarts[lastSentence + 1]!
-    : normalized.length;
+  // A window that starts mid-sentence starts with a lowercase, possibly cut, word.
+  const startsMidWord = start === 0 && /^\p{Ll}/u.test(normalized);
+  if (startsMidWord) start = allWords[0]!.end;
+  const leading = start > 0;
 
-  let leading = start > 0;
-  if (start === 0 && startsMidWord(normalized)) {
-    const firstWordEnd = allWords[0]!.end;
-    start = firstWordEnd;
-    leading = true;
-  }
   let body = normalized.slice(start, end).trim();
   let trailing = end < normalized.length;
   if (!trailing && !endsSentence(body)) {
@@ -213,13 +259,50 @@ export function trimCitedPassage(text: string, quotedWordIndexes: readonly numbe
     if (lastSpace > 0) body = body.slice(0, lastSpace);
     trailing = true;
   }
-  body = body.replace(/^[\s,;:]+/u, "").replace(/[\s,;:]+$/u, "");
+  body = trimEdges(body);
   // "at sea." followed by more text reads "at sea…", not "at sea.…".
-  if (trailing && /[^.]\.$/u.test(body)) body = body.slice(0, -1);
-  return clipToLength(`${leading ? ELLIPSIS : ""}${body}${trailing ? ELLIPSIS : ""}`);
+  if (trailing && body.endsWith(".") && !body.endsWith("..")) body = body.slice(0, -1);
+  return clipToLength((leading ? ELLIPSIS : "") + body + (trailing ? ELLIPSIS : ""));
 }
 
-type TextState = { sentence: string; afterTerminator: boolean };
+function isFenceLine(line: string): boolean {
+  const trimmed = line.trimStart();
+  return trimmed.startsWith("```") || trimmed.startsWith("~~~");
+}
+
+function isTableLine(line: string): boolean {
+  return line.trimStart().startsWith("|");
+}
+
+function hasOpenCodeSpan(text: string): boolean {
+  return (text.split("`").length - 1) % 2 === 1;
+}
+
+function newTextState(): TextState {
+  return { sentence: "", line: "", afterTerminator: false, inFence: false };
+}
+
+/** Whether a line end closes a sentence that may carry a marker. */
+function lineEndCanCite(state: TextState): boolean {
+  if (isFenceLine(state.line)) {
+    state.inFence = !state.inFence;
+    return false;
+  }
+  return !state.inFence && !isTableLine(state.line) && !hasOpenCodeSpan(state.sentence);
+}
+
+function sentenceEndCanCite(state: TextState, sentence: string): boolean {
+  return state.afterTerminator && !state.inFence && !isTableLine(state.line) &&
+    !hasOpenCodeSpan(sentence);
+}
+
+function trackCharacter(state: TextState, char: string, isSpace: boolean): void {
+  if (SENTENCE_TERMINATORS.has(char)) {
+    state.afterTerminator = true;
+  } else if (!isSpace && !(state.afterTerminator && SENTENCE_CLOSERS.has(char))) {
+    state.afterTerminator = false;
+  }
+}
 
 /**
  * Track the passages a run's searches returned and cite the ones the answer
@@ -227,7 +310,7 @@ type TextState = { sentence: string; afterTerminator: boolean };
  */
 export class KnowledgePassageCitations {
   readonly #passages = new Map<string, SearchPassage>();
-  readonly #numbers = new Map<string, number>();
+  readonly #citations = new Map<string, Citation>();
   readonly #texts = new Map<string, TextState>();
 
   /** Rewrite one event: record search passages, mark quoted sentences, add their sources. */
@@ -237,115 +320,133 @@ export class KnowledgePassageCitations {
   ): ChatStreamEvent[] {
     switch (event.type) {
       case "tool-output-available":
-        if (event.preliminary !== true) {
-          for (
-            const passage of readSearchKnowledgePassages({
-              toolName: toolNameOf(event.toolCallId),
-              output: event.output,
-            })
-          ) {
-            if (!this.#passages.has(passage.sourceId)) {
-              this.#passages.set(passage.sourceId, passage);
-            }
-          }
-        }
+        if (event.preliminary !== true) this.#record(toolNameOf(event.toolCallId), event.output);
         return [event];
-      case "text-delta": {
-        if (this.#passages.size === 0) return [event];
-        const { delta, sources } = this.#scan(event.contentId || event.id, event.delta);
-        return [{ ...event, delta }, ...sources];
-      }
-      case "text-end": {
-        const key = event.contentId || event.id;
-        const state = this.#texts.get(key);
-        this.#texts.delete(key);
-        if (!state) return [event];
-        const { marker, sources } = this.#cite(state.sentence);
-        if (!marker) return [event];
-        return [
-          {
-            type: "text-delta",
-            id: event.id,
-            ...(event.messageId === undefined ? {} : { messageId: event.messageId }),
-            ...(event.contentId === undefined ? {} : { contentId: event.contentId }),
-            delta: marker,
-          },
-          ...sources,
-          event,
-        ];
-      }
+      case "text-start":
+        // A restarted block replays its text from the beginning.
+        this.#texts.delete(event.contentId || event.id);
+        return [event];
+      case "text-delta":
+        return this.#passages.size === 0 ? [event] : [{
+          ...event,
+          delta: this.#scan(event.contentId || event.id, event.delta),
+        }];
+      case "text-end":
+        return this.#endText(event);
+      case "finish":
+      case "abort":
+      case "error":
+        return [...this.#flushSources(), event];
       default:
         return [event];
     }
   }
 
-  #scan(key: string, delta: string): { delta: string; sources: ChatStreamEvent[] } {
-    let state = this.#texts.get(key);
-    if (!state) {
-      state = { sentence: "", afterTerminator: false };
-      this.#texts.set(key, state);
+  #record(toolName: string | undefined, output: unknown): void {
+    for (const passage of readSearchKnowledgePassages({ toolName, output })) {
+      if (!this.#passages.has(passage.sourceId)) this.#passages.set(passage.sourceId, passage);
     }
-    const sources: ChatStreamEvent[] = [];
+  }
+
+  #endText(event: Extract<ChatStreamEvent, { type: "text-end" }>): ChatStreamEvent[] {
+    const key = event.contentId || event.id;
+    const state = this.#texts.get(key);
+    this.#texts.delete(key);
+    const canCite = state !== undefined && !state.inFence && !isTableLine(state.line) &&
+      !hasOpenCodeSpan(state.sentence);
+    const marker = canCite && state ? this.#cite(state.sentence) : "";
+    const markerEvents: ChatStreamEvent[] = marker
+      ? [{
+        type: "text-delta",
+        id: event.id,
+        ...(event.messageId === undefined ? {} : { messageId: event.messageId }),
+        ...(event.contentId === undefined ? {} : { contentId: event.contentId }),
+        delta: marker,
+      }]
+      : [];
+    return [...markerEvents, event, ...this.#flushSources()];
+  }
+
+  #scan(key: string, delta: string): string {
+    const state = this.#texts.get(key) ?? newTextState();
+    this.#texts.set(key, state);
     let output = "";
     let segmentStart = 0;
     for (let index = 0; index < delta.length; index++) {
       const char = delta[index]!;
-      const isSpace = /\s/u.test(char);
-      if (isSpace && (char === "\n" || state.afterTerminator)) {
+      const isSpace = WHITESPACE_PATTERN.test(char);
+      const atLineEnd = char === "\n";
+      if (atLineEnd || (isSpace && state.afterTerminator)) {
         const segment = delta.slice(segmentStart, index);
-        const cited = this.#cite(state.sentence + segment);
-        output += segment + cited.marker;
-        sources.push(...cited.sources);
+        const sentence = state.sentence + segment;
+        const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state, sentence);
+        output += segment + (canCite ? this.#cite(sentence) : "");
         segmentStart = index;
         state.sentence = "";
         state.afterTerminator = false;
+        state.line = atLineEnd ? "" : state.line + char;
         continue;
       }
-      if (SENTENCE_TERMINATORS.has(char)) state.afterTerminator = true;
-      else if (!(state.afterTerminator && SENTENCE_CLOSERS.has(char)) && !isSpace) {
-        state.afterTerminator = false;
-      }
+      state.line = (state.line + char).slice(-MAX_PENDING_TEXT_LENGTH);
+      trackCharacter(state, char, isSpace);
     }
     const rest = delta.slice(segmentStart);
-    output += rest;
-    state.sentence = (state.sentence + rest).slice(-MAX_PENDING_SENTENCE_LENGTH);
-    return { delta: output, sources };
+    state.sentence = (state.sentence + rest).slice(-MAX_PENDING_TEXT_LENGTH);
+    return output + rest;
   }
 
-  #cite(sentence: string): { marker: string; sources: ChatStreamEvent[] } {
+  /** The marker for a finished sentence; records each quoted passage for its source. */
+  #cite(sentence: string): string {
     const values = words(sentence).map((word) => word.value);
-    if (values.length < MIN_QUOTED_WORDS) return { marker: "", sources: [] };
-
-    const matches: Array<{ passage: SearchPassage; at: number; quoted: Set<number> }> = [];
+    const matches: Array<{ passage: SearchPassage; at: number; quoted: number[] }> = [];
     for (const passage of this.#passages.values()) {
-      let at = -1;
-      const quoted = new Set<number>();
-      for (let start = 0; start + MIN_QUOTED_WORDS <= values.length; start++) {
-        const positions = passage.gramIndex.get(gramKey(values, start));
-        if (!positions) continue;
-        if (at < 0) at = start;
-        for (const position of positions) {
-          for (let offset = 0; offset < MIN_QUOTED_WORDS; offset++) quoted.add(position + offset);
-        }
-      }
-      if (at >= 0) matches.push({ passage, at, quoted });
+      const match = matchPassage(values, passage);
+      if (match) matches.push({ passage, ...match });
     }
-    if (matches.length === 0) return { marker: "", sources: [] };
-
     matches.sort((left, right) => left.at - right.at);
+
     const numbers: number[] = [];
-    const sources: ChatStreamEvent[] = [];
     for (const { passage, quoted } of matches) {
-      let number = this.#numbers.get(passage.sourceId);
-      if (number === undefined) {
-        number = this.#numbers.size + 1;
-        this.#numbers.set(passage.sourceId, number);
-        sources.push(toSourceDocument(passage, [...quoted]));
+      let citation = this.#citations.get(passage.sourceId);
+      if (!citation) {
+        citation = { passage, quoted: new Set(), emitted: false };
+        this.#citations.set(passage.sourceId, citation);
       }
+      for (const index of quoted) citation.quoted.add(index);
+      const number = [...this.#citations.keys()].indexOf(passage.sourceId) + 1;
       if (!numbers.includes(number)) numbers.push(number);
     }
-    return { marker: `[${numbers.join(", ")}]`, sources };
+    return numbers.length === 0 ? "" : "[" + numbers.join(", ") + "]";
   }
+
+  /** Sources for the passages cited since the last flush, in citation order. */
+  #flushSources(): KnowledgePassageSourceDocument[] {
+    const sources: KnowledgePassageSourceDocument[] = [];
+    for (const citation of this.#citations.values()) {
+      if (citation.emitted) continue;
+      citation.emitted = true;
+      sources.push(toSourceDocument(citation.passage, [...citation.quoted]));
+    }
+    return sources;
+  }
+}
+
+function matchPassage(
+  values: readonly string[],
+  passage: SearchPassage,
+): { at: number; quoted: number[] } | null {
+  let at = -1;
+  const quoted: number[] = [];
+  for (let start = 0; start + MIN_QUOTED_WORDS <= values.length; start++) {
+    const key = gramKey(values, start);
+    const positions = key === null ? undefined : passage.gramIndex.get(key);
+    if (!positions) continue;
+    if (at < 0) at = start;
+    for (const position of positions) {
+      for (let offset = 0; offset < MIN_QUOTED_WORDS; offset++) quoted.push(position + offset);
+    }
+  }
+  return at < 0 ? null : { at, quoted };
 }
 
 function toSourceDocument(

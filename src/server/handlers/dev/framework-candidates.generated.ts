@@ -17287,6 +17287,7 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "part}",
   "part}>",
   "pass",
+  "passage",
   "passed",
   "passed.",
   "passes",
