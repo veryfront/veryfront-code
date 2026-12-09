@@ -1522,7 +1522,10 @@ describe("parallel integration workflow contract", () => {
     const gate = asRecord(jobs.tests, "required integration gate");
     assertEquals(gate.name, "tests (integration)");
     assertEquals(gate.needs, ["tested-run", "tests-integration"]);
-    assertEquals(gate.if, "${{ always() }}");
+    assertEquals(
+      gate.if,
+      "${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+    );
     const step = asSteps(gate.steps, "gate steps")[0];
     assertEquals(
       asRecord(step.env, "gate env").INTEGRATION_RESULT,

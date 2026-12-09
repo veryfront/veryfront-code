@@ -360,7 +360,7 @@ describe("repository hardening", () => {
     );
   });
 
-  it("runs only trusted non-code aggregates for fork pull requests", async () => {
+  it("runs no job, trusted non-code aggregates included, for fork pull requests", async () => {
     for (
       const path of [
         ".github/workflows/cicd.yml",
@@ -389,12 +389,14 @@ describe("repository hardening", () => {
           path === ".github/workflows/cicd.yml" &&
           TRUSTED_AGGREGATE_JOBS.has(jobName)
         ) {
+          // The aggregate inspects skipped dependencies everywhere it runs and
+          // skips with them on a fork pull request; the merge queue gates fork code.
           assertEquals(
             jobIf.trim(),
             jobName === "quality-gate-merge"
-              ? "if: ${{ always() && github.event_name != 'push' }}"
-              : "if: ${{ always() }}",
-            `expected trusted aggregate ${jobName} to run and inspect skipped dependencies`,
+              ? `if: \${{ always() && github.event_name != 'push' && (${WORKFLOW_PR_GUARD}) }}`
+              : `if: \${{ always() && (${WORKFLOW_PR_GUARD}) }}`,
+            `expected trusted aggregate ${jobName} to inspect skipped dependencies and skip on fork pull requests`,
           );
           assertEquals(
             block.includes("actions/checkout@"),
