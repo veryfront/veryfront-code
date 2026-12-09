@@ -86,6 +86,7 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.VERYFRONT_MCP_URL, "https://api.veryfront.com/mcp");
     assertEquals(config.VERYFRONT_STUDIO_MCP_URL, "");
     assertEquals(config.NODE_ENV, "development");
+    assertEquals(config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT, false);
     assertEquals(config.PORT, 3001);
     assertEquals(config.ALLOWED_ORIGINS, ["http://localhost:3000"]);
     assertEquals(config.OTEL_ENABLED, false);
@@ -170,6 +171,7 @@ describe("agent/agent-service-config", () => {
       NODE_ENV: "production",
       PORT: "4200",
       OAUTH_PUBLIC_KEY: "public-key",
+      VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: "true",
       VERYFRONT_STUDIO_MCP_URL: "https://studio.example.com/mcp",
       VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: "true",
       VERYFRONT_ENABLE_DURABLE_TASK: "true",
@@ -203,6 +205,7 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.NODE_ENV, "production");
     assertEquals(config.PORT, 4200);
     assertEquals(config.OAUTH_PUBLIC_KEY, "public-key");
+    assertEquals(config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT, true);
     assertEquals(config.VERYFRONT_STUDIO_MCP_URL, "https://studio.example.com/mcp");
     assertEquals(config.VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT, true);
     assertEquals(config.VERYFRONT_ENABLE_DURABLE_TASK, true);

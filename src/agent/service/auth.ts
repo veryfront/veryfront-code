@@ -316,6 +316,11 @@ export type HostedServiceAuthConfig = {
   OAUTH_PUBLIC_KEY?: string | null;
   SERVICE_ACCOUNT_VERYFRONT_SERVER_ID?: string | null;
   NODE_ENV?: string | null;
+  /**
+   * Local development only: accept service JWTs without signature verification when no public key is
+   * configured. Ignored when `NODE_ENV` is `production`. Unset, a missing public key refuses every token.
+   */
+  VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT?: boolean | null;
   VERYFRONT_API_URL: string;
 };
 
@@ -851,17 +856,20 @@ export function createHostedServiceAuth(
       const config = options.getConfig();
 
       if (!config.OAUTH_PUBLIC_KEY) {
-        if (config.NODE_ENV === "production") {
-          return {
-            success: false,
-            error: {
-              statusCode: 500,
-              errorCode: "SERVER_ERROR",
-              message: "JWT public key not configured",
-            },
-          };
+        if (
+          config.NODE_ENV !== "production" &&
+          config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT === true
+        ) {
+          return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
         }
-        return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
+        return {
+          success: false,
+          error: {
+            statusCode: 500,
+            errorCode: "SERVER_ERROR",
+            message: "JWT public key not configured",
+          },
+        };
       }
 
       try {
