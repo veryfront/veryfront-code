@@ -171,6 +171,16 @@ interface LoadAttempt {
   limitError?: ProjectBuildLimitError;
 }
 
+/** Construction options for {@link APIRouteHandler}. */
+export interface APIRouteHandlerOptions {
+  /**
+   * Host-owned worker scope shared by every handler created for one project
+   * context. The handler neither rotates nor evicts a shared scope; its
+   * workers retire on the pool's own limits (idle timeout, memory, capacity).
+   */
+  sharedWorkerScope?: string;
+}
+
 type LoadedRoute =
   | { readonly kind: "host"; readonly handler: APIRoute }
   | { readonly kind: "isolated"; readonly module: PreparedWorkerModule };
@@ -184,7 +194,14 @@ export class APIRouteHandler {
   private cacheGeneration = 0;
   private readonly applicationAuth = createApplicationAuthRequestHandler();
   private readonly httpAuth = new AuthHandler();
-  private executionScopeId = crypto.randomUUID();
+  /**
+   * Worker scope of this handler's isolated routes. By default each handler
+   * owns a fresh scope and retires its workers when it is cleared or
+   * destroyed. A caller that recreates handlers per request supplies a shared
+   * scope instead, so successive handlers of one project reuse its warm worker.
+   */
+  private executionScopeId: string;
+  private readonly ownsExecutionScope: boolean;
   private activeRequests = 0;
   private destroyRequested = false;
   private destroyed = false;
@@ -203,7 +220,10 @@ export class APIRouteHandler {
     private projectDir: string,
     adapter?: RuntimeAdapter,
     config?: Awaited<ReturnType<typeof getConfig>>,
+    options: APIRouteHandlerOptions = {},
   ) {
+    this.ownsExecutionScope = options.sharedWorkerScope === undefined;
+    this.executionScopeId = options.sharedWorkerScope ?? crypto.randomUUID();
     this.adapter = adapter ?? null;
     this.adapterPromise = adapter ? Promise.resolve(adapter) : null;
     this.config = config ?? null;
@@ -800,9 +820,14 @@ export class APIRouteHandler {
   }
 
   clearCache(): void {
-    const previousScopeId = this.executionScopeId;
-    this.executionScopeId = crypto.randomUUID();
-    evictWorkerScopeIfPresent(previousScopeId);
+    // A shared scope outlives this handler: prepared route modules are
+    // content-addressed in the worker, so changed source never reuses a stale
+    // module, and other handlers of the project may be using the worker now.
+    if (this.ownsExecutionScope) {
+      const previousScopeId = this.executionScopeId;
+      this.executionScopeId = crypto.randomUUID();
+      evictWorkerScopeIfPresent(previousScopeId);
+    }
     this.cacheGeneration++;
     this.inflightLoads.clear();
     this.routeCache.clear();
@@ -829,7 +854,7 @@ export class APIRouteHandler {
     if (this.destroyed) return;
 
     this.destroyed = true;
-    evictWorkerScopeIfPresent(this.executionScopeId);
+    if (this.ownsExecutionScope) evictWorkerScopeIfPresent(this.executionScopeId);
     this.routeCache.destroy();
     this.router.destroy();
   }

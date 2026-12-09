@@ -14,6 +14,10 @@ import {
   withApiHandler,
 } from "./pages-api-handler.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 
 type MockHandler = { destroyed: boolean; destroy(): void };
 
@@ -57,7 +61,18 @@ afterEach(async () => {
   await resetApiHandler();
   __injectCacheForTests(null);
   __injectApiRouteDepsForTests(null);
+  await __resetPoolForTests();
 });
+
+async function preparedModule(source: string): Promise<{ source: string; sha256: string }> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source)),
+  );
+  return {
+    source,
+    sha256: Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""),
+  };
+}
 
 function createHandlerContext(
   input: {
@@ -426,6 +441,95 @@ describe("server/handlers/request/api/pages-api-handler", () => {
         404,
         "an uncached handler must be destroyed once the callback returns",
       );
+    });
+
+    it(
+      "serves successive uncached preview requests from one warm project worker",
+      { ignore: !isDeno },
+      async () => {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set(
+          "/project-dir/pages/api/ping.ts",
+          "export function GET() { return new Response('discovery-only'); }",
+        );
+        const module = await preparedModule(
+          "export function GET() { return new Response('pong'); }",
+        );
+        __injectApiRouteDepsForTests({
+          loadHandlerModule: () => {
+            throw new Error("isolated route reached host import");
+          },
+          prepareHandlerModule: () => Promise.resolve(module),
+        });
+        const ctx: HandlerContext = {
+          ...createHandlerContext({ adapter, projectSlug: "my-project", mode: "preview" }),
+          allowHostProjectCodeExecution: false,
+          isLocalProject: false,
+        };
+
+        for (let request = 0; request < 3; request++) {
+          const response = await runWithExactSourceIntegrationPolicy(
+            normalizeSourceIntegrationPolicy({ allow: {} }),
+            () =>
+              withApiHandler(
+                ctx,
+                (handler) => handler.handle(new Request("http://localhost/api/ping"), ctx),
+              ),
+          );
+          assertEquals(response?.status, 200);
+          assertEquals(await response?.text(), "pong");
+        }
+
+        // One worker served all three requests; none was retired in between.
+        const workers = Object.values(getWorkerPool().getStats().workers);
+        assertEquals(workers.length, 1);
+        assertEquals(workers[0]?.requestCount, 3);
+        assertEquals(workers[0]?.retiring, false);
+      },
+    );
+
+    it("keeps different projects' uncached handlers on separate workers", {
+      ignore: !isDeno,
+    }, async () => {
+      const module = await preparedModule(
+        "export function GET() { return new Response('pong'); }",
+      );
+      __injectApiRouteDepsForTests({
+        loadHandlerModule: () => {
+          throw new Error("isolated route reached host import");
+        },
+        prepareHandlerModule: () => Promise.resolve(module),
+      });
+      for (const slug of ["project-a", "project-b"]) {
+        const adapter = createMockAdapter();
+        adapter.fs.files.set(
+          `/${slug}/pages/api/ping.ts`,
+          "export function GET() { return new Response('discovery-only'); }",
+        );
+        const ctx: HandlerContext = {
+          ...createHandlerContext({
+            adapter,
+            projectSlug: slug,
+            projectDir: `/${slug}`,
+            mode: "preview",
+          }),
+          allowHostProjectCodeExecution: false,
+          isLocalProject: false,
+        };
+        const response = await runWithExactSourceIntegrationPolicy(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+          () =>
+            withApiHandler(
+              ctx,
+              (handler) => handler.handle(new Request("http://localhost/api/ping"), ctx),
+            ),
+        );
+        assertEquals(await response?.text(), "pong");
+      }
+
+      const workers = Object.values(getWorkerPool().getStats().workers);
+      assertEquals(workers.length, 2);
+      assertEquals(workers.map((worker) => worker.requestCount), [1, 1]);
     });
 
     it("should not reuse stale preview route maps after source changes", async () => {

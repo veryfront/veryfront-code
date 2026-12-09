@@ -156,15 +156,50 @@ interface ApiHandlerOptions {
   sourceSnapshotReady?: boolean;
 }
 
+/**
+ * The worker scope shared by every per-request handler of one project context.
+ *
+ * Uncached handlers are recreated for every request. With a handler-owned
+ * scope each request would start a cold worker and retire it afterwards, so a
+ * project's warm worker could never serve a second request. The scope names
+ * the project and its environment only: the worker key adds the env and
+ * source-policy generation, and prepared route modules are content-addressed
+ * inside the worker, so changed source never runs a stale module. A context
+ * without a project identity keeps a handler-owned scope.
+ */
+async function resolveSharedApiWorkerScope(ctx: HandlerContext): Promise<string | undefined> {
+  if (!ctx.projectSlug && !ctx.projectId) return undefined;
+  const cacheContext = getApiHandlerCacheContext(ctx);
+  const material = JSON.stringify([
+    "api-handler-scope:v1",
+    ctx.projectDir,
+    ctx.projectSlug ?? null,
+    ctx.projectId ?? null,
+    cacheContext?.projectId ?? null,
+    cacheContext?.mode ?? null,
+    cacheContext?.versionId ?? null,
+    ctx.environmentId ?? null,
+    ctx.environmentName ?? null,
+  ]);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material)),
+  );
+  return `api-shared:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
 async function createApiHandler(
   ctx: HandlerContext,
   options: ApiHandlerOptions = {},
+  shared = false,
 ): Promise<APIRouteHandler> {
   if (!options.sourceSnapshotReady) {
     await ensurePreviewSourceSnapshotFresh(ctx);
   }
 
-  const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config);
+  const sharedWorkerScope = shared ? await resolveSharedApiWorkerScope(ctx) : undefined;
+  const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config, {
+    sharedWorkerScope,
+  });
   await handler.initialize();
   return handler;
 }
@@ -228,7 +263,7 @@ function getApiHandlerPromise(
   options: ApiHandlerOptions = {},
 ): { promise: Promise<APIRouteHandler>; cached: boolean } {
   if (!shouldCacheApiHandler(ctx)) {
-    return { promise: createApiHandler(ctx, options), cached: false };
+    return { promise: createApiHandler(ctx, options, true), cached: false };
   }
 
   const cache = getCache();
