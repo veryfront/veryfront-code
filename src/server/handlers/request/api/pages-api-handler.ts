@@ -187,16 +187,21 @@ async function resolveSharedApiWorkerScope(ctx: HandlerContext): Promise<string 
   return `api-shared:${Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/** Whose worker scope a handler uses: its own, or its project context's. */
+type ApiHandlerWorkerScope = "handler" | "project";
+
 async function createApiHandler(
   ctx: HandlerContext,
   options: ApiHandlerOptions = {},
-  shared = false,
+  workerScope: ApiHandlerWorkerScope = "handler",
 ): Promise<APIRouteHandler> {
   if (!options.sourceSnapshotReady) {
     await ensurePreviewSourceSnapshotFresh(ctx);
   }
 
-  const sharedWorkerScope = shared ? await resolveSharedApiWorkerScope(ctx) : undefined;
+  const sharedWorkerScope = workerScope === "project"
+    ? await resolveSharedApiWorkerScope(ctx)
+    : undefined;
   const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config, {
     sharedWorkerScope,
   });
@@ -263,7 +268,7 @@ function getApiHandlerPromise(
   options: ApiHandlerOptions = {},
 ): { promise: Promise<APIRouteHandler>; cached: boolean } {
   if (!shouldCacheApiHandler(ctx)) {
-    return { promise: createApiHandler(ctx, options, true), cached: false };
+    return { promise: createApiHandler(ctx, options, "project"), cached: false };
   }
 
   const cache = getCache();
