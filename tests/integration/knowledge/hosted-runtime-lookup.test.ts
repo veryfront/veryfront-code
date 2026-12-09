@@ -428,6 +428,7 @@ describe("verified hosted framework knowledge", () => {
         const changes of [
           { runtimeInvocationPurpose: undefined },
           { tokenUse: "run_event_writer" },
+          { aud: "veryfront-api/run-events" },
           { projectId: "foreign" },
           { agentId: "foreign" },
           { exp: 1 },
