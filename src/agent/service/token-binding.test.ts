@@ -42,7 +42,7 @@ const runClaims = {
 describe("agent/service/token-binding", () => {
   it("accepts a token without audience or with the generic type until binding is required", () => {
     for (const type of [undefined, "JWT", "jwt"]) {
-      assertEquals(matchesTokenBinding({ audience: undefined, type }, [RUN_BINDING]), true);
+      assertEquals(matchesTokenBinding({ audience: undefined, type }, [RUN_BINDING], false), true);
       assertEquals(matchesTokenBinding({ audience: undefined, type }, [RUN_BINDING], true), false);
     }
   });
@@ -53,7 +53,7 @@ describe("agent/service/token-binding", () => {
       true,
     );
     assertEquals(
-      matchesTokenBinding({ audience: ["veryfront-api"], type: undefined }, [RUN_BINDING]),
+      matchesTokenBinding({ audience: ["veryfront-api"], type: "vf-run+jwt" }, [RUN_BINDING]),
       true,
     );
     assertEquals(
@@ -90,6 +90,7 @@ describe("agent/service/token-binding", () => {
       isAdmittedRequestToken(
         { tokenUse, audience: undefined, type: undefined },
         admitRunCancellation,
+        false,
       );
     assertEquals(admitted(undefined), true);
     assertEquals(admitted("project_scoped_service_account"), true);
@@ -111,6 +112,27 @@ describe("agent/service/token-binding", () => {
     ) assertEquals(admitted(use), false, use);
     assertEquals(admitted("projectless_run_cancellation"), false);
     assertEquals(admitted("projectless_run_cancellation", true), true);
+  });
+
+  it("refuses an unbound service token once binding is required, but not a session", () => {
+    const unbound = { audience: undefined, type: undefined };
+    assertEquals(
+      isAdmittedRequestToken({ tokenUse: "run_scoped_service_account", ...unbound }, false, true),
+      false,
+    );
+    assertEquals(
+      isAdmittedRequestToken(
+        {
+          tokenUse: "run_scoped_service_account",
+          audience: "veryfront-api",
+          type: "vf-run+jwt",
+        },
+        false,
+        true,
+      ),
+      true,
+    );
+    assertEquals(isAdmittedRequestToken({ tokenUse: undefined, ...unbound }, false, true), true);
   });
 
   it("admits the run control binding only on a registered cancellation request", () => {
@@ -185,7 +207,6 @@ describe("agent/service/auth request token admission", () => {
         token: tokenWithType(typ),
         runId: "run",
       });
-    assertEquals(await verify({}), true);
     assertEquals(await verify({ aud: "veryfront-runtime" }, "vf-run-control+jwt"), true);
     assertEquals(await verify({ aud: "veryfront-api" }), false);
     assertEquals(await verify({}, "vf-run+jwt"), false);

@@ -94,10 +94,11 @@ export function matchesTokenBinding(
 export function isAdmittedRequestToken(
   claims: { tokenUse: unknown; audience: unknown; type: unknown },
   admitRunCancellation: boolean,
+  required = TOKEN_BINDING_REQUIRED,
 ): boolean {
   const { tokenUse } = claims;
   if (tokenUse === RUN_CANCELLATION_TOKEN_USE) {
-    return admitRunCancellation && matchesTokenBinding(claims, [RUN_CONTROL_BINDING]);
+    return admitRunCancellation && matchesTokenBinding(claims, [RUN_CONTROL_BINDING], required);
   }
   let known = false;
   for (let index = 0; index < REQUEST_TOKEN_USES.length; index++) {
@@ -115,6 +116,7 @@ export function isAdmittedRequestToken(
   return matchesTokenBinding(
     claims,
     admitRunCancellation ? [RUN_BINDING, RUN_CONTROL_BINDING] : [RUN_BINDING],
+    required,
   );
 }
 
