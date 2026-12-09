@@ -6,6 +6,7 @@ import {
   assertMatch,
   assertNotEquals,
   assertRejects,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
@@ -5828,5 +5829,126 @@ export default function Page() {
       prepared.source.includes("hosted-relative-import"),
       "the page's ./helper.ts import must resolve beside app/page.tsx",
     );
+  });
+
+  /** A hosted project: its adapter serves these files under the working directory. */
+  function hostedProject(files: Record<string, string>) {
+    const projectDir = cwd();
+    const adapter = createMockAdapter();
+    for (const [path, source] of Object.entries(files)) {
+      adapter.fs.files.set(join(projectDir, path), source);
+    }
+    return { projectDir, adapter };
+  }
+
+  // The AI template's chat page (veryfront-issue-inbox#5346): its UI imports
+  // a framework chat module and, through its Markdown renderer, a versioned
+  // package the worker build cannot resolve. The worker never renders.
+  const CHAT_PAGE = `"use client";
+import { Chat } from "veryfront/chat";
+import { MarkdownRenderer } from "./markdown-renderer.tsx";
+export default function Page() {
+  return <Chat agentId="assistant" renderer={MarkdownRenderer} />;
+}
+`;
+  const MARKDOWN_RENDERER = `import ReactMarkdown from "react-markdown@9.0.3";
+export function MarkdownRenderer({ source }: { source: string }) {
+  return <ReactMarkdown>{source}</ReactMarkdown>;
+}
+`;
+
+  it("leaves out the imports only a page's components use", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+export function getServerData() {
+  return { props: { marker: "chat-page-data" } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "chat-page-data");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+    assertEquals(prepared.source.includes("veryfront/chat"), false);
+  });
+
+  it("builds a page that exports no data function", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": CHAT_PAGE,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertEquals(prepared.source.includes("react-markdown"), false);
+    assertEquals(prepared.source.includes("veryfront/chat"), false);
+  });
+
+  it("resolves the non-relative imports a data function uses, through every hop", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+import { load } from "@/lib/load.ts";
+export async function getServerData() {
+  return { props: await load() };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "lib/load.ts": `import { label } from "@/lib/label.ts";
+export function load() {
+  return { label };
+}
+`,
+        "lib/label.ts": `export const label = "aliased-data-import";
+`,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "aliased-data-import");
+    assertEquals(prepared.source.includes("Unresolved data module import"), false);
+  });
+
+  it("still fails a data function whose own import cannot resolve", async () => {
+    const error = await assertRejects(() =>
+      prepareDataModule({
+        ...hostedProject({
+          "app/page.tsx": `import ReactMarkdown from "react-markdown@9.0.3";
+export function getServerData() {
+  return { props: { renderer: typeof ReactMarkdown } };
+}
+export default function Page() {
+  return null;
+}
+`,
+        }),
+        modulePath: "app/page.tsx",
+      })
+    );
+    assertStringIncludes((error as Error).message, 'Could not resolve "react-markdown@9.0.3"');
+  });
+
+  it("still fails a module whose scope runs an import it cannot resolve", async () => {
+    const error = await assertRejects(() =>
+      prepareDataModule({
+        ...hostedProject({
+          "app/page.tsx": `import { register } from "widgets@1.0.0";
+register("page");
+export function getServerData() {
+  return { props: {} };
+}
+export default function Page() {
+  return null;
+}
+`,
+        }),
+        modulePath: "app/page.tsx",
+      })
+    );
+    assertStringIncludes((error as Error).message, 'Could not resolve "widgets@1.0.0"');
   });
 });
