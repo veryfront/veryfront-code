@@ -1,5 +1,6 @@
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
 import { dynamicTool, tool } from "./factory.ts";
+import { createError, getErrorMessage, toError } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type {
@@ -213,6 +214,43 @@ function normalizeExecutionContext(
   return normalized;
 }
 
+/**
+ * The input check a gated host tool runs before asking: the definition's own schema parser, the
+ * same one its ungated call runs, captured once so a later change to the schema cannot skip it.
+ */
+function captureHostInputParser(
+  schema: unknown,
+): ((toolName: string, input: unknown) => unknown) | undefined {
+  if (!isRecord(schema) || typeof schema.parse !== "function") return undefined;
+  const parse = schema.parse;
+  return (toolName, input) => {
+    try {
+      return apply(parse, schema, [input]);
+    } catch (error) {
+      throw toError(
+        createError({
+          type: "agent",
+          message: `Tool "${toolName}" input validation failed: ${getErrorMessage(error)}`,
+        }),
+      );
+    }
+  };
+}
+
+/** The arguments a grant names: the validated input when it is plain JSON, else the approved snapshot. */
+function grantableArguments(
+  toolName: string,
+  validated: unknown,
+  approved: Record<string, unknown>,
+): Record<string, unknown> {
+  if (validated === approved) return approved;
+  try {
+    return snapshotToolApprovalArguments(toolName, validated);
+  } catch {
+    return approved;
+  }
+}
+
 /** Create tools from host definitions. */
 export function createToolsFromHostDefinitions(
   definitions: HostToolSet,
@@ -312,6 +350,10 @@ export function createToolsFromHostDefinitions(
         if (materializedTool.outputSchemaJson !== undefined) {
           materializedTool.outputSchemaJson = output.outputSchemaJson;
         }
+        // The gated call validates its input with the same schema the ungated call does, before
+        // asking: a checker never approves a call that could not run, and the call never runs on
+        // input its schema rejects.
+        const parseInput = captureHostInputParser(definition.inputSchema);
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
@@ -322,13 +364,22 @@ export function createToolsFromHostDefinitions(
           const name = typeof this?.id === "string" && this.id.length > 0 ? this.id : toolName;
           const executionContext = normalizeExecutionContext(toolName, context, options);
           const args = snapshotToolApprovalArguments(name, input);
+          const validated = parseInput ? parseInput(name, args) : args;
           const refusal = await askToolCallApproval(this, name, approval, args, executionContext);
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
           const receiver = receiverNamed(name);
-          grantToolCallApproval(receiver, name, approval, args);
+          // An inner gated `tool()` execute receives the validated input and matches the grant
+          // against it, so the grant names that input. Input that is not plain JSON cannot be
+          // granted, and the inner tool then asks itself.
+          grantToolCallApproval(
+            receiver,
+            name,
+            approval,
+            grantableArguments(name, validated, args),
+          );
           try {
-            return await apply(definition.execute, receiver, [args, executionContext]);
+            return await apply(definition.execute, receiver, [validated, executionContext]);
           } finally {
             revokeToolCallApproval(receiver);
           }

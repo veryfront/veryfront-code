@@ -578,6 +578,47 @@ describe("tool/host-tools", () => {
       assertEquals(executed, [{ amount: 5 }]);
     });
 
+    it("rejects input its schema refuses before asking, and never runs a plain gated definition on it", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions(plainGatedTool(executed));
+      await assertRejects(
+        () =>
+          transfer!.execute({ amount: "a lot" }, {
+            toolCallId: "call-1",
+            requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+          }),
+        Error,
+        "input validation failed",
+      );
+      assertEquals(asked, []);
+      assertEquals(executed, []);
+    });
+
+    it("runs a plain gated definition on the input its schema parsed", async () => {
+      const executed: unknown[] = [];
+      const asked: ToolApprovalRequest[] = [];
+      const { transfer } = createToolsFromHostDefinitions({
+        transfer: {
+          description: "Move money",
+          inputSchema: defineSchema((v) =>
+            v.object({ amount: v.number(), currency: v.string().default("EUR") })
+          )(),
+          approval: {},
+          execute: (input: unknown) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        },
+      });
+      await transfer!.execute({ amount: 5 }, {
+        toolCallId: "call-1",
+        requestToolApproval: gate({ approved: true, outcome: "approved" }, asked),
+      });
+      assertEquals(asked.map((request) => request.input), [{ amount: 5 }]);
+      assertEquals(executed, [{ amount: 5, currency: "EUR" }]);
+    });
+
     it("widens the declared output contract of a plain gated definition with the refusal", () => {
       const { transfer } = createToolsFromHostDefinitions({
         transfer: {
