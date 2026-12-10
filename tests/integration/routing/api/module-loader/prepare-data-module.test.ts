@@ -165,6 +165,26 @@ export function getServerData() {
     assertEquals(prepared.source.includes("react-markdown"), false);
   });
 
+  it("keeps a JSON import its data function uses through an import-map key with no extension", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "deno.json": `{ "imports": { "labels": "./data/labels.json" } }\n`,
+        "app/page.tsx": `${CHAT_PAGE}
+import labels from "labels" with { type: "json" };
+export function getServerData() {
+  return { props: { title: labels.title } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "data/labels.json": `{ "title": "json-bare-key-import" }\n`,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "json-bare-key-import");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
+
   it("builds a page that exports no data function", async () => {
     const prepared = await prepareDataModule({
       ...hostedProject({
