@@ -34,6 +34,8 @@
  * @module transforms/dependency-store/store
  */
 
+import { defineError, VeryfrontError } from "#veryfront/errors/types.ts";
+
 /** What a build imports: a package, the version it asked for, and a subpath. */
 export interface DependencyRequest {
   readonly name: string;
@@ -101,13 +103,37 @@ export interface DependencyStoreOptions {
 }
 
 /** A stored module does not match the hash recorded for it. */
-export class DependencyIntegrityError extends Error {
-  override name = "DependencyIntegrityError";
-}
+export const DEPENDENCY_INTEGRITY_ERROR = defineError({
+  slug: "dependency-integrity-mismatch",
+  category: "MODULE",
+  status: 500,
+  title: "A stored dependency does not match its recorded hash",
+  suggestion: "The stored module was changed after it was written. Remove it from the store.",
+});
 
 /** A dependency is not stored and its build source could not provide it. */
-export class DependencyUnavailableError extends Error {
-  override name = "DependencyUnavailableError";
+export const DEPENDENCY_UNAVAILABLE_ERROR = defineError({
+  slug: "dependency-unavailable",
+  category: "MODULE",
+  status: 503,
+  title: "A dependency is not in the store and could not be built",
+  suggestion: "Check the package name and version, then build again.",
+});
+
+export function dependencyIntegrityError(message: string): VeryfrontError {
+  return DEPENDENCY_INTEGRITY_ERROR.create({ message });
+}
+
+export function dependencyUnavailableError(message: string): VeryfrontError {
+  return DEPENDENCY_UNAVAILABLE_ERROR.create({ message });
+}
+
+export function isDependencyIntegrityError(error: unknown): error is VeryfrontError {
+  return error instanceof VeryfrontError && error.slug === DEPENDENCY_INTEGRITY_ERROR.slug;
+}
+
+export function isDependencyUnavailableError(error: unknown): error is VeryfrontError {
+  return error instanceof VeryfrontError && error.slug === DEPENDENCY_UNAVAILABLE_ERROR.slug;
 }
 
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -163,8 +189,8 @@ export class DependencyStore {
 
   /**
    * The stored module for a request, building and storing it on first use.
-   * Rejects with {@link DependencyIntegrityError} when the stored module does
-   * not match its recorded hash, and with {@link DependencyUnavailableError}
+   * Rejects with `dependency-integrity-mismatch` when the stored module does
+   * not match its recorded hash, and with `dependency-unavailable`
    * when it is not stored and cannot be built.
    */
   async load(request: DependencyRequest): Promise<DependencyEntry> {
@@ -215,13 +241,13 @@ export class DependencyStore {
   ): Promise<DependencyEntry> {
     const record = parseIndexRecord(rawRecord);
     if (record === null) {
-      throw new DependencyIntegrityError(
+      throw dependencyIntegrityError(
         `Dependency store record for ${describeDependency(request)} is malformed`,
       );
     }
     const code = await backend.get(`blob:${record.sha256}`);
     if (code === null) {
-      throw new DependencyIntegrityError(
+      throw dependencyIntegrityError(
         `Dependency store record for ${describeDependency(request)} names a module ` +
           `that is not stored: sha256-${record.sha256}`,
       );
@@ -240,7 +266,7 @@ export class DependencyStore {
     const code = await this.#options.source.build(request);
     const bytes = new TextEncoder().encode(code).byteLength;
     if (bytes > this.#options.maxEntryBytes) {
-      throw new DependencyUnavailableError(
+      throw dependencyUnavailableError(
         `Dependency ${describeDependency(request)} is ${bytes} bytes bundled, over the ` +
           `${this.#options.maxEntryBytes}-byte limit for one dependency`,
       );
@@ -288,7 +314,7 @@ export class DependencyStore {
       if (version === null) {
         const resolved = await source.resolveVersion(request);
         if (!isExactVersion(resolved)) {
-          throw new DependencyUnavailableError(
+          throw dependencyUnavailableError(
             `Dependency ${describeDependency(request)} did not resolve to an exact version`,
           );
         }
@@ -300,7 +326,7 @@ export class DependencyStore {
       }
     }
     if (!isExactVersion(version)) {
-      throw new DependencyIntegrityError(
+      throw dependencyIntegrityError(
         `Dependency store version record for ${describeDependency(request)} is malformed`,
       );
     }
@@ -311,7 +337,7 @@ export class DependencyStore {
   async #verify(record: IndexRecord, code: string): Promise<void> {
     const actual = await this.#options.hash(code);
     if (actual === record.sha256) return;
-    throw new DependencyIntegrityError(
+    throw dependencyIntegrityError(
       `Dependency ${describeDependency(record)} failed its integrity check: ` +
         `expected sha256-${record.sha256}, got sha256-${actual}`,
     );

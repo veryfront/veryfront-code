@@ -21,13 +21,15 @@ import { DependencyStore, type DependencyStoreBackend } from "./store.ts";
 
 export { createDiskDependencyBackend } from "./disk-backend.ts";
 export {
+  DEPENDENCY_INTEGRITY_ERROR,
+  DEPENDENCY_UNAVAILABLE_ERROR,
   type DependencyEntry,
-  DependencyIntegrityError,
   type DependencyRequest,
   DependencyStore,
   type DependencyStoreBackend,
-  DependencyUnavailableError,
   describeDependency,
+  isDependencyIntegrityError,
+  isDependencyUnavailableError,
 } from "./store.ts";
 
 const logger = serverLogger.component("dependency-store");

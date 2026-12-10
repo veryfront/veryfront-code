@@ -1,5 +1,11 @@
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
-import { computeCodeHash, computeHash, isCompiledBinary, serverLogger } from "#veryfront/utils";
+import {
+  computeCodeHash,
+  computeHash,
+  createLockfileManager,
+  isCompiledBinary,
+  serverLogger,
+} from "#veryfront/utils";
 import type {
   BuildResult,
   BundleOptions,
@@ -2487,6 +2493,7 @@ function buildTranspiledModuleSource(options: {
                 sourceSnapshot,
                 declaredDependencies: allDeps,
                 allowedHosts,
+                lockfile: createLockfileManager(projectDir),
               }),
             ]
             : []),
