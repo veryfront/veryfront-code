@@ -4008,7 +4008,7 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
   /**
    * Rows that fail today, keyed `<setting> | <template> | <request>`, with
    * text the server logs for the failure. A listed row must keep failing that
-   * way: when a fix lands the row passes, this suite fails, and the entry is
+   * way, in the logs of its own request: when a fix lands the row passes, this suite fails, and the entry is
    * removed so the row is required from then on.
    */
   const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = {
@@ -4087,14 +4087,26 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
       async (server) => {
         const problems: string[] = [];
         const results: string[] = [];
-        const check = (
+        // Only the logs this request adds count for a known failure, so one
+        // template's error cannot stand in for another's. Log chunks can
+        // arrive after the response.
+        const loggedSince = async (start: number, text: string): Promise<boolean> => {
+          for (const deadline = Date.now() + 5_000;;) {
+            if (server.logs.slice(start).join("").includes(text)) return true;
+            if (Date.now() >= deadline) return false;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        };
+        const check = async (
           template: string,
           request: TemplateRequest,
-          response: { status: number; body: string },
+          path: string,
           expected: { status: number; body?: string },
         ) => {
           const row = `${setting} | ${template} | ${request}`;
           const known = TEMPLATE_KNOWN_FAILURES[row];
+          const logStart = server.logs.length;
+          const response = await requestProjectPage(server.port, template, path);
           const failure = response.status !== expected.status
             ? `status ${response.status}, expected ${expected.status}`
             : expected.body !== undefined && !response.body.includes(expected.body)
@@ -4107,7 +4119,7 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
             problems.push(
               `${row}: passes now. Remove it from TEMPLATE_KNOWN_FAILURES (${known.reason}).`,
             );
-          } else if (!server.logs.join("").includes(known.logged)) {
+          } else if (!await loggedSince(logStart, known.logged)) {
             problems.push(
               `${row}: fails with ${failure}, not with the known ${JSON.stringify(known.logged)}`,
             );
@@ -4115,12 +4127,12 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
         };
 
         for (const { id } of TEMPLATES) {
-          check(id, "page", await requestProjectPage(server.port, id), {
+          await check(id, "page", "/", {
             status: 200,
             body: expectedDataRealm && `${TEMPLATE_DATA_MARKER}${expectedDataRealm}"`,
           });
           const api = TEMPLATE_API_REQUESTS[id];
-          if (api) check(id, "api", await requestProjectPage(server.port, id, api.path), api);
+          if (api) await check(id, "api", api.path, api);
         }
 
         console.log(
