@@ -50,6 +50,15 @@ function encodeComponent(value: string): string {
   );
 }
 
+/**
+ * The order the signature is defined over: by code unit, never by locale.
+ */
+function byCodeUnit(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 function canonicalPath(url: URL): string {
   return url.pathname.split("/").map((segment) => encodeComponent(decodeURIComponent(segment)))
     .join("/") || "/";
@@ -58,7 +67,7 @@ function canonicalPath(url: URL): string {
 function canonicalQuery(url: URL): string {
   return [...url.searchParams.entries()]
     .map(([name, value]) => [encodeComponent(name), encodeComponent(value)] as const)
-    .sort(([a, x], [b, y]) => (a === b ? (x < y ? -1 : x > y ? 1 : 0) : a < b ? -1 : 1))
+    .sort(([a, x], [b, y]) => byCodeUnit(a, b) || byCodeUnit(x, y))
     .map(([name, value]) => `${name}=${value}`)
     .join("&");
 }
@@ -81,7 +90,7 @@ export async function signRequest(
   headers["x-amz-content-sha256"] = payloadHash;
   headers["x-amz-date"] = timestamp;
 
-  const names = Object.keys(headers).sort();
+  const names = Object.keys(headers).sort(byCodeUnit);
   const signedHeaders = names.join(";");
   const canonicalRequest = [
     request.method.toUpperCase(),

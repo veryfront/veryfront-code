@@ -156,9 +156,10 @@ export function createObjectStoreBackend(
       return await read(response, controller.signal);
     } catch (error) {
       if (error instanceof DependencyUnavailableError) throw error;
+      const cause = error instanceof Error ? error.name : "error";
       const reason = controller.signal.aborted
         ? `did not answer within ${timeoutMs} ms`
-        : `could not be reached (${error instanceof Error ? error.name : "error"})`;
+        : `could not be reached (${cause})`;
       throw new DependencyUnavailableError(`The shared dependency store ${reason}`);
     } finally {
       clearTimeout(timeout);
