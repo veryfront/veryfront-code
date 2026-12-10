@@ -70,6 +70,13 @@ function toLiteralExpression(value: Record<string, unknown>): Expression {
   return statement.expression;
 }
 
+function isPrologueOrImport(node: Program["body"][number] | undefined): boolean {
+  if (!node) return false;
+  if (node.type === "ImportDeclaration") return true;
+  return node.type === "ExpressionStatement" && "directive" in node &&
+    typeof node.directive === "string";
+}
+
 /**
  * Declare `frontmatter` so MDX body expressions such as `{frontmatter.title}`
  * resolve to the page's own frontmatter.
@@ -86,8 +93,11 @@ export function recmaFrontmatterBinding(
     if (collectTopLevelBindings(program).has("frontmatter")) return;
 
     const init = toLiteralExpression(options.frontmatter ?? {});
+    // Keep the directive prologue (function-body output starts with
+    // "use strict") and the imports ahead of the binding: a statement before
+    // a directive turns it into a plain string expression.
     let insertAt = 0;
-    while (program.body[insertAt]?.type === "ImportDeclaration") insertAt++;
+    while (isPrologueOrImport(program.body[insertAt])) insertAt++;
 
     program.body.splice(insertAt, 0, {
       type: "VariableDeclaration",

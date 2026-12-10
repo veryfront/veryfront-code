@@ -100,6 +100,11 @@ describe("compileMdx frontmatter binding", () => {
       content: '---\ntitle: "Questions"\n---\n\n# {frontmatter.title}\n',
       outputFormat: "function-body",
     });
+    assertEquals(
+      result.compiledCode.trimStart().startsWith('"use strict"'),
+      true,
+      "the binding must not displace the strict-mode directive",
+    );
     const runtime = await import(dataUrl(FAKE_JSX_RUNTIME));
     const evaluate = new Function(result.compiledCode);
     const mod = evaluate({ ...runtime, baseUrl: "file:///tmp/" });

@@ -24,6 +24,17 @@ describe("MDX frontmatter binding", () => {
     assertEquals(declarator?.init?.type, "ObjectExpression");
   });
 
+  it("keeps the directive prologue first", () => {
+    const program = Parser.parse('"use strict";\nconst x = 1;', {
+      ecmaVersion: "latest",
+      sourceType: "script",
+    });
+    recmaFrontmatterBinding({ frontmatter: { title: "Questions" } })(program);
+    const first = program.body[0];
+    assertEquals(first?.type === "ExpressionStatement" && first.directive, "use strict");
+    assertEquals(program.body[1]?.type, "VariableDeclaration");
+  });
+
   for (
     const source of [
       "export const frontmatter = { layout: 'x' };",
