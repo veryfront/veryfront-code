@@ -26,6 +26,13 @@ const ESM_SH_ORIGIN = "https://esm.sh";
 const SOURCE_NAMESPACE = "vf-dependency-source";
 const FETCH_ATTEMPTS = 3;
 const FETCH_RETRY_DELAY_MS = 100;
+/**
+ * Names the build rules below: the registry parameters (`bundle`, the default
+ * target, which packages stay external) and how the registry's modules are
+ * bundled into one. Bump it with any change to them, so servers running the
+ * old and the new rules during a rolling deploy never share a module.
+ */
+export const ESM_SH_BUILDER_VERSION = "esm-sh.1";
 /** Packages every linked module must share one instance of. */
 const SHARED_PEERS = ["react", "react-dom"] as const;
 
@@ -175,6 +182,8 @@ export function createEsmShDependencySource(
   }
 
   return {
+    builderVersion: ESM_SH_BUILDER_VERSION,
+
     async resolveVersion(request) {
       const response = await fetchText(dependencyEntryUrl(request), request);
       const version = exactVersionIn(response.buildPath, request.name) ??

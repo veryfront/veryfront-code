@@ -1,16 +1,25 @@
 /**
- * The server's dependency store: esm.sh as the build source, the distributed
- * cache backend as shared storage, and a process-local store where no
- * distributed backend is configured.
+ * The server's dependency store: esm.sh as the build source and a directory
+ * on this server as storage.
+ *
+ * No storage every server shares is configured here. A shared backend has to
+ * be durable and offer an atomic create-if-absent write (see
+ * `DependencyStoreBackend`); the distributed cache backends expire what they
+ * hold and overwrite on write, so none of them qualifies. Servers that mount
+ * one directory at `VERYFRONT_DEPENDENCY_STORE_DIR` do share a store.
  *
  * @module transforms/dependency-store
  */
-import { createCacheBackend, createDistributedCacheAccessor } from "#veryfront/cache/backend.ts";
+import { join } from "node:path";
 import { computeHash, serverLogger } from "#veryfront/utils";
+import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { createDiskDependencyBackend } from "./disk-backend.ts";
 import { createEsmShDependencySource } from "./esm-sh-source.ts";
-import { DependencyStore } from "./store.ts";
+import { DependencyStore, type DependencyStoreBackend } from "./store.ts";
 
+export { createDiskDependencyBackend } from "./disk-backend.ts";
 export {
   type DependencyEntry,
   DependencyIntegrityError,
@@ -22,26 +31,16 @@ export {
 } from "./store.ts";
 
 const logger = serverLogger.component("dependency-store");
+const STORE_DIR_ENV = "VERYFRONT_DEPENDENCY_STORE_DIR";
 
-/**
- * The longest lifetime the distributed cache accepts. A module in use is
- * rewritten before it lapses (see `DependencyStore`), so only a dependency
- * nothing has imported for a day is built again.
- */
-const ENTRY_TTL_SECONDS = 86_400;
-
-const getBackend = createDistributedCacheAccessor(
-  () => createCacheBackend({ keyPrefix: "dependency-store" }),
-  "DEPENDENCY-STORE",
-);
-
-function createDefaultStore(): DependencyStore {
+export function createDependencyStore(
+  options: { directory: string; shared?: DependencyStoreBackend },
+): DependencyStore {
   return new DependencyStore({
-    backend: getBackend,
+    local: createDiskDependencyBackend(options.directory),
+    shared: options.shared,
     source: createEsmShDependencySource(),
     maxEntryBytes: MAX_BUNDLE_CHUNK_SIZE_BYTES,
-    entryTtlSeconds: ENTRY_TTL_SECONDS,
-    resolutionTtlSeconds: ENTRY_TTL_SECONDS,
     hash: computeHash,
     onWarning: (message) => logger.warn(message),
   });
@@ -50,11 +49,13 @@ function createDefaultStore(): DependencyStore {
 let store: DependencyStore | undefined;
 
 export function getDependencyStore(): DependencyStore {
-  store ??= createDefaultStore();
+  store ??= createDependencyStore({
+    directory: getHostEnv(STORE_DIR_ENV) ?? join(getCacheBaseDir(), "veryfront-dependency-store"),
+  });
   return store;
 }
 
-/** Drop the process-local store, or install one, for tests. */
+/** Replace the server's store, or drop it, for tests. */
 export function __setDependencyStoreForTests(next?: DependencyStore): void {
   store = next;
 }

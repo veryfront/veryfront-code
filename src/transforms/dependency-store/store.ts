@@ -2,21 +2,31 @@
  * Shared, content-addressed store of bundled npm dependencies.
  *
  * A dependency is requested by package, version and subpath. The first request
- * for it resolves the version to an exact one, asks the build source for one
- * self-contained ES module, and stores that module under the SHA-256 of its
- * text. Every later request, from any project and any server sharing the
- * backend, reads the stored module and never reaches the build source.
+ * for it anywhere resolves the version to an exact one, asks the build source
+ * for one self-contained ES module, and stores that module under the SHA-256
+ * of its text. Every later request, from any project and any server, reads the
+ * stored module: it is built once and from then on only downloaded.
  *
- * Layout in the backend (all keys under one versioned prefix):
+ * Storage is durable and write-once. Nothing in it expires, and every write is
+ * create-if-absent, so when two servers build the same dependency at the same
+ * moment the first write wins and the other server adopts the stored module
+ * instead of its own. A module is never rebuilt to check a stored one.
  *
- *   resolve:<sha256(name@requested)>  -> { version }             a range or tag
- *   index:<sha256(exact request)>     -> { sha256, bytes, ... }  the entry
- *   blob:<sha256(module text)>        -> module text
+ * Keys:
+ *
+ *   resolve:<sha256(name@requested)>            -> exact version
+ *   index:<builder>:<sha256(exact request)>     -> { sha256, bytes, ... }
+ *   blob:<sha256(module text)>                  -> module text
+ *
+ * `builder` names the rules a module was built under, so servers running
+ * different rules never share a module. A resolved version does not depend on
+ * those rules, so every server reads the same one.
  *
  * The index record names the hash of its module. Every load recomputes the
- * hash of the text it is about to hand out and fails on a mismatch; it does
- * not fall back to the build source, because a differing module is exactly
- * what the recorded hash exists to refuse.
+ * hash of the text it is about to hand out and fails on a mismatch.
+ *
+ * Each server keeps a local copy of what it has loaded, so an outage of the
+ * shared backend affects only dependencies that server has not loaded yet.
  *
  * The types here carry strings only, so the store does not depend on the
  * runtime that hosts it.
@@ -49,14 +59,25 @@ export interface DependencyEntry {
   readonly code: string;
 }
 
-/** String storage shared by every server. A missing key reads as null. */
+/**
+ * Durable, write-once string storage. An implementation must keep a value
+ * until it is deleted by an operator, never expire it, and make
+ * `putIfAbsent` atomic across every server that shares it.
+ */
 export interface DependencyStoreBackend {
+  /** The stored value, or null when the key was never written. */
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, ttlSeconds?: number): Promise<void>;
+  /** Store `value` unless the key already has one. Returns the value now stored. */
+  putIfAbsent(key: string, value: string): Promise<string>;
 }
 
 /** Where a dependency comes from the first time it is used. */
 export interface DependencySource {
+  /**
+   * Names the rules `build` follows. Change it whenever a build of the same
+   * request could produce a different module.
+   */
+  readonly builderVersion: string;
   /** The exact version a range, tag or default currently selects. */
   resolveVersion(request: DependencyRequest): Promise<string>;
   /** One self-contained ES module for an exact version. */
@@ -64,19 +85,19 @@ export interface DependencySource {
 }
 
 export interface DependencyStoreOptions {
-  /** Null when the server has no shared backend; the store is then per process. */
-  readonly backend: () => Promise<DependencyStoreBackend | null>;
+  /** This server's own copy. */
+  readonly local: DependencyStoreBackend;
+  /**
+   * Storage every server shares. Without one the local copy is the store, and
+   * servers that do not share it build and resolve independently.
+   */
+  readonly shared?: DependencyStoreBackend;
   readonly source: DependencySource;
   /** Largest module the store accepts. */
   readonly maxEntryBytes: number;
-  /** How long a stored module and its record live without being used. */
-  readonly entryTtlSeconds?: number;
-  /** How long a range or tag keeps the exact version it first resolved to. */
-  readonly resolutionTtlSeconds?: number;
   readonly hash: (text: string) => Promise<string>;
-  /** Told when a verified module could not be written to the backend. */
+  /** Told when a verified module or version could not be copied locally. */
   readonly onWarning?: (message: string) => void;
-  readonly now?: () => number;
 }
 
 /** A stored module does not match the hash recorded for it. */
@@ -89,20 +110,14 @@ export class DependencyUnavailableError extends Error {
   override name = "DependencyUnavailableError";
 }
 
-const KEY_PREFIX = "v1";
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-/** Process-local copies, so a warm build does no backend read per import. */
-const MAX_LOCAL_BYTES = 64 * 1024 * 1024;
+const BUILDER_VERSION = /^[a-z0-9.-]+$/;
+/** Verified modules held in memory, so a warm build reads no storage. */
+const MAX_MEMORY_BYTES = 64 * 1024 * 1024;
 
-interface IndexRecord {
-  readonly name: string;
-  readonly version: string;
-  readonly subpath: string;
-  readonly query: string;
-  readonly sha256: string;
-  readonly bytes: number;
-}
+type IndexRecord = Omit<DependencyEntry, "code">;
+type ExactRequest = DependencyRequest & { readonly version: string };
 
 export function isExactVersion(version: string | null): version is string {
   return version !== null && EXACT_VERSION.test(version);
@@ -132,13 +147,16 @@ function parseIndexRecord(raw: string): IndexRecord | null {
 
 export class DependencyStore {
   readonly #options: DependencyStoreOptions;
-  readonly #local = new Map<string, DependencyEntry>();
-  readonly #refreshedAt = new Map<string, number>();
+  readonly #memory = new Map<string, DependencyEntry>();
+  readonly #versions = new Map<string, string>();
   readonly #loading = new Map<string, Promise<DependencyEntry>>();
   readonly #resolving = new Map<string, Promise<string>>();
-  #localBytes = 0;
+  #memoryBytes = 0;
 
   constructor(options: DependencyStoreOptions) {
+    if (!BUILDER_VERSION.test(options.source.builderVersion)) {
+      throw new TypeError("Dependency builder version must match [a-z0-9.-]+");
+    }
     this.#options = options;
   }
 
@@ -149,53 +167,75 @@ export class DependencyStore {
    * when it is not stored and cannot be built.
    */
   async load(request: DependencyRequest): Promise<DependencyEntry> {
-    const version = await this.#resolveVersion(request);
-    const exact = { ...request, version };
-    const indexKey = await this.#key(
-      "index",
-      [exact.name, exact.version, exact.subpath, exact.query].join("\0"),
-    );
+    const exact = { ...request, version: await this.#resolveVersion(request) };
+    const identity = [exact.name, exact.version, exact.subpath, exact.query].join("\0");
+    const indexKey = `index:${this.#options.source.builderVersion}:${await this.#options.hash(
+      identity,
+    )}`;
 
-    const local = this.#local.get(indexKey);
-    if (local) {
-      await this.#verify(local, local.code);
-      // Keep a module in use alive in the shared backend.
-      await this.#refresh(indexKey, local);
-      return local;
+    const held = this.#memory.get(indexKey);
+    if (held) {
+      await this.#verify(held, held.code);
+      return held;
     }
 
     let loading = this.#loading.get(indexKey);
     if (!loading) {
-      loading = this.#loadShared(indexKey, exact).finally(() => this.#loading.delete(indexKey));
+      loading = this.#loadStored(indexKey, exact).finally(() => this.#loading.delete(indexKey));
       this.#loading.set(indexKey, loading);
     }
     return await loading;
   }
 
-  async #loadShared(
-    indexKey: string,
-    request: DependencyRequest & { readonly version: string },
-  ): Promise<DependencyEntry> {
-    const backend = await this.#options.backend();
-    const rawRecord = backend ? await backend.get(indexKey) : null;
-    if (rawRecord !== null && backend) {
-      const record = parseIndexRecord(rawRecord);
-      if (record === null) {
-        throw new DependencyIntegrityError(
-          `Dependency store record for ${describeDependency(request)} is malformed`,
-        );
-      }
-      const code = await backend.get(`${KEY_PREFIX}:blob:${record.sha256}`);
-      // A record whose module has expired is a miss: nothing is left to check
-      // the rebuilt module against, and the record is rewritten with it.
-      if (code !== null) {
-        const entry: DependencyEntry = { ...record, code };
-        await this.#verify(entry, code);
-        this.#remember(indexKey, entry);
-        return entry;
-      }
-    }
+  async #loadStored(indexKey: string, request: ExactRequest): Promise<DependencyEntry> {
+    const { local, shared } = this.#options;
+    const entry = await this.#read(local, indexKey, request) ??
+      (shared ? await this.#read(shared, indexKey, request) : null) ??
+      await this.#build(indexKey, request);
+    if (shared) await this.#copyLocally(indexKey, entry);
+    this.#remember(indexKey, entry);
+    return entry;
+  }
 
+  /** The verified module a backend holds for a record, or null when it has no record. */
+  async #read(
+    backend: DependencyStoreBackend,
+    indexKey: string,
+    request: ExactRequest,
+  ): Promise<DependencyEntry | null> {
+    const raw = await backend.get(indexKey);
+    return raw === null ? null : await this.#entryOf(backend, raw, request);
+  }
+
+  async #entryOf(
+    backend: DependencyStoreBackend,
+    rawRecord: string,
+    request: ExactRequest,
+  ): Promise<DependencyEntry> {
+    const record = parseIndexRecord(rawRecord);
+    if (record === null) {
+      throw new DependencyIntegrityError(
+        `Dependency store record for ${describeDependency(request)} is malformed`,
+      );
+    }
+    const code = await backend.get(`blob:${record.sha256}`);
+    if (code === null) {
+      throw new DependencyIntegrityError(
+        `Dependency store record for ${describeDependency(request)} names a module ` +
+          `that is not stored: sha256-${record.sha256}`,
+      );
+    }
+    await this.#verify(record, code);
+    return { ...record, code };
+  }
+
+  /**
+   * Build a dependency and offer it to the store. Another server may have
+   * stored its own build in the meantime; the stored one is the dependency
+   * from then on, and this build is dropped. The two are not compared: the
+   * build source does not promise identical output for identical input.
+   */
+  async #build(indexKey: string, request: ExactRequest): Promise<DependencyEntry> {
     const code = await this.#options.source.build(request);
     const bytes = new TextEncoder().encode(code).byteLength;
     if (bytes > this.#options.maxEntryBytes) {
@@ -204,42 +244,66 @@ export class DependencyStore {
           `${this.#options.maxEntryBytes}-byte limit for one dependency`,
       );
     }
-    const entry: DependencyEntry = {
+    const record: IndexRecord = {
       name: request.name,
       version: request.version,
       subpath: request.subpath,
       query: request.query,
       sha256: await this.#options.hash(code),
       bytes,
-      code,
     };
-    await this.#write(indexKey, entry);
-    this.#remember(indexKey, entry);
-    return entry;
+    const backend = this.#options.shared ?? this.#options.local;
+    // The module first: a record must never name a module that was not written.
+    await backend.putIfAbsent(`blob:${record.sha256}`, code);
+    const stored = await backend.putIfAbsent(indexKey, JSON.stringify(record));
+    return await this.#entryOf(backend, stored, request);
   }
 
   async #resolveVersion(request: DependencyRequest): Promise<string> {
     if (isExactVersion(request.version)) return request.version;
 
-    const key = await this.#key("resolve", `${request.name}\0${request.version ?? ""}`);
+    const key = `resolve:${await this.#options.hash(`${request.name}\0${request.version ?? ""}`)}`;
+    const held = this.#versions.get(key);
+    if (held) return held;
+
     let resolving = this.#resolving.get(key);
     if (!resolving) {
-      resolving = (async () => {
-        const backend = await this.#options.backend();
-        const stored = backend ? await backend.get(key) : null;
-        if (isExactVersion(stored)) return stored;
-        const version = await this.#options.source.resolveVersion(request);
-        if (!isExactVersion(version)) {
+      resolving = this.#resolveStored(key, request).finally(() => this.#resolving.delete(key));
+      this.#resolving.set(key, resolving);
+    }
+    return await resolving;
+  }
+
+  /**
+   * The version every server uses for a range, tag or default: the first one
+   * recorded. The local copy is only ever a copy of that record.
+   */
+  async #resolveStored(key: string, request: DependencyRequest): Promise<string> {
+    const { local, shared, source } = this.#options;
+    let version = await local.get(key);
+    if (version === null) {
+      version = shared ? await shared.get(key) : null;
+      if (version === null) {
+        const resolved = await source.resolveVersion(request);
+        if (!isExactVersion(resolved)) {
           throw new DependencyUnavailableError(
             `Dependency ${describeDependency(request)} did not resolve to an exact version`,
           );
         }
-        await backend?.set(key, version, this.#options.resolutionTtlSeconds);
-        return version;
-      })().finally(() => this.#resolving.delete(key));
-      this.#resolving.set(key, resolving);
+        version = await (shared ?? local).putIfAbsent(key, resolved);
+      }
+      if (shared) {
+        const recorded = version;
+        await this.#warnOnFailure(request, () => local.putIfAbsent(key, recorded));
+      }
     }
-    return await resolving;
+    if (!isExactVersion(version)) {
+      throw new DependencyIntegrityError(
+        `Dependency store version record for ${describeDependency(request)} is malformed`,
+      );
+    }
+    this.#versions.set(key, version);
+    return version;
   }
 
   async #verify(record: IndexRecord, code: string): Promise<void> {
@@ -251,58 +315,35 @@ export class DependencyStore {
     );
   }
 
-  /**
-   * Write a verified module. A failed write does not fail the build that holds
-   * the module: the next server to need it builds it again.
-   */
-  async #write(indexKey: string, entry: DependencyEntry): Promise<void> {
-    this.#refreshedAt.set(indexKey, this.#now());
+  /** Keep this server's copy of a verified module from the shared backend. */
+  async #copyLocally(indexKey: string, entry: DependencyEntry): Promise<void> {
     const { code, ...record } = entry;
-    const ttl = this.#options.entryTtlSeconds;
+    await this.#warnOnFailure(entry, async () => {
+      await this.#options.local.putIfAbsent(`blob:${entry.sha256}`, code);
+      await this.#options.local.putIfAbsent(indexKey, JSON.stringify(record));
+    });
+  }
+
+  /** A failed local copy does not fail the build that holds the verified value. */
+  async #warnOnFailure(request: DependencyRequest, write: () => Promise<unknown>): Promise<void> {
     try {
-      const backend = await this.#options.backend();
-      if (!backend) return;
-      // The module first: a record must never name a module that was not written.
-      await backend.set(`${KEY_PREFIX}:blob:${entry.sha256}`, code, ttl);
-      await backend.set(indexKey, JSON.stringify(record), ttl);
+      await write();
     } catch (error) {
-      this.#refreshedAt.delete(indexKey);
       this.#options.onWarning?.(
-        `Dependency ${describeDependency(entry)} was not written to the dependency store: ${
+        `Dependency ${describeDependency(request)} was not copied to local storage: ${
           error instanceof Error ? error.name : typeof error
         }`,
       );
     }
   }
 
-  /**
-   * Rewrite a module in use once it is halfway through its lifetime. A module
-   * this process only read has an unknown age, so its first reuse rewrites it.
-   */
-  async #refresh(indexKey: string, entry: DependencyEntry): Promise<void> {
-    const ttl = this.#options.entryTtlSeconds;
-    if (ttl === undefined) return;
-    const refreshedAt = this.#refreshedAt.get(indexKey) ?? 0;
-    if (this.#now() - refreshedAt < (ttl * 1000) / 2) return;
-    await this.#write(indexKey, entry);
-  }
-
   #remember(indexKey: string, entry: DependencyEntry): void {
-    this.#local.set(indexKey, entry);
-    this.#localBytes += entry.bytes;
-    for (const [key, oldest] of this.#local) {
-      if (this.#localBytes <= MAX_LOCAL_BYTES || key === indexKey) break;
-      this.#local.delete(key);
-      this.#refreshedAt.delete(key);
-      this.#localBytes -= oldest.bytes;
+    this.#memory.set(indexKey, entry);
+    this.#memoryBytes += entry.bytes;
+    for (const [key, oldest] of this.#memory) {
+      if (this.#memoryBytes <= MAX_MEMORY_BYTES || key === indexKey) break;
+      this.#memory.delete(key);
+      this.#memoryBytes -= oldest.bytes;
     }
-  }
-
-  async #key(kind: "index" | "resolve", identity: string): Promise<string> {
-    return `${KEY_PREFIX}:${kind}:${await this.#options.hash(identity)}`;
-  }
-
-  #now(): number {
-    return (this.#options.now ?? Date.now)();
   }
 }

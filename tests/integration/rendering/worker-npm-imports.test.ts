@@ -16,7 +16,7 @@ import "#veryfront/schemas/_test-setup.ts";
  */
 
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -26,7 +26,10 @@ import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/sou
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
-import { __setDependencyStoreForTests } from "#veryfront/transforms/dependency-store/index.ts";
+import {
+  __setDependencyStoreForTests,
+  createDependencyStore,
+} from "#veryfront/transforms/dependency-store/index.ts";
 import { DEFAULT_REACT_VERSION } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { executeAppRoute } from "#veryfront/routing/api/route-executor.ts";
 import {
@@ -212,6 +215,13 @@ export function GET() {
 }
 
 describe("npm imports in worker builds", () => {
+  beforeEach(async () => {
+    // The store is durable, so each case starts on an empty directory.
+    __setDependencyStoreForTests(
+      createDependencyStore({ directory: await makeTempDir({ prefix: "dependency-store-" }) }),
+    );
+  });
+
   afterEach(async () => {
     for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
     await __resetPoolForTests();
