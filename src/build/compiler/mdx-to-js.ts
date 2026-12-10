@@ -64,6 +64,21 @@ async function extractFrontmatter(
   }
 }
 
+const FRONTMATTER_DECLARATION = /^[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+frontmatter\b/m;
+const FRONTMATTER_EXPORT = /^[ \t]*export[ \t]+(?:const|let|var)[ \t]+frontmatter\b/m;
+
+/**
+ * The content processor can declare `frontmatter` itself so MDX body
+ * expressions can read it. Export that binding instead of declaring a second
+ * one, which would be a duplicate declaration.
+ */
+function getFrontmatterExport(compiledBody: string, frontmatter: MDXFrontmatter): string {
+  if (!FRONTMATTER_DECLARATION.test(compiledBody)) {
+    return `export const frontmatter = ${JSON.stringify(frontmatter, null, 2)};`;
+  }
+  return FRONTMATTER_EXPORT.test(compiledBody) ? "" : "export { frontmatter };";
+}
+
 /**
  * Compile MDX to a standalone JS module
  */
@@ -95,6 +110,7 @@ export async function compileMDXToJS(
   const compiled = await processor.compileMdx({
     projectDir: options.projectDir,
     content: contentWithoutImports,
+    frontmatter,
     filePath: mdxPath,
     mode: options.mode,
     target: "server",
@@ -121,13 +137,15 @@ export async function compileMDXToJS(
     })
     .join("\n  ");
 
+  const frontmatterExport = getFrontmatterExport(compiledBody, frontmatter);
+
   const componentList = imports.length ? `${imports.map((imp) => imp.name).join(", ")}, ` : "";
 
   const moduleCode = `
 // Generated from ${mdxPath}
 import * as React from "react";
 
-export const frontmatter = ${JSON.stringify(frontmatter, null, 2)};
+${frontmatterExport}
 ${componentStubs}
 ${compiledBody}
 export default function MDXPage({ components = {} }) {

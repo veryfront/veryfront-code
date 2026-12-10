@@ -44,3 +44,43 @@ Deno.test("standalone MDX compilation preserves imports whose bindings it does n
     }
   }
 });
+
+Deno.test("standalone MDX compilation exports the processor's frontmatter binding once", async () => {
+  const contracts = ["ContentProcessor", "Bundler"];
+  const previous = contracts.map((name) => tryResolve(name));
+  let seededFrontmatter: Record<string, unknown> | undefined;
+  try {
+    for (const name of contracts) unregister(name);
+    register("ContentProcessor", {
+      compileMdx(options: ContentCompileOptions) {
+        seededFrontmatter = options.frontmatter;
+        return Promise.resolve({
+          compiledCode: `const frontmatter = ${
+            JSON.stringify(options.frontmatter)
+          };\nexport default function MDXContent() { return frontmatter.title; }`,
+          frontmatter: options.frontmatter ?? {},
+          globals: {},
+        });
+      },
+    });
+    register("Bundler", {
+      transform(options: TransformOptions) {
+        return Promise.resolve({ code: options.code, warnings: [] });
+      },
+    });
+    const result = await compileMDXToJS(
+      "/project/page.mdx",
+      '---\ntitle: "Questions"\n---\n\n# {frontmatter.title}\n',
+      { projectDir: "/project", mode: "production", adapter: {} as RuntimeAdapter },
+    );
+    assertEquals(seededFrontmatter, { title: "Questions" });
+    assertEquals(result.code.match(/const frontmatter\b/g)?.length, 1);
+    assertStringIncludes(result.code, "export { frontmatter };");
+    assertEquals(result.frontmatter, { title: "Questions" });
+  } finally {
+    for (const [index, name] of contracts.entries()) {
+      unregister(name);
+      if (previous[index] !== undefined) register(name, previous[index]);
+    }
+  }
+});

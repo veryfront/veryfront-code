@@ -39,8 +39,11 @@ export class MDXCacheAdapter {
     this.mode = options.mode;
   }
 
+  // Bump the version whenever compiled output for the same source changes,
+  // so entries written by an older compiler are not served. v3: MDX bodies
+  // declare a `frontmatter` binding.
   private getCacheKey(contentHash: string): string {
-    return `mdx:v2:${this.mode}:${contentHash}`;
+    return `mdx:v3:${this.mode}:${contentHash}`;
   }
 
   private getTTL(): number | undefined {

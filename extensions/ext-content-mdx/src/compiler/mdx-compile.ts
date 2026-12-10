@@ -5,6 +5,7 @@ import { extractFrontmatter } from "veryfront/transforms/frontmatter";
 import { rewriteBodyImports, rewriteCompiledImports } from "veryfront/transforms/import-rewriter";
 import { getRehypePlugins, getRemarkPlugins } from "../plugins/plugin-loader.ts";
 import { rehypeNodePositions } from "../plugins/rehype-node-positions.ts";
+import { recmaFrontmatterBinding } from "../plugins/recma-frontmatter-binding.ts";
 import { recmaLayoutExport } from "../plugins/recma-layout-export.ts";
 
 type PluggableList = Pluggable[];
@@ -55,7 +56,12 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     development: false,
     remarkPlugins,
     rehypePlugins,
-    recmaPlugins: outputFormat === "program" ? [recmaLayoutExport] : [],
+    // The frontmatter binding is a plain `const`, so it is valid in both
+    // output formats. The layout export only applies to ES modules.
+    recmaPlugins: [
+      [recmaFrontmatterBinding, { frontmatter: extractedFrontmatter }],
+      ...(outputFormat === "program" ? [recmaLayoutExport] : []),
+    ] as PluggableList,
     providerImportSource,
     jsxImportSource: "react",
   });

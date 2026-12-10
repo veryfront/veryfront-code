@@ -442,7 +442,7 @@ describe("MDXCacheAdapter", () => {
       await adapter.setCachedBundle(content, bundle, "/path/to/test.mdx");
 
       const hash = await adapter.computeHash(content);
-      const cacheKey = `mdx:v2:development:${hash}`;
+      const cacheKey = `mdx:v3:development:${hash}`;
       const metadata = await manifestStore.getBundleMetadata(cacheKey);
 
       expect(metadata).toBeDefined();
