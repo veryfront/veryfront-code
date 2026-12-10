@@ -45,7 +45,8 @@ import {
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
 
-const DEPENDENCY_NAMESPACE = "vf-dependency-store";
+/** The namespace of a module linked from the dependency store. */
+export const DEPENDENCY_NAMESPACE = "vf-dependency-store";
 const HTTP_URL_NAMESPACE = "http-url";
 const ESM_SH_URL = /^https?:\/\/esm\.sh\//i;
 /**

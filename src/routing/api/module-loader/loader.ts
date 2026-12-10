@@ -17,7 +17,11 @@ import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { createHTTPPlugin } from "./esbuild-plugin.ts";
-import { createDependencyStorePlugin, isPackageInstalled } from "./dependency-store-plugin.ts";
+import {
+  createDependencyStorePlugin,
+  DEPENDENCY_NAMESPACE,
+  isPackageInstalled,
+} from "./dependency-store-plugin.ts";
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import {
   BUNDLED_FRAMEWORK_SPECIFIERS,
@@ -1394,7 +1398,11 @@ function createImportMapPlugin(options: {
     name: "import-map",
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
-        if (args.path.startsWith("node:")) return { path: args.path, external: true };
+        if (args.path.startsWith("node:")) {
+          // The dependency store plugin decides which built-ins its modules may import.
+          if (args.namespace === DEPENDENCY_NAMESPACE) return undefined;
+          return { path: args.path, external: true };
+        }
 
         if (
           !REMOTE_URL_SPECIFIER.test(args.path) &&

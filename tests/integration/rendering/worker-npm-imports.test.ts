@@ -494,6 +494,28 @@ export function GET() {
     );
   });
 
+  it("refuses that import in a project that has an import map", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({
+      [`${PACKAGE}@${VERSION}`]:
+        `import vm from "node:vm";\nexport const run = vm.runInNewContext;\n`,
+    });
+    const projectDir = await writeProject({
+      "deno.json": JSON.stringify({ imports: { "unrelated/": "./lib/" } }),
+      "pages/api/dep.ts": `import { run } from "${PACKAGE}@${VERSION}";
+export function GET() {
+  return new Response(typeof run);
+}
+`,
+    });
+
+    await assertRejects(
+      () => withMockFetch(registry.fetch, () => callRoute(projectDir)),
+      Error,
+      `importing "node:vm"`,
+    );
+  });
+
   it("stops a build whose stored dependencies add up to more than a build may link", async () => {
     await __resetPoolForTests();
     const names = ["big-a", "big-b", "big-c", "big-d", "big-e"];
