@@ -37,6 +37,23 @@ class MapBackend implements DependencyStoreBackend {
   }
 }
 
+/**
+ * A gate that opens once `count` callers wait at it, so that many servers are
+ * inside the same step at the same moment however the scheduler runs them.
+ */
+function meetingOf(count: number): () => Promise<void> {
+  let waiting = 0;
+  let open = (): void => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return () => {
+    waiting += 1;
+    if (waiting >= count) open();
+    return opened;
+  };
+}
+
 interface FakeSource extends DependencySource {
   readonly calls: { resolve: number; build: number };
 }
@@ -46,8 +63,8 @@ function fakeSource(
     code?: string;
     version?: string;
     builderVersion?: string;
-    /** Resolves when this source may return, to hold two builds open at once. */
-    gate?: Promise<void>;
+    /** Called before this source returns, to hold two builds open at once. */
+    gate?: () => Promise<void>;
   } = {},
 ): FakeSource {
   const calls = { resolve: 0, build: 0 };
@@ -56,12 +73,12 @@ function fakeSource(
     builderVersion: options.builderVersion ?? "test.1",
     async resolveVersion() {
       calls.resolve += 1;
-      await options.gate;
+      await options.gate?.();
       return options.version ?? "1.3.0";
     },
     async build() {
       calls.build += 1;
-      await options.gate;
+      await options.gate?.();
       return options.code ?? CODE;
     },
   };
@@ -110,16 +127,12 @@ describe("DependencyStore", () => {
 
   it("stores one module when two servers build the same dependency at once", async () => {
     const shared = new MapBackend();
-    let open = (): void => {};
-    const gate = new Promise<void>((resolve) => {
-      open = resolve;
-    });
+    const gate = meetingOf(2);
     // The build source does not return identical bytes for identical input.
     const a = fakeSource({ code: `${CODE}// build a\n`, gate });
     const b = fakeSource({ code: `${CODE}// build b\n`, gate });
 
     const loads = Promise.all([server(a, shared).load(EXACT), server(b, shared).load(EXACT)]);
-    open();
     const [fromA, fromB] = await loads;
     const later = fakeSource();
     const fromLater = await server(later, shared).load(EXACT);
@@ -149,15 +162,11 @@ describe("DependencyStore", () => {
 
   it("gives every server the version a range first resolved to", async () => {
     const shared = new MapBackend();
-    let open = (): void => {};
-    const gate = new Promise<void>((resolve) => {
-      open = resolve;
-    });
+    const gate = meetingOf(2);
     const a = fakeSource({ version: "1.3.0", gate });
     const b = fakeSource({ version: "1.4.0", gate });
 
     const loads = Promise.all([server(a, shared).load(RANGE), server(b, shared).load(RANGE)]);
-    open();
     const [fromA, fromB] = await loads;
     const later = fakeSource({ version: "1.9.9" });
     const fromLater = await server(later, shared).load(RANGE);
