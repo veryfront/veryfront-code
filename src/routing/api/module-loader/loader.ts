@@ -175,11 +175,13 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
  * Build a page or layout module for its project worker's data fetch, without
  * importing or evaluating it in the host realm.
  *
- * Same builder, import policy and size bound as an isolated API route, with
- * one difference: React resolves to an inert stub. The worker only reads the
- * module's data functions and never renders its components, so the page's
- * JSX runtime and React imports need not (and, from a remote CDN, often could
- * not) be linked into the worker.
+ * Same builder, import policy and size bound as an isolated API route, but
+ * the bundle holds only what the module's data functions use. The worker
+ * reads `getServerData` and `getStaticData` and never renders, so the page's
+ * components and what only they import (React, a chat UI, a Markdown
+ * renderer from a versioned specifier) are left out: React resolves to an
+ * inert stub, and any other package resolves only if a data function uses
+ * it, as it would in an API route.
  */
 export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
   return prepareWorkerModule(options, "data");
@@ -286,7 +288,9 @@ function prepareWorkerModule(
         if (error instanceof ProjectBuildLimitError) throw error;
         const errorMsg = redactedErrorMessage(error);
         logger.error(
-          `Failed to prepare isolated ${label} ${projectModuleLabel(modulePath, projectDir)}:`,
+          `Failed to prepare isolated ${label} ${
+            projectModuleLabel(modulePath, projectDir)
+          }: ${errorMsg}`,
           { reason: errorMsg },
         );
         throw toError(
@@ -1715,6 +1719,92 @@ function createInertComponentImportsPlugin(): Plugin {
   };
 }
 
+/** What a project worker reads from a data module (see worker-script.ts). */
+const DATA_FUNCTION_EXPORTS = ["getServerData", "getStaticData"] as const;
+
+/**
+ * The entry of a data module: the module's data functions and nothing else,
+ * so its components, and what only they import, are not part of the bundle.
+ * A data function the module does not export is undefined.
+ */
+function createDataModuleEntrySource(moduleSpecifier: string): string {
+  return [
+    `import * as DataModule from ${JSON.stringify(moduleSpecifier)};`,
+    ...DATA_FUNCTION_EXPORTS.map((name) => `export const ${name} = DataModule.${name};`),
+  ].join("\n");
+}
+
+const DATA_DEFERRED_NAMESPACE = "vf-data-deferred";
+
+/** Namespaces that hold project source, whose imports a data build may defer. */
+const PROJECT_SOURCE_NAMESPACES: ReadonlySet<string> = new Set([
+  "",
+  "file",
+  "import-map",
+  "vf-project-alias",
+  "vf-adapter",
+]);
+
+/**
+ * Resolve a non-relative import of a data module's graph only if its data
+ * functions use it.
+ *
+ * A page's graph holds its UI: a chat page imports `veryfront/chat`, its
+ * Markdown renderer `react-markdown@9.0.3`. The worker never renders, so it
+ * needs none of that, and the worker build cannot link much of it (a
+ * versioned specifier, a framework module that only works in a renderer).
+ * Each non-relative import not yet in `resolved` binds to a side-effect-free
+ * placeholder the bundler drops unless code the bundle keeps refers to it.
+ * A placeholder that is kept marks an import the data functions use: the
+ * build runs again with it in `resolved`, where it resolves (or fails) as
+ * every import did before. Relative imports always resolve, so the project's
+ * own files are read and checked as before.
+ */
+function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
+  return {
+    name: "vf-data-graph",
+    setup(build) {
+      build.onResolve({ filter: /^[^./]/ }, (args) => {
+        if (args.kind === "entry-point" || args.path === ROUTE_RUNTIME_SHIM_SPECIFIER) {
+          return undefined;
+        }
+        if (!PROJECT_SOURCE_NAMESPACES.has(args.namespace) || resolved.has(args.path)) {
+          return undefined;
+        }
+        // A JSON import (`@/labels.json` with `{ type: "json" }`) keeps the
+        // JSON loader it had before: a JavaScript placeholder would not match
+        // its import attributes. JSON has no imports of its own to defer.
+        if (args.path.endsWith(".json")) return undefined;
+        return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
+      });
+      // CommonJS, so a named import keeps a reference to the placeholder that
+      // the bundle's inputs report, instead of being folded to `undefined`.
+      // It throws if it is ever evaluated: a kept placeholder never ships.
+      build.onLoad({ filter: /.*/, namespace: DATA_DEFERRED_NAMESPACE }, (args) => ({
+        contents: `module.exports = {};\nthrow new Error(${
+          JSON.stringify(`Unresolved data module import: ${args.path}`)
+        });\n`,
+        loader: "js",
+      }));
+    },
+  };
+}
+
+/** The deferred imports a data build kept, which its data functions use. */
+function deferredDataImports(result: BuildResult): string[] {
+  if (!result.metafile) {
+    throw new TypeError("The bundler did not report a data module's inputs");
+  }
+  const prefix = `${DATA_DEFERRED_NAMESPACE}:`;
+  const used: string[] = [];
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const input of Object.keys(output.inputs)) {
+      if (input.startsWith(prefix)) used.push(input.slice(prefix.length));
+    }
+  }
+  return used;
+}
+
 const NATIVE_COMMONJS_NAMESPACE = "vf-native-cjs";
 
 /**
@@ -2227,8 +2317,10 @@ function buildTranspiledModuleSource(options: {
   allowHostTypeScriptConfigReads: boolean;
   frameworkLinkage: FrameworkLinkage;
   /**
-   * Resolve React, stylesheets and static assets to an inert stub (worker
-   * data modules only, which never render).
+   * Build a worker data module, which never renders: the entry exports only
+   * the data functions, React, stylesheets and static assets resolve to an
+   * inert stub, and a non-relative import resolves only if the data
+   * functions use it.
    */
   inertComponentImports?: boolean;
   /** Link React and the framework runtime to the worker renderer. */
@@ -2242,7 +2334,6 @@ function buildTranspiledModuleSource(options: {
   renderStylesheets?: CSSImportReference[];
 }): Promise<string> {
   const {
-    modulePath,
     projectDir,
     adapter,
     analyze,
@@ -2252,9 +2343,18 @@ function buildTranspiledModuleSource(options: {
     frameworkLinkage,
     inertComponentImports = false,
     workerRender = false,
-    renderLayoutPaths,
     renderStylesheets = [],
   } = options;
+  // The bundler resolves a relative entry `sourcefile` against the entry's
+  // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
+  // live at "app/app/page.tsx" and its relative imports would resolve one
+  // directory too deep. Every path the build sees is absolute from here on,
+  // resolved from the working directory as validateModulePath() and the
+  // source reader resolve it, not from the project directory.
+  const modulePath = pathHelper.resolve(options.modulePath);
+  const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
+    pathHelper.resolve(layoutPath)
+  );
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
@@ -2267,18 +2367,24 @@ function buildTranspiledModuleSource(options: {
       );
       // A render entry imports the page and its layouts from the page's
       // directory, so the bundle holds one copy of every shared module.
-      const source = moduleSource && renderLayoutPaths
-        ? createIsolatedPageEntrySource(
+      // A data entry exports only the module's data functions, so the bundle
+      // keeps only what they use.
+      let source = moduleSource;
+      if (moduleSource && renderLayoutPaths) {
+        source = createIsolatedPageEntrySource(
           relativeImportSpecifier(resolvedPath, resolvedPath),
           renderLayoutPaths.map((layoutPath) => relativeImportSpecifier(resolvedPath, layoutPath)),
-        )
-        : moduleSource;
+        );
+      } else if (moduleSource && inertComponentImports) {
+        source = createDataModuleEntrySource(relativeImportSpecifier(resolvedPath, resolvedPath));
+      }
 
       if (!source) {
         throw toError(
           createError({
             type: "file",
-            message: `File not found: ${modulePath} (tried extensions: .ts, .tsx, .js, .jsx, .mjs)`,
+            message:
+              `File not found: ${options.modulePath} (tried extensions: .ts, .tsx, .js, .jsx, .mjs)`,
           }),
         );
       }
@@ -2393,7 +2499,10 @@ function buildTranspiledModuleSource(options: {
         ? typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript)
         : {};
       const workingDir = buildOptions.absWorkingDir ?? cwd();
-      const result: BuildResult = await build({
+      // A data build resolves a non-relative import only once its data
+      // functions are seen to use it (see createDataGraphPlugin).
+      const resolvedDataImports = new Set<string>();
+      const request: BundleOptions = {
         bundle: true,
         write: false,
         format: "esm",
@@ -2422,7 +2531,9 @@ function buildTranspiledModuleSource(options: {
           sourcefile: resolvedPath,
         },
         plugins: [
-          ...(inertComponentImports ? [createInertComponentImportsPlugin()] : []),
+          ...(inertComponentImports
+            ? [createInertComponentImportsPlugin(), createDataGraphPlugin(resolvedDataImports)]
+            : []),
           ...(workerRender
             ? [
               createWorkerRenderPlugin({
@@ -2477,19 +2588,38 @@ function buildTranspiledModuleSource(options: {
             analyze,
           ),
         ],
+        // A data build reads which deferred imports its data functions use
+        // from the bundle's inputs. Its entry reads both data functions, and
+        // a module that exports neither is still a valid data module.
+        ...(inertComponentImports
+          ? { metafile: true, logOverride: { "import-is-undefined": "silent" } }
+          : {}),
         // Only the opt-in decorator transform needs a working directory: adding
         // it unconditionally would change how the default esbuild path reports
         // paths for every project.
         ...buildOptions,
-      }).catch((error: unknown) => {
-        const errors = (error as { errors?: unknown }).errors;
-        if (Array.isArray(errors) && errors.length > 0) {
-          throw buildFailure(errors, projectDir, workingDir);
-        }
-        throw error;
-      });
+      };
+      const bundle = async (): Promise<BuildResult> => {
+        const result = await build(request).catch((error: unknown) => {
+          const errors = (error as { errors?: unknown }).errors;
+          if (Array.isArray(errors) && errors.length > 0) {
+            throw buildFailure(errors, projectDir, workingDir);
+          }
+          throw error;
+        });
+        if (result.errors?.length) throw buildFailure(result.errors, projectDir, workingDir);
+        return result;
+      };
 
-      if (result.errors?.length) throw buildFailure(result.errors, projectDir, workingDir);
+      // Each pass resolves the deferred imports the last one kept, until the
+      // bundle keeps none.
+      let result = await bundle();
+      while (inertComponentImports) {
+        const used = deferredDataImports(result).filter((path) => !resolvedDataImports.has(path));
+        if (used.length === 0) break;
+        for (const path of used) resolvedDataImports.add(path);
+        result = await bundle();
+      }
 
       logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
@@ -2499,7 +2629,7 @@ function buildTranspiledModuleSource(options: {
         frameworkLinkage,
       });
     },
-    { "api.modulePath": modulePath, "api.projectDir": projectDir },
+    { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
   );
 }
 
