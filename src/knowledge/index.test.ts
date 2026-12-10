@@ -526,6 +526,35 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("returns document-text passages, without content, for a local body-only match", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "sso-recovery.md"),
+        [
+          "---",
+          "type: Playbook",
+          "title: SSO recovery",
+          "---",
+          "",
+          "# SSO recovery",
+          "",
+          "Verify the issuer, audience, callback URL, and current signing key.",
+        ].join("\n"),
+      );
+
+      const result = await projectKnowledge({ projectDir }).lookup({ query: "signing key" });
+
+      assertEquals(result.mode, "search");
+      assertEquals(result.data[0]?.path, "knowledge/sso-recovery.md");
+      assertEquals(result.data[0]?.matched_fields, ["content"]);
+      assertEquals(result.data[0]?.passages, [{
+        text: "Verify the issuer, audience, callback URL, and current signing key.",
+      }]);
+      assertEquals(result.data[0]?.content, undefined);
+    });
+  });
+
   it("partitions the local knowledge manifest across lookup shards", async () => {
     await withTempDir(async (projectDir) => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });

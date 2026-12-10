@@ -178,8 +178,9 @@ export interface ProjectKnowledgeLookupItem {
   matched_fields: string[];
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
   /**
-   * Document text around the best match, present when the query matched the document text. `page` is the page the
-   * passage starts on, present for paged documents such as ingested PDFs.
+   * Document text around the best matches, present when the query matched the document text (`matched_fields`
+   * then includes `content`): up to 3 passages, best first, each at most 300 characters from one paragraph.
+   * `page` is the page the passage starts on, present for paged documents such as ingested PDFs.
    */
   passages?: { text: string; page?: number }[];
   content?: string;
@@ -304,7 +305,7 @@ const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
     },
     query: {
       type: "string",
-      description: "Knowledge query to match against OKF frontmatter.",
+      description: "Words to find in knowledge file paths, frontmatter and document text.",
     },
     cursor: {
       type: "string",

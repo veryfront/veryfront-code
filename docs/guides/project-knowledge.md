@@ -1,14 +1,15 @@
 ---
 title: "Project knowledge"
-description: "Search source-controlled knowledge by manifest metadata or semantic similarity."
+description: "Search source-controlled knowledge by path, frontmatter, and document text, or by semantic similarity."
 order: 210
 ---
 
 Use `veryfront/knowledge` when an agent, tool, or route needs files from the
 project's `knowledge/` directory. Choose one of two paths:
 
-- Manifest lookup searches canonical paths and YAML frontmatter without
-  embeddings. It is deterministic and can retrieve one exact document.
+- Manifest lookup searches canonical paths, YAML frontmatter, and document
+  text without embeddings. It is deterministic and can retrieve one exact
+  document.
 - RAG retrieval indexes document bodies, performs semantic search, and formats
   the matches as prompt-ready context.
 
@@ -42,9 +43,9 @@ With deferred tool loading, `veryfront__search_knowledge` is visible from the
 first step, so the agent can search knowledge without a tool search first.
 
 For `knowledge: true`, the framework tool accepts `query`, `limit`, `cursor`,
-`shard_count`, and `shard_index`. It returns metadata pages with a default limit
-of 8 and a maximum of 12. It does not expose a model-controlled project or
-exact-document target. Use the public lookup helper below for exact document
+`shard_count`, and `shard_index`. It returns compact result pages with a
+default limit of 8 and a maximum of 12. It does not expose a model-controlled
+project or exact-document target. Use the public lookup helper below for exact document
 reads.
 
 Ordinary native hosted agent streams use a scoped search request bound to the
@@ -55,10 +56,10 @@ other hosted ingress paths retain their existing manifest lookup behavior. Those
 paths do not yet have the same bounded hosted transfer.
 
 The initial prompt does not include document bodies or the full file catalog.
-Search returns compact metadata pages. In Veryfront Cloud the search also
-matches document text; an item whose text matched carries `passages`, the text
-around the best match (at most 300 characters). The public lookup helper and
-custom-selector framework tools also support exact document lookup.
+Search returns compact pages that match paths, frontmatter, and document text;
+an item whose text matched carries `passages`, the text around its best
+matches. The public lookup helper and custom-selector framework tools also
+support exact document lookup.
 Collection selectors are not supported yet. Manifest lookup filters the selected
 scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects
@@ -96,8 +97,9 @@ Verify the issuer, audience, callback URL, and current signing key.
 ```
 
 A file whose frontmatter fails to parse stays listed without searchable
-metadata. An explicit `lookup_target` still returns its original content. Keep
-frontmatter a valid YAML mapping so path and metadata search both work.
+metadata; its path and document text stay searchable. An explicit
+`lookup_target` still returns its original content. Keep frontmatter a valid
+YAML mapping so metadata search works too.
 
 Use `inspectOkfDocument(path, source)` from `veryfront/knowledge` to check the
 document envelope without changing it. Pass a bundle-relative path. For a
@@ -117,7 +119,7 @@ document; a leading `/` refers to the bundle root. External and unresolved links
 must remain distinguishable from resolved document relationships. Relationships
 are directed Markdown links, without invented typed-edge metadata.
 
-## Search paths and frontmatter
+## Search paths, frontmatter, and text
 
 Create one helper and call `lookup()`:
 
@@ -131,19 +133,39 @@ const page = await knowledge.lookup({
 });
 
 for (const item of page.data) {
-  console.log(item.path, item.matched_fields, item.frontmatter);
+  console.log(item.path, item.matched_fields, item.frontmatter, item.passages);
 }
 ```
 
-Manifest search matches paths, frontmatter keys, and frontmatter values. It
-does not search document bodies and does not return body content for ordinary
-query results. Each result includes up to six compact frontmatter fields, with
-`title`, `name`, `description`, `summary`, `source`, `source_type`, and
-`added` prioritized and long values truncated.
+Manifest search matches paths, frontmatter keys, frontmatter values, and
+document text. Text matching skips the leading frontmatter block and common
+stop words, and compares whole words. Each result includes up to six compact
+frontmatter fields, with `title`, `name`, `description`, `summary`, `source`,
+`source_type`, and `added` prioritized and long values truncated.
+
+`matched_fields` lists what matched: `path`, frontmatter keys, and `content`
+for document text. When the text matched, the result also carries `passages`:
+
+```ts
+[
+  { text: "Verify the issuer, audience, callback URL, and current signing key.", page: 4 },
+]
+```
+
+- Each passage is a window of at most 300 characters from one paragraph,
+  centered on the most query words.
+- A result carries up to 3 passages, best first: the exact query phrase, then
+  the most query words, then document order.
+- `page` is the page the passage starts on. It is present only for paged
+  documents, such as PDFs ingested with `<!-- page N -->` markers.
+
+Ordinary queries never return the whole document; use an exact lookup for
+`content`.
 
 Inspect `page.mode` before treating results as evidence:
 
-- `search` means at least one path or frontmatter field matched.
+- `search` means at least one path, frontmatter field, or passage of document
+  text matched.
 - `browse` means nothing matched. The returned data is a deterministic browse
   page, not an answer to the query.
 
