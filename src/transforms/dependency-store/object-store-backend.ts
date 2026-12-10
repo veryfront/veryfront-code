@@ -79,20 +79,22 @@ const encoder = new TextEncoder();
 export function readObjectStoreSettings(
   env: (name: string) => string | undefined,
 ): ObjectStoreSettings | null {
-  const names = Object.entries(OBJECT_STORE_ENV) as [keyof ObjectStoreSettings, string][];
-  const values = names.map(([field, name]) => [field, name, env(name)?.trim() ?? ""] as const);
-  if (values.every(([, , value]) => value === "")) return null;
-  const missing = values.filter(([, , value]) => value === "").map(([, name]) => name);
+  const read = (name: string): string => env(name)?.trim() ?? "";
+  const settings: ObjectStoreSettings = {
+    endpoint: read(OBJECT_STORE_ENV.endpoint),
+    region: read(OBJECT_STORE_ENV.region),
+    bucket: read(OBJECT_STORE_ENV.bucket),
+    accessKeyId: read(OBJECT_STORE_ENV.accessKeyId),
+    secretAccessKey: read(OBJECT_STORE_ENV.secretAccessKey),
+  };
+  const missing = Object.values(OBJECT_STORE_ENV).filter((name) => read(name) === "");
+  if (missing.length === Object.keys(OBJECT_STORE_ENV).length) return null;
   if (missing.length > 0) {
     throw configurationError(
       `Dependency store object storage is partly configured. Missing: ${missing.join(", ")}`,
     );
   }
-  return validateSettings(
-    Object.fromEntries(
-      values.map(([field, , value]) => [field, value]),
-    ) as unknown as ObjectStoreSettings,
-  );
+  return validateSettings(settings);
 }
 
 function validateSettings<T extends ObjectStoreSettings>(settings: T): T {
