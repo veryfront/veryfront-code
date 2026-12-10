@@ -3,6 +3,7 @@ import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import * as esbuild from "veryfront/extensions/bundler";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { compileMDXFile } from "./compiler.ts";
 
 describe(
@@ -137,20 +138,19 @@ export const layout = false
       });
 
       it("should compile a body that reads frontmatter", async () => {
-        const tmpDir = await Deno.makeTempDir();
-        const outDir = `${tmpDir}/out`;
-        await Deno.mkdir(outDir, { recursive: true });
+        await withTempDir(async (tmpDir) => {
+          const outDir = `${tmpDir}/out`;
+          await Deno.mkdir(outDir, { recursive: true });
 
-        const filePath = `${tmpDir}/faq.mdx`;
-        const content = `---
+          const filePath = `${tmpDir}/faq.mdx`;
+          const content = `---
 title: Questions
 ---
 export const badge = "new"
 
 # {frontmatter.title} ({frontmatter.badge})`;
-        await Deno.writeTextFile(filePath, content);
+          await Deno.writeTextFile(filePath, content);
 
-        try {
           const result = await compileMDXFile(filePath, content, {
             projectDir: tmpDir,
             outputDir: outDir,
@@ -159,9 +159,7 @@ export const badge = "new"
           assertExists(result.outputPath);
           assertEquals(result.frontmatter.title, "Questions");
           assertEquals(result.frontmatter.badge, "new");
-        } finally {
-          await Deno.remove(tmpDir, { recursive: true });
-        }
+        });
       });
     });
   },

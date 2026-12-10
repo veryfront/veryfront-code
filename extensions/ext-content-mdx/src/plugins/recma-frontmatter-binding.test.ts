@@ -58,4 +58,27 @@ describe("MDX frontmatter binding", () => {
     recmaFrontmatterBinding({ frontmatter: {} })(program);
     assertEquals(program.body.length, 2);
   });
+  for (
+    const [source, expected] of [
+      ["const x = 1;", "local"],
+      ["const frontmatter = {};", "local"],
+      ['import { frontmatter } from "./meta.js";', "local"],
+      ["export const frontmatter = {};", "exported"],
+      ["const meta = {};\nexport { meta as frontmatter };", "exported"],
+      ['export { frontmatter } from "./meta.js";', "exported"],
+      ['export * as frontmatter from "./meta.js";', "exported"],
+      ["export const snippet = `\nexport const frontmatter = {}\n`;", "local"],
+    ] as const
+  ) {
+    it(`reports a ${expected} binding: ${JSON.stringify(source)}`, () => {
+      let reported: string | undefined;
+      recmaFrontmatterBinding({
+        frontmatter: {},
+        onBinding: (binding) => {
+          reported = binding;
+        },
+      })(parse(source));
+      assertEquals(reported, expected);
+    });
+  }
 });

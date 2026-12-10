@@ -39,6 +39,12 @@ export interface ContentProcessingResult {
   nodeMap?: Map<number, unknown>;
   /** Raw HTML (markdown preview path only). */
   rawHtml?: string;
+  /**
+   * How `compiledCode` binds `frontmatter` at its top level: `exported` when
+   * the module exports that name, `local` when it declares or imports it
+   * without exporting it. Omitted when the module has no such binding.
+   */
+  frontmatterBinding?: "exported" | "local";
 }
 
 /** Options for {@link ContentProcessor.compileMdx} and {@link ContentProcessor.compileMarkdown}. */

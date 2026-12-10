@@ -123,7 +123,7 @@ export async function compileMDXToJS(
     })
     .join("\n  ");
 
-  const frontmatterExport = frontmatterExportStatement(compiledBody, frontmatter);
+  const frontmatterExport = frontmatterExportStatement(compiled.frontmatterBinding, frontmatter);
 
   const componentList = imports.length ? `${imports.map((imp) => imp.name).join(", ")}, ` : "";
 

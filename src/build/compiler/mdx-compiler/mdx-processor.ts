@@ -1,10 +1,12 @@
 import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import type { CompileOptions, MDXFrontmatter } from "./types.ts";
+import type { FrontmatterBinding } from "./frontmatter-export.ts";
 
 interface ProcessedMDX {
   code: string;
   imports: string[];
+  frontmatterBinding: FrontmatterBinding;
 }
 
 /**
@@ -26,7 +28,11 @@ export async function compileMDX(
     target: "server",
   });
 
-  return { code: compiled.compiledCode, imports: extractImports(compiled.compiledCode) };
+  return {
+    code: compiled.compiledCode,
+    imports: extractImports(compiled.compiledCode),
+    frontmatterBinding: compiled.frontmatterBinding,
+  };
 }
 
 function extractImports(code: string): string[] {

@@ -62,6 +62,7 @@ Deno.test("standalone MDX compilation exports the processor's frontmatter bindin
           };\nexport default function MDXContent() { return frontmatter.title; }`,
           frontmatter: options.frontmatter ?? {},
           globals: {},
+          frontmatterBinding: "local" as const,
         });
       },
     });
@@ -89,8 +90,6 @@ Deno.test("standalone MDX compilation exports the processor's frontmatter bindin
 
 Deno.test({
   name: "standalone MDX compilation with the real content processor declares frontmatter once",
-  sanitizeOps: false,
-  sanitizeResources: false,
   async fn() {
     const previous = tryResolve("ContentProcessor");
     try {
@@ -110,4 +109,30 @@ Deno.test({
       await esbuild.stop();
     }
   },
+});
+
+/** Names listed in the module's `export { ... }` clauses. */
+function exportClauseNames(code: string): string[] {
+  return [...code.matchAll(/export\s*\{([^}]*)\}/g)].flatMap((match) =>
+    (match[1] ?? "").split(",").map((entry) => entry.trim().split(/\s+as\s+/).pop() ?? "")
+  );
+}
+
+Deno.test("standalone MDX compilation exports frontmatter when a template literal mentions an export", async () => {
+  const previous = tryResolve("ContentProcessor");
+  try {
+    await registerExtMdx();
+    const result = await compileMDXToJS(
+      "/project/snippet.mdx",
+      '---\ntitle: "Snippet"\n---\n\nexport const snippet = `\nexport const frontmatter = {}\n`\n\n# {frontmatter.title}\n',
+      { projectDir: "/project", mode: "production", adapter: {} as RuntimeAdapter },
+    );
+    // The text inside the template literal is not an export, so the module
+    // must still export the compiled `frontmatter` binding.
+    assertEquals(exportClauseNames(result.code).includes("frontmatter"), true, result.code);
+  } finally {
+    unregister("ContentProcessor");
+    if (previous !== undefined) register("ContentProcessor", previous);
+    await esbuild.stop();
+  }
 });

@@ -3,13 +3,15 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { expect } from "#std/expect.ts";
 import { generateModuleCode } from "./code-generator.ts";
 import type { MDXFrontmatter } from "./types.ts";
+import type { FrontmatterBinding } from "./frontmatter-export.ts";
 
 function runGenerateModuleCodeTest(
   frontmatter: MDXFrontmatter,
   mdxCode: string,
   assertions: (result: string) => void,
+  frontmatterBinding?: FrontmatterBinding,
 ): void {
-  assertions(generateModuleCode(frontmatter, mdxCode));
+  assertions(generateModuleCode(frontmatter, mdxCode, frontmatterBinding));
 }
 
 describe("code-generator", () => {
@@ -212,6 +214,19 @@ describe("code-generator", () => {
           expect(result.match(/const frontmatter\b/g)?.length).toBe(1);
           expect(result).toContain("export { frontmatter };");
         },
+        "local",
+      );
+    });
+
+    it("should not export frontmatter again when the compiled code already exports it", () => {
+      runGenerateModuleCodeTest(
+        { title: "Questions" },
+        'export const frontmatter = {"title":"Questions"};\nexport default function MDXContent() {}',
+        (result) => {
+          expect(result.match(/const frontmatter\b/g)?.length).toBe(1);
+          expect(result).not.toContain("export { frontmatter }");
+        },
+        "exported",
       );
     });
 

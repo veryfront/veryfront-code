@@ -10,7 +10,7 @@ const FAKE_JSX_RUNTIME = [
 ].join("\n");
 
 function dataUrl(source: string): string {
-  return `data:text/javascript;base64,${btoa(unescape(encodeURIComponent(source)))}`;
+  return `data:text/javascript,${encodeURIComponent(source)}`;
 }
 
 function collectText(node: unknown): string {
@@ -70,6 +70,7 @@ describe("compileMdx frontmatter binding", () => {
       preserveImports: true,
     });
     assertEquals(result.compiledCode.match(/const frontmatter\b/g)?.length, 1);
+    assertEquals(result.frontmatterBinding, "exported");
     const { text } = await compileAndRender(
       'export const frontmatter = { layout: "x" }\n\n# {frontmatter.layout}\n',
     );
@@ -89,6 +90,7 @@ describe("compileMdx frontmatter binding", () => {
     );
     const mod = await import(dataUrl(code));
     assertEquals("frontmatter" in mod, false);
+    assertEquals(result.frontmatterBinding, "local");
     assertExists(mod.default);
     assertEquals(result.frontmatter, { title: "Questions" });
   });
