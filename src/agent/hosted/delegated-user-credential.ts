@@ -9,8 +9,8 @@
  * origin and nowhere else, and never returns it, logs it or puts it in an
  * error. The model, tools, tool context and project code get no accessor.
  *
- * Each run also gets a DPoP (RFC 9449) key pair, made when the grant is
- * registered and kept next to it. The private key cannot be exported and has
+ * Each run also gets a DPoP (RFC 9449) key pair, made when the first request
+ * needs a proof and kept next to the grant. The private key cannot be exported and has
  * no accessor either. Every renewal carries a proof made with it, so an API
  * that binds grants returns one bound to the key (`cnf.jkt`). A bound grant is
  * sent as `Authorization: DPoP` with a fresh proof on every request, never as
@@ -115,10 +115,11 @@ type DelegatedUserGrant = {
   renewalAvailable: boolean;
   renewing: Promise<HostedDelegatedGrantRenewalResult> | undefined;
   /**
-   * The run's DPoP key, made once at registration. Undefined when this
-   * runtime cannot make one; the grant is then never bound.
+   * The run's DPoP key, made once, the first time a request needs a proof
+   * (see `readProofKey`). It resolves to undefined when this runtime cannot
+   * make one; the grant is then never bound.
    */
-  readonly proofKey: Promise<DelegatedProofKey | undefined>;
+  proofKey: Promise<DelegatedProofKey | undefined> | undefined;
   /** Whether the current grant names a key (`cnf.jkt`). Such a grant is never sent as Bearer. */
   bound: boolean;
   /** The renewal that binds the grant right after dispatch, started once per run. */
@@ -229,6 +230,21 @@ function readRenewalCredential(value: unknown): string | undefined {
 }
 
 /**
+ * The run's DPoP key, made on first use and kept only in the grant. Making it
+ * at registration started WebCrypto work that nothing awaited when the run
+ * never sent a proof. A key that cannot be made leaves the run unbound.
+ */
+function readProofKey(grant: DelegatedUserGrant): Promise<DelegatedProofKey | undefined> {
+  if (grant.proofKey === undefined) {
+    grant.proofKey = apply(PromiseThen, createDelegatedProofKey(), [
+      undefined,
+      () => undefined,
+    ]) as Promise<DelegatedProofKey | undefined>;
+  }
+  return grant.proofKey;
+}
+
+/**
  * @internal Bind a control-plane delegated user grant without exposing it on
  * the request. `renewalCredential` is the run invocation token, which the
  * renewal route accepts while the run is live.
@@ -240,12 +256,6 @@ export function registerHostedDelegatedUserCredential(
   renewalCredential?: string,
 ): void {
   if (!credential || !runId) return;
-  // Made now, before any client or tool exists, and kept only here. A key that
-  // cannot be made leaves the run unbound.
-  const proofKey = apply(PromiseThen, createDelegatedProofKey(), [
-    undefined,
-    () => undefined,
-  ]) as Promise<DelegatedProofKey | undefined>;
   delegatedUserGrants.set(request, {
     token: credential,
     runId,
@@ -253,7 +263,7 @@ export function registerHostedDelegatedUserCredential(
     expiresAtMs: readGrantExpiryMs(credential),
     renewalAvailable: true,
     renewing: undefined,
-    proofKey,
+    proofKey: undefined,
     bound: readGrantBound(credential),
     binding: undefined,
     bindingPending: false,
@@ -578,7 +588,7 @@ export function createHostedDelegatedUserApiClient(
   ): Promise<Response> => {
     let proof: string | undefined;
     if (auth.bound || auth.prove) {
-      const key = await grant.proofKey;
+      const key = await readProofKey(grant);
       if (key === undefined) {
         // A bound grant without its key is never downgraded to Bearer.
         if (auth.bound) throw new NativeTypeError("Delegated user grant cannot be presented");
