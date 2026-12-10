@@ -378,6 +378,23 @@ describe("esm.sh dependency source", () => {
     );
   });
 
+  it("refuses a module that loads a restricted built-in module, however it is written", async () => {
+    const sources = [
+      `import vm from "node:vm";\nexport default vm;`,
+      `import vm from "vm";\nexport default vm;`,
+      `const vm = require("node:vm");\nexport default vm;`,
+      `const { createRequire } = require("module");\nexport default createRequire;`,
+    ];
+    for (const text of sources) {
+      const { fetch } = registry({ [ENTRY]: { text } });
+      await assertRejectsWith(
+        () => createEsmShDependencySource({ fetch }).build(EXACT),
+        UNAVAILABLE,
+        "left-pad@1.3.0 is importing",
+      );
+    }
+  });
+
   it("bundles the registry's modules into one and keeps bare imports", async () => {
     const { fetch, requests } = registry({
       [ENTRY]: { text: `export { default } from "/left-pad@1.3.0/node/left-pad.bundle.mjs";` },
