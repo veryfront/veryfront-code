@@ -3,6 +3,8 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { MDXCompiler } from "./mdx.ts";
 import type { MDXCacheAdapter, MDXCompilationResult } from "#veryfront/transforms/mdx/index.ts";
+import { MDXCacheAdapter as RealMDXCacheAdapter } from "#veryfront/transforms/mdx/mdx-cache-adapter.ts";
+import { registerExtMdx } from "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import {
   InMemoryBundleManifestStore,
   setBundleManifestStore,
@@ -266,6 +268,101 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
       assertEquals(r1.compiledCode, "compiled:# Page A");
       assertEquals(r2.compiledCode, "compiled:# Page B");
       assertEquals(compileCount, 2);
+    });
+  });
+
+  describe("seeded frontmatter is part of the compile identity", () => {
+    // Elements become plain objects, so rendering needs no React.
+    const FAKE_JSX_RUNTIME = [
+      "export const Fragment = Symbol.for('fragment');",
+      "export function jsx(type, props) { return { type, props }; }",
+      "export const jsxs = jsx;",
+    ].join("\n");
+
+    function dataUrl(source: string): string {
+      return `data:text/javascript,${encodeURIComponent(source)}`;
+    }
+
+    function collectText(node: unknown): string {
+      if (typeof node === "string" || typeof node === "number") return String(node);
+      if (Array.isArray(node)) return node.map(collectText).join("");
+      if (node && typeof node === "object" && "props" in node) {
+        const { type, props } = node as { type: unknown; props: Record<string, unknown> };
+        if (typeof type === "function") return collectText(type(props));
+        return collectText(props.children);
+      }
+      return "";
+    }
+
+    async function render(compiledCode: string): Promise<string> {
+      const code = compiledCode.replace(
+        /(["'])react\/jsx-runtime\1/,
+        JSON.stringify(dataUrl(FAKE_JSX_RUNTIME)),
+      );
+      const mod = await import(dataUrl(code));
+      return collectText(mod.default({}));
+    }
+
+    function realAdapter(): RealMDXCacheAdapter {
+      return new RealMDXCacheAdapter({
+        config: { cache: { bundleManifest: { enabled: true, type: "memory", ttl: 60000 } } },
+        mode: "production",
+      });
+    }
+
+    it("renders the second frontmatter after a compile with the first is cached", async () => {
+      await registerExtMdx();
+      const compiler = new MDXCompiler({
+        projectDir: "/project",
+        mode: "production",
+        mdxCacheAdapter: realAdapter(),
+      });
+      const content = "# {frontmatter.title}\n";
+
+      const first = await compiler.compileMDX(content, { title: "A" });
+      const second = await compiler.compileMDX(content, { title: "B" });
+
+      assertEquals(await render(first.compiledCode), "A");
+      assertEquals(await render(second.compiledCode), "B");
+    });
+
+    it("does not share an in-flight compile across different frontmatter", async () => {
+      const seen: unknown[] = [];
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { register: registerContract } = await import(
+        "#veryfront/extensions/contracts.ts"
+      );
+      registerContract("ContentProcessor", {
+        compileMdx: async (opts: Record<string, unknown>): Promise<MDXCompilationResult> => {
+          seen.push(opts["frontmatter"]);
+          await gate;
+          return makeResult(`compiled:${JSON.stringify(opts["frontmatter"])}`);
+        },
+      });
+      const compiler = new MDXCompiler({
+        projectDir: "/project",
+        mode: "production",
+        mdxCacheAdapter: realAdapter(),
+      });
+
+      const pending = Promise.all([
+        compiler.compileMDX("# {frontmatter.title}", { title: "A" }, "page.mdx"),
+        compiler.compileMDX("# {frontmatter.title}", { title: "B" }, "page.mdx"),
+      ]);
+      // Wait until both compiles start, or give up so a coalesced flight
+      // fails the assertion below instead of hanging.
+      for (let attempt = 0; attempt < 100 && seen.length < 2; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      release();
+      const [a, b] = await pending;
+
+      assertEquals(seen.length, 2);
+      assertEquals(a.compiledCode, 'compiled:{"title":"A"}');
+      assertEquals(b.compiledCode, 'compiled:{"title":"B"}');
     });
   });
 });
