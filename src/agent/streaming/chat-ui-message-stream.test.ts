@@ -598,6 +598,69 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     assertEquals(citationParts.includes(uploadId), false);
   });
 
+  it("finalizes passage citations when the stream finishes without text-end", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
+    const runWithoutTextEnd = async (deltas: string[]) => {
+      let finish: ChatUiMessageStreamFinish | undefined;
+      const stream = createSseStream([
+        { type: "message-start", messageId: "framework-message" },
+        {
+          type: "tool-input-available",
+          toolCallId: "search-1",
+          toolName: "veryfront__search_knowledge",
+          input: { query: "pulpit ladder" },
+        },
+        { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+        { type: "text-start", id: "text-1" },
+        ...deltas.map((delta) => ({ type: "text-delta", id: "text-1", delta })),
+        { type: "message-finish" },
+      ]);
+      const chunks = await collectChunks(
+        createChatUiMessageStreamFromDataStream(
+          { stream },
+          {
+            generateMessageId: () => "assistant-message",
+            onFinish: (value) => {
+              finish = value;
+            },
+          },
+        ),
+      );
+      return {
+        text: chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+        titles: chunks.filter((chunk) => chunk.type === "source-document").map((chunk) =>
+          chunk.title
+        ),
+        persisted: finish?.responseMessage.parts.filter((part) => part.type === "source-document")
+          .length,
+        lastChunk: chunks.at(-1)?.type,
+      };
+    };
+
+    assertEquals(await runWithoutTextEnd([quoted, " Next."]), {
+      text: quoted + "[1] Next.",
+      titles: ["Moby-Dick"],
+      persisted: 1,
+      lastChunk: "finish",
+    });
+    assertEquals(await runWithoutTextEnd([quoted]), {
+      text: quoted + "[1]",
+      titles: ["Moby-Dick"],
+      persisted: 1,
+      lastChunk: "finish",
+    });
+  });
+
   it("numbers a quoted passage after a document the answer already lists", async () => {
     const searchResult = {
       data: [{

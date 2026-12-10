@@ -152,6 +152,17 @@ describe("chat/knowledge-passage-citations", () => {
     assertEquals(sourcesOf(events), []);
   });
 
+  it("never puts a marker inside an inline code span that holds several sentences", () => {
+    const text = "Quote: `Moreover, it was a whaleman's chapel, and the sea-captains came to " +
+      "it before every voyage. The chaplain was a sailor in his youth and knew the harpoon " +
+      "well. He used a perpendicular side ladder, like those used in mounting a ship.` Done.";
+    // Streamed word by word, so every sentence and its boundary arrive in separate deltas.
+    const deltas = text.split(/(?= )/u);
+    const events = run([searchOutput(), ...answer(...deltas)]);
+    assertEquals(textOf(events), text);
+    assertEquals(sourcesOf(events), []);
+  });
+
   it("keeps every quoted sentence when a later sentence reuses a citation", () => {
     const text = "First choose the desired account from this list. Then select the blue " +
       "button to confirm your choice.";

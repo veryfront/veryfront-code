@@ -65,11 +65,16 @@ type SearchPassage = {
 
 type Word = { value: string; start: number; end: number };
 
+type TextIds = { id: string; messageId?: string; contentId?: string };
+
 type TextState = {
+  ids: TextIds;
   sentence: string;
   line: string;
   afterTerminator: boolean;
   inFence: boolean;
+  /** An inline code span is open; kept across sentence ends and soft line breaks. */
+  inCodeSpan: boolean;
 };
 
 type Citation = { passage: SearchPassage; quoted: Set<number>; emitted: boolean };
@@ -278,25 +283,41 @@ function hasOpenCodeSpan(text: string): boolean {
   return (text.split("`").length - 1) % 2 === 1;
 }
 
-function newTextState(): TextState {
-  return { sentence: "", line: "", afterTerminator: false, inFence: false };
+function newTextState(ids: TextIds): TextState {
+  return {
+    ids,
+    sentence: "",
+    line: "",
+    afterTerminator: false,
+    inFence: false,
+    inCodeSpan: false,
+  };
+}
+
+/** Whether text ending here sits outside code and tables, so a marker may follow it. */
+function isCitableText(state: TextState, sentence: string): boolean {
+  return !state.inFence && !state.inCodeSpan && !isTableLine(state.line) &&
+    !hasOpenCodeSpan(sentence);
 }
 
 /** Whether a line end closes a sentence that may carry a marker. */
 function lineEndCanCite(state: TextState): boolean {
   if (isFenceLine(state.line)) {
     state.inFence = !state.inFence;
+    state.inCodeSpan = false;
     return false;
   }
-  return !state.inFence && !isTableLine(state.line) && !hasOpenCodeSpan(state.sentence);
+  // A blank line ends the paragraph, and an inline code span cannot cross it.
+  if (state.line.trim().length === 0) state.inCodeSpan = false;
+  return isCitableText(state, state.sentence);
 }
 
 function sentenceEndCanCite(state: TextState, sentence: string): boolean {
-  return state.afterTerminator && !state.inFence && !isTableLine(state.line) &&
-    !hasOpenCodeSpan(sentence);
+  return state.afterTerminator && isCitableText(state, sentence);
 }
 
 function trackCharacter(state: TextState, char: string, isSpace: boolean): void {
+  if (char === "`" && !state.inFence) state.inCodeSpan = !state.inCodeSpan;
   if (SENTENCE_TERMINATORS.has(char)) {
     state.afterTerminator = true;
   } else if (!isSpace && !(state.afterTerminator && SENTENCE_CLOSERS.has(char))) {
@@ -345,11 +366,12 @@ export class KnowledgePassageCitations {
       case "text-delta":
         return this.#passages.size === 0 ? [event] : [{
           ...event,
-          delta: this.#scan(textKey(event), event.delta),
+          delta: this.#scan(event),
         }];
       case "text-end":
         return this.#endText(event);
       case "finish":
+        return [...this.finish(), event];
       case "abort":
       case "error":
         return [...this.#flushSources(), event];
@@ -364,27 +386,43 @@ export class KnowledgePassageCitations {
     }
   }
 
+  /**
+   * End every text block still open, as when a stream finishes without `text-end`.
+   * Returns the marker each block's last sentence earns and the sources not yet emitted.
+   */
+  finish(): ChatStreamEvent[] {
+    const markers = [...this.#texts.values()].flatMap((state) => this.#closingMarker(state));
+    this.#texts.clear();
+    return [...markers, ...this.#flushSources()];
+  }
+
   #endText(event: Extract<ChatStreamEvent, { type: "text-end" }>): ChatStreamEvent[] {
     const key = textKey(event);
     const state = this.#texts.get(key);
     this.#texts.delete(key);
-    const canCite = state !== undefined && !state.inFence && !isTableLine(state.line) &&
-      !hasOpenCodeSpan(state.sentence);
-    const marker = canCite && state ? this.#cite(state.sentence) : "";
-    const markerEvents: ChatStreamEvent[] = marker
-      ? [{
-        type: "text-delta",
-        id: event.id,
-        ...(event.messageId === undefined ? {} : { messageId: event.messageId }),
-        ...(event.contentId === undefined ? {} : { contentId: event.contentId }),
-        delta: marker,
-      }]
-      : [];
-    return [...markerEvents, event, ...this.#flushSources()];
+    const markers = state ? this.#closingMarker(state) : [];
+    return [...markers, event, ...this.#flushSources()];
   }
 
-  #scan(key: string, delta: string): string {
-    const state = this.#texts.get(key) ?? newTextState();
+  /** The marker delta for the unfinished last sentence of a text block that ends. */
+  #closingMarker(state: TextState): ChatStreamEvent[] {
+    const marker = isCitableText(state, state.sentence) ? this.#cite(state.sentence) : "";
+    if (!marker) return [];
+    const { id, messageId, contentId } = state.ids;
+    return [{
+      type: "text-delta",
+      id,
+      ...(messageId === undefined ? {} : { messageId }),
+      ...(contentId === undefined ? {} : { contentId }),
+      delta: marker,
+    }];
+  }
+
+  #scan(event: Extract<ChatStreamEvent, { type: "text-delta" }>): string {
+    const { delta } = event;
+    const key = textKey(event);
+    const state = this.#texts.get(key) ??
+      newTextState({ id: event.id, messageId: event.messageId, contentId: event.contentId });
     this.#texts.set(key, state);
     let output = "";
     let segmentStart = 0;

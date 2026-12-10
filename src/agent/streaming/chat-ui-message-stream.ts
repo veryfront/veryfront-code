@@ -924,6 +924,14 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
         }
       }
 
+      // A runtime stream can finish without `text-end`: close its open text so the last
+      // quoted sentence gets its marker and every cited passage gets its source.
+      for (const chatEvent of passageCitations.finish()) {
+        observeChatStreamEvent({ event: chatEvent, responseMessageId, state });
+        const chunk = toUiChunk(chatEvent);
+        if (chunk) yield chunk;
+      }
+
       for (const [toolCallId, pendingToolDelta] of state.pendingToolDeltas.entries()) {
         yield* ensureStepStarted(!chatEventEncoder.state.isStepOpen);
         chatEventEncoder.state.isStepOpen = true;
