@@ -78,6 +78,13 @@ type TextState = {
   codeSpan: number;
   /** Backticks just seen, settled once another character follows them. */
   backtickRun: number;
+  /** The last character was a backslash that escapes the next one, outside code. */
+  escaped: boolean;
+  /**
+   * The last words of the sentence before, when it ended without a citation, so a quote
+   * across a period that ends no sentence, as in "Dr. Smith", still matches.
+   */
+  carried: string;
   /** The sentence started inside an inline code span, so its words are code. */
   sentenceInCode: boolean;
 };
@@ -100,6 +107,13 @@ function resolveSearchOutput(output: unknown): Record<string, unknown> | null {
   if (isRecord(output.structuredContent)) return output.structuredContent;
   if (isRecord(output.structured_content)) return output.structured_content;
   return output;
+}
+
+/** The text from the last words a quote across a sentence end could start with. */
+function lastWords(text: string): string {
+  const found = words(text);
+  const first = found.at(-(MIN_QUOTED_WORDS - 1)) ?? found[0];
+  return first ? text.slice(first.start) + " " : "";
 }
 
 function words(text: string): Word[] {
@@ -349,6 +363,8 @@ function newTextState(ids: TextIds): TextState {
     codeSpan: 0,
     backtickRun: 0,
     sentenceInCode: false,
+    escaped: false,
+    carried: "",
   };
 }
 
@@ -392,8 +408,11 @@ function sentenceEndCanCite(state: TextState): boolean {
 }
 
 function trackCharacter(state: TextState, char: string, isSpace: boolean): void {
-  if (char === "`") state.backtickRun += 1;
+  if (char === "`" && !state.escaped) state.backtickRun += 1;
   else settleBacktickRun(state);
+  // Inside code a backslash is literal; outside it escapes the next character.
+  state.escaped = char === "\\" && !state.escaped && state.codeSpan === 0 &&
+    state.fence === null;
   if (SENTENCE_TERMINATORS.has(char)) {
     state.afterTerminator = true;
   } else if (!isSpace && !(state.afterTerminator && SENTENCE_CLOSERS.has(char))) {
@@ -482,7 +501,7 @@ export class KnowledgePassageCitations {
 
   /** The marker delta for the unfinished last sentence of a text block that ends. */
   #closingMarker(state: TextState): ChatStreamEvent[] {
-    const marker = isCitableText(state) ? this.#cite(state.sentence) : "";
+    const marker = isCitableText(state) ? this.#cite(state.carried + state.sentence) : "";
     if (!marker) return [];
     const { id, messageId, contentId } = state.ids;
     return [{
@@ -524,12 +543,20 @@ export class KnowledgePassageCitations {
   #endSegment(state: TextState, sentence: string, char: string): string {
     const atLineEnd = char === "\n";
     const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state);
-    const marker = canCite ? this.#cite(sentence) : "";
+    const marker = canCite ? this.#cite(state.carried + sentence) : "";
     // A soft line break inside an unfinished prose sentence does not end it.
     const softBreak = atLineEnd && canCite && marker === "" && !state.afterTerminator &&
       state.line.trim().length > 0;
-    state.sentence = softBreak ? sentence : "";
-    if (!softBreak) state.sentenceInCode = state.codeSpan > 0;
+    state.escaped = false;
+    if (softBreak) {
+      state.sentence = sentence;
+    } else {
+      // A paragraph break, code or a citation ends what a later sentence may still quote.
+      const carries = canCite && marker === "" && state.line.trim().length > 0;
+      state.carried = carries ? lastWords(state.carried + sentence) : "";
+      state.sentence = "";
+      state.sentenceInCode = state.codeSpan > 0;
+    }
     state.afterTerminator = false;
     state.line = atLineEnd ? "" : state.line + char;
     return marker;

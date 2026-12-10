@@ -240,6 +240,48 @@ describe("chat/knowledge-passage-citations", () => {
     }
   });
 
+  it("never lets an escaped backtick open a code span", () => {
+    const text = 'Use \\` then `{"message":"He used a perpendicular side ladder, like those ' +
+      'used in mounting a ship. Next."}` here.';
+    for (const deltas of [[text], text.split("")]) {
+      const events = run([searchOutput(), ...answer(...deltas)]);
+      assertEquals(textOf(events), text);
+      assertEquals(sourcesOf(events), []);
+    }
+  });
+
+  it("cites a quote whose sentence holds an abbreviation", () => {
+    const quoted = "Please contact Dr. Smith for further assistance.";
+    const guide = searchOutput({
+      data: [{
+        path: "knowledge/guide.md",
+        matched_fields: ["content"],
+        frontmatter: [{ key: "title", value: "Guide" }],
+        passages: [{ text: `${quoted} Office hours vary.` }],
+      }],
+    });
+    for (const deltas of [[`${quoted} Thanks.`], `${quoted} Thanks.`.split("")]) {
+      const events = run([guide, ...answer(...deltas)]);
+      assertEquals(textOf(events), `${quoted}[1] Thanks.`);
+      assertEquals(sourcesOf(events).length, 1);
+    }
+  });
+
+  it("does not carry a cited sentence into the next one", () => {
+    const events = run([
+      searchOutput(),
+      ...answer(
+        "Moreover, it was a whaleman's chapel, and the sea-captains came to it before " +
+          "every voyage. The chaplain was old.",
+      ),
+    ]);
+    assertEquals(
+      textOf(events),
+      "Moreover, it was a whaleman's chapel, and the sea-captains came to it before " +
+        "every voyage.[1] The chaplain was old.",
+    );
+  });
+
   it("still cites quoted prose in a blockquote or list", () => {
     const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
     for (const prefix of ["> ", "- ", "1. "]) {
