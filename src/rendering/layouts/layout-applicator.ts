@@ -546,13 +546,17 @@ export class LayoutApplicator {
     appPath: string,
   ): Promise<BundledReact.ComponentType<Record<string, unknown>> | null> {
     try {
-      const body = source.trim().startsWith("---") ? extract(source).body : source;
+      const extracted = source.trim().startsWith("---") ? extract(source) : undefined;
+      const body = extracted ? extracted.body : source;
 
       const processor = resolveContract<ContentProcessor>("ContentProcessor");
       const compiled = await awaitAbortable(
         processor.compileMdx({
           projectDir: this.projectDir,
           content: body,
+          // The YAML block is stripped above, so seed it for body expressions
+          // such as `{frontmatter.title}`.
+          frontmatter: extracted?.attrs as Record<string, unknown> | undefined,
           filePath: appPath,
           mode: this.mode,
           target: "server",

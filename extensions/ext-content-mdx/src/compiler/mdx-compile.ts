@@ -5,7 +5,12 @@ import { extractFrontmatter } from "veryfront/transforms/frontmatter";
 import { rewriteBodyImports, rewriteCompiledImports } from "veryfront/transforms/import-rewriter";
 import { getRehypePlugins, getRemarkPlugins } from "../plugins/plugin-loader.ts";
 import { rehypeNodePositions } from "../plugins/rehype-node-positions.ts";
+import {
+  type FrontmatterBinding,
+  recmaFrontmatterBinding,
+} from "../plugins/recma-frontmatter-binding.ts";
 import { recmaLayoutExport } from "../plugins/recma-layout-export.ts";
+import { recmaLocalDefaultExport } from "../plugins/recma-local-default-export.ts";
 
 type PluggableList = Pluggable[];
 
@@ -48,6 +53,20 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     ? rewriteBodyImports(extractedBody, { filePath: filePath!, target, baseUrl, projectDir })
     : extractedBody;
 
+  let frontmatterBinding: FrontmatterBinding | undefined;
+  let localDefaultExport: string | undefined;
+  const programPlugins = outputFormat === "program"
+    ? [
+      recmaLayoutExport,
+      ...(options.localDefaultExport
+        ? [[recmaLocalDefaultExport, {
+          onLocalName: (name: string) => {
+            localDefaultExport = name;
+          },
+        }]]
+        : []),
+    ]
+    : [];
   const compiled = await compile(body, {
     outputFormat,
     // Always false: @mdx-js/mdx development mode emits extra JSX
@@ -55,7 +74,17 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     development: false,
     remarkPlugins,
     rehypePlugins,
-    recmaPlugins: outputFormat === "program" ? [recmaLayoutExport] : [],
+    // The frontmatter binding is a plain `const`, so it is valid in both
+    // output formats. The layout export only applies to ES modules.
+    recmaPlugins: [
+      [recmaFrontmatterBinding, {
+        frontmatter: extractedFrontmatter,
+        onBinding: (binding: FrontmatterBinding) => {
+          frontmatterBinding = binding;
+        },
+      }],
+      ...programPlugins,
+    ] as PluggableList,
     providerImportSource,
     jsxImportSource: "react",
   });
@@ -81,5 +110,7 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     globals: {},
     headings,
     nodeMap: new Map(),
+    frontmatterBinding,
+    localDefaultExport,
   };
 }
