@@ -46,6 +46,7 @@ import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-t
 import * as pathHelper from "#veryfront/compat/path";
 import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
+import { parseMaskedImports } from "#veryfront/transforms/esm/lexer.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
@@ -71,6 +72,7 @@ import {
   createProjectSourceSnapshot,
   ProjectBoundaryViolationError,
   type ProjectSourceSnapshot,
+  rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
@@ -1760,11 +1762,14 @@ const PROJECT_SOURCE_NAMESPACES: ReadonlySet<string> = new Set([
  * every import did before. Relative imports always resolve, so the project's
  * own files are read and checked as before.
  */
-function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
+function createDataGraphPlugin(
+  resolved: ReadonlySet<string>,
+  effectImportsOf: (importer: string) => Promise<ReadonlySet<string> | null>,
+): Plugin {
   return {
     name: "vf-data-graph",
     setup(build) {
-      build.onResolve({ filter: /^[^./]/ }, (args) => {
+      build.onResolve({ filter: /^[^./]/ }, async (args) => {
         if (args.kind === "entry-point" || args.path === ROUTE_RUNTIME_SHIM_SPECIFIER) {
           return undefined;
         }
@@ -1775,6 +1780,12 @@ function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
         // JSON loader it had before: a JavaScript placeholder would not match
         // its import attributes. JSON has no imports of its own to defer.
         if (args.path.endsWith(".json")) return undefined;
+        // An import that binds nothing (`import "@/lib/register.ts"`) exists
+        // for what the module does when it loads, and no kept code would
+        // refer to its placeholder. It resolves as it did before, like a
+        // relative one. So does any import of a file that cannot be read.
+        const effectImports = await effectImportsOf(args.importer);
+        if (effectImports === null || effectImports.has(args.path)) return undefined;
         return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
       });
       // CommonJS, so a named import keeps a reference to the placeholder that
@@ -1787,6 +1798,57 @@ function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
         loader: "js",
       }));
     },
+  };
+}
+
+/**
+ * The specifiers each project module imports without binding anything, read
+ * from the module's parsed import statements, so text in a comment or a
+ * string is never taken for an import. A module is read once per build.
+ * The answer is null for a module that cannot be read or parsed.
+ */
+function createEffectImportReader(
+  sourceSnapshot: ProjectSourceSnapshot,
+  projectDir: string,
+): (importer: string) => Promise<ReadonlySet<string> | null> {
+  const read = async (importer: string): Promise<ReadonlySet<string> | null> => {
+    try {
+      // The extension-aware read the build itself uses, so a module imported
+      // as `./markdown-renderer` is found as `markdown-renderer.tsx`.
+      const { filePath, contents } = await readFileWithExtensions(
+        sourceSnapshot,
+        importer,
+        FILE_EXTENSIONS,
+        projectDir,
+      );
+      const { transform } = await import("veryfront/extensions/bundler");
+      const { code } = await transform(contents, {
+        loader: getLoaderForFile(filePath),
+        format: "esm",
+        jsx: "automatic",
+      });
+      const { masked, imports, unmask } = await parseMaskedImports(code);
+      const specifiers = new Set<string>();
+      for (const imported of imports) {
+        if (imported.d !== -1 || !imported.n) continue;
+        if (/^import\s*["']/.test(masked.slice(imported.ss, imported.se))) {
+          specifiers.add(unmask(imported.n));
+        }
+      }
+      return specifiers;
+    } catch (error) {
+      rethrowProjectBoundaryViolation(error);
+      return null;
+    }
+  };
+  const answers = new Map<string, Promise<ReadonlySet<string> | null>>();
+  return (importer) => {
+    let answer = answers.get(importer);
+    if (!answer) {
+      answer = read(importer);
+      answers.set(importer, answer);
+    }
+    return answer;
   };
 }
 
@@ -2532,7 +2594,13 @@ function buildTranspiledModuleSource(options: {
         },
         plugins: [
           ...(inertComponentImports
-            ? [createInertComponentImportsPlugin(), createDataGraphPlugin(resolvedDataImports)]
+            ? [
+              createInertComponentImportsPlugin(),
+              createDataGraphPlugin(
+                resolvedDataImports,
+                createEffectImportReader(sourceSnapshot, projectDir),
+              ),
+            ]
             : []),
           ...(workerRender
             ? [
