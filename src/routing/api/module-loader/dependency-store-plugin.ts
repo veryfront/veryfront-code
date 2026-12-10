@@ -36,6 +36,11 @@ import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
 import {
+  type BuildBudgetOptions,
+  createBuildBudget,
+} from "#veryfront/transforms/dependency-store/build-budget.ts";
+import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
+import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
@@ -100,12 +105,37 @@ export interface DependencyStorePluginOptions {
   allowedHosts: string[];
   /** The project's import lockfile, whose pinned versions the store honours. */
   lockfile?: LockfileManager;
+  /** What this build may take from the store. */
+  budget?: BuildBudgetOptions;
 }
+
+/**
+ * A build's output is limited to one chunk, so stored modules of several
+ * times that can never link; the count keeps one build from filling the store.
+ */
+const DEFAULT_BUDGET: BuildBudgetOptions = {
+  maxDependencies: 128,
+  maxBytes: 4 * MAX_BUNDLE_CHUNK_SIZE_BYTES,
+};
 
 export function createDependencyStorePlugin(options: DependencyStorePluginOptions): Plugin {
   const { store, projectDir, sourceSnapshot, declaredDependencies, allowedHosts, lockfile } =
     options;
   const entries = new Map<string, DependencyEntry>();
+  const budget = createBuildBudget(options.budget ?? DEFAULT_BUDGET);
+
+  /** Load within this build's budget. */
+  async function load(request: DependencyRequest): Promise<DependencyEntry> {
+    const id = [request.name, request.version ?? "", request.subpath, request.query].join("\0");
+    budget.admit(id);
+    const entry = await budget.run(() => {
+      // Loads that waited do not start once the build is over its budget.
+      budget.admit(id);
+      return store.load(request);
+    });
+    budget.loaded(entry.sha256, entry.bytes);
+    return entry;
+  }
   const installed = new Map<string, Promise<boolean>>();
   /** Remote URLs this plugin answered from the store. */
   const storedUrls = new Set<string>();
@@ -195,7 +225,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   }
 
   async function link(request: DependencyRequest): Promise<{ path: string; namespace: string }> {
-    const entry = await store.load(request);
+    const entry = await load(request);
     const path = `${entry.name}@${entry.version}${entry.subpath}${
       entry.query ? `?${entry.query}` : ""
     }`;
@@ -252,7 +282,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
         try {
           const request = await requestForUrl(args.path);
           if (request === null) return undefined;
-          const entry = await store.load(request);
+          const entry = await load(request);
           storedUrls.add(args.path);
           const target = JSON.stringify(args.path);
           const contents = hasDefaultExport(entry.code)

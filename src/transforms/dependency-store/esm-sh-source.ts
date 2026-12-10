@@ -130,7 +130,11 @@ function exactVersionIn(text: string | null, name: string): string | null {
 }
 
 export function createEsmShDependencySource(
-  options: { fetch?: RegistryFetch } = {},
+  options: {
+    fetch?: RegistryFetch;
+    /** Bytes of registry modules one build may read before it is stopped. */
+    maxBuildBytes?: number;
+  } = {},
 ): DependencySource {
   const fetchModule = options.fetch ?? fetchFromEsmSh;
 
@@ -159,6 +163,8 @@ export function createEsmShDependencySource(
   }
 
   function sourcePlugin(request: DependencyRequest): Plugin {
+    const limit = options.maxBuildBytes ?? Number.POSITIVE_INFINITY;
+    let read = 0;
     return {
       name: "vf-dependency-source",
       setup(build): void {
@@ -179,6 +185,14 @@ export function createEsmShDependencySource(
         build.onLoad({ filter: /.*/, namespace: SOURCE_NAMESPACE }, async (args) => {
           try {
             const { text } = await fetchText(args.path, request);
+            read += new TextEncoder().encode(text).byteLength;
+            if (read > limit) {
+              throw dependencyUnavailableError(
+                `Dependency ${
+                  describeDependency(request)
+                } is over the ${limit}-byte limit for the modules of one dependency`,
+              );
+            }
             // Bundling erases each module's own URL, so its `import.meta`
             // locations are written out before that happens.
             const located = await rewriteImportMetaLocations(text, args.path);

@@ -493,4 +493,29 @@ export function GET() {
       `importing "node:vm"`,
     );
   });
+
+  it("stops a build whose stored dependencies add up to more than a build may link", async () => {
+    await __resetPoolForTests();
+    const names = ["big-a", "big-b", "big-c", "big-d", "big-e"];
+    // Each is under the limit for one dependency; together they are over a build's.
+    const filler = "x".repeat(3.5 * 1024 * 1024);
+    const registry = createRegistry(
+      Object.fromEntries(names.map((name) => [`${name}@1.0.0`, `export default "${filler}";\n`])),
+    );
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `${
+        names.map((name, index) => `import v${index} from "${name}@1.0.0";`).join("\n")
+      }
+export function GET() {
+  return new Response(String([v0, v1, v2, v3, v4].length));
+}
+`,
+    });
+
+    await assertRejects(
+      () => withMockFetch(registry.fetch, () => callRoute(projectDir)),
+      Error,
+      "The dependencies of one build are",
+    );
+  });
 });
