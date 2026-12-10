@@ -301,7 +301,12 @@ const routingInvalidationBus = await startProxyRoutingInvalidationBus({
   expectedReplicas: hasValidExpectedReplicas ? expectedReplicas : undefined,
   integritySecret: routingInvalidationSecret,
   logger: routingInvalidationLogger,
-  onInvalidate: proxyHandler.invalidateAndConfirmRoutingLookup,
+  onInvalidate: (input) => {
+    // A deployment activation can follow a new dedicated server assignment;
+    // drop the cached server answer so the next request sees it.
+    serverResolver.invalidate(input.environmentId);
+    return proxyHandler.invalidateAndConfirmRoutingLookup(input);
+  },
 }).catch((error) => {
   if (isProduction()) {
     throw new Error("Proxy routing invalidation bus failed to start", { cause: error });

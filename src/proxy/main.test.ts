@@ -224,7 +224,11 @@ describe("proxy main request URL parsing", () => {
     const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
 
     assertStringIncludes(source, "startProxyRoutingInvalidationBus");
-    assertStringIncludes(source, "onInvalidate: proxyHandler.invalidateAndConfirmRoutingLookup");
+    assertStringIncludes(source, "serverResolver.invalidate(input.environmentId);");
+    assertStringIncludes(
+      source,
+      "return proxyHandler.invalidateAndConfirmRoutingLookup(input);",
+    );
     assertStringIncludes(source, "handleProxyRoutingInvalidationRequest");
     assertStringIncludes(source, "if (isProduction() && !routingInvalidationBus)");
     // Each production guard must fail closed. Pinning the `throw` alongside the
