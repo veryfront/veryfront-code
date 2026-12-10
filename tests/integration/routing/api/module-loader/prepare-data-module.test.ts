@@ -185,6 +185,48 @@ export function getServerData() {
     assertEquals(prepared.source.includes("react-markdown"), false);
   });
 
+  it("leaves out a component's imports when the page imports it with no extension", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE.replace("./markdown-renderer.tsx", "./markdown-renderer")}
+export function getServerData() {
+  return { props: { marker: "extensionless-component" } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "extensionless-component");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
+
+  it("does not take import text in a comment or a string for an import", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+/*
+import "react-markdown@9.0.3";
+*/
+const usage = \`
+import "react-markdown@9.0.3";
+\`;
+export function getServerData() {
+  return { props: { marker: "commented-import", usage } };
+}
+`,
+        "app/markdown-renderer.tsx": `/*
+import "react-markdown@9.0.3";
+*/
+${MARKDOWN_RENDERER}`,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "commented-import");
+  });
+
   it("builds a page that exports no data function", async () => {
     const prepared = await prepareDataModule({
       ...hostedProject({
