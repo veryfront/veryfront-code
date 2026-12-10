@@ -340,12 +340,12 @@ export class KnowledgePassageCitations {
       }
       case "text-start":
         // A restarted block replays its text from the beginning.
-        this.#texts.delete(event.contentId || event.id);
+        this.#texts.delete(textKey(event));
         return [event];
       case "text-delta":
         return this.#passages.size === 0 ? [event] : [{
           ...event,
-          delta: this.#scan(event.contentId || event.id, event.delta),
+          delta: this.#scan(textKey(event), event.delta),
         }];
       case "text-end":
         return this.#endText(event);
@@ -365,7 +365,7 @@ export class KnowledgePassageCitations {
   }
 
   #endText(event: Extract<ChatStreamEvent, { type: "text-end" }>): ChatStreamEvent[] {
-    const key = event.contentId || event.id;
+    const key = textKey(event);
     const state = this.#texts.get(key);
     this.#texts.delete(key);
     const canCite = state !== undefined && !state.inFence && !isTableLine(state.line) &&
@@ -487,4 +487,9 @@ function toSourceDocument(
     ...(passage.page === undefined ? {} : { page: passage.page }),
     passage: trimCitedPassage(passage.text, quotedWordIndexes),
   };
+}
+
+/** The text block a stream event belongs to: its content id, or the message id when it has none. */
+function textKey(event: { id: string; contentId?: string }): string {
+  return event.contentId ? event.contentId : event.id;
 }

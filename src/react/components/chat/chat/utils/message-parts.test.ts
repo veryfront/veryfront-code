@@ -134,6 +134,25 @@ describe("message-parts", () => {
       ]);
     });
 
+    it("shows a cited passage as the document source's snippet", () => {
+      const parts: ChatMessagePart[] = [
+        {
+          type: "source-document",
+          sourceId: "src-1",
+          title: "Moby-Dick",
+          page: 52,
+          passage: "Father Mapple rose, and in a mild voice of unassuming authority ordered.",
+        },
+      ];
+
+      assertEquals(extractSourcesFromParts(parts), [
+        {
+          title: "Moby-Dick",
+          snippet: "Father Mapple rose, and in a mild voice of unassuming authority ordered.",
+        },
+      ]);
+    });
+
     it("maps tool-result documents through the fallbacks, guards, and content slice", () => {
       const parts = [
         {
