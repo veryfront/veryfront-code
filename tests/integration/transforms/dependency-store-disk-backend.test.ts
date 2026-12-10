@@ -132,6 +132,27 @@ describe("disk dependency backend", () => {
     assertEquals(await limited.putIfAbsent("blob:aaa", "late"), "x".repeat(60));
   });
 
+  it("counts writes made at once, and by another server, against the size limit", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    const first = createDiskDependencyBackend(directory, { maxBytes: 100 });
+    const second = createDiskDependencyBackend(directory, { maxBytes: 100 });
+    // Both have looked at the empty directory before either stores a module.
+    await first.putIfAbsent("blob:aaa", "a");
+    await second.putIfAbsent("blob:bbb", "b");
+
+    const atOnce = await Promise.allSettled([
+      first.putIfAbsent("blob:ccc", "c".repeat(60)),
+      first.putIfAbsent("blob:ddd", "d".repeat(60)),
+    ]);
+    assertEquals(atOnce.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+
+    await assertRejects(
+      () => second.putIfAbsent("blob:eee", "e".repeat(60)),
+      Error,
+      "VERYFRONT_DEPENDENCY_STORE_MAX_BYTES",
+    );
+  });
+
   it("refuses a key that is not a store key", async () => {
     const backend = createDiskDependencyBackend(await makeTempDir({ prefix: "dependency-store-" }));
 

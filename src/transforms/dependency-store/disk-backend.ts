@@ -7,7 +7,7 @@
  */
 import { link, mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { type DependencyStoreBackend, dependencyUnavailableError } from "./store.ts";
+import { createLimiter, type DependencyStoreBackend, dependencyUnavailableError } from "./store.ts";
 
 /** The operator's limit on the directory's size, in bytes. */
 export const STORE_MAX_BYTES_ENV = "VERYFRONT_DEPENDENCY_STORE_MAX_BYTES";
@@ -30,37 +30,40 @@ export function createDiskDependencyBackend(
   directory: string,
   options: DiskDependencyBackendOptions = {},
 ): DependencyStoreBackend {
-  let usedBytes = 0;
-  let surveyed: Promise<void> | undefined;
+  let swept = false;
+  /** Writes under a size limit go one at a time, so each sees the last one's bytes. */
+  const inTurn = createLimiter(1);
 
   /**
-   * Once per server: measure what the directory holds and remove unfinished
-   * writes left by a process that stopped.
+   * What the directory holds now, whoever wrote it. The first look also
+   * removes unfinished writes left by a process that stopped.
    */
-  async function survey(folder: string): Promise<void> {
+  async function measure(folder: string, sweep: boolean): Promise<number> {
     const entries = await readdir(folder, { withFileTypes: true }).catch((error: unknown) => {
       if (errorCode(error) === "ENOENT") return [];
       throw error;
     });
+    let bytes = 0;
     for (const entry of entries) {
       const path = join(folder, entry.name);
       if (entry.isDirectory()) {
-        await survey(path);
+        bytes += await measure(path, sweep);
         continue;
       }
       const info = await stat(path).catch(() => null);
       if (info === null) continue;
-      if (!entry.name.endsWith(PENDING_SUFFIX)) usedBytes += info.size;
-      else if (Date.now() - info.mtimeMs > STALE_PENDING_MS) await unlink(path).catch(() => {});
+      if (!entry.name.endsWith(PENDING_SUFFIX)) bytes += info.size;
+      else if (sweep && Date.now() - info.mtimeMs > STALE_PENDING_MS) {
+        await unlink(path).catch(() => {});
+      }
     }
+    return bytes;
   }
 
-  function prepared(): Promise<void> {
-    surveyed ??= survey(directory).catch((error: unknown) => {
-      surveyed = undefined;
-      throw error;
-    });
-    return surveyed;
+  async function surveyed(): Promise<number> {
+    const bytes = await measure(directory, !swept);
+    swept = true;
+    return bytes;
   }
 
   function pathOf(key: string): string {
@@ -79,6 +82,31 @@ export function createDiskDependencyBackend(
     }
   }
 
+  async function write(path: string, bytes: Uint8Array): Promise<string> {
+    await mkdir(dirname(path), { recursive: true });
+    // A reader never sees a partial value: the complete file is written and
+    // flushed beside its final name, then linked to it. Linking fails if
+    // the name exists, which is what makes the first write win.
+    const pending = `${path}.${crypto.randomUUID()}${PENDING_SUFFIX}`;
+    const file = await open(pending, "wx");
+    try {
+      try {
+        await file.writeFile(bytes);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await link(pending, path);
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    } finally {
+      await unlink(pending);
+    }
+    const stored = await read(path);
+    if (stored === null) throw new Error("Dependency store value disappeared after write");
+    return stored;
+  }
+
   return {
     // Async so that a refused key rejects, as every other failure does.
     async get(key) {
@@ -89,40 +117,23 @@ export function createDiskDependencyBackend(
       const path = pathOf(key);
       const existing = await read(path);
       if (existing !== null) return existing;
-
-      await prepared();
       const bytes = new TextEncoder().encode(value);
-      if (options.maxBytes !== undefined && usedBytes + bytes.byteLength > options.maxBytes) {
-        throw dependencyUnavailableError(
-          `The dependency store directory holds ${usedBytes} bytes and has no room for ` +
-            `${bytes.byteLength} more under its ${options.maxBytes}-byte limit. ` +
-            `Raise ${STORE_MAX_BYTES_ENV} or move the store to a larger directory`,
-        );
+      const { maxBytes } = options;
+      if (maxBytes === undefined) {
+        if (!swept) await surveyed();
+        return await write(path, bytes);
       }
-
-      await mkdir(dirname(path), { recursive: true });
-      // A reader never sees a partial value: the complete file is written and
-      // flushed beside its final name, then linked to it. Linking fails if
-      // the name exists, which is what makes the first write win.
-      const pending = `${path}.${crypto.randomUUID()}${PENDING_SUFFIX}`;
-      const file = await open(pending, "wx");
-      try {
-        try {
-          await file.writeFile(bytes);
-          await file.sync();
-        } finally {
-          await file.close();
+      return await inTurn(async () => {
+        const usedBytes = await surveyed();
+        if (usedBytes + bytes.byteLength > maxBytes) {
+          throw dependencyUnavailableError(
+            `The dependency store directory holds ${usedBytes} bytes and has no room for ` +
+              `${bytes.byteLength} more under its ${maxBytes}-byte limit. ` +
+              `Raise ${STORE_MAX_BYTES_ENV} or move the store to a larger directory`,
+          );
         }
-        await link(pending, path);
-        usedBytes += bytes.byteLength;
-      } catch (error) {
-        if (errorCode(error) !== "EEXIST") throw error;
-      } finally {
-        await unlink(pending);
-      }
-      const stored = await read(path);
-      if (stored === null) throw new Error("Dependency store value disappeared after write");
-      return stored;
+        return await write(path, bytes);
+      });
     },
   };
 }
