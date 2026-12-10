@@ -6012,4 +6012,126 @@ export default function Page() {
     );
     assertStringIncludes((error as Error).message, 'Could not resolve "widgets@1.0.0"');
   });
+
+  // A side-effect-only import binds nothing the data functions can be seen to
+  // use, yet what it sets up (a client, a global, a polyfill) is what they
+  // read. Before the data-only build it ran in the worker; it must still run.
+  const SETUP_MODULE =
+    `(globalThis as Record<string, unknown>).__vfSetup = "side-effect-import-ran";
+export {};
+`;
+  const READS_SETUP = `export function getServerData() {
+  return { props: { setup: (globalThis as Record<string, unknown>).__vfSetup } };
+}
+`;
+
+  it("keeps a side-effect-only import through a project alias", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+import "@/lib/setup.ts";
+${READS_SETUP}`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "lib/setup.ts": SETUP_MODULE,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "side-effect-import-ran");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
+
+  it("keeps a side-effect-only import through an import-map key", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "deno.json": `{ "imports": { "@lib/": "./lib/" } }\n`,
+        "app/page.tsx": `${CHAT_PAGE}
+import "@lib/setup.ts";
+${READS_SETUP}`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "lib/setup.ts": SETUP_MODULE,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "side-effect-import-ran");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
+
+  it("keeps a side-effect-only import a data function's own module makes", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+import { load } from "@/lib/load.ts";
+export function getServerData() {
+  return { props: load() };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "lib/load.ts": `import "@/lib/setup.ts";
+export function load() {
+  return { setup: (globalThis as Record<string, unknown>).__vfSetup };
+}
+`,
+        "lib/setup.ts": SETUP_MODULE,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "side-effect-import-ran");
+  });
+
+  it("keeps a side-effect-only package import", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "package.json": `{ "dependencies": { "reflect-metadata": "0.2.2" } }\n`,
+        "app/page.tsx": `${CHAT_PAGE}
+import "reflect-metadata";
+${READS_SETUP}`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "reflect-metadata");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
+
+  it("keeps a package.json dependency a data function uses", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "package.json": `{ "dependencies": { "date-fns": "4.1.0" } }\n`,
+        "app/page.tsx": `${CHAT_PAGE}
+import { formatISO } from "date-fns";
+export function getServerData() {
+  return { props: { at: formatISO(0) } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "date-fns");
+    assertEquals(prepared.source.includes("Unresolved data module import"), false);
+  });
+
+  it("keeps what getStaticData uses", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": `${CHAT_PAGE}
+import { label } from "@/lib/label.ts";
+export function getStaticData() {
+  return { props: { label } };
+}
+`,
+        "app/markdown-renderer.tsx": MARKDOWN_RENDERER,
+        "lib/label.ts": `export const label = "static-data-import";\n`,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "static-data-import");
+    assertEquals(prepared.source.includes("react-markdown"), false);
+  });
 });

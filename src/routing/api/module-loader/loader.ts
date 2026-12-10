@@ -4,6 +4,7 @@ import type {
   BuildResult,
   BundleOptions,
   Bundler,
+  OnResolveArgs,
   Plugin,
   TypeScriptDecoratorOptions,
 } from "veryfront/extensions/bundler";
@@ -1760,23 +1761,49 @@ const PROJECT_SOURCE_NAMESPACES: ReadonlySet<string> = new Set([
  * every import did before. Relative imports always resolve, so the project's
  * own files are read and checked as before.
  */
-function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
+function createDataGraphPlugin(
+  resolved: ReadonlySet<string>,
+  sourceSnapshot: ProjectSourceSnapshot,
+): Plugin {
+  // `null`: the importer's source could not be read here, so every import it
+  // makes is kept.
+  const effectImportsByImporter = new Map<string, Promise<ReadonlySet<string> | null>>();
+  const effectImportsOf = (importer: string): Promise<ReadonlySet<string> | null> => {
+    let imports = effectImportsByImporter.get(importer);
+    if (!imports) {
+      imports = sourceSnapshot.read(importer).then(
+        (file) => sideEffectImports(file.contents),
+        () => null,
+      );
+      effectImportsByImporter.set(importer, imports);
+    }
+    return imports;
+  };
   return {
     name: "vf-data-graph",
     setup(build) {
-      build.onResolve({ filter: /^[^./]/ }, (args) => {
-        if (args.kind === "entry-point" || args.path === ROUTE_RUNTIME_SHIM_SPECIFIER) {
-          return undefined;
-        }
-        if (!PROJECT_SOURCE_NAMESPACES.has(args.namespace) || resolved.has(args.path)) {
-          return undefined;
-        }
-        // A JSON import (`@/labels.json` with `{ type: "json" }`) keeps the
-        // JSON loader it had before: a JavaScript placeholder would not match
-        // its import attributes. JSON has no imports of its own to defer.
-        if (args.path.endsWith(".json")) return undefined;
-        return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
-      });
+      build.onResolve(
+        { filter: /^[^./]/ },
+        wrapWithCurrentContext(async (args: OnResolveArgs) => {
+          if (args.kind === "entry-point" || args.path === ROUTE_RUNTIME_SHIM_SPECIFIER) {
+            return undefined;
+          }
+          if (!PROJECT_SOURCE_NAMESPACES.has(args.namespace) || resolved.has(args.path)) {
+            return undefined;
+          }
+          // An import that binds nothing runs for what it sets up, which the
+          // data functions may read: it resolves, as every import did before.
+          if (args.importer) {
+            const effectImports = await effectImportsOf(args.importer);
+            if (!effectImports || effectImports.has(args.path)) return undefined;
+          }
+          // A JSON import (`@/labels.json` with `{ type: "json" }`) keeps the
+          // JSON loader it had before: a JavaScript placeholder would not match
+          // its import attributes. JSON has no imports of its own to defer.
+          if (args.path.endsWith(".json")) return undefined;
+          return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
+        }),
+      );
       // CommonJS, so a named import keeps a reference to the placeholder that
       // the bundle's inputs report, instead of being folded to `undefined`.
       // It throws if it is ever evaluated: a kept placeholder never ships.
@@ -1788,6 +1815,22 @@ function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
       }));
     },
   };
+}
+
+/**
+ * `import "x"` and `import 'x'`, which bind nothing. A match inside a comment
+ * or a string only keeps an import that would otherwise have been deferred,
+ * as every import was kept before data builds deferred any.
+ */
+const SIDE_EFFECT_IMPORT = /(?:^|[;}\n])[ \t]*import[ \t]*(["'])([^"'\n]+)\1/g;
+
+/** The specifiers a module imports only to run them. */
+function sideEffectImports(source: string): ReadonlySet<string> {
+  return new Set(
+    Array.from(source.matchAll(SIDE_EFFECT_IMPORT)).flatMap(([, , specifier]) =>
+      specifier ? [specifier] : []
+    ),
+  );
 }
 
 /** The deferred imports a data build kept, which its data functions use. */
@@ -2532,7 +2575,10 @@ function buildTranspiledModuleSource(options: {
         },
         plugins: [
           ...(inertComponentImports
-            ? [createInertComponentImportsPlugin(), createDataGraphPlugin(resolvedDataImports)]
+            ? [
+              createInertComponentImportsPlugin(),
+              createDataGraphPlugin(resolvedDataImports, sourceSnapshot),
+            ]
             : []),
           ...(workerRender
             ? [
