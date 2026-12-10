@@ -149,7 +149,7 @@ describe("CodeQL public analysis", () => {
             select({ event_name, ref, repository: "veryfront/veryfront-code" }, {}, {
               CI_RUNNER_PUBLIC: enabled,
             }),
-            expected ? "veryfront-public" : "ubuntu-latest",
+            expected ? "veryfront-public" : "ubuntu-24.04",
           );
         }
       }
@@ -172,7 +172,7 @@ describe("CodeQL public analysis", () => {
             {},
             { CI_RUNNER_PUBLIC: "veryfront-public" },
           ),
-          !fork && actor === "octocat" ? "veryfront-public" : "ubuntu-latest",
+          !fork && actor === "octocat" ? "veryfront-public" : "ubuntu-24.04",
         );
       }
     }
