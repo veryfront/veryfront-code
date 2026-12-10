@@ -1080,6 +1080,34 @@ describe("createInputRequestApprovalGate", () => {
     assertEquals(keys[0] === keys[1], false);
   });
 
+  it("keys a request by its canonical arguments", async () => {
+    const keys: string[] = [];
+    const gate = createInputRequestApprovalGate({
+      apiUrl: "http://api.test",
+      authToken: "maker-token",
+      runId: "run-1",
+      pollIntervalMs: 1,
+      fetch: (_input, init) => {
+        keys.push((init as SentInit).headers!["Idempotency-Key"]!);
+        return Promise.resolve(
+          new Response(JSON.stringify({ input_request_id: "ir-1", status: "expired" })),
+        );
+      },
+    });
+    const inputs = [
+      { amount: 10, to: "alice" },
+      { to: "alice", amount: 10 },
+      { amount: 1000, to: "mallory" },
+    ];
+    for (const input of inputs) {
+      await gate({ toolName: "transfer", toolCallId: "call-1", input, policy: {} });
+    }
+    assertEquals(keys.length, 3);
+    // Key order is not part of the call; changed arguments are.
+    assertEquals(keys[0], keys[1]);
+    assertEquals(keys[0] === keys[2], false);
+  });
+
   it("expires a recovered request already past its deadline without waiting a polling interval", async () => {
     const replies = [
       new Response(JSON.stringify({ detail: "conflict" }), { status: 409 }),

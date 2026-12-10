@@ -14,6 +14,7 @@ import {
   getCurrentToolCallAdmissionReceipt,
   getCurrentToolCallAdmissionSource,
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
+import { getApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import { getToolCallAdmissionReceiptSchema } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import { aliasToolResultMirrorBarrier } from "#veryfront/runtime/tool-result-mirror-barrier.ts";
 import { PERMISSION_DENIED } from "#veryfront/errors";
@@ -327,6 +328,7 @@ export function getHostedToolCallAdmissionRequestFetch(endpoint: string): Fetch 
     const request = getAdmissionMcpRequestSchema().parse(
       apply(jsonParse, undefined, [requestBody]),
     );
+    const approvedArguments = getApprovedToolCallArguments(receipt.occurrenceId);
     const body = apply(jsonStringify, undefined, [{
       ...request,
       params: {
@@ -343,6 +345,9 @@ export function getHostedToolCallAdmissionRequestFetch(endpoint: string): Fetch 
             run_id: receipt.runId,
             project_id: receipt.projectId,
           },
+          // The approved request of a gated call, which the platform matches against the call's approval. Always
+          // set here, so a value the caller put in `_meta` never reaches the platform (undefined is dropped).
+          tool_call_arguments_sha256: approvedArguments,
         },
       },
     }]);
