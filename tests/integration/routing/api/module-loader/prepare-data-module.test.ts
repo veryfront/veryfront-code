@@ -19,6 +19,12 @@ import { join } from "#veryfront/compat/path";
 import { cwd } from "#veryfront/compat/process.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  __setDependencyStoreForTests,
+  createDependencyStore,
+} from "#veryfront/transforms/dependency-store/index.ts";
 
 describe("prepareDataModule", () => {
   afterAll(async () => {
@@ -265,11 +271,29 @@ export function load() {
     assertEquals(prepared.source.includes("Unresolved data module import"), false);
   });
 
+  // An npm import no project file satisfies links from the dependency store,
+  // so "cannot resolve" means the registry does not have the package.
+  function withoutThePackage<T>(fn: () => Promise<T>): Promise<T> {
+    const registry =
+      (() => Promise.resolve(new Response("not found", { status: 404 }))) as typeof fetch;
+    return withMockFetch(registry, async () => {
+      __setDependencyStoreForTests(
+        createDependencyStore({ directory: await makeTempDir({ prefix: "dependency-store-" }) }),
+      );
+      try {
+        return await fn();
+      } finally {
+        __setDependencyStoreForTests();
+      }
+    });
+  }
+
   it("still fails a data function whose own import cannot resolve", async () => {
     const error = await assertRejects(() =>
-      prepareDataModule({
-        ...hostedProject({
-          "app/page.tsx": `import ReactMarkdown from "react-markdown@9.0.3";
+      withoutThePackage(() =>
+        prepareDataModule({
+          ...hostedProject({
+            "app/page.tsx": `import ReactMarkdown from "react-markdown@9.0.3";
 export function getServerData() {
   return { props: { renderer: typeof ReactMarkdown } };
 }
@@ -277,18 +301,23 @@ export default function Page() {
   return null;
 }
 `,
-        }),
-        modulePath: "app/page.tsx",
-      })
+          }),
+          modulePath: "app/page.tsx",
+        })
+      )
     );
-    assertStringIncludes((error as Error).message, 'Could not resolve "react-markdown@9.0.3"');
+    assertStringIncludes(
+      (error as Error).message,
+      "Dependency react-markdown@9.0.3 was not found (404)",
+    );
   });
 
   it("still fails a module whose scope runs an import it cannot resolve", async () => {
     const error = await assertRejects(() =>
-      prepareDataModule({
-        ...hostedProject({
-          "app/page.tsx": `import { register } from "widgets@1.0.0";
+      withoutThePackage(() =>
+        prepareDataModule({
+          ...hostedProject({
+            "app/page.tsx": `import { register } from "widgets@1.0.0";
 register("page");
 export function getServerData() {
   return { props: {} };
@@ -297,11 +326,12 @@ export default function Page() {
   return null;
 }
 `,
-        }),
-        modulePath: "app/page.tsx",
-      })
+          }),
+          modulePath: "app/page.tsx",
+        })
+      )
     );
-    assertStringIncludes((error as Error).message, 'Could not resolve "widgets@1.0.0"');
+    assertStringIncludes((error as Error).message, "Dependency widgets@1.0.0 was not found (404)");
   });
 
   // A side-effect import a data function depends on: the registered module

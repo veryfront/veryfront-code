@@ -1,0 +1,312 @@
+/**
+ * Links npm dependencies of a worker build from the shared dependency store.
+ *
+ * A project worker imports its module from source the host prepared and can
+ * load nothing else, so a dependency has to be part of that source. This
+ * plugin claims the imports no file in the project can satisfy and inlines the
+ * stored module for each:
+ *
+ *   - `name@version` and `name@version/subpath`
+ *   - `npm:name`, with or without a version
+ *   - a bare name with no package in the project's `node_modules`, at the
+ *     version `package.json` declares if it declares one
+ *   - an `https://esm.sh/` package URL, when the project allows that host
+ *
+ * A package installed in `node_modules` keeps resolving from there.
+ *
+ * Stored modules are third-party code and are not passed through the static
+ * capability analysis; the project's own source still is, by the plugins that
+ * load it. A stored module imports React by name, and those imports resolve
+ * here as well, so one bundle links one React.
+ *
+ * @module routing/api/module-loader/dependency-store-plugin
+ */
+import type { Plugin } from "veryfront/extensions/bundler";
+import * as pathHelper from "#veryfront/compat/path";
+import { resolveBareSpecifier } from "#veryfront/transforms/esm/http-cache-helpers.ts";
+import { parseEsmShUrl } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
+import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
+import type {
+  DependencyEntry,
+  DependencyRequest,
+  DependencyStore,
+} from "#veryfront/transforms/dependency-store/index.ts";
+import { isAllowedRemoteHost, restrictedRuntimeModuleReason } from "./http-validator.ts";
+import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
+import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
+import {
+  type ProjectSourceSnapshot,
+  rethrowProjectBoundaryViolation,
+} from "./project-source-snapshot.ts";
+
+/** The namespace of a module linked from the dependency store. */
+export const DEPENDENCY_NAMESPACE = "vf-dependency-store";
+const HTTP_URL_NAMESPACE = "http-url";
+const ESM_SH_URL = /^https?:\/\/esm\.sh\//i;
+/**
+ * The bundler writes a stored module's exports as one list after its code.
+ * Comments it keeps, such as licenses, can follow that list.
+ */
+const EXPORT_LIST = /export\s*\{([^}]*)\}/g;
+
+function hasDefaultExport(code: string): boolean {
+  let names = "";
+  for (const match of code.matchAll(EXPORT_LIST)) names = match[1] ?? "";
+  return /(?:^|[\s,])(?:as\s+)?default\s*(?:,|$)/.test(names);
+}
+
+/** Marks this plugin's own question to the rest of the build. */
+const RESOLVING_IN_PROJECT = Object.freeze({ dependencyStore: "resolving-in-project" });
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+const NPM_PACKAGE_NAME = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/i;
+/** A declared version the registry can resolve: not a path, URL or workspace link. */
+const REGISTRY_VERSION = /^[0-9A-Za-z^~<>=*.|\s-]+$/;
+const EMPTY_IMPORT_MAP = { imports: {} };
+const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
+
+/** Packages the framework links itself; they never come from the store. */
+function isFrameworkLinked(name: string): boolean {
+  return name === "veryfront" || name === "zod" || name.startsWith("@opentelemetry/") ||
+    BUILTIN_MODULES.has(name);
+}
+
+/** Packages the framework links for a project, which a stored module must share with it. */
+const FRAMEWORK_LINKED = ["veryfront", "zod"] as const;
+
+/**
+ * The query of a store request, with the packages the linking build provides
+ * left out of the stored module: the framework's, and the ones the project
+ * declares. A stored module imports those by name, so the project and every
+ * stored module that uses one share a single copy of it.
+ */
+function queryWithLinkedPackages(
+  query: string,
+  name: string,
+  declared: ReadonlyMap<string, string>,
+): string {
+  const params = new URLSearchParams(query);
+  const external = new Set((params.get("external") ?? "").split(",").filter(Boolean));
+  for (const linked of FRAMEWORK_LINKED) external.add(linked);
+  for (const dependency of declared.keys()) {
+    if (NPM_PACKAGE_NAME.test(dependency)) external.add(dependency);
+  }
+  // A package is not external to itself.
+  external.delete(name);
+  params.set("external", Array.from(external).sort(byCodeUnit).join(","));
+  params.sort();
+  return params.toString();
+}
+
+function byCodeUnit(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function canonicalQuery(search: string): string {
+  const params = new URLSearchParams(search);
+  params.delete("bundle");
+  params.sort();
+  return params.toString();
+}
+
+/** Whether the project's own `node_modules` holds a package. */
+export function isPackageInstalled(
+  sourceSnapshot: ProjectSourceSnapshot,
+  projectDir: string,
+  name: string,
+): Promise<boolean> {
+  return sourceSnapshot
+    .readTextFile(pathHelper.join(projectDir, "node_modules", name, "package.json"))
+    .then(() => true, (error: unknown) => {
+      rethrowProjectBoundaryViolation(error);
+      return false;
+    });
+}
+
+export interface DependencyStorePluginOptions {
+  store: DependencyStore;
+  projectDir: string;
+  sourceSnapshot: ProjectSourceSnapshot;
+  /** Every dependency `package.json` declares, with its declared version. */
+  declaredDependencies: ReadonlyMap<string, string>;
+  allowedHosts: string[];
+  /** The project's import lockfile, whose pinned versions the store honours. */
+  lockfile?: LockfileManager;
+}
+
+export function createDependencyStorePlugin(options: DependencyStorePluginOptions): Plugin {
+  const { store, projectDir, sourceSnapshot, declaredDependencies, allowedHosts, lockfile } =
+    options;
+  const entries = new Map<string, DependencyEntry>();
+  const installed = new Map<string, Promise<boolean>>();
+  /** Remote URLs this plugin answered from the store. */
+  const storedUrls = new Set<string>();
+
+  // The bundler runs these callbacks outside the request that started the
+  // build. Project reads need that request's context to reach the project.
+  const readInstalled = wrapWithCurrentContext((name: string) =>
+    isPackageInstalled(sourceSnapshot, projectDir, name)
+  );
+  const readLocked = wrapWithCurrentContext((url: string) =>
+    lockfile ? getLockfileEntryForBuild(lockfile, url) : Promise.resolve(null)
+  );
+
+  function isInstalled(name: string): Promise<boolean> {
+    let present = installed.get(name);
+    if (!present) {
+      present = readInstalled(name);
+      installed.set(name, present);
+    }
+    return present;
+  }
+
+  /**
+   * The store request for a bare or `npm:` specifier, or null to leave it
+   * alone. `resolvesInProject` says whether the import already resolves from
+   * where it is written, and is asked only for a name with no version: that
+   * can be a nested package or a path alias, which belong to the project.
+   */
+  async function requestForSpecifier(
+    specifier: string,
+    resolvesInProject: () => Promise<"resolved" | "external" | "unresolved">,
+  ): Promise<DependencyRequest | null> {
+    const bare = specifier.startsWith("npm:") ? specifier.slice("npm:".length) : specifier;
+    if (bare.startsWith(".") || bare.startsWith("/") || bare.startsWith("#")) return null;
+    if (URL_SCHEME.test(bare)) return null;
+    // The render path's resolver, so both builders read a specifier the same way.
+    const parsed = parseEsmShUrl(resolveBareSpecifier(bare, EMPTY_IMPORT_MAP));
+    if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
+    const name = parsed.packageName;
+    if (isFrameworkLinked(name)) return null;
+
+    const inlineVersion = bare.startsWith(`${name}@`);
+    if (!inlineVersion && !specifier.startsWith("npm:")) {
+      const resolution = await resolvesInProject();
+      if (resolution === "resolved") return null;
+      // A declared package the build leaves external loads at run time, which
+      // only works when the project installed it.
+      if (resolution === "external" && await isInstalled(name)) return null;
+    }
+
+    const declared = declaredDependencies.get(name);
+    if (!inlineVersion && declared !== undefined && !REGISTRY_VERSION.test(declared)) return null;
+    return {
+      name,
+      // React has no inline version here, and resolves to the framework's.
+      version: parsed.version ?? declared ?? null,
+      subpath: parsed.subpath,
+      query: queryWithLinkedPackages("", name, declaredDependencies),
+    };
+  }
+
+  /**
+   * The store request for an esm.sh URL, or null to leave it to the remote
+   * import plugin. A URL the project's lockfile pins links at the pinned
+   * version; a lockfile entry that does not name this package is left alone.
+   */
+  async function requestForUrl(url: string): Promise<DependencyRequest | null> {
+    const parsed = parseEsmShUrl(url);
+    if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
+    // A host the project does not allow is rejected by the remote import plugin.
+    if (!isAllowedRemoteHost(new URL(url), allowedHosts)) return null;
+    let version = parsed.version;
+    const locked = await readLocked(url);
+    if (locked) {
+      const pinned = parseEsmShUrl(locked.resolved);
+      if (pinned?.packageName !== parsed.packageName || !isExactVersion(pinned.version)) {
+        return null;
+      }
+      version = pinned.version;
+    }
+    return {
+      name: parsed.packageName,
+      version,
+      subpath: parsed.subpath,
+      query: queryWithLinkedPackages(
+        canonicalQuery(parsed.search),
+        parsed.packageName,
+        declaredDependencies,
+      ),
+    };
+  }
+
+  async function link(request: DependencyRequest): Promise<{ path: string; namespace: string }> {
+    const entry = await store.load(request);
+    const path = `${entry.name}@${entry.version}${entry.subpath}${
+      entry.query ? `?${entry.query}` : ""
+    }`;
+    entries.set(path, entry);
+    return { path, namespace: DEPENDENCY_NAMESPACE };
+  }
+
+  function failure(error: unknown): { errors: Array<{ text: string }> } {
+    return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
+  }
+
+  return {
+    name: "vf-dependency-store",
+    setup(build): void {
+      build.onResolve({ filter: /.*/ }, async (args) => {
+        try {
+          const fromStore = args.namespace === DEPENDENCY_NAMESPACE ||
+            (args.namespace === HTTP_URL_NAMESPACE && storedUrls.has(args.importer));
+          if (args.pluginData === RESOLVING_IN_PROJECT) return undefined;
+          if (fromStore && (args.path.startsWith("node:") || BUILTIN_MODULES.has(args.path))) {
+            const builtin = args.path.startsWith("node:") ? args.path : `node:${args.path}`;
+            const restricted = restrictedRuntimeModuleReason(builtin) ??
+              restrictedRuntimeModuleReason(args.path);
+            if (restricted) return failure(new Error(`A dependency is ${restricted}`));
+            return { path: args.path, external: true };
+          }
+          // Any other remote module's imports belong to the remote import plugin.
+          if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
+          const request = ESM_SH_URL.test(args.path)
+            ? await requestForUrl(args.path)
+            : await requestForSpecifier(args.path, async () => {
+              // Without the question, fall back to what the project installed.
+              if (!build.resolve) return "external";
+              const resolved = await build.resolve(args.path, {
+                importer: args.importer,
+                namespace: args.namespace,
+                resolveDir: args.resolveDir,
+                kind: args.kind,
+                pluginData: RESOLVING_IN_PROJECT,
+              });
+              if ((resolved.errors?.length ?? 0) > 0 || !resolved.path) return "unresolved";
+              return resolved.external ? "external" : "resolved";
+            });
+          return request === null ? undefined : await link(request);
+        } catch (error) {
+          return failure(error);
+        }
+      });
+
+      // An import map can send a specifier straight to the remote namespace.
+      // It answers with a re-export of the stored module, so a mapped import
+      // and a direct import of the same package share one module instance.
+      build.onLoad({ filter: ESM_SH_URL, namespace: HTTP_URL_NAMESPACE }, async (args) => {
+        try {
+          const request = await requestForUrl(args.path);
+          if (request === null) return undefined;
+          const entry = await store.load(request);
+          storedUrls.add(args.path);
+          const target = JSON.stringify(args.path);
+          const contents = hasDefaultExport(entry.code)
+            ? `export * from ${target};\nexport { default } from ${target};\n`
+            : `export * from ${target};\n`;
+          return { contents, loader: "js", resolveDir: projectDir };
+        } catch (error) {
+          return failure(error);
+        }
+      });
+
+      build.onLoad({ filter: /.*/, namespace: DEPENDENCY_NAMESPACE }, (args) => {
+        const entry = entries.get(args.path);
+        if (!entry) return failure(new Error(`Dependency ${args.path} was not resolved`));
+        // Peers left in the module resolve from the project when it installs them.
+        return { contents: entry.code, loader: "js", resolveDir: projectDir };
+      });
+    },
+  };
+}

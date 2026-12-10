@@ -1,0 +1,288 @@
+/**
+ * esm.sh as the build-time source of the dependency store.
+ *
+ * Used only when a dependency is not stored yet: once to learn which exact
+ * version a range or tag selects, and once to fetch that version and bundle it
+ * into a single ES module. React stays an import of that module, so whatever
+ * links the module decides which React instance it runs against.
+ *
+ * @module transforms/dependency-store/esm-sh-source
+ */
+import { buildEsmShUrl } from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
+import {
+  HttpModuleBodyEncodingError,
+  HttpModuleBodyError,
+  HttpModuleBodyTooLargeError,
+  readHttpModuleText,
+} from "#veryfront/transforms/shared/http-module-response.ts";
+import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
+import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
+import { rewriteImportMetaLocations } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
+import { restrictedRuntimeModuleReason } from "#veryfront/routing/api/module-loader/http-validator.ts";
+import { rangeAdmitsVersion } from "#veryfront/platform/compat/semver.ts";
+import type { Plugin } from "veryfront/extensions/bundler";
+import {
+  type DependencyRequest,
+  type DependencySource,
+  dependencyUnavailableError,
+  describeDependency,
+  isDependencyUnavailableError,
+} from "./store.ts";
+
+const ESM_SH_ORIGIN = "https://esm.sh";
+const SOURCE_NAMESPACE = "vf-dependency-source";
+const FETCH_ATTEMPTS = 3;
+const FETCH_RETRY_DELAY_MS = 100;
+/**
+ * Names the build rules below: the registry parameters (`bundle`, the default
+ * target, which packages stay external) and how the registry's modules are
+ * bundled into one. Bump it with any change to them, so servers running the
+ * old and the new rules during a rolling deploy never share a module.
+ */
+export const ESM_SH_BUILDER_VERSION = "esm-sh.1";
+const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
+/** The `node:` name of a built-in module, with or without the prefix, or null. */
+function builtinModuleOf(specifier: string): string | null {
+  if (specifier.startsWith("node:")) return specifier;
+  return BUILTIN_MODULES.has(specifier) ? `node:${specifier}` : null;
+}
+
+/** Packages every linked module must share one instance of. */
+const SHARED_PEERS = ["react", "react-dom"] as const;
+
+export interface RegistryResponse {
+  readonly status: number;
+  /** The `x-esm-path` header: the build path, which names the exact version. */
+  readonly buildPath: string | null;
+  readonly text: string;
+}
+
+/** Fetch one module from the registry. Rejects only when it is unreachable. */
+export type RegistryFetch = (url: string) => Promise<RegistryResponse>;
+
+function isRetryable(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+async function fetchOnce(url: string): Promise<RegistryResponse> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), HTTP_MODULE_FETCH_TIMEOUT_MS);
+  try {
+    const response = await guardedOutboundFetch(url, {
+      headers: { "user-agent": "Mozilla/5.0 Veryfront/1.0" },
+      signal: controller.signal,
+      redirect: "follow",
+    }, {
+      authorizeUrl(target: URL): void {
+        if (target.origin !== ESM_SH_ORIGIN) {
+          throw dependencyUnavailableError("Dependency source redirected to another host");
+        }
+      },
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: response.status, buildPath: null, text: "" };
+    }
+    return {
+      status: response.status,
+      buildPath: response.headers.get("x-esm-path"),
+      text: await readHttpModuleText(response, MAX_BUNDLE_CHUNK_SIZE_BYTES, controller.signal),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+const fetchFromEsmSh: RegistryFetch = async (url) => {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetchOnce(url);
+      if (!isRetryable(response.status) || attempt === FETCH_ATTEMPTS) return response;
+    } catch (error) {
+      // What the source sent is wrong, and asking again gets the same answer.
+      const final = isDependencyUnavailableError(error) || error instanceof HttpModuleBodyError;
+      if (final || attempt === FETCH_ATTEMPTS) throw error;
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS * attempt));
+  }
+  throw lastError;
+};
+
+/** The registry URL of a request's bundled entry module. */
+export function dependencyEntryUrl(request: DependencyRequest): string {
+  const params = new URLSearchParams(request.query);
+  const target = params.get("target") ?? SERVER_ESM_TARGET;
+  const external = new Set((params.get("external") ?? "").split(",").filter(Boolean));
+  for (const peer of SHARED_PEERS) {
+    // Only a peer's own entry module contains the peer. Its subpaths import it.
+    if (peer !== request.name || request.subpath !== "") external.add(peer);
+  }
+  for (const managed of ["target", "external", "bundle"]) params.delete(managed);
+  const rest = params.toString();
+  const url = buildEsmShUrl(
+    request.name,
+    request.version ?? undefined,
+    request.subpath || undefined,
+    { target, external: [...external] },
+  );
+  const parameters = rest ? `&${rest}` : "";
+  return `${url}&bundle${parameters}`;
+}
+
+/**
+ * The version in the first `/<name>@<version>/` path of `text`. The name has
+ * to start the path: `/@scope/foo@2.0.0/` is not a path of `foo`.
+ */
+function exactVersionIn(text: string | null, name: string): string | null {
+  if (!text) return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const path = new RegExp(`(?:^|[^\\w@./~-])/${escaped}@([^/\\s"'*]+)`);
+  return path.exec(text)?.[1] ?? null;
+}
+
+export function createEsmShDependencySource(
+  options: { fetch?: RegistryFetch } = {},
+): DependencySource {
+  const fetchModule = options.fetch ?? fetchFromEsmSh;
+
+  async function fetchText(url: string, request: DependencyRequest): Promise<RegistryResponse> {
+    const label = describeDependency(request);
+    let response: RegistryResponse;
+    try {
+      response = await fetchModule(url);
+    } catch (error) {
+      if (isDependencyUnavailableError(error)) throw error;
+      if (error instanceof HttpModuleBodyTooLargeError) {
+        throw dependencyUnavailableError(
+          `Dependency ${label} has a module over the ${error.maxBytes}-byte limit for one dependency`,
+        );
+      }
+      if (error instanceof HttpModuleBodyEncodingError) {
+        throw dependencyUnavailableError(
+          `Dependency ${label} has a module that is not valid UTF-8 text`,
+        );
+      }
+      throw dependencyUnavailableError(
+        `Dependency ${label} is not in the dependency store and its build source is ` +
+          `unreachable (${error instanceof Error ? error.name : typeof error})`,
+      );
+    }
+    if (response.status === 404) {
+      throw dependencyUnavailableError(`Dependency ${label} was not found (404)`);
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw dependencyUnavailableError(
+        `Dependency ${label} is not in the dependency store and its build source ` +
+          `answered ${response.status}`,
+      );
+    }
+    return response;
+  }
+
+  function sourcePlugin(request: DependencyRequest): Plugin {
+    return {
+      name: "vf-dependency-source",
+      setup(build): void {
+        build.onResolve({ filter: /.*/ }, (args) => {
+          const builtin = builtinModuleOf(args.path);
+          if (builtin !== null) {
+            // Here, before bundling: a `require` of one is rewritten by it.
+            const restricted = restrictedRuntimeModuleReason(builtin);
+            if (restricted) {
+              return {
+                errors: [{ text: `Dependency ${describeDependency(request)} is ${restricted}` }],
+              };
+            }
+            return { path: args.path, external: true };
+          }
+          const fromRegistry = args.namespace === SOURCE_NAMESPACE;
+          const isPath = /^(?:https?:\/\/|\/|\.\.?\/)/i.test(args.path);
+          // A bare import is a peer the linking build resolves.
+          if (!isPath) return { path: args.path, external: true };
+          const url = new URL(args.path, fromRegistry ? args.importer : undefined);
+          if (url.origin !== ESM_SH_ORIGIN) {
+            return {
+              errors: [{ text: `Dependency ${describeDependency(request)} imports another host` }],
+            };
+          }
+          return { path: url.href, namespace: SOURCE_NAMESPACE };
+        });
+        build.onLoad({ filter: /.*/, namespace: SOURCE_NAMESPACE }, async (args) => {
+          try {
+            const { text } = await fetchText(args.path, request);
+            // Bundling erases each module's own URL, so its `import.meta`
+            // locations are written out before that happens.
+            const located = await rewriteImportMetaLocations(text, args.path);
+            if (located === null) {
+              throw dependencyUnavailableError(
+                `Dependency ${
+                  describeDependency(request)
+                } uses import.meta in a way that cannot be kept when it is bundled`,
+              );
+            }
+            return { contents: located, loader: "js" };
+          } catch (error) {
+            return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
+          }
+        });
+      },
+    };
+  }
+
+  return {
+    builderVersion: ESM_SH_BUILDER_VERSION,
+
+    async resolveVersion(request) {
+      const response = await fetchText(dependencyEntryUrl(request), request);
+      const version = exactVersionIn(response.buildPath, request.name) ??
+        exactVersionIn(response.text, request.name);
+      if (version === null) {
+        throw dependencyUnavailableError(
+          `Dependency ${describeDependency(request)} did not resolve to an exact version`,
+        );
+      }
+      // A tag such as `latest` is not a range and admits any version.
+      if (request.version !== null && rangeAdmitsVersion(request.version, version) === false) {
+        throw dependencyUnavailableError(
+          `Dependency ${
+            describeDependency(request)
+          } resolved to ${version}, outside the requested ${request.version}`,
+        );
+      }
+      return version;
+    },
+
+    async build(request) {
+      const { build } = await import("veryfront/extensions/bundler");
+      try {
+        const result = await build({
+          entryPoints: [dependencyEntryUrl(request)],
+          bundle: true,
+          write: false,
+          format: "esm",
+          platform: "neutral",
+          target: "es2022",
+          logLevel: "silent",
+          plugins: [sourcePlugin(request)],
+        });
+        const code = result.outputFiles?.[0]?.text;
+        if (code === undefined) throw new Error("the bundler produced no module");
+        return code;
+      } catch (error) {
+        if (isDependencyUnavailableError(error)) throw error;
+        const first = (error as { errors?: Array<{ text?: string }> }).errors?.[0]?.text;
+        throw dependencyUnavailableError(
+          first ??
+            `Dependency ${describeDependency(request)} could not be bundled: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+        );
+      }
+    },
+  };
+}

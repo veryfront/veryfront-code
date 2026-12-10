@@ -1,5 +1,11 @@
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
-import { computeCodeHash, computeHash, isCompiledBinary, serverLogger } from "#veryfront/utils";
+import {
+  computeCodeHash,
+  computeHash,
+  createLockfileManager,
+  isCompiledBinary,
+  serverLogger,
+} from "#veryfront/utils";
 import type {
   BuildResult,
   BundleOptions,
@@ -11,6 +17,12 @@ import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { createHTTPPlugin } from "./esbuild-plugin.ts";
+import {
+  createDependencyStorePlugin,
+  DEPENDENCY_NAMESPACE,
+  isPackageInstalled,
+} from "./dependency-store-plugin.ts";
+import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import {
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createIsolatedPageEntrySource,
@@ -1388,7 +1400,11 @@ function createImportMapPlugin(options: {
     name: "import-map",
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
-        if (args.path.startsWith("node:")) return { path: args.path, external: true };
+        if (args.path.startsWith("node:")) {
+          // The dependency store plugin decides which built-ins its modules may import.
+          if (args.namespace === DEPENDENCY_NAMESPACE) return undefined;
+          return { path: args.path, external: true };
+        }
 
         if (
           !REMOTE_URL_SPECIFIER.test(args.path) &&
@@ -2523,6 +2539,20 @@ function buildTranspiledModuleSource(options: {
       const commonJSDeps = compiledBinary
         ? await compiledCommonJSDependencies(projectDir, sourceSnapshot, userDeps)
         : new Set<string>();
+      // A worker can load nothing the host did not link into its module, so
+      // npm imports no project file satisfies come from the dependency store.
+      // Render modules keep reporting the imports they cannot link yet.
+      const linkStoredDependencies = frameworkLinkage === "worker" && !workerRender;
+
+      if (linkStoredDependencies) {
+        // A declared package that is not installed has nothing for the
+        // runtime's `require` to load; it links from the store instead.
+        for (const name of Array.from(commonJSDeps)) {
+          if (!(await isPackageInstalled(sourceSnapshot, projectDir, name))) {
+            commonJSDeps.delete(name);
+          }
+        }
+      }
       const userExternals: string[] = [];
       for (const name of userDeps.keys()) {
         if (commonJSDeps.has(name)) continue;
@@ -2640,6 +2670,20 @@ function buildTranspiledModuleSource(options: {
             workerImportMap,
             analyze,
           ),
+          // Before the remote import plugin, which would otherwise fetch an
+          // esm.sh package and run the capability analysis on third-party code.
+          ...(linkStoredDependencies
+            ? [
+              createDependencyStorePlugin({
+                store: getDependencyStore(),
+                projectDir,
+                sourceSnapshot,
+                declaredDependencies: allDeps,
+                allowedHosts,
+                lockfile: createLockfileManager(projectDir),
+              }),
+            ]
+            : []),
           createHTTPPlugin({
             allowedHosts,
             analyze,
