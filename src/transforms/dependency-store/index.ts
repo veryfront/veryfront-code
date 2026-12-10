@@ -6,8 +6,8 @@
  * The object store is used when its settings are in the host environment (see
  * `OBJECT_STORE_ENV`). Without them the local directory is the whole store,
  * and only servers that mount one directory at
- * `VERYFRONT_DEPENDENCY_STORE_DIR` share it. The settings are read by the
- * host and are not part of any environment a project's code can read.
+ * `VERYFRONT_DEPENDENCY_STORE_DIR` share it. The settings are read from the
+ * operator's environment only: a project's env files do not configure it.
  *
  * @module transforms/dependency-store
  */
@@ -15,10 +15,14 @@ import { join } from "node:path";
 import { computeHash, serverLogger } from "#veryfront/utils";
 import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import { createDiskDependencyBackend } from "./disk-backend.ts";
 import { createEsmShDependencySource } from "./esm-sh-source.ts";
-import { createObjectStoreBackend, readObjectStoreSettings } from "./object-store-backend.ts";
+import {
+  createObjectStoreBackend,
+  type ObjectStoreSettings,
+  readObjectStoreSettings,
+} from "./object-store-backend.ts";
 import { DependencyStore, type DependencyStoreBackend } from "./store.ts";
 
 export { createDiskDependencyBackend } from "./disk-backend.ts";
@@ -42,6 +46,7 @@ export {
 } from "./store.ts";
 
 const logger = serverLogger.component("dependency-store");
+/** Set by the operator. A project's env files do not configure the store. */
 const STORE_DIR_ENV = "VERYFRONT_DEPENDENCY_STORE_DIR";
 
 export function createDependencyStore(
@@ -60,21 +65,39 @@ export function createDependencyStore(
 let store: DependencyStore | undefined;
 
 /**
- * The shared backend the host environment configures, or undefined when it
+ * The object store the operator's environment configures, or null when it
  * configures none. Throws when the settings are incomplete.
  */
-export function sharedBackendFromEnv(
-  env: (name: string) => string | undefined = getHostEnv,
-): DependencyStoreBackend | undefined {
+export function objectStoreFromEnv(
+  env: (name: string) => string | undefined = getHostEnvExcludingEnvFile,
+): { backend: DependencyStoreBackend; settings: ObjectStoreSettings } | null {
   const settings = readObjectStoreSettings(env);
-  if (settings === null) return undefined;
-  return createObjectStoreBackend({ ...settings, maxBytes: MAX_BUNDLE_CHUNK_SIZE_BYTES });
+  if (settings === null) return null;
+  return {
+    settings,
+    backend: createObjectStoreBackend({ ...settings, maxBytes: MAX_BUNDLE_CHUNK_SIZE_BYTES }),
+  };
+}
+
+/**
+ * Where this server keeps its copy. A copy of an object store has its own
+ * directory per endpoint and bucket: records a server wrote while it had no
+ * shared storage, or for another bucket, were never checked against this one
+ * and must not be read as copies of it.
+ */
+export function localCopyDirectory(base: string, shared: ObjectStoreSettings | null): string {
+  if (shared === null) return base;
+  return join(base, "copies", new URL(shared.endpoint).hostname, shared.bucket);
 }
 
 export function getDependencyStore(): DependencyStore {
-  store ??= createDependencyStore({
-    directory: getHostEnv(STORE_DIR_ENV) ?? join(getCacheBaseDir(), "veryfront-dependency-store"),
-    shared: sharedBackendFromEnv(),
+  if (store) return store;
+  const base = getHostEnvExcludingEnvFile(STORE_DIR_ENV) ??
+    join(getCacheBaseDir(), "veryfront-dependency-store");
+  const shared = objectStoreFromEnv();
+  store = createDependencyStore({
+    directory: localCopyDirectory(base, shared?.settings ?? null),
+    shared: shared?.backend,
   });
   return store;
 }

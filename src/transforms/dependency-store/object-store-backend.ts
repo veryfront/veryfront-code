@@ -62,6 +62,10 @@ export const OBJECT_STORE_ENV = {
   secretAccessKey: "VERYFRONT_DEPENDENCY_STORE_S3_SECRET_ACCESS_KEY",
 } as const;
 
+// Credentials pass through these, so they are taken when this module loads.
+const ReflectApply = Reflect.apply;
+const StringPrototypeTrim = String.prototype.trim;
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 const STORE_KEY = /^[a-z0-9.-]+(?::[a-z0-9.-]+)+$/;
 const BUCKET_NAME = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
@@ -79,7 +83,10 @@ const encoder = new TextEncoder();
 export function readObjectStoreSettings(
   env: (name: string) => string | undefined,
 ): ObjectStoreSettings | null {
-  const read = (name: string): string => env(name)?.trim() ?? "";
+  const read = (name: string): string => {
+    const value = env(name);
+    return value === undefined ? "" : ReflectApply(StringPrototypeTrim, value, []) as string;
+  };
   const settings: ObjectStoreSettings = {
     endpoint: read(OBJECT_STORE_ENV.endpoint),
     region: read(OBJECT_STORE_ENV.region),

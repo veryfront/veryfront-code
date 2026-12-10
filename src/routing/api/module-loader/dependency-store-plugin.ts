@@ -43,11 +43,15 @@ import {
 const DEPENDENCY_NAMESPACE = "vf-dependency-store";
 const HTTP_URL_NAMESPACE = "http-url";
 const ESM_SH_URL = /^https?:\/\/esm\.sh\//i;
-/** The bundler writes a stored module's exports as one closing list. */
-const CLOSING_EXPORT_LIST = /export\s*\{([^}]*)\}\s*;?\s*$/;
+/**
+ * The bundler writes a stored module's exports as one list after its code.
+ * Comments it keeps, such as licenses, can follow that list.
+ */
+const EXPORT_LIST = /export\s*\{([^}]*)\}/g;
 
 function hasDefaultExport(code: string): boolean {
-  const names = CLOSING_EXPORT_LIST.exec(code)?.[1] ?? "";
+  let names = "";
+  for (const match of code.matchAll(EXPORT_LIST)) names = match[1] ?? "";
   return /(?:^|[\s,])(?:as\s+)?default\s*(?:,|$)/.test(names);
 }
 

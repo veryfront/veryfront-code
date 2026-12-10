@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { join } from "node:path";
 import { computeHash } from "#veryfront/utils";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
@@ -8,7 +9,7 @@ import {
   OBJECT_STORE_ENV,
   readObjectStoreSettings,
 } from "./object-store-backend.ts";
-import { sharedBackendFromEnv } from "./index.ts";
+import { localCopyDirectory, objectStoreFromEnv } from "./index.ts";
 import { signRequest } from "./sigv4.ts";
 import { type DependencySource, DependencyStore, type DependencyStoreBackend } from "./store.ts";
 
@@ -357,13 +358,28 @@ describe("object store settings", () => {
 
   it("leaves the store on local disk only when no setting is present", () => {
     assertEquals(readObjectStoreSettings(() => undefined), null);
-    assertEquals(sharedBackendFromEnv(() => undefined), undefined);
-    assertEquals(sharedBackendFromEnv(() => "  "), undefined);
+    assertEquals(objectStoreFromEnv(() => undefined), null);
+    assertEquals(objectStoreFromEnv(() => "  "), null);
+    assertEquals(localCopyDirectory("/store", null), "/store");
   });
 
   it("reads a complete set of settings", () => {
     assertEquals(readObjectStoreSettings((name) => complete[name]), SETTINGS);
-    assertEquals(typeof sharedBackendFromEnv((name) => complete[name])?.putIfAbsent, "function");
+    const configured = objectStoreFromEnv((name) => complete[name]);
+    assertEquals(typeof configured?.backend.putIfAbsent, "function");
+    assertEquals(configured?.settings, SETTINGS);
+  });
+
+  it("keeps the copy of each object store apart from records written without one", () => {
+    const first = localCopyDirectory("/store", SETTINGS);
+    const otherBucket = localCopyDirectory("/store", { ...SETTINGS, bucket: "another-bucket" });
+    const otherEndpoint = localCopyDirectory("/store", {
+      ...SETTINGS,
+      endpoint: "https://objects.other.test",
+    });
+
+    assertEquals(first, join("/store", "copies", "objects.example.test", "dependency-store"));
+    assertEquals(new Set(["/store", first, otherBucket, otherEndpoint]).size, 4);
   });
 
   it("refuses a partial or malformed set instead of falling back", () => {

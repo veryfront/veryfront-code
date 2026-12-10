@@ -21,25 +21,38 @@ export interface SignableRequest {
 
 const SERVICE = "s3";
 const ALGORITHM = "AWS4-HMAC-SHA256";
+
+// The secret key passes through these. They are taken when this module loads,
+// so a later replacement of the globals is never handed the key.
+const ReflectApply = Reflect.apply;
+const subtle = crypto.subtle;
+const SubtleDigest = subtle.digest;
+const SubtleImportKey = subtle.importKey;
+const SubtleSign = subtle.sign;
+const TextEncoderEncode = TextEncoder.prototype.encode;
 const encoder = new TextEncoder();
+
+function utf8(text: string): Uint8Array {
+  return ReflectApply(TextEncoderEncode, encoder, [text]) as Uint8Array;
+}
 
 function toHex(bytes: ArrayBuffer): string {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function sha256Hex(data: Uint8Array): Promise<string> {
-  return toHex(await crypto.subtle.digest("SHA-256", data as BufferSource));
+  return toHex(await ReflectApply(SubtleDigest, subtle, ["SHA-256", data]) as ArrayBuffer);
 }
 
 async function hmac(key: ArrayBuffer | Uint8Array, message: string): Promise<ArrayBuffer> {
-  const cryptoKey = await crypto.subtle.importKey(
+  const cryptoKey = await ReflectApply(SubtleImportKey, subtle, [
     "raw",
-    key as BufferSource,
+    key,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
-  );
-  return await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(message));
+  ]) as CryptoKey;
+  return await ReflectApply(SubtleSign, subtle, ["HMAC", cryptoKey, utf8(message)]) as ArrayBuffer;
 }
 
 /** RFC 3986 encoding of one path segment or query component. */
@@ -107,10 +120,10 @@ export async function signRequest(
     ALGORITHM,
     timestamp,
     scope,
-    await sha256Hex(encoder.encode(canonicalRequest)),
+    await sha256Hex(utf8(canonicalRequest)),
   ].join("\n");
 
-  let key: ArrayBuffer = await hmac(encoder.encode(`AWS4${credentials.secretAccessKey}`), date);
+  let key: ArrayBuffer = await hmac(utf8(`AWS4${credentials.secretAccessKey}`), date);
   for (const part of [credentials.region, SERVICE, "aws4_request"]) key = await hmac(key, part);
   const signature = toHex(await hmac(key, stringToSign));
 
