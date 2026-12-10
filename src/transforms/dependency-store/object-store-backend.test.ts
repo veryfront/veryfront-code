@@ -114,17 +114,36 @@ class MemoryBackend implements DependencyStoreBackend {
   }
 }
 
-function source(code: string): DependencySource & { builds: number } {
+function source(
+  code: string,
+  /** Called before a build returns, to hold two builds open at once. */
+  gate?: () => Promise<void>,
+): DependencySource & { builds: number } {
   const counted = {
     builds: 0,
     builderVersion: "test.1",
     resolveVersion: () => Promise.resolve("1.3.0"),
-    build: () => {
+    build: async () => {
       counted.builds += 1;
-      return Promise.resolve(code);
+      await gate?.();
+      return code;
     },
   };
   return counted;
+}
+
+/** A gate that opens once two callers wait at it. */
+function meetingOfTwo(): () => Promise<void> {
+  let waiting = 0;
+  let open = (): void => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return () => {
+    waiting += 1;
+    if (waiting >= 2) open();
+    return opened;
+  };
 }
 
 function server(
@@ -270,8 +289,9 @@ describe("object store dependency backend", () => {
 describe("DependencyStore on an object store", () => {
   it("stores one module when two servers build the same dependency at once", async () => {
     const fake = new FakeObjectStore();
-    const a = source(`${CODE}// build a\n`);
-    const b = source(`${CODE}// build b\n`);
+    const gate = meetingOfTwo();
+    const a = source(`${CODE}// build a\n`, gate);
+    const b = source(`${CODE}// build b\n`, gate);
 
     const [fromA, fromB] = await Promise.all([
       server(fake, a).load(EXACT),
