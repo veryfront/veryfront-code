@@ -380,7 +380,9 @@ export function GET() {
     await __resetPoolForTests();
     const url = `https://esm.sh/${PACKAGE}@${VERSION}`;
     const registry = createRegistry({
-      [`${PACKAGE}@${VERSION}`]: `export const token = {};\nexport default token;\n`,
+      // The license comment is kept by the bundler, after the module's exports.
+      [`${PACKAGE}@${VERSION}`]:
+        `/*! @license test */\nexport const token = {};\nexport default token;\n`,
     });
     const projectDir = await writeProject({
       "deno.json": JSON.stringify({ imports: { gfm: url } }),

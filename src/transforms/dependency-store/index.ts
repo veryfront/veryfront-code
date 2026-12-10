@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { computeHash, serverLogger } from "#veryfront/utils";
 import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import { createDiskDependencyBackend } from "./disk-backend.ts";
 import { createEsmShDependencySource } from "./esm-sh-source.ts";
 import { DependencyStore, type DependencyStoreBackend } from "./store.ts";
@@ -33,6 +33,7 @@ export {
 } from "./store.ts";
 
 const logger = serverLogger.component("dependency-store");
+/** Set by the operator. A project's env files do not configure the store. */
 const STORE_DIR_ENV = "VERYFRONT_DEPENDENCY_STORE_DIR";
 
 export function createDependencyStore(
@@ -52,7 +53,8 @@ let store: DependencyStore | undefined;
 
 export function getDependencyStore(): DependencyStore {
   store ??= createDependencyStore({
-    directory: getHostEnv(STORE_DIR_ENV) ?? join(getCacheBaseDir(), "veryfront-dependency-store"),
+    directory: getHostEnvExcludingEnvFile(STORE_DIR_ENV) ??
+      join(getCacheBaseDir(), "veryfront-dependency-store"),
   });
   return store;
 }
