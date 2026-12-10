@@ -4,6 +4,10 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { Buffer } from "node:buffer";
 import { signRequest } from "#veryfront/transforms/dependency-store/sigv4.ts";
 
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  "length",
+)!.get!;
 const SECRET = "test-secret-key";
 
 describe("dependency store request signing", () => {
@@ -53,6 +57,36 @@ describe("dependency store request signing", () => {
       );
     } finally {
       Buffer.from = original;
+    }
+
+    assertEquals(seen.filter((value) => value.includes(SECRET)), []);
+  });
+
+  it("reads no replaceable property of the arrays that hold the key", () => {
+    const seen: string[] = [];
+    Object.defineProperty(Uint8Array.prototype, "length", {
+      configurable: true,
+      get(this: Uint8Array) {
+        const length = Reflect.apply(TYPED_ARRAY_LENGTH, this, []) as number;
+        let text = "";
+        for (let i = 0; i < length; i += 1) text += String.fromCharCode(this[i]!);
+        seen.push(text);
+        return length;
+      },
+    });
+    try {
+      signRequest(
+        {
+          method: "GET",
+          url: new URL("https://objects.example.test/dependency-store/blob/abc"),
+          headers: {},
+          body: new Uint8Array(),
+        },
+        { accessKeyId: "test-access-key", secretAccessKey: SECRET, region: "test-1" },
+      );
+    } finally {
+      // deno-lint-ignore no-explicit-any
+      delete (Uint8Array.prototype as any).length;
     }
 
     assertEquals(seen.filter((value) => value.includes(SECRET)), []);

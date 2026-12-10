@@ -32,6 +32,15 @@ const Words = Uint32Array;
 const encoder = new TextEncoder();
 const encode = TextEncoder.prototype.encode;
 const HEX = "0123456789abcdef";
+// An array's own length, whatever a `length` property says later.
+const typedArrayLength = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  "length",
+)!.get!;
+
+function lengthOf(bytes: Uint8Array): number {
+  return apply(typedArrayLength, bytes, []);
+}
 const BLOCK_BYTES = 64;
 
 const ROUND_CONSTANTS = new Words([
@@ -111,7 +120,7 @@ function utf8(text: string): Uint8Array {
 
 /** SHA-256 (FIPS 180-4) of `data`. */
 function sha256(data: Uint8Array): Uint8Array {
-  const length = data.length;
+  const length = lengthOf(data);
   const padded = new Bytes(((length + 9 + BLOCK_BYTES - 1) >> 6) << 6);
   for (let i = 0; i < length; i += 1) padded[i] = data[i]!;
   padded[length] = 0x80;
@@ -119,8 +128,8 @@ function sha256(data: Uint8Array): Uint8Array {
   const high = (length / 0x20000000) | 0;
   const low = (length << 3) >>> 0;
   for (let i = 0; i < 4; i += 1) {
-    padded[padded.length - 8 + i] = (high >>> (24 - 8 * i)) & 0xff;
-    padded[padded.length - 4 + i] = (low >>> (24 - 8 * i)) & 0xff;
+    padded[lengthOf(padded) - 8 + i] = (high >>> (24 - 8 * i)) & 0xff;
+    padded[lengthOf(padded) - 4 + i] = (low >>> (24 - 8 * i)) & 0xff;
   }
 
   const state = new Words([
@@ -134,7 +143,7 @@ function sha256(data: Uint8Array): Uint8Array {
     0x5be0cd19,
   ]);
   const w = new Words(BLOCK_BYTES);
-  for (let offset = 0; offset < padded.length; offset += BLOCK_BYTES) {
+  for (let offset = 0; offset < lengthOf(padded); offset += BLOCK_BYTES) {
     for (let t = 0; t < 16; t += 1) {
       const at = offset + 4 * t;
       w[t] = (padded[at]! << 24) | (padded[at + 1]! << 16) | (padded[at + 2]! << 8) |
@@ -183,15 +192,15 @@ function sha256(data: Uint8Array): Uint8Array {
 /** HMAC-SHA256 (RFC 2104). */
 function hmac(key: Uint8Array, message: string): Uint8Array {
   const text = utf8(message);
-  const blockKey = key.length > BLOCK_BYTES ? sha256(key) : key;
-  const inner = new Bytes(BLOCK_BYTES + text.length);
+  const blockKey = lengthOf(key) > BLOCK_BYTES ? sha256(key) : key;
+  const inner = new Bytes(BLOCK_BYTES + lengthOf(text));
   const outer = new Bytes(BLOCK_BYTES + 32);
   for (let i = 0; i < BLOCK_BYTES; i += 1) {
-    const byte = i < blockKey.length ? blockKey[i]! : 0;
+    const byte = i < lengthOf(blockKey) ? blockKey[i]! : 0;
     inner[i] = byte ^ 0x36;
     outer[i] = byte ^ 0x5c;
   }
-  for (let i = 0; i < text.length; i += 1) inner[BLOCK_BYTES + i] = text[i]!;
+  for (let i = 0; i < lengthOf(text); i += 1) inner[BLOCK_BYTES + i] = text[i]!;
   const innerDigest = sha256(inner);
   for (let i = 0; i < 32; i += 1) outer[BLOCK_BYTES + i] = innerDigest[i]!;
   return sha256(outer);
@@ -202,7 +211,7 @@ export const __hmacSha256ForTests = hmac;
 
 function hex(bytes: Uint8Array): string {
   let text = "";
-  for (let i = 0; i < bytes.length; i += 1) text += HEX[bytes[i]! >> 4]! + HEX[bytes[i]! & 15]!;
+  for (let i = 0; i < lengthOf(bytes); i += 1) text += HEX[bytes[i]! >> 4]! + HEX[bytes[i]! & 15]!;
   return text;
 }
 
