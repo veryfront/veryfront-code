@@ -942,6 +942,110 @@ export default function Home() {
     );
   });
 
+  // A project agent is registered in the host realm. A route that serves it
+  // by id runs in the project worker, which hands the agent request back to
+  // the host. The agent here streams a fixed reply, so no model is called.
+  const STATIC_REPLY_AGENT = `
+const encoder = new TextEncoder();
+function event(payload) {
+  return encoder.encode("data: " + JSON.stringify(payload) + "\\n\\n");
+}
+export default {
+  id: "assistant",
+  config: { id: "assistant", system: "Static test agent.", model: "anthropic/claude-sonnet-4-6" },
+  generate() {
+    throw new Error("not used");
+  },
+  stream() {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(event({ type: "message-start", messageId: "msg-1" }));
+        controller.enqueue(event({ type: "text-start", id: "text-1" }));
+        controller.enqueue(event({ type: "text-delta", id: "text-1", delta: "reply from the host agent" }));
+        controller.enqueue(event({ type: "text-end", id: "text-1" }));
+        controller.close();
+      },
+    });
+    return Promise.resolve({
+      toDataStreamResponse: () =>
+        new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
+    });
+  },
+  respond() {
+    return Promise.resolve(new Response("not used"));
+  },
+  getMemory() {
+    throw new Error("not used");
+  },
+  getMemoryStats() {
+    return Promise.resolve({ totalMessages: 0, estimatedTokens: 0, type: "conversation" });
+  },
+  clearMemory() {
+    return Promise.resolve();
+  },
+};
+`;
+
+  it("serves a project agent by id from an isolated API route", async () => {
+    const projectDir = await createTestProject(
+      "isolation-agent-route-test",
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      {
+        "agents/assistant.ts": STATIC_REPLY_AGENT,
+        "pages/api/agent.ts": `import { createAgUiHandler } from "veryfront/agent";
+export const POST = createAgUiHandler("assistant");
+`,
+        "pages/api/missing-agent.ts": `import { createAgUiHandler } from "veryfront/agent";
+export const POST = createAgUiHandler("missing-agent");
+`,
+      },
+    );
+    const agUiBody = JSON.stringify({
+      threadId: "8c4f0b8e-2a63-4c55-9d43-0f5a4b8e7c11",
+      messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "hello" }] }],
+    });
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        const post = (path: string) =>
+          fetch(`http://127.0.0.1:${server.port}${path}`, {
+            method: "POST",
+            // A cookieless bearer caller is not a browser, so CSRF does not apply.
+            headers: {
+              authorization: "Bearer e2e-client",
+              "content-type": "application/json",
+            },
+            body: agUiBody,
+          });
+
+        const response = await post("/api/agent");
+        const body = await response.text();
+        const logs = server.logs.join("").slice(-16000);
+        assertEquals(response.status, 200, `Should serve the agent route\n${body}\n${logs}`);
+        assertEquals(response.headers.get("content-type"), "text/event-stream");
+        assert(
+          body.includes("reply from the host agent"),
+          `Should stream the agent reply\n${body}\n${logs}`,
+        );
+
+        const missing = await post("/api/missing-agent");
+        assertEquals(missing.status, 404);
+        assertEquals(await missing.json(), { error: "Agent not found" });
+      },
+      "production",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_API: "1",
+        VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1",
+      },
+    );
+  });
+
   // Tenant isolation across projects served by one process. Each project's
   // page reports the realm its data function ran in, so a run also proves the
   // module never ran on the host.

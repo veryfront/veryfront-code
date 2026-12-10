@@ -18,6 +18,10 @@ import { readProxyResponseJson, settleProxyResponseBody } from "./response-body.
 import { proxyLogger } from "./logger.ts";
 
 const DEFAULT_CACHE_TTL_MS = 30_000;
+// An assigned server that is not running yet is about to start. Remember that
+// answer only briefly so traffic moves to the server as soon as it is running,
+// while a burst of requests during startup still shares one lookup per window.
+const NOT_RUNNING_CACHE_TTL_MS = 1_000;
 const DEFAULT_MAX_CACHE_ENTRIES = 10_000;
 const DEFAULT_MAX_INFLIGHT = 200;
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
@@ -35,6 +39,12 @@ const logger = proxyLogger.child({ module: "server-resolver" });
 interface CacheEntry {
   readonly targetUrl: string | null;
   readonly expiresAt: number;
+}
+
+interface LookupResult {
+  readonly targetUrl: string | null;
+  /** True when a server is assigned but is not running yet. */
+  readonly assignedNotRunning: boolean;
 }
 
 interface PendingLookup {
@@ -190,8 +200,8 @@ function ownDataValue(
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
 }
 
-function parseTargetUrl(value: unknown): string | null {
-  if (value === null) return null;
+function parseTargetUrl(value: unknown): LookupResult {
+  if (value === null) return { targetUrl: null, assignedNotRunning: false };
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("Dedicated server API returned an invalid server");
   }
@@ -232,10 +242,12 @@ function parseTargetUrl(value: unknown): string | null {
   ) {
     throw new TypeError("Dedicated server API returned an invalid hostname");
   }
-  return status.toLowerCase() === "running" ? target.origin : null;
+  return status.toLowerCase() === "running"
+    ? { targetUrl: target.origin, assignedNotRunning: false }
+    : { targetUrl: null, assignedNotRunning: true };
 }
 
-function parseResponse(value: unknown, requireAssignment: boolean): string | null {
+function parseResponse(value: unknown, requireAssignment: boolean): LookupResult {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("Dedicated server API returned an invalid response");
   }
@@ -248,13 +260,15 @@ function parseResponse(value: unknown, requireAssignment: boolean): string | nul
   const server = ownDataValue(descriptors, "server");
   if (requireAssignment) {
     const assignment = ownDataValue(descriptors, "assignment");
-    if (assignment === "none" && server === null) return null;
+    if (assignment === "none" && server === null) {
+      return { targetUrl: null, assignedNotRunning: false };
+    }
     if (assignment === "unavailable") throw new DedicatedServerLookupUnavailable();
     if (assignment !== "running" || server === null) {
       throw new DedicatedServerLookupUnavailable();
     }
     const target = parseTargetUrl(server);
-    if (!target) throw new DedicatedServerLookupUnavailable();
+    if (!target.targetUrl) throw new DedicatedServerLookupUnavailable();
     return target;
   }
   return parseTargetUrl(server);
@@ -441,6 +455,17 @@ export class ServerResolver {
     return await promise;
   }
 
+  /**
+   * Forget what is known about one environment, so the next request looks up
+   * its current assignment. A lookup already in flight still answers its
+   * callers but no longer writes to the cache.
+   */
+  invalidate(environmentId: string | undefined): void {
+    if (this.closed || environmentId === undefined) return;
+    this.cache.delete(environmentId);
+    this.pending.delete(environmentId);
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -450,10 +475,10 @@ export class ServerResolver {
       this.cleanupTimer = null;
     }
     this.cache.clear();
-    for (const lookup of this.pending.values()) {
-      lookup.controller.abort(
-        new DOMException("Server resolver closed", "AbortError"),
-      );
+    // Abort every lookup still in flight, including one whose environment was
+    // invalidated and is no longer listed in `pending`.
+    for (const controller of this.pendingControllers) {
+      controller.abort(new DOMException("Server resolver closed", "AbortError"));
     }
     this.pending.clear();
     this.pendingControllers.clear();
@@ -465,13 +490,24 @@ export class ServerResolver {
     generation: number,
   ): Promise<string | null> {
     try {
-      const targetUrl = await this.fetchServer(environmentId, controller);
+      const result = await this.fetchServer(environmentId, controller);
       if (this.closed || generation !== this.generation) {
         if (this.requireAssignment) throw new DedicatedServerLookupUnavailable();
         return null;
       }
-      if (!this.requireAssignment) this.remember(environmentId, targetUrl);
-      return targetUrl;
+      if (
+        !this.requireAssignment &&
+        this.pending.get(environmentId)?.controller === controller
+      ) {
+        this.remember(
+          environmentId,
+          result.targetUrl,
+          result.assignedNotRunning
+            ? Math.min(this.cacheTtlMs, NOT_RUNNING_CACHE_TTL_MS)
+            : this.cacheTtlMs,
+        );
+      }
+      return result.targetUrl;
     } catch (error) {
       if (this.closed || generation !== this.generation) {
         if (this.requireAssignment) throw new DedicatedServerLookupUnavailable();
@@ -489,7 +525,7 @@ export class ServerResolver {
   private async fetchServer(
     environmentId: string,
     controller: AbortController,
-  ): Promise<string | null> {
+  ): Promise<LookupResult> {
     const timeout = setTimeout(() => {
       controller.abort(
         new DOMException("Dedicated server lookup timed out", "TimeoutError"),
@@ -508,7 +544,7 @@ export class ServerResolver {
   private async fetchServerWithinDeadline(
     environmentId: string,
     controller: AbortController,
-  ): Promise<string | null> {
+  ): Promise<LookupResult> {
     const endpoint = new URL(
       "internal/environment-server",
       this.apiEndpointBase,
@@ -584,9 +620,13 @@ export class ServerResolver {
     }
   }
 
-  private remember(environmentId: string, targetUrl: string | null): void {
-    if (this.cacheTtlMs === 0 || this.maxEntries === 0) return;
-    const expiresAt = this.readClock() + this.cacheTtlMs;
+  private remember(
+    environmentId: string,
+    targetUrl: string | null,
+    ttlMs: number,
+  ): void {
+    if (ttlMs === 0 || this.maxEntries === 0) return;
+    const expiresAt = this.readClock() + ttlMs;
     if (!Number.isSafeInteger(expiresAt)) {
       throw new RangeError("Server resolver cache expiry is outside the safe range");
     }

@@ -40,6 +40,13 @@ import { DEFAULT_WORKER_POOL_CONFIG, MAX_WORKER_BODY_BYTES } from "./worker-type
 import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import { resolveWorkerGeneration, snapshotWorkerGenerationIdentity } from "./worker-generation.ts";
 import { fromFileUrl, join } from "#veryfront/compat/path";
+import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLoggerConfigForTests,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+} from "#veryfront/utils/logger/logger.ts";
 
 /** A compiled runtime whose framework imports cannot link from a worker. */
 const unlinkableFramework = (specifier: string): string => {
@@ -2271,6 +2278,61 @@ testSuite("WorkerPool - per-project limits", () => {
       TypeError,
       "requestWallTimeMs",
     );
+  });
+});
+
+testSuite("WorkerPool - worker creation log", () => {
+  afterEach(() => {
+    deleteEnv("LOG_LEVEL");
+    __resetLoggerConfigForTests();
+    __resetLogRecordEmitterForTests();
+  });
+
+  it("logs short digests of each worker key part and no key material", async () => {
+    const entries: LogEntry[] = [];
+    setEnv("LOG_LEVEL", "DEBUG");
+    __resetLoggerConfigForTests();
+    __registerLogRecordEmitter((entry) => entries.push(entry));
+    const { pool } = createControlledPool({ maxPoolSize: 8 });
+    const key = async (scope: string, generation: string) =>
+      (await resolveWorkerGeneration("api", snapshotWorkerGenerationIdentity(scope, generation)))
+        .workerId;
+    const base = await key("api-shared:project-a", "env-v1");
+    const changedEnv = await key("api-shared:project-a", "env-v2");
+    const otherScope = await key("api-shared:project-b", "env-v1");
+
+    try {
+      pool.getOrCreateWorker(base, ["/tmp"]);
+      pool.getOrCreateWorker(changedEnv, ["/tmp"]);
+      pool.getOrCreateWorker(otherScope, ["/tmp"]);
+      pool.getOrCreateWorker("api-ephemeral-request-1", ["/tmp"]);
+    } finally {
+      await pool.shutdown();
+    }
+
+    const created = entries
+      .filter((entry) => entry.message === "Worker created")
+      .map((entry) => entry.context ?? {});
+    assertEquals(created.length, 4);
+    const [first, second, third, ephemeral] = created;
+    assertEquals(first?.keyKind, "api");
+    assertEquals(first?.workKind, "api");
+    // A changed env keeps the scope and changes only the generation digest.
+    assertEquals(second?.scopeDigest, first?.scopeDigest);
+    assert(second?.generationDigest !== first?.generationDigest);
+    // Another scope keeps the generation and changes only the scope digest.
+    assertEquals(third?.generationDigest, first?.generationDigest);
+    assert(third?.scopeDigest !== first?.scopeDigest);
+    assertEquals(ephemeral?.keyKind, "api-ephemeral");
+    assertEquals(typeof ephemeral?.keyDigest, "string");
+    for (const context of created) {
+      assertEquals(typeof context.projectDigest, "string");
+      for (const value of Object.values(context)) {
+        if (typeof value !== "string") continue;
+        assert(!value.includes("project-a") && !value.includes("veryfront-worker"), value);
+        assert(value.length <= 16, value);
+      }
+    }
   });
 });
 

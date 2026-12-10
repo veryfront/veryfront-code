@@ -11,6 +11,9 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { isContractSchema } from "#veryfront/schemas/schema-input.ts";
 import type { ToolExecutionContext } from "./types.ts";
 import { snapshotToolApprovalSummary } from "./approval-summary.ts";
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
@@ -106,10 +109,26 @@ export function withToolApprovalRefusal(
   outputSchemaJson: JsonSchema | undefined,
 ): JsonSchema | undefined {
   if (outputSchemaJson === undefined) return undefined;
+  if (acceptsToolApprovalRefusal(outputSchemaJson)) return outputSchemaJson;
   return {
     ...(outputSchemaJson.type === "object" ? { type: "object" } : {}),
     anyOf: [outputSchemaJson, refusalJsonSchema()],
   };
+}
+
+/**
+ * Whether a declared output contract was already widened with the refusal: one of its branches is
+ * the framework's refusal contract exactly. A project branch that only shares `status` (and, say,
+ * requires another field) does not accept the generated refusal, so it is not enough.
+ */
+function acceptsToolApprovalRefusal(outputSchemaJson: JsonSchema): boolean {
+  const branches = (outputSchemaJson as { anyOf?: unknown }).anyOf;
+  if (!isArray(branches)) return false;
+  const refusal = privateJsonStringify(refusalJsonSchema());
+  for (let index = 0; index < branches.length; index++) {
+    if (privateJsonStringify(branches[index]) === refusal) return true;
+  }
+  return false;
 }
 
 /**
@@ -250,4 +269,125 @@ function refusalMessage(
   }
   const note = comment ? `: "${comment}".` : ".";
   return `The approver denied the ${toolName} call${note} It did not run.`;
+}
+
+/**
+ * One JSON snapshot of a gated call's arguments, read back from JSON. The checker approves this
+ * value and the call runs on it, so a caller still holding the arguments cannot change them while
+ * the approval is pending, and a value JSON cannot carry (-0, say) never runs as something else.
+ */
+export function snapshotToolApprovalArguments(
+  toolName: string,
+  input: unknown,
+): Record<string, unknown> {
+  const snapshot = snapshotBoundedJsonValue(input);
+  if (
+    !snapshot.success || snapshot.value === null || typeof snapshot.value !== "object" ||
+    isArray(snapshot.value)
+  ) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Tool "${toolName}" requires approval, so its arguments must be a JSON object`,
+    });
+  }
+  return privateJsonParse(privateJsonStringify(snapshot.value)!) as Record<string, unknown>;
+}
+
+/** The one-off receiver a host runs a gated execute with; it names the call as `id`. */
+type ToolCallReceiver = { readonly id?: unknown };
+
+interface GrantedToolCall {
+  toolName: string;
+  stepUpSeconds: number | undefined;
+  input: string;
+}
+
+/**
+ * Calls a host already approved, keyed by the one-off receiver the host runs the definition's
+ * execute with. Module-private, so project code cannot mark a call approved.
+ */
+const grantedToolCalls = createPrivateWeakStore<ToolCallReceiver, GrantedToolCall | undefined>();
+
+/**
+ * Whether an approval granted under `granted`'s step-up covers a call whose policy is `policy`: the
+ * checker signed in at least as recently as the call requires. Expiry and summary only shape how
+ * the request is shown and how long it waits, never who may approve it.
+ */
+function grantCovers(granted: number | undefined, policy: ToolApprovalPolicy): boolean {
+  if (policy.stepUpSeconds === undefined) return true;
+  return granted !== undefined && granted <= policy.stepUpSeconds;
+}
+
+function minDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return a < b ? a : b;
+}
+
+/**
+ * @internal One policy for a call two gates guard: an outer host definition and the gated tool it
+ * runs. Each strictness wins (the shorter step-up and the shorter wait), so asking once under it
+ * satisfies both and the inner gate never opens a second request. The outer summary is shown.
+ */
+export function combineToolApprovalPolicies(
+  outer: ToolApprovalPolicy,
+  inner: ToolApprovalPolicy,
+): ToolApprovalPolicy {
+  const stepUpSeconds = minDefined(outer.stepUpSeconds, inner.stepUpSeconds);
+  const expiresInSeconds = minDefined(outer.expiresInSeconds, inner.expiresInSeconds);
+  const summary = outer.summary ?? inner.summary;
+  return objectFreeze({
+    ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
+    ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
+    ...(summary === undefined ? {} : { summary }),
+  });
+}
+
+/**
+ * @internal Record that `receiver` carries an approved call, so a gated execute it reaches with the
+ * same name and arguments, under a policy no stricter, does not ask a second time. Revoke it once
+ * the call settles.
+ */
+export function grantToolCallApproval(
+  receiver: ToolCallReceiver,
+  toolName: string,
+  policy: ToolApprovalPolicy,
+  input: Record<string, unknown>,
+): void {
+  grantedToolCalls.set(receiver, {
+    toolName,
+    stepUpSeconds: policy.stepUpSeconds,
+    input: privateJsonStringify(input)!,
+  });
+}
+
+/** @internal Withdraw an approval recorded with `grantToolCallApproval`. */
+export function revokeToolCallApproval(receiver: ToolCallReceiver): void {
+  grantedToolCalls.set(receiver, undefined);
+}
+
+/**
+ * @internal Ask for a gated call's approval, unless the receiver already carries an approval of
+ * this exact call (same name and arguments) under a policy at least as strict. That approval is
+ * used once.
+ */
+export async function askToolCallApproval(
+  receiver: unknown,
+  toolName: string,
+  policy: ToolApprovalPolicy,
+  input: Record<string, unknown>,
+  context: ToolExecutionContext | undefined,
+): Promise<ToolApprovalRefusal | undefined> {
+  if (receiver !== null && (typeof receiver === "object" || typeof receiver === "function")) {
+    const granted = grantedToolCalls.get(receiver as ToolCallReceiver);
+    if (granted !== undefined) {
+      revokeToolCallApproval(receiver as ToolCallReceiver);
+      if (
+        granted.toolName === toolName && grantCovers(granted.stepUpSeconds, policy) &&
+        granted.input === privateJsonStringify(input)
+      ) {
+        return undefined;
+      }
+    }
+  }
+  return await requireToolApproval(toolName, policy, input, context);
 }

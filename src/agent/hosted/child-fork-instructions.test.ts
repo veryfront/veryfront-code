@@ -138,3 +138,14 @@ Deno.test("root and child artifact guidance matches the canonical platform catal
     }
   }
 });
+
+Deno.test("buildHostedChildForkInstructions describes the sandbox command credential", () => {
+  const result = buildHostedChildForkInstructions({ projectId: "proj-123" });
+
+  assert(
+    result.includes(
+      "$VERYFRONT_API_TOKEN is a short-lived credential for this sandbox's commands.",
+    ),
+  );
+  assert(result.includes("it cannot manage sandboxes, runs or conversations."));
+});

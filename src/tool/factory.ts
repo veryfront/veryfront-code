@@ -1,5 +1,6 @@
 import {
-  requireToolApproval,
+  askToolCallApproval,
+  snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
   type ToolApprovalPolicy,
@@ -13,7 +14,6 @@ import { zodToJsonSchema } from "./schema/zod-json-schema.ts";
 import { agentLogger } from "#veryfront/utils";
 import { createError, getErrorMessage, INVALID_ARGUMENT, toError } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { slicePrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
@@ -36,6 +36,37 @@ const structuredCloneValue = globalThis.structuredClone;
 const objectDefineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const sealedPlatformDependencies = createPrivateWeakStore<object, true>();
+/** @internal The contract an execute that parses its own input runs under. */
+export interface SelfParsingExecuteContract {
+  /** The schema the execute parses its input with. */
+  readonly inputSchema: unknown;
+  /** The approval the execute asks for before it runs, if it is gated. */
+  readonly approval: ToolApprovalPolicy | undefined;
+}
+
+/** Executes that parse their own input; module-private, so project code cannot mark one. */
+const selfParsingExecutes = createPrivateWeakStore<object, SelfParsingExecuteContract>();
+
+/** @internal Record that `execute` parses its own input with `inputSchema`, gated by `approval`. */
+export function markSelfParsingExecute<T extends object>(
+  execute: T,
+  contract: SelfParsingExecuteContract,
+): T {
+  selfParsingExecutes.set(execute, objectFreeze({ ...contract }));
+  return execute;
+}
+
+/**
+ * @internal The contract of an execute that parses its own input, or undefined for any other. A
+ * caller that parsed the input with the same schema hands it the input as called, since parsing a
+ * parsed value again can reject it or change it; one with another schema hands it its own result.
+ */
+export function readSelfParsingExecute(execute: unknown): SelfParsingExecuteContract | undefined {
+  if (typeof execute !== "function" && (typeof execute !== "object" || execute === null)) {
+    return undefined;
+  }
+  return selfParsingExecutes.get(execute as object);
+}
 
 /** @internal Retain immutable wrapper identity and dependency requests across host copies. */
 export function sealToolPlatformDependencies<T extends Tool>(createdTool: T): T {
@@ -320,30 +351,19 @@ export function tool<TInput = unknown, TOutput = unknown>(
       // One JSON snapshot of the arguments as called is what the checker approves, so a caller still
       // holding them cannot change them while the approval is pending. It is parsed once, before
       // asking, and that parse is what runs: a stateful transform cannot change the approved call.
-      const snapshot = snapshotBoundedJsonValue(input);
-      if (
-        !snapshot.success || snapshot.value === null || typeof snapshot.value !== "object" ||
-        arrayIsArray(snapshot.value)
-      ) {
-        throw INVALID_ARGUMENT.create({
-          detail: `Tool "${id}" requires approval, so its arguments must be a JSON object`,
-        });
-      }
-      // Read back from the JSON the checker is shown, so a value JSON cannot carry (-0, say) never
-      // runs as something other than what was approved.
-      const args = privateJsonParse(privateJsonStringify(snapshot.value)!) as Record<
-        string,
-        unknown
-      >;
+      const args = snapshotToolApprovalArguments(id, input);
       const validated = parse(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      const refusal = await requireToolApproval(toolName, approval, args, context);
+      // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so the
+      // call is not asked twice.
+      const refusal = await askToolCallApproval(this, toolName, approval, args, context);
       if (refusal) return refusal;
       throwIfRunCancelled(context);
       return await execute(validated, context);
     },
     mcp,
   };
+  markSelfParsingExecute(createdTool.execute, { inputSchema, approval });
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }
@@ -421,6 +441,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     },
     mcp,
   };
+  markSelfParsingExecute(createdTool.execute, { inputSchema, approval: undefined });
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }

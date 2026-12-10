@@ -364,6 +364,7 @@ export interface WorkerSSRWireError {
 
 export type WorkerResponse =
   | WorkerResultResponse
+  | WorkerAgentHandoffResponse
   | WorkerRouteMethodsResponse
   | WorkerDataResultResponse
   | WorkerSSRResultResponse
@@ -384,6 +385,25 @@ export interface WorkerResultResponse {
   id: string;
   response: SerializedResponse;
 }
+
+/**
+ * A route returned the AG-UI handler's response for an agent id the worker
+ * cannot resolve. Agents live in the host realm, so the host runs the agent
+ * for this request and answers it. See `agent/ag-ui/host-agent-handoff.ts`.
+ */
+export interface WorkerAgentHandoffResponse {
+  traceRecords?: string;
+  type: "agent-handoff";
+  id: string;
+  agentId: string;
+  /** The request the route passed to the AG-UI handler. */
+  request: SerializedRequest;
+  /** Handler context the worker resolved; structured data only. */
+  context?: Record<string, unknown>;
+}
+
+/** Maximum UTF-16 code units in a handed-off agent id. */
+export const MAX_WORKER_AGENT_ID_CHARS = 256;
 
 export interface WorkerRouteMethodsResponse {
   type: "api-route-methods";

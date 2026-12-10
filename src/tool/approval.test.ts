@@ -387,6 +387,44 @@ describe("tool approval", () => {
     assertEquals((gated.outputSchemaJson as { anyOf?: unknown[] }).anyOf?.[0], contract);
   });
 
+  it("widens an output union whose not_approved branch does not accept the framework refusal", () => {
+    const projectRefusal = {
+      type: "object",
+      properties: { status: { const: "not_approved" }, reason: { type: "string" } },
+      required: ["status", "reason"],
+    };
+    const contract = {
+      anyOf: [{ type: "object", properties: { ok: { type: "boolean" } } }, projectRefusal],
+    };
+    const gated = tool({
+      id: "transfer",
+      description: "Move money",
+      approval: {},
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      outputSchema: contract as never,
+      execute: () => ({ ok: true }),
+    });
+    const anyOf = (gated.outputSchemaJson as { anyOf?: unknown[] }).anyOf ?? [];
+    assertEquals(anyOf.length, 2);
+    assertEquals(anyOf[0], contract);
+    assertEquals((anyOf[1] as { required?: string[] }).required, [
+      "status",
+      "outcome",
+      "tool",
+      "message",
+    ]);
+    // A contract already widened with the framework refusal is not widened again.
+    const regated = tool({
+      id: "transfer",
+      description: "Move money",
+      approval: {},
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      outputSchema: gated.outputSchemaJson as never,
+      execute: () => ({ ok: true }),
+    });
+    assertEquals(regated.outputSchemaJson, gated.outputSchemaJson);
+  });
+
   it("gives each gated tool its own refusal contract", () => {
     const gated = () =>
       tool({
@@ -1040,6 +1078,34 @@ describe("createInputRequestApprovalGate", () => {
     }
     assertEquals(keys.length, 2);
     assertEquals(keys[0] === keys[1], false);
+  });
+
+  it("keys a request by its canonical arguments", async () => {
+    const keys: string[] = [];
+    const gate = createInputRequestApprovalGate({
+      apiUrl: "http://api.test",
+      authToken: "maker-token",
+      runId: "run-1",
+      pollIntervalMs: 1,
+      fetch: (_input, init) => {
+        keys.push((init as SentInit).headers!["Idempotency-Key"]!);
+        return Promise.resolve(
+          new Response(JSON.stringify({ input_request_id: "ir-1", status: "expired" })),
+        );
+      },
+    });
+    const inputs = [
+      { amount: 10, to: "alice" },
+      { to: "alice", amount: 10 },
+      { amount: 1000, to: "mallory" },
+    ];
+    for (const input of inputs) {
+      await gate({ toolName: "transfer", toolCallId: "call-1", input, policy: {} });
+    }
+    assertEquals(keys.length, 3);
+    // Key order is not part of the call; changed arguments are.
+    assertEquals(keys[0], keys[1]);
+    assertEquals(keys[0] === keys[2], false);
   });
 
   it("expires a recovered request already past its deadline without waiting a polling interval", async () => {

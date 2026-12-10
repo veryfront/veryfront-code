@@ -54,6 +54,7 @@ export type AgentServiceConfig = {
   NODE_ENV: "development" | "test" | "production";
   PORT: number;
   OAUTH_PUBLIC_KEY?: string;
+  VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: boolean;
   SERVICE_ACCOUNT_VERYFRONT_SERVER_ID?: string;
   ALLOWED_ORIGINS: string[];
   OTEL_ENABLED: boolean;
@@ -114,6 +115,7 @@ const getAgentServiceConfigSchema = defineSchema<AgentServiceConfig>((v) => {
     NODE_ENV: v.enum(["development", "test", "production"] as const).default("development"),
     PORT: v.coerce.number().default(3001),
     OAUTH_PUBLIC_KEY: v.string().optional(),
+    VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: booleanFlagSchema,
     SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: v.string().min(1).optional(),
     VERYFRONT_STUDIO_MCP_URL: v.string().default(""),
     VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: booleanFlagSchema,
@@ -183,6 +185,7 @@ const getAgentServiceConfigSchema = defineSchema<AgentServiceConfig>((v) => {
     NODE_ENV: env.NODE_ENV,
     PORT: env.PORT,
     OAUTH_PUBLIC_KEY: env.OAUTH_PUBLIC_KEY,
+    VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: env.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT,
     SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: env.SERVICE_ACCOUNT_VERYFRONT_SERVER_ID,
     ALLOWED_ORIGINS: splitAllowedOrigins(env.ALLOWED_ORIGINS),
     OTEL_ENABLED: env.OTEL_ENABLED,

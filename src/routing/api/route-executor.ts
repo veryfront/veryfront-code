@@ -35,10 +35,12 @@ import {
 } from "#veryfront/security/sandbox/worker-generation.ts";
 import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error-boundary.ts";
 import {
+  MAX_WORKER_AGENT_ID_CHARS,
   MAX_WORKER_BODY_BYTES,
   type PreparedWorkerModule,
   type SerializedRequest,
   type SerializedResponse,
+  type WorkerAgentHandoffResponse,
   type WorkerResponse,
   type WorkerRouteMethodsResponse,
 } from "#veryfront/security/sandbox/worker-types.ts";
@@ -931,6 +933,126 @@ function workerResponseToResponse(
   throw NOT_SUPPORTED.create({ detail: `Unexpected worker response type: ${workerResponse.type}` });
 }
 
+/**
+ * Answer a route whose worker handed its agent request back to the host.
+ *
+ * Agents, their tools, model credentials and inference admission live in the
+ * host realm, registered for the request's own project scope. The host runs
+ * the agent for the request the route passed to the AG-UI handler, bound to
+ * the client request's abort signal, and streams the response itself. An id
+ * the project does not register answers 404, as on the host path.
+ */
+async function runAgentHandoffOnHost(
+  handoff: WorkerAgentHandoffResponse,
+  clientRequest: Request,
+): Promise<Response> {
+  const snapshot = snapshotAgentHandoff(handoff, getRequestSignal(clientRequest));
+  if (!snapshot) {
+    throw createRequestBodyReadError("Worker returned an invalid agent handoff");
+  }
+  const { createAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
+  const handler = createAgUiHandler(
+    snapshot.agentId,
+    snapshot.context === undefined ? undefined : { context: snapshot.context },
+  );
+  return await handler(snapshot.request);
+}
+
+const MAX_WORKER_HANDOFF_HEADERS = 1_024;
+
+function snapshotAgentHandoff(
+  handoff: WorkerAgentHandoffResponse,
+  signal: AbortSignal,
+): { agentId: string; request: Request; context?: Record<string, unknown> } | null {
+  const descriptors = getDataDescriptors(handoff);
+  if (!descriptors || dataField(descriptors, "type") !== "agent-handoff") return null;
+
+  const agentId = dataField(descriptors, "agentId");
+  if (
+    typeof agentId !== "string" ||
+    agentId.length === 0 ||
+    agentId.length > MAX_WORKER_AGENT_ID_CHARS
+  ) {
+    return null;
+  }
+
+  const context = dataField(descriptors, "context");
+  if (context !== undefined && !getDataDescriptors(context)) return null;
+
+  const request = snapshotAgentHandoffRequest(dataField(descriptors, "request"), signal);
+  if (!request) return null;
+  return {
+    agentId,
+    request,
+    ...(context === undefined ? {} : { context: context as Record<string, unknown> }),
+  };
+}
+
+function snapshotAgentHandoffRequest(value: unknown, signal: AbortSignal): Request | null {
+  const descriptors = getDataDescriptors(value);
+  if (!descriptors) return null;
+  const url = dataField(descriptors, "url");
+  const method = dataField(descriptors, "method");
+  const rawHeaders = dataField(descriptors, "headers");
+  const body = dataField(descriptors, "body");
+  if (typeof url !== "string" || typeof method !== "string") return null;
+  if (!apply(regexpTest, HTTP_URL_PATTERN, [url])) return null;
+  if (
+    body !== null &&
+    (!isNativeUint8Array(body) || isNativeProxy(body) ||
+      (apply(typedArrayByteLengthGetter, body, []) as number) > MAX_WORKER_BODY_BYTES)
+  ) {
+    return null;
+  }
+  const headers = snapshotAgentHandoffHeaders(rawHeaders);
+  if (!headers) return null;
+  try {
+    return new NativeRequest(url, {
+      method,
+      headers,
+      body: body as BodyInit | null,
+      signal,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function snapshotAgentHandoffHeaders(value: unknown): Headers | null {
+  if (!apply(arrayIsArray, Array, [value]) || isNativeProxy(value)) return null;
+  const entries = value as unknown[];
+  const lengthDescriptor = getOwnPropertyDescriptor(entries, "length");
+  const length = lengthDescriptor && "value" in lengthDescriptor
+    ? lengthDescriptor.value
+    : undefined;
+  if (
+    typeof length !== "number" || !numberIsSafeInteger(length) ||
+    length > MAX_WORKER_HANDOFF_HEADERS
+  ) {
+    return null;
+  }
+
+  const headers = new Headers();
+  for (let index = 0; index < length; index++) {
+    const descriptor = getOwnPropertyDescriptor(entries, `${index}`);
+    const entry = descriptor && "value" in descriptor ? descriptor.value : undefined;
+    if (!apply(arrayIsArray, Array, [entry]) || isNativeProxy(entry)) return null;
+    const [name, headerValue] = entry as unknown[];
+    if (typeof name !== "string" || typeof headerValue !== "string") return null;
+    try {
+      headers.append(name, headerValue);
+    } catch {
+      return null;
+    }
+  }
+  return headers;
+}
+
+const HTTP_URL_PATTERN = /^https?:\/\//i;
+
+/** @internal Worker agent-handoff validation regression hook. */
+export const __snapshotAgentHandoffForTests = snapshotAgentHandoff;
+
 const INVALID_WORKER_FIELD = Symbol("invalid-worker-field");
 type InvalidWorkerField = typeof INVALID_WORKER_FIELD;
 
@@ -1089,16 +1211,20 @@ function executeAppRouteIsolated(
         );
 
         if (
-          parent && (workerResponse.type === "result" || workerResponse.type === "error") &&
+          parent &&
+          (workerResponse.type === "result" || workerResponse.type === "error" ||
+            workerResponse.type === "agent-handoff") &&
           typeof workerResponse.traceRecords === "string"
         ) {
           traceProvider?.importSpans?.(workerResponse.traceRecords, parent);
         }
-        const response = workerResponseToResponse(
-          workerResponse,
-          pathname,
-          isLocalProject,
-        );
+        const response = workerResponse.type === "agent-handoff"
+          ? await runAgentHandoffOnHost(workerResponse, request)
+          : workerResponseToResponse(
+            workerResponse,
+            pathname,
+            isLocalProject,
+          );
         return method === "HEAD" ? normalizeRouteHeadResponse(response) : response;
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
@@ -1173,16 +1299,20 @@ function executePagesRouteIsolated(
         );
 
         if (
-          parent && (workerResponse.type === "result" || workerResponse.type === "error") &&
+          parent &&
+          (workerResponse.type === "result" || workerResponse.type === "error" ||
+            workerResponse.type === "agent-handoff") &&
           typeof workerResponse.traceRecords === "string"
         ) {
           traceProvider?.importSpans?.(workerResponse.traceRecords, parent);
         }
-        const response = workerResponseToResponse(
-          workerResponse,
-          pathname,
-          isLocalProject,
-        );
+        const response = workerResponse.type === "agent-handoff"
+          ? await runAgentHandoffOnHost(workerResponse, request)
+          : workerResponseToResponse(
+            workerResponse,
+            pathname,
+            isLocalProject,
+          );
         return method === "HEAD" ? normalizeRouteHeadResponse(response) : response;
       } catch (error) {
         return handleAPIError(error, pathname, isLocalProject);
