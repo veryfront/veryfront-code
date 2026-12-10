@@ -261,4 +261,54 @@ export default function Page() {
     );
     assertStringIncludes((error as Error).message, 'Could not resolve "widgets@1.0.0"');
   });
+
+  // A side-effect import a data function depends on: the registered module
+  // sets a global the data function reads.
+  const REGISTER = `globalThis.__dataRegistry = "side-effect-import-ran";\n`;
+  const registeredPage = (specifier: string) =>
+    `import ${JSON.stringify(specifier)};
+export function getServerData() {
+  return { props: { registry: (globalThis as { __dataRegistry?: string }).__dataRegistry } };
+}
+export default function Page() {
+  return null;
+}
+`;
+
+  it("keeps a relative side-effect import of a data module", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": registeredPage("../lib/register.ts"),
+        "lib/register.ts": REGISTER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "side-effect-import-ran");
+  });
+
+  it("keeps a side-effect import of a data module through a project alias", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "app/page.tsx": registeredPage("@/lib/register.ts"),
+        "lib/register.ts": REGISTER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "side-effect-import-ran");
+  });
+
+  it("keeps a side-effect import of a data module through an import-map key", async () => {
+    const prepared = await prepareDataModule({
+      ...hostedProject({
+        "deno.json": `{ "imports": { "some-alias/": "./lib/" } }\n`,
+        "app/page.tsx": registeredPage("some-alias/register.ts"),
+        "lib/register.ts": REGISTER,
+      }),
+      modulePath: "app/page.tsx",
+    });
+
+    assertStringIncludes(prepared.source, "side-effect-import-ran");
+  });
 });

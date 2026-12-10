@@ -1760,11 +1760,23 @@ const PROJECT_SOURCE_NAMESPACES: ReadonlySet<string> = new Set([
  * every import did before. Relative imports always resolve, so the project's
  * own files are read and checked as before.
  */
-function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
+function createDataGraphPlugin(
+  resolved: ReadonlySet<string>,
+  readSource: (path: string) => Promise<string>,
+): Plugin {
+  const sources = new Map<string, Promise<string | null>>();
+  const sourceOf = (path: string): Promise<string | null> => {
+    let source = sources.get(path);
+    if (!source) {
+      source = readSource(path).catch(() => null);
+      sources.set(path, source);
+    }
+    return source;
+  };
   return {
     name: "vf-data-graph",
     setup(build) {
-      build.onResolve({ filter: /^[^./]/ }, (args) => {
+      build.onResolve({ filter: /^[^./]/ }, async (args) => {
         if (args.kind === "entry-point" || args.path === ROUTE_RUNTIME_SHIM_SPECIFIER) {
           return undefined;
         }
@@ -1775,6 +1787,14 @@ function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
         // JSON loader it had before: a JavaScript placeholder would not match
         // its import attributes. JSON has no imports of its own to defer.
         if (args.path.endsWith(".json")) return undefined;
+        // An import that binds nothing (`import "@/lib/register.ts"`) exists
+        // for what the module does when it loads, and no kept code would
+        // refer to its placeholder. It resolves as it did before, like a
+        // relative one. So does any import of a file that cannot be read.
+        const importerSource = await sourceOf(args.importer);
+        if (importerSource === null || importsForEffect(importerSource, args.path)) {
+          return undefined;
+        }
         return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
       });
       // CommonJS, so a named import keeps a reference to the placeholder that
@@ -1788,6 +1808,12 @@ function createDataGraphPlugin(resolved: ReadonlySet<string>): Plugin {
       }));
     },
   };
+}
+
+/** Whether `source` imports `specifier` without binding anything from it. */
+function importsForEffect(source: string, specifier: string): boolean {
+  const quoted = specifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[;\\n])\\s*import\\s*["']${quoted}["']`).test(source);
 }
 
 /** The deferred imports a data build kept, which its data functions use. */
@@ -2532,7 +2558,13 @@ function buildTranspiledModuleSource(options: {
         },
         plugins: [
           ...(inertComponentImports
-            ? [createInertComponentImportsPlugin(), createDataGraphPlugin(resolvedDataImports)]
+            ? [
+              createInertComponentImportsPlugin(),
+              createDataGraphPlugin(
+                resolvedDataImports,
+                (path) => sourceSnapshot.readTextFile(path),
+              ),
+            ]
             : []),
           ...(workerRender
             ? [
