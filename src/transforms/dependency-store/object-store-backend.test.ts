@@ -9,7 +9,12 @@ import {
   OBJECT_STORE_ENV,
   readObjectStoreSettings,
 } from "./object-store-backend.ts";
-import { localCopyDirectory, objectStoreFromEnv } from "./index.ts";
+import {
+  dependencyStoreParts,
+  localCopyDirectory,
+  objectStoreFromEnv,
+  runsProjectCodeInOwnProcess,
+} from "./index.ts";
 import { createHmac } from "node:crypto";
 import { __hmacSha256ForTests, signRequest } from "./sigv4.ts";
 import { type DependencySource, DependencyStore, type DependencyStoreBackend } from "./store.ts";
@@ -400,6 +405,53 @@ describe("object store settings", () => {
       endpoint: "https://objects.example.test:8443",
     });
     assertEquals(new Set(["/store", first, otherBucket, otherEndpoint, otherPort]).size, 5);
+  });
+
+  const on = { requested: true, effective: true };
+  const off = { requested: false, effective: false };
+  const workersOnly = { api: on, data: on, ssr: on, hostExecutionGranted: false };
+
+  it("counts a server as running project code itself unless every surface runs in workers", () => {
+    assertEquals(runsProjectCodeInOwnProcess(workersOnly), false);
+    assertEquals(runsProjectCodeInOwnProcess({ ...workersOnly, api: off }), true);
+    assertEquals(runsProjectCodeInOwnProcess({ ...workersOnly, data: off }), true);
+    assertEquals(runsProjectCodeInOwnProcess({ ...workersOnly, ssr: off }), true);
+    assertEquals(
+      runsProjectCodeInOwnProcess({ ...workersOnly, ssr: { requested: true, effective: false } }),
+      true,
+    );
+    assertEquals(runsProjectCodeInOwnProcess({ ...workersOnly, hostExecutionGranted: true }), true);
+  });
+
+  it("uses the object store only on a server that runs project code in workers", () => {
+    const configured = objectStoreFromEnv((name) => complete[name]);
+    const placement = { directory: "/store", exactVersionsOnly: true };
+
+    const used = dependencyStoreParts({
+      placement,
+      shared: configured,
+      projectCodeInProcess: false,
+    });
+    assertEquals(used.shared, configured?.backend);
+    assertEquals(used.directory, localCopyDirectory("/store", SETTINGS));
+    assertEquals(used.exactVersionsOnly, false);
+    assertEquals(used.sharedSetAside, false);
+
+    // The server behaves as one that was given no object store.
+    const setAside = dependencyStoreParts({
+      placement,
+      shared: configured,
+      projectCodeInProcess: true,
+    });
+    assertEquals(setAside.shared, undefined);
+    assertEquals(setAside.directory, "/store");
+    assertEquals(setAside.exactVersionsOnly, true);
+    assertEquals(setAside.sharedSetAside, true);
+
+    const none = dependencyStoreParts({ placement, shared: null, projectCodeInProcess: true });
+    assertEquals(none.shared, undefined);
+    assertEquals(none.directory, "/store");
+    assertEquals(none.sharedSetAside, false);
   });
 
   it("refuses a partial or malformed set instead of falling back", () => {

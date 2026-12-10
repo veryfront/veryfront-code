@@ -9,6 +9,10 @@
  * `VERYFRONT_DEPENDENCY_STORE_DIR` share it. The settings are read from the
  * operator's environment only: a project's env files do not configure it.
  *
+ * A server uses the object store only when it runs project code in workers on
+ * every surface. A server that runs any of it in its own process starts as one
+ * that was given no object store, and says so in its log.
+ *
  * @module transforms/dependency-store
  */
 import { join } from "node:path";
@@ -17,6 +21,10 @@ import { getOperatorCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { isProduction } from "#veryfront/platform/environment.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
+import {
+  getIsolationPosture,
+  type IsolationPosture,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { createDiskDependencyBackend, STORE_MAX_BYTES_ENV } from "./disk-backend.ts";
 import { OBJECT_STORE_CONFIGURATION_ERROR as STORE_CONFIGURATION_ERROR } from "./object-store-backend.ts";
 import { createEsmShDependencySource } from "./esm-sh-source.ts";
@@ -133,6 +141,45 @@ export function localCopyDirectory(base: string, shared: ObjectStoreSettings | n
   return join(base, "copies", origin, shared.bucket);
 }
 
+/**
+ * Whether this server runs project code in its own process: any surface that
+ * does not run in workers, or a grant to run project code on the host.
+ */
+export function runsProjectCodeInOwnProcess(
+  posture: Pick<IsolationPosture, "api" | "data" | "ssr" | "hostExecutionGranted">,
+): boolean {
+  const workersOnly = posture.api.effective && posture.data.effective && posture.ssr.effective;
+  return !workersOnly || posture.hostExecutionGranted;
+}
+
+/**
+ * What the server's store is made of. A server that runs project code in its
+ * own process sets a configured object store aside and is placed as a server
+ * without one.
+ */
+export function dependencyStoreParts(
+  options: {
+    placement: { directory: string; exactVersionsOnly: boolean };
+    shared: { backend: DependencyStoreBackend; settings: ObjectStoreSettings } | null;
+    projectCodeInProcess: boolean;
+  },
+): {
+  directory: string;
+  shared: DependencyStoreBackend | undefined;
+  exactVersionsOnly: boolean;
+  sharedSetAside: boolean;
+} {
+  const sharedSetAside = options.shared !== null && options.projectCodeInProcess;
+  const shared = sharedSetAside ? null : options.shared;
+  return {
+    directory: localCopyDirectory(options.placement.directory, shared?.settings ?? null),
+    shared: shared?.backend,
+    // An object store records one answer for every server.
+    exactVersionsOnly: shared === null && options.placement.exactVersionsOnly,
+    sharedSetAside,
+  };
+}
+
 export function getDependencyStore(): DependencyStore {
   if (store) return store;
   const placement = dependencyStorePlacement({
@@ -140,12 +187,24 @@ export function getDependencyStore(): DependencyStore {
     cacheBaseDir: getOperatorCacheBaseDir(),
     production: isProduction(),
   });
-  const shared = objectStoreFromEnv();
+  const parts = dependencyStoreParts({
+    placement,
+    shared: objectStoreFromEnv(),
+    projectCodeInProcess: runsProjectCodeInOwnProcess(getIsolationPosture()),
+  });
+  if (parts.sharedSetAside) {
+    logger.error(
+      "The shared dependency store is configured but not used: this server runs project code " +
+        "in its own process. It keeps dependencies in its local directory" +
+        (parts.exactVersionsOnly ? " and links exact versions only" : "") +
+        ". Run API routes, page data and page rendering in workers to use the shared store",
+      { requiredFlags: ["WORKER_ISOLATION_API", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"] },
+    );
+  }
   store = createDependencyStore({
-    directory: localCopyDirectory(placement.directory, shared?.settings ?? null),
-    shared: shared?.backend,
-    // An object store records one answer for every server.
-    exactVersionsOnly: shared === null && placement.exactVersionsOnly,
+    directory: parts.directory,
+    shared: parts.shared,
+    exactVersionsOnly: parts.exactVersionsOnly,
     maxBytes: storeMaxBytes(getHostEnvExcludingEnvFile(STORE_MAX_BYTES_ENV)),
   });
   return store;
