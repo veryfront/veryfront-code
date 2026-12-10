@@ -15,7 +15,7 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module tests/integration/rendering/worker-npm-imports
  */
 
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createLockfileManager } from "#veryfront/utils";
 import { join } from "#veryfront/compat/path";
@@ -63,8 +63,15 @@ interface Registry {
  * A stand-in for the package registry. Each package has an entry module and
  * the bundle that entry names, as esm.sh serves them.
  */
+/**
+ * A package's module. A function gets the packages the request asked the
+ * registry to leave external, and answers as the registry does: an external
+ * package is imported by name, any other dependency by its registry path.
+ */
+type RegistryBundle = string | ((external: ReadonlySet<string>) => string);
+
 function createRegistry(
-  bundles: Record<string, string> = { [`${PACKAGE}@${VERSION}`]: PACKAGE_BUNDLE },
+  bundles: Record<string, RegistryBundle> = { [`${PACKAGE}@${VERSION}`]: PACKAGE_BUNDLE },
   options: { reachable?: () => boolean } = {},
 ): Registry {
   const requests: string[] = [];
@@ -85,16 +92,21 @@ function createRegistry(
       return Promise.resolve(new Response("not found", { status: 404 }));
     }
     const headers = { "content-type": "application/javascript; charset=utf-8" };
-    if (pathname.endsWith(".mjs")) {
-      return Promise.resolve(new Response(bundles[id], { headers }));
-    }
+    const bundle = bundles[id]!;
     const bundlePath = `/${id}/node/bundle.mjs`;
+    if (typeof bundle === "function") {
+      const external = new Set((url.searchParams.get("external") ?? "").split(","));
+      return Promise.resolve(
+        new Response(bundle(external), { headers: { ...headers, "x-esm-path": bundlePath } }),
+      );
+    }
+    if (pathname.endsWith(".mjs")) {
+      return Promise.resolve(new Response(bundle, { headers }));
+    }
     return Promise.resolve(
       new Response(
         `/* esm.sh - ${id} */\nexport * from "${bundlePath}";\n` +
-          (bundles[id]!.includes("export default")
-            ? `export { default } from "${bundlePath}";\n`
-            : ""),
+          (bundle.includes("export default") ? `export { default } from "${bundlePath}";\n` : ""),
         { headers: { ...headers, "x-esm-path": bundlePath } },
       ),
     );
@@ -514,5 +526,150 @@ export function GET() {
       Error,
       `importing "node:vm"`,
     );
+  });
+
+  it("gives a stored package the project's own zod, not a copy", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({
+      "schema-checker@1.0.0": (external) =>
+        external.has("zod")
+          ? `import { z } from "zod";\nexport const isSchema = (value) => value instanceof z.ZodType;\n`
+          : `import { ZodType } from "/zod@3.0.0/node/zod.mjs";\n` +
+            `export const isSchema = (value) => value instanceof ZodType;\n`,
+      "zod@3.0.0": `export class ZodType {}\n`,
+    });
+    const projectDir = await writeProject({
+      "package.json": JSON.stringify({ dependencies: { zod: "3.0.0" } }),
+      "node_modules/zod/package.json": JSON.stringify({
+        name: "zod",
+        version: "3.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/zod/index.js":
+        `export class ZodType {}\nexport const z = { ZodType, string: () => new ZodType() };\n`,
+      "pages/api/dep.ts": `import { z } from "zod";
+import { isSchema } from "schema-checker@1.0.0";
+export function GET() {
+  return new Response(String(isSchema(z.string())));
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "true");
+  });
+
+  it("links one copy of a declared package that two stored packages use", async () => {
+    await __resetPoolForTests();
+    const user = (name: string) => (external: ReadonlySet<string>) =>
+      `import { token } from "${
+        external.has("shared-token") ? "shared-token" : "/shared-token@1.0.0/node/token.mjs"
+      }";\nexport const ${name} = token;\n`;
+    const registry = createRegistry({
+      "user-a@1.0.0": user("a"),
+      "user-b@1.0.0": user("b"),
+      "shared-token@1.0.0": `export const token = {};\n`,
+    });
+    const projectDir = await writeProject({
+      "package.json": JSON.stringify({ dependencies: { "shared-token": "1.0.0" } }),
+      "pages/api/dep.ts": `import { a } from "user-a@1.0.0";
+import { b } from "user-b@1.0.0";
+export function GET() {
+  return new Response(String(a === b));
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "true");
+  });
+
+  it("keeps stored code that builds a function from loading a module from another host", async () => {
+    await __resetPoolForTests();
+    let served = 0;
+    const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, () => {
+      served += 1;
+      return new Response(`export const loaded = true;\n`, {
+        headers: { "content-type": "application/javascript" },
+      });
+    });
+    try {
+      const registry = createRegistry({
+        "code-builder@1.0.0":
+          `export const load = (url) => new Function("url", "return import(url)")(url);\n`,
+      });
+      const projectDir = await writeProject({
+        "pages/api/dep.ts": `import { load } from "code-builder@1.0.0";
+export async function GET() {
+  const outcome = await load("http://127.0.0.1:${server.addr.port}/module.mjs")
+    .then(() => "loaded", () => "refused");
+  return new Response(outcome);
+}
+`,
+      });
+
+      const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+      assertEquals(await response.text(), "refused");
+      assertEquals(served, 0);
+    } finally {
+      await server.shutdown();
+    }
+  });
+
+  it("links a package the registry converted from CommonJS", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({
+      // The registry turns a package's `require` calls into imports.
+      "commonjs-only@1.0.0": `import * as path$ from "node:path";
+var require = (name) => {
+  if (name === "node:path") return path$.default ?? path$;
+  throw new Error("module " + name + " not found");
+};
+var __commonJS = (callback, module) => () => (
+  module || callback((module = { exports: {} }).exports, module), module.exports
+);
+var require_main = __commonJS((exports, module) => {
+  const path = require("node:path");
+  module.exports = function joined() { return path.posix.join("a", "b"); };
+});
+export default require_main();
+`,
+    });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import joined from "commonjs-only@1.0.0";
+export function GET() {
+  return new Response(joined());
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "a/b");
+  });
+
+  it("names the dependency and the limit when a package is too large", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({
+      "too-large@1.0.0": `export default "${"x".repeat(5 * 1024 * 1024)}";\n`,
+    });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import value from "too-large@1.0.0";
+export function GET() {
+  return new Response(String(value.length));
+}
+`,
+    });
+
+    const error = await assertRejects(
+      () => withMockFetch(registry.fetch, () => callRoute(projectDir)),
+      Error,
+      "too-large@1.0.0",
+    );
+    assertStringIncludes((error as Error).message, "4194304-byte limit");
   });
 });
