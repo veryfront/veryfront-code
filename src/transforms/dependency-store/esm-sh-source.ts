@@ -15,6 +15,7 @@ import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts
 import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import { rewriteImportMetaLocations } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import { rangeAdmitsVersion } from "#veryfront/platform/compat/semver.ts";
 import type { Plugin } from "veryfront/extensions/bundler";
 import {
   type DependencyRequest,
@@ -102,7 +103,8 @@ export function dependencyEntryUrl(request: DependencyRequest): string {
   const target = params.get("target") ?? SERVER_ESM_TARGET;
   const external = new Set((params.get("external") ?? "").split(",").filter(Boolean));
   for (const peer of SHARED_PEERS) {
-    if (peer !== request.name) external.add(peer);
+    // Only a peer's own entry module contains the peer. Its subpaths import it.
+    if (peer !== request.name || request.subpath !== "") external.add(peer);
   }
   for (const managed of ["target", "external", "bundle"]) params.delete(managed);
   const rest = params.toString();
@@ -116,14 +118,15 @@ export function dependencyEntryUrl(request: DependencyRequest): string {
   return `${url}&bundle${parameters}`;
 }
 
+/**
+ * The version in the first `/<name>@<version>/` path of `text`. The name has
+ * to start the path: `/@scope/foo@2.0.0/` is not a path of `foo`.
+ */
 function exactVersionIn(text: string | null, name: string): string | null {
   if (!text) return null;
-  const marker = `/${name}@`;
-  const start = text.indexOf(marker);
-  if (start === -1) return null;
-  const rest = text.slice(start + marker.length);
-  const end = rest.search(/[/\s"'*]/);
-  return end === -1 ? rest : rest.slice(0, end);
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const path = new RegExp(`(?:^|[^\\w@./~-])/${escaped}@([^/\\s"'*]+)`);
+  return path.exec(text)?.[1] ?? null;
 }
 
 export function createEsmShDependencySource(
@@ -205,6 +208,14 @@ export function createEsmShDependencySource(
       if (version === null) {
         throw dependencyUnavailableError(
           `Dependency ${describeDependency(request)} did not resolve to an exact version`,
+        );
+      }
+      // A tag such as `latest` is not a range and admits any version.
+      if (request.version !== null && rangeAdmitsVersion(request.version, version) === false) {
+        throw dependencyUnavailableError(
+          `Dependency ${
+            describeDependency(request)
+          } resolved to ${version}, outside the requested ${request.version}`,
         );
       }
       return version;

@@ -1,7 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { join } from "node:path";
 import { computeHash } from "#veryfront/utils";
+import { dependencyStorePlacement } from "./index.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   type DependencySource,
@@ -246,6 +248,42 @@ describe("DependencyStore", () => {
     assertEquals((await store.load(EXACT)).code, CODE);
   });
 
+  it("links exact versions only when told its storage is not shared", async () => {
+    const source = fakeSource();
+    const store = new DependencyStore({
+      local: new MapBackend(),
+      source,
+      maxEntryBytes: 1024 * 1024,
+      hash: computeHash,
+      exactVersionsOnly: true,
+    });
+
+    assertEquals((await store.load(EXACT)).code, CODE);
+    await assertRejectsWith(() => store.load(RANGE), UNAVAILABLE, "needs an exact version");
+    await assertRejectsWith(
+      () => store.load({ ...EXACT, version: null }),
+      UNAVAILABLE,
+      "left-pad@1.2.3",
+    );
+    assertEquals(source.calls.resolve, 0);
+  });
+
+  it("places the store where the operator said, or under the server's own cache", () => {
+    const base = { cacheBaseDir: "/cache", configuredDirectory: undefined };
+    assertEquals(dependencyStorePlacement({ ...base, production: true }), {
+      directory: join("/cache", "veryfront-dependency-store"),
+      exactVersionsOnly: true,
+    });
+    assertEquals(
+      dependencyStorePlacement({ ...base, production: false }).exactVersionsOnly,
+      false,
+    );
+    assertEquals(
+      dependencyStorePlacement({ ...base, configuredDirectory: "/shared", production: true }),
+      { directory: "/shared", exactVersionsOnly: false },
+    );
+  });
+
   it("refuses a dependency larger than the entry limit", async () => {
     const shared = new MapBackend();
     const store = server(fakeSource(), shared, { maxEntryBytes: 16 });
@@ -273,11 +311,43 @@ describe("esm.sh dependency source", () => {
     assertEquals(dependencyEntryUrl(EXACT), ENTRY);
     assertEquals(
       dependencyEntryUrl({ name: "react-dom", version: "19.2.4", subpath: "/server", query: "" }),
-      "https://esm.sh/react-dom@19.2.4/server?external=react&target=node&bundle",
+      "https://esm.sh/react-dom@19.2.4/server?external=react,react-dom&target=node&bundle",
+    );
+    // Only a peer's own entry module contains the peer.
+    assertEquals(
+      dependencyEntryUrl({ name: "react", version: "19.2.4", subpath: "", query: "" }),
+      "https://esm.sh/react@19.2.4?external=react-dom&target=node&bundle",
+    );
+    assertEquals(
+      dependencyEntryUrl({
+        name: "react",
+        version: "19.2.4",
+        subpath: "/compiler-runtime",
+        query: "",
+      }),
+      "https://esm.sh/react@19.2.4/compiler-runtime?external=react,react-dom&target=node&bundle",
     );
     assertEquals(
       dependencyEntryUrl({ ...EXACT, query: "deps=a%401&external=b&target=es2022" }),
       "https://esm.sh/left-pad@1.3.0?external=b,react,react-dom&target=es2022&bundle&deps=a%401",
+    );
+  });
+
+  it("reads the version of the requested package, not of another one named first", async () => {
+    const entry = "https://esm.sh/foo@^1?external=react,react-dom&target=node&bundle";
+    const other = registry({
+      [entry]: {
+        text: `import "/@scope/foo@2.0.0/node/foo.mjs";\nexport * from "/foo@1.4.0/node/foo.mjs";`,
+      },
+    });
+    const outside = registry({ [entry]: { buildPath: "/foo@2.0.0/node/foo.bundle.mjs" } });
+    const request = { name: "foo", version: "^1", subpath: "", query: "" };
+
+    assertEquals(await createEsmShDependencySource(other).resolveVersion(request), "1.4.0");
+    await assertRejectsWith(
+      () => createEsmShDependencySource(outside).resolveVersion(request),
+      UNAVAILABLE,
+      "outside the requested ^1",
     );
   });
 

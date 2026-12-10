@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "#veryfront/compat/path/index.ts";
-import { cwd, getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { cwd, getHostEnv, getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import {
   createFileSystem,
   type FileSystem,
@@ -112,6 +112,16 @@ export function getCacheBaseDir(): string {
       getHostEnv("VERYFRONT_CACHE_DIR") ?? getHostEnv("VF_CACHE_DIR") ??
       getDefaultCacheBaseDir()
   );
+}
+
+/**
+ * The cache root the operator configured. Unlike {@link getCacheBaseDir} it
+ * ignores the request's cache directory and values from a project's env
+ * files, so it is the same for every project a server hosts.
+ */
+export function getOperatorCacheBaseDir(): string {
+  return getHostEnvExcludingEnvFile("VERYFRONT_CACHE_DIR") ??
+    getHostEnvExcludingEnvFile("VF_CACHE_DIR") ?? getDefaultCacheBaseDir();
 }
 
 export function getMdxEsmCacheDir(): string {

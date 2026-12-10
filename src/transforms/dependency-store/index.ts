@@ -12,7 +12,8 @@
  */
 import { join } from "node:path";
 import { computeHash, serverLogger } from "#veryfront/utils";
-import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
+import { getOperatorCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
+import { isProduction } from "#veryfront/platform/environment.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import { createDiskDependencyBackend } from "./disk-backend.ts";
@@ -37,7 +38,7 @@ const logger = serverLogger.component("dependency-store");
 const STORE_DIR_ENV = "VERYFRONT_DEPENDENCY_STORE_DIR";
 
 export function createDependencyStore(
-  options: { directory: string; shared?: DependencyStoreBackend },
+  options: { directory: string; shared?: DependencyStoreBackend; exactVersionsOnly?: boolean },
 ): DependencyStore {
   return new DependencyStore({
     local: createDiskDependencyBackend(options.directory),
@@ -45,17 +46,35 @@ export function createDependencyStore(
     source: createEsmShDependencySource(),
     maxEntryBytes: MAX_BUNDLE_CHUNK_SIZE_BYTES,
     hash: computeHash,
+    exactVersionsOnly: options.exactVersionsOnly,
     onWarning: (message) => logger.warn(message),
   });
+}
+
+/**
+ * Where the store lives and what it may resolve. A production server that was
+ * given no store directory keeps the store under its own cache directory,
+ * which no other server reads, so it links exact versions only.
+ */
+export function dependencyStorePlacement(
+  options: { configuredDirectory: string | undefined; cacheBaseDir: string; production: boolean },
+): { directory: string; exactVersionsOnly: boolean } {
+  const configured = options.configuredDirectory?.trim();
+  if (configured) return { directory: configured, exactVersionsOnly: false };
+  return {
+    directory: join(options.cacheBaseDir, "veryfront-dependency-store"),
+    exactVersionsOnly: options.production,
+  };
 }
 
 let store: DependencyStore | undefined;
 
 export function getDependencyStore(): DependencyStore {
-  store ??= createDependencyStore({
-    directory: getHostEnvExcludingEnvFile(STORE_DIR_ENV) ??
-      join(getCacheBaseDir(), "veryfront-dependency-store"),
-  });
+  store ??= createDependencyStore(dependencyStorePlacement({
+    configuredDirectory: getHostEnvExcludingEnvFile(STORE_DIR_ENV),
+    cacheBaseDir: getOperatorCacheBaseDir(),
+    production: isProduction(),
+  }));
   return store;
 }
 

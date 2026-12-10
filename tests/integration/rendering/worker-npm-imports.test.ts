@@ -416,4 +416,81 @@ export function GET() {
 
     assertEquals(await response.text(), `https://esm.sh/${PACKAGE}@${VERSION}/node/bundle.mjs`);
   });
+
+  it("resolves a package's own nested dependency from the project, not the registry", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({});
+    const projectDir = await writeProject({
+      "node_modules/outer/package.json": JSON.stringify({
+        name: "outer",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/outer/index.js":
+        `import { inner } from "inner";\nexport const outer = inner;\n`,
+      "node_modules/outer/node_modules/inner/package.json": JSON.stringify({
+        name: "inner",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/outer/node_modules/inner/index.js": `export const inner = "nested";\n`,
+      "pages/api/dep.ts": `import { outer } from "outer";
+const marker = /force-bundle/;
+export function GET() {
+  return new Response(outer + marker.source.length);
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "nested12");
+    assertEquals(registry.requests, []);
+  });
+
+  it("leaves a tsconfig path alias to the project", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({});
+    const projectDir = await writeProject({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { baseUrl: ".", paths: { "~/*": ["./*"] } },
+      }),
+      "lib/db.ts": `export const db = "project";\n`,
+      "lib/cache.ts": `export const cache = "source";\n`,
+      "pages/api/dep.ts": `import { db } from "~/lib/db.ts";
+import { cache } from "lib/cache.ts";
+export function GET() {
+  return new Response(db + cache);
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "projectsource");
+    assertEquals(registry.requests, []);
+  });
+
+  it("refuses a stored module that imports a restricted built-in module", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({
+      [`${PACKAGE}@${VERSION}`]:
+        `import vm from "node:vm";\nexport const run = vm.runInNewContext;\n`,
+    });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import { run } from "${PACKAGE}@${VERSION}";
+export function GET() {
+  return new Response(typeof run);
+}
+`,
+    });
+
+    await assertRejects(
+      () => withMockFetch(registry.fetch, () => callRoute(projectDir)),
+      Error,
+      `importing "node:vm"`,
+    );
+  });
 });
