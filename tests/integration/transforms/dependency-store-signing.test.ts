@@ -15,7 +15,7 @@ describe("dependency store request signing", () => {
     };
     let signed: Record<string, string>;
     try {
-      signed = await signRequest(
+      signed = signRequest(
         {
           method: "GET",
           url: new URL("https://objects.example.test/dependency-store/blob/abc"),

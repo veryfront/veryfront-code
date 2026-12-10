@@ -87,7 +87,9 @@ export function objectStoreFromEnv(
  */
 export function localCopyDirectory(base: string, shared: ObjectStoreSettings | null): string {
   if (shared === null) return base;
-  return join(base, "copies", new URL(shared.endpoint).hostname, shared.bucket);
+  // The whole origin: one host can serve different object stores on two ports.
+  const origin = new URL(shared.endpoint).host.replaceAll(":", "_");
+  return join(base, "copies", origin, shared.bucket);
 }
 
 export function getDependencyStore(): DependencyStore {

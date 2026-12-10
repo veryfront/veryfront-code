@@ -77,7 +77,7 @@ class FakeObjectStore {
     await this.gate;
 
     const { authorization: _sent, ...unsigned } = headers;
-    const expected = await signRequest(
+    const expected = signRequest(
       { method, url: target, headers: unsigned, body },
       SETTINGS,
       new Date(
@@ -177,7 +177,7 @@ function server(
 describe("request signing", () => {
   // The worked GET example from the signature version 4 documentation for S3.
   it("signs the documented example request", async () => {
-    const signed = await signRequest(
+    const signed = signRequest(
       {
         method: "GET",
         url: new URL("https://examplebucket.s3.amazonaws.com/test.txt"),
@@ -379,7 +379,11 @@ describe("object store settings", () => {
     });
 
     assertEquals(first, join("/store", "copies", "objects.example.test", "dependency-store"));
-    assertEquals(new Set(["/store", first, otherBucket, otherEndpoint]).size, 4);
+    const otherPort = localCopyDirectory("/store", {
+      ...SETTINGS,
+      endpoint: "https://objects.example.test:8443",
+    });
+    assertEquals(new Set(["/store", first, otherBucket, otherEndpoint, otherPort]).size, 5);
   });
 
   it("refuses a partial or malformed set instead of falling back", () => {

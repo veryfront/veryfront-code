@@ -165,7 +165,7 @@ export function createObjectStoreBackend(
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const signed = await signRequest({ method, url, headers, body }, settings, now());
+      const signed = signRequest({ method, url, headers, body }, settings, now());
       // The runtime sets `host` itself.
       delete signed.host;
       const response = await send(url.href, {
