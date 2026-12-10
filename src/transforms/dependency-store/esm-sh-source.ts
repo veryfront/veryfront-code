@@ -10,7 +10,12 @@
  */
 import { buildEsmShUrl } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
-import { readHttpModuleText } from "#veryfront/transforms/shared/http-module-response.ts";
+import {
+  HttpModuleBodyEncodingError,
+  HttpModuleBodyError,
+  HttpModuleBodyTooLargeError,
+  readHttpModuleText,
+} from "#veryfront/transforms/shared/http-module-response.ts";
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
@@ -98,7 +103,9 @@ const fetchFromEsmSh: RegistryFetch = async (url) => {
       const response = await fetchOnce(url);
       if (!isRetryable(response.status) || attempt === FETCH_ATTEMPTS) return response;
     } catch (error) {
-      if (isDependencyUnavailableError(error) || attempt === FETCH_ATTEMPTS) throw error;
+      // What the source sent is wrong, and asking again gets the same answer.
+      const final = isDependencyUnavailableError(error) || error instanceof HttpModuleBodyError;
+      if (final || attempt === FETCH_ATTEMPTS) throw error;
       lastError = error;
     }
     await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS * attempt));
@@ -154,6 +161,16 @@ export function createEsmShDependencySource(
       response = await fetchModule(url);
     } catch (error) {
       if (isDependencyUnavailableError(error)) throw error;
+      if (error instanceof HttpModuleBodyTooLargeError) {
+        throw dependencyUnavailableError(
+          `Dependency ${label} has a module over the ${error.maxBytes}-byte limit for one dependency`,
+        );
+      }
+      if (error instanceof HttpModuleBodyEncodingError) {
+        throw dependencyUnavailableError(
+          `Dependency ${label} has a module that is not valid UTF-8 text`,
+        );
+      }
       throw dependencyUnavailableError(
         `Dependency ${label} is not in the dependency store and its build source is ` +
           `unreachable (${error instanceof Error ? error.name : typeof error})`,

@@ -39,13 +39,15 @@ describe("esm.sh dependency source over the network", () => {
   });
 
   it("refuses a module larger than one dependency may be", async () => {
-    const { fetch } = network(() =>
+    const { fetch, hosts } = network(() =>
       new Response(`export default "${"x".repeat(MAX_BUNDLE_CHUNK_SIZE_BYTES)}";`, {
         headers: JAVASCRIPT,
       })
     );
 
-    await assertRejects(() => build(fetch), Error, "left-pad@1.3.0");
+    await assertRejects(() => build(fetch), Error, "byte limit for one dependency");
+    // The same answer would come back, so it is asked for once.
+    assertEquals(hosts.length, 1);
   });
 
   it("refuses a module that is not valid UTF-8", async () => {
@@ -53,6 +55,6 @@ describe("esm.sh dependency source over the network", () => {
       new Response(new Uint8Array([0x65, 0x78, 0xff, 0xfe, 0x70]), { headers: JAVASCRIPT })
     );
 
-    await assertRejects(() => build(fetch), Error, "left-pad@1.3.0");
+    await assertRejects(() => build(fetch), Error, "not valid UTF-8");
   });
 });
