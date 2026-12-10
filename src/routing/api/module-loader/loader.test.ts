@@ -5791,7 +5791,7 @@ describe("isSpecifierResolutionError", () => {
   });
 });
 
-describe("prepareDataModule", { sanitizeResources: false, sanitizeOps: false }, () => {
+describe("prepareDataModule", () => {
   afterAll(async () => {
     const { stop } = await import("veryfront/extensions/bundler");
     await stop();

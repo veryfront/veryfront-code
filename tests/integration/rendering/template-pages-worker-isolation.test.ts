@@ -91,15 +91,16 @@ function layoutsFor(files: ReadonlyMap<string, string>, pagePath: string): strin
   }
 }
 
+/** A sample value for a dynamic route segment; a static segment is kept. */
+function sampleSegment(segment: string): string {
+  if (segment.startsWith("[...")) return "a/b";
+  if (segment.startsWith("[")) return "example";
+  return segment;
+}
+
 /** A URL that matches the page's route; a dynamic segment gets a sample value. */
 function slugFor(pagePath: string): string {
-  return dirname(pagePath)
-    .split("/")
-    .slice(1)
-    .map((segment) =>
-      segment.startsWith("[...") ? "a/b" : segment.startsWith("[") ? "example" : segment
-    )
-    .join("/");
+  return dirname(pagePath).split("/").slice(1).map(sampleSegment).join("/");
 }
 
 /**
@@ -181,11 +182,7 @@ export function getServerData() {
 `;
 }
 
-// The bundler service and the build limiter outlive a single build by design.
-describe("template pages under hosted worker isolation", {
-  sanitizeResources: false,
-  sanitizeOps: false,
-}, () => {
+describe("template pages under hosted worker isolation", () => {
   afterEach(async () => {
     for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
     await __resetPoolForTests();

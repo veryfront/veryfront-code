@@ -2369,14 +2369,15 @@ function buildTranspiledModuleSource(options: {
       // directory, so the bundle holds one copy of every shared module.
       // A data entry exports only the module's data functions, so the bundle
       // keeps only what they use.
-      const source = moduleSource && renderLayoutPaths
-        ? createIsolatedPageEntrySource(
+      let source = moduleSource;
+      if (moduleSource && renderLayoutPaths) {
+        source = createIsolatedPageEntrySource(
           relativeImportSpecifier(resolvedPath, resolvedPath),
           renderLayoutPaths.map((layoutPath) => relativeImportSpecifier(resolvedPath, layoutPath)),
-        )
-        : moduleSource && inertComponentImports
-        ? createDataModuleEntrySource(relativeImportSpecifier(resolvedPath, resolvedPath))
-        : moduleSource;
+        );
+      } else if (moduleSource && inertComponentImports) {
+        source = createDataModuleEntrySource(relativeImportSpecifier(resolvedPath, resolvedPath));
+      }
 
       if (!source) {
         throw toError(
