@@ -14,12 +14,14 @@ import { readHttpModuleText } from "#veryfront/transforms/shared/http-module-res
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
+import { rewriteImportMetaLocations } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
 import type { Plugin } from "veryfront/extensions/bundler";
 import {
   type DependencyRequest,
   type DependencySource,
-  DependencyUnavailableError,
+  dependencyUnavailableError,
   describeDependency,
+  isDependencyUnavailableError,
 } from "./store.ts";
 
 const ESM_SH_ORIGIN = "https://esm.sh";
@@ -61,7 +63,7 @@ async function fetchOnce(url: string): Promise<RegistryResponse> {
     }, {
       authorizeUrl(target: URL): void {
         if (target.origin !== ESM_SH_ORIGIN) {
-          throw new DependencyUnavailableError("Dependency source redirected to another host");
+          throw dependencyUnavailableError("Dependency source redirected to another host");
         }
       },
     });
@@ -86,7 +88,7 @@ const fetchFromEsmSh: RegistryFetch = async (url) => {
       const response = await fetchOnce(url);
       if (!isRetryable(response.status) || attempt === FETCH_ATTEMPTS) return response;
     } catch (error) {
-      if (error instanceof DependencyUnavailableError || attempt === FETCH_ATTEMPTS) throw error;
+      if (isDependencyUnavailableError(error) || attempt === FETCH_ATTEMPTS) throw error;
       lastError = error;
     }
     await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS * attempt));
@@ -135,17 +137,17 @@ export function createEsmShDependencySource(
     try {
       response = await fetchModule(url);
     } catch (error) {
-      if (error instanceof DependencyUnavailableError) throw error;
-      throw new DependencyUnavailableError(
+      if (isDependencyUnavailableError(error)) throw error;
+      throw dependencyUnavailableError(
         `Dependency ${label} is not in the dependency store and its build source is ` +
           `unreachable (${error instanceof Error ? error.name : typeof error})`,
       );
     }
     if (response.status === 404) {
-      throw new DependencyUnavailableError(`Dependency ${label} was not found (404)`);
+      throw dependencyUnavailableError(`Dependency ${label} was not found (404)`);
     }
     if (response.status < 200 || response.status >= 300) {
-      throw new DependencyUnavailableError(
+      throw dependencyUnavailableError(
         `Dependency ${label} is not in the dependency store and its build source ` +
           `answered ${response.status}`,
       );
@@ -173,7 +175,18 @@ export function createEsmShDependencySource(
         });
         build.onLoad({ filter: /.*/, namespace: SOURCE_NAMESPACE }, async (args) => {
           try {
-            return { contents: (await fetchText(args.path, request)).text, loader: "js" };
+            const { text } = await fetchText(args.path, request);
+            // Bundling erases each module's own URL, so its `import.meta`
+            // locations are written out before that happens.
+            const located = await rewriteImportMetaLocations(text, args.path);
+            if (located === null) {
+              throw dependencyUnavailableError(
+                `Dependency ${
+                  describeDependency(request)
+                } uses import.meta in a way that cannot be kept when it is bundled`,
+              );
+            }
+            return { contents: located, loader: "js" };
           } catch (error) {
             return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
           }
@@ -190,7 +203,7 @@ export function createEsmShDependencySource(
       const version = exactVersionIn(response.buildPath, request.name) ??
         exactVersionIn(response.text, request.name);
       if (version === null) {
-        throw new DependencyUnavailableError(
+        throw dependencyUnavailableError(
           `Dependency ${describeDependency(request)} did not resolve to an exact version`,
         );
       }
@@ -214,9 +227,9 @@ export function createEsmShDependencySource(
         if (code === undefined) throw new Error("the bundler produced no module");
         return code;
       } catch (error) {
-        if (error instanceof DependencyUnavailableError) throw error;
+        if (isDependencyUnavailableError(error)) throw error;
         const first = (error as { errors?: Array<{ text?: string }> }).errors?.[0]?.text;
-        throw new DependencyUnavailableError(
+        throw dependencyUnavailableError(
           first ??
             `Dependency ${describeDependency(request)} could not be bundled: ${
               error instanceof Error ? error.message : String(error)

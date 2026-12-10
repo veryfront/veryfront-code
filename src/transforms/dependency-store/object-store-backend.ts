@@ -9,14 +9,19 @@
  * does not.
  *
  * Every request has a deadline. An object store that is slow or down fails
- * the load with `DependencyUnavailableError` instead of holding a build open.
+ * the load with `dependency-unavailable` instead of holding a build open.
  *
  * @module transforms/dependency-store/object-store-backend
  */
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { readHttpModuleText } from "#veryfront/transforms/shared/http-module-response.ts";
 import { signRequest } from "./sigv4.ts";
-import { type DependencyStoreBackend, DependencyUnavailableError } from "./store.ts";
+import { defineError, type VeryfrontError } from "#veryfront/errors/types.ts";
+import {
+  type DependencyStoreBackend,
+  dependencyUnavailableError,
+  isDependencyUnavailableError,
+} from "./store.ts";
 
 export interface ObjectStoreSettings {
   /** The object store's origin, such as `https://objects.example.com`. */
@@ -37,8 +42,16 @@ export interface ObjectStoreBackendOptions extends ObjectStoreSettings {
 }
 
 /** The object store's settings are incomplete or malformed. */
-export class ObjectStoreConfigurationError extends Error {
-  override name = "ObjectStoreConfigurationError";
+export const OBJECT_STORE_CONFIGURATION_ERROR = defineError({
+  slug: "dependency-store-misconfigured",
+  category: "CONFIG",
+  status: 500,
+  title: "The dependency store's object storage settings are incomplete or malformed",
+  suggestion: "Set every object storage variable of the dependency store, or none of them.",
+});
+
+function configurationError(message: string): VeryfrontError {
+  return OBJECT_STORE_CONFIGURATION_ERROR.create({ message });
 }
 
 export const OBJECT_STORE_ENV = {
@@ -71,7 +84,7 @@ export function readObjectStoreSettings(
   if (values.every(([, , value]) => value === "")) return null;
   const missing = values.filter(([, , value]) => value === "").map(([, name]) => name);
   if (missing.length > 0) {
-    throw new ObjectStoreConfigurationError(
+    throw configurationError(
       `Dependency store object storage is partly configured. Missing: ${missing.join(", ")}`,
     );
   }
@@ -87,20 +100,20 @@ function validateSettings<T extends ObjectStoreSettings>(settings: T): T {
   try {
     endpoint = new URL(settings.endpoint);
   } catch {
-    throw new ObjectStoreConfigurationError(`${OBJECT_STORE_ENV.endpoint} is not a URL`);
+    throw configurationError(`${OBJECT_STORE_ENV.endpoint} is not a URL`);
   }
   const plainOrigin = endpoint.pathname === "/" && !endpoint.search && !endpoint.hash &&
     !endpoint.username && !endpoint.password;
   if (endpoint.protocol !== "https:" || !plainOrigin) {
-    throw new ObjectStoreConfigurationError(
+    throw configurationError(
       `${OBJECT_STORE_ENV.endpoint} must be an https origin with no path`,
     );
   }
   if (!BUCKET_NAME.test(settings.bucket) || settings.bucket.includes("..")) {
-    throw new ObjectStoreConfigurationError(`${OBJECT_STORE_ENV.bucket} is not a bucket name`);
+    throw configurationError(`${OBJECT_STORE_ENV.bucket} is not a bucket name`);
   }
   if (!REGION_NAME.test(settings.region)) {
-    throw new ObjectStoreConfigurationError(`${OBJECT_STORE_ENV.region} is not a region name`);
+    throw configurationError(`${OBJECT_STORE_ENV.region} is not a region name`);
   }
   return settings;
 }
@@ -117,7 +130,7 @@ export function createObjectStoreBackend(
       guardedOutboundFetch(url, init, {
         authorizeUrl(target: URL): void {
           if (target.origin !== origin) {
-            throw new DependencyUnavailableError(
+            throw dependencyUnavailableError(
               "The shared dependency store redirected a request",
             );
           }
@@ -155,12 +168,12 @@ export function createObjectStoreBackend(
       });
       return await read(response, controller.signal);
     } catch (error) {
-      if (error instanceof DependencyUnavailableError) throw error;
+      if (isDependencyUnavailableError(error)) throw error;
       const cause = error instanceof Error ? error.name : "error";
       const reason = controller.signal.aborted
         ? `did not answer within ${timeoutMs} ms`
         : `could not be reached (${cause})`;
-      throw new DependencyUnavailableError(`The shared dependency store ${reason}`);
+      throw dependencyUnavailableError(`The shared dependency store ${reason}`);
     } finally {
       clearTimeout(timeout);
     }
@@ -170,8 +183,8 @@ export function createObjectStoreBackend(
     await response.body?.cancel().catch(() => undefined);
   }
 
-  function refused(action: string, status: number): DependencyUnavailableError {
-    return new DependencyUnavailableError(
+  function refused(action: string, status: number): VeryfrontError {
+    return dependencyUnavailableError(
       `The shared dependency store refused a ${action} with status ${status}`,
     );
   }
@@ -222,7 +235,7 @@ export function createObjectStoreBackend(
     conditionEnforced ??= (async () => {
       if (!(await conditionalPut(CONDITION_CHECK_KEY, "1"))) return;
       if (await conditionalPut(CONDITION_CHECK_KEY, "1")) {
-        throw new DependencyUnavailableError(
+        throw dependencyUnavailableError(
           "The shared dependency store does not enforce conditional writes, so it cannot be used",
         );
       }
@@ -243,7 +256,7 @@ export function createObjectStoreBackend(
       if (await conditionalPut(key, value)) return value;
       const stored = await get(key);
       if (stored === null) {
-        throw new DependencyUnavailableError(
+        throw dependencyUnavailableError(
           "The shared dependency store refused a write but holds no value for its key",
         );
       }

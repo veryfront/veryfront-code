@@ -17,6 +17,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { createLockfileManager } from "#veryfront/utils";
 import { join } from "#veryfront/compat/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -72,10 +73,14 @@ function createRegistry(
     requests.push(url.href);
     if (options.reachable?.() === false) return Promise.reject(new TypeError("network down"));
     const pathname = decodeURIComponent(url.pathname);
-    const id = Object.keys(bundles).find((candidate) => {
-      const name = candidate.slice(0, candidate.lastIndexOf("@"));
-      return pathname === `/${name}` || pathname.startsWith(`/${name}@`);
-    });
+    const ids = Object.keys(bundles);
+    // An exact version is served as asked; a range or a bare name gets the
+    // first version listed.
+    const id = ids.find((candidate) => pathname.startsWith(`/${candidate}`)) ??
+      ids.find((candidate) => {
+        const name = candidate.slice(0, candidate.lastIndexOf("@"));
+        return pathname === `/${name}` || pathname.startsWith(`/${name}@`);
+      });
     if (url.hostname !== "esm.sh" || id === undefined) {
       return Promise.resolve(new Response("not found", { status: 404 }));
     }
@@ -342,5 +347,71 @@ export function GET() {
       2,
       "React is fetched once: its entry module and its bundle",
     );
+  });
+
+  it("links an esm.sh URL at the version the project's lockfile pins", async () => {
+    await __resetPoolForTests();
+    const marker = (version: string) => `export const version = "${version}";\n`;
+    const registry = createRegistry({
+      [`${PACKAGE}@5.0.0`]: marker("5.0.0"),
+      [`${PACKAGE}@${VERSION}`]: marker(VERSION),
+    });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import { version } from "https://esm.sh/${PACKAGE}";
+export function GET() {
+  return new Response(version);
+}
+`,
+    });
+    const lockfile = createLockfileManager(projectDir);
+    await lockfile.set(`https://esm.sh/${PACKAGE}`, {
+      resolved: `https://esm.sh/${PACKAGE}@${VERSION}`,
+      integrity: "sha256-unused",
+      fetchedAt: new Date(0).toISOString(),
+    });
+    await lockfile.flush();
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), VERSION);
+  });
+
+  it("gives a mapped import and a direct import of one package the same module", async () => {
+    await __resetPoolForTests();
+    const url = `https://esm.sh/${PACKAGE}@${VERSION}`;
+    const registry = createRegistry({
+      [`${PACKAGE}@${VERSION}`]: `export const token = {};\nexport default token;\n`,
+    });
+    const projectDir = await writeProject({
+      "deno.json": JSON.stringify({ imports: { gfm: url } }),
+      "pages/api/dep.ts": `import mapped, { token as mappedToken } from "gfm";
+import direct, { token as directToken } from "${url}";
+export function GET() {
+  return new Response(String(mapped === direct && mappedToken === directToken));
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "true");
+  });
+
+  it("keeps a dependency module's own URL in import.meta.url", async () => {
+    await __resetPoolForTests();
+    const registry = createRegistry({
+      [`${PACKAGE}@${VERSION}`]: `export const where = import.meta.url;\n`,
+    });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import { where } from "${PACKAGE}@${VERSION}";
+export function GET() {
+  return new Response(where);
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), `https://esm.sh/${PACKAGE}@${VERSION}/node/bundle.mjs`);
   });
 });

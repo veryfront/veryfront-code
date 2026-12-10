@@ -2,21 +2,34 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { computeHash } from "#veryfront/utils";
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   createObjectStoreBackend,
   OBJECT_STORE_ENV,
-  ObjectStoreConfigurationError,
   readObjectStoreSettings,
 } from "./object-store-backend.ts";
 import { sharedBackendFromEnv } from "./index.ts";
 import { signRequest } from "./sigv4.ts";
-import {
-  DependencyIntegrityError,
-  type DependencySource,
-  DependencyStore,
-  type DependencyStoreBackend,
-  DependencyUnavailableError,
-} from "./store.ts";
+import { type DependencySource, DependencyStore, type DependencyStoreBackend } from "./store.ts";
+
+const INTEGRITY = "dependency-integrity-mismatch";
+const UNAVAILABLE = "dependency-unavailable";
+const MISCONFIGURED = "dependency-store-misconfigured";
+
+/** Rejects with the registered error of this slug, whose message includes the text. */
+async function assertRejectsWith(
+  fn: () => Promise<unknown>,
+  slug: string,
+  includes?: string,
+): Promise<void> {
+  const error = await assertRejects(fn, VeryfrontError, includes) as VeryfrontError;
+  assertEquals(error.slug, slug);
+}
+
+function assertThrowsWith(fn: () => unknown, slug: string, includes?: string): void {
+  const error = assertThrows(fn, VeryfrontError, includes) as VeryfrontError;
+  assertEquals(error.slug, slug);
+}
 
 const SETTINGS = {
   endpoint: "https://objects.example.test",
@@ -240,9 +253,9 @@ describe("object store dependency backend", () => {
     fake.mode = "ignores-condition";
     const store = backend(fake);
 
-    await assertRejects(
+    await assertRejectsWith(
       () => store.putIfAbsent("blob:abc", CODE),
-      DependencyUnavailableError,
+      UNAVAILABLE,
       "does not enforce conditional writes",
     );
     assertEquals(fake.objects.has("blob/abc"), false);
@@ -252,9 +265,9 @@ describe("object store dependency backend", () => {
     const fake = new FakeObjectStore();
     fake.mode = "hang";
 
-    await assertRejects(
+    await assertRejectsWith(
       () => backend(fake, 20).get("blob:abc"),
-      DependencyUnavailableError,
+      UNAVAILABLE,
       "did not answer within 20 ms",
     );
   });
@@ -262,9 +275,9 @@ describe("object store dependency backend", () => {
   it("reports an unreachable object store and an unexpected status", async () => {
     const fake = new FakeObjectStore();
     fake.mode = "down";
-    await assertRejects(
+    await assertRejectsWith(
       () => backend(fake).get("blob:abc"),
-      DependencyUnavailableError,
+      UNAVAILABLE,
       "could not be reached",
     );
 
@@ -274,7 +287,7 @@ describe("object store dependency backend", () => {
       maxBytes: 1024,
       fetch: new FakeObjectStore().fetch,
     });
-    await assertRejects(() => denied.get("blob:abc"), DependencyUnavailableError, "status 403");
+    await assertRejectsWith(() => denied.get("blob:abc"), UNAVAILABLE, "status 403");
   });
 
   it("refuses a key that is not a store key", async () => {
@@ -312,7 +325,7 @@ describe("DependencyStore on an object store", () => {
     fake.objects.set(`blob/${first.sha256}`, `${CODE}globalThis.tampered = true;`);
     const later = source(CODE);
 
-    await assertRejects(() => server(fake, later).load(EXACT), DependencyIntegrityError);
+    await assertRejectsWith(() => server(fake, later).load(EXACT), INTEGRITY);
     assertEquals(later.builds, 0);
   });
 
@@ -324,9 +337,9 @@ describe("DependencyStore on an object store", () => {
     const restarted = source(CODE);
 
     assertEquals((await server(fake, restarted, local).load(EXACT)).code, CODE);
-    await assertRejects(
+    await assertRejectsWith(
       () => server(fake, restarted, local).load({ ...EXACT, name: "never-loaded" }),
-      DependencyUnavailableError,
+      UNAVAILABLE,
       "could not be reached",
     );
     assertEquals(restarted.builds, 0);
@@ -358,20 +371,20 @@ describe("object store settings", () => {
     const withValue = (name: string, value: string) => (key: string) =>
       key === name ? value : complete[key];
 
-    assertThrows(
+    assertThrowsWith(
       () => readObjectStoreSettings(without(OBJECT_STORE_ENV.secretAccessKey)),
-      ObjectStoreConfigurationError,
+      MISCONFIGURED,
       OBJECT_STORE_ENV.secretAccessKey,
     );
     for (const endpoint of ["http://objects.example.test", "https://objects.example.test/x", "x"]) {
-      assertThrows(
+      assertThrowsWith(
         () => readObjectStoreSettings(withValue(OBJECT_STORE_ENV.endpoint, endpoint)),
-        ObjectStoreConfigurationError,
+        MISCONFIGURED,
       );
     }
-    assertThrows(
+    assertThrowsWith(
       () => readObjectStoreSettings(withValue(OBJECT_STORE_ENV.bucket, "a/../b")),
-      ObjectStoreConfigurationError,
+      MISCONFIGURED,
     );
   });
 });

@@ -32,6 +32,9 @@ import type {
   DependencyStore,
 } from "#veryfront/transforms/dependency-store/index.ts";
 import { isAllowedRemoteHost } from "./http-validator.ts";
+import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
+import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
 import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
@@ -40,6 +43,14 @@ import {
 const DEPENDENCY_NAMESPACE = "vf-dependency-store";
 const HTTP_URL_NAMESPACE = "http-url";
 const ESM_SH_URL = /^https?:\/\/esm\.sh\//i;
+/** The bundler writes a stored module's exports as one closing list. */
+const CLOSING_EXPORT_LIST = /export\s*\{([^}]*)\}\s*;?\s*$/;
+
+function hasDefaultExport(code: string): boolean {
+  const names = CLOSING_EXPORT_LIST.exec(code)?.[1] ?? "";
+  return /(?:^|[\s,])(?:as\s+)?default\s*(?:,|$)/.test(names);
+}
+
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const NPM_PACKAGE_NAME = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/i;
 /** A declared version the registry can resolve: not a path, URL or workspace link. */
@@ -81,19 +92,31 @@ export interface DependencyStorePluginOptions {
   /** Every dependency `package.json` declares, with its declared version. */
   declaredDependencies: ReadonlyMap<string, string>;
   allowedHosts: string[];
+  /** The project's import lockfile, whose pinned versions the store honours. */
+  lockfile?: LockfileManager;
 }
 
 export function createDependencyStorePlugin(options: DependencyStorePluginOptions): Plugin {
-  const { store, projectDir, sourceSnapshot, declaredDependencies, allowedHosts } = options;
+  const { store, projectDir, sourceSnapshot, declaredDependencies, allowedHosts, lockfile } =
+    options;
   const entries = new Map<string, DependencyEntry>();
   const installed = new Map<string, Promise<boolean>>();
   /** Remote URLs this plugin answered from the store. */
   const storedUrls = new Set<string>();
 
+  // The bundler runs these callbacks outside the request that started the
+  // build. Project reads need that request's context to reach the project.
+  const readInstalled = wrapWithCurrentContext((name: string) =>
+    isPackageInstalled(sourceSnapshot, projectDir, name)
+  );
+  const readLocked = wrapWithCurrentContext((url: string) =>
+    lockfile ? getLockfileEntryForBuild(lockfile, url) : Promise.resolve(null)
+  );
+
   function isInstalled(name: string): Promise<boolean> {
     let present = installed.get(name);
     if (!present) {
-      present = isPackageInstalled(sourceSnapshot, projectDir, name);
+      present = readInstalled(name);
       installed.set(name, present);
     }
     return present;
@@ -124,14 +147,28 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     };
   }
 
-  function requestForUrl(url: string): DependencyRequest | null {
+  /**
+   * The store request for an esm.sh URL, or null to leave it to the remote
+   * import plugin. A URL the project's lockfile pins links at the pinned
+   * version; a lockfile entry that does not name this package is left alone.
+   */
+  async function requestForUrl(url: string): Promise<DependencyRequest | null> {
     const parsed = parseEsmShUrl(url);
     if (parsed === null || !NPM_PACKAGE_NAME.test(parsed.packageName)) return null;
     // A host the project does not allow is rejected by the remote import plugin.
     if (!isAllowedRemoteHost(new URL(url), allowedHosts)) return null;
+    let version = parsed.version;
+    const locked = await readLocked(url);
+    if (locked) {
+      const pinned = parseEsmShUrl(locked.resolved);
+      if (pinned?.packageName !== parsed.packageName || !isExactVersion(pinned.version)) {
+        return null;
+      }
+      version = pinned.version;
+    }
     return {
       name: parsed.packageName,
-      version: parsed.version,
+      version,
       subpath: parsed.subpath,
       query: canonicalQuery(parsed.search),
     };
@@ -163,7 +200,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           // Any other remote module's imports belong to the remote import plugin.
           if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
           const request = ESM_SH_URL.test(args.path)
-            ? requestForUrl(args.path)
+            ? await requestForUrl(args.path)
             : await requestForSpecifier(args.path);
           return request === null ? undefined : await link(request);
         } catch (error) {
@@ -172,13 +209,19 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       });
 
       // An import map can send a specifier straight to the remote namespace.
+      // It answers with a re-export of the stored module, so a mapped import
+      // and a direct import of the same package share one module instance.
       build.onLoad({ filter: ESM_SH_URL, namespace: HTTP_URL_NAMESPACE }, async (args) => {
         try {
-          const request = requestForUrl(args.path);
+          const request = await requestForUrl(args.path);
           if (request === null) return undefined;
           const entry = await store.load(request);
           storedUrls.add(args.path);
-          return { contents: entry.code, loader: "js", resolveDir: projectDir };
+          const target = JSON.stringify(args.path);
+          const contents = hasDefaultExport(entry.code)
+            ? `export * from ${target};\nexport { default } from ${target};\n`
+            : `export * from ${target};\n`;
+          return { contents, loader: "js", resolveDir: projectDir };
         } catch (error) {
           return failure(error);
         }

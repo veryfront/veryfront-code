@@ -2,18 +2,32 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { computeHash } from "#veryfront/utils";
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
-  DependencyIntegrityError,
   type DependencySource,
   DependencyStore,
   type DependencyStoreBackend,
-  DependencyUnavailableError,
+  dependencyUnavailableError,
 } from "./store.ts";
 import {
   createEsmShDependencySource,
   dependencyEntryUrl,
   type RegistryResponse,
 } from "./esm-sh-source.ts";
+
+const INTEGRITY = "dependency-integrity-mismatch";
+const UNAVAILABLE = "dependency-unavailable";
+
+/** Rejects with the registered error of this slug, whose message includes the text. */
+async function assertRejectsWith(
+  fn: () => Promise<unknown>,
+  slug: string,
+  includes?: string,
+): Promise<VeryfrontError> {
+  const error = await assertRejects(fn, VeryfrontError, includes) as VeryfrontError;
+  assertEquals(error.slug, slug);
+  return error;
+}
 
 const EXACT = { name: "left-pad", version: "1.3.0", subpath: "", query: "" };
 const RANGE = { ...EXACT, version: "^1.0.0" };
@@ -183,9 +197,9 @@ describe("DependencyStore", () => {
     shared.values.set(`blob:${first.sha256}`, `${CODE}globalThis.tampered = true;`);
     const later = fakeSource();
 
-    const error = await assertRejects(
+    const error = await assertRejectsWith(
       () => server(later, shared).load(EXACT),
-      DependencyIntegrityError,
+      INTEGRITY,
     );
 
     assertStringIncludes((error as Error).message, `expected sha256-${first.sha256}`);
@@ -221,11 +235,11 @@ describe("DependencyStore", () => {
       build: () =>
         available
           ? Promise.resolve(CODE)
-          : Promise.reject(new DependencyUnavailableError("build source is unreachable")),
+          : Promise.reject(dependencyUnavailableError("build source is unreachable")),
     };
     const store = server(source, shared);
 
-    await assertRejects(() => store.load(EXACT), DependencyUnavailableError, "unreachable");
+    await assertRejectsWith(() => store.load(EXACT), UNAVAILABLE, "unreachable");
     assertEquals(shared.values.size, 0);
     available = true;
 
@@ -236,7 +250,7 @@ describe("DependencyStore", () => {
     const shared = new MapBackend();
     const store = server(fakeSource(), shared, { maxEntryBytes: 16 });
 
-    await assertRejects(() => store.load(EXACT), DependencyUnavailableError, "16-byte limit");
+    await assertRejectsWith(() => store.load(EXACT), UNAVAILABLE, "16-byte limit");
     assertEquals(shared.values.size, 0);
   });
 });
@@ -322,15 +336,15 @@ describe("esm.sh dependency source", () => {
       fetch: () => Promise.resolve({ status: 503, buildPath: null, text: "" }),
     });
 
-    await assertRejects(
+    await assertRejectsWith(
       () => unreachable.build(EXACT),
-      DependencyUnavailableError,
+      UNAVAILABLE,
       "left-pad@1.3.0 is not in the dependency store and its build source is unreachable",
     );
-    await assertRejects(() => failing.build(EXACT), DependencyUnavailableError, "answered 503");
-    await assertRejects(
+    await assertRejectsWith(() => failing.build(EXACT), UNAVAILABLE, "answered 503");
+    await assertRejectsWith(
       () => createEsmShDependencySource(registry({})).resolveVersion(EXACT),
-      DependencyUnavailableError,
+      UNAVAILABLE,
       "was not found (404)",
     );
   });
