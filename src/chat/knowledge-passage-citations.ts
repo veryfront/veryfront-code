@@ -279,6 +279,14 @@ function isTableLine(line: string): boolean {
   return line.trimStart().startsWith("|");
 }
 
+/**
+ * Whether a line is indented as a Markdown code block: four spaces or a tab. Indented
+ * prose inside a list reads the same; it loses its marker rather than risk one in code.
+ */
+function isIndentedCodeLine(line: string): boolean {
+  return /^(?: {4}| {0,3}\t)/u.test(line);
+}
+
 function hasOpenCodeSpan(text: string): boolean {
   return (text.split("`").length - 1) % 2 === 1;
 }
@@ -297,7 +305,7 @@ function newTextState(ids: TextIds): TextState {
 /** Whether text ending here sits outside code and tables, so a marker may follow it. */
 function isCitableText(state: TextState, sentence: string): boolean {
   return !state.inFence && !state.inCodeSpan && !isTableLine(state.line) &&
-    !hasOpenCodeSpan(sentence);
+    !isIndentedCodeLine(state.line) && !hasOpenCodeSpan(sentence);
 }
 
 /** Whether a line end closes a sentence that may carry a marker. */

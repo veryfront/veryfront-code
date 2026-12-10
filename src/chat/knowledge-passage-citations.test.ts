@@ -163,6 +163,21 @@ describe("chat/knowledge-passage-citations", () => {
     assertEquals(sourcesOf(events), []);
   });
 
+  it("never puts a marker inside an indented code block", () => {
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
+    for (
+      const text of [
+        `Here:\n\n    {"message":"${quoted}"}\n\nDone.`,
+        `Here:\n\n\t${quoted} Then more.\n\nDone.`,
+        `Here:\n\n    ${quoted}`,
+      ]
+    ) {
+      const events = run([searchOutput(), ...answer(...text.split(/(?= )/u))]);
+      assertEquals(textOf(events), text);
+      assertEquals(sourcesOf(events), []);
+    }
+  });
+
   it("keeps every quoted sentence when a later sentence reuses a citation", () => {
     const text = "First choose the desired account from this list. Then select the blue " +
       "button to confirm your choice.";
