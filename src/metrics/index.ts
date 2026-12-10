@@ -104,6 +104,8 @@ const directScopeSeries = new Map<string, Set<string>>();
 // Any recent token of the project will do, so it is kept per scope rather than per
 // target: a rotated token must not restart the cumulative totals kept per target.
 const directScopeProjectTokens = new Map<string, string>();
+const warnedReservedMetricNames = new Set<string>();
+let warnedReservedMetricNameCount = 0;
 let directFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 const DIRECT_FLUSH_DELAY_MS = 1_000;
@@ -121,6 +123,12 @@ const DIRECT_MAX_ATTRIBUTE_VALUE_LENGTH = 256;
 const DIRECT_MAX_SERIES_PER_SCOPE = 500;
 const DIRECT_METRIC_NAME = /^[A-Za-z_][A-Za-z0-9_.:]{0,127}$/;
 const DIRECT_LABEL_KEY = /^[A-Za-z_][A-Za-z0-9_.]{0,127}$/;
+/**
+ * Metric names the platform keeps for its own series. The tenant OTLP proxy
+ * drops a project's sample with such a name, except `vf_eval_` for eval runners.
+ */
+export const RESERVED_PLATFORM_METRIC_NAME = /^(ai_gateway_|vf_(?!eval_))/;
+const RESERVED_NAME_WARNING_LIMIT = 100;
 // Prometheus treats a series as stale after five minutes without a sample, so
 // a cumulative point after a longer gap is restated next to its previous total.
 const DIRECT_RESTATE_AFTER_NS = 5n * 60n * 1_000_000_000n;
@@ -1260,12 +1268,34 @@ function enqueueDirectMetric(
   scheduleDirectFlush();
 }
 
+// A project's sample under a platform name would be dropped by the tenant proxy
+// with a 200, so drop it here and say why once per name. Platform code that
+// records outside any project scope keeps these names.
+function isReservedProjectMetric(name: string): boolean {
+  if (!apply(regExpTest, RESERVED_PLATFORM_METRIC_NAME, [name])) return false;
+  if (!(resolveDirectMetricsTarget()?.tenantScoped || hasTenantMetricsScope())) return false;
+  if (
+    !apply(setHas, warnedReservedMetricNames, [name]) &&
+    warnedReservedMetricNameCount < RESERVED_NAME_WARNING_LIMIT
+  ) {
+    apply(setAdd, warnedReservedMetricNames, [name]);
+    warnedReservedMetricNameCount++;
+    serverLogger.warn(
+      "metrics: names starting with vf_ or ai_gateway_ are reserved for platform metrics; " +
+        "this metric is not exported. Rename it without the prefix (vf_eval_ is allowed).",
+      { metric: name },
+    );
+  }
+  return true;
+}
+
 export function counter(
   name: string,
   value = 1,
   attributes?: MetricAttributes,
   options?: MetricInstrumentOptions,
 ): void {
+  if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() === null) {
     getCounter(name, options)?.add(value, normalizedAttributes);
@@ -1280,6 +1310,7 @@ export function histogram(
   attributes?: MetricAttributes,
   options?: MetricInstrumentOptions,
 ): void {
+  if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() === null) {
     getHistogram(name, options)?.record(value, normalizedAttributes);
@@ -1294,6 +1325,7 @@ export function gauge(
   attributes?: MetricAttributes,
   options?: MetricInstrumentOptions,
 ): void {
+  if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() !== null) {
     enqueueDirectMetric("gauge", name, value, normalizedAttributes);
@@ -1336,6 +1368,8 @@ export const metrics = {
     directHistogramTotals.clear();
     directScopeSeries.clear();
     directScopeProjectTokens.clear();
+    warnedReservedMetricNames.clear();
+    warnedReservedMetricNameCount = 0;
     apply(mapClear, directTargetExportTails, []);
     internedTargets.length = 0;
     nextInternedTargetId = 0;

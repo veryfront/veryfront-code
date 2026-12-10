@@ -471,7 +471,7 @@ describe("BaseHandler.withProxyContext", () => {
     });
 
     await handler.testWithProxyContext(ctx, async () => {
-      metrics.counter("vf_proxy_context_total", 1, {
+      metrics.counter("proxy_context_total", 1, {
         project_id: "spoofed-project",
         source: "test",
       });
@@ -496,7 +496,7 @@ describe("BaseHandler.withProxyContext", () => {
 
     assertEquals(counterCalls, [
       {
-        name: "vf_proxy_context_total",
+        name: "proxy_context_total",
         value: 1,
         attributes: {
           project_id: "project-123",

@@ -935,7 +935,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "workflow.run_id",
       "quantile_over_time(duration, .95)",
       "setActiveSpanAttributes",
-      "vf_work_item_total",
+      "work_item_total",
       "Langfuse",
     ],
     verificationHeading: "## Verify the dashboard",

@@ -80,7 +80,7 @@ import { metrics } from "veryfront/metrics";
 
 export function recordOutcome(outcome: "accepted" | "review") {
   setActiveSpanAttributes({ "app.outcome": outcome });
-  metrics.counter("vf_work_item_total", 1, { outcome });
+  metrics.counter("work_item_total", 1, { outcome });
 }
 ```
 
