@@ -394,17 +394,8 @@ export class KnowledgePassageCitations {
       const atLineEnd = char === "\n";
       if (atLineEnd || (isSpace && state.afterTerminator)) {
         const segment = delta.slice(segmentStart, index);
-        const sentence = state.sentence + segment;
-        const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state, sentence);
-        const marker = canCite ? this.#cite(sentence) : "";
-        output += segment + marker;
+        output += segment + this.#endSegment(state, state.sentence + segment, char);
         segmentStart = index;
-        // A soft line break inside an unfinished prose sentence does not end it.
-        const softBreak = atLineEnd && canCite && marker === "" && !state.afterTerminator &&
-          state.line.trim().length > 0;
-        state.sentence = softBreak ? sentence : "";
-        state.afterTerminator = false;
-        state.line = atLineEnd ? "" : state.line + char;
         continue;
       }
       state.line = (state.line + char).slice(-MAX_PENDING_TEXT_LENGTH);
@@ -413,6 +404,20 @@ export class KnowledgePassageCitations {
     const rest = delta.slice(segmentStart);
     state.sentence = (state.sentence + rest).slice(-MAX_PENDING_TEXT_LENGTH);
     return output + rest;
+  }
+
+  /** Ends a segment at a line break or after a sentence terminator; returns its marker. */
+  #endSegment(state: TextState, sentence: string, char: string): string {
+    const atLineEnd = char === "\n";
+    const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state, sentence);
+    const marker = canCite ? this.#cite(sentence) : "";
+    // A soft line break inside an unfinished prose sentence does not end it.
+    const softBreak = atLineEnd && canCite && marker === "" && !state.afterTerminator &&
+      state.line.trim().length > 0;
+    state.sentence = softBreak ? sentence : "";
+    state.afterTerminator = false;
+    state.line = atLineEnd ? "" : state.line + char;
+    return marker;
   }
 
   /** The marker for a finished sentence; records each quoted passage for its source. */
