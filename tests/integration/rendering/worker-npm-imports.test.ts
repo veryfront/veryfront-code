@@ -1,0 +1,336 @@
+import "#veryfront/schemas/_test-setup.ts";
+/**
+ * npm imports in worker builds.
+ *
+ * A project worker imports its module from source the host prepared, with no
+ * network and no module loading of its own, so every dependency has to be
+ * linked into that source. Each case here imports a package by one specifier
+ * form and calls it inside the worker, once from a page's `getServerData` and
+ * once from an API route.
+ *
+ * The package registry is stubbed. The stubbed package reads a property by a
+ * computed key, as ordinary published packages do, which the static
+ * dynamic-code check rejects in a project's own source.
+ *
+ * @module tests/integration/rendering/worker-npm-imports
+ */
+
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { join } from "#veryfront/compat/path";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
+import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { __setDependencyStoreForTests } from "#veryfront/transforms/dependency-store/index.ts";
+import { DEFAULT_REACT_VERSION } from "#veryfront/transforms/import-rewriter/url-builder.ts";
+import { executeAppRoute } from "#veryfront/routing/api/route-executor.ts";
+import {
+  RenderPipeline,
+  type RenderPipelineConfig,
+} from "#veryfront/rendering/orchestrator/pipeline.ts";
+
+function it(name: string, fn: () => void | Promise<void>): void {
+  // Project workers are Deno Workers.
+  bddIt(name, { ignore: !isDeno }, fn);
+}
+
+const ISOLATION_FLAGS = ["WORKER_ISOLATION_ENABLED", "WORKER_ISOLATION_DATA"] as const;
+const PACKAGE = "remark-gfm";
+const VERSION = "4.0.1";
+
+/** What the registry serves for the package: a computed read, then a marker. */
+const PACKAGE_BUNDLE = `
+const table = { marker: "${PACKAGE}@${VERSION}" };
+function read(record, key) { return record[key]; }
+export default function remarkGfm() { return read(table, "marker"); }
+`;
+
+interface Registry {
+  readonly fetch: typeof globalThis.fetch;
+  readonly requests: string[];
+}
+
+/**
+ * A stand-in for the package registry. Each package has an entry module and
+ * the bundle that entry names, as esm.sh serves them.
+ */
+function createRegistry(
+  bundles: Record<string, string> = { [`${PACKAGE}@${VERSION}`]: PACKAGE_BUNDLE },
+  options: { reachable?: () => boolean } = {},
+): Registry {
+  const requests: string[] = [];
+  const fetch = ((input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    requests.push(url.href);
+    if (options.reachable?.() === false) return Promise.reject(new TypeError("network down"));
+    const pathname = decodeURIComponent(url.pathname);
+    const id = Object.keys(bundles).find((candidate) => {
+      const name = candidate.slice(0, candidate.lastIndexOf("@"));
+      return pathname === `/${name}` || pathname.startsWith(`/${name}@`);
+    });
+    if (url.hostname !== "esm.sh" || id === undefined) {
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    }
+    const headers = { "content-type": "application/javascript; charset=utf-8" };
+    if (pathname.endsWith(".mjs")) {
+      return Promise.resolve(new Response(bundles[id], { headers }));
+    }
+    const bundlePath = `/${id}/node/bundle.mjs`;
+    return Promise.resolve(
+      new Response(
+        `/* esm.sh - ${id} */\nexport * from "${bundlePath}";\n` +
+          (bundles[id]!.includes("export default")
+            ? `export { default } from "${bundlePath}";\n`
+            : ""),
+        { headers: { ...headers, "x-esm-path": bundlePath } },
+      ),
+    );
+  }) as typeof globalThis.fetch;
+  return { fetch, requests };
+}
+
+interface ImportForm {
+  readonly name: string;
+  readonly specifier: string;
+  readonly files?: Record<string, string>;
+}
+
+const IMPORT_FORMS: readonly ImportForm[] = [
+  { name: "an inline version", specifier: `${PACKAGE}@${VERSION}` },
+  { name: "a bare name the project does not declare", specifier: PACKAGE },
+  {
+    name: "a name declared in package.json with no node_modules",
+    specifier: PACKAGE,
+    files: {
+      "package.json": JSON.stringify({ dependencies: { [PACKAGE]: `^${VERSION}` } }),
+    },
+  },
+  { name: "an npm: specifier", specifier: `npm:${PACKAGE}@${VERSION}` },
+  { name: "an esm.sh URL", specifier: `https://esm.sh/${PACKAGE}@${VERSION}` },
+  {
+    name: "an import map entry for an esm.sh URL",
+    specifier: "gfm",
+    files: {
+      "deno.json": JSON.stringify({
+        imports: { gfm: `https://esm.sh/${PACKAGE}@${VERSION}` },
+      }),
+    },
+  },
+];
+
+async function writeProject(files: Record<string, string>): Promise<string> {
+  const projectDir = await Deno.realPath(await makeTempDir({ prefix: "worker-npm-imports-" }));
+  for (const [relative, source] of Object.entries(files)) {
+    const path = join(projectDir, relative);
+    await Deno.mkdir(join(path, ".."), { recursive: true });
+    await Deno.writeTextFile(path, source);
+  }
+  return projectDir;
+}
+
+function createPipeline(projectDir: string): RenderPipeline {
+  const config: RenderPipelineConfig = {
+    pageResolver: {} as RenderPipelineConfig["pageResolver"],
+    cacheCoordinator: {} as RenderPipelineConfig["cacheCoordinator"],
+    pageRenderer: {} as RenderPipelineConfig["pageRenderer"],
+    layoutOrchestrator: {} as RenderPipelineConfig["layoutOrchestrator"],
+    ssrOrchestrator: {} as RenderPipelineConfig["ssrOrchestrator"],
+    adapter: denoAdapter,
+    mode: "production",
+    projectDir,
+    projectId: "project-a",
+    isLocalProject: true,
+  };
+  return new RenderPipeline(config);
+}
+
+function resolvePageData(projectDir: string): Promise<{ pageProps: Record<string, unknown> }> {
+  const url = new URL("http://localhost/");
+  return runWithExactSourceIntegrationPolicy(
+    { schemaVersion: 1, mode: "unrestricted" },
+    () =>
+      // deno-lint-ignore no-explicit-any
+      (createPipeline(projectDir) as any).resolveDataFetching(
+        "",
+        join(projectDir, "pages", "index.tsx"),
+        [],
+        { url, request: new Request(url), dependencyPinningCacheKey: "off" },
+      ),
+  );
+}
+
+async function callRoute(projectDir: string): Promise<Response> {
+  const modulePath = join(projectDir, "pages", "api", "dep.ts");
+  const prepared = await prepareHandlerModule({
+    projectDir,
+    modulePath,
+    adapter: denoAdapter,
+    config: undefined,
+  });
+  return await runWithExactSourceIntegrationPolicy(
+    normalizeSourceIntegrationPolicy({ allow: {} }),
+    () =>
+      executeAppRoute(
+        {},
+        new Request("http://localhost/api/dep"),
+        { route: { pattern: "/api/dep", page: modulePath }, params: {} },
+        "/api/dep",
+        denoAdapter,
+        {
+          modulePath,
+          projectDir,
+          isLocalProject: false,
+          preparedModule: prepared,
+          executionScopeId: `worker-npm-imports-${crypto.randomUUID()}`,
+        },
+      ),
+  );
+}
+
+function pageSource(specifier: string): string {
+  return `import remarkGfm from ${JSON.stringify(specifier)};
+export function getServerData() {
+  return { props: { marker: remarkGfm() } };
+}
+export default function Page() {
+  return <main>page</main>;
+}
+`;
+}
+
+function routeSource(specifier: string): string {
+  return `import remarkGfm from ${JSON.stringify(specifier)};
+export function GET() {
+  return new Response(remarkGfm());
+}
+`;
+}
+
+describe("npm imports in worker builds", () => {
+  afterEach(async () => {
+    for (const name of ISOLATION_FLAGS) Deno.env.delete(name);
+    await __resetPoolForTests();
+    __setDependencyStoreForTests();
+  });
+
+  for (const form of IMPORT_FORMS) {
+    it(`getServerData calls a package imported by ${form.name}`, async () => {
+      Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
+      Deno.env.set("WORKER_ISOLATION_DATA", "1");
+      await __resetPoolForTests();
+      const projectDir = await writeProject({
+        ...form.files,
+        "pages/index.tsx": pageSource(form.specifier),
+      });
+
+      const resolution = await withMockFetch(
+        createRegistry().fetch,
+        () => resolvePageData(projectDir),
+      );
+
+      assertEquals(resolution.pageProps, { marker: `${PACKAGE}@${VERSION}` });
+    });
+
+    it(`an API route calls a package imported by ${form.name}`, async () => {
+      await __resetPoolForTests();
+      const projectDir = await writeProject({
+        ...form.files,
+        "pages/api/dep.ts": routeSource(form.specifier),
+      });
+
+      const response = await withMockFetch(createRegistry().fetch, () => callRoute(projectDir));
+
+      assertEquals(await response.text(), `${PACKAGE}@${VERSION}`);
+      assertEquals(response.status, 200);
+    });
+  }
+
+  it("keeps the dynamic-code check on the project's own source", async () => {
+    await __resetPoolForTests();
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import remarkGfm from "${PACKAGE}@${VERSION}";
+const table = { marker: "own" };
+function read(record: Record<string, string>, key: string) { return record[key]; }
+export function GET() {
+  return new Response(remarkGfm() + read(table, "marker"));
+}
+`,
+    });
+
+    await assertRejects(
+      () => withMockFetch(createRegistry().fetch, () => callRoute(projectDir)),
+      Error,
+      "dynamic code generation",
+    );
+  });
+
+  it("fetches a dependency once for every project that imports it", async () => {
+    await __resetPoolForTests();
+    const first = createRegistry();
+    const second = createRegistry();
+    const source = { "pages/api/dep.ts": routeSource(`${PACKAGE}@${VERSION}`) };
+
+    await withMockFetch(first.fetch, async () => callRoute(await writeProject(source)));
+    const response = await withMockFetch(
+      second.fetch,
+      async () => callRoute(await writeProject(source)),
+    );
+
+    assertEquals(first.requests.length, 2, "the entry module and the bundle it names");
+    assertEquals(second.requests, []);
+    assertEquals(await response.text(), `${PACKAGE}@${VERSION}`);
+  });
+
+  it("fails the build when the registry is unreachable on first use, then recovers", async () => {
+    await __resetPoolForTests();
+    let reachable = false;
+    const registry = createRegistry(undefined, { reachable: () => reachable });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": routeSource(`${PACKAGE}@${VERSION}`),
+    });
+
+    await withMockFetch(registry.fetch, async () => {
+      await assertRejects(
+        () => callRoute(projectDir),
+        Error,
+        `Dependency ${PACKAGE}@${VERSION} is not in the dependency store and its build source is unreachable`,
+      );
+      reachable = true;
+      assertEquals(await (await callRoute(projectDir)).text(), `${PACKAGE}@${VERSION}`);
+    });
+  });
+
+  it("links every dependency of a route to one React", async () => {
+    await __resetPoolForTests();
+    const usesReact = (name: string) =>
+      `import { identity } from "react";\nexport const ${name} = identity;\n`;
+    const registry = createRegistry({
+      "uses-react-a@1.0.0": usesReact("a"),
+      "uses-react-b@2.0.0": usesReact("b"),
+      [`react@${DEFAULT_REACT_VERSION}`]: `export const identity = { react: true };\n`,
+    });
+    const projectDir = await writeProject({
+      "pages/api/dep.ts": `import { a } from "uses-react-a@1.0.0";
+import { b } from "uses-react-b@2.0.0";
+import { identity } from "react";
+export function GET() {
+  return new Response(String(a === b && b === identity && identity.react));
+}
+`,
+    });
+
+    const response = await withMockFetch(registry.fetch, () => callRoute(projectDir));
+
+    assertEquals(await response.text(), "true");
+    assertEquals(
+      registry.requests.filter((url) => url.includes("/react@")).length,
+      2,
+      "React is fetched once: its entry module and its bundle",
+    );
+  });
+});

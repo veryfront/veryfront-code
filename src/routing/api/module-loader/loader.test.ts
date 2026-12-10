@@ -1709,6 +1709,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       join(tmpDir, "package.json"),
       JSON.stringify({ dependencies: { "worker-package": "1.0.0" } }),
     );
+    // Installed, so the import stays external: a declared package that is not
+    // installed links from the dependency store instead.
+    await fs.mkdir(join(tmpDir, "node_modules", "worker-package"), { recursive: true });
+    await fs.writeTextFile(
+      join(tmpDir, "node_modules", "worker-package", "package.json"),
+      JSON.stringify({ name: "worker-package", version: "1.0.0", main: "index.js" }),
+    );
     const modulePath = join(tmpDir, "handler.ts");
     await fs.writeTextFile(
       modulePath,
