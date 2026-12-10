@@ -55,6 +55,10 @@ export interface ChatSourceDocumentPart {
   title: string;
   mediaType?: string;
   filename?: string;
+  /** Page of the cited passage, for a paged document. */
+  page?: number;
+  /** The cited passage, trimmed to whole sentences. */
+  passage?: string;
 }
 
 /** State for chat tool. */
@@ -318,6 +322,8 @@ export type ChatStreamEvent =
     mediaType: string;
     title: string;
     filename?: string;
+    page?: number;
+    passage?: string;
   }
   | {
     type: "file";
@@ -445,6 +451,8 @@ export type ChatUiMessageChunk<TMessageMetadata = ChatMessageMetadata> =
     mediaType: string;
     title: string;
     filename?: string;
+    page?: number;
+    passage?: string;
   }
   | {
     type: "file";

@@ -202,6 +202,8 @@ export const getExecutorDataEventSchema = defineSchema((v) => {
       title: v.string(),
       mediaType: v.string(),
       filename: v.string().optional(),
+      page: v.number().int().min(1).optional(),
+      passage: v.string().max(2_000).optional(),
     }).strict(),
     v.object({
       type: v.literal("file"),

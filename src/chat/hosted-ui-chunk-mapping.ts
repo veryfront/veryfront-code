@@ -25,6 +25,8 @@ export type HostedStreamSourcePart =
     mediaType: string;
     title?: string;
     filename?: string;
+    page?: number;
+    passage?: string;
   };
 
 /** Public API contract for hosted stream part for UI chunk mapping. */
@@ -171,6 +173,8 @@ function mapHostedStreamSourceToUiChunks(
       mediaType: part.mediaType,
       title: part.title ?? part.filename ?? part.id,
       ...(part.filename ? { filename: part.filename } : {}),
+      ...(part.page === undefined ? {} : { page: part.page }),
+      ...(part.passage ? { passage: part.passage } : {}),
     },
   ];
 }

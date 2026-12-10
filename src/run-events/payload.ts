@@ -367,6 +367,9 @@ export const getDocumentCitedPayloadSchema = defineRunEventSchema((v) =>
     sourceId: requiredString(v),
     title: optionalString(v),
     filename: optionalString(v),
+    // The cited passage of a knowledge search result and the page it starts on.
+    page: v.number().int().min(1).optional(),
+    passage: v.string().min(1).max(2_000).optional(),
   })
 );
 

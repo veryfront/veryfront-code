@@ -1178,13 +1178,15 @@ function mapWireEventToChatEvents(
       // citation unrenderable: sourceId and mediaType are already validated
       // strings by the time a payload reaches this arm (isValidAgUiPayload's
       // DocumentCited case requires both), so this citation always renders.
-      const { sourceId, mediaType, title, filename } = wireEvent.payload;
+      const { sourceId, mediaType, title, filename, page, passage } = wireEvent.payload;
       return [{
         type: "source-document",
         sourceId,
         mediaType,
         title: typeof title === "string" ? title : sourceId,
         ...(typeof filename === "string" ? { filename } : {}),
+        ...(typeof page === "number" && Number.isInteger(page) && page >= 1 ? { page } : {}),
+        ...(typeof passage === "string" ? { passage } : {}),
       }];
     }
 

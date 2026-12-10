@@ -197,7 +197,9 @@ export function extractSourcesFromParts(parts: ChatMessagePart[]): Source[] {
     }
 
     if (part.type === "source-document") {
-      sources.push({ title: part.title });
+      sources.push(
+        part.passage ? { title: part.title, snippet: part.passage } : { title: part.title },
+      );
       continue;
     }
 

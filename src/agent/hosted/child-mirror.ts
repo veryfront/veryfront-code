@@ -133,6 +133,8 @@ export function toMirroredHostedStreamPart(
         mediaType: part.mediaType,
         title: part.title ?? part.filename ?? part.id,
         ...(part.filename ? { filename: part.filename } : {}),
+        ...(part.page === undefined ? {} : { page: part.page }),
+        ...(part.passage ? { passage: part.passage } : {}),
       };
 
     case "tool-call":

@@ -98,6 +98,8 @@ export const getMessagePartSchema = defineSchema((v) =>
       media_type: v.string(),
       title: v.string().optional(),
       filename: v.string().optional(),
+      page: v.number().int().min(1).optional(),
+      passage: v.string().optional(),
     }),
     v.object({ type: v.literal("step_start") }),
     v.object({
@@ -406,6 +408,8 @@ export function toConversationPartsFromUiMessage(message: ChatUiMessage): Messag
         media_type: part.mediaType,
         title: part.title,
         ...(part.filename ? { filename: part.filename } : {}),
+        ...(part.page !== undefined ? { page: part.page } : {}),
+        ...(part.passage ? { passage: part.passage } : {}),
       });
       continue;
     }
