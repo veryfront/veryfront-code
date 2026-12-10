@@ -224,6 +224,22 @@ describe("chat/knowledge-passage-citations", () => {
     }
   });
 
+  it("closes a code fence only in the container that opened it", () => {
+    const json =
+      '{"message":"He used a perpendicular side ladder, like those used in mounting a ship."}';
+    for (
+      const text of [
+        `Here:\n~~~markdown\n> ~~~\n${json}\n~~~\nDone.`,
+        `Here:\n~~~markdown\n- ~~~\n${json}\n~~~\nDone.`,
+        `Here:\n> ~~~\n> > ~~~\n> ${json}\n> ~~~\nDone.`,
+      ]
+    ) {
+      const events = run([searchOutput(), ...answer(...text.split(""))]);
+      assertEquals(textOf(events), text);
+      assertEquals(sourcesOf(events), []);
+    }
+  });
+
   it("still cites quoted prose in a blockquote or list", () => {
     const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
     for (const prefix of ["> ", "- ", "1. "]) {

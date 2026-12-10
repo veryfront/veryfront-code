@@ -72,8 +72,8 @@ type TextState = {
   sentence: string;
   line: string;
   afterTerminator: boolean;
-  /** The open code fence's delimiter, such as "```" or "~~~~"; only a run as long closes it. */
-  fence: string | null;
+  /** The open code fence: its delimiter, such as "~~~~", and its blockquote depth. */
+  fence: { delimiter: string; quoteDepth: number } | null;
   /** Backticks that opened the inline code span; kept across sentence ends and soft breaks. */
   codeSpan: number;
   /** Backticks just seen, settled once another character follows them. */
@@ -283,33 +283,46 @@ function withoutBlockquote(line: string): string {
   return line.replace(/^(?: {0,3}> ?)+/u, "");
 }
 
-/** A line without its blockquote and list item markers, such as "> - " or "1. ". */
-function withoutContainers(line: string): string {
+type FenceLine = {
+  delimiter: string;
+  rest: string;
+  /** Blockquote markers before the fence, as in "> > ~~~". */
+  quoteDepth: number;
+  /** The fence opens a list item, as in "- ~~~". */
+  listItem: boolean;
+};
+
+/** A code fence line with the containers it sits in, or null when the line is no fence. */
+function fenceLine(line: string): FenceLine | null {
   let rest = line;
+  let quoteDepth = 0;
+  let listItem = false;
   for (;;) {
-    const marker = BLOCKQUOTE_MARKER.exec(rest) ?? LIST_ITEM_MARKER.exec(rest);
-    if (!marker) return rest;
+    const quote = BLOCKQUOTE_MARKER.exec(rest);
+    const marker = quote ?? LIST_ITEM_MARKER.exec(rest);
+    if (!marker) break;
+    if (quote) quoteDepth += 1;
+    else listItem = true;
     rest = rest.slice(marker[0].length);
   }
-}
-
-/** The delimiter of a code fence line, or null when the line is no fence. */
-function fenceDelimiter(line: string): { delimiter: string; rest: string } | null {
-  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(withoutContainers(line));
-  return match ? { delimiter: match[1]!, rest: match[2]! } : null;
+  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(rest);
+  return match ? { delimiter: match[1]!, rest: match[2]!, quoteDepth, listItem } : null;
 }
 
 /** Open or close a code fence at a fence line; returns whether the line is one. */
 function trackFenceLine(state: TextState): boolean {
-  const fence = fenceDelimiter(state.line);
+  const fence = fenceLine(state.line);
   if (!fence) return false;
   if (state.fence === null) {
-    state.fence = fence.delimiter;
+    state.fence = { delimiter: fence.delimiter, quoteDepth: fence.quoteDepth };
     return true;
   }
-  // Only the opening character, at least as many times, and nothing after it closes.
-  const closes = fence.delimiter.startsWith(state.fence.charAt(0)) &&
-    fence.delimiter.length >= state.fence.length && fence.rest.trim().length === 0;
+  // Only a line in the opening fence's blockquote, with no new list item, carrying the
+  // opening character at least as many times and nothing after it closes the fence.
+  const open = state.fence;
+  const closes = fence.quoteDepth === open.quoteDepth && !fence.listItem &&
+    fence.delimiter.startsWith(open.delimiter.charAt(0)) &&
+    fence.delimiter.length >= open.delimiter.length && fence.rest.trim().length === 0;
   if (closes) state.fence = null;
   return true;
 }
