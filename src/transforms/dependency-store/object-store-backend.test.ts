@@ -10,7 +10,8 @@ import {
   readObjectStoreSettings,
 } from "./object-store-backend.ts";
 import { localCopyDirectory, objectStoreFromEnv } from "./index.ts";
-import { signRequest } from "./sigv4.ts";
+import { createHmac } from "node:crypto";
+import { __hmacSha256ForTests, signRequest } from "./sigv4.ts";
 import { type DependencySource, DependencyStore, type DependencyStoreBackend } from "./store.ts";
 
 const INTEGRITY = "dependency-integrity-mismatch";
@@ -175,6 +176,21 @@ function server(
 }
 
 describe("request signing", () => {
+  it("computes the same HMAC as the runtime at every block boundary", () => {
+    const lengths = [0, 1, 31, 32, 55, 56, 63, 64, 65, 119, 120, 128, 300];
+    for (const keyLength of lengths) {
+      for (const messageLength of lengths) {
+        const key = new Uint8Array(keyLength).map((_, index) => (index * 7 + keyLength) & 0xff);
+        const message = "m".repeat(messageLength - (messageLength > 0 ? 1 : 0)) +
+          (messageLength > 0 ? "\u00e9".slice(0, 1) : "");
+        const expected = createHmac("sha256", key).update(message, "utf8").digest("hex");
+        const actual = Array.from(__hmacSha256ForTests(key, message))
+          .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+        assertEquals(actual, expected, `key ${keyLength}, message ${messageLength}`);
+      }
+    }
+  });
+
   // The worked GET example from the signature version 4 documentation for S3.
   it("signs the documented example request", async () => {
     const signed = signRequest(
