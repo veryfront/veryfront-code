@@ -72,9 +72,14 @@ type TextState = {
   sentence: string;
   line: string;
   afterTerminator: boolean;
-  inFence: boolean;
-  /** An inline code span is open; kept across sentence ends and soft line breaks. */
-  inCodeSpan: boolean;
+  /** The open code fence's delimiter, such as "```" or "~~~~"; only a run as long closes it. */
+  fence: string | null;
+  /** Backticks that opened the inline code span; kept across sentence ends and soft breaks. */
+  codeSpan: number;
+  /** Backticks just seen, settled once another character follows them. */
+  backtickRun: number;
+  /** The sentence started inside an inline code span, so its words are code. */
+  sentenceInCode: boolean;
 };
 
 type Citation = { passage: SearchPassage; quoted: Set<number>; emitted: boolean };
@@ -270,9 +275,25 @@ export function trimCitedPassage(text: string, quotedWordIndexes: readonly numbe
   return clipToLength((leading ? ELLIPSIS : "") + body + (trailing ? ELLIPSIS : ""));
 }
 
-function isFenceLine(line: string): boolean {
-  const trimmed = line.trimStart();
-  return trimmed.startsWith("```") || trimmed.startsWith("~~~");
+/** The delimiter of a code fence line, or null when the line is no fence. */
+function fenceDelimiter(line: string): { delimiter: string; rest: string } | null {
+  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
+  return match ? { delimiter: match[1]!, rest: match[2]! } : null;
+}
+
+/** Open or close a code fence at a fence line; returns whether the line is one. */
+function trackFenceLine(state: TextState): boolean {
+  const fence = fenceDelimiter(state.line);
+  if (!fence) return false;
+  if (state.fence === null) {
+    state.fence = fence.delimiter;
+    return true;
+  }
+  // Only the opening character, at least as many times, and nothing after it closes.
+  const closes = fence.delimiter.startsWith(state.fence.charAt(0)) &&
+    fence.delimiter.length >= state.fence.length && fence.rest.trim().length === 0;
+  if (closes) state.fence = null;
+  return true;
 }
 
 function isTableLine(line: string): boolean {
@@ -287,45 +308,61 @@ function isIndentedCodeLine(line: string): boolean {
   return /^(?: {4}| {0,3}\t)/u.test(line);
 }
 
-function hasOpenCodeSpan(text: string): boolean {
-  return (text.split("`").length - 1) % 2 === 1;
-}
-
 function newTextState(ids: TextIds): TextState {
   return {
     ids,
     sentence: "",
     line: "",
     afterTerminator: false,
-    inFence: false,
-    inCodeSpan: false,
+    fence: null,
+    codeSpan: 0,
+    backtickRun: 0,
+    sentenceInCode: false,
   };
 }
 
-/** Whether text ending here sits outside code and tables, so a marker may follow it. */
-function isCitableText(state: TextState, sentence: string): boolean {
-  return !state.inFence && !state.inCodeSpan && !isTableLine(state.line) &&
-    !isIndentedCodeLine(state.line) && !hasOpenCodeSpan(sentence);
+/**
+ * Settle the backticks just seen: a run opens an inline code span, and only a run of
+ * the same length closes it.
+ */
+function settleBacktickRun(state: TextState): void {
+  const run = state.backtickRun;
+  if (run === 0) return;
+  state.backtickRun = 0;
+  if (state.fence !== null || isIndentedCodeLine(state.line)) return;
+  if (state.codeSpan === 0) state.codeSpan = run;
+  else if (state.codeSpan === run) state.codeSpan = 0;
+}
+
+/**
+ * Whether the sentence ending here holds prose outside code and tables, so a marker
+ * may follow it.
+ */
+function isCitableText(state: TextState): boolean {
+  settleBacktickRun(state);
+  return state.fence === null && state.codeSpan === 0 && !state.sentenceInCode &&
+    !isTableLine(state.line) && !isIndentedCodeLine(state.line);
 }
 
 /** Whether a line end closes a sentence that may carry a marker. */
 function lineEndCanCite(state: TextState): boolean {
-  if (isFenceLine(state.line)) {
-    state.inFence = !state.inFence;
-    state.inCodeSpan = false;
+  settleBacktickRun(state);
+  if (trackFenceLine(state)) {
+    state.codeSpan = 0;
     return false;
   }
   // A blank line ends the paragraph, and an inline code span cannot cross it.
-  if (state.line.trim().length === 0) state.inCodeSpan = false;
-  return isCitableText(state, state.sentence);
+  if (state.line.trim().length === 0) state.codeSpan = 0;
+  return isCitableText(state);
 }
 
-function sentenceEndCanCite(state: TextState, sentence: string): boolean {
-  return state.afterTerminator && isCitableText(state, sentence);
+function sentenceEndCanCite(state: TextState): boolean {
+  return state.afterTerminator && isCitableText(state);
 }
 
 function trackCharacter(state: TextState, char: string, isSpace: boolean): void {
-  if (char === "`" && !state.inFence) state.inCodeSpan = !state.inCodeSpan;
+  if (char === "`") state.backtickRun += 1;
+  else settleBacktickRun(state);
   if (SENTENCE_TERMINATORS.has(char)) {
     state.afterTerminator = true;
   } else if (!isSpace && !(state.afterTerminator && SENTENCE_CLOSERS.has(char))) {
@@ -414,7 +451,7 @@ export class KnowledgePassageCitations {
 
   /** The marker delta for the unfinished last sentence of a text block that ends. */
   #closingMarker(state: TextState): ChatStreamEvent[] {
-    const marker = isCitableText(state, state.sentence) ? this.#cite(state.sentence) : "";
+    const marker = isCitableText(state) ? this.#cite(state.sentence) : "";
     if (!marker) return [];
     const { id, messageId, contentId } = state.ids;
     return [{
@@ -455,12 +492,13 @@ export class KnowledgePassageCitations {
   /** Ends a segment at a line break or after a sentence terminator; returns its marker. */
   #endSegment(state: TextState, sentence: string, char: string): string {
     const atLineEnd = char === "\n";
-    const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state, sentence);
+    const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state);
     const marker = canCite ? this.#cite(sentence) : "";
     // A soft line break inside an unfinished prose sentence does not end it.
     const softBreak = atLineEnd && canCite && marker === "" && !state.afterTerminator &&
       state.line.trim().length > 0;
     state.sentence = softBreak ? sentence : "";
+    if (!softBreak) state.sentenceInCode = state.codeSpan > 0;
     state.afterTerminator = false;
     state.line = atLineEnd ? "" : state.line + char;
     return marker;

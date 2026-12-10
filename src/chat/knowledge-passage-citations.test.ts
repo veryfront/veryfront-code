@@ -163,6 +163,48 @@ describe("chat/knowledge-passage-citations", () => {
     assertEquals(sourcesOf(events), []);
   });
 
+  it("never puts a marker inside a code span opened by several backticks", () => {
+    const text = "Quote: ``Moreover, it was a whaleman's chapel, and the sea-captains came to " +
+      "it before every voyage. He used a perpendicular side ladder, like those used in " +
+      "mounting a ship.`` Done.";
+    // Word by word, and with the delimiters split across deltas.
+    for (const deltas of [text.split(/(?= )/u), text.split(/(?<=`)/u)]) {
+      const events = run([searchOutput(), ...answer(...deltas)]);
+      assertEquals(textOf(events), text);
+      assertEquals(sourcesOf(events), []);
+    }
+  });
+
+  it("still cites prose after a closed multi-backtick code span", () => {
+    const events = run([
+      searchOutput(),
+      ...answer(
+        "Use ``a ` b`` here. He used a perpendicular side ladder, like those used ",
+        "in mounting a ship. Done.",
+      ),
+    ]);
+    assertEquals(
+      textOf(events),
+      "Use ``a ` b`` here. He used a perpendicular side ladder, like those used in " +
+        "mounting a ship.[1] Done.",
+    );
+  });
+
+  it("closes a code fence only with a matching delimiter", () => {
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
+    for (
+      const text of [
+        `Here:\n\`\`\`\`md\n\`\`\`\n${quoted}\n\`\`\`\n\`\`\`\`\nDone.`,
+        `Here:\n~~~\n\`\`\`\n${quoted}\n~~~\nDone.`,
+        `Here:\n\`\`\`\n\`\`\` not a close\n${quoted}\n\`\`\`\nDone.`,
+      ]
+    ) {
+      const events = run([searchOutput(), ...answer(...text.split(/(?= )/u))]);
+      assertEquals(textOf(events), text);
+      assertEquals(sourcesOf(events), []);
+    }
+  });
+
   it("never puts a marker inside an indented code block", () => {
     const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
     for (
