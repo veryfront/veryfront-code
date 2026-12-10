@@ -76,6 +76,38 @@ function isFrameworkLinked(name: string): boolean {
     BUILTIN_MODULES.has(name);
 }
 
+/** Packages the framework links for a project, which a stored module must share with it. */
+const FRAMEWORK_LINKED = ["veryfront", "zod"] as const;
+
+/**
+ * The query of a store request, with the packages the linking build provides
+ * left out of the stored module: the framework's, and the ones the project
+ * declares. A stored module imports those by name, so the project and every
+ * stored module that uses one share a single copy of it.
+ */
+function queryWithLinkedPackages(
+  query: string,
+  name: string,
+  declared: ReadonlyMap<string, string>,
+): string {
+  const params = new URLSearchParams(query);
+  const external = new Set((params.get("external") ?? "").split(",").filter(Boolean));
+  for (const linked of FRAMEWORK_LINKED) external.add(linked);
+  for (const dependency of declared.keys()) {
+    if (NPM_PACKAGE_NAME.test(dependency)) external.add(dependency);
+  }
+  // A package is not external to itself.
+  external.delete(name);
+  params.set("external", Array.from(external).sort(byCodeUnit).join(","));
+  params.sort();
+  return params.toString();
+}
+
+function byCodeUnit(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 function canonicalQuery(search: string): string {
   const params = new URLSearchParams(search);
   params.delete("bundle");
@@ -191,7 +223,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       // React has no inline version here, and resolves to the framework's.
       version: parsed.version ?? declared ?? null,
       subpath: parsed.subpath,
-      query: "",
+      query: queryWithLinkedPackages("", name, declaredDependencies),
     };
   }
 
@@ -218,7 +250,11 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       name: parsed.packageName,
       version,
       subpath: parsed.subpath,
-      query: canonicalQuery(parsed.search),
+      query: queryWithLinkedPackages(
+        canonicalQuery(parsed.search),
+        parsed.packageName,
+        declaredDependencies,
+      ),
     };
   }
 
