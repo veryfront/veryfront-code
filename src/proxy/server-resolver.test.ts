@@ -882,6 +882,37 @@ Deno.test("ServerResolver", async (t) => {
     }
   });
 
+  await t.step("close aborts a lookup whose environment was invalidated", async () => {
+    const signals: AbortSignal[] = [];
+    const resolver = new ServerResolver(
+      "https://api.example.com",
+      "",
+      "",
+      30_000,
+      {
+        fetchImpl: (_input, init) => {
+          const signal = init?.signal as AbortSignal;
+          signals.push(signal);
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        },
+      },
+    );
+    const invalidated = resolver.resolve("env-invalidated");
+    while (signals.length < 1) await Promise.resolve();
+    resolver.invalidate("env-invalidated");
+    // A replacement lookup takes the same key.
+    const replacement = resolver.resolve("env-invalidated");
+    while (signals.length < 2) await Promise.resolve();
+
+    resolver.close();
+
+    assertEquals(signals.map((signal) => signal.aborted), [true, true]);
+    assertEquals(await invalidated, null);
+    assertEquals(await replacement, null);
+  });
+
   await t.step("close aborts pending work and fences late cache writes", async () => {
     let resolveFetch!: (response: Response) => void;
     const fetchResult = new Promise<Response>((resolve) => {

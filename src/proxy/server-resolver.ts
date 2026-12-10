@@ -475,10 +475,10 @@ export class ServerResolver {
       this.cleanupTimer = null;
     }
     this.cache.clear();
-    for (const lookup of this.pending.values()) {
-      lookup.controller.abort(
-        new DOMException("Server resolver closed", "AbortError"),
-      );
+    // Abort every lookup still in flight, including one whose environment was
+    // invalidated and is no longer listed in `pending`.
+    for (const controller of this.pendingControllers) {
+      controller.abort(new DOMException("Server resolver closed", "AbortError"));
     }
     this.pending.clear();
     this.pendingControllers.clear();
