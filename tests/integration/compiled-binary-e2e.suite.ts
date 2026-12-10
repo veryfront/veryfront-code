@@ -3979,13 +3979,9 @@ export default function Home() {
   /**
    * A data function added to a template's index page, as a project would add
    * one, that imports and calls a package the template already uses: the
-   * template's Markdown plugin where it has one, React otherwise. React is
-   * inert in a project worker, which never renders, so the marker reports the
-   * realm and not what the call returned.
+   * template's Markdown plugin where it has one, React otherwise.
    */
-  function templateDataFunction(usesMarkdown: boolean): string {
-    return usesMarkdown
-      ? `
+  const TEMPLATE_MARKDOWN_DATA_FUNCTION = `
 import templateDataRemarkGfm from "remark-gfm@4.0.1";
 
 export function getServerData() {${TEMPLATE_DATA_REALM}
@@ -3994,8 +3990,13 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
   const extensions = Object.keys(data).length > 0 ? "" : "-without-extensions";
   return { props: { templateData: ${JSON.stringify(TEMPLATE_DATA_MARKER)} + realm + extensions } };
 }
-`
-      : `
+`;
+
+  /**
+   * React is inert in a project worker, which never renders, so the marker
+   * reports the realm and not what the call returned.
+   */
+  const TEMPLATE_REACT_DATA_FUNCTION = `
 import { isValidElement as templateDataIsValidElement } from "react";
 
 export function getServerData() {${TEMPLATE_DATA_REALM}
@@ -4003,7 +4004,6 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
   return { props: { templateData: ${JSON.stringify(TEMPLATE_DATA_MARKER)} + realm } };
 }
 `;
-  }
 
   /**
    * Rows that fail today, keyed `<setting> | <template> | <request>`, with
@@ -4065,7 +4065,8 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
       const usesMarkdown = await exists(join(projects, id, "app", "markdown-renderer.tsx"));
       await Deno.writeTextFile(
         pagePath,
-        await Deno.readTextFile(pagePath) + templateDataFunction(usesMarkdown),
+        await Deno.readTextFile(pagePath) +
+          (usesMarkdown ? TEMPLATE_MARKDOWN_DATA_FUNCTION : TEMPLATE_REACT_DATA_FUNCTION),
       );
     }
     return root;
@@ -4091,11 +4092,24 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
         // template's error cannot stand in for another's. Log chunks can
         // arrive after the response.
         const loggedSince = async (start: number, text: string): Promise<boolean> => {
-          for (const deadline = Date.now() + 5_000;;) {
-            if (server.logs.slice(start).join("").includes(text)) return true;
+          const deadline = Date.now() + 5_000;
+          while (!server.logs.slice(start).join("").includes(text)) {
             if (Date.now() >= deadline) return false;
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
+          return true;
+        };
+        const rowFailure = (
+          response: { status: number; body: string },
+          expected: { status: number; body?: string },
+        ): string | undefined => {
+          if (response.status !== expected.status) {
+            return `status ${response.status}, expected ${expected.status}`;
+          }
+          if (expected.body !== undefined && !response.body.includes(expected.body)) {
+            return `body does not contain ${JSON.stringify(expected.body)}`;
+          }
+          return undefined;
         };
         const check = async (
           template: string,
@@ -4107,12 +4121,10 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
           const known = TEMPLATE_KNOWN_FAILURES[row];
           const logStart = server.logs.length;
           const response = await requestProjectPage(server.port, template, path);
-          const failure = response.status !== expected.status
-            ? `status ${response.status}, expected ${expected.status}`
-            : expected.body !== undefined && !response.body.includes(expected.body)
-            ? `body does not contain ${JSON.stringify(expected.body)}`
-            : undefined;
-          results.push(`${row} | ${failure ? (known ? "known failure" : "FAIL") : "pass"}`);
+          const failure = rowFailure(response, expected);
+          let result = "pass";
+          if (failure) result = known ? "known failure" : "FAIL";
+          results.push(`${row} | ${result}`);
           if (!known) {
             if (failure) problems.push(`${row}: ${failure}\n${response.body.slice(0, 2000)}`);
           } else if (!failure) {
