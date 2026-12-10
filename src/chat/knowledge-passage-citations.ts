@@ -275,9 +275,27 @@ export function trimCitedPassage(text: string, quotedWordIndexes: readonly numbe
   return clipToLength((leading ? ELLIPSIS : "") + body + (trailing ? ELLIPSIS : ""));
 }
 
+const BLOCKQUOTE_MARKER = /^ {0,3}> ?/u;
+const LIST_ITEM_MARKER = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/u;
+
+/** A line without its blockquote markers, such as "> > ". */
+function withoutBlockquote(line: string): string {
+  return line.replace(/^(?: {0,3}> ?)+/u, "");
+}
+
+/** A line without its blockquote and list item markers, such as "> - " or "1. ". */
+function withoutContainers(line: string): string {
+  let rest = line;
+  for (;;) {
+    const marker = BLOCKQUOTE_MARKER.exec(rest) ?? LIST_ITEM_MARKER.exec(rest);
+    if (!marker) return rest;
+    rest = rest.slice(marker[0].length);
+  }
+}
+
 /** The delimiter of a code fence line, or null when the line is no fence. */
 function fenceDelimiter(line: string): { delimiter: string; rest: string } | null {
-  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(line);
+  const match = /^\s*(`{3,}|~{3,})(.*)$/u.exec(withoutContainers(line));
   return match ? { delimiter: match[1]!, rest: match[2]! } : null;
 }
 
@@ -297,7 +315,7 @@ function trackFenceLine(state: TextState): boolean {
 }
 
 function isTableLine(line: string): boolean {
-  return line.trimStart().startsWith("|");
+  return withoutBlockquote(line).trimStart().startsWith("|");
 }
 
 /**
@@ -305,7 +323,7 @@ function isTableLine(line: string): boolean {
  * prose inside a list reads the same; it loses its marker rather than risk one in code.
  */
 function isIndentedCodeLine(line: string): boolean {
-  return /^(?: {4}| {0,3}\t)/u.test(line);
+  return /^(?: {4}| {0,3}\t)/u.test(withoutBlockquote(line));
 }
 
 function newTextState(ids: TextIds): TextState {

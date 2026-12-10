@@ -205,6 +205,33 @@ describe("chat/knowledge-passage-citations", () => {
     }
   });
 
+  it("never puts a marker inside code nested in a blockquote or list", () => {
+    const json =
+      '{"message":"He used a perpendicular side ladder, like those used in mounting a ship."}';
+    for (
+      const text of [
+        `Here:\n> ~~~json\n> ${json}\n> ~~~\nDone.`,
+        `Here:\n> > \`\`\`\n> > ${json}\n> > \`\`\`\nDone.`,
+        `Here:\n- ~~~json\n  ${json}\n  ~~~\nDone.`,
+        `Here:\n1. \`\`\`json\n   ${json}\n   \`\`\`\nDone.`,
+        `Here:\n\n>     ${json}\n\nDone.`,
+        `Here:\n\n> | ${json} |\n\nDone.`,
+      ]
+    ) {
+      const events = run([searchOutput(), ...answer(...text.split(/(?= )/u))]);
+      assertEquals(textOf(events), text);
+      assertEquals(sourcesOf(events), []);
+    }
+  });
+
+  it("still cites quoted prose in a blockquote or list", () => {
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
+    for (const prefix of ["> ", "- ", "1. "]) {
+      const events = run([searchOutput(), ...answer(`${prefix}${quoted}\nDone.`)]);
+      assertEquals(textOf(events), `${prefix}${quoted}[1]\nDone.`);
+    }
+  });
+
   it("never puts a marker inside an indented code block", () => {
     const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
     for (
