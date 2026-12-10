@@ -128,13 +128,10 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   /** Load within this build's budget. */
   async function load(request: DependencyRequest): Promise<DependencyEntry> {
     const id = [request.name, request.version ?? "", request.subpath, request.query].join("\0");
-    budget.admit(id);
-    const entry = await budget.run(() => {
-      // Loads that waited do not start once the build is over its budget.
-      budget.admit(id);
-      return store.load(request);
+    const { entry } = await budget.load(id, async () => {
+      const loaded = await store.load(request);
+      return { key: loaded.sha256, bytes: loaded.bytes, entry: loaded };
     });
-    budget.loaded(entry.sha256, entry.bytes);
     return entry;
   }
   const installed = new Map<string, Promise<boolean>>();
