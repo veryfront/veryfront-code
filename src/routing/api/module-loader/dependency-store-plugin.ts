@@ -31,7 +31,7 @@ import type {
   DependencyRequest,
   DependencyStore,
 } from "#veryfront/transforms/dependency-store/index.ts";
-import { isAllowedRemoteHost } from "./http-validator.ts";
+import { isAllowedRemoteHost, restrictedRuntimeModuleReason } from "./http-validator.ts";
 import { getLockfileEntryForBuild, type LockfileManager } from "#veryfront/utils";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { isExactVersion } from "#veryfront/transforms/dependency-store/store.ts";
@@ -55,6 +55,8 @@ function hasDefaultExport(code: string): boolean {
   return /(?:^|[\s,])(?:as\s+)?default\s*(?:,|$)/.test(names);
 }
 
+/** Marks this plugin's own question to the rest of the build. */
+const RESOLVING_IN_PROJECT = Object.freeze({ dependencyStore: "resolving-in-project" });
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const NPM_PACKAGE_NAME = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/i;
 /** A declared version the registry can resolve: not a path, URL or workspace link. */
@@ -126,8 +128,16 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return present;
   }
 
-  /** The store request for a bare or `npm:` specifier, or null to leave it alone. */
-  async function requestForSpecifier(specifier: string): Promise<DependencyRequest | null> {
+  /**
+   * The store request for a bare or `npm:` specifier, or null to leave it
+   * alone. `resolvesInProject` says whether the import already resolves from
+   * where it is written, and is asked only for a name with no version: that
+   * can be a nested package or a path alias, which belong to the project.
+   */
+  async function requestForSpecifier(
+    specifier: string,
+    resolvesInProject: () => Promise<"resolved" | "external" | "unresolved">,
+  ): Promise<DependencyRequest | null> {
     const bare = specifier.startsWith("npm:") ? specifier.slice("npm:".length) : specifier;
     if (bare.startsWith(".") || bare.startsWith("/") || bare.startsWith("#")) return null;
     if (URL_SCHEME.test(bare)) return null;
@@ -138,7 +148,13 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     if (isFrameworkLinked(name)) return null;
 
     const inlineVersion = bare.startsWith(`${name}@`);
-    if (!inlineVersion && !specifier.startsWith("npm:") && await isInstalled(name)) return null;
+    if (!inlineVersion && !specifier.startsWith("npm:")) {
+      const resolution = await resolvesInProject();
+      if (resolution === "resolved") return null;
+      // A declared package the build leaves external loads at run time, which
+      // only works when the project installed it.
+      if (resolution === "external" && await isInstalled(name)) return null;
+    }
 
     const declared = declaredDependencies.get(name);
     if (!inlineVersion && declared !== undefined && !REGISTRY_VERSION.test(declared)) return null;
@@ -198,14 +214,31 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
         try {
           const fromStore = args.namespace === DEPENDENCY_NAMESPACE ||
             (args.namespace === HTTP_URL_NAMESPACE && storedUrls.has(args.importer));
+          if (args.pluginData === RESOLVING_IN_PROJECT) return undefined;
           if (fromStore && (args.path.startsWith("node:") || BUILTIN_MODULES.has(args.path))) {
+            const builtin = args.path.startsWith("node:") ? args.path : `node:${args.path}`;
+            const restricted = restrictedRuntimeModuleReason(builtin) ??
+              restrictedRuntimeModuleReason(args.path);
+            if (restricted) return failure(new Error(`A dependency is ${restricted}`));
             return { path: args.path, external: true };
           }
           // Any other remote module's imports belong to the remote import plugin.
           if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
           const request = ESM_SH_URL.test(args.path)
             ? await requestForUrl(args.path)
-            : await requestForSpecifier(args.path);
+            : await requestForSpecifier(args.path, async () => {
+              // Without the question, fall back to what the project installed.
+              if (!build.resolve) return "external";
+              const resolved = await build.resolve(args.path, {
+                importer: args.importer,
+                namespace: args.namespace,
+                resolveDir: args.resolveDir,
+                kind: args.kind,
+                pluginData: RESOLVING_IN_PROJECT,
+              });
+              if ((resolved.errors?.length ?? 0) > 0 || !resolved.path) return "unresolved";
+              return resolved.external ? "external" : "resolved";
+            });
           return request === null ? undefined : await link(request);
         } catch (error) {
           return failure(error);

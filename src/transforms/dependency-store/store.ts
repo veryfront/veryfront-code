@@ -98,6 +98,11 @@ export interface DependencyStoreOptions {
   /** Largest module the store accepts. */
   readonly maxEntryBytes: number;
   readonly hash: (text: string) => Promise<string>;
+  /**
+   * Refuse a range, tag or default version. For a server whose storage is not
+   * shared: each server would otherwise record its own answer for a range.
+   */
+  readonly exactVersionsOnly?: boolean;
   /** Told when a verified module or version could not be copied locally. */
   readonly onWarning?: (message: string) => void;
 }
@@ -288,6 +293,15 @@ export class DependencyStore {
 
   async #resolveVersion(request: DependencyRequest): Promise<string> {
     if (isExactVersion(request.version)) return request.version;
+
+    if (this.#options.exactVersionsOnly) {
+      throw dependencyUnavailableError(
+        `Dependency ${
+          describeDependency(request)
+        } needs an exact version, such as ${request.name}@1.2.3: this server has no shared ` +
+          "dependency store to record which version it resolves to",
+      );
+    }
 
     const requested = `${request.name}\0${request.version ?? ""}`;
     const key = `resolve:${await this.#options.hash(requested)}`;
