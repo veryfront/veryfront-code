@@ -124,6 +124,9 @@ export function createDiskDependencyBackend(
         return await write(path, bytes);
       }
       return await inTurn(async () => {
+        // Another writer of this key may have stored it while this one waited.
+        const stored = await read(path);
+        if (stored !== null) return stored;
         const usedBytes = await surveyed();
         if (usedBytes + bytes.byteLength > maxBytes) {
           throw dependencyUnavailableError(

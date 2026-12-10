@@ -32,7 +32,11 @@ const nativeCreateHmac = createHmac;
 const hmacUpdate = Hmac.prototype.update;
 const hmacDigest = Hmac.prototype.digest;
 
-function hmac(key: string | Uint8Array, message: string): Uint8Array {
+const encoder = new TextEncoder();
+const encode = TextEncoder.prototype.encode;
+
+/** Keys go in as bytes, so the runtime converts no key text itself. */
+function hmac(key: Uint8Array, message: string): Uint8Array {
   const mac = nativeCreateHmac("sha256", key);
   apply(hmacUpdate, mac, [message, "utf8"]);
   return apply(hmacDigest, mac, []) as Uint8Array;
@@ -112,7 +116,7 @@ export function signRequest(
     privateSha256Hex(canonicalRequest),
   ].join("\n");
 
-  let key = hmac(`AWS4${credentials.secretAccessKey}`, date);
+  let key = hmac(apply(encode, encoder, [`AWS4${credentials.secretAccessKey}`]), date);
   for (const part of [credentials.region, SERVICE, "aws4_request"]) key = hmac(key, part);
   const signature = hmacHex(key, stringToSign);
 

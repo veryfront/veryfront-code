@@ -153,6 +153,18 @@ describe("disk dependency backend", () => {
     );
   });
 
+  it("returns the stored value to every writer of one key under a size limit", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    const backend = createDiskDependencyBackend(directory, { maxBytes: 100 });
+
+    const stored = await Promise.all([
+      backend.putIfAbsent("blob:aaa", "a".repeat(60)),
+      backend.putIfAbsent("blob:aaa", "b".repeat(60)),
+    ]);
+
+    assertEquals(new Set(stored).size, 1);
+  });
+
   it("refuses a key that is not a store key", async () => {
     const backend = createDiskDependencyBackend(await makeTempDir({ prefix: "dependency-store-" }));
 
