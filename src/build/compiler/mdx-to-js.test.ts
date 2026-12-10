@@ -4,6 +4,8 @@ import { register, tryResolve, unregister } from "#veryfront/extensions/contract
 import type { ContentCompileOptions } from "#veryfront/extensions/content/index.ts";
 import type { TransformOptions } from "#veryfront/extensions/bundler/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import * as esbuild from "veryfront/extensions/bundler";
+import { registerExtMdx } from "../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 import { compileMDXToJS } from "./mdx-to-js.ts";
 
 Deno.test("standalone MDX compilation preserves imports whose bindings it does not collect", async () => {
@@ -83,4 +85,29 @@ Deno.test("standalone MDX compilation exports the processor's frontmatter bindin
       if (previous[index] !== undefined) register(name, previous[index]);
     }
   }
+});
+
+Deno.test({
+  name: "standalone MDX compilation with the real content processor declares frontmatter once",
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const previous = tryResolve("ContentProcessor");
+    try {
+      await registerExtMdx();
+      const result = await compileMDXToJS(
+        "/project/faq.mdx",
+        '---\ntitle: "Questions"\n---\n\n# {frontmatter.title}\n',
+        { projectDir: "/project", mode: "production", adapter: {} as RuntimeAdapter },
+      );
+      // The real bundler rejects a second declaration of `frontmatter`, so
+      // reaching this point shows the wrapper exports the compiled binding.
+      assertStringIncludes(result.code, "frontmatter");
+      assertEquals(result.frontmatter, { title: "Questions" });
+    } finally {
+      unregister("ContentProcessor");
+      if (previous !== undefined) register("ContentProcessor", previous);
+      await esbuild.stop();
+    }
+  },
 });

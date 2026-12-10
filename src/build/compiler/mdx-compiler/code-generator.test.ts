@@ -204,6 +204,17 @@ describe("code-generator", () => {
       );
     });
 
+    it("should export the compiled code's frontmatter binding instead of redeclaring it", () => {
+      runGenerateModuleCodeTest(
+        { title: "Questions" },
+        'const frontmatter = {"title":"Questions"};\nexport default function MDXContent() {}',
+        (result) => {
+          expect(result.match(/const frontmatter\b/g)?.length).toBe(1);
+          expect(result).toContain("export { frontmatter };");
+        },
+      );
+    });
+
     it("should generate valid JavaScript module", () => {
       runGenerateModuleCodeTest(
         {

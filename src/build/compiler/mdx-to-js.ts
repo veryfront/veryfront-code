@@ -6,6 +6,7 @@ import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createError, toError } from "#veryfront/errors";
+import { frontmatterExportStatement } from "./mdx-compiler/frontmatter-export.ts";
 
 export interface MDXFrontmatter {
   title?: string;
@@ -62,21 +63,6 @@ async function extractFrontmatter(
     logger.error("Failed to parse YAML frontmatter:", yamlError);
     return { frontmatter: {}, content: mdxContent };
   }
-}
-
-const FRONTMATTER_DECLARATION = /^[ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+frontmatter\b/m;
-const FRONTMATTER_EXPORT = /^[ \t]*export[ \t]+(?:const|let|var)[ \t]+frontmatter\b/m;
-
-/**
- * The content processor can declare `frontmatter` itself so MDX body
- * expressions can read it. Export that binding instead of declaring a second
- * one, which would be a duplicate declaration.
- */
-function getFrontmatterExport(compiledBody: string, frontmatter: MDXFrontmatter): string {
-  if (!FRONTMATTER_DECLARATION.test(compiledBody)) {
-    return `export const frontmatter = ${JSON.stringify(frontmatter, null, 2)};`;
-  }
-  return FRONTMATTER_EXPORT.test(compiledBody) ? "" : "export { frontmatter };";
 }
 
 /**
@@ -137,7 +123,7 @@ export async function compileMDXToJS(
     })
     .join("\n  ");
 
-  const frontmatterExport = getFrontmatterExport(compiledBody, frontmatter);
+  const frontmatterExport = frontmatterExportStatement(compiledBody, frontmatter);
 
   const componentList = imports.length ? `${imports.map((imp) => imp.name).join(", ")}, ` : "";
 

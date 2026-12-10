@@ -30,7 +30,11 @@ export function compileMDXFile(
       const frontmatter: MDXFrontmatter = { ...yamlFrontmatter, ...exportedVars };
 
       try {
-        const { code: compiledCode, imports } = await compileMDX(mdxContent, options);
+        const { code: compiledCode, imports } = await compileMDX(
+          mdxContent,
+          options,
+          frontmatter,
+        );
 
         logger.debug("MDX compiled output (first 500 chars):", compiledCode.substring(0, 500));
 

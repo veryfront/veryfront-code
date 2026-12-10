@@ -135,6 +135,34 @@ export const layout = false
           await Deno.remove(tmpDir, { recursive: true });
         }
       });
+
+      it("should compile a body that reads frontmatter", async () => {
+        const tmpDir = await Deno.makeTempDir();
+        const outDir = `${tmpDir}/out`;
+        await Deno.mkdir(outDir, { recursive: true });
+
+        const filePath = `${tmpDir}/faq.mdx`;
+        const content = `---
+title: Questions
+---
+export const badge = "new"
+
+# {frontmatter.title} ({frontmatter.badge})`;
+        await Deno.writeTextFile(filePath, content);
+
+        try {
+          const result = await compileMDXFile(filePath, content, {
+            projectDir: tmpDir,
+            outputDir: outDir,
+            mode: "production",
+          });
+          assertExists(result.outputPath);
+          assertEquals(result.frontmatter.title, "Questions");
+          assertEquals(result.frontmatter.badge, "new");
+        } finally {
+          await Deno.remove(tmpDir, { recursive: true });
+        }
+      });
     });
   },
 );
