@@ -22,6 +22,7 @@ export {
 } from "./okf-document.ts";
 
 import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
+import { type ContentPassage, matchContent } from "./content-passages.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
@@ -260,14 +261,14 @@ const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
     query: {
       type: "string",
       maxLength: 500,
-      description:
-        "Words to find in knowledge file paths and frontmatter, and in Veryfront Cloud also in document text.",
+      description: "Words to find in knowledge file paths, frontmatter and document text.",
     },
     cursor: {
       type: "string",
       minLength: 1,
       maxLength: 13_334,
-      description: "Opaque cursor from the preceding response.",
+      description:
+        "page_info.next from the preceding response, copied exactly. Omit it to start a new search.",
     },
     limit: {
       type: "integer",
@@ -938,11 +939,13 @@ function createLookupItem(
   entry: ProjectKnowledgeManifestEntry,
   matchedFields: string[],
   includeContent = false,
+  passages?: ContentPassage[],
 ): ProjectKnowledgeLookupItem {
   return {
     path: entry.path,
     matched_fields: matchedFields,
     frontmatter: entry.frontmatter,
+    ...(passages ? { passages } : {}),
     ...(includeContent && typeof entry.content === "string" ? { content: entry.content } : {}),
   };
 }
@@ -1007,10 +1010,18 @@ function scoreEntry(
   entry: SearchableProjectKnowledgeManifestEntry,
   query: string,
   queryTokens: string[],
-): { score: number; matchedFields: string[] } {
+): { score: number; matchedFields: string[]; passages?: ContentPassage[] } {
   const matchedFields = new Set<string>();
   const normalizedQuery = normalizeText(query);
   let score = 0;
+
+  const contentMatch = typeof entry.content === "string"
+    ? matchContent(entry.content, normalizedQuery, queryTokens, normalizeText)
+    : null;
+  if (contentMatch) {
+    score += contentMatch.score;
+    matchedFields.add("content");
+  }
 
   if (normalizedQuery && entry.normalizedPath.includes(normalizedQuery)) {
     score += 40;
@@ -1053,6 +1064,7 @@ function scoreEntry(
   return {
     score,
     matchedFields: [...matchedFields].sort((left, right) => left.localeCompare(right)),
+    ...(contentMatch ? { passages: contentMatch.passages } : {}),
   };
 }
 
@@ -1310,7 +1322,9 @@ function lookupKnowledgeManifest(
   return {
     query: resolvedQuery,
     mode,
-    data: pageEntries.map(({ entry, matchedFields }) => createLookupItem(entry, matchedFields)),
+    data: pageEntries.map(({ entry, matchedFields, passages }) =>
+      createLookupItem(entry, matchedFields, false, passages)
+    ),
     page_info: {
       self: normalizedCursor ?? null,
       first: null,
@@ -1422,8 +1436,9 @@ export function createSearchKnowledgeTool(
     id,
     description: description ??
       (frameworkSearch
-        ? "Search authorized knowledge by path and frontmatter, and in Veryfront Cloud by document text. " +
-          "A document-text match returns the matching passage and, for a paged document, its page. Use the opaque next cursor to continue."
+        ? "Search authorized knowledge by path, frontmatter and document text. " +
+          "A document-text match returns the matching passages and, for a paged document, their page. " +
+          "To continue, pass page_info.next from the previous response as cursor; never write a cursor yourself."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
     inputSchema: frameworkSearch
       ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
