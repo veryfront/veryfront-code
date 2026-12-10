@@ -96,20 +96,26 @@ export function getProjectCacheDir(projectDir: string): string {
 
 type EnvReader = (name: string) => string | undefined;
 
-function defaultCacheBaseDir(env: EnvReader, workingDirectory: string): string {
-  const home = env("HOME");
-  const isProduction = env("NODE_ENV") === "production" ||
-    env("VERYFRONT_MODE") === "production";
+function getDefaultCacheBaseDir(): string {
+  const home = getHostEnv("HOME");
+  const isProduction = getHostEnv("NODE_ENV") === "production" ||
+    getHostEnv("VERYFRONT_MODE") === "production";
 
   if (home && isProduction) {
     return join(home, ".cache", "veryfront");
   }
 
-  return getProjectCacheDir(workingDirectory);
+  return getProjectCacheDir(cwd());
 }
 
-function getDefaultCacheBaseDir(): string {
-  return defaultCacheBaseDir(getHostEnv, cwd());
+/** The rule of {@link getDefaultCacheBaseDir}, over a given environment. */
+function defaultCacheBaseDirFrom(env: EnvReader, workingDirectory: string): string {
+  const home = env("HOME");
+  const isProduction = env("NODE_ENV") === "production" ||
+    env("VERYFRONT_MODE") === "production";
+  return home && isProduction
+    ? join(home, ".cache", "veryfront")
+    : getProjectCacheDir(workingDirectory);
 }
 
 export function getCacheBaseDir(): string {
@@ -132,7 +138,7 @@ export function getOperatorCacheBaseDir(): string {
 /** {@link getOperatorCacheBaseDir} over a given environment: every setting it reads comes from `env`. */
 export function operatorCacheBaseDir(env: EnvReader, workingDirectory: string): string {
   return env("VERYFRONT_CACHE_DIR") ?? env("VF_CACHE_DIR") ??
-    defaultCacheBaseDir(env, workingDirectory);
+    defaultCacheBaseDirFrom(env, workingDirectory);
 }
 
 export function getMdxEsmCacheDir(): string {
