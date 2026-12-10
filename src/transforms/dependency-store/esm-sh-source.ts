@@ -15,6 +15,8 @@ import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts
 import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import { rewriteImportMetaLocations } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
+import { restrictedRuntimeModuleReason } from "#veryfront/routing/api/module-loader/http-validator.ts";
 import { rangeAdmitsVersion } from "#veryfront/platform/compat/semver.ts";
 import type { Plugin } from "veryfront/extensions/bundler";
 import {
@@ -37,6 +39,7 @@ const FETCH_RETRY_DELAY_MS = 100;
  */
 export const ESM_SH_BUILDER_VERSION = "esm-sh.1";
 /** Packages every linked module must share one instance of. */
+const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 const SHARED_PEERS = ["react", "react-dom"] as const;
 
 export interface RegistryResponse {
@@ -163,7 +166,21 @@ export function createEsmShDependencySource(
       name: "vf-dependency-source",
       setup(build): void {
         build.onResolve({ filter: /.*/ }, (args) => {
-          if (args.path.startsWith("node:")) return { path: args.path, external: true };
+          const builtin = args.path.startsWith("node:")
+            ? args.path
+            : BUILTIN_MODULES.has(args.path)
+            ? `node:${args.path}`
+            : null;
+          if (builtin !== null) {
+            // Here, before bundling: a `require` of one is rewritten by it.
+            const restricted = restrictedRuntimeModuleReason(builtin);
+            if (restricted) {
+              return {
+                errors: [{ text: `Dependency ${describeDependency(request)} is ${restricted}` }],
+              };
+            }
+            return { path: args.path, external: true };
+          }
           const fromRegistry = args.namespace === SOURCE_NAMESPACE;
           const isPath = /^(?:https?:\/\/|\/|\.\.?\/)/i.test(args.path);
           // A bare import is a peer the linking build resolves.
