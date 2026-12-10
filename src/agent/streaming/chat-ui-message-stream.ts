@@ -900,6 +900,7 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
             continue;
           }
           derivedSourceDocumentIds.add(sourceChunk.sourceId);
+          passageCitations.noteSource(sourceChunk.sourceId);
           observeChatStreamEvent({
             event: sourceChunk,
             responseMessageId,

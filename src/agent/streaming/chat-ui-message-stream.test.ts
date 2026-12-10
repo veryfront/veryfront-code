@@ -598,6 +598,64 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     assertEquals(citationParts.includes(uploadId), false);
   });
 
+  it("numbers a quoted passage after a document the answer already lists", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const stream = createSseStream([
+      { type: "message-start", messageId: "framework-message" },
+      {
+        type: "tool-input-available",
+        toolCallId: "tool-1",
+        toolName: "get_file",
+        input: { path: "knowledge/limits.md" },
+      },
+      {
+        type: "tool-output-available",
+        toolCallId: "tool-1",
+        output: { path: "knowledge/limits.md", type: "file", content: "# Limits" },
+      },
+      {
+        type: "tool-input-available",
+        toolCallId: "search-1",
+        toolName: "veryfront__search_knowledge",
+        input: { query: "pulpit ladder" },
+      },
+      { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+      { type: "text-start", id: "text-1" },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "He used a perpendicular side ladder, like those used in mounting a ship.",
+      },
+      { type: "text-end", id: "text-1" },
+      { type: "message-finish" },
+    ]);
+
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream(
+        { stream },
+        { generateMessageId: () => "assistant-message" },
+      ),
+    );
+
+    assertEquals(
+      chunks.filter((chunk) => chunk.type === "source-document").map((chunk) => chunk.title),
+      ["Limits", "Moby-Dick"],
+    );
+    assertEquals(
+      chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+      "He used a perpendicular side ladder, like those used in mounting a ship.[2]",
+    );
+  });
+
   it("replaces a derived source with richer upstream metadata", async () => {
     const path = "knowledge/product/limits.md";
     const fallbackSource = {

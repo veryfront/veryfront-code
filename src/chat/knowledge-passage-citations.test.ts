@@ -229,6 +229,61 @@ describe("chat/knowledge-passage-citations", () => {
     );
   });
 
+  it("numbers passages after the sources the message already lists", () => {
+    const events = run([
+      {
+        type: "source-document",
+        sourceId: "kd_existing",
+        mediaType: "text/markdown",
+        title: "Limits",
+      },
+      searchOutput(),
+      ...answer("He used a perpendicular side ladder, like those used in mounting a ship."),
+    ]);
+    assertEquals(
+      textOf(events),
+      "He used a perpendicular side ladder, like those used in mounting a ship.[2]",
+    );
+  });
+
+  it("numbers passages after a source noted outside the event stream", () => {
+    const citations = new KnowledgePassageCitations();
+    citations.noteSource("kd_derived");
+    const events = [
+      searchOutput(),
+      ...answer("He used a perpendicular side ladder, like those used in mounting a ship."),
+    ].flatMap((event) => citations.apply(event, toolNameOf));
+    assert(textOf(events).endsWith("ship.[2]"), textOf(events));
+  });
+
+  it("matches a quoted sentence across a soft line break", () => {
+    const events = run([
+      searchOutput(),
+      ...answerEvents(
+        "He used a perpendicular side ladder, like\nthose used in mounting.\nDone.",
+      ),
+    ]);
+    assertEquals(
+      textOf(events),
+      "He used a perpendicular side ladder, like\nthose used in mounting.[1]\nDone.",
+    );
+  });
+
+  it("does not join a sentence across a paragraph break", () => {
+    const events = run([
+      searchOutput(),
+      ...answerEvents("He used a perpendicular side ladder,\n\nlike those used in."),
+    ]);
+    assertEquals(sourcesOf(events), []);
+  });
+
+  it("never puts a marker in a table row after a soft line break", () => {
+    const answer = "He used a perpendicular side ladder, like\n| those used in mounting. |";
+    const events = run([searchOutput(), ...answerEvents(answer)]);
+    assertEquals(textOf(events), answer);
+    assertEquals(sourcesOf(events), []);
+  });
+
   it("lists two passages one sentence rests on in one marker", () => {
     const events = run([
       searchOutput(),

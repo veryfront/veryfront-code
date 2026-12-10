@@ -307,11 +307,20 @@ function trackCharacter(state: TextState, char: string, isSpace: boolean): void 
 /**
  * Track the passages a run's searches returned and cite the ones the answer
  * quotes. Feed it every chat stream event in order; it returns the events to emit.
+ * Passage numbers continue after the sources the message already lists, so `[n]`
+ * names the n-th source the message shows.
  */
 export class KnowledgePassageCitations {
   readonly #passages = new Map<string, SearchPassage>();
   readonly #citations = new Map<string, Citation>();
   readonly #texts = new Map<string, TextState>();
+  /** Every source of the message, in the order the message lists it. */
+  readonly #sourceIds: string[] = [];
+
+  /** Count a source the stream emits outside `apply`, such as a derived document. */
+  noteSource(sourceId: string): void {
+    if (!this.#sourceIds.includes(sourceId)) this.#sourceIds.push(sourceId);
+  }
 
   /** Rewrite one event: record search passages, mark quoted sentences, add their sources. */
   apply(
@@ -321,7 +330,14 @@ export class KnowledgePassageCitations {
     switch (event.type) {
       case "tool-output-available":
         if (event.preliminary !== true) this.#record(toolNameOf(event.toolCallId), event.output);
-        return [event];
+        // A source derived from this output follows it; earlier citations come first.
+        return [...this.#flushSources(), event];
+      case "source-document":
+      case "source-url": {
+        const sources = this.#flushSources();
+        this.noteSource(event.sourceId);
+        return [...sources, event];
+      }
       case "text-start":
         // A restarted block replays its text from the beginning.
         this.#texts.delete(event.contentId || event.id);
@@ -380,9 +396,13 @@ export class KnowledgePassageCitations {
         const segment = delta.slice(segmentStart, index);
         const sentence = state.sentence + segment;
         const canCite = atLineEnd ? lineEndCanCite(state) : sentenceEndCanCite(state, sentence);
-        output += segment + (canCite ? this.#cite(sentence) : "");
+        const marker = canCite ? this.#cite(sentence) : "";
+        output += segment + marker;
         segmentStart = index;
-        state.sentence = "";
+        // A soft line break inside an unfinished prose sentence does not end it.
+        const softBreak = atLineEnd && canCite && marker === "" && !state.afterTerminator &&
+          state.line.trim().length > 0;
+        state.sentence = softBreak ? sentence : "";
         state.afterTerminator = false;
         state.line = atLineEnd ? "" : state.line + char;
         continue;
@@ -411,9 +431,10 @@ export class KnowledgePassageCitations {
       if (!citation) {
         citation = { passage, quoted: new Set(), emitted: false };
         this.#citations.set(passage.sourceId, citation);
+        this.noteSource(passage.sourceId);
       }
       for (const index of quoted) citation.quoted.add(index);
-      const number = [...this.#citations.keys()].indexOf(passage.sourceId) + 1;
+      const number = this.#sourceIds.indexOf(passage.sourceId) + 1;
       if (!numbers.includes(number)) numbers.push(number);
     }
     return numbers.length === 0 ? "" : "[" + numbers.join(", ") + "]";
