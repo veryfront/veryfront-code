@@ -20,8 +20,9 @@ type MDXCompileResult = MdxBundle & {
 };
 
 // Module-level so dedup spans compiler instances: the renderer creates an
-// MDXCompiler per render context, and the bundle cache key (mdx:<mode>:<hash>)
-// is already global, so the flight map can be too.
+// MDXCompiler per render context, and the bundle cache key
+// (mdx:<version>:<mode>:<hash of source and seeded frontmatter>) is already
+// global, so the flight map can be too.
 const compileFlight = new Singleflight<MDXCompileResult>();
 
 export class MDXCompiler {
@@ -51,8 +52,9 @@ export class MDXCompiler {
         // Key includes projectDir and filePath because relative imports are
         // resolved against the file's location: identical source in two
         // places can compile to different modules, so only compiles of the
-        // same file may share an in-flight promise.
-        const contentHash = await this.config.mdxCacheAdapter.computeHash(content);
+        // same file may share an in-flight promise. The hash covers the
+        // seeded frontmatter, which the compiled body embeds.
+        const contentHash = await this.config.mdxCacheAdapter.computeHash(content, frontmatter);
         const flightKey = `mdx:${this.config.projectDir}:${this.config.mode}:${contentHash}:${
           filePath ?? "inline"
         }`;
@@ -90,7 +92,7 @@ export class MDXCompiler {
 
       await withSpan(
         SpanNames.MDX_CACHE_SET,
-        () => this.config.mdxCacheAdapter.setCachedBundle(content, bundle, filePath),
+        () => this.config.mdxCacheAdapter.setCachedBundle(content, bundle, filePath, frontmatter),
         { "mdx.file_path": filePath ?? "inline" },
       );
 
