@@ -729,6 +729,190 @@ Deno.test("ServerResolver", async (t) => {
     }
   });
 
+  await t.step(
+    "routes to a dedicated server soon after it starts running",
+    async () => {
+      let now = 1_000;
+      let status = "pending";
+      let callCount = 0;
+      const resolver = new ServerResolver(
+        "https://api.example.com",
+        "",
+        "",
+        30_000,
+        {
+          now: () => now,
+          fetchImpl: () => {
+            callCount++;
+            return Promise.resolve(Response.json({
+              server: {
+                id: "server-starting",
+                short_id: "short-starting",
+                hostname: "starting.internal",
+                status,
+              },
+            }));
+          },
+        },
+      );
+      try {
+        assertEquals(await resolver.resolve("env-starting"), null);
+        // Requests during startup share one lookup per short window.
+        assertEquals(await resolver.resolve("env-starting"), null);
+        assertEquals(callCount, 1);
+
+        status = "running";
+        now += 1_000;
+        assertEquals(await resolver.resolve("env-starting"), "http://starting.internal");
+        assertEquals(callCount, 2);
+
+        // A running answer keeps the full cache TTL.
+        now += 29_999;
+        assertEquals(await resolver.resolve("env-starting"), "http://starting.internal");
+        assertEquals(callCount, 2);
+      } finally {
+        resolver.close();
+      }
+    },
+  );
+
+  await t.step("keeps the full cache TTL for environments without a server", async () => {
+    let now = 1_000;
+    let callCount = 0;
+    const resolver = new ServerResolver(
+      "https://api.example.com",
+      "",
+      "",
+      30_000,
+      {
+        now: () => now,
+        fetchImpl: () => {
+          callCount++;
+          return Promise.resolve(Response.json({ server: null }));
+        },
+      },
+    );
+    try {
+      assertEquals(await resolver.resolve("env-shared"), null);
+      now += 29_999;
+      assertEquals(await resolver.resolve("env-shared"), null);
+      assertEquals(callCount, 1);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("invalidate drops a cached answer for one environment", async () => {
+    let server: Record<string, string> | null = null;
+    let callCount = 0;
+    const resolver = new ServerResolver(
+      "https://api.example.com",
+      "",
+      "",
+      30_000,
+      {
+        now: () => 1_000,
+        fetchImpl: () => {
+          callCount++;
+          return Promise.resolve(Response.json({ server }));
+        },
+      },
+    );
+    try {
+      assertEquals(await resolver.resolve("env-assigned"), null);
+      assertEquals(await resolver.resolve("env-other"), null);
+      assertEquals(callCount, 2);
+
+      server = {
+        id: "server-new",
+        short_id: "short-new",
+        hostname: "new.internal",
+        status: "running",
+      };
+      resolver.invalidate("env-assigned");
+      assertEquals(await resolver.resolve("env-assigned"), "http://new.internal");
+      assertEquals(callCount, 3);
+      // Other environments keep their cached answer.
+      assertEquals(await resolver.resolve("env-other"), null);
+      assertEquals(callCount, 3);
+      resolver.invalidate(undefined);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("invalidate fences the cache write of an in-flight lookup", async () => {
+    let resolveFetch!: (response: Response) => void;
+    let callCount = 0;
+    const resolver = new ServerResolver(
+      "https://api.example.com",
+      "",
+      "",
+      30_000,
+      {
+        now: () => 1_000,
+        fetchImpl: () => {
+          callCount++;
+          if (callCount === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveFetch = resolve;
+            });
+          }
+          return Promise.resolve(Response.json({
+            server: {
+              id: "server-new",
+              short_id: "short-new",
+              hostname: "new.internal",
+              status: "running",
+            },
+          }));
+        },
+      },
+    );
+    try {
+      const stale = resolver.resolve("env-inflight");
+      while (callCount === 0) await Promise.resolve();
+      resolver.invalidate("env-inflight");
+      resolveFetch(Response.json({ server: null }));
+      assertEquals(await stale, null);
+      assertEquals(await resolver.resolve("env-inflight"), "http://new.internal");
+      assertEquals(callCount, 2);
+    } finally {
+      resolver.close();
+    }
+  });
+
+  await t.step("close aborts a lookup whose environment was invalidated", async () => {
+    const signals: AbortSignal[] = [];
+    const resolver = new ServerResolver(
+      "https://api.example.com",
+      "",
+      "",
+      30_000,
+      {
+        fetchImpl: (_input, init) => {
+          const signal = init?.signal as AbortSignal;
+          signals.push(signal);
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        },
+      },
+    );
+    const invalidated = resolver.resolve("env-invalidated");
+    while (signals.length < 1) await Promise.resolve();
+    resolver.invalidate("env-invalidated");
+    // A replacement lookup takes the same key.
+    const replacement = resolver.resolve("env-invalidated");
+    while (signals.length < 2) await Promise.resolve();
+
+    resolver.close();
+
+    assertEquals(signals.map((signal) => signal.aborted), [true, true]);
+    assertEquals(await invalidated, null);
+    assertEquals(await replacement, null);
+  });
+
   await t.step("close aborts pending work and fences late cache writes", async () => {
     let resolveFetch!: (response: Response) => void;
     const fetchResult = new Promise<Response>((resolve) => {
