@@ -38,8 +38,14 @@ const FETCH_RETRY_DELAY_MS = 100;
  * old and the new rules during a rolling deploy never share a module.
  */
 export const ESM_SH_BUILDER_VERSION = "esm-sh.1";
-/** Packages every linked module must share one instance of. */
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
+/** The `node:` name of a built-in module, with or without the prefix, or null. */
+function builtinModuleOf(specifier: string): string | null {
+  if (specifier.startsWith("node:")) return specifier;
+  return BUILTIN_MODULES.has(specifier) ? `node:${specifier}` : null;
+}
+
+/** Packages every linked module must share one instance of. */
 const SHARED_PEERS = ["react", "react-dom"] as const;
 
 export interface RegistryResponse {
@@ -172,11 +178,7 @@ export function createEsmShDependencySource(
       name: "vf-dependency-source",
       setup(build): void {
         build.onResolve({ filter: /.*/ }, (args) => {
-          const builtin = args.path.startsWith("node:")
-            ? args.path
-            : BUILTIN_MODULES.has(args.path)
-            ? `node:${args.path}`
-            : null;
+          const builtin = builtinModuleOf(args.path);
           if (builtin !== null) {
             // Here, before bundling: a `require` of one is rewritten by it.
             const restricted = restrictedRuntimeModuleReason(builtin);
