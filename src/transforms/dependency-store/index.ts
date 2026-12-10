@@ -1,12 +1,17 @@
 /**
- * The server's dependency store: esm.sh as the build source and a directory
- * on this server as storage.
+ * The server's dependency store: esm.sh as the build source, a directory on
+ * this server as its own copy, and an S3-compatible object store as the
+ * storage every server shares.
  *
- * No storage every server shares is configured here. A shared backend has to
- * be durable and offer an atomic create-if-absent write (see
- * `DependencyStoreBackend`); the distributed cache backends expire what they
- * hold and overwrite on write, so none of them qualifies. Servers that mount
- * one directory at `VERYFRONT_DEPENDENCY_STORE_DIR` do share a store.
+ * The object store is used when its settings are in the host environment (see
+ * `OBJECT_STORE_ENV`). Without them the local directory is the whole store,
+ * and only servers that mount one directory at
+ * `VERYFRONT_DEPENDENCY_STORE_DIR` share it. The settings are read from the
+ * operator's environment only: a project's env files do not configure it.
+ *
+ * A server uses the object store only when it runs project code in workers on
+ * every surface. A server that runs any of it in its own process starts as one
+ * that was given no object store, and says so in its log.
  *
  * @module transforms/dependency-store
  */
@@ -16,11 +21,27 @@ import { getOperatorCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { isProduction } from "#veryfront/platform/environment.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
 import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
+import {
+  getIsolationPosture,
+  type IsolationPosture,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { createDiskDependencyBackend } from "./disk-backend.ts";
 import { createEsmShDependencySource } from "./esm-sh-source.ts";
+import {
+  createObjectStoreBackend,
+  type ObjectStoreSettings,
+  readObjectStoreSettings,
+} from "./object-store-backend.ts";
 import { DependencyStore, type DependencyStoreBackend } from "./store.ts";
 
 export { createDiskDependencyBackend } from "./disk-backend.ts";
+export {
+  createObjectStoreBackend,
+  OBJECT_STORE_CONFIGURATION_ERROR,
+  OBJECT_STORE_ENV,
+  type ObjectStoreSettings,
+  readObjectStoreSettings,
+} from "./object-store-backend.ts";
 export {
   DEPENDENCY_INTEGRITY_ERROR,
   DEPENDENCY_UNAVAILABLE_ERROR,
@@ -69,12 +90,99 @@ export function dependencyStorePlacement(
 
 let store: DependencyStore | undefined;
 
+/**
+ * The object store the operator's environment configures, or null when it
+ * configures none. Throws when the settings are incomplete.
+ */
+export function objectStoreFromEnv(
+  env: (name: string) => string | undefined = getHostEnvExcludingEnvFile,
+): { backend: DependencyStoreBackend; settings: ObjectStoreSettings } | null {
+  const settings = readObjectStoreSettings(env);
+  if (settings === null) return null;
+  return {
+    settings,
+    backend: createObjectStoreBackend({ ...settings, maxBytes: MAX_BUNDLE_CHUNK_SIZE_BYTES }),
+  };
+}
+
+/**
+ * Where this server keeps its copy. A copy of an object store has its own
+ * directory per endpoint and bucket: records a server wrote while it had no
+ * shared storage, or for another bucket, were never checked against this one
+ * and must not be read as copies of it.
+ */
+export function localCopyDirectory(base: string, shared: ObjectStoreSettings | null): string {
+  if (shared === null) return base;
+  // The whole origin: one host can serve different object stores on two ports.
+  const origin = new URL(shared.endpoint).host.replaceAll(":", "_");
+  return join(base, "copies", origin, shared.bucket);
+}
+
+/**
+ * Whether this server runs project code in its own process: any surface that
+ * does not run in workers, or a grant to run project code on the host.
+ */
+export function runsProjectCodeInOwnProcess(
+  posture: Pick<IsolationPosture, "api" | "data" | "ssr" | "hostExecutionGranted">,
+): boolean {
+  const workersOnly = posture.api.effective && posture.data.effective && posture.ssr.effective;
+  return !workersOnly || posture.hostExecutionGranted;
+}
+
+/**
+ * What the server's store is made of. A server that runs project code in its
+ * own process sets a configured object store aside and is placed as a server
+ * without one.
+ */
+export function dependencyStoreParts(
+  options: {
+    placement: { directory: string; exactVersionsOnly: boolean };
+    shared: { backend: DependencyStoreBackend; settings: ObjectStoreSettings } | null;
+    projectCodeInProcess: boolean;
+  },
+): {
+  directory: string;
+  shared: DependencyStoreBackend | undefined;
+  exactVersionsOnly: boolean;
+  sharedSetAside: boolean;
+} {
+  const sharedSetAside = options.shared !== null && options.projectCodeInProcess;
+  const shared = sharedSetAside ? null : options.shared;
+  return {
+    directory: localCopyDirectory(options.placement.directory, shared?.settings ?? null),
+    shared: shared?.backend,
+    // An object store records one answer for every server.
+    exactVersionsOnly: shared === null && options.placement.exactVersionsOnly,
+    sharedSetAside,
+  };
+}
+
 export function getDependencyStore(): DependencyStore {
-  store ??= createDependencyStore(dependencyStorePlacement({
+  if (store) return store;
+  const placement = dependencyStorePlacement({
     configuredDirectory: getHostEnvExcludingEnvFile(STORE_DIR_ENV),
     cacheBaseDir: getOperatorCacheBaseDir(),
     production: isProduction(),
-  }));
+  });
+  const parts = dependencyStoreParts({
+    placement,
+    shared: objectStoreFromEnv(),
+    projectCodeInProcess: runsProjectCodeInOwnProcess(getIsolationPosture()),
+  });
+  if (parts.sharedSetAside) {
+    logger.error(
+      "The shared dependency store is configured but not used: this server runs project code " +
+        "in its own process. It keeps dependencies in its local directory" +
+        (parts.exactVersionsOnly ? " and links exact versions only" : "") +
+        ". Run API routes, page data and page rendering in workers to use the shared store",
+      { requiredFlags: ["WORKER_ISOLATION_API", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"] },
+    );
+  }
+  store = createDependencyStore({
+    directory: parts.directory,
+    shared: parts.shared,
+    exactVersionsOnly: parts.exactVersionsOnly,
+  });
   return store;
 }
 
