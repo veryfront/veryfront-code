@@ -279,10 +279,6 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
       "export const jsxs = jsx;",
     ].join("\n");
 
-    function dataUrl(source: string): string {
-      return `data:text/javascript,${encodeURIComponent(source)}`;
-    }
-
     function collectText(node: unknown): string {
       if (typeof node === "string" || typeof node === "number") return String(node);
       if (Array.isArray(node)) return node.map(collectText).join("");
@@ -292,6 +288,14 @@ describe("rendering/orchestrator/MDXCompiler singleflight", () => {
         return collectText(props.children);
       }
       return "";
+    }
+
+    // Base64 data URLs load as modules under both Deno and Bun; Bun returns
+    // a plain `data:text/javascript,` import as a string.
+    function dataUrl(source: string): string {
+      let binary = "";
+      for (const byte of new TextEncoder().encode(source)) binary += String.fromCharCode(byte);
+      return `data:text/javascript;base64,${btoa(binary)}`;
     }
 
     async function render(compiledCode: string): Promise<string> {

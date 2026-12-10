@@ -136,3 +136,24 @@ Deno.test("standalone MDX compilation exports frontmatter when a template litera
     await esbuild.stop();
   }
 });
+
+Deno.test("standalone MDX compilation keeps 'export default' text inside the frontmatter", async () => {
+  const previous = tryResolve("ContentProcessor");
+  try {
+    await registerExtMdx();
+    const title = "Understanding export default declarations";
+    const result = await compileMDXToJS(
+      "/project/exports.mdx",
+      `---\ntitle: "${title}"\n---\n\n# {frontmatter.title}\n`,
+      { projectDir: "/project", mode: "production", adapter: {} as RuntimeAdapter },
+    );
+    // The returned frontmatter and the module's binding must agree.
+    assertEquals(result.frontmatter.title, title);
+    assertStringIncludes(result.code, JSON.stringify(title));
+    assertEquals(exportClauseNames(result.code).includes("frontmatter"), true, result.code);
+  } finally {
+    unregister("ContentProcessor");
+    if (previous !== undefined) register("ContentProcessor", previous);
+    await esbuild.stop();
+  }
+});

@@ -45,6 +45,11 @@ export interface ContentProcessingResult {
    * without exporting it. Omitted when the module has no such binding.
    */
   frontmatterBinding?: "exported" | "local";
+  /**
+   * Set when {@link ContentCompileOptions.localDefaultExport} was honoured:
+   * the local name that `compiledCode` binds its former default export to.
+   */
+  localDefaultExport?: string;
 }
 
 /** Options for {@link ContentProcessor.compileMdx} and {@link ContentProcessor.compileMarkdown}. */
@@ -75,6 +80,12 @@ export interface ContentCompileOptions {
   remarkPlugins?: ContentPlugin[];
   /** Additional rehype plugins supplied by legacy build helpers. */
   rehypePlugins?: ContentPlugin[];
+  /**
+   * Bind the compiled component locally instead of exporting it as the
+   * default export, so a wrapping module can declare its own. Applies to
+   * "program" output. The result reports the local name.
+   */
+  localDefaultExport?: boolean;
 }
 
 /**

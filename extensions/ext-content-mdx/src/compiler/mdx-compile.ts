@@ -10,6 +10,7 @@ import {
   recmaFrontmatterBinding,
 } from "../plugins/recma-frontmatter-binding.ts";
 import { recmaLayoutExport } from "../plugins/recma-layout-export.ts";
+import { recmaLocalDefaultExport } from "../plugins/recma-local-default-export.ts";
 
 type PluggableList = Pluggable[];
 
@@ -53,6 +54,19 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     : extractedBody;
 
   let frontmatterBinding: FrontmatterBinding | undefined;
+  let localDefaultExport: string | undefined;
+  const programPlugins = outputFormat === "program"
+    ? [
+      recmaLayoutExport,
+      ...(options.localDefaultExport
+        ? [[recmaLocalDefaultExport, {
+          onLocalName: (name: string) => {
+            localDefaultExport = name;
+          },
+        }]]
+        : []),
+    ]
+    : [];
   const compiled = await compile(body, {
     outputFormat,
     // Always false: @mdx-js/mdx development mode emits extra JSX
@@ -69,7 +83,7 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
           frontmatterBinding = binding;
         },
       }],
-      ...(outputFormat === "program" ? [recmaLayoutExport] : []),
+      ...programPlugins,
     ] as PluggableList,
     providerImportSource,
     jsxImportSource: "react",
@@ -97,5 +111,6 @@ export async function compileMdx(options: ContentCompileOptions): Promise<Conten
     headings,
     nodeMap: new Map(),
     frontmatterBinding,
+    localDefaultExport,
   };
 }
