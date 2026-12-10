@@ -675,6 +675,22 @@ describe("agent/runtime-step", () => {
     });
 
     assertEquals(systemText(prepared.systemPrompt).includes("- web_search"), true);
+    // The resolved prompt above carries the footer older runtimes wrote. It must
+    // still be replaced, not kept beside a second inventory.
+    assertEquals(
+      systemText(prepared.systemPrompt).split("Current run tool inventory:").length - 1,
+      1,
+    );
+    assertEquals(
+      systemText(prepared.systemPrompt).includes("Additional authorized tools may be deferred."),
+      false,
+    );
+    assertEquals(
+      systemText(prepared.systemPrompt).includes(
+        "can be loaded by name with veryfront__tool_search before you call it.",
+      ),
+      true,
+    );
     assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
     assertEquals(
       prepared.toolExposurePlan.authorized.map((tool) => tool.name),
