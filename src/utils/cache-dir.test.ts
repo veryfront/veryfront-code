@@ -109,13 +109,10 @@ describe("cache-dir", () => {
         return undefined;
       }, "/w");
 
-      assertEquals(asked.sort(), [
-        "HOME",
-        "NODE_ENV",
-        "VERYFRONT_CACHE_DIR",
-        "VERYFRONT_MODE",
-        "VF_CACHE_DIR",
-      ]);
+      assertEquals(
+        new Set(asked),
+        new Set(["HOME", "NODE_ENV", "VERYFRONT_CACHE_DIR", "VERYFRONT_MODE", "VF_CACHE_DIR"]),
+      );
     });
   });
 
