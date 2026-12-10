@@ -110,7 +110,8 @@ export function dependencyEntryUrl(request: DependencyRequest): string {
     request.subpath || undefined,
     { target, external: [...external] },
   );
-  return `${url}&bundle${rest ? `&${rest}` : ""}`;
+  const parameters = rest ? `&${rest}` : "";
+  return `${url}&bundle${parameters}`;
 }
 
 function exactVersionIn(text: string | null, name: string): string | null {

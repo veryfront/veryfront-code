@@ -1734,7 +1734,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     });
 
     const importedWorker = prepared.source.match(
-      /import \{ Worker as (Worker\d+) \} from "(?:npm:worker-package@1\.0\.0|worker-package)"/,
+      // Deno keeps the specifier; Node links the installed file by URL.
+      /import \{ Worker as (Worker\d+) \} from "(?:npm:worker-package@1\.0\.0|worker-package|file:\/\/[^"]*\/node_modules\/worker-package\/index\.js)"/,
     );
     assertNotEquals(importedWorker, null, "the external Worker import must remain in the bundle");
     assertEquals(

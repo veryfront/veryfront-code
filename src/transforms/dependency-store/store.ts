@@ -124,7 +124,8 @@ export function isExactVersion(version: string | null): version is string {
 }
 
 export function describeDependency(request: DependencyRequest): string {
-  return `${request.name}${request.version ? `@${request.version}` : ""}${request.subpath}`;
+  const version = request.version ? `@${request.version}` : "";
+  return `${request.name}${version}${request.subpath}`;
 }
 
 function parseIndexRecord(raw: string): IndexRecord | null {
@@ -262,7 +263,8 @@ export class DependencyStore {
   async #resolveVersion(request: DependencyRequest): Promise<string> {
     if (isExactVersion(request.version)) return request.version;
 
-    const key = `resolve:${await this.#options.hash(`${request.name}\0${request.version ?? ""}`)}`;
+    const requested = `${request.name}\0${request.version ?? ""}`;
+    const key = `resolve:${await this.#options.hash(requested)}`;
     const held = this.#versions.get(key);
     if (held) return held;
 

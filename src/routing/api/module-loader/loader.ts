@@ -2365,7 +2365,7 @@ function buildTranspiledModuleSource(options: {
       if (linkStoredDependencies) {
         // A declared package that is not installed has nothing for the
         // runtime's `require` to load; it links from the store instead.
-        for (const name of [...commonJSDeps]) {
+        for (const name of Array.from(commonJSDeps)) {
           if (!(await isPackageInstalled(sourceSnapshot, projectDir, name))) {
             commonJSDeps.delete(name);
           }
