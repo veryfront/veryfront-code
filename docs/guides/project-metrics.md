@@ -20,23 +20,25 @@ Use the SDK hook from app, agent, tool, task, workflow, and eval code:
 ```ts
 import { metrics } from "veryfront/metrics";
 
-metrics.counter("vf_signup_total", 1, {
+metrics.counter("signup_total", 1, {
   plan: "pro",
   source: "checkout",
 });
 
-metrics.histogram("vf_checkout_duration_seconds", 1.24, {
+metrics.histogram("checkout_duration_seconds", 1.24, {
   step: "payment",
 });
 
-metrics.gauge("vf_queue_depth", 42, {
+metrics.gauge("queue_depth", 42, {
   queue: "email",
 });
 ```
 
 Use counters for totals, histograms for durations and sizes, and gauges for
-current values. Prefer stable `vf_`-prefixed metric names so they are easy to
-find when you query them.
+current values. Names that start with `vf_` or `ai_gateway_` are reserved for
+platform metrics: the SDK does not export them from project code and logs a
+warning, and the platform drops them. The one exception is `vf_eval_`, which
+eval runners use.
 
 When code runs inside Veryfront, the SDK adds request-scoped labels for
 `project_id`, `project_slug`, `environment`, and `branch` for preview requests.

@@ -850,7 +850,7 @@ describe("Guide: runtime-dashboards.md", () => {
       guide,
       'import { setActiveSpanAttributes } from "veryfront/observability"',
     );
-    assertStringIncludes(guide, 'metrics.counter("vf_work_item_total", 1, { outcome })');
+    assertStringIncludes(guide, 'metrics.counter("work_item_total", 1, { outcome })');
   });
 });
 
