@@ -1,10 +1,10 @@
 import type { ChunkOptions } from "./types.ts";
 
 /** Default maximum characters per chunk (~512 tokens). */
-const DEFAULT_CHUNK_MAX_CHARS = 2_000;
+export const DEFAULT_CHUNK_MAX_CHARS = 2_000;
 
 /** Default character overlap between consecutive chunks. */
-const DEFAULT_CHUNK_OVERLAP = 200;
+export const DEFAULT_CHUNK_OVERLAP = 200;
 
 /**
  * Splits text into overlapping chunks for embedding.
