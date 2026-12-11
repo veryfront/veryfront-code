@@ -200,7 +200,17 @@ runs:
             exit 1
           fi
 
-          unzip -oq "${zip_path}" -d "${deno_dir}"
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -oq "${zip_path}" -d "${deno_dir}"
+          elif command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+            # Windows runner images do not always ship unzip in Git Bash.
+            ZIP_PATH="$(cygpath -w "${zip_path}")" DENO_DIR="$(cygpath -w "${deno_dir}")" \
+              powershell.exe -NoProfile -NonInteractive -Command \
+              'Expand-Archive -LiteralPath $env:ZIP_PATH -DestinationPath $env:DENO_DIR -Force'
+          else
+            echo "No tool is available to extract the Deno archive" >&2
+            exit 1
+          fi
           chmod +x "${deno_bin}"
         fi
 
