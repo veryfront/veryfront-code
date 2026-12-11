@@ -33,8 +33,10 @@ export const MAX_TOOL_APPROVERS = 20;
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
   /**
-   * Who may approve the call, named in code: `[user("usr_…"), role("admin")]`. Without it, anyone in
-   * the project who may decide approvals can. From 1 to 20 targets; duplicates are dropped.
+   * Who may approve the call, named in code: `[user("<user-uuid>"), role("admin")]`. They replace the
+   * project's approvers: only they decide the call, never the account's Owners and Admins unless
+   * named. Without it, anyone in the project who may decide approvals can. From 1 to 20 targets;
+   * duplicates are dropped.
    */
   approvers?: readonly ApproverTarget[];
   /** Require a checker who signed in within this many seconds. */
@@ -186,6 +188,10 @@ const regExpTest = RegExp.prototype.test;
 const NativeSet = Set;
 const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
+const stringTrim = String.prototype.trim;
+const NativeWeakSet = WeakSet;
+const weakSetHas = WeakSet.prototype.has;
+const weakSetAdd = WeakSet.prototype.add;
 
 const APPROVER_ROLES: ReadonlySet<string> = new NativeSet<string>([
   "owner",
@@ -194,13 +200,26 @@ const APPROVER_ROLES: ReadonlySet<string> = new NativeSet<string>([
   "member",
 ]);
 const APPROVER_LIST_NAME = /^[a-z][a-z0-9-]{0,62}$/;
+/** A Veryfront user ID: a UUID, in either case. */
+const APPROVER_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Name one person, by user ID, who may approve the call. */
+/**
+ * Empty approver lists that `combineToolApprovalPolicies` produced: two gates that name nobody in
+ * common. Only these may be empty, so a re-snapshot of a combined policy keeps refusing the call
+ * while a tool that declares `approvers: []` is still rejected when it is defined.
+ */
+const approvesNobody = new NativeWeakSet<readonly ApproverTarget[]>();
+
+/** Name one person, by user ID (a UUID, as Veryfront user IDs are), who may approve the call. */
 export function user(userId: string): ApproverTarget {
-  if (typeof userId !== "string" || userId.trim().length === 0) {
-    throw INVALID_ARGUMENT.create({ detail: "user() needs a non-empty user ID" });
+  const id = typeof userId === "string" ? apply(stringTrim, userId, []) as string : "";
+  if (!apply(regExpTest, APPROVER_USER_ID, [id])) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        "user() needs a Veryfront user ID, a UUID such as 3f2c8a4e-1b7d-4c0e-9a6f-2d5e8b1c7a90",
+    });
   }
-  return objectFreeze({ kind: "user" as const, userId });
+  return objectFreeze({ kind: "user" as const, userId: id });
 }
 
 /** Let everyone holding an account role (owner, admin, developer or member) approve the call. */
@@ -256,6 +275,9 @@ export function approverTargetKey(target: ApproverTarget): string {
 
 function snapshotApprovers(value: unknown, toolId: string): readonly ApproverTarget[] | undefined {
   if (value === undefined) return undefined;
+  if (isArray(value) && value.length === 0 && apply(weakSetHas, approvesNobody, [value])) {
+    return value as readonly ApproverTarget[];
+  }
   if (!isArray(value) || value.length === 0 || value.length > MAX_TOOL_APPROVERS) {
     throw INVALID_ARGUMENT.create({
       detail:
@@ -299,7 +321,9 @@ function intersectApprovers(
       both[both.length] = outer[index]!;
     }
   }
-  return objectFreeze(both);
+  objectFreeze(both);
+  if (both.length === 0) apply(weakSetAdd, approvesNobody, [both]);
+  return both;
 }
 
 const MAX_STEP_UP_SECONDS = 86_400;

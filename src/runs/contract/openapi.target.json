@@ -37435,6 +37435,81 @@
         ],
         "additionalProperties": false
       },
+      "InputRequestApprover": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "user"
+                ],
+                "description": "A person."
+              },
+              "user_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Their user ID."
+              }
+            },
+            "required": [
+              "type",
+              "user_id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "role"
+                ],
+                "description": "Everyone holding an account role in the run's account."
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "owner",
+                  "admin",
+                  "developer",
+                  "member"
+                ],
+                "description": "The account role."
+              }
+            },
+            "required": [
+              "type",
+              "role"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "list"
+                ],
+                "description": "A named approver list (a group) of the account."
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                "description": "The list name, such as `finance`."
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "CreateInputRequestResponderRules": {
         "type": "object",
         "properties": {
@@ -37455,6 +37530,14 @@
             "maximum": 86400,
             "description": "The responder must have signed in within this many seconds.",
             "format": "int64"
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequestApprover"
+            },
+            "maxItems": 20,
+            "description": "Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available."
           }
         },
         "additionalProperties": false
@@ -37479,6 +37562,14 @@
             "maximum": 86400,
             "description": "The responder must have signed in within this many seconds.",
             "format": "int64"
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequestApprover"
+            },
+            "maxItems": 20,
+            "description": "Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available."
           },
           "excluded_user_ids": {
             "type": "array",
