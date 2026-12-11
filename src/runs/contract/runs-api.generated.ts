@@ -1530,6 +1530,22 @@ export interface components {
         } & unknown;
         /** @description A newly created run with resolved target and recorded trigger. */
         CreateInputRequestResponderRules: {
+            /** @description Who may answer, named by the gated tool's code: a user, every holder of an account role, or an approver list. When present, only they may answer. */
+            approvers?: ({
+                /** @enum {string} */
+                type: "user";
+                /** Format: uuid */
+                user_id: string;
+            } | {
+                /** @enum {string} */
+                type: "role";
+                /** @enum {string} */
+                role: "owner" | "admin" | "developer" | "member";
+            } | {
+                /** @enum {string} */
+                type: "list";
+                name: string;
+            })[];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /**
@@ -2298,6 +2314,22 @@ export interface components {
             type: "select" | "radio";
         };
         InputRequestResponderRules: {
+            /** @description Who may answer, named by the gated tool's code: a user, every holder of an account role, or an approver list. When present, only they may answer. */
+            approvers?: ({
+                /** @enum {string} */
+                type: "user";
+                /** Format: uuid */
+                user_id: string;
+            } | {
+                /** @enum {string} */
+                type: "role";
+                /** @enum {string} */
+                role: "owner" | "admin" | "developer" | "member";
+            } | {
+                /** @enum {string} */
+                type: "list";
+                name: string;
+            })[];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /** @description Users the server excluded from answering. */
