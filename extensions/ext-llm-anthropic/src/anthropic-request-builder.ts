@@ -169,12 +169,32 @@ type AnthropicCompatibleRequest = {
   [key: string]: unknown;
 };
 
+/**
+ * Map the neutral tool choice to Anthropic's: `"required"` is `any`, and
+ * `{ type: "tool", toolName }` names the tool as `name`. Native values pass
+ * through unchanged.
+ */
 function normalizeAnthropicToolChoice(toolChoice: unknown): unknown {
   if (typeof toolChoice === "string") {
-    return { type: toolChoice };
+    return { type: toolChoice === "required" ? "any" : toolChoice };
+  }
+  if (
+    typeof toolChoice === "object" && toolChoice !== null &&
+    (toolChoice as Record<string, unknown>).type === "tool" &&
+    typeof (toolChoice as Record<string, unknown>).toolName === "string" &&
+    !objectHasOwn(toolChoice, "name")
+  ) {
+    return { type: "tool", name: (toolChoice as Record<string, unknown>).toolName };
   }
 
   return toolChoice;
+}
+
+/** Anthropic rejects a forced tool choice (`any` or `tool`) while thinking. */
+function isForcedAnthropicToolChoice(toolChoice: unknown): boolean {
+  if (typeof toolChoice !== "object" || toolChoice === null) return false;
+  const type = (toolChoice as Record<string, unknown>).type;
+  return type === "any" || type === "tool";
 }
 
 function toSnakeCaseRecord(record: Record<string, unknown>): Record<string, unknown> {
@@ -2913,6 +2933,13 @@ function warnAnthropicUnsupportedSettings(
   }
 }
 
+/** Provider options that turn thinking on without a budget, such as adaptive thinking. */
+function hasAnthropicProviderThinking(rawProviderOptions: Record<string, unknown>): boolean {
+  const thinking = rawProviderOptions.thinking;
+  return typeof thinking === "object" && thinking !== null &&
+    (thinking as Record<string, unknown>).type !== "disabled";
+}
+
 function anthropicSamplingRequestFields(
   options: OpenAICompatibleLanguageOptions,
   thinkingEnabled: boolean,
@@ -2928,14 +2955,30 @@ function anthropicSamplingRequestFields(
   };
 }
 
+function anthropicToolChoiceRequestFields(
+  options: OpenAICompatibleLanguageOptions,
+  thinkingEnabled: boolean,
+  warnings: WarningCollector,
+): Record<string, unknown> {
+  if (options.toolChoice === undefined) return {};
+  const toolChoice = normalizeAnthropicToolChoice(options.toolChoice);
+  if (thinkingEnabled && isForcedAnthropicToolChoice(toolChoice)) {
+    warnings.push({
+      type: "unsupported-setting",
+      provider: "anthropic",
+      setting: "toolChoice",
+      details: "Dropped because Anthropic rejects a forced tool choice when thinking is enabled.",
+    });
+    return {};
+  }
+  return { tool_choice: toolChoice };
+}
+
 function anthropicToolAndIdentityRequestFields(
   options: OpenAICompatibleLanguageOptions,
   thinkingBudget: number | undefined,
 ): Record<string, unknown> {
   return {
-    ...(options.toolChoice !== undefined
-      ? { tool_choice: normalizeAnthropicToolChoice(options.toolChoice) }
-      : {}),
     ...(thinkingBudget !== undefined
       ? { thinking: { type: "enabled", budget_tokens: thinkingBudget } }
       : {}),
@@ -3055,6 +3098,11 @@ export function buildAnthropicMessagesRequestWithCorrelationState(
     ...(system ? { system } : {}),
     ...anthropicSamplingRequestFields(options, thinkingEnabled),
     ...(anthropicTools ? { tools: anthropicTools } : {}),
+    ...anthropicToolChoiceRequestFields(
+      options,
+      thinkingEnabled || hasAnthropicProviderThinking(rawProviderOptions),
+      warnings,
+    ),
     ...anthropicToolAndIdentityRequestFields(options, thinkingBudget),
     ...(mcpConfiguration ? { mcp_servers: mcpConfiguration.servers } : {}),
     ...(options.anthropicContainer !== undefined ? { container: options.anthropicContainer } : {}),

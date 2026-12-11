@@ -17,6 +17,7 @@ import {
   defineOpenAIProviderOptions,
   readOpenAIProviderOptions,
 } from "./openai-provider-options.ts";
+import { toOpenAIChatToolChoice } from "./openai-tool-choice.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -200,7 +201,9 @@ export function buildOpenAIChatRequest(
     ...tokenLimitFields(),
     ...samplingAndStopFields(),
     ...(tools ? { tools } : {}),
-    ...(options.toolChoice !== undefined ? { tool_choice: options.toolChoice } : {}),
+    ...(options.toolChoice !== undefined
+      ? { tool_choice: toOpenAIChatToolChoice(options.toolChoice) }
+      : {}),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...penaltyFields(),
     ...(reasoning !== undefined ? { reasoning_effort: reasoning.effort } : {}),

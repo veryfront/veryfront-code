@@ -101,6 +101,26 @@ async function runNoBrandEval(script: string): Promise<unknown> {
 }
 
 describe("ext-llm-google/google-request-builder", () => {
+  it("maps the neutral named tool choice to an allowlisted ANY mode", () => {
+    const body = buildGoogleGenerateContentRequest(
+      "google",
+      {
+        prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        tools: [{
+          type: "function" as const,
+          name: "veryfront__search_knowledge",
+          description: "Search knowledge",
+          inputSchema: { jsonSchema: { type: "object", properties: {} } },
+        }],
+        toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" },
+      },
+      createWarningCollector(),
+    );
+    assertEquals(body.toolConfig, {
+      functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["veryfront__search_knowledge"] },
+    });
+  });
+
   it("sends canonical and zero-argument JSON schemas through parametersJsonSchema", () => {
     const schema = {
       type: "object",
