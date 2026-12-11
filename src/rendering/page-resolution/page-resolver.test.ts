@@ -222,6 +222,9 @@ describe("rendering/page-resolution/page-resolver", () => {
             if (path === "/project/app") {
               yield { name: "[slug]", isFile: false, isDirectory: true };
             }
+            if (path === "/project/app/[slug]") {
+              yield { name: "page.tsx", isFile: true, isDirectory: false };
+            }
           },
           writeFile: async () => {},
           mkdir: async () => {},
@@ -345,6 +348,9 @@ describe("rendering/page-resolution/page-resolver", () => {
           readDir: async function* (path: string) {
             if (path === "/project/app") {
               yield { name: "[[...slug]]", isFile: false, isDirectory: true };
+            }
+            if (path === "/project/app/[[...slug]]") {
+              yield { name: "page.tsx", isFile: true, isDirectory: false };
             }
           },
           writeFile: async () => {},
