@@ -149,11 +149,12 @@ for document text. When the text matched, the result also carries `passages`:
 ```ts
 [
   { text: "Verify the issuer, audience, callback URL, and current signing key.", page: 4 },
-]
+];
 ```
 
-- Each passage is a window of at most 300 characters from one paragraph,
-  centered on the most query words.
+- Each passage comes from one paragraph: the 300-character window around the
+  most query words, carried on to the end of the sentence that holds the last
+  of them, at most 600 characters.
 - A result carries up to 3 passages, best first: the exact query phrase, then
   the most query words, then document order.
 - `page` is the page the passage starts on. It is present only for paged
@@ -200,6 +201,10 @@ Do not decode, edit, or persist a cursor as application data. A cursor binds
 the query, offset, page size, and shard selection. An invalid cursor, or a
 cursor combined with a different query, fails with a validation error instead
 of returning unrelated results.
+
+The `search_knowledge` tool leaves `page_info.next` out when there are no more
+results, so a model has no cursor to copy or imitate. A cursor it writes itself
+fails with an error that says there are no further pages.
 
 ## Retrieve one exact document
 

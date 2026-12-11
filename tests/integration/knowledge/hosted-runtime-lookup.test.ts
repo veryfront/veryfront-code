@@ -44,6 +44,11 @@ const response = {
   page_info: { self: null, first: null, next: null, prev: null },
   shard: { shard_index: 0, shard_count: 1, total_items: 1 },
 };
+// The search_knowledge tool leaves page_info.next out when there is no next page.
+function withoutNextPage<T extends { page_info: { next: string | null } }>(value: T) {
+  const { next: _next, ...page_info } = value.page_info;
+  return { ...value, page_info };
+}
 function token(overrides: Record<string, unknown> = {}) {
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
   const payload = Buffer.from(JSON.stringify({
@@ -344,7 +349,7 @@ describe("verified hosted framework knowledge", () => {
             apiUrl: "https://foreign.test",
           }),
       );
-      assertEquals(result, response);
+      assertEquals(result, withoutNextPage(response));
     });
   });
   it("returns the document passages the API sends for a body match", async () => {
@@ -362,10 +367,10 @@ describe("verified hosted framework knowledge", () => {
         claims,
         () => tool().execute({ query: "returns" }),
       );
-      assertEquals(result, withPassage);
+      assertEquals(result, withoutNextPage(withPassage));
     });
   });
-  it("returns the page the API sends on a passage from a paged document", async () => {
+  it("returns the page and file offset the API sends on a passage from a paged document", async () => {
     const withPage = {
       ...response,
       data: [{
@@ -374,6 +379,7 @@ describe("verified hosted framework knowledge", () => {
         passages: [{
           text: "finished the pulpit without a stairs, substituting a perpendicular side ladder",
           page: 52,
+          start_offset: 48_211,
         }],
       }],
     };
@@ -383,13 +389,14 @@ describe("verified hosted framework knowledge", () => {
         claims,
         () => tool().execute({ query: "returns" }),
       );
-      assertEquals(result, withPage);
+      assertEquals(result, withoutNextPage(withPage));
     });
   });
   it("refuses passages outside the bounded passage contract", async () => {
     for (
       const passages of [
-        [{ text: "x".repeat(301) }],
+        [{ text: "x".repeat(601) }],
+        [{ text: "a", start_offset: -1 }],
         [{ text: "a" }, { text: "b" }, { text: "c" }, { text: "d" }],
         [{ text: "a", score: 1 }],
         [{ text: "a", page: -1 }],
@@ -728,7 +735,10 @@ describe("verified hosted framework knowledge", () => {
                     assertEquals(result.data[0].path, "knowledge/allowed/policy.md");
                   } else if (credential === nativeToken) {
                     lateRead = lateGate.then(() => actual.execute({ query: "returns" }));
-                    assertEquals(await actual.execute({ query: "returns" }), response);
+                    assertEquals(
+                      await actual.execute({ query: "returns" }),
+                      withoutNextPage(response),
+                    );
                   } else {
                     await assertRejects(
                       () => actual.execute({ query: "returns" }),
@@ -811,7 +821,7 @@ describe("verified hosted framework knowledge", () => {
         runWithVerifiedHostedKnowledge(root, () => tool().execute({ query: "returns" })),
         runWithVerifiedHostedKnowledge(child, () => tool().execute({ query: "returns" })),
       ]);
-      assertEquals(results, [response, response]);
+      assertEquals(results, [withoutNextPage(response), withoutNextPage(response)]);
       await assertRejects(
         () =>
           verified(rootToken, childBody, "child-1").then((claims) =>
@@ -838,7 +848,7 @@ describe("verified hosted framework knowledge", () => {
               claims,
               () => tool().execute({ query: "returns" }),
             );
-          if (passes) assertEquals(await execute(), response);
+          if (passes) assertEquals(await execute(), withoutNextPage(response));
           else await assertRejects(execute, Error, "request failed");
         },
       );

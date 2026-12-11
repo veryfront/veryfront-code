@@ -1115,8 +1115,38 @@ describe("projectKnowledge", () => {
     const error = await assertRejects(() => knowledge.lookup({ query: "billing", cursor }));
 
     assertInstanceOf(error, Error);
-    assertEquals(error.message, "Invalid knowledge lookup cursor");
+    assertStringIncludes(
+      error.message,
+      "Invalid knowledge lookup cursor: there are no further pages",
+    );
     assertEquals(error.cause, undefined);
+  });
+
+  it("tells the model there is no next page and rejects an invented cursor", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "billing.md"),
+        ["---", "title: Billing", "---", "", "Billing content."].join("\n"),
+      );
+      const searchKnowledge = createSearchKnowledgeTool({ projectDir });
+
+      const lastPage = await searchKnowledge.execute({ query: "billing" });
+      const error = await assertRejects(() =>
+        searchKnowledge.execute({ query: "billing", cursor: "eyJzY2hlZHJpdmUiOiJub25lIn0" })
+      );
+
+      assertEquals(lastPage.returned, 1);
+      assertEquals("next" in lastPage.page_info, false, "no next cursor to copy or imitate");
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "Invalid knowledge lookup cursor");
+      assertStringIncludes(error.message, "no further pages");
+      assertStringIncludes(error.message, "answer from the passages you already have");
+      assertStringIncludes(
+        String(searchKnowledge.inputSchemaJson?.properties?.cursor?.description),
+        "never write one",
+      );
+    });
   });
 
   it("does not expose type errors for non-string cursors", async () => {
@@ -1133,7 +1163,10 @@ describe("projectKnowledge", () => {
 
     for (const error of [lookupError, searchError]) {
       assertInstanceOf(error, Error);
-      assertEquals(error.message, "Invalid knowledge lookup cursor");
+      assertStringIncludes(
+        error.message,
+        "Invalid knowledge lookup cursor: there are no further pages",
+      );
       assertEquals(error.cause, undefined);
     }
   });
