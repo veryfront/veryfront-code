@@ -116,24 +116,38 @@ function findBestPassages(
     const weakest = best.at(MAX_PASSAGES_PER_DOCUMENT - 1);
     if (weakest && !isBetterMatch({ text, phrase, hits, page: undefined }, weakest)) continue;
 
-    let start = 0;
-    if (text.length > MAX_PASSAGE_LENGTH) {
-      const sequences = phrase
-        ? [normalizedQuery.split(" ")]
-        : contentTokens.map((token) => [token]);
-      const window = findDensestWindow(text, sequences);
-      start = window.start;
-      if (!phrase) hits = window.count;
-    }
+    const window = locatePassage(text, phrase, normalizedQuery, contentTokens);
+    if (window && !phrase) hits = window.count;
+    const start = window?.start ?? 0;
     const page = markers.findLast((marker) => marker.index <= start)?.page ?? pageBefore;
-    const match = { text: text.slice(start, start + MAX_PASSAGE_LENGTH), phrase, hits, page };
-    // Insert after every passage at least as good, so equal matches keep document order.
-    const index = best.findIndex((kept) => isBetterMatch(match, kept));
-    best.splice(index === -1 ? best.length : index, 0, match);
-    best.length = Math.min(best.length, MAX_PASSAGES_PER_DOCUMENT);
+    insertPassage(best, {
+      text: text.slice(start, start + MAX_PASSAGE_LENGTH),
+      phrase,
+      hits,
+      page,
+    });
   }
 
   return best;
+}
+
+/** The densest window of a paragraph longer than a passage, or null when the whole paragraph fits. */
+function locatePassage(
+  text: string,
+  phrase: boolean,
+  normalizedQuery: string,
+  contentTokens: string[],
+): { start: number; count: number } | null {
+  if (text.length <= MAX_PASSAGE_LENGTH) return null;
+  const sequences = phrase ? [normalizedQuery.split(" ")] : contentTokens.map((token) => [token]);
+  return findDensestWindow(text, sequences);
+}
+
+/** Inserts after every passage at least as good, so equal matches keep document order, and keeps the best few. */
+function insertPassage(best: PassageMatch[], match: PassageMatch): void {
+  const index = best.findIndex((kept) => isBetterMatch(match, kept));
+  best.splice(index === -1 ? best.length : index, 0, match);
+  best.length = Math.min(best.length, MAX_PASSAGES_PER_DOCUMENT);
 }
 
 /** Folds one character the way normalizeText does, keeping punctuation so word boundaries stay visible. */
