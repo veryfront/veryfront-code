@@ -1,6 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { computeHash } from "#veryfront/utils";
 import { createDiskDependencyBackend } from "#veryfront/transforms/dependency-store/disk-backend.ts";
@@ -67,6 +70,99 @@ describe("disk dependency backend", () => {
 
     assertEquals([entry.version, entry.code], ["1.3.0", CODE]);
     assertEquals(restarted.calls, { resolve: 0, build: 0 });
+  });
+
+  it("keeps the first value when several processes write one key", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    const script = new URL("./fixtures/dependency-store-put.ts", import.meta.url);
+    const config = new URL("../../../deno.json", import.meta.url);
+
+    const outputs = await Promise.all(["one", "two", "three", "four"].map(async (value) => {
+      const { success, stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+        args: [
+          "run",
+          "--allow-read",
+          "--allow-write",
+          "--allow-env",
+          "--no-lock",
+          `--config=${fileURLToPath(config)}`,
+          fileURLToPath(script),
+          directory,
+          "index:test.1:abc",
+          value,
+        ],
+      }).output();
+      if (!success) throw new Error(new TextDecoder().decode(stderr));
+      return new TextDecoder().decode(stdout).trim();
+    }));
+
+    assertEquals(new Set(outputs).size, 1);
+    assertEquals(await createDiskDependencyBackend(directory).get("index:test.1:abc"), outputs[0]);
+    assertEquals(await readdir(join(directory, "index", "test.1")), ["abc"]);
+  });
+
+  it("removes unfinished writes an earlier process left behind", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    await mkdir(join(directory, "blob"), { recursive: true });
+    const stale = join(directory, "blob", "abc.0000.tmp");
+    const recent = join(directory, "blob", "def.0000.tmp");
+    await writeFile(stale, "half");
+    await writeFile(recent, "half");
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    await utimes(stale, yesterday, yesterday);
+
+    await createDiskDependencyBackend(directory).putIfAbsent("blob:fff", "whole");
+
+    assertEquals((await readdir(join(directory, "blob"))).sort(), ["def.0000.tmp", "fff"]);
+  });
+
+  it("refuses a write that would take the directory over its size limit", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    await createDiskDependencyBackend(directory).putIfAbsent("blob:aaa", "x".repeat(60));
+    const limited = createDiskDependencyBackend(directory, { maxBytes: 100 });
+
+    await assertRejects(
+      () => limited.putIfAbsent("blob:bbb", "y".repeat(60)),
+      Error,
+      "VERYFRONT_DEPENDENCY_STORE_MAX_BYTES",
+    );
+    assertEquals(await limited.get("blob:bbb"), null);
+    assertEquals(await limited.putIfAbsent("blob:ccc", "z".repeat(30)), "z".repeat(30));
+    // What is stored is still returned, whatever the limit.
+    assertEquals(await limited.putIfAbsent("blob:aaa", "late"), "x".repeat(60));
+  });
+
+  it("counts writes made at once, and by another server, against the size limit", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    const first = createDiskDependencyBackend(directory, { maxBytes: 100 });
+    const second = createDiskDependencyBackend(directory, { maxBytes: 100 });
+    // Both have looked at the empty directory before either stores a module.
+    await first.putIfAbsent("blob:aaa", "a");
+    await second.putIfAbsent("blob:bbb", "b");
+
+    const atOnce = await Promise.allSettled([
+      first.putIfAbsent("blob:ccc", "c".repeat(60)),
+      first.putIfAbsent("blob:ddd", "d".repeat(60)),
+    ]);
+    assertEquals(atOnce.map((result) => result.status).sort(), ["fulfilled", "rejected"]);
+
+    await assertRejects(
+      () => second.putIfAbsent("blob:eee", "e".repeat(60)),
+      Error,
+      "VERYFRONT_DEPENDENCY_STORE_MAX_BYTES",
+    );
+  });
+
+  it("returns the stored value to every writer of one key under a size limit", async () => {
+    const directory = await makeTempDir({ prefix: "dependency-store-" });
+    const backend = createDiskDependencyBackend(directory, { maxBytes: 100 });
+
+    const stored = await Promise.all([
+      backend.putIfAbsent("blob:aaa", "a".repeat(60)),
+      backend.putIfAbsent("blob:aaa", "b".repeat(60)),
+    ]);
+
+    assertEquals(new Set(stored).size, 1);
   });
 
   it("refuses a key that is not a store key", async () => {

@@ -103,6 +103,10 @@ export interface DependencyStoreOptions {
    * shared: each server would otherwise record its own answer for a range.
    */
   readonly exactVersionsOnly?: boolean;
+  /** Dependencies this server builds at once. The rest wait their turn. */
+  readonly maxConcurrentBuilds?: number;
+  /** Resolved ranges and tags held in memory. The store keeps every one. */
+  readonly maxHeldVersions?: number;
   /** Told when a verified module or version could not be copied locally. */
   readonly onWarning?: (message: string) => void;
 }
@@ -147,6 +151,28 @@ const BUILDER_VERSION = /^[a-z0-9.-]+$/;
 /** Verified modules held in memory, so a warm build reads no storage. */
 const MAX_MEMORY_BYTES = 64 * 1024 * 1024;
 
+const DEFAULT_CONCURRENT_BUILDS = 4;
+const DEFAULT_HELD_VERSIONS = 4096;
+
+/** Runs at most `limit` of the tasks given to it at once, in the order given. */
+export function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {
+  if (!Number.isInteger(limit) || limit < 1) throw new RangeError("Limit must be at least 1");
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async (task) => {
+    if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running += 1;
+    try {
+      return await task();
+    } finally {
+      // A waiting task takes this turn over, so `running` stays as it is.
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
 type IndexRecord = Omit<DependencyEntry, "code">;
 type ExactRequest = DependencyRequest & { readonly version: string };
 
@@ -184,12 +210,14 @@ export class DependencyStore {
   readonly #loading = new Map<string, Promise<DependencyEntry>>();
   readonly #resolving = new Map<string, Promise<string>>();
   #memoryBytes = 0;
+  readonly #limitBuild: <T>(task: () => Promise<T>) => Promise<T>;
 
   constructor(options: DependencyStoreOptions) {
     if (!BUILDER_VERSION.test(options.source.builderVersion)) {
       throw new TypeError("Dependency builder version must match [a-z0-9.-]+");
     }
     this.#options = options;
+    this.#limitBuild = createLimiter(options.maxConcurrentBuilds ?? DEFAULT_CONCURRENT_BUILDS);
   }
 
   /**
@@ -268,7 +296,7 @@ export class DependencyStore {
    * build source does not promise identical output for identical input.
    */
   async #build(indexKey: string, request: ExactRequest): Promise<DependencyEntry> {
-    const code = await this.#options.source.build(request);
+    const code = await this.#limitBuild(() => this.#options.source.build(request));
     const bytes = new TextEncoder().encode(code).byteLength;
     if (bytes > this.#options.maxEntryBytes) {
       throw dependencyUnavailableError(
@@ -345,6 +373,11 @@ export class DependencyStore {
       );
     }
     this.#versions.set(key, version);
+    const limit = this.#options.maxHeldVersions ?? DEFAULT_HELD_VERSIONS;
+    for (const oldest of this.#versions.keys()) {
+      if (this.#versions.size <= limit) break;
+      this.#versions.delete(oldest);
+    }
     return version;
   }
 

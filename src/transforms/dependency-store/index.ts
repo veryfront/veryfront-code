@@ -25,7 +25,8 @@ import {
   getIsolationPosture,
   type IsolationPosture,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import { createDiskDependencyBackend } from "./disk-backend.ts";
+import { createDiskDependencyBackend, STORE_MAX_BYTES_ENV } from "./disk-backend.ts";
+import { OBJECT_STORE_CONFIGURATION_ERROR as STORE_CONFIGURATION_ERROR } from "./object-store-backend.ts";
 import { createEsmShDependencySource } from "./esm-sh-source.ts";
 import {
   createObjectStoreBackend,
@@ -59,12 +60,19 @@ const logger = serverLogger.component("dependency-store");
 const STORE_DIR_ENV = "VERYFRONT_DEPENDENCY_STORE_DIR";
 
 export function createDependencyStore(
-  options: { directory: string; shared?: DependencyStoreBackend; exactVersionsOnly?: boolean },
+  options: {
+    directory: string;
+    shared?: DependencyStoreBackend;
+    exactVersionsOnly?: boolean;
+    /** The directory's size limit. */
+    maxBytes?: number;
+  },
 ): DependencyStore {
   return new DependencyStore({
-    local: createDiskDependencyBackend(options.directory),
+    local: createDiskDependencyBackend(options.directory, { maxBytes: options.maxBytes }),
     shared: options.shared,
-    source: createEsmShDependencySource(),
+    // A module's parts can be larger than the one module they bundle into.
+    source: createEsmShDependencySource({ maxBuildBytes: 2 * MAX_BUNDLE_CHUNK_SIZE_BYTES }),
     maxEntryBytes: MAX_BUNDLE_CHUNK_SIZE_BYTES,
     hash: computeHash,
     exactVersionsOnly: options.exactVersionsOnly,
@@ -86,6 +94,21 @@ export function dependencyStorePlacement(
     directory: join(options.cacheBaseDir, "veryfront-dependency-store"),
     exactVersionsOnly: options.production,
   };
+}
+
+const DEFAULT_STORE_MAX_BYTES = 10 * 1024 * 1024 * 1024;
+
+/** The directory's size limit: the operator's, or 10 GiB. */
+export function storeMaxBytes(configured: string | undefined): number {
+  const value = configured?.trim();
+  if (!value) return DEFAULT_STORE_MAX_BYTES;
+  const bytes = Number(value);
+  if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+    throw STORE_CONFIGURATION_ERROR.create({
+      message: `${STORE_MAX_BYTES_ENV} must be a whole number of bytes above zero`,
+    });
+  }
+  return bytes;
 }
 
 let store: DependencyStore | undefined;
@@ -182,6 +205,7 @@ export function getDependencyStore(): DependencyStore {
     directory: parts.directory,
     shared: parts.shared,
     exactVersionsOnly: parts.exactVersionsOnly,
+    maxBytes: storeMaxBytes(getHostEnvExcludingEnvFile(STORE_MAX_BYTES_ENV)),
   });
   return store;
 }

@@ -1,9 +1,14 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "node:path";
 import { computeHash } from "#veryfront/utils";
-import { dependencyStorePlacement } from "./index.ts";
+import { dependencyStorePlacement, storeMaxBytes } from "./index.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   type DependencySource,
@@ -248,6 +253,63 @@ describe("DependencyStore", () => {
     assertEquals((await store.load(EXACT)).code, CODE);
   });
 
+  it("builds a limited number of dependencies at once", async () => {
+    let building = 0;
+    let peak = 0;
+    const source: DependencySource = {
+      builderVersion: "test.1",
+      resolveVersion: () => Promise.resolve("1.3.0"),
+      async build(request) {
+        building += 1;
+        peak = Math.max(peak, building);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        building -= 1;
+        return `export default "${request.name}";\n`;
+      },
+    };
+    const store = new DependencyStore({
+      local: new MapBackend(),
+      source,
+      maxEntryBytes: 1024 * 1024,
+      maxConcurrentBuilds: 2,
+      hash: computeHash,
+    });
+
+    const entries = await Promise.all(
+      ["a", "b", "c", "d", "e", "f"].map((name) => store.load({ ...EXACT, name })),
+    );
+
+    assertEquals(entries.map((entry) => entry.name), ["a", "b", "c", "d", "e", "f"]);
+    assertEquals(peak, 2);
+  });
+
+  it("holds a limited number of resolved versions in memory", async () => {
+    const local = new MapBackend();
+    let reads = 0;
+    const get = local.get.bind(local);
+    local.get = (key) => {
+      if (key.startsWith("resolve:")) reads += 1;
+      return get(key);
+    };
+    const source = fakeSource();
+    const store = new DependencyStore({
+      local,
+      source,
+      maxEntryBytes: 1024 * 1024,
+      maxHeldVersions: 1,
+      hash: computeHash,
+    });
+
+    await store.load(RANGE);
+    await store.load({ ...RANGE, name: "right-pad" });
+    const again = await store.load(RANGE);
+
+    // The first range was dropped from memory and read from the store again.
+    assertEquals(reads, 3);
+    assertEquals(again.version, "1.3.0");
+    assertEquals(source.calls.resolve, 2);
+  });
+
   it("links exact versions only when told its storage is not shared", async () => {
     const source = fakeSource();
     const store = new DependencyStore({
@@ -266,6 +328,14 @@ describe("DependencyStore", () => {
       "left-pad@1.2.3",
     );
     assertEquals(source.calls.resolve, 0);
+  });
+
+  it("reads the directory's size limit, and refuses one that is not a size", () => {
+    assertEquals(storeMaxBytes(undefined), 10 * 1024 * 1024 * 1024);
+    assertEquals(storeMaxBytes(" 5000 "), 5000);
+    for (const bad of ["0", "-1", "1.5", "10GB"]) {
+      assertThrows(() => storeMaxBytes(bad), Error, "VERYFRONT_DEPENDENCY_STORE_MAX_BYTES");
+    }
   });
 
   it("places the store where the operator said, or under the server's own cache", () => {
@@ -376,6 +446,24 @@ describe("esm.sh dependency source", () => {
       }),
       "2.0.1",
     );
+  });
+
+  it("stops a build whose modules add up to more than its limit", async () => {
+    const filler = "x".repeat(600);
+    const { fetch, requests } = registry({
+      [ENTRY]: { text: `import "./a.mjs";\nexport const entry = "${filler}";` },
+      "https://esm.sh/a.mjs": { text: `import "./b.mjs";\nexport const a = "${filler}";` },
+      "https://esm.sh/b.mjs": { text: `import "./c.mjs";\nexport const b = "${filler}";` },
+      "https://esm.sh/c.mjs": { text: `export const c = "${filler}";` },
+    });
+
+    await assertRejectsWith(
+      () => createEsmShDependencySource({ fetch, maxBuildBytes: 1500 }).build(EXACT),
+      UNAVAILABLE,
+      "over the 1500-byte limit",
+    );
+    // The last module is never asked for.
+    assertEquals(requests.length, 3);
   });
 
   it("refuses a module that loads a restricted built-in module, however it is written", async () => {
