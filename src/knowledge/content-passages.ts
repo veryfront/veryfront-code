@@ -3,13 +3,19 @@
  *
  * Mirrors the passage matching of Veryfront Cloud's `veryfront__search_knowledge`
  * so a framework search over the same files returns the same passages and pages.
+ * Two differences until the API follows: a cut passage here runs on to the end of
+ * the sentence that holds its last match (at most 600 characters), and passages
+ * here carry no `start_offset`, since the framework has no bounded file read.
  *
  * @module knowledge/content-passages
  * @internal
  */
 
-/** Longest passage text, in characters. */
+/** Width of the window that ranks a long paragraph, and the shortest a cut passage is, in characters. */
 const MAX_PASSAGE_LENGTH = 300;
+
+/** Longest passage text, in characters: a window grows past MAX_PASSAGE_LENGTH only to finish its last sentence. */
+export const MAX_PASSAGE_TEXT_LENGTH = 600;
 
 /** The most passages one document returns, so a later page that matches as well as an earlier one is not hidden. */
 const MAX_PASSAGES_PER_DOCUMENT = 3;
@@ -26,6 +32,9 @@ const CONTENT_STOP_WORDS = new Set(
 // A leading `---` block up to the next `---` line, whether or not its YAML parses.
 const FRONTMATTER_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
 
+// The end of a sentence: a full stop, question or exclamation mark, any closing quotes or brackets, then a space.
+const SENTENCE_END = /[.!?]["'\u2019\u201d)\]]*(?=\s|$)/g;
+
 // The marker knowledge ingest writes before each page of a PDF.
 const PAGE_MARKER = /<!--\s*page\s+(\d{1,6})\s*-->/gi;
 
@@ -40,6 +49,8 @@ export interface ContentMatch {
   score: number;
   passages: ContentPassage[];
 }
+
+type DensestWindow = { start: number; matchEnd: number; count: number };
 
 type PassageMatch = { text: string; phrase: boolean; hits: number; page: number | undefined };
 
@@ -89,8 +100,9 @@ function findPageMarkers(text: string): { index: number; page: number }[] {
 /**
  * Finds the paragraphs (split at blank lines) that best match the query, by whole words: the exact phrase first,
  * then the most query words inside one passage window, then document order. Returns at most
- * MAX_PASSAGES_PER_DOCUMENT, one per paragraph. Each text is a window of at most MAX_PASSAGE_LENGTH characters
- * around the most query words; its page is the nearest page marker before the window.
+ * MAX_PASSAGES_PER_DOCUMENT, one per paragraph. Each text is the MAX_PASSAGE_LENGTH window around the most query
+ * words, carried on to the end of the sentence that holds the last of them (see passageEnd); its page is the nearest
+ * page marker before the window.
  */
 function findBestPassages(
   content: string,
@@ -119,9 +131,10 @@ function findBestPassages(
     const window = locatePassage(text, phrase, normalizedQuery, contentTokens);
     if (window && !phrase) hits = window.count;
     const start = window?.start ?? 0;
+    const end = window ? passageEnd(text, start, window.matchEnd) : text.length;
     const page = markers.findLast((marker) => marker.index <= start)?.page ?? pageBefore;
     insertPassage(best, {
-      text: text.slice(start, start + MAX_PASSAGE_LENGTH),
+      text: text.slice(start, end),
       phrase,
       hits,
       page,
@@ -137,10 +150,23 @@ function locatePassage(
   phrase: boolean,
   normalizedQuery: string,
   contentTokens: string[],
-): { start: number; count: number } | null {
+): DensestWindow | null {
   if (text.length <= MAX_PASSAGE_LENGTH) return null;
   const sequences = phrase ? [normalizedQuery.split(" ")] : contentTokens.map((token) => [token]);
   return findDensestWindow(text, sequences);
+}
+
+/**
+ * Where a cut passage ends: the end of the sentence that holds the window's last match, so the words that follow the
+ * matched terms (often the answer) are kept. Never before the full window, never past MAX_PASSAGE_TEXT_LENGTH.
+ */
+function passageEnd(text: string, start: number, matchEnd: number): number {
+  const windowEnd = Math.min(text.length, start + MAX_PASSAGE_LENGTH);
+  const limit = Math.min(text.length, start + MAX_PASSAGE_TEXT_LENGTH);
+  SENTENCE_END.lastIndex = matchEnd;
+  const sentence = SENTENCE_END.exec(text);
+  const sentenceEnd = sentence ? sentence.index + sentence[0].length : text.length;
+  return Math.max(windowEnd, Math.min(sentenceEnd, limit));
 }
 
 /** Inserts after every passage at least as good, so equal matches keep document order, and keeps the best few. */
@@ -158,12 +184,10 @@ function foldChar(char: string): string {
 /**
  * Finds the MAX_PASSAGE_LENGTH window of a long paragraph that holds the most distinct word sequences. Matches are
  * scanned in order and only those that could share a window with the oldest kept match are kept, so memory stays
- * bounded by the window, not the paragraph. Leading context is added only where the window has room left.
+ * bounded by the window, not the paragraph. Leading context is added only where the window has room left. The
+ * window's start and its last match's end are offsets in `text`.
  */
-function findDensestWindow(
-  text: string,
-  wordSequences: string[][],
-): { start: number; count: number } {
+function findDensestWindow(text: string, wordSequences: string[][]): DensestWindow {
   let folded = "";
   for (const char of text) folded += foldChar(char);
 
@@ -197,10 +221,12 @@ function findDensestWindow(
   settle(Number.POSITIVE_INFINITY);
 
   const hitStart = toOriginalOffset(text, best.start);
-  const room = MAX_PASSAGE_LENGTH - (toOriginalOffset(text, best.end) - hitStart);
+  const matchEnd = toOriginalOffset(text, best.end);
+  const room = MAX_PASSAGE_LENGTH - (matchEnd - hitStart);
   const start = hitStart - Math.max(0, Math.min(PASSAGE_LEAD, room));
   return {
     start: Math.max(0, Math.min(start, text.length - MAX_PASSAGE_LENGTH)),
+    matchEnd,
     count: best.count,
   };
 }

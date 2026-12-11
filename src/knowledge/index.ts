@@ -67,6 +67,10 @@ const MAX_FRONTMATTER_VALUE_LENGTH = 240;
 const MAX_KNOWLEDGE_SCOPE_ENTRIES = 1_024;
 const MAX_KNOWLEDGE_PATH_LENGTH = 4_096;
 const KNOWLEDGE_LOOKUP_CURSOR_VERSION = 1;
+// A model that writes its own cursor gets this back, so it stops paging instead of guessing again.
+const INVALID_CURSOR_DETAIL =
+  "Invalid knowledge lookup cursor: there are no further pages for it. " +
+  "Pass only a page_info.next value from a previous response, or answer from the passages you already have.";
 const FRONTMATTER_FIELD_PRIORITY = [
   "title",
   "name",
@@ -179,17 +183,20 @@ export interface ProjectKnowledgeLookupItem {
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
   /**
    * Document text around the best matches, present when the query matched the document text (`matched_fields`
-   * then includes `content`): up to 3 passages, best first, each at most 300 characters from one paragraph.
-   * `page` is the page the passage starts on, present for paged documents such as ingested PDFs.
+   * then includes `content`): up to 3 passages, best first, each from one paragraph. A passage is the 300-character
+   * window around the best matches, carried on to the end of the sentence that holds the last of them, at most 600
+   * characters in all. `page` is the page the passage starts on, present for paged documents such as ingested PDFs.
+   * `start_offset` is where the passage starts in the file; only Veryfront Cloud's search sends it.
    */
-  passages?: { text: string; page?: number }[];
+  passages?: { text: string; page?: number; start_offset?: number }[];
   content?: string;
 }
 
 export interface ProjectKnowledgeLookupPageInfo {
   self: string | null;
   first: string | null;
-  next: string | null;
+  /** The cursor for the next page. The search_knowledge tool leaves it out when there are no more results. */
+  next?: string | null;
   prev: string | null;
 }
 
@@ -268,8 +275,8 @@ const FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
       type: "string",
       minLength: 1,
       maxLength: 13_334,
-      description:
-        "page_info.next from the preceding response, copied exactly. Omit it to start a new search.",
+      description: "page_info.next from the preceding response, copied exactly; never write one. " +
+        "When that response has no page_info.next there are no more results: omit cursor.",
     },
     limit: {
       type: "integer",
@@ -309,7 +316,8 @@ const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
     },
     cursor: {
       type: "string",
-      description: "Cursor from a previous search_knowledge response.",
+      description:
+        "page_info.next from a previous search_knowledge response, copied exactly; never write one.",
     },
     lookup_target: {
       type: "object",
@@ -993,14 +1001,14 @@ function decodeCursor(cursor: string): ProjectKnowledgeLookupCursorState {
       shardIndex: parsed.shardIndex,
     };
   } catch {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid knowledge lookup cursor" });
+    throw INPUT_VALIDATION_FAILED.create({ detail: INVALID_CURSOR_DETAIL });
   }
 }
 
 function normalizeKnowledgeLookupCursor(cursor: unknown): string | undefined {
   if (cursor === undefined || cursor === null) return undefined;
   if (typeof cursor !== "string") {
-    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid knowledge lookup cursor" });
+    throw INPUT_VALIDATION_FAILED.create({ detail: INVALID_CURSOR_DETAIL });
   }
 
   const normalizedCursor = cursor.trim();
@@ -1433,33 +1441,50 @@ export function createSearchKnowledgeTool(
   const { id = "search_knowledge", description, ...config } = options;
   const frameworkSearch = frameworkOwned && config.scope === true;
 
+  function executeSearchKnowledge(
+    input: ProjectKnowledgeLookupInput,
+    context: ToolExecutionContext | undefined,
+  ): Promise<ProjectKnowledgeLookupOutput> {
+    if (frameworkSearch) validateBoundedFrameworkInput(input);
+    const lookup = coerceSearchKnowledgeInput(input);
+    // Only the framework's own tool may read a shared agent's source release.
+    const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
+    if (source) return searchSourceReleaseKnowledge(lookup, config, source);
+    if (frameworkOwned && !config.projectDir && config.scope === true) {
+      const hosted = getHostedKnowledgeLookupScope();
+      if (hosted) return hosted(lookup, config.scope, context?.abortSignal);
+      if (hosted === null) {
+        throw new Error("Verified hosted knowledge binding is required");
+      }
+    }
+    return searchProjectKnowledge(lookup, config, context);
+  }
+
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
     description: description ??
       (frameworkSearch
         ? "Search authorized knowledge by path, frontmatter and document text. " +
           "A document-text match returns the matching passages and, for a paged document, their page. " +
-          "To continue, pass page_info.next from the previous response as cursor; never write a cursor yourself."
+          "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
+          "Never write a cursor yourself."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
     inputSchema: frameworkSearch
       ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
       : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
-    execute: (input, context) => {
-      if (frameworkSearch) validateBoundedFrameworkInput(input);
-      const lookup = coerceSearchKnowledgeInput(input);
-      // Only the framework's own tool may read a shared agent's source release.
-      const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
-      if (source) return searchSourceReleaseKnowledge(lookup, config, source);
-      if (frameworkOwned && !config.projectDir && config.scope === true) {
-        const hosted = getHostedKnowledgeLookupScope();
-        if (hosted) return hosted(lookup, config.scope, context?.abortSignal);
-        if (hosted === null) {
-          throw new Error("Verified hosted knowledge binding is required");
-        }
-      }
-      return searchProjectKnowledge(lookup, config, context);
-    },
+    execute: async (input, context) =>
+      withoutEmptyNextPage(await executeSearchKnowledge(input, context)),
   });
+}
+
+/**
+ * Leaves page_info.next out of a search_knowledge result that has no next page. A model shown `next: null` has
+ * still written a cursor of its own; with no next field there is nothing to continue from.
+ */
+function withoutEmptyNextPage(output: ProjectKnowledgeLookupOutput): ProjectKnowledgeLookupOutput {
+  if (output.page_info.next) return output;
+  const { next: _next, ...pageInfo } = output.page_info;
+  return { ...output, page_info: pageInfo };
 }
 
 /** Create a project knowledge helper backed by the configured RAG store. */

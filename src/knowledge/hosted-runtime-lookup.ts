@@ -139,7 +139,8 @@ function decodeOperatorPublicKey(pem: string): Uint8Array | undefined {
 }
 const MAX_BYTES = 262_144;
 const MAX_CURSOR = 13_334;
-const MAX_PASSAGE_LENGTH = 300;
+// A passage window carried on to the end of its sentence, as the framework's own search cuts it.
+const MAX_PASSAGE_LENGTH = 600;
 const MAX_PASSAGES = 3;
 const dateNow = Date.now;
 const arrayIsArray = Array.isArray;
@@ -157,9 +158,14 @@ const outputSchema = defineSchema((z) => {
         frontmatter: z.array(z.object({ key: z.string(), value: z.string().max(160) }).strict())
           .max(6),
         // Document text around the best match, sent when the query matched the body. A paged
-        // document (an ingested PDF) also sends the page the passage starts on, which a citation names.
+        // document (an ingested PDF) also sends the page the passage starts on, which a citation names,
+        // and every passage its start_offset in the file, for a bounded read around it.
         passages: z.array(
-          z.object({ text: z.string().max(MAX_PASSAGE_LENGTH), page: integer.optional() }).strict(),
+          z.object({
+            text: z.string().max(MAX_PASSAGE_LENGTH),
+            page: integer.optional(),
+            start_offset: integer.optional(),
+          }).strict(),
         )
           .max(MAX_PASSAGES).optional(),
       }).strict(),
