@@ -337,7 +337,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
           key={active}
           ref={scrollToFirstQuote}
           className={cn(
-            "relative mt-2.5 min-h-0 overflow-y-auto border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
+            "relative mt-2.5 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent] border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
             // A document passage is the proof of the quote: show all of it.
             !isDocument && "line-clamp-4",
           )}
