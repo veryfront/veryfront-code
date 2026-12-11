@@ -246,9 +246,20 @@ async function loadPageFromDirectory(
   virtualRoot: string,
   session: EntityResolutionSession,
 ): Promise<EntityInfo | null> {
+  // Choose from the directory listing instead of probing each extension: an
+  // adapter may answer a read for a missing extension with a sibling file,
+  // which would label that file's source with the wrong extension.
+  const entries = await readDirectoryOrNull(directory, session);
+  if (!entries) return null;
+  const fileNames = new Set(
+    entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name),
+  );
+
   for (const extension of APP_PAGE_EXTENSION_PRIORITY) {
+    const fileName = `page${extension}`;
+    if (!fileNames.has(fileName)) continue;
     const entity = await loadAppPage(
-      join(directory, `page${extension}`),
+      join(directory, fileName),
       slug,
       appRoot,
       virtualRoot,
