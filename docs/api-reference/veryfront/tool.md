@@ -154,7 +154,7 @@ Create a typed tool definition. A tool declared with `approval` may return a ref
 | `role`                                          | Let everyone holding an account role (owner, admin, developer or member) approve the call.                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval.ts)                    |
 | `tool`                                          | Create a typed tool definition. A tool declared with `approval` may return a refusal instead.                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/factory.ts)                     |
 | `traceHostTools`                                | Wrap host tools with tracing metadata.                                                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/tracing.ts)                     |
-| `user`                                          | Name one person, by user ID, who may approve the call.                                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval.ts)                    |
+| `user`                                          | Name one person, by user ID (a UUID, as Veryfront user IDs are), who may approve the call.                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval.ts)                    |
 
 ### Types
 

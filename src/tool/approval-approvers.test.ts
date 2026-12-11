@@ -33,6 +33,9 @@ function recordingGate(replies: Array<{ body: unknown; status?: number }>) {
   return { gate, sent };
 }
 
+const U1 = "3f2c8a4e-1b7d-4c0e-9a6f-2d5e8b1c7a90";
+const U2 = "8d1e6b2a-5c3f-4a7d-b0e9-6f4c2a1d8e53";
+
 const ASKED_WINDOW = {
   created_at: "2026-01-01T00:00:00.000Z",
   expires_at: "2026-01-01T00:30:00.000Z",
@@ -40,18 +43,20 @@ const ASKED_WINDOW = {
 
 describe("approver targets", () => {
   it("build frozen, typed targets", () => {
-    const targets = [user("u1"), role("admin"), list("finance")];
+    const targets = [user(` ${U1} `), role("admin"), list("finance")];
     assertEquals(targets, [
-      { kind: "user", userId: "u1" },
+      { kind: "user", userId: U1 },
       { kind: "role", role: "admin" },
       { kind: "list", name: "finance" },
     ]);
     assertEquals(targets.every((target) => Object.isFrozen(target)), true);
   });
 
-  it("refuse an empty user id, an unknown role and a malformed list name", () => {
-    assertThrows(() => user(""), Error, "non-empty user ID");
-    assertThrows(() => user("  "), Error, "non-empty user ID");
+  it("refuse a user id that is not a UUID, an unknown role and a malformed list name", () => {
+    for (const id of ["", "  ", "u1", "usr_123", `${U1}x`, U1.replaceAll("-", "")]) {
+      assertThrows(() => user(id), Error, "user() needs a Veryfront user ID, a UUID");
+    }
+    assertEquals(user(U1.toUpperCase()).userId, U1.toUpperCase());
     assertThrows(() => role("superuser" as "admin"), Error, "owner, admin, developer, member");
     assertThrows(() => list("Finance"), Error, "lowercase letters");
     assertThrows(() => list("1team"), Error, "lowercase letters");
@@ -65,9 +70,15 @@ describe("approval.approvers", () => {
     snapshotToolApprovalPolicy({ approvers }, "transfer") as { approvers?: unknown };
 
   it("keeps the targets in order, each once", () => {
-    const snapshot = policy([user("u1"), role("admin"), user("U1"), role("admin"), list("ops")]);
+    const snapshot = policy([
+      user(U1),
+      role("admin"),
+      user(U1.toUpperCase()),
+      role("admin"),
+      list("ops"),
+    ]);
     assertEquals(snapshot.approvers, [
-      { kind: "user", userId: "u1" },
+      { kind: "user", userId: U1 },
       { kind: "role", role: "admin" },
       { kind: "list", name: "ops" },
     ]);
@@ -83,14 +94,18 @@ describe("approval.approvers", () => {
   it("refuses an empty list, more than 20 targets and bare strings", () => {
     assertThrows(() => policy([]), Error, "1 to 20 approvers");
     assertThrows(
-      () => policy(Array.from({ length: 21 }, (_, index) => user(`u${index}`))),
+      () =>
+        policy(Array.from(
+          { length: 21 },
+          (_, index) => user(`${U1.slice(0, -2)}${String(index).padStart(2, "0")}`),
+        )),
       Error,
       "1 to 20 approvers",
     );
     assertThrows(() => policy(["usr_1"]), Error, "approvers[0] must come from");
     assertThrows(() => policy([{ kind: "role", role: "root" }]), Error, "approvers[0]");
     assertThrows(
-      () => policy([user("u1"), { kind: "user", userId: "u2", extra: 1 }]),
+      () => policy([user(U1), { kind: "user", userId: U2, extra: 1 }]),
       Error,
       "approvers[1]",
     );
@@ -98,13 +113,13 @@ describe("approval.approvers", () => {
 
   it("asks only the approvers both gates name when two gates guard one call", () => {
     const combined = combineToolApprovalPolicies(
-      { approvers: [user("u1"), role("admin"), user("u2")] },
-      { approvers: [user("U2"), role("admin")] },
+      { approvers: [user(U1), role("admin"), user(U2)] },
+      { approvers: [user(U2.toUpperCase()), role("admin")] },
     );
-    assertEquals(combined.approvers, [role("admin"), user("u2")]);
+    assertEquals(combined.approvers, [role("admin"), user(U2)]);
     assertEquals(
-      combineToolApprovalPolicies({}, { approvers: [user("u1")] }).approvers,
-      [user("u1")],
+      combineToolApprovalPolicies({}, { approvers: [user(U1)] }).approvers,
+      [user(U1)],
     );
     assertEquals(combineToolApprovalPolicies({}, {}).approvers, undefined);
   });
@@ -113,7 +128,7 @@ describe("approval.approvers", () => {
     const asked: ToolApprovalRequest[] = [];
     const refusal = await requireToolApproval(
       "transfer",
-      combineToolApprovalPolicies({ approvers: [user("u1")] }, { approvers: [role("admin")] }),
+      combineToolApprovalPolicies({ approvers: [user(U1)] }, { approvers: [role("admin")] }),
       {},
       {
         requestToolApproval: (request) => {
@@ -130,15 +145,39 @@ describe("approval.approvers", () => {
     );
   });
 
+  it("keeps refusing a combined policy that names nobody when it is snapshotted again", async () => {
+    const combined = combineToolApprovalPolicies(
+      { approvers: [user(U1)] },
+      { approvers: [role("admin")] },
+    );
+    assertEquals(combined.approvers, []);
+    // A host definition built from the combined tool snapshots its policy again.
+    const again = snapshotToolApprovalPolicy(combined, "transfer")!;
+    assertEquals(again.approvers, []);
+    const twice = combineToolApprovalPolicies(again, combined);
+    assertEquals(snapshotToolApprovalPolicy(twice, "transfer")!.approvers, []);
+    const asked: ToolApprovalRequest[] = [];
+    const refusal = await requireToolApproval("transfer", again, {}, {
+      requestToolApproval: (request) => {
+        asked.push(request);
+        return Promise.resolve({ approved: true, outcome: "approved" });
+      },
+    });
+    assertEquals(asked, []);
+    assertEquals(refusal?.outcome, "denied");
+    // Only the combine path may name nobody: a declared empty list is still a definition error.
+    assertThrows(() => snapshotToolApprovalPolicy({ approvers: [] }, "transfer"), Error, "1 to 20");
+  });
+
   it("is what a tool declares", () => {
     const transfer = tool({
       id: "transfer",
       description: "Move money",
-      approval: { approvers: [user("u1"), role("admin")] },
+      approval: { approvers: [user(U1), role("admin")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
-    assertEquals(transfer.approval?.approvers, [user("u1"), role("admin")]);
+    assertEquals(transfer.approval?.approvers, [user(U1), role("admin")]);
   });
 });
 
@@ -151,11 +190,11 @@ describe("createInputRequestApprovalGate with named approvers", () => {
       toolName: "transfer",
       toolCallId: "call-1",
       input: { amount: 9 },
-      policy: { approvers: [user("u1"), role("admin")], stepUpSeconds: 300 },
+      policy: { approvers: [user(U1), role("admin")], stepUpSeconds: 300 },
     });
     assertEquals(sent[0]!.body!.responder_rules, {
       exclude_run_starters: true,
-      approvers: [{ type: "user", user_id: "u1" }, { type: "role", role: "admin" }],
+      approvers: [{ type: "user", user_id: U1 }, { type: "role", role: "admin" }],
       step_up_seconds: 300,
     });
   });
@@ -170,7 +209,7 @@ describe("createInputRequestApprovalGate with named approvers", () => {
         exclude_run_starters: true,
         required_capability: "project.approvals.decide",
         excluded_user_ids: ["maker"],
-        approvers: [{ type: "user", user_id: "u1" }, { type: "role", role: "admin" }],
+        approvers: [{ type: "user", user_id: U1 }, { type: "role", role: "admin" }],
         approvers_from: "code",
       },
       ...ASKED_WINDOW,
@@ -184,14 +223,47 @@ describe("createInputRequestApprovalGate with named approvers", () => {
       ]);
       return gate({ toolName: "transfer", toolCallId: "call-1", input: {}, policy: { approvers } });
     };
-    assertEquals((await ask([user("U1"), role("admin")])).outcome, "approved");
+    assertEquals((await ask([user(U1.toUpperCase()), role("admin")])).outcome, "approved");
     // A request asked of other approvers never stands in for this one.
-    await ask([user("u1")]).then(
+    await ask([user(U1)]).then(
       () => {
         throw new Error("expected the other approvers' request not to count");
       },
       (error: Error) => assertEquals(error.message.includes("HTTP 409"), true),
     );
+  });
+
+  it("posts an upper-case user id as written and recovers the request the API stored in lowercase", async () => {
+    const stored = {
+      input_request_id: "ir-1",
+      tool_call_id: "call-1",
+      tool_call: { name: "transfer", arguments: {} },
+      responder_rules: {
+        exclude_run_starters: true,
+        required_capability: "project.approvals.decide",
+        excluded_user_ids: ["maker"],
+        approvers: [{ type: "user", user_id: U1 }],
+        approvers_from: "code",
+      },
+      ...ASKED_WINDOW,
+      status: "submitted",
+      response: { values: { decision: "approve" } },
+    };
+    const { gate, sent } = recordingGate([
+      { body: { detail: "conflict" }, status: 409 },
+      { body: { data: [stored] } },
+    ]);
+    const decision = await gate({
+      toolName: "transfer",
+      toolCallId: "call-1",
+      input: {},
+      policy: { approvers: [user(U1.toUpperCase())] },
+    });
+    assertEquals(
+      (sent[0]!.body!.responder_rules as { approvers: unknown }).approvers,
+      [{ type: "user", user_id: U1.toUpperCase() }],
+    );
+    assertEquals(decision.outcome, "approved");
   });
 
   for (

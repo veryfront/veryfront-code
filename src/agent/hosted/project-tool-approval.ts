@@ -49,7 +49,12 @@ const getRequestSchema = defineSchema((v) =>
     policy: v.object({
       approvers: v.array(
         v.union([
-          v.object({ kind: v.literal("user"), userId: v.string().min(1) }).strict(),
+          v.object({
+            kind: v.literal("user"),
+            userId: v.string().regex(
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+            ),
+          }).strict(),
           v.object({
             kind: v.literal("role"),
             role: v.enum(["owner", "admin", "developer", "member"]),

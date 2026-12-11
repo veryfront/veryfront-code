@@ -68,5 +68,14 @@
     "sourceSha256": "886cf1ece85be128947d0c93a58325916e993ca074343826fd57d6b78dbd3811",
     "change": "A tool call result carries its output in content only: ToolCallResultPayload no longer declares result. Run event type catalog entries no longer declare legacy_types.",
     "generatedBy": "the result property removed from ToolCallResultPayload and legacy_types removed from ListRunEventTypesResponse in this maintained document; the two matching members removed from runs-api.generated.ts, matching the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "toolApprovers": {
+    "repository": "veryfront/veryfront-api",
+    "branch": "feat/5309-code-named-approvers",
+    "baseCommit": "31ce04e72cf7128cef3aba3c9344f9f248380b71",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "74ff3095fa87a200e01256e6f297ba3e51c1eabe9a48cbb6180807a41fa23008",
+    "change": "Input request responder rules take approvers named in a gated tool's code: up to 20 of {type: user, user_id (UUID)}, {type: role, role} or {type: list, name}. Only they decide the request.",
+    "generatedBy": "the source's InputRequestApprover schema and the approvers property of CreateInputRequestResponderRules and InputRequestResponderRules, applied to this maintained document; the three type blocks from veryfront-api renderRunsTargetArtifacts run against it; deno task contracts:runs:fixtures"
   }
 }
