@@ -4008,26 +4008,13 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
   /**
    * Rows that fail today, keyed `<setting> | <template> | <request>`, with
    * text the server logs for the failure. A listed row must keep failing that
-   * way, in the logs of its own request: when a fix lands the row passes, this suite fails, and the entry is
-   * removed so the row is required from then on.
+   * way, in the logs of its own request: when a fix lands the row passes, this
+   * suite fails, and the entry is removed so the row is required from then on.
    */
-  const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = {
-    // The worker build cannot resolve an inline-versioned import that a data
-    // function uses.
-    ...Object.fromEntries(
-      ["ai-agent", "docs-agent", "multi-agent-system", "coding-agent", "saas-starter"].map((
-        template,
-      ) => [
-        `isolation on, data function | ${template} | page`,
-        {
-          reason: "the worker build cannot resolve an inline-versioned import",
-          logged: 'Could not resolve "remark-gfm@4.0.1"',
-        },
-      ]),
-    ),
-    // The upload handler's document store cannot open its index in a project
-    // worker.
-    ...Object.fromEntries(
+  const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = Object
+    .fromEntries(
+      // The upload handler's document store cannot open its index in a
+      // project worker.
       (["isolation on", "isolation on, data function"] as const).map((setting) => [
         `${setting} | docs-agent | api`,
         {
@@ -4035,8 +4022,7 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
           logged: "RAG store operation could not be completed safely",
         },
       ]),
-    ),
-  };
+    );
 
   /** A served root with every template under `projects/<template id>`. */
   async function createTemplateProjectsRoot(withDataFunction: boolean): Promise<string> {
