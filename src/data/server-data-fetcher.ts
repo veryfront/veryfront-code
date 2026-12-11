@@ -7,6 +7,7 @@ import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/strea
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
 import { getWorkerPool, isDataIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
 import {
   type DataFunctionKind,
   type DataFunctionSelection,
@@ -395,7 +396,11 @@ export class ServerDataFetcher {
         },
         // The host-owned worker scope names the project; a hosted runtime's
         // shared base directory does not.
-        { signal, projectKey: options.workerScope === "" ? undefined : options.workerScope },
+        {
+          signal,
+          projectKey: options.workerScope === "" ? undefined : options.workerScope,
+          hostServices: createProjectHostServices(projectDir, options.isLocalProject),
+        },
       );
 
       if (workerResponse.type === "error") {

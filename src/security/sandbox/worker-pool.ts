@@ -81,6 +81,7 @@ import {
 } from "./isolation-capability.ts";
 import type {
   RenderSSRRequest,
+  WorkerHostServices,
   WorkerPoolConfig,
   WorkerRequest,
   WorkerResponse,
@@ -345,6 +346,11 @@ export interface WorkerExecuteOptions {
    * one base directory); without it, the read roots identify the project.
    */
   projectKey?: string;
+  /**
+   * Host-owned services this request's project code may call while it runs.
+   * Each service must act only on what the request's project owns.
+   */
+  hostServices?: WorkerHostServices;
 }
 
 /** @internal Construction seam for deterministic lifecycle tests. */
@@ -1043,7 +1049,13 @@ export class WorkerPool {
             throw error;
           }
 
-          const response = await this.runForCaller(projectId, entry, request, signal);
+          const response = await this.runForCaller(
+            projectId,
+            entry,
+            request,
+            signal,
+            options.hostServices,
+          );
 
           if (response.type !== "prepared-module-capacity") return response;
 
@@ -1888,6 +1900,7 @@ export class WorkerPool {
     entry: PoolEntry,
     request: WorkerRequest,
     signal: AbortSignal | undefined,
+    hostServices?: WorkerHostServices,
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
@@ -1903,7 +1916,7 @@ export class WorkerPool {
       }
     };
     const run = () => {
-      const pending = entry.worker.execute(request);
+      const pending = entry.worker.execute(request, { hostServices });
       workerSettled = settlementOf(pending);
       return pending;
     };

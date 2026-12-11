@@ -13,7 +13,7 @@ import {
   extname,
   join,
 } from "#veryfront/platform/compat/path/basic-operations.ts";
-import { resolve } from "#veryfront/platform/compat/path/resolution.ts";
+import { isAbsolute, resolve } from "#veryfront/platform/compat/path/resolution.ts";
 import { serverLogger } from "#veryfront/utils";
 import {
   getVeryfrontCloudProjectSlug,
@@ -38,6 +38,11 @@ import type {
 } from "./types.ts";
 import { cosineSimilarity } from "#veryfront/runtime/runtime-bridge.ts";
 import { type LocalJsonStoreLease, withLocalJsonStoreLock } from "./local-json-store-lock.ts";
+import {
+  createHostRagStore,
+  currentRagStoreProjectDir,
+  getHostRagStoreBridge,
+} from "./host-rag-store.ts";
 
 // Legacy data shapes used only for migrating old upload-store JSON files.
 interface LegacyStoredChunk {
@@ -220,13 +225,28 @@ export function ragStore(config: RagStoreConfig): RagStore {
   function getStore(): RagStore {
     const backend = resolveRagStoreBackend(config);
     const resolvedConfig = resolveRagStoreConfig(config);
-    const cacheKey = JSON.stringify({ backend, config: resolvedConfig });
+    // A project worker cannot write files, so its host runs the local store.
+    const hostBridge = backend === "local-json" ? getHostRagStoreBridge() : null;
+    const projectDir = backend === "local-json" && !hostBridge
+      ? currentRagStoreProjectDir()
+      : undefined;
+    const cacheKey = JSON.stringify({
+      backend,
+      config: resolvedConfig,
+      host: hostBridge !== null,
+      projectDir,
+    });
     const cached = storeCache.get(cacheKey);
     if (cached) return cached;
 
-    const store = backend === "veryfront-cloud"
-      ? createVeryfrontCloudRagStore(resolvedConfig)
-      : createLocalJsonRagStore(resolvedConfig);
+    let store: RagStore;
+    if (backend === "veryfront-cloud") {
+      store = createVeryfrontCloudRagStore(resolvedConfig);
+    } else if (hostBridge) {
+      store = createHostRagStore(resolvedConfig, hostBridge);
+    } else {
+      store = createLocalJsonRagStore(resolvedConfig, projectDir);
+    }
     storeCache.set(cacheKey, store);
     return store;
   }
@@ -305,8 +325,25 @@ function resolveRagStoreBackend(config: RagStoreConfig): Exclude<RagStoreBackend
     : "local-json";
 }
 
-function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
-  const storagePath = resolve(config.storagePath ?? "data/index.json");
+/**
+ * Create the file-backed store. Relative `storagePath` and `contentDir`
+ * resolve against `projectDir` when given, otherwise against the working
+ * directory.
+ *
+ * @internal
+ */
+export function createLocalJsonRagStore(
+  config: ResolvedRagStoreConfig,
+  projectDir?: string,
+): RagStore {
+  const configuredStoragePath = config.storagePath ?? "data/index.json";
+  const storagePath = projectDir === undefined
+    ? resolve(configuredStoragePath)
+    : resolve(projectDir, configuredStoragePath);
+  // Content sources stay as configured (they are stored as document sources);
+  // only the filesystem path is anchored to the project directory.
+  const contentPath = (path: string): string =>
+    projectDir === undefined || isAbsolute(path) ? path : join(projectDir, path);
   const persistenceFs = createFileSystem();
   const contentDir = config.contentDir;
   const contentExtensions = new Set(config.contentExtensions ?? [".md", ".mdx", ".txt"]);
@@ -644,7 +681,7 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
   async function listContentFiles(dir: string): Promise<string[]> {
     const files: string[] = [];
     try {
-      for await (const entry of readDir(dir)) {
+      for await (const entry of readDir(contentPath(dir))) {
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory) {
           files.push(...(await listContentFiles(fullPath)));
@@ -818,7 +855,7 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
         if (newFiles.length === 0) return;
 
         for (const file of newFiles) {
-          const content = await readTextFile(file);
+          const content = await readTextFile(contentPath(file));
           if (!content?.trim()) continue;
           if (content.length > MAX_TEXT_LENGTH) {
             serverLogger.warn(

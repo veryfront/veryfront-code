@@ -29,6 +29,8 @@ import { deserializeWorkerError } from "./worker-error-boundary.ts";
 import type {
   IsolatedHeadRegistration,
   SerializedError,
+  WorkerHostCallResult,
+  WorkerHostServices,
   WorkerRequest,
   WorkerResponse,
   WorkerSSRExecutionOpen,
@@ -42,6 +44,8 @@ import type {
 import {
   MAX_ISOLATED_HEAD_PAYLOAD_CHARS,
   MAX_ISOLATED_HEAD_REGISTRATIONS,
+  MAX_WORKER_HOST_CALL_NAME_CHARS,
+  MAX_WORKER_HOST_CALLS_PER_REQUEST,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
@@ -302,6 +306,15 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
   expectedTypes: readonly string[];
   ssr?: SSRWireState;
+  /** Services this request's project code may call; absent means none. */
+  hostServices?: WorkerHostServices;
+  /** Host service calls of this request that have not settled. */
+  activeHostCalls: number;
+}
+
+/** Per-request options for {@link ProjectWorker.execute}. */
+export interface ProjectWorkerExecuteOptions {
+  hostServices?: WorkerHostServices;
 }
 
 interface StreamHandler {
@@ -686,7 +699,10 @@ export class ProjectWorker {
   /**
    * Execute a request in this worker. Returns a typed response.
    */
-  execute(request: WorkerRequest): Promise<WorkerResponse> {
+  execute(
+    request: WorkerRequest,
+    options: ProjectWorkerExecuteOptions = {},
+  ): Promise<WorkerResponse> {
     let requestId: string;
     try {
       requestId = requireWorkerRequestId(request.id);
@@ -734,6 +750,8 @@ export class ProjectWorker {
             timer,
             expectedTypes: expectedResponseTypes(request),
             ssr,
+            hostServices: options.hostServices,
+            activeHostCalls: 0,
           });
           try {
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
@@ -936,6 +954,7 @@ export class ProjectWorker {
             timer,
             expectedTypes: expectedResponseTypes(request),
             ssr: state,
+            activeHostCalls: 0,
           });
 
           try {
@@ -991,6 +1010,7 @@ export class ProjectWorker {
         },
         timer,
         expectedTypes: ["pong"],
+        activeHostCalls: 0,
       });
 
       try {
@@ -1197,6 +1217,11 @@ export class ProjectWorker {
       return;
     }
 
+    if (type === "host-call") {
+      this.handleHostCall(data as Readonly<Record<string, unknown>>);
+      return;
+    }
+
     const id = readOwnDataProperty(data, "id");
     if (typeof id !== "string") {
       this.failWorker("crashed", "Worker returned an invalid control response");
@@ -1223,6 +1248,73 @@ export class ProjectWorker {
     this.updateIdleStatus();
 
     pending.resolve(data as WorkerResponse);
+  }
+
+  /**
+   * Run a host service for a request that is still running in this worker.
+   *
+   * The service comes from the request's own `hostServices`, which the host
+   * built for that request. A call for a request that has settled is dropped;
+   * an unknown service or too many calls in flight is answered as a failure.
+   */
+  private handleHostCall(message: Readonly<Record<string, unknown>>): void {
+    const id = readOwnDataProperty(message, "id");
+    const callId = readOwnDataProperty(message, "callId");
+    const service = readOwnDataProperty(message, "service");
+    if (
+      typeof id !== "string" ||
+      typeof callId !== "string" || callId.length === 0 ||
+      callId.length > MAX_WORKER_HOST_CALL_NAME_CHARS ||
+      typeof service !== "string" || service.length === 0 ||
+      service.length > MAX_WORKER_HOST_CALL_NAME_CHARS
+    ) {
+      this.failWorker("crashed", "Worker sent an invalid host service call");
+      return;
+    }
+    const pending = this.pending.get(id);
+    if (!pending) return;
+
+    const startedWorker = this.worker;
+    const reply = (ok: boolean, value?: unknown): void => {
+      if (this.worker !== startedWorker || this.pending.get(id) !== pending) return;
+      const result: WorkerHostCallResult = ok
+        ? { type: "host-call-result", id, callId, ok: true, value }
+        : { type: "host-call-result", id, callId, ok: false };
+      try {
+        this.postToWorker(result);
+      } catch {
+        if (!ok) {
+          this.failWorker("crashed", "Worker control channel failed");
+          return;
+        }
+        // The service returned a value that cannot be cloned.
+        reply(false);
+      }
+    };
+
+    const services = pending.hostServices;
+    const handler = services && Object.hasOwn(services, service) ? services[service] : undefined;
+    if (
+      typeof handler !== "function" ||
+      pending.activeHostCalls >= MAX_WORKER_HOST_CALLS_PER_REQUEST
+    ) {
+      reply(false);
+      return;
+    }
+
+    pending.activeHostCalls++;
+    const payload = readOwnDataProperty(message, "payload");
+    void (async () => {
+      try {
+        const value = await handler(payload);
+        pending.activeHostCalls--;
+        reply(true, value);
+      } catch {
+        pending.activeHostCalls--;
+        logger.warn("Host service call failed", { service });
+        reply(false);
+      }
+    })();
   }
 
   private handleSSRWireMessage(message: SSRWireMessage): void {

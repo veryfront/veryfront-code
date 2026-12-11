@@ -48,6 +48,7 @@ import type {
 } from "./worker-types.ts";
 import {
   MAX_WORKER_BODY_BYTES,
+  MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_MODULE_SOURCE_BYTES,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
@@ -109,6 +110,14 @@ import {
   type HostAgentHandoff,
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
+import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
+import {
+  abandonWorkerHostCalls,
+  callWorkerHost,
+  installWorkerHostCallSender,
+  runWithWorkerHostCalls,
+  settleWorkerHostCall,
+} from "./worker-host-call.ts";
 
 type InitializeEgressMessage = {
   type: "initialize-egress";
@@ -3677,7 +3686,10 @@ async function processWorkerRequest(
 
     // Data fetcher returns a different response shape than HTTP handlers
     if (request.type === "fetch-data") {
-      const dataResult = await handleFetchData(request);
+      const dataResult = await runWithWorkerHostCalls(
+        request.id,
+        () => handleFetchData(request),
+      );
       const response: WorkerDataResultResponse = {
         type: "data-result",
         id: request.id,
@@ -3703,7 +3715,10 @@ async function processWorkerRequest(
       request.type === "execute-app-route"
         ? handleAppRoute(request)
         : handlePagesRoute(request as ExecutePagesRouteRequest);
-    const outcome = await (recorder ? recorder.run(executeRoute) : executeRoute());
+    const outcome = await runWithWorkerHostCalls(
+      request.id,
+      () => recorder ? recorder.run(executeRoute) : executeRoute(),
+    );
 
     if (outcome.kind === "handoff") {
       const handoff: WorkerAgentHandoffResponse = {
@@ -3771,10 +3786,6 @@ function snapshotControlMessageId(value: unknown): string {
     : "";
 }
 
-function ignoreRequestFailure(): void {
-  // processWorkerRequest reports each request's failure to the host itself.
-}
-
 /**
  * Start one request. API, data and method-inspection requests run
  * concurrently: every piece of per-request state they use (env, identity,
@@ -3790,7 +3801,11 @@ function enqueueWorkerRequest(
   if (request.type !== "render-ssr") {
     // Project code may mutate Promise.prototype after its first import, so
     // invoke the captured intrinsic directly.
-    apply(promiseThen, processWorkerRequest(request), [undefined, ignoreRequestFailure]);
+    // A finished request can no longer use a host service result.
+    const finish = (): void => {
+      abandonWorkerHostCalls(request.id);
+    };
+    apply(promiseThen, processWorkerRequest(request), [finish, finish]);
     return;
   }
   requestQueue = apply(promiseThen, requestQueue, [
@@ -3940,6 +3955,32 @@ function handleControlPortMessage(event: MessageEvent<unknown>): void {
   ) {
     const descriptor = getOwnPropertyDescriptor(message, "type");
     messageType = descriptor && "value" in descriptor ? descriptor.value : undefined;
+  }
+
+  if (messageType === "host-call-result") {
+    try {
+      const result = requireRecordShape(
+        message,
+        ["type", "id", "callId", "ok"],
+        ["value"],
+        "host call result",
+      );
+      const callId = requireString(
+        readDataProperty(result, "callId"),
+        "callId",
+        MAX_WORKER_HOST_CALL_NAME_CHARS,
+        false,
+      );
+      const value = readOptionalDataProperty(result, "value");
+      settleWorkerHostCall(
+        callId,
+        readDataProperty(result, "ok") === true,
+        value.present ? value.value : undefined,
+      );
+    } catch {
+      // A malformed result settles nothing; the request's own deadline applies.
+    }
+    return;
   }
 
   // The host posts an SSR open and its request synchronously on one ordered
@@ -4180,6 +4221,9 @@ function handleWorkerBootstrapMessage(
   installWorkerEgressGuard(options);
   // Agents live in the host realm; this worker hands their requests back.
   enableHostAgentHandoff();
+  // The local RAG store writes files; the host runs it for this worker.
+  installWorkerHostCallSender(sendControlMessage);
+  enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
   egressInitialized = true;
 }
 

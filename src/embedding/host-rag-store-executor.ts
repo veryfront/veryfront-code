@@ -1,0 +1,357 @@
+/**
+ * Host side of the project worker RAG store bridge.
+ *
+ * Runs one store operation a project worker asked for, against the local JSON
+ * store inside that project's directory. Everything in the call comes from
+ * project code, so it is validated here: the configuration is reduced to its
+ * known structured fields, and the store file and content directory must stay
+ * inside the project directory the host supplies.
+ *
+ * @module embedding/host-rag-store-executor
+ */
+
+import { realPath } from "#veryfront/platform/compat/fs.ts";
+import { isCanonicalNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { dirname } from "#veryfront/platform/compat/path/basic-operations.ts";
+import { isAbsolute, relative, resolve } from "#veryfront/platform/compat/path/resolution.ts";
+import {
+  INVALID_ARGUMENT,
+  isVeryfrontError,
+  RAG_STORE_CORRUPT,
+  RAG_STORE_UNAVAILABLE,
+} from "#veryfront/errors";
+import { serverLogger } from "#veryfront/utils";
+import {
+  HOST_RAG_STORE_OPERATIONS,
+  type HostRagStoreConfig,
+  type HostRagStoreOperation,
+} from "./host-rag-store.ts";
+import { validateRagDocumentSize } from "./rag-document-size.ts";
+import { createLocalJsonRagStore } from "./rag-store.ts";
+import type { RagDocumentMeta, RagSearchOptions, RagStore } from "./types.ts";
+
+/** Result envelope returned to the worker. Structured data only. */
+export type HostRagStoreResult =
+  | { ok: true; value: unknown }
+  | { ok: false; error: { slug: string; detail: string } };
+
+const MAX_CONFIG_JSON_CHARS = 64 * 1024;
+const MAX_PATH_CHARS = 4_096;
+const MAX_SHORT_TEXT_CHARS = 4_096;
+const MAX_CONTENT_EXTENSIONS = 64;
+const MAX_ALLOWED_DOCUMENT_IDS = 100_000;
+const MAX_CACHED_STORES = 256;
+
+/** Errors whose identity the worker may rebuild from the result envelope. */
+const FORWARDED_ERROR_SLUGS: ReadonlySet<string> = new Set([
+  INVALID_ARGUMENT.slug,
+  RAG_STORE_UNAVAILABLE.slug,
+  RAG_STORE_CORRUPT.slug,
+]);
+
+const stores = new Map<string, RagStore>();
+
+function invalid(detail: string): Error {
+  return INVALID_ARGUMENT.create({ detail });
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function requireString(value: unknown, name: string, maxChars: number): string {
+  if (typeof value !== "string" || value.length > maxChars) {
+    throw invalid(`RAG store ${name} must be a string of at most ${maxChars} characters`);
+  }
+  return value;
+}
+
+function optionalString(
+  record: Record<string, unknown>,
+  key: string,
+  maxChars: number,
+): string | undefined {
+  const value = record[key];
+  return value === undefined ? undefined : requireString(value, key, maxChars);
+}
+
+function optionalFiniteNumber(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalid(`RAG store ${key} must be a finite number`);
+  }
+  return value;
+}
+
+/** Resolve a project-relative path and refuse one that leaves the project. */
+function resolveInsideProject(projectDir: string, path: string, name: string): string {
+  if (path.length === 0 || path.includes("\0") || isAbsolute(path)) {
+    throw invalid(
+      `RAG store ${name} must be a relative path inside the project when the project runs in a worker`,
+    );
+  }
+  const resolved = resolve(projectDir, path);
+  const fromProject = relative(projectDir, resolved);
+  if (
+    fromProject.length === 0 || fromProject === ".." || fromProject.startsWith("../") ||
+    fromProject.startsWith("..\\") || isAbsolute(fromProject)
+  ) {
+    throw invalid(`RAG store ${name} must stay inside the project directory`);
+  }
+  return resolved;
+}
+
+/** Real path of the nearest existing ancestor of `path`. */
+async function nearestExistingRealPath(path: string): Promise<string> {
+  let current = path;
+  while (true) {
+    try {
+      return await realPath(current);
+    } catch (error) {
+      if (!isCanonicalNotFoundError(error)) throw error;
+      const parent = dirname(current);
+      if (parent === current) throw error;
+      current = parent;
+    }
+  }
+}
+
+/** Refuse a path that a symbolic link carries outside the project. */
+async function assertRealPathInsideProject(
+  projectDir: string,
+  path: string,
+  name: string,
+): Promise<void> {
+  const realProjectDir = await realPath(projectDir);
+  const realTarget = await nearestExistingRealPath(path);
+  const fromProject = relative(realProjectDir, realTarget);
+  if (
+    fromProject === ".." || fromProject.startsWith("../") || fromProject.startsWith("..\\") ||
+    isAbsolute(fromProject)
+  ) {
+    throw invalid(`RAG store ${name} must stay inside the project directory`);
+  }
+}
+
+function snapshotConfig(value: unknown): HostRagStoreConfig {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    json = undefined;
+  }
+  if (json === undefined || json.length > MAX_CONFIG_JSON_CHARS) {
+    throw invalid("RAG store configuration must be structured data of bounded size");
+  }
+  const record: unknown = JSON.parse(json);
+  if (!isPlainRecord(record)) throw invalid("RAG store configuration must be an object");
+
+  const model = requireString(record.model, "model", MAX_SHORT_TEXT_CHARS);
+  const storagePath = optionalString(record, "storagePath", MAX_PATH_CHARS);
+  const contentDir = optionalString(record, "contentDir", MAX_PATH_CHARS);
+  const documentPrefix = optionalString(record, "documentPrefix", MAX_SHORT_TEXT_CHARS);
+  const queryPrefix = optionalString(record, "queryPrefix", MAX_SHORT_TEXT_CHARS);
+  const batchSize = optionalFiniteNumber(record, "batchSize");
+
+  let contentExtensions: string[] | undefined;
+  if (record.contentExtensions !== undefined) {
+    if (
+      !Array.isArray(record.contentExtensions) ||
+      record.contentExtensions.length > MAX_CONTENT_EXTENSIONS
+    ) {
+      throw invalid("RAG store contentExtensions must be a short list of strings");
+    }
+    contentExtensions = record.contentExtensions.map((extension) =>
+      requireString(extension, "contentExtensions entry", 64)
+    );
+  }
+  if (record.chunkOptions !== undefined && !isPlainRecord(record.chunkOptions)) {
+    throw invalid("RAG store chunkOptions must be an object");
+  }
+
+  return {
+    model,
+    backend: "local-json",
+    ...(storagePath === undefined ? {} : { storagePath }),
+    ...(contentDir === undefined ? {} : { contentDir }),
+    ...(contentExtensions === undefined ? {} : { contentExtensions }),
+    ...(record.chunkOptions === undefined
+      ? {}
+      : { chunkOptions: record.chunkOptions as HostRagStoreConfig["chunkOptions"] }),
+    ...(documentPrefix === undefined ? {} : { documentPrefix }),
+    ...(queryPrefix === undefined ? {} : { queryPrefix }),
+    ...(batchSize === undefined ? {} : { batchSize }),
+  };
+}
+
+async function resolveStore(projectDir: string, config: HostRagStoreConfig): Promise<RagStore> {
+  const storagePath = resolveInsideProject(
+    projectDir,
+    config.storagePath ?? "data/index.json",
+    "storagePath",
+  );
+  await assertRealPathInsideProject(projectDir, dirname(storagePath), "storagePath");
+  if (config.contentDir !== undefined) {
+    const contentDir = resolveInsideProject(projectDir, config.contentDir, "contentDir");
+    await assertRealPathInsideProject(projectDir, contentDir, "contentDir");
+  }
+
+  const key = `${projectDir}\0${JSON.stringify(config)}`;
+  const cached = stores.get(key);
+  if (cached) return cached;
+
+  const store = createLocalJsonRagStore(config, projectDir);
+  if (stores.size >= MAX_CACHED_STORES) {
+    const oldest = stores.keys().next();
+    if (!oldest.done) stores.delete(oldest.value);
+  }
+  stores.set(key, store);
+  return store;
+}
+
+function snapshotDocumentMeta(
+  value: unknown,
+): { source?: string; type?: string; size?: number } | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) throw invalid("RAG document metadata must be an object");
+  const source = optionalString(value, "source", MAX_SHORT_TEXT_CHARS);
+  const type = optionalString(value, "type", MAX_SHORT_TEXT_CHARS);
+  const size = optionalFiniteNumber(value, "size");
+  validateRagDocumentSize(size);
+  return {
+    ...(source === undefined ? {} : { source }),
+    ...(type === undefined ? {} : { type }),
+    ...(size === undefined ? {} : { size }),
+  };
+}
+
+function snapshotRefreshOptions(
+  value: unknown,
+): { title?: string; source?: string; type?: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) throw invalid("RAG refresh options must be an object");
+  const title = optionalString(value, "title", MAX_SHORT_TEXT_CHARS);
+  const source = optionalString(value, "source", MAX_SHORT_TEXT_CHARS);
+  const type = optionalString(value, "type", MAX_SHORT_TEXT_CHARS);
+  return {
+    ...(title === undefined ? {} : { title }),
+    ...(source === undefined ? {} : { source }),
+    ...(type === undefined ? {} : { type }),
+  };
+}
+
+function snapshotSearchOptions(value: unknown): RagSearchOptions | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) throw invalid("RAG search options must be an object");
+  const topK = optionalFiniteNumber(value, "topK");
+  const threshold = optionalFiniteNumber(value, "threshold");
+
+  let filterDocument: RagSearchOptions["filterDocument"];
+  if (value.allowedDocumentIds !== undefined) {
+    const ids = value.allowedDocumentIds;
+    if (!Array.isArray(ids) || ids.length > MAX_ALLOWED_DOCUMENT_IDS) {
+      throw invalid("RAG search allowedDocumentIds must be a bounded list of strings");
+    }
+    const allowed = new Set<string>();
+    for (const id of ids) allowed.add(requireString(id, "document id", MAX_SHORT_TEXT_CHARS));
+    filterDocument = (document: RagDocumentMeta) => allowed.has(document.id);
+  }
+  return {
+    ...(topK === undefined ? {} : { topK }),
+    ...(threshold === undefined ? {} : { threshold }),
+    ...(filterDocument === undefined ? {} : { filterDocument }),
+  };
+}
+
+function requireOperation(value: unknown): HostRagStoreOperation {
+  for (const operation of HOST_RAG_STORE_OPERATIONS) {
+    if (operation === value) return operation;
+  }
+  throw invalid("Unknown RAG store operation");
+}
+
+async function runOperation(
+  store: RagStore,
+  operation: HostRagStoreOperation,
+  args: unknown[],
+): Promise<unknown> {
+  // Text length is bounded by the store itself and by the worker protocol.
+  const text = (value: unknown, name: string): string =>
+    requireString(value, name, Number.MAX_SAFE_INTEGER);
+
+  switch (operation) {
+    case "ingest":
+      return await store.ingest(
+        requireString(args[0], "title", MAX_SHORT_TEXT_CHARS),
+        text(args[1], "text"),
+        snapshotDocumentMeta(args[2]),
+      );
+    case "refreshDocument":
+      if (!store.refreshDocument) throw invalid("RAG store does not support document refresh");
+      await store.refreshDocument(
+        requireString(args[0], "document id", MAX_SHORT_TEXT_CHARS),
+        text(args[1], "text"),
+        snapshotRefreshOptions(args[2]),
+      );
+      return null;
+    case "search":
+      return await store.search(
+        requireString(args[0], "query", Number.MAX_SAFE_INTEGER),
+        snapshotSearchOptions(args[1]),
+      );
+    case "listDocuments":
+      return await store.listDocuments();
+    case "removeDocument":
+      await store.removeDocument(requireString(args[0], "document id", MAX_SHORT_TEXT_CHARS));
+      return null;
+    case "indexContentDir":
+      await store.indexContentDir();
+      return null;
+  }
+}
+
+/**
+ * Run one store call from a project worker.
+ *
+ * `projectDir` is host-owned: it must come from the host's own record of the
+ * request, never from the worker. Failures are returned, not thrown, so the
+ * worker can rebuild the store's error.
+ */
+export async function runHostRagStoreCall(
+  projectDir: string,
+  call: unknown,
+): Promise<HostRagStoreResult> {
+  try {
+    if (!isAbsolute(projectDir)) throw invalid("RAG store project directory is not absolute");
+    if (!isPlainRecord(call)) throw invalid("RAG store call must be an object");
+    const operation = requireOperation(call.operation);
+    if (!Array.isArray(call.args) || call.args.length > 3) {
+      throw invalid("RAG store call arguments are invalid");
+    }
+    const store = await resolveStore(projectDir, snapshotConfig(call.config));
+    return { ok: true, value: await runOperation(store, operation, call.args) };
+  } catch (error) {
+    if (isVeryfrontError(error) && FORWARDED_ERROR_SLUGS.has(error.slug)) {
+      if (error.slug !== INVALID_ARGUMENT.slug) {
+        serverLogger.warn("[rag-store] Store operation for a project worker failed", error);
+      }
+      return { ok: false, error: { slug: error.slug, detail: error.detail ?? error.message } };
+    }
+    serverLogger.error("[rag-store] Store operation for a project worker failed", error);
+    return {
+      ok: false,
+      error: {
+        slug: RAG_STORE_UNAVAILABLE.slug,
+        detail: "RAG store operation could not be completed safely. Check storage and retry.",
+      },
+    };
+  }
+}
+
+/** @internal Test hook: forget cached host stores. */
+export function __resetHostRagStoresForTests(): void {
+  stores.clear();
+}

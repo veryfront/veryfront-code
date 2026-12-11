@@ -440,6 +440,46 @@ export interface WorkerPreparedModuleCapacityResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Host Service Calls
+// ---------------------------------------------------------------------------
+
+/**
+ * Host-owned services the project code of one request may call while it runs.
+ *
+ * The host builds this per request and closes each service over its own record
+ * of the request (its project directory, for example). A worker names a
+ * service and sends structured data; it never chooses what the service acts on.
+ */
+export type WorkerHostServices = Readonly<
+  Record<string, (payload: unknown) => Promise<unknown>>
+>;
+
+/** @internal Worker asks the host to run a service for a running request. */
+export interface WorkerHostCall {
+  type: "host-call";
+  /** Id of the running request the call belongs to. */
+  id: string;
+  callId: string;
+  service: string;
+  payload: unknown;
+}
+
+/** @internal Host answer to one `host-call`. Failures carry no detail. */
+export interface WorkerHostCallResult {
+  type: "host-call-result";
+  id: string;
+  callId: string;
+  ok: boolean;
+  value?: unknown;
+}
+
+/** Maximum host service calls one request may have in flight. */
+export const MAX_WORKER_HOST_CALLS_PER_REQUEST = 16;
+
+/** Maximum UTF-16 code units in a host call id or service name. */
+export const MAX_WORKER_HOST_CALL_NAME_CHARS = 64;
+
+// ---------------------------------------------------------------------------
 // Worker Pool Configuration
 // ---------------------------------------------------------------------------
 
