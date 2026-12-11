@@ -28,9 +28,10 @@ import {
   ragDocumentFingerprint,
   runWithRagStoreAbortSignal,
 } from "./host-rag-store.ts";
+import { DEFAULT_CHUNK_MAX_CHARS, DEFAULT_CHUNK_OVERLAP } from "./chunk.ts";
 import { validateRagDocumentSize } from "./rag-document-size.ts";
 import { createLocalJsonRagStore } from "./rag-store.ts";
-import type { RagDocumentMeta, RagSearchOptions, RagStore } from "./types.ts";
+import type { ChunkOptions, RagDocumentMeta, RagSearchOptions, RagStore } from "./types.ts";
 
 /** Result envelope returned to the worker. Structured data only. */
 export type HostRagStoreResult =
@@ -44,6 +45,9 @@ const MAX_CONTENT_EXTENSIONS = 64;
 const MAX_EVALUATED_DOCUMENTS = 100_000;
 const MAX_DOCUMENT_FINGERPRINT_CHARS = 32 * 1024;
 const MAX_CACHED_STORES = 256;
+const MIN_CHUNK_MAX_CHARS = 100;
+const MAX_CHUNK_MAX_CHARS = 100_000;
+const MAX_CHUNK_SEPARATORS = 16;
 
 /** Errors whose identity the worker may rebuild from the result envelope. */
 const FORWARDED_ERROR_SLUGS: ReadonlySet<string> = new Set([
@@ -139,6 +143,53 @@ async function assertRealPathInsideProject(
   }
 }
 
+function optionalInteger(
+  record: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const value = record[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw invalid(`RAG store chunkOptions.${key} must be an integer from ${min} to ${max}`);
+  }
+  return value;
+}
+
+/**
+ * Chunk options the host will run. The overlap is at most half the chunk
+ * size, so chunking a document produces at most about twice its text.
+ */
+function snapshotChunkOptions(value: unknown): ChunkOptions | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) throw invalid("RAG store chunkOptions must be an object");
+
+  const maxChars = optionalInteger(value, "maxChars", MIN_CHUNK_MAX_CHARS, MAX_CHUNK_MAX_CHARS);
+  const maxOverlap = Math.floor((maxChars ?? DEFAULT_CHUNK_MAX_CHARS) / 2);
+  // The default overlap can exceed half of a small chunk size, so it is capped too.
+  const overlap = optionalInteger(value, "overlap", 0, maxOverlap) ??
+    Math.min(DEFAULT_CHUNK_OVERLAP, maxOverlap);
+  let separators: string[] | undefined;
+  if (value.separators !== undefined) {
+    if (!Array.isArray(value.separators) || value.separators.length > MAX_CHUNK_SEPARATORS) {
+      throw invalid("RAG store chunkOptions.separators must be a short list of strings");
+    }
+    separators = value.separators.map((separator) =>
+      requireString(separator, "chunkOptions.separators entry", 64)
+    );
+  }
+  if (value.pageMarkers !== undefined && typeof value.pageMarkers !== "boolean") {
+    throw invalid("RAG store chunkOptions.pageMarkers must be a boolean");
+  }
+  return {
+    ...(maxChars === undefined ? {} : { maxChars }),
+    overlap,
+    ...(separators === undefined ? {} : { separators }),
+    ...(value.pageMarkers === undefined ? {} : { pageMarkers: value.pageMarkers }),
+  };
+}
+
 function snapshotConfig(value: unknown): HostRagStoreConfig {
   let json: string | undefined;
   try {
@@ -171,9 +222,7 @@ function snapshotConfig(value: unknown): HostRagStoreConfig {
       requireString(extension, "contentExtensions entry", 64)
     );
   }
-  if (record.chunkOptions !== undefined && !isPlainRecord(record.chunkOptions)) {
-    throw invalid("RAG store chunkOptions must be an object");
-  }
+  const chunkOptions = snapshotChunkOptions(record.chunkOptions);
 
   return {
     model,
@@ -181,9 +230,7 @@ function snapshotConfig(value: unknown): HostRagStoreConfig {
     ...(storagePath === undefined ? {} : { storagePath }),
     ...(contentDir === undefined ? {} : { contentDir }),
     ...(contentExtensions === undefined ? {} : { contentExtensions }),
-    ...(record.chunkOptions === undefined
-      ? {}
-      : { chunkOptions: record.chunkOptions as HostRagStoreConfig["chunkOptions"] }),
+    ...(chunkOptions === undefined ? {} : { chunkOptions }),
     ...(documentPrefix === undefined ? {} : { documentPrefix }),
     ...(queryPrefix === undefined ? {} : { queryPrefix }),
     ...(batchSize === undefined ? {} : { batchSize }),

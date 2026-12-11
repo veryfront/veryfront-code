@@ -239,6 +239,42 @@ describe("host RAG store for project workers", () => {
     });
   });
 
+  it("refuses chunk options that would expand a document on the host", async () => {
+    await withProject(async (projectDir) => {
+      for (
+        const chunkOptions of [
+          { maxChars: 1, overlap: 2000, separators: [""] },
+          { maxChars: 1 },
+          { maxChars: 1000, overlap: 501 },
+          { overlap: 1001 },
+          { maxChars: 2000.5 },
+          { overlap: -1 },
+          { separators: "\n" },
+          { separators: Array.from({ length: 17 }, () => " ") },
+          { pageMarkers: "yes" },
+          "small",
+        ]
+      ) {
+        await expectRefused(projectDir, { ...CONFIG, chunkOptions });
+      }
+      assert(!(await exists(join(projectDir, "data", "index.json"))));
+
+      const config = { ...CONFIG, chunkOptions: { maxChars: 100, separators: [""] } };
+      const text = "x".repeat(2_000);
+      const ingested = await runHostRagStoreCall(projectDir, {
+        config,
+        operation: "ingest",
+        args: ["Doc", text],
+      });
+      assert(ingested.ok);
+      const stored = JSON.parse(await readTextFile(join(projectDir, "data", "index.json"))) as {
+        chunks: Array<{ text: string }>;
+      };
+      const chunkedChars = stored.chunks.reduce((total, chunk) => total + chunk.text.length, 0);
+      assert(chunkedChars <= 2 * text.length, `chunks hold ${chunkedChars} characters`);
+    });
+  });
+
   it("refuses document decisions that are not structured data", async () => {
     await withProject(async (projectDir) => {
       for (
