@@ -4065,6 +4065,91 @@ describe("internal-agents/run-stream", () => {
     assertStringIncludes(JSON.stringify(capturedMessages), "Continue and finish the diagram.");
   });
 
+  it("logs which historical tool outputs compaction shortened or dropped", async () => {
+    const toolTurn = (toolCallId: string, toolName: string, result: unknown) => [
+      { id: `user-${toolCallId}`, role: "user", content: "Go." },
+      {
+        id: `call-${toolCallId}`,
+        role: "assistant",
+        content: "",
+        toolCalls: [{
+          id: toolCallId,
+          type: "function",
+          function: { name: toolName, arguments: "{}" },
+        }],
+      },
+      {
+        id: `result-${toolCallId}`,
+        role: "tool",
+        toolCallId,
+        toolName,
+        content: JSON.stringify(result),
+      },
+    ];
+    const capture = captureConsoleJsonLogs();
+    let entries: LogEntry[];
+    let capturedMessages: AgentMessage[] = [];
+    try {
+      entries = await withJsonDebugLogFormat(async () => {
+        await createRuntimeAgentStreamResponse(
+          {
+            agentId: "research-agent",
+            threadId: crypto.randomUUID(),
+            runId: "run_output_compaction",
+            messages: [
+              ...toolTurn("search", "tool_search", { matches: ["SEARCH_BODY ".repeat(90)] }),
+              ...toolTurn("active", "load_skill", {
+                skillId: "plan",
+                instructions: `ACTIVE_SKILL ${"x".repeat(800_000)}`,
+                references: [],
+                scripts: [],
+              }),
+              { id: "latest-user", role: "user", content: "Continue." },
+            ],
+            tools: [],
+            context: [],
+          } as unknown as Parameters<typeof createRuntimeAgentStreamResponse>[0],
+          {
+            id: "research-agent",
+            config: { id: "research-agent", model: "anthropic/claude-opus-4-6", system: "test" },
+          } as unknown as Agent,
+          {
+            sessionManager: new AgentRunSessionManager(),
+            createRuntime: () => ({
+              stream: (messages) => {
+                capturedMessages = messages;
+                return Promise.resolve(
+                  new ReadableStream<Uint8Array>({
+                    start(controller) {
+                      controller.close();
+                    },
+                  }),
+                );
+              },
+            }),
+          },
+        );
+        return capture.getEntries();
+      });
+    } finally {
+      capture.restore();
+    }
+
+    assertEquals(JSON.stringify(capturedMessages).includes("ACTIVE_SKILL"), false);
+    const compactions = entries.filter((entry) =>
+      entry.message === "Internal agent historical tool outputs compacted"
+    );
+    assertEquals(compactions.length, 1);
+    const serialized = JSON.stringify(compactions[0]);
+    assertStringIncludes(serialized, "run_output_compaction");
+    assertStringIncludes(serialized, '"toolCallId":"search"');
+    assertStringIncludes(serialized, '"reason":"historical_tool_output"');
+    assertStringIncludes(serialized, '"toolCallId":"active"');
+    assertStringIncludes(serialized, '"reason":"active_skill_over_token_budget"');
+    assertEquals(serialized.includes("SEARCH_BODY"), false);
+    assertEquals(serialized.includes("ACTIVE_SKILL"), false);
+  });
+
   it("materializes explicitly configured sandbox tools before constructing the runtime", async () => {
     const sessionManager = new AgentRunSessionManager();
     const sandboxInputs: AgentServiceSandboxToolsOptions[] = [];
