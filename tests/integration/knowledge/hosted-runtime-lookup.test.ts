@@ -308,8 +308,7 @@ describe("verified hosted framework knowledge", () => {
     assertEquals(properties?.query, {
       type: "string",
       maxLength: 500,
-      description:
-        "Words to find in knowledge file paths and frontmatter, and in Veryfront Cloud also in document text.",
+      description: "Words to find in knowledge file paths, frontmatter and document text.",
     });
     assertEquals(definition.description?.includes("specific document"), false);
     const publicDefinition = toolToProviderDefinition(createSearchKnowledgeTool());

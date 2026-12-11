@@ -526,6 +526,35 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("returns document-text passages, without content, for a local body-only match", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "sso-recovery.md"),
+        [
+          "---",
+          "type: Playbook",
+          "title: SSO recovery",
+          "---",
+          "",
+          "# SSO recovery",
+          "",
+          "Verify the issuer, audience, callback URL, and current signing key.",
+        ].join("\n"),
+      );
+
+      const result = await projectKnowledge({ projectDir }).lookup({ query: "signing key" });
+
+      assertEquals(result.mode, "search");
+      assertEquals(result.data[0]?.path, "knowledge/sso-recovery.md");
+      assertEquals(result.data[0]?.matched_fields, ["content"]);
+      assertEquals(result.data[0]?.passages, [{
+        text: "Verify the issuer, audience, callback URL, and current signing key.",
+      }]);
+      assertEquals(result.data[0]?.content, undefined);
+    });
+  });
+
   it("partitions the local knowledge manifest across lookup shards", async () => {
     await withTempDir(async (projectDir) => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
@@ -1301,6 +1330,80 @@ describe("projectKnowledge", () => {
       "/projects/acme/environments/Production/files",
       "a production request without a release reads the requested environment",
     );
+  });
+
+  it("finds document-text passages with their page in a deployed environment's book", async () => {
+    const book = [
+      "---",
+      'title: "moby-dick-100"',
+      'description: "Parsed from moby-dick-100.pdf"',
+      'resource: "uploads/moby-dick-100.pdf"',
+      'tags: ["upload","pdf"]',
+      "---",
+      "",
+      "# moby-dick-100",
+      "",
+      "<!-- page 51 -->",
+      "",
+      "The chapel was full of sailors and their wives and widows.",
+      "",
+      "<!-- page 52 -->",
+      "",
+      "Father Mapple climbed into his pulpit by a perpendicular side ladder, like those used " +
+      "in mounting a ship from a boat at sea.",
+      "",
+      "<!-- page 86 -->",
+      "",
+      "Captain Bildad proposed the seven hundred and seventy-seventh lay, and Captain Peleg " +
+      "put Ishmael down for the three hundredth lay.",
+    ].join("\n");
+    const result = await withMockFetch(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url).pathname === "/projects/acme/environments/production/files") {
+        return Response.json({
+          data: [{
+            id: "file-1",
+            version_id: "version-1",
+            path: "knowledge/source-book.md",
+            content: book,
+            type: "file",
+            size: book.length,
+            updated_at: "2026-12-09T00:00:00.000Z",
+          }],
+          page_info: { self: null, first: null, next: null, prev: null },
+          environment_id: "environment-1",
+          environment_name: "production",
+          release_id: "release-1",
+          release_version: "1",
+        });
+      }
+      return Response.json({ error: "unexpected request", url }, { status: 404 });
+    }, () =>
+      runWithRequestContext(
+        {
+          projectSlug: "acme",
+          projectId: "project-1",
+          token: "tenant-token",
+          productionMode: true,
+          environmentName: "production",
+        },
+        async () => {
+          const search = createSearchKnowledgeTool();
+          return [
+            await search.execute({ query: "How does Father Mapple get up into his pulpit?" }),
+            await search.execute({ query: "Bildad Peleg lay Ishmael" }),
+          ];
+        },
+      ));
+
+    const [pulpit, lay] = result;
+    assertEquals(pulpit?.mode, "search", "document text matches, not browse order");
+    assertEquals(pulpit?.data[0]?.matched_fields.includes("content"), true);
+    assertEquals(pulpit?.data[0]?.passages?.[0]?.page, 52);
+    assertStringIncludes(pulpit?.data[0]?.passages?.[0]?.text ?? "", "perpendicular side ladder");
+    assertEquals(lay?.mode, "search");
+    assertEquals(lay?.data[0]?.passages?.[0]?.page, 86);
+    assertStringIncludes(lay?.data[0]?.passages?.[0]?.text ?? "", "three hundredth lay");
   });
 
   it("looks up hosted OKF knowledge from the request-scoped branch context", async () => {
