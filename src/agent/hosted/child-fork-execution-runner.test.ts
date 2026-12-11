@@ -878,7 +878,10 @@ Deno.test("executeHostedChildForkToolInput logs tool outputs compacted before a 
   assertEquals(entries.length, 1);
   assertEquals(entries[0]?.metadata?.parentRunId, "run-parent");
   assertEquals(
-    (entries[0]?.metadata?.toolOutputCompactions as { toolCallId: string; reason: string }[])
+    ((entries[0]?.metadata?.toolOutputCompactions ?? []) as {
+      toolCallId: string;
+      reason: string;
+    }[])
       .map(({ toolCallId, reason }) => ({ toolCallId, reason })),
     [
       { toolCallId: "search", reason: "historical_tool_output" },
