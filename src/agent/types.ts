@@ -282,6 +282,12 @@ export interface AgentConfig<TOutput = any> {
    */
   knowledge?: boolean | string | string[] | Record<string, boolean>;
   /**
+   * With knowledge enabled, the first model step of each user turn must call
+   * the knowledge search tool, so an answer rests on a search made in that
+   * run. Later steps choose freely. Default true; false lets the model decide.
+   */
+  knowledgeSearchFirst?: boolean;
+  /**
    * Exact registered agent ids this agent may call through scoped
    * `agent_<id>` tools. Each delegate keeps its own model, skills, and tools.
    */

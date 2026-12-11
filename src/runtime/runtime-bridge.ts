@@ -867,6 +867,15 @@ function hasUnsupportedExactCapturePromptProviderOptions(
   });
 }
 
+/**
+ * Whether model calls in the current run may be exactly captured, which
+ * refuses a `toolChoice`. True whenever a trusted observation writer is bound,
+ * before the model's own facts are known.
+ */
+export function mayCaptureModelCallsExactly(): boolean {
+  return getRuntimeObservationWriterBinding(getActiveRunEventSinks().mandatory) !== undefined;
+}
+
 function assertExactModelCallCaptureControlsSupported(
   directOptions: DirectModelOptions,
 ): void {

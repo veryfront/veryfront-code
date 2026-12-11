@@ -989,11 +989,13 @@ function normalizeGoogleToolChoice(toolChoice: unknown):
   const record = readRecord(toolChoice);
   if (!record) return undefined;
 
-  if (record.type === "tool" && typeof record.name === "string") {
+  // Native `{ type: "tool", name }` or the neutral `{ type: "tool", toolName }`.
+  const toolName = [record.name, record.toolName].find((name) => typeof name === "string");
+  if (record.type === "tool" && typeof toolName === "string") {
     return {
       functionCallingConfig: {
         mode: "ANY",
-        allowedFunctionNames: [record.name],
+        allowedFunctionNames: [toolName],
       },
     };
   }
