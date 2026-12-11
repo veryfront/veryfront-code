@@ -3,13 +3,14 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { join } from "#veryfront/compat/path";
-import { mkdir, realPath, writeTextFile } from "#veryfront/platform/compat/fs.ts";
+import { mkdir, readTextFile, realPath, writeTextFile } from "#veryfront/platform/compat/fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import {
   __disableHostRagStoreForTests,
   createHostRagStore,
   enableHostRagStore,
+  type HostRagSearchOptions,
   type HostRagStoreCall,
   type HostRagStoreConfig,
   runWithRagStoreProjectDir,
@@ -26,7 +27,7 @@ import {
 
 const CONFIG: HostRagStoreConfig = { model: "test/demo", storagePath: "data/index.json" };
 
-function registerTestEmbeddingProvider(): void {
+function registerTestEmbeddingProvider(beforeEmbed?: () => void | Promise<void>): void {
   registerEmbeddingProvider("test", () =>
     ({
       specificationVersion: "v2",
@@ -34,8 +35,9 @@ function registerTestEmbeddingProvider(): void {
       modelId: "test/demo",
       maxEmbeddingsPerCall: undefined,
       supportsParallelCalls: true,
-      doEmbed({ values }: { values: string[] }) {
-        return Promise.resolve({
+      async doEmbed({ values }: { values: string[] }) {
+        await beforeEmbed?.();
+        return await Promise.resolve({
           embeddings: values.map((value) => {
             const vector = Array.from({ length: 8 }, () => 1);
             vector[0] = value.length;
@@ -67,6 +69,33 @@ function bridgedStore(projectDir: string, config: HostRagStoreConfig = CONFIG) {
     return runHostRagStoreCall(projectDir, structuredClone(call));
   });
   return { store, calls };
+}
+
+/**
+ * A worker-side store whose host runs `afterList` each time it has listed the
+ * documents, as another request's write would land between two host calls.
+ */
+function bridgedStoreWithWriteAfterList(
+  projectDir: string,
+  afterList: (listing: number) => Promise<void>,
+) {
+  let listings = 0;
+  return createHostRagStore(CONFIG, async (call) => {
+    const result = await runHostRagStoreCall(projectDir, structuredClone(call));
+    if (call.operation === "listDocuments") await afterList(++listings);
+    return result;
+  });
+}
+
+function hostCall(projectDir: string, operation: string, args: unknown[], signal?: AbortSignal) {
+  return runHostRagStoreCall(projectDir, { config: CONFIG, operation, args }, signal);
+}
+
+async function storedEmbeddingLengths(projectDir: string): Promise<number[]> {
+  const stored = JSON.parse(await readTextFile(join(projectDir, "data", "index.json"))) as {
+    chunks: Array<{ embedding: number[] }>;
+  };
+  return stored.chunks.map((chunk) => chunk.embedding.length);
 }
 
 async function expectRefused(projectDir: string, config: unknown, operation = "listDocuments") {
@@ -125,12 +154,12 @@ describe("host RAG store for project workers", () => {
     });
   });
 
-  it("applies a document filter before ranking by sending the admitted ids", async () => {
+  it("applies a document filter before ranking by sending its decisions", async () => {
     await withProject(async (projectDir) => {
       registerTestEmbeddingProvider();
       const { store, calls } = bridgedStore(projectDir);
       const publicId = await store.ingest("Public", "Deploy notes for everyone.");
-      await store.ingest("Private", "Deploy notes for admins.");
+      const privateId = await store.ingest("Private", "Deploy notes for admins.");
 
       const results = await store.search("deploy", {
         topK: 1,
@@ -139,7 +168,110 @@ describe("host RAG store for project workers", () => {
 
       assertEquals(results.map((result) => result.title), ["Public"]);
       const search = calls.findLast((call) => call.operation === "search");
-      assertEquals(search?.args[1], { topK: 1, allowedDocumentIds: [publicId] });
+      const options = search?.args[1] as HostRagSearchOptions;
+      assertEquals(options.topK, 1);
+      assertEquals(
+        options.evaluatedDocuments?.map((document) => [document.id, document.admitted]),
+        [[publicId, true], [privateId, false]],
+      );
+    });
+  });
+
+  it("does not return a document that changed after the filter evaluated it", async () => {
+    await withProject(async (projectDir) => {
+      registerTestEmbeddingProvider();
+      const { store: writer } = bridgedStore(projectDir);
+      const id = await writer.ingest("Notes", "Deploy notes for everyone.", {
+        source: "public/notes.txt",
+      });
+      const store = bridgedStoreWithWriteAfterList(projectDir, async (listing) => {
+        if (listing !== 1) return;
+        await writer.refreshDocument?.(id, "Deploy notes for admins only.", {
+          source: "private/notes.txt",
+        });
+      });
+
+      const results = await store.search("deploy", {
+        filterDocument: (document) => document.source.startsWith("public/"),
+      });
+
+      assertEquals(results, []);
+    });
+  });
+
+  it("evaluates a document added while a filtered search was running", async () => {
+    await withProject(async (projectDir) => {
+      registerTestEmbeddingProvider();
+      const { store: writer } = bridgedStore(projectDir);
+      await writer.ingest("First", "Deploy notes, part one.", { source: "public/one.txt" });
+      const store = bridgedStoreWithWriteAfterList(projectDir, async (listing) => {
+        if (listing !== 1) return;
+        await writer.ingest("Second", "Deploy notes, part two.", { source: "public/two.txt" });
+        await writer.ingest("Hidden", "Deploy notes, hidden.", { source: "private/three.txt" });
+      });
+
+      const results = await store.search("deploy", {
+        filterDocument: (document) => document.source.startsWith("public/"),
+      });
+
+      assertEquals(results.map((result) => result.title).sort(), ["First", "Second"]);
+    });
+  });
+
+  it("fails a filtered search when documents change on every evaluation", async () => {
+    await withProject(async (projectDir) => {
+      registerTestEmbeddingProvider();
+      const { store: writer } = bridgedStore(projectDir);
+      const id = await writer.ingest("Notes", "Deploy notes.", { source: "public/notes.txt" });
+      let listings = 0;
+      const store = bridgedStoreWithWriteAfterList(projectDir, async (listing) => {
+        listings = listing;
+        await writer.refreshDocument?.(id, "Deploy notes.", { title: `Notes ${listing}` });
+      });
+
+      const error = await assertRejects(
+        () => store.search("deploy", { filterDocument: () => true }),
+        VeryfrontError,
+      );
+
+      assertEquals((error as VeryfrontError).slug, "rag-store-unavailable");
+      assertEquals(listings, 3);
+    });
+  });
+
+  it("refuses document decisions that are not structured data", async () => {
+    await withProject(async (projectDir) => {
+      for (
+        const evaluatedDocuments of [
+          "all",
+          [{ id: "a", fingerprint: "{}" }],
+          [{ id: "a", fingerprint: 1, admitted: true }],
+          [{ id: 1, fingerprint: "{}", admitted: true }],
+        ]
+      ) {
+        const result = await hostCall(projectDir, "search", ["deploy", { evaluatedDocuments }]);
+        assert(!result.ok, "the search must be refused");
+        assertEquals(result.error.slug, "invalid-argument");
+      }
+    });
+  });
+
+  it("persists nothing for a call whose signal has aborted", async () => {
+    await withProject(async (projectDir) => {
+      const cancelled = new AbortController();
+      registerTestEmbeddingProvider(() => cancelled.abort());
+      assert((await hostCall(projectDir, "ingest", ["Doc", "Deploy notes."])).ok);
+
+      // The request ends while the host is computing embeddings for its search.
+      const search = await hostCall(projectDir, "search", ["deploy"], cancelled.signal);
+      const ingest = await hostCall(projectDir, "ingest", ["Late", "text"], cancelled.signal);
+
+      assert(!search.ok, "a cancelled search must fail");
+      assert(!ingest.ok, "a call made after cancellation must fail");
+      assertEquals(await storedEmbeddingLengths(projectDir), [0]);
+      const listed = await hostCall(projectDir, "listDocuments", []);
+      assert(listed.ok);
+      assertEquals((listed.value as Array<{ title: string }>).map((doc) => doc.title), ["Doc"]);
     });
   });
 

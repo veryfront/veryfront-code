@@ -451,8 +451,17 @@ export interface WorkerPreparedModuleCapacityResponse {
  * service and sends structured data; it never chooses what the service acts on.
  */
 export type WorkerHostServices = Readonly<
-  Record<string, (payload: unknown) => Promise<unknown>>
+  Record<string, (payload: unknown, context: WorkerHostServiceContext) => Promise<unknown>>
 >;
+
+/** What the host tells a service about the call it is running. */
+export interface WorkerHostServiceContext {
+  /**
+   * Aborts when the request that made the call ends, whether it answered,
+   * failed, timed out or lost its worker. A service must stop its work then.
+   */
+  signal: AbortSignal;
+}
 
 /** @internal Worker asks the host to run a service for a running request. */
 export interface WorkerHostCall {

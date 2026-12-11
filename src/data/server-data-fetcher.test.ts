@@ -12,6 +12,7 @@ import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import { FakeTime } from "#std/testing/time";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import { currentRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 
 describe("ServerDataFetcher", () => {
   function createContext(overrides: Partial<DataContext> = {}): DataContext {
@@ -434,6 +435,28 @@ describe("ServerDataFetcher", () => {
       assertExists(receivedQuery);
       assertEquals(receivedQuery.get("search"), "test");
       assertEquals(receivedQuery.get("page"), "2");
+    });
+  });
+
+  describe("project directory scope", () => {
+    it("runs a host getServerData with store paths relative to its project", async () => {
+      const fetcher = new ServerDataFetcher();
+      const pageModule: PageWithData = {
+        default: () => null,
+        getServerData: async () => {
+          await Promise.resolve();
+          return { props: { storeDir: currentRagStoreProjectDir() ?? null } };
+        },
+      };
+
+      const scoped = await fetcher.fetch(pageModule, createContext(), {
+        projectDir: "/srv/projects/project-a",
+        isLocalProject: true,
+      });
+      const unscoped = await fetcher.fetch(pageModule, createContext());
+
+      assertEquals(scoped.props, { storeDir: "/srv/projects/project-a" });
+      assertEquals(unscoped.props, { storeDir: null });
     });
   });
 

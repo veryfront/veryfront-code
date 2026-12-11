@@ -23,6 +23,10 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { createUploadHandler, ragStore } from "#veryfront/embedding/index.ts";
 import { __resetHostRagStoresForTests } from "#veryfront/embedding/host-rag-store-executor.ts";
+import {
+  clearEmbeddingProviders,
+  registerEmbeddingProvider,
+} from "#veryfront/embedding/resolve.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl, join } from "#veryfront/compat/path";
@@ -141,6 +145,8 @@ function handleIn(
   );
 }
 
+const projectWorkers: ProjectWorker[] = [];
+
 async function enableApiIsolation(): Promise<void> {
   const frameworkReadRoots = await existingFrameworkReadRoots();
   setEnv("WORKER_ISOLATION_ENABLED", "1");
@@ -148,8 +154,8 @@ async function enableApiIsolation(): Promise<void> {
   await __resetPoolForTests();
   __setWorkerPoolForTests(
     new WorkerPool({}, {
-      createWorker: (options) =>
-        new ProjectWorker({
+      createWorker: (options) => {
+        const worker = new ProjectWorker({
           ...options,
           permissions: {
             ...options.permissions,
@@ -158,7 +164,10 @@ async function enableApiIsolation(): Promise<void> {
               ...frameworkReadRoots,
             ],
           },
-        }),
+        });
+        projectWorkers.push(worker);
+        return worker;
+      },
     }),
   );
 }
@@ -200,6 +209,8 @@ async function storedTitles(projectDir: string): Promise<string[]> {
 }
 
 afterEach(async () => {
+  projectWorkers.length = 0;
+  clearEmbeddingProviders();
   while (handlers.length) handlers.pop()?.destroy();
   __injectDepsForTests(null);
   __resetHostRagStoresForTests();
@@ -318,6 +329,60 @@ describe("the local RAG store behind API routes in project workers", () => {
       assert(response !== null && response.status >= 500, "the store must be unavailable");
       await response.body?.cancel();
       assert(!(await exists(join(a, "data"))), "nothing may be written for a hosted project");
+    });
+  });
+
+  it("ends a store operation on the host when the request that started it ends", async () => {
+    await withTwoProjects(async ({ a }) => {
+      await enableApiIsolation();
+      // The host computes embeddings for the search. While it does, the
+      // request's worker is lost, which ends the request.
+      const embedding = Promise.withResolvers<AbortSignal | undefined>();
+      registerEmbeddingProvider("test", () =>
+        ({
+          specificationVersion: "v2",
+          provider: "test",
+          modelId: "test/demo",
+          maxEmbeddingsPerCall: undefined,
+          supportsParallelCalls: true,
+          async doEmbed({ values, abortSignal }: { values: string[]; abortSignal?: AbortSignal }) {
+            for (const worker of projectWorkers) worker.terminate();
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            embedding.resolve(abortSignal);
+            return {
+              embeddings: values.map(() => [1, 0]),
+              usage: { tokens: 0 },
+              rawResponse: undefined,
+              warnings: [],
+            };
+          },
+        }) as never);
+      const { handler, ctx } = await createRouteHandler({
+        projectId: "project-a",
+        projectDir: a,
+        workerSource: storeRouteSource(
+          `{ model: "test/demo", storagePath: "data/index.json" }`,
+          [
+            `export async function POST(request) {`,
+            `  const { title } = await request.json();`,
+            `  await store.ingest(title, "Body of " + title);`,
+            `  const results = await store.search(title);`,
+            `  return Response.json({ count: results.length });`,
+            `}`,
+          ].join("\n"),
+        ),
+      });
+
+      const response = await handleIn("project-a", handler, ctx, storeRequest("POST", "Alpha"));
+      await response?.body?.cancel();
+      const signal = await embedding.promise;
+
+      assert(response !== null && response.status >= 500, "the request must fail");
+      assert(signal?.aborted === true, "the host operation must be told the request ended");
+      const stored = JSON.parse(await readTextFile(join(a, "data", "index.json"))) as {
+        chunks: Array<{ embedding: number[] }>;
+      };
+      assertEquals(stored.chunks.map((chunk) => chunk.embedding.length), [0]);
     });
   });
 

@@ -40,6 +40,7 @@ import { cosineSimilarity } from "#veryfront/runtime/runtime-bridge.ts";
 import { type LocalJsonStoreLease, withLocalJsonStoreLock } from "./local-json-store-lock.ts";
 import {
   createHostRagStore,
+  currentRagStoreAbortSignal,
   currentRagStoreProjectDir,
   getHostRagStoreBridge,
 } from "./host-rag-store.ts";
@@ -352,8 +353,20 @@ export function createLocalJsonRagStore(
 
   const MAX_TEXT_LENGTH = 5 * 1024 * 1024; // 5 MB text limit per document
 
+  /** Stop an operation whose caller has ended it. Nothing is persisted after this throws. */
+  function assertNotCancelled(): void {
+    if (currentRagStoreAbortSignal()?.aborted) {
+      throw RAG_STORE_UNAVAILABLE.create({
+        detail: "The RAG store operation was cancelled.",
+        context: { storagePath },
+      });
+    }
+  }
+
   function withLock<T>(fn: (lease: LocalJsonStoreLease) => Promise<T>): Promise<T> {
+    assertNotCancelled();
     return withLocalJsonStoreLock(storagePath, async (lease) => {
+      assertNotCancelled();
       await validateStoragePath();
       await cleanupOrphanedTempFiles();
       return await fn(lease);
@@ -587,6 +600,7 @@ export function createLocalJsonRagStore(
     }
     const tmpPath = lease.temporaryPath;
     try {
+      assertNotCancelled();
       await writeTextFile(tmpPath, payload);
       await lease.assertOwned();
 
@@ -609,6 +623,7 @@ export function createLocalJsonRagStore(
       }
 
       await lease.assertOwned();
+      assertNotCancelled();
       const rename = persistenceFs.rename?.bind(persistenceFs);
       if (!rename) {
         throw RAG_STORE_UNAVAILABLE.create({
@@ -636,7 +651,11 @@ export function createLocalJsonRagStore(
     if (unembedded.length === 0) return false;
 
     const embedder = createEmbedder();
-    const embeddings = await embedder.embedMany(unembedded.map((c) => c.text));
+    assertNotCancelled();
+    const embeddings = await embedder.embedMany(unembedded.map((c) => c.text), {
+      signal: currentRagStoreAbortSignal(),
+    });
+    assertNotCancelled();
     for (let i = 0; i < unembedded.length; i++) {
       unembedded[i]!.embedding = embeddings[i]!;
     }
@@ -797,7 +816,9 @@ export function createLocalJsonRagStore(
       const data = await loadSearchDataWithEmbeddings();
       if (data === null) return [];
       const embedder = createEmbedder();
-      const queryEmbedding = await embedder.embed(query);
+      const queryEmbedding = await embedder.embed(query, {
+        signal: currentRagStoreAbortSignal(),
+      });
       const topK = options?.topK ?? DEFAULT_TOP_K;
       const threshold = options?.threshold;
 

@@ -7,6 +7,7 @@ import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/strea
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
 import { getWorkerPool, isDataIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { runInRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
 import {
   type DataFunctionKind,
@@ -191,7 +192,14 @@ export class ServerDataFetcher {
           ? (await this.executeWithDeadline(options!, context, {}, DATA_FETCH_TIMEOUT_MS, label))
             .result
           : await withTimeoutThrow(
-            Promise.resolve(pageModule.getServerData!(context)),
+            // A data function on the host uses the same project-relative
+            // store as the project's API routes.
+            Promise.resolve(
+              runInRagStoreProjectDir(
+                options?.projectDir,
+                () => pageModule.getServerData!(context),
+              ),
+            ),
             DATA_FETCH_TIMEOUT_MS,
             label,
           ),

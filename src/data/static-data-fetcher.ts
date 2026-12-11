@@ -14,6 +14,7 @@ import {
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
+import { runInRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 
 /** Semaphore to limit concurrent revalidations and prevent resource exhaustion */
 const revalidationSemaphore = getSemaphore("revalidation", MAX_CONCURRENT_REVALIDATIONS, {
@@ -66,6 +67,8 @@ type StaticDataHandler = (context: StaticDataContext, timeoutMs: number) => unkn
 
 export interface StaticDataFetchOptions {
   modulePath?: string;
+  /** Project directory a host-run `getStaticData` resolves relative store paths against. */
+  projectDir?: string;
   /**
    * Runs the module's `getStaticData` somewhere other than this realm, such as
    * its project worker. The cache and revalidation behave exactly as they do
@@ -87,7 +90,10 @@ export class StaticDataFetcher {
     const hostStaticData = pageModule.getStaticData;
     const getStaticData: StaticDataHandler | undefined = options.runStaticData ??
       (typeof hostStaticData === "function"
-        ? (staticContext) => hostStaticData(staticContext)
+        // A data function on the host uses the same project-relative store
+        // as the project's API routes, on first fetch and on revalidation.
+        ? (staticContext) =>
+          runInRagStoreProjectDir(options.projectDir, () => hostStaticData(staticContext))
         : undefined);
     if (getStaticData === undefined) return { props: {} };
 

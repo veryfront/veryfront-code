@@ -25,6 +25,8 @@ import {
   HOST_RAG_STORE_OPERATIONS,
   type HostRagStoreConfig,
   type HostRagStoreOperation,
+  ragDocumentFingerprint,
+  runWithRagStoreAbortSignal,
 } from "./host-rag-store.ts";
 import { validateRagDocumentSize } from "./rag-document-size.ts";
 import { createLocalJsonRagStore } from "./rag-store.ts";
@@ -39,7 +41,8 @@ const MAX_CONFIG_JSON_CHARS = 64 * 1024;
 const MAX_PATH_CHARS = 4_096;
 const MAX_SHORT_TEXT_CHARS = 4_096;
 const MAX_CONTENT_EXTENSIONS = 64;
-const MAX_ALLOWED_DOCUMENT_IDS = 100_000;
+const MAX_EVALUATED_DOCUMENTS = 100_000;
+const MAX_DOCUMENT_FINGERPRINT_CHARS = 32 * 1024;
 const MAX_CACHED_STORES = 256;
 
 /** Errors whose identity the worker may rebuild from the result envelope. */
@@ -243,26 +246,63 @@ function snapshotRefreshOptions(
   };
 }
 
-function snapshotSearchOptions(value: unknown): RagSearchOptions | undefined {
-  if (value === undefined) return undefined;
+interface SearchOptionsSnapshot {
+  options: RagSearchOptions | undefined;
+  /** Whether the search carried the caller's document decisions. */
+  filtered: boolean;
+  /** Whether the searched store held a document that was not evaluated as it is. */
+  documentsChanged: () => boolean;
+}
+
+function snapshotSearchOptions(value: unknown): SearchOptionsSnapshot {
+  if (value === undefined) {
+    return { options: undefined, filtered: false, documentsChanged: () => false };
+  }
   if (!isPlainRecord(value)) throw invalid("RAG search options must be an object");
   const topK = optionalFiniteNumber(value, "topK");
   const threshold = optionalFiniteNumber(value, "threshold");
 
+  let changed = false;
   let filterDocument: RagSearchOptions["filterDocument"];
-  if (value.allowedDocumentIds !== undefined) {
-    const ids = value.allowedDocumentIds;
-    if (!Array.isArray(ids) || ids.length > MAX_ALLOWED_DOCUMENT_IDS) {
-      throw invalid("RAG search allowedDocumentIds must be a bounded list of strings");
+  if (value.evaluatedDocuments !== undefined) {
+    const entries = value.evaluatedDocuments;
+    if (!Array.isArray(entries) || entries.length > MAX_EVALUATED_DOCUMENTS) {
+      throw invalid("RAG search evaluatedDocuments must be a bounded list");
     }
-    const allowed = new Set<string>();
-    for (const id of ids) allowed.add(requireString(id, "document id", MAX_SHORT_TEXT_CHARS));
-    filterDocument = (document: RagDocumentMeta) => allowed.has(document.id);
+    const evaluated = new Map<string, { fingerprint: string; admitted: boolean }>();
+    for (const entry of entries) {
+      if (!isPlainRecord(entry) || typeof entry.admitted !== "boolean") {
+        throw invalid("RAG search evaluatedDocuments entries are invalid");
+      }
+      evaluated.set(requireString(entry.id, "document id", MAX_SHORT_TEXT_CHARS), {
+        fingerprint: requireString(
+          entry.fingerprint,
+          "document fingerprint",
+          MAX_DOCUMENT_FINGERPRINT_CHARS,
+        ),
+        admitted: entry.admitted,
+      });
+    }
+    // A decision holds only for the metadata it was made for. A document that
+    // was not evaluated, or has changed since, is left out and reported, so
+    // the worker evaluates the store again.
+    filterDocument = (document: RagDocumentMeta) => {
+      const decision = evaluated.get(document.id);
+      if (!decision || decision.fingerprint !== ragDocumentFingerprint(document)) {
+        changed = true;
+        return false;
+      }
+      return decision.admitted;
+    };
   }
   return {
-    ...(topK === undefined ? {} : { topK }),
-    ...(threshold === undefined ? {} : { threshold }),
-    ...(filterDocument === undefined ? {} : { filterDocument }),
+    options: {
+      ...(topK === undefined ? {} : { topK }),
+      ...(threshold === undefined ? {} : { threshold }),
+      ...(filterDocument === undefined ? {} : { filterDocument }),
+    },
+    filtered: filterDocument !== undefined,
+    documentsChanged: () => changed,
   };
 }
 
@@ -297,11 +337,14 @@ async function runOperation(
         snapshotRefreshOptions(args[2]),
       );
       return null;
-    case "search":
-      return await store.search(
+    case "search": {
+      const search = snapshotSearchOptions(args[1]);
+      const results = await store.search(
         requireString(args[0], "query", Number.MAX_SAFE_INTEGER),
-        snapshotSearchOptions(args[1]),
+        search.options,
       );
+      return search.filtered ? { results, documentsChanged: search.documentsChanged() } : results;
+    }
     case "listDocuments":
       return await store.listDocuments();
     case "removeDocument":
@@ -318,22 +361,37 @@ async function runOperation(
  *
  * `projectDir` is host-owned: it must come from the host's own record of the
  * request, never from the worker. Failures are returned, not thrown, so the
- * worker can rebuild the store's error.
+ * worker can rebuild the store's error. `signal` ends the call: once it
+ * aborts, the operation starts no further step and persists nothing.
  */
 export async function runHostRagStoreCall(
   projectDir: string,
   call: unknown,
+  signal?: AbortSignal,
 ): Promise<HostRagStoreResult> {
   try {
+    signal?.throwIfAborted();
     if (!isAbsolute(projectDir)) throw invalid("RAG store project directory is not absolute");
     if (!isPlainRecord(call)) throw invalid("RAG store call must be an object");
     const operation = requireOperation(call.operation);
     if (!Array.isArray(call.args) || call.args.length > 3) {
       throw invalid("RAG store call arguments are invalid");
     }
+    const args = call.args;
     const store = await resolveStore(projectDir, snapshotConfig(call.config));
-    return { ok: true, value: await runOperation(store, operation, call.args) };
+    signal?.throwIfAborted();
+    const value = await runWithRagStoreAbortSignal(
+      signal,
+      () => runOperation(store, operation, args),
+    );
+    return { ok: true, value };
   } catch (error) {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        error: { slug: RAG_STORE_UNAVAILABLE.slug, detail: "RAG store operation was cancelled." },
+      };
+    }
     if (isVeryfrontError(error) && FORWARDED_ERROR_SLUGS.has(error.slug)) {
       if (error.slug !== INVALID_ARGUMENT.slug) {
         serverLogger.warn("[rag-store] Store operation for a project worker failed", error);

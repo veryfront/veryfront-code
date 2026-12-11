@@ -10,6 +10,7 @@ import { CacheManager } from "./data-fetching-cache.ts";
 import { StaticDataFetcher } from "./static-data-fetcher.ts";
 import type { DataContext, PageWithData } from "./types.ts";
 import { notFound, redirect } from "./helpers.ts";
+import { currentRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 
 function withProductionContext<T>(fn: () => T): T {
   return runWithCacheKeyContext(
@@ -35,6 +36,32 @@ function createFetcher(): { cache: CacheManager; fetcher: StaticDataFetcher } {
 }
 
 describe("StaticDataFetcher", () => {
+  describe("project directory scope", () => {
+    const pageModule: PageWithData = {
+      default: () => null,
+      getStaticData: async () => {
+        await Promise.resolve();
+        return { props: { storeDir: currentRagStoreProjectDir() ?? null } };
+      },
+    };
+
+    it("runs a host getStaticData with store paths relative to its project", async () => {
+      const { fetcher } = createFetcher();
+
+      const uncached = await fetcher.fetch(pageModule, createContext(), {
+        projectDir: "/srv/projects/project-a",
+      });
+      const cached = await withProductionContext(() =>
+        fetcher.fetch(pageModule, createContext(), { projectDir: "/srv/projects/project-b" })
+      );
+      const unscoped = await fetcher.fetch(pageModule, createContext());
+
+      assertEquals(uncached.props, { storeDir: "/srv/projects/project-a" });
+      assertEquals(cached.props, { storeDir: "/srv/projects/project-b" });
+      assertEquals(unscoped.props, { storeDir: null });
+    });
+  });
+
   describe("constructor", () => {
     it("should create instance with cache manager", () => {
       const { fetcher } = createFetcher();

@@ -310,6 +310,24 @@ interface PendingRequest {
   hostServices?: WorkerHostServices;
   /** Host service calls of this request that have not settled. */
   activeHostCalls: number;
+  /** Ends the host service work this request started; set by its first call. */
+  hostCallAbort?: AbortController;
+}
+
+/**
+ * Requests awaiting a worker response. A request leaves the map on every way
+ * it can end, so removing it here is what ends its host service work.
+ */
+class PendingRequests extends Map<string, PendingRequest> {
+  override delete(id: string): boolean {
+    this.get(id)?.hostCallAbort?.abort();
+    return super.delete(id);
+  }
+
+  override clear(): void {
+    for (const pending of this.values()) pending.hostCallAbort?.abort();
+    super.clear();
+  }
 }
 
 /** Per-request options for {@link ProjectWorker.execute}. */
@@ -526,7 +544,7 @@ export class ProjectWorker {
   private worker: Worker | null = null;
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
-  private pending = new Map<string, PendingRequest>();
+  private readonly pending = new PendingRequests();
   private streamHandlers = new Map<string, StreamHandler>();
   private idleListeners = new Set<() => void>();
   private suppressIdleNotifications = false;
@@ -1256,6 +1274,7 @@ export class ProjectWorker {
    * The service comes from the request's own `hostServices`, which the host
    * built for that request. A call for a request that has settled is dropped;
    * an unknown service or too many calls in flight is answered as a failure.
+   * The service's signal aborts when the request ends, however it ends.
    */
   private handleHostCall(message: Readonly<Record<string, unknown>>): void {
     const id = readOwnDataProperty(message, "id");
@@ -1303,10 +1322,12 @@ export class ProjectWorker {
     }
 
     pending.activeHostCalls++;
+    pending.hostCallAbort ??= new AbortController();
+    const { signal } = pending.hostCallAbort;
     const payload = readOwnDataProperty(message, "payload");
     void (async () => {
       try {
-        const value = await handler(payload);
+        const value = await handler(payload, { signal });
         pending.activeHostCalls--;
         reply(true, value);
       } catch {

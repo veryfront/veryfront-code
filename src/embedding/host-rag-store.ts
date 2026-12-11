@@ -17,6 +17,7 @@
 
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { INVALID_ARGUMENT, RAG_STORE_CORRUPT, RAG_STORE_UNAVAILABLE } from "#veryfront/errors";
+import { compareStrings } from "#veryfront/utils/compare.ts";
 import type {
   RagDocumentMeta,
   RagRefreshOptions,
@@ -58,8 +59,51 @@ export interface HostRagStoreCall {
 export interface HostRagSearchOptions {
   topK?: number;
   threshold?: number;
-  /** Ids admitted by the caller's `filterDocument`, evaluated in the worker. */
-  allowedDocumentIds?: string[];
+  /**
+   * The caller's `filterDocument` decisions, evaluated in the worker against
+   * one listing of the store. The host applies a decision only to a document
+   * that is still exactly as it was evaluated.
+   */
+  evaluatedDocuments?: HostRagEvaluatedDocument[];
+}
+
+/** One `filterDocument` decision and the document metadata it was made for. */
+export interface HostRagEvaluatedDocument {
+  id: string;
+  fingerprint: string;
+  admitted: boolean;
+}
+
+/** Result of a search that carried `evaluatedDocuments`. */
+export interface HostRagFilteredSearchResult {
+  results: RagSearchResult[];
+  /** The searched store held a document that differs from what was evaluated. */
+  documentsChanged: boolean;
+}
+
+/** How often a filtered search is evaluated again when documents changed under it. */
+export const MAX_FILTERED_SEARCH_ATTEMPTS = 3;
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record).sort(compareStrings).filter((key) =>
+      record[key] !== undefined
+    ).map((
+      key,
+    ) => `${JSON.stringify(key)}:${stableJson(record[key])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * Text that is equal for two documents exactly when a `filterDocument`
+ * predicate would see the same metadata for both.
+ */
+export function ragDocumentFingerprint(document: RagDocumentMeta): string {
+  return stableJson(document);
 }
 
 /** Sends one store call to the host and resolves with its result. */
@@ -95,20 +139,50 @@ export function runWithRagStoreProjectDir<T>(projectDir: string, fn: () => T): T
   return projectDirScope.run(projectDir, fn);
 }
 
+/** As {@link runWithRagStoreProjectDir}; runs `fn` unscoped when no directory is known. */
+export function runInRagStoreProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
+  return projectDir ? runWithRagStoreProjectDir(projectDir, fn) : fn();
+}
+
 /** Project directory of the current request, when the host scoped one. */
 export function currentRagStoreProjectDir(): string | undefined {
   return projectDirScope.getStore();
 }
 
+const abortSignalScope = new AsyncLocalStorage<AbortSignal>();
+
+/**
+ * Run `fn` as store work that ends with `signal`. Once the signal aborts, the
+ * local store starts no further step of the operation and persists nothing.
+ */
+export function runWithRagStoreAbortSignal<T>(signal: AbortSignal | undefined, fn: () => T): T {
+  return signal ? abortSignalScope.run(signal, fn) : fn();
+}
+
+/** Signal that ends the current store operation, when its caller supplied one. */
+export function currentRagStoreAbortSignal(): AbortSignal | undefined {
+  return abortSignalScope.getStore();
+}
+
 function toHostSearchOptions(
   options: RagSearchOptions,
-  allowedDocumentIds: string[] | undefined,
+  evaluatedDocuments?: HostRagEvaluatedDocument[],
 ): HostRagSearchOptions {
   return {
     ...(options.topK === undefined ? {} : { topK: options.topK }),
     ...(options.threshold === undefined ? {} : { threshold: options.threshold }),
-    ...(allowedDocumentIds === undefined ? {} : { allowedDocumentIds }),
+    ...(evaluatedDocuments === undefined ? {} : { evaluatedDocuments }),
   };
+}
+
+function requireFilteredSearchResult(value: unknown): HostRagFilteredSearchResult {
+  if (typeof value === "object" && value !== null) {
+    const { results, documentsChanged } = value as Partial<HostRagFilteredSearchResult>;
+    if (Array.isArray(results) && typeof documentsChanged === "boolean") {
+      return { results, documentsChanged };
+    }
+  }
+  throw RAG_STORE_UNAVAILABLE.create({ detail: "The host returned an invalid RAG store result." });
 }
 
 const FORWARDED_ERRORS = [INVALID_ARGUMENT, RAG_STORE_UNAVAILABLE, RAG_STORE_CORRUPT];
@@ -153,20 +227,30 @@ export function createHostRagStore(
       if (options.filterDocument !== undefined && typeof options.filterDocument !== "function") {
         throw INVALID_ARGUMENT.create({ detail: "filterDocument must be a function" });
       }
-      // A predicate cannot cross the worker boundary. Evaluate it here against
-      // the stored documents and send the admitted ids, so the host still
-      // filters before ranking.
-      let allowedDocumentIds: string[] | undefined;
-      if (options.filterDocument) {
-        const documents = await call("listDocuments", []) as RagDocumentMeta[];
-        allowedDocumentIds = documents.filter(options.filterDocument).map((document) =>
-          document.id
-        );
+      const filterDocument = options.filterDocument;
+      if (!filterDocument) {
+        return await call("search", [query, toHostSearchOptions(options)]) as RagSearchResult[];
       }
-      return await call("search", [
-        query,
-        toHostSearchOptions(options, allowedDocumentIds),
-      ]) as RagSearchResult[];
+      // A predicate cannot cross the worker boundary. Evaluate it here against
+      // one listing of the store and send each decision with the metadata it
+      // was made for. The host applies a decision only to a document that
+      // still has that metadata, and reports when the store held anything
+      // else. Then the listing is evaluated again; results are never returned
+      // for documents the predicate did not see.
+      for (let attempt = 0; attempt < MAX_FILTERED_SEARCH_ATTEMPTS; attempt++) {
+        const documents = await call("listDocuments", []) as RagDocumentMeta[];
+        const evaluatedDocuments = documents.map((document) => {
+          const fingerprint = ragDocumentFingerprint(document);
+          return { id: document.id, fingerprint, admitted: Boolean(filterDocument(document)) };
+        });
+        const outcome = requireFilteredSearchResult(
+          await call("search", [query, toHostSearchOptions(options, evaluatedDocuments)]),
+        );
+        if (!outcome.documentsChanged) return outcome.results;
+      }
+      throw RAG_STORE_UNAVAILABLE.create({
+        detail: "RAG store documents changed repeatedly during a filtered search. Retry.",
+      });
     },
     async listDocuments() {
       return await call("listDocuments", []) as RagDocumentMeta[];

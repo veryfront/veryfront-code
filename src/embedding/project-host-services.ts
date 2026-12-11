@@ -25,10 +25,10 @@ export function createProjectHostServices(
   // context. Restore it so the store resolves credentials for this request.
   const runInRequestContext = AsyncLocalStorage.snapshot();
   return {
-    [HOST_RAG_STORE_SERVICE]: (call: unknown) =>
+    [HOST_RAG_STORE_SERVICE]: (call, { signal }) =>
       runInRequestContext(async () => {
         const { runHostRagStoreCall } = await import("./host-rag-store-executor.ts");
-        return await runHostRagStoreCall(projectDir, call);
+        return await runHostRagStoreCall(projectDir, call, signal);
       }),
   };
 }
