@@ -281,6 +281,13 @@ function InlineCitationPager(): React.ReactElement | null {
   );
 }
 
+/** Opens a scrolled passage on its first highlighted quote, a line below the top so the lead-in shows. */
+function scrollToFirstQuote(node: HTMLQuoteElement | null): void {
+  const mark = node?.querySelector("mark");
+  if (!node || !mark) return;
+  node.scrollTop = Math.max(0, mark.offsetTop - 24);
+}
+
 function InlineCitationCardBody(): React.ReactElement | null {
   const { sources, quotes, active } = useInlineCitation();
   const source = sources[active];
@@ -290,21 +297,23 @@ function InlineCitationCardBody(): React.ReactElement | null {
   return (
     <div
       className={cn(
-        "rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        // A long passage scrolls inside the card: the card never runs off a short screen or fills a phone.
+        "flex max-h-[min(24rem,60vh)] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        "group-data-[placement=sheet]/citation:max-h-[70vh]",
         "group-data-[placement=sheet]/citation:rounded-b-none group-data-[placement=sheet]/citation:rounded-t-2xl",
         "group-data-[placement=sheet]/citation:border-t group-data-[placement=sheet]/citation:border-[var(--outline-border)]",
         "group-data-[placement=sheet]/citation:px-5 group-data-[placement=sheet]/citation:pt-4 group-data-[placement=sheet]/citation:pb-8",
         "group-data-[placement=sheet]/citation:shadow-[0_-8px_24px_rgba(0,0,0,0.08)]",
       )}
     >
-      <div className="flex min-w-0 items-start justify-between gap-3">
+      <div className="flex min-w-0 shrink-0 items-start justify-between gap-3">
         <p className="min-w-0 text-sm font-medium text-[var(--foreground)] line-clamp-2">
-          {isDocument ? `${source.title} · page ${source.page}` : source.title}
+          {isDocument ? `${source.title} · Page ${source.page}` : source.title}
         </p>
         <InlineCitationPager />
       </div>
       {source.url && (
-        <p className="text-[10px] text-[var(--faint)] truncate mt-1 flex items-center gap-1">
+        <p className="text-[10px] text-[var(--faint)] truncate mt-1 flex shrink-0 items-center gap-1">
           <svg
             className="size-2.5 shrink-0"
             viewBox="0 0 24 24"
@@ -324,8 +333,11 @@ function InlineCitationCardBody(): React.ReactElement | null {
 
       {source.snippet && (
         <blockquote
+          // Remount per passage so each one opens on its first quote.
+          key={active}
+          ref={scrollToFirstQuote}
           className={cn(
-            "mt-2.5 border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
+            "relative mt-2.5 min-h-0 overflow-y-auto border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
             // A document passage is the proof of the quote: show all of it.
             !isDocument && "line-clamp-4",
           )}
