@@ -1,5 +1,9 @@
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
-import { compactForStep, estimateOverhead } from "../../chat/message-prep.ts";
+import {
+  compactForStep,
+  estimateOverhead,
+  type HistoricalToolOutputCompactionDiagnostic,
+} from "../../chat/message-prep.ts";
 import { AGENT_ERROR } from "#veryfront/errors";
 import type { AgentSystem } from "#veryfront/agent/types.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
@@ -48,6 +52,8 @@ export type PrepareHostedChildForkRuntimeStepMessagesInput = {
   /** Provider-options key used by the child model runtime. */
   providerOptionKey?: string;
   resolveSystem?: HostedChildForkRuntimeStepSystemResolver;
+  /** Receives one entry for each historical tool output that is compacted or dropped. */
+  outputDiagnostics?: HistoricalToolOutputCompactionDiagnostic[];
   /**
    * Tool names that are always present. Required when `getActivatedToolNames`
    * is supplied.
@@ -260,11 +266,15 @@ export function prepareHostedChildForkRuntimeStepMessages(
       )
       : message
   );
+  const historicalToolInputRetention = {
+    preserveSourceMessageIds: preservedId ? [preservedId] : [],
+    outputDiagnostics: input.outputDiagnostics,
+  };
   let compactedMessages = compactForStep(
     providerMessages,
     estimateOverhead(flattenedInstructions, input.forkToolNames.length),
     {
-      historicalToolInputRetention: { preserveSourceMessageIds: preservedId ? [preservedId] : [] },
+      historicalToolInputRetention,
       requireBudgetFit: input.bootstrapSkill !== undefined && input.resolveSystem === undefined,
     },
   );
@@ -288,9 +298,7 @@ export function prepareHostedChildForkRuntimeStepMessages(
         input.forkToolNames.length,
       ),
       {
-        historicalToolInputRetention: {
-          preserveSourceMessageIds: preservedId ? [preservedId] : [],
-        },
+        historicalToolInputRetention,
         requireBudgetFit: true,
       },
     );
