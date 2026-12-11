@@ -45,6 +45,8 @@ import {
   type WorkerRouteMethodsResponse,
 } from "#veryfront/security/sandbox/worker-types.ts";
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
+import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import {
   normalizeRouteMethod,
@@ -933,6 +935,11 @@ function workerResponseToResponse(
   throw NOT_SUPPORTED.create({ detail: `Unexpected worker response type: ${workerResponse.type}` });
 }
 
+/** Run a host-realm route with relative store paths anchored to its project. */
+function runInProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
+  return projectDir ? runWithRagStoreProjectDir(projectDir, fn) : fn();
+}
+
 /**
  * Answer a route whose worker handed its agent request back to the host.
  *
@@ -1207,7 +1214,7 @@ function executeAppRouteIsolated(
             projectEnv: semanticContext.projectEnv,
             applicationIdentity: workerApplicationIdentity,
           },
-          { projectKey },
+          { projectKey, hostServices: createProjectHostServices(projectDir, isLocalProject) },
         );
 
         if (
@@ -1218,8 +1225,13 @@ function executeAppRouteIsolated(
         ) {
           traceProvider?.importSpans?.(workerResponse.traceRecords, parent);
         }
+        // Only a locally served project's directory identifies the project.
+        const handoffProjectDir = isLocalProject ? projectDir : undefined;
         const response = workerResponse.type === "agent-handoff"
-          ? await runAgentHandoffOnHost(workerResponse, request)
+          ? await runInProjectDir(
+            handoffProjectDir,
+            () => runAgentHandoffOnHost(workerResponse, request),
+          )
           : workerResponseToResponse(
             workerResponse,
             pathname,
@@ -1295,7 +1307,7 @@ function executePagesRouteIsolated(
             projectEnv: semanticContext.projectEnv,
             applicationIdentity: workerApplicationIdentity,
           },
-          { projectKey },
+          { projectKey, hostServices: createProjectHostServices(projectDir, isLocalProject) },
         );
 
         if (
@@ -1306,8 +1318,13 @@ function executePagesRouteIsolated(
         ) {
           traceProvider?.importSpans?.(workerResponse.traceRecords, parent);
         }
+        // Only a locally served project's directory identifies the project.
+        const handoffProjectDir = isLocalProject ? projectDir : undefined;
         const response = workerResponse.type === "agent-handoff"
-          ? await runAgentHandoffOnHost(workerResponse, request)
+          ? await runInProjectDir(
+            handoffProjectDir,
+            () => runAgentHandoffOnHost(workerResponse, request),
+          )
           : workerResponseToResponse(
             workerResponse,
             pathname,
@@ -1539,7 +1556,9 @@ export function executeAppRoute(
           identity: routeOptions.applicationIdentity,
           env: snapshotProjectEnvForWorker() ?? EMPTY_PROJECT_ENV,
         };
-        const pendingResult = runWithRouteConsoleCapture(() => resolvedFn(request, appContext));
+        const pendingResult = runWithRouteConsoleCapture(() =>
+          runInProjectDir(routeOptions.projectDir, () => resolvedFn(request, appContext))
+        );
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
           : pendingResult;
@@ -1627,7 +1646,7 @@ export function executePagesRoute(
           routeOptions.applicationIdentity,
         );
         const pendingResult = runWithRouteConsoleCapture(() =>
-          (methodHandler as PagesRouteHandler)(ctx)
+          runInProjectDir(projectDir, () => (methodHandler as PagesRouteHandler)(ctx))
         );
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult

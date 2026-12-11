@@ -83,7 +83,11 @@ import {
   resolveAgentSystemFromResolvedBase,
 } from "#veryfront/agent/runtime/effective-agent-system.ts";
 import { flattenSystemInstructions } from "#veryfront/agent/runtime/tool-inventory.ts";
-import { compactForStep, estimateOverhead } from "#veryfront/chat/message-prep.ts";
+import {
+  compactForStep,
+  estimateOverhead,
+  type HistoricalToolOutputCompactionDiagnostic,
+} from "#veryfront/chat/message-prep.ts";
 import {
   createRuntimeMcpSourceCleanup,
   getRuntimeRemoteToolSources,
@@ -1189,19 +1193,26 @@ function compactRuntimeMessagesForStream(
   systemPrompt: AgentSystem,
   toolCount: number,
   preserveSourceMessageIds: readonly string[] | undefined,
+  logContext: { runId: string; agentId: string },
 ): Message[] {
   const systemText = typeof systemPrompt === "string"
     ? systemPrompt
     : flattenSystemInstructions(systemPrompt);
-  return convertProviderMessagesToAgentRuntimeMessages(
-    compactForStep(
-      convertRuntimeMessagesToProviderMessagesWithSource(messages),
-      estimateOverhead(systemText, toolCount),
-      {
-        historicalToolInputRetention: { preserveSourceMessageIds },
-      },
-    ),
-  ) as Message[];
+  const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+  const compacted = compactForStep(
+    convertRuntimeMessagesToProviderMessagesWithSource(messages),
+    estimateOverhead(systemText, toolCount),
+    {
+      historicalToolInputRetention: { preserveSourceMessageIds, outputDiagnostics },
+    },
+  );
+  if (outputDiagnostics.length > 0) {
+    logger.debug("Internal agent historical tool outputs compacted", {
+      ...logContext,
+      toolOutputCompactions: outputDiagnostics,
+    });
+  }
+  return convertProviderMessagesToAgentRuntimeMessages(compacted) as Message[];
 }
 
 /**
@@ -1843,6 +1854,7 @@ export async function createRuntimeAgentStreamResponse(
           systemPrompt,
           runtimeToolNames.length,
           input.serverResolvedTrustedHostedHistoryMessageIds,
+          { runId: input.runId, agentId: agent.id },
         ),
         input.messages,
         input.serverResolvedTrustedHostedHistoryMessageIds,
