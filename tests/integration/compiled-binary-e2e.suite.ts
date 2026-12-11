@@ -4011,18 +4011,7 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
    * way, in the logs of its own request: when a fix lands the row passes, this
    * suite fails, and the entry is removed so the row is required from then on.
    */
-  const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = Object
-    .fromEntries(
-      // The upload handler's document store cannot open its index in a
-      // project worker.
-      (["isolation on", "isolation on, data function"] as const).map((setting) => [
-        `${setting} | docs-agent | api`,
-        {
-          reason: "the document store cannot open its index in a project worker",
-          logged: "RAG store operation could not be completed safely",
-        },
-      ]),
-    );
+  const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = {};
 
   /** A served root with every template under `projects/<template id>`. */
   async function createTemplateProjectsRoot(withDataFunction: boolean): Promise<string> {
