@@ -15,7 +15,7 @@ import type {
   ExecutorOperation,
   ExecutorOperationContext,
 } from "#veryfront/agent/executor/channel.ts";
-import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { MAX_TOOL_APPROVERS, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { MAX_TOOL_APPROVAL_SUMMARY_LENGTH } from "#veryfront/tool/approval-summary.ts";
 import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import {
@@ -47,6 +47,19 @@ const getRequestSchema = defineSchema((v) =>
     toolCallId: getExecutorToolIdSchema(),
     input: v.record(v.string(), getJsonValueSchema()),
     policy: v.object({
+      approvers: v.array(
+        v.union([
+          v.object({ kind: v.literal("user"), userId: v.string().min(1) }).strict(),
+          v.object({
+            kind: v.literal("role"),
+            role: v.enum(["owner", "admin", "developer", "member"]),
+          }).strict(),
+          v.object({
+            kind: v.literal("list"),
+            name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+          }).strict(),
+        ]),
+      ).min(1).max(MAX_TOOL_APPROVERS).optional(),
       stepUpSeconds: v.number().int().positive().optional(),
       expiresInSeconds: v.number().int().positive().optional(),
       summary: v.string().min(1).max(MAX_TOOL_APPROVAL_SUMMARY_LENGTH).optional(),
@@ -70,6 +83,7 @@ const getDecisionSchema = defineSchema((v) =>
     outcome: v.enum(["approved", "denied", "expired", "withdrawn"]),
     comment: v.string().max(32768).optional(),
     approvalId: getExecutorToolIdSchema().optional(),
+    reason: v.string().max(4096).optional(),
   }).strict().refine(
     (value) => value.approved === (value.outcome === "approved"),
     "Invalid approval decision",
@@ -302,6 +316,7 @@ export async function handleProjectToolApproval(event: ToolExecutionDataEvent, i
       outcome: decision.outcome,
       ...(decision.comment === undefined ? {} : { comment: decision.comment }),
       ...(decision.approvalId === undefined ? {} : { approvalId: decision.approvalId }),
+      ...(decision.reason === undefined ? {} : { reason: decision.reason }),
     });
     // request() settles only after the channel release acknowledgement; free the watch slot first.
     watcher.abort();

@@ -90,8 +90,10 @@ export type {
 } from "./types.ts";
 
 export { dynamicTool, tool } from "./factory.ts";
-export { requireToolApproval } from "./approval.ts";
+export { list, requireToolApproval, role, user } from "./approval.ts";
 export type {
+  ApproverAccountRole,
+  ApproverTarget,
   ToolApprovalDecision,
   ToolApprovalGate,
   ToolApprovalPolicy,
