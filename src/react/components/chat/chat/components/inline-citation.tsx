@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { createStrictContext } from "../../../create-strict-context.ts";
 import { useIsomorphicLayoutEffect } from "../../../ui/use-isomorphic-layout-effect.ts";
 import { UI_SCOPE_SELECTOR } from "../../../ui/design-tokens.ts";
+import { registerDismissableLayer } from "../../../ui/dismissable-layer.ts";
 import type { Source } from "./sources.tsx";
 import { cn } from "../../theme.ts";
 
@@ -298,7 +299,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
     <div
       className={cn(
         // A long passage scrolls inside the card: the card never runs off a short screen or fills a phone.
-        "flex max-h-[min(24rem,60vh)] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        "flex max-h-[min(24rem,60vh,var(--citation-card-room,100vh))] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
         "group-data-[placement=sheet]/citation:max-h-[70vh]",
         "group-data-[placement=sheet]/citation:rounded-b-none group-data-[placement=sheet]/citation:rounded-t-2xl",
         "group-data-[placement=sheet]/citation:border-t group-data-[placement=sheet]/citation:border-[var(--outline-border)]",
@@ -437,11 +438,18 @@ function InlineCitationRoot({
       VIEWPORT_PADDING_PX,
       Math.min(centeredLeft, viewportWidth - measuredWidth - VIEWPORT_PADDING_PX),
     );
-    const fitsAbove = triggerRect.top - VIEWPORT_PADDING_PX - measuredHeight >=
-      VIEWPORT_PADDING_PX;
-    if (fitsAbove) {
+    // The room on each side of the chip. A card that fits neither side goes to the roomier one
+    // and is capped to it, so its passage scrolls instead of running off the screen.
+    const roomAbove = triggerRect.top - 2 * VIEWPORT_PADDING_PX;
+    const roomBelow = viewportHeight - triggerRect.bottom - 2 * VIEWPORT_PADDING_PX;
+    const above = measuredHeight <= roomAbove ||
+      (measuredHeight > roomBelow && roomAbove >= roomBelow);
+    const room = Math.max(0, above ? roomAbove : roomBelow);
+    const capped = { "--citation-card-room": `${room}px` } as React.CSSProperties;
+    if (above) {
       setPlacement("above");
       setCardStyle({
+        ...capped,
         position: "fixed",
         left,
         bottom: viewportHeight - triggerRect.top + VIEWPORT_PADDING_PX,
@@ -450,6 +458,7 @@ function InlineCitationRoot({
     } else {
       setPlacement("below");
       setCardStyle({
+        ...capped,
         position: "fixed",
         left,
         top: triggerRect.bottom + VIEWPORT_PADDING_PX,
@@ -508,14 +517,12 @@ function InlineCitationRoot({
       if (triggerRef.current?.contains(target) || cardRef.current?.contains(target)) return;
       close();
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
+    // Escape goes through the shared arbiter, so inside a Dialog it closes only the card.
+    const unregisterLayer = registerDismissableLayer(document, () => cardRef.current, close);
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      unregisterLayer();
     };
   }, [close, pinned]);
 

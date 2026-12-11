@@ -6,6 +6,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { type ComponentDomOptions, installComponentDom } from "#veryfront/testing/dom-globals.ts";
+import { registerDismissableLayer } from "../../../ui/dismissable-layer.ts";
 import { InlineCitation } from "./inline-citation.tsx";
 
 const DOM_OPTIONS: ComponentDomOptions = {
@@ -279,6 +280,98 @@ describe("InlineCitation", () => {
       );
 
       root.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it("caps a card that fits neither side of the chip to the roomier side, so it never runs off the screen", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+    const viewport = { width: globalThis.innerWidth, height: globalThis.innerHeight };
+    const rectOf = HTMLElement.prototype.getBoundingClientRect;
+
+    try {
+      // 1024x600: the chip sits at 300-316, and a 360px card fits neither above (284px) nor below (268px).
+      globalThis.innerWidth = 1024;
+      globalThis.innerHeight = 600;
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.tagName === "BUTTON") return new DOMRect(500, 300, 40, 16);
+        if (this.dataset.placement) return new DOMRect(0, 0, 320, 360);
+        return rectOf.call(this);
+      };
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+
+      flushSync(() => {
+        root.render(
+          <InlineCitation index={0} source={{ title: "Moby-Dick", page: 52, snippet: "…" }} />,
+        );
+      });
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      flushSync(() => trigger.click());
+
+      const card = document.querySelector<HTMLElement>("[data-placement]");
+      assert(card, "Expected the card to open");
+      assertEquals(card.dataset.placement, "above", "the roomier side is above the chip");
+      assertEquals(
+        card.style.getPropertyValue("--citation-card-room"),
+        "284px",
+        "the card is capped to the 284px above the chip, so its passage scrolls",
+      );
+
+      root.unmount();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = rectOf;
+      globalThis.innerWidth = viewport.width;
+      globalThis.innerHeight = viewport.height;
+      restore();
+    }
+  });
+
+  it("closes only the card on Escape when it is open inside a dialog", async () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="dialog"><div id="root"></div></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+
+    try {
+      const dialog = document.getElementById("dialog");
+      const rootElement = document.getElementById("root");
+      assert(dialog && rootElement, "Expected the dialog and root to exist");
+      // Stands in for a Veryfront Dialog, which registers itself with the same Escape arbiter.
+      let dialogEscapes = 0;
+      const unregisterDialog = registerDismissableLayer(document, () => dialog, () => {
+        dialogEscapes += 1;
+      });
+      const root = createRoot(rootElement);
+
+      flushSync(() => {
+        root.render(
+          <InlineCitation index={0} source={{ title: "Moby-Dick", page: 52, snippet: "…" }} />,
+        );
+      });
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      flushSync(() => trigger.click());
+      assert(document.querySelector("blockquote"), "Expected the card to open");
+
+      flushSync(() => {
+        document.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+      });
+      assertEquals(document.querySelector("blockquote"), null, "Escape closes the card");
+      assertEquals(dialogEscapes, 0, "the same Escape leaves the dialog open");
+
+      unregisterDialog();
+      await unmountReactRoot(root);
     } finally {
       restore();
     }
