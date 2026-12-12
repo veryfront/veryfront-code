@@ -5,6 +5,7 @@
 - `taskInputEvents` records the two event discriminants and four payload schemas from API #6512.
 - `agentFinalization` records [API #6952](https://github.com/veryfront/veryfront-api/pull/6952), which retains optional completed output and adds authoritative runtime `final_text`, including an empty filtered answer. Explicit null output remains valid; owner finalization cannot supply `final_text`.
 - `toolApproval` records [API #7291](https://github.com/veryfront/veryfront-api/pull/7291), which adds `kind`, `delivery`, `responder_rules` and `tool_call` to input requests so a tool approval is an ordinary form request.
+- `toolApprovers` records the API source that adds `approvers` to `CreateInputRequestResponderRules` and `InputRequestResponderRules`: up to 20 people, account roles or approver lists a gated tool's code names, who alone decide the request. The source is the API branch recorded there; replace it with the API pull request's merge commit once that lands.
 
 - `providerOptionsCapture` records the API source for the complete bounded JSON provider options record in exact model call requests, plus the matching canonical control resource hash.
 - `appendableEventTypes` records the API source whose append request lists only producer-writable event types. The API records `RUN_STARTED`, `RUN_FINISHED`, `RUN_ERROR` and `MODEL_CALL_COMPLETED` itself and only streams `RUN_PARKED` and `STREAM_HEARTBEAT_EMITTED`, so it rejects all six on append. Read and stream unions keep them.
@@ -25,6 +26,8 @@ The generator verifies the source hash before applying the event definitions. Re
 For the finalization revision, copy only `FinalizeRunRequest`'s completed `output` description and optionality plus the optional `final_text` property from the source recorded in `agentFinalization`. Regenerate the TypeScript artifact against this checkout's document with the same API generator. Do not replace the document with the API branch's older base.
 
 For the tool approval revision, copy only the `CreateInputRequestRequest` and `InputRequest` properties and examples that the source recorded in `toolApproval` adds, with its three new component schemas.
+
+For the tool approvers revision, copy only the source's `InputRequestApprover` schema and the `approvers` property of `CreateInputRequestResponderRules` and `InputRequestResponderRules`. Regenerate against this maintained document with the API generator and retain the three affected type blocks.
 
 For the provider options revision, copy only the nested model call request `providerOptions` properties from the OpenAPI source recorded in `providerOptionsCapture`. Regenerate against this maintained document and retain the three affected model call context component type blocks. Copy the canonical control resource from the recorded canonical source path and verify its hash.
 

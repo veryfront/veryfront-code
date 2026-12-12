@@ -8,7 +8,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
-import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
+import type { ApproverTarget, ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
 export interface InputRequestApprovalGateOptions {
@@ -24,11 +24,24 @@ export interface InputRequestApprovalGateOptions {
   requestTimeoutMs?: number;
 }
 
+/** One approver a tool's code named, as the Runs API takes it. */
+type WireApprover =
+  | { type: "user"; user_id: string }
+  | { type: "role"; role: string }
+  | { type: "list"; name: string };
+
 interface ResponderRules {
   exclude_run_starters?: boolean;
   required_capability?: string;
   step_up_seconds?: number;
+  approvers?: WireApprover[];
 }
+
+/** API refusals that mean nobody the tool names may be asked: the call is denied, never retried. */
+const APPROVER_REFUSALS: Record<string, string> = {
+  approval_no_eligible_approvers: "nobody the tool names may approve it.",
+  approval_groups_unsupported: "approver lists are not supported yet.",
+};
 
 interface InputRequestResource {
   input_request_id: string;
@@ -94,6 +107,8 @@ const numberIsFinite = Number.isFinite;
 const stringStartsWith = String.prototype.startsWith;
 const stringEndsWith = String.prototype.endsWith;
 const stringSlice = String.prototype.slice;
+const stringToLowerCase = String.prototype.toLowerCase;
+const objectHasOwn = Object.hasOwn;
 const NativeSet = Set;
 const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
@@ -288,9 +303,13 @@ export function createInputRequestApprovalGate(
         argumentsHash,
       ])!,
     );
+    const approvers = request.policy.approvers;
     const rules: ResponderRules = {
       exclude_run_starters: true,
-      required_capability: "project.approvals.decide",
+      // Approvers named in code decide alone; without them, the project's approvers do.
+      ...(approvers
+        ? { approvers: wireApprovers(approvers) }
+        : { required_capability: "project.approvals.decide" }),
       ...(request.policy.stepUpSeconds ? { step_up_seconds: request.policy.stepUpSeconds } : {}),
     };
     const summary = fillToolApprovalSummary(request.policy.summary, request.input);
@@ -326,6 +345,8 @@ export function createInputRequestApprovalGate(
       });
       if (response.ok) return body as InputRequestResource;
       if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
+      const refusal = approverRefusal(body);
+      if (refusal !== undefined) throw new ApproversRefused(refusal);
       if (response.status !== 409 && response.status !== 422) throw failure(response, body);
       const existing = await recover(
         runRequests,
@@ -346,6 +367,10 @@ export function createInputRequestApprovalGate(
         if (attempt > 0) await wait(pollIntervalMs, signal);
         created = await open();
       } catch (error) {
+        // Nobody may be asked, so no request was opened: the call is denied with the API's reason.
+        if (error instanceof ApproversRefused) {
+          return { approved: false, outcome: "denied", reason: error.reason };
+        }
         if (signal?.aborted) {
           // The API may have committed the request before the run was cancelled: find it without
           // the dead signal and withdraw it, as a cancellation while polling does.
@@ -436,6 +461,50 @@ class TransientApprovalFailure extends Error {
   }
 }
 
+/** The API refused to open a request because of the approvers the tool named. */
+class ApproversRefused extends Error {
+  constructor(readonly reason: string) {
+    super(`Approval request refused: ${reason}`);
+    this.name = "ApproversRefused";
+  }
+}
+
+/** The reason the model sees when the API refused the approvers a tool named, or undefined. */
+function approverRefusal(body: unknown): string | undefined {
+  if (body === null || typeof body !== "object") return undefined;
+  const { code, detail } = body as { code?: unknown; detail?: unknown };
+  if (typeof code !== "string" || !objectHasOwn(APPROVER_REFUSALS, code)) return undefined;
+  return typeof detail === "string" && detail.trim() ? detail.trim() : APPROVER_REFUSALS[code];
+}
+
+/** The approvers a tool named, as the Runs API takes them. */
+function wireApprovers(approvers: readonly ApproverTarget[]): WireApprover[] {
+  const wire: WireApprover[] = [];
+  for (let index = 0; index < approvers.length; index++) {
+    wire[wire.length] = wireApprover(approvers[index]!);
+  }
+  return wire;
+}
+
+function wireApprover(target: ApproverTarget): WireApprover {
+  if (target.kind === "user") return { type: "user", user_id: target.userId };
+  if (target.kind === "role") return { type: "role", role: target.role };
+  return { type: "list", name: target.name };
+}
+
+/** One approver's identity as the API stores it: each once, user IDs in lowercase. */
+function wireApproverKey(approver: WireApprover): string {
+  if (approver.type === "user") {
+    return `user:${apply(stringToLowerCase, approver.user_id, []) as string}`;
+  }
+  return approver.type === "role" ? `role:${approver.role}` : `list:${approver.name}`;
+}
+
+function approversKey(approvers: readonly WireApprover[] | undefined): string | null {
+  if (!isArray(approvers)) return null;
+  return apply(arrayJoin, apply(arrayMap, approvers, [wireApproverKey]), ["|"]) as string;
+}
+
 function isTransientStatus(status: number): boolean {
   return status === 429 || status >= 500;
 }
@@ -474,8 +543,19 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
 /** Whether a stored request was asked under exactly these rules. */
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
-    (stored?.required_capability ?? null) === (wanted.required_capability ?? null) &&
+    sameDeciders(stored, wanted) &&
     (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null);
+}
+
+/**
+ * Whether a stored request is decided by the same people: the same approvers named in code, in
+ * order, or (when the tool named none) the same required capability. The API stores its default
+ * capability beside named approvers, where it decides nothing.
+ */
+function sameDeciders(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
+  if (approversKey(stored?.approvers) !== approversKey(wanted.approvers)) return false;
+  if (wanted.approvers !== undefined) return true;
+  return (stored?.required_capability ?? null) === (wanted.required_capability ?? null);
 }
 
 /** JSON with object keys sorted, so arguments compare equal whatever order storage returns them in. */

@@ -380,6 +380,37 @@ or server-initiated sampling and elicitation.
 | `execute`     | `(params) => Promise<unknown>` | Function that runs when the tool is called |
 | `id`          | `string`                       | Override the auto-generated ID             |
 
+## Require approval
+
+A tool with `approval` never runs until someone other than the person who started the run approves that exact call. The model gets a refusal instead when the call is denied, expires or is withdrawn.
+
+### Name who approves
+
+By default, anyone in the project who may decide approvals can approve the call. Name the approvers in the tool's code to choose who decides instead. Named approvers replace the project's approvers: only they decide the call, and the account's Owners and Admins can no longer decide it unless the list names them, for example with `role("owner")` or `role("admin")`.
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { role, tool, user } from "veryfront/tool";
+
+export default tool({
+  description: "Pay an invoice",
+  approval: {
+    approvers: [user("<user-uuid>"), role("admin")],
+    summary: "Pay invoice {invoiceId}",
+    stepUpSeconds: 300,
+  },
+  inputSchema: defineSchema((v) => v.object({ invoiceId: v.string() }))(),
+  execute: async ({ invoiceId }) => ({ paid: invoiceId }),
+});
+```
+
+- `user(id)` names one person by Veryfront user ID, a UUID. A value that is not a UUID fails when the tool is defined. `role(name)` names everyone holding an account role: `owner`, `admin`, `developer` or `member`. `list(name)` names an approver list; the platform does not support lists yet and refuses the call.
+- Name 1 to 20 approvers. Duplicates are dropped, and the person who started the run can never approve.
+- When nobody named may approve (for example nobody holds the role), the platform opens no request and the model gets a refusal with the reason.
+- Only the platform's approval channel enforces the named approvers. A host that supplies its own `requestToolApproval` gets them in `request.policy.approvers` and must check them itself.
+
+When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
+
 ## Writing good descriptions
 
 The `description` field is what the model reads to decide when to call your tool. Be specific, and use `.describe()` on schema fields to help the model understand what to pass:

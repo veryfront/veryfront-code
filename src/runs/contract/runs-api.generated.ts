@@ -1530,6 +1530,8 @@ export interface components {
         } & unknown;
         /** @description A newly created run with resolved target and recorded trigger. */
         CreateInputRequestResponderRules: {
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            approvers?: components["schemas"]["InputRequestApprover"][];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /**
@@ -2185,6 +2187,37 @@ export interface components {
             /** @description Tool invocation waiting for the response. */
             tool_call_id?: string;
         } & (unknown & unknown);
+        InputRequestApprover: {
+            /**
+             * @description A person.
+             * @enum {string}
+             */
+            type: "user";
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        } | {
+            /**
+             * @description The account role.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "developer" | "member";
+            /**
+             * @description Everyone holding an account role in the run's account.
+             * @enum {string}
+             */
+            type: "role";
+        } | {
+            /** @description The list name, such as `finance`. */
+            name: string;
+            /**
+             * @description A named approver list (a group) of the account.
+             * @enum {string}
+             */
+            type: "list";
+        };
         InputRequestCreatedPayload: {
             inputRequest: {
                 id: string;
@@ -2298,6 +2331,8 @@ export interface components {
             type: "select" | "radio";
         };
         InputRequestResponderRules: {
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            approvers?: components["schemas"]["InputRequestApprover"][];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /** @description Users the server excluded from answering. */

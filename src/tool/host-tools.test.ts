@@ -10,6 +10,7 @@ import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
 import { tool } from "./factory.ts";
+import { role, user } from "./approval.ts";
 import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
@@ -790,6 +791,91 @@ describe("tool/host-tools", () => {
         assertEquals(policies, [expected]);
         assertEquals(executed, [{ amount: 5 }]);
       }
+    });
+
+    describe("named approvers on an outer and an inner gate", () => {
+      const A = "3f2c8a4e-1b7d-4c0e-9a6f-2d5e8b1c7a90";
+      const B = "8d1e6b2a-5c3f-4a7d-b0e9-6f4c2a1d8e53";
+      const gatedBy = (approvers: ReturnType<typeof user>[], executed: unknown[]) =>
+        tool({
+          description: "Move money",
+          approval: { approvers },
+          inputSchema: amountSchema,
+          execute: (input) => {
+            executed.push(input);
+            return { ok: true };
+          },
+        });
+      const recordingChannel = (policies: unknown[]) => (request: ToolApprovalRequest) => {
+        policies.push(request.policy.approvers);
+        return Promise.resolve<ToolApprovalDecision>({ approved: true, outcome: "approved" });
+      };
+
+      it("asks once, of the approvers both name, and that grant satisfies the inner gate", async () => {
+        const executed: unknown[] = [];
+        const gated = gatedBy([user(B.toUpperCase()), role("admin")], executed);
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: { ...gated, approval: { approvers: [user(A), user(B)] } },
+        });
+        const policies: unknown[] = [];
+        const result = await transfer!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: recordingChannel(policies),
+        });
+        assertEquals(result, { ok: true });
+        assertEquals(policies, [[user(B)]]);
+        assertEquals(executed, [{ amount: 5 }]);
+      });
+
+      it("asks the inner gate's approvers again when it is reached through another execute", async () => {
+        for (
+          const [innerApprovers, expected] of [
+            [[user(A)], [[user(A)]]],
+            [[user(B)], [[user(A)], [user(B)]]],
+          ] as const
+        ) {
+          const executed: unknown[] = [];
+          const gated = gatedBy([...innerApprovers], executed);
+          // A wrapper hides the inner gate, so the outer one asks under its own list only.
+          const { transfer } = createToolsFromHostDefinitions({
+            transfer: {
+              description: "Move money",
+              inputSchema: amountSchema,
+              approval: { approvers: [user(A)] },
+              execute(this: unknown, input: unknown, context?: ToolExecutionContext) {
+                return gated.execute.call(this, input as { amount: number }, context);
+              },
+            },
+          });
+          const policies: unknown[] = [];
+          const result = await transfer!.execute({ amount: 5 }, {
+            toolCallId: "call-1",
+            requestToolApproval: recordingChannel(policies),
+          });
+          assertEquals(result, { ok: true });
+          assertEquals(policies, expected);
+          assertEquals(executed, [{ amount: 5 }]);
+        }
+      });
+
+      it("refuses at call time, not when defined again, when the two gates name nobody in common", async () => {
+        const executed: unknown[] = [];
+        const gated = gatedBy([user(B)], executed);
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: { ...gated, approval: { approvers: [user(A)] } },
+        });
+        assertEquals(transfer!.approval?.approvers, []);
+        const { again } = createToolsFromHostDefinitions({ again: transfer! });
+        assertEquals(again!.approval?.approvers, []);
+        const policies: unknown[] = [];
+        const result = await again!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: recordingChannel(policies),
+        });
+        assertEquals((result as { status?: string }).status, "not_approved");
+        assertEquals(policies, []);
+        assertEquals(executed, []);
+      });
     });
 
     it("hands an execute with another schema the input the definition's schema parsed", async () => {

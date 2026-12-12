@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "ea79f675bac5f26b53e7cfe212fbe7c9705d90b51316ff06e121e25173844292",
-    "openapi.target.json": "7c932af658542a730078541b27ef822430f526d5b6031243f8b3329e0c33aacd",
+    "runs-api.generated.ts": "19ea09067c47881b92351d7372c69335325b9dd0ed87533d1f63d2aaf2043ed2",
+    "openapi.target.json": "92046d6cd942309c3353a28c3885bc196abe166e03e5c616d66e0c20186da94e",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -59,5 +59,14 @@
     "sourceSha256": "4869beebedbcb00ec33b63a931692f47a103aa1df7068aec1c93996b6f32177e",
     "change": "The append request lists only producer-writable event types. RUN_STARTED, RUN_FINISHED, RUN_ERROR, MODEL_CALL_COMPLETED, RUN_PARKED and STREAM_HEARTBEAT_EMITTED are recorded or streamed by the API and rejected on append; read and stream unions keep them.",
     "generatedBy": "the six payload references removed from AppendRunEventsRequest in this maintained document; its events union in runs-api.generated.ts matches the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "toolApprovers": {
+    "repository": "veryfront/veryfront-api",
+    "branch": "feat/5309-code-named-approvers",
+    "baseCommit": "31ce04e72cf7128cef3aba3c9344f9f248380b71",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "74ff3095fa87a200e01256e6f297ba3e51c1eabe9a48cbb6180807a41fa23008",
+    "change": "Input request responder rules take approvers named in a gated tool's code: up to 20 of {type: user, user_id (UUID)}, {type: role, role} or {type: list, name}. Only they decide the request.",
+    "generatedBy": "the source's InputRequestApprover schema and the approvers property of CreateInputRequestResponderRules and InputRequestResponderRules, applied to this maintained document; the three type blocks from veryfront-api renderRunsTargetArtifacts run against it; deno task contracts:runs:fixtures"
   }
 }

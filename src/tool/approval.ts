@@ -15,8 +15,30 @@ import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 
+/** An account role whose holders may approve a call: `role("admin")`. */
+export type ApproverAccountRole = "owner" | "admin" | "developer" | "member";
+
+/**
+ * Who may approve a gated call: one person by user ID, everyone holding an account role, or a
+ * named approver list. Build one with {@link user}, {@link role} or {@link list}.
+ */
+export type ApproverTarget =
+  | { readonly kind: "user"; readonly userId: string }
+  | { readonly kind: "role"; readonly role: ApproverAccountRole }
+  | { readonly kind: "list"; readonly name: string };
+
+/** The most approvers one tool may name. */
+export const MAX_TOOL_APPROVERS = 20;
+
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
+  /**
+   * Who may approve the call, named in code: `[user("<user-uuid>"), role("admin")]`. They replace the
+   * project's approvers: only they decide the call, never the account's Owners and Admins unless
+   * named. Without it, anyone in the project who may decide approvals can. From 1 to 20 targets;
+   * duplicates are dropped.
+   */
+  approvers?: readonly ApproverTarget[];
   /** Require a checker who signed in within this many seconds. */
   stepUpSeconds?: number;
   /** How long the call waits for a decision. The platform default is 30 minutes. */
@@ -46,6 +68,8 @@ export interface ToolApprovalDecision {
   checker?: { type: string; id: string };
   comment?: string;
   approvalId?: string;
+  /** Why the platform refused to ask anyone (nobody the tool names may approve it, say). */
+  reason?: string;
 }
 
 /** Host-provided approval channel: resolves once the call is decided. */
@@ -159,6 +183,148 @@ const isInteger = Number.isInteger;
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
 const signalReason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "reason")!.get!;
 const apply = Reflect.apply;
+const stringToLowerCase = String.prototype.toLowerCase;
+const regExpTest = RegExp.prototype.test;
+const NativeSet = Set;
+const setHas = Set.prototype.has;
+const setAdd = Set.prototype.add;
+const stringTrim = String.prototype.trim;
+const NativeWeakSet = WeakSet;
+const weakSetHas = WeakSet.prototype.has;
+const weakSetAdd = WeakSet.prototype.add;
+
+const APPROVER_ROLES: ReadonlySet<string> = new NativeSet<string>([
+  "owner",
+  "admin",
+  "developer",
+  "member",
+]);
+const APPROVER_LIST_NAME = /^[a-z][a-z0-9-]{0,62}$/;
+/** A Veryfront user ID: a UUID, in either case. */
+const APPROVER_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Empty approver lists that `combineToolApprovalPolicies` produced: two gates that name nobody in
+ * common. Only these may be empty, so a re-snapshot of a combined policy keeps refusing the call
+ * while a tool that declares `approvers: []` is still rejected when it is defined.
+ */
+const approvesNobody = new NativeWeakSet<readonly ApproverTarget[]>();
+
+/** Name one person, by user ID (a UUID, as Veryfront user IDs are), who may approve the call. */
+export function user(userId: string): ApproverTarget {
+  const id = typeof userId === "string" ? apply(stringTrim, userId, []) as string : "";
+  if (!apply(regExpTest, APPROVER_USER_ID, [id])) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        "user() needs a Veryfront user ID, a UUID such as 3f2c8a4e-1b7d-4c0e-9a6f-2d5e8b1c7a90",
+    });
+  }
+  return objectFreeze({ kind: "user" as const, userId: id });
+}
+
+/** Let everyone holding an account role (owner, admin, developer or member) approve the call. */
+export function role(accountRole: ApproverAccountRole): ApproverTarget {
+  if (typeof accountRole !== "string" || !apply(setHas, APPROVER_ROLES, [accountRole])) {
+    throw INVALID_ARGUMENT.create({
+      detail: "role() takes one of owner, admin, developer, member",
+    });
+  }
+  return objectFreeze({ kind: "role" as const, role: accountRole });
+}
+
+/** Let the members of a named approver list approve the call: lowercase letters, digits and `-`. */
+export function list(name: string): ApproverTarget {
+  if (typeof name !== "string" || !apply(regExpTest, APPROVER_LIST_NAME, [name])) {
+    throw INVALID_ARGUMENT.create({
+      detail: "list() needs a name of lowercase letters, digits and '-', starting with a letter",
+    });
+  }
+  return objectFreeze({ kind: "list" as const, name });
+}
+
+/** One target re-checked from whatever the project passed, so a hand-built object is held to the same rules. */
+function snapshotApproverTarget(value: unknown): ApproverTarget {
+  if (value === null || typeof value !== "object" || isArray(value)) {
+    throw INVALID_ARGUMENT.create({
+      detail: "an approver must come from user(), role() or list()",
+    });
+  }
+  const target = value as Record<string, unknown>;
+  const keys = objectKeys(target);
+  const expect = (field: string) => {
+    if (keys.length !== 2 || target[field] === undefined) {
+      throw INVALID_ARGUMENT.create({
+        detail: "an approver must come from user(), role() or list()",
+      });
+    }
+    return target[field];
+  };
+  if (target.kind === "user") return user(expect("userId") as string);
+  if (target.kind === "role") return role(expect("role") as ApproverAccountRole);
+  if (target.kind === "list") return list(expect("name") as string);
+  throw INVALID_ARGUMENT.create({ detail: "an approver must come from user(), role() or list()" });
+}
+
+/** The identity two targets share when they name the same approver. The API matches user IDs in lowercase. */
+export function approverTargetKey(target: ApproverTarget): string {
+  if (target.kind === "user") {
+    return `user:${apply(stringToLowerCase, target.userId, []) as string}`;
+  }
+  return target.kind === "role" ? `role:${target.role}` : `list:${target.name}`;
+}
+
+function snapshotApprovers(value: unknown, toolId: string): readonly ApproverTarget[] | undefined {
+  if (value === undefined) return undefined;
+  if (isArray(value) && value.length === 0 && apply(weakSetHas, approvesNobody, [value])) {
+    return value as readonly ApproverTarget[];
+  }
+  if (!isArray(value) || value.length === 0 || value.length > MAX_TOOL_APPROVERS) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        `Tool "${toolId}" approval.approvers must list 1 to ${MAX_TOOL_APPROVERS} approvers from user(), role() or list()`,
+    });
+  }
+  const approvers: ApproverTarget[] = [];
+  const seen = new NativeSet<string>();
+  for (let index = 0; index < value.length; index++) {
+    let target: ApproverTarget;
+    try {
+      target = snapshotApproverTarget(value[index]);
+    } catch {
+      throw INVALID_ARGUMENT.create({
+        detail:
+          `Tool "${toolId}" approval.approvers[${index}] must come from user(), role() or list()`,
+      });
+    }
+    const key = approverTargetKey(target);
+    if (apply(setHas, seen, [key])) continue;
+    apply(setAdd, seen, [key]);
+    approvers[approvers.length] = target;
+  }
+  return objectFreeze(approvers);
+}
+
+/**
+ * The approvers both of two gates name, in the outer gate's order. A gate that names none leaves
+ * the other's list; two lists with nobody in common leave an empty one, which refuses the call.
+ */
+function intersectApprovers(
+  outer: readonly ApproverTarget[] | undefined,
+  inner: readonly ApproverTarget[] | undefined,
+): readonly ApproverTarget[] | undefined {
+  if (outer === undefined) return inner;
+  if (inner === undefined) return outer;
+  const innerKeys = approverKeySet(inner);
+  const both: ApproverTarget[] = [];
+  for (let index = 0; index < outer.length; index++) {
+    if (apply(setHas, innerKeys, [approverTargetKey(outer[index]!)])) {
+      both[both.length] = outer[index]!;
+    }
+  }
+  objectFreeze(both);
+  if (both.length === 0) apply(weakSetAdd, approvesNobody, [both]);
+  return both;
+}
 
 const MAX_STEP_UP_SECONDS = 86_400;
 const MAX_EXPIRY_SECONDS = 7 * 86_400;
@@ -177,7 +343,10 @@ export function snapshotToolApprovalPolicy(
   const keys = objectKeys(record);
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index];
-    if (key !== "stepUpSeconds" && key !== "expiresInSeconds" && key !== "summary") {
+    if (
+      key !== "stepUpSeconds" && key !== "expiresInSeconds" && key !== "summary" &&
+      key !== "approvers"
+    ) {
       throw INVALID_ARGUMENT.create({
         detail: `Tool "${toolId}" approval has unknown key "${key}"`,
       });
@@ -197,7 +366,9 @@ export function snapshotToolApprovalPolicy(
   const stepUpSeconds = seconds("stepUpSeconds", MAX_STEP_UP_SECONDS);
   const expiresInSeconds = seconds("expiresInSeconds", MAX_EXPIRY_SECONDS);
   const summary = snapshotToolApprovalSummary(record.summary, toolId, inputSchemaJson);
+  const approvers = snapshotApprovers(record.approvers, toolId);
   return objectFreeze({
+    ...(approvers === undefined ? {} : { approvers }),
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
     ...(summary === undefined ? {} : { summary }),
@@ -229,6 +400,15 @@ export async function requireToolApproval(
       detail: `Tool "${toolName}" requires approval, but this runtime has no approval channel`,
     });
   }
+  // Two gates guard this call and name nobody in common: nobody may approve it, so nobody is asked.
+  if (policy.approvers !== undefined && policy.approvers.length === 0) {
+    return createToolApprovalRefusal(
+      toolName,
+      "denied",
+      undefined,
+      "No approver is named by every gate that guards this call.",
+    );
+  }
   const decision = await gate(
     { toolName, toolCallId: context?.toolCallId, input, policy },
     context?.abortSignal,
@@ -237,7 +417,7 @@ export async function requireToolApproval(
   // A decision that contradicts itself (approved, but not "approved") fails closed as a denial, and
   // both the outcome and its message come from that one normalized value.
   const outcome = decision.outcome === "approved" ? "denied" : decision.outcome;
-  return createToolApprovalRefusal(toolName, outcome, decision.comment);
+  return createToolApprovalRefusal(toolName, outcome, decision.comment, decision.reason);
 }
 
 /**
@@ -248,13 +428,16 @@ export function createToolApprovalRefusal(
   toolName: string,
   outcome: ToolApprovalRefusal["outcome"],
   comment?: string,
+  reason?: string,
 ): ToolApprovalRefusal {
   return {
     status: "not_approved",
     outcome,
     tool: toolName,
     ...(comment ? { comment } : {}),
-    message: refusalMessage(toolName, outcome, comment),
+    message: reason
+      ? `Nobody could be asked to approve the ${toolName} call: ${reason} It did not run.`
+      : refusalMessage(toolName, outcome, comment),
   };
 }
 
@@ -298,6 +481,8 @@ type ToolCallReceiver = { readonly id?: unknown };
 interface GrantedToolCall {
   toolName: string;
   stepUpSeconds: number | undefined;
+  /** The approvers the grant was asked of, by key; undefined when the tool named none. */
+  approvers: readonly string[] | undefined;
   input: string;
 }
 
@@ -312,9 +497,44 @@ const grantedToolCalls = createPrivateWeakStore<ToolCallReceiver, GrantedToolCal
  * checker signed in at least as recently as the call requires. Expiry and summary only shape how
  * the request is shown and how long it waits, never who may approve it.
  */
-function grantCovers(granted: number | undefined, policy: ToolApprovalPolicy): boolean {
+function grantCovers(granted: GrantedToolCall, policy: ToolApprovalPolicy): boolean {
+  return stepUpCovers(granted.stepUpSeconds, policy) &&
+    approversCover(granted.approvers, policy.approvers);
+}
+
+function stepUpCovers(granted: number | undefined, policy: ToolApprovalPolicy): boolean {
   if (policy.stepUpSeconds === undefined) return true;
   return granted !== undefined && granted <= policy.stepUpSeconds;
+}
+
+/** Whether everyone the grant could have come from is someone `wanted` names. */
+function approversCover(
+  granted: readonly string[] | undefined,
+  wanted: readonly ApproverTarget[] | undefined,
+): boolean {
+  if (wanted === undefined) return true;
+  if (granted === undefined || granted.length === 0) return false;
+  const wantedKeys = approverKeySet(wanted);
+  for (let index = 0; index < granted.length; index++) {
+    if (!apply(setHas, wantedKeys, [granted[index]!])) return false;
+  }
+  return true;
+}
+
+function approverKeySet(approvers: readonly ApproverTarget[]): Set<string> {
+  const keys = new NativeSet<string>();
+  for (let index = 0; index < approvers.length; index++) {
+    apply(setAdd, keys, [approverTargetKey(approvers[index]!)]);
+  }
+  return keys;
+}
+
+function approverKeys(approvers: readonly ApproverTarget[]): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < approvers.length; index++) {
+    keys[keys.length] = approverTargetKey(approvers[index]!);
+  }
+  return keys;
 }
 
 function minDefined(a: number | undefined, b: number | undefined): number | undefined {
@@ -325,8 +545,9 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
 
 /**
  * @internal One policy for a call two gates guard: an outer host definition and the gated tool it
- * runs. Each strictness wins (the shorter step-up and the shorter wait), so asking once under it
- * satisfies both and the inner gate never opens a second request. The outer summary is shown.
+ * runs. Each strictness wins (the shorter step-up, the shorter wait and only the approvers both
+ * name), so asking once under it satisfies both and the inner gate never opens a second request.
+ * The outer summary is shown.
  */
 export function combineToolApprovalPolicies(
   outer: ToolApprovalPolicy,
@@ -335,7 +556,9 @@ export function combineToolApprovalPolicies(
   const stepUpSeconds = minDefined(outer.stepUpSeconds, inner.stepUpSeconds);
   const expiresInSeconds = minDefined(outer.expiresInSeconds, inner.expiresInSeconds);
   const summary = outer.summary ?? inner.summary;
+  const approvers = intersectApprovers(outer.approvers, inner.approvers);
   return objectFreeze({
+    ...(approvers === undefined ? {} : { approvers }),
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
     ...(summary === undefined ? {} : { summary }),
@@ -356,6 +579,7 @@ export function grantToolCallApproval(
   grantedToolCalls.set(receiver, {
     toolName,
     stepUpSeconds: policy.stepUpSeconds,
+    approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
     input: privateJsonStringify(input)!,
   });
 }
@@ -382,7 +606,7 @@ export async function askToolCallApproval(
     if (granted !== undefined) {
       revokeToolCallApproval(receiver as ToolCallReceiver);
       if (
-        granted.toolName === toolName && grantCovers(granted.stepUpSeconds, policy) &&
+        granted.toolName === toolName && grantCovers(granted, policy) &&
         granted.input === privateJsonStringify(input)
       ) {
         return undefined;
