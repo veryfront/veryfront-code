@@ -1763,6 +1763,16 @@ describe("model call request projection", () => {
         },
         expected: 64_000,
       },
+      ...[
+        "claude-sonnet-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+      ].map((modelId) => ({ modelId, options: { prompt }, expected: 128_000 })),
       ...[{}, { enabled: false }, { enabled: true, budgetTokens: 1024 }].map((reasoning) => ({
         modelId: "claude-synthetic",
         options: {
@@ -1770,7 +1780,7 @@ describe("model call request projection", () => {
           reasoning,
           providerOptions: { anthropic: { thinking: { type: "enabled", budget_tokens: 2048 } } },
         },
-        expected: 4096,
+        expected: 32_000,
       })),
     ];
     for (const { modelId, options, expected } of cases) {

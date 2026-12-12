@@ -5012,6 +5012,7 @@ export class AgentRuntime {
         const requestedOutputTokens = this.resolveMaxOutputTokens(
           effectiveModel,
           maxOutputTokensOverride,
+          readServedModelLimit(languageModel, effectiveModel)?.output,
         );
         // An invalid thinking budget is left for the provider path to reject.
         const additionalOutputTokens = resolveAdditiveReasoningOutputTokens(languageModel, {
@@ -6515,6 +6516,7 @@ export class AgentRuntime {
       const requestedOutputTokens = this.resolveMaxOutputTokens(
         effectiveModel,
         maxOutputTokensOverride,
+        readServedModelLimit(languageModel, effectiveModel)?.output,
       );
       // An invalid thinking budget is left for the provider path to reject.
       const additionalOutputTokens = resolveAdditiveReasoningOutputTokens(languageModel, {
@@ -8040,7 +8042,11 @@ export class AgentRuntime {
     );
   }
 
-  private resolveMaxOutputTokens(modelString?: string, maxOutputTokensOverride?: number): number {
+  private resolveMaxOutputTokens(
+    modelString: string | undefined,
+    maxOutputTokensOverride: number | undefined,
+    servedOutputLimit: number | undefined,
+  ): number {
     if (isMaxOutputTokensOverride(maxOutputTokensOverride)) {
       return Math.floor(maxOutputTokensOverride);
     }
@@ -8052,7 +8058,7 @@ export class AgentRuntime {
       ? undefined
       : this.config.memory?.maxTokens;
     const defaultOutputTokens = memoryMaxTokens ??
-      (modelString ? getModelMaxOutputTokens(modelString) : undefined) ??
+      (modelString ? getModelMaxOutputTokens(modelString, servedOutputLimit) : undefined) ??
       DEFAULT_MAX_TOKENS;
     const ceiling = (this.config as RuntimeToolFilterConfig).__vfMaxOutputTokensCeiling;
     return isMaxOutputTokensOverride(ceiling)

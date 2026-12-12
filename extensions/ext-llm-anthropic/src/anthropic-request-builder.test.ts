@@ -64,6 +64,17 @@ async function runNoBrandEval(script: string): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(output.stdout));
 }
 
+const CLAUDE_5_MODEL_IDS = [
+  "claude-sonnet-5",
+  "claude-sonnet-5-5",
+  "claude-opus-5",
+  "claude-opus-5-5",
+  "claude-haiku-5-5",
+  "claude-fable-5",
+  "claude-fable-5-1",
+  "claude-fable-5-2",
+];
+
 describe("ext-llm-anthropic/anthropic-request-builder", () => {
   it("maps the neutral tool choices and drops a forced one while thinking", () => {
     const build = (toolChoice: unknown, reasoning?: { enabled: boolean; effort: "high" }) => {
@@ -4804,6 +4815,41 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
       role: "user",
       content: [{ type: "text", text: "Continue" }],
     }]);
+  });
+
+  it("gives Claude 5 models their documented 128K output limit", () => {
+    // https://platform.claude.com/docs/en/about-claude/models/overview: max output 128K tokens.
+    const prompt: RuntimePromptMessage[] = [
+      { role: "user", content: [{ type: "text", text: "Write a long reply." }] },
+    ];
+    for (const modelId of CLAUDE_5_MODEL_IDS) {
+      for (const maxOutputTokens of [undefined, 200_000]) {
+        const body = buildAnthropicMessagesRequest(
+          modelId,
+          "anthropic",
+          { prompt, maxOutputTokens },
+          false,
+          createWarningCollector(),
+        );
+        assertEquals(body.max_tokens, 128_000, modelId);
+      }
+    }
+  });
+
+  it("defaults an unlisted Claude id to 32K output and passes a larger request through", () => {
+    const prompt: RuntimePromptMessage[] = [
+      { role: "user", content: [{ type: "text", text: "Write a long reply." }] },
+    ];
+    const build = (maxOutputTokens?: number) =>
+      buildAnthropicMessagesRequest(
+        "claude-opus-6",
+        "anthropic",
+        { prompt, maxOutputTokens },
+        false,
+        createWarningCollector(),
+      ).max_tokens;
+    assertEquals(build(), 32_000);
+    assertEquals(build(100_000), 100_000);
   });
 
   it("treats provider-option thinking as enabled while shaping sampling settings", () => {

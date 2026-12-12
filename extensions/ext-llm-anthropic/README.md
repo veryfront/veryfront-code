@@ -43,12 +43,13 @@ Automatic `max_tokens` defaults based on model family:
 
 | Model                        | Default max_tokens |
 | ---------------------------- | ------------------ |
+| Claude 5 (all models)        | 128,000            |
 | Claude Opus 4.8/4.7/4.6      | 128,000            |
 | Claude Sonnet 4.6            | 64,000             |
 | Claude Opus/Sonnet/Haiku 4.5 | 64,000             |
 | Claude Opus 4.1              | 32,000             |
 | Claude 3 Haiku               | 4,096              |
-| Unknown models               | 4,096              |
+| Unknown models               | 32,000 (no cap)    |
 
 Caller-provided `maxOutputTokens` is clamped at the model ceiling for known models.
 
