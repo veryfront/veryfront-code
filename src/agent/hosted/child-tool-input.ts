@@ -46,7 +46,9 @@ export const getHostedChildForkToolInputSchema = defineSchema((v) =>
     tools: v.array(v.string()).optional().describe(
       "Tool subset for this fork. Omit = inherit all parent tools.",
     ),
-    model: v.string().optional().describe('Model override (e.g. "sonnet" for cheaper work).'),
+    model: v.string().optional().describe(
+      "Model override. Omit unless the user asked for a specific model: a saved agent runs on its own model and refuses any model outside its allowlist.",
+    ),
     temperature: v.number().min(0).max(2).optional().describe(
       "Sampling temperature override. Omit for the hosted child default.",
     ),
