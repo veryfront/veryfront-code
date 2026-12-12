@@ -28,7 +28,7 @@ async function withParentDir(run: (parentDir: string) => Promise<void>): Promise
 
 /** A loader that serves `archive` for any repository and `catalog` for slugs. */
 function offlineLoader(
-  archive: Uint8Array,
+  archive: Uint8Array<ArrayBuffer>,
   catalog: Array<Record<string, unknown>> = [],
   downloads: string[] = [],
 ): typeof loadRemoteTemplate {

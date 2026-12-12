@@ -49,7 +49,7 @@ function tarHeader(
 }
 
 /** Build a gzipped tarball, the way GitHub serves a repository. */
-export async function buildTarball(entries: TarEntry[]): Promise<Uint8Array> {
+export async function buildTarball(entries: TarEntry[]): Promise<Uint8Array<ArrayBuffer>> {
   const blocks: Uint8Array[] = [];
   for (const entry of entries) {
     const body = encoder.encode(entry.content ?? "");
