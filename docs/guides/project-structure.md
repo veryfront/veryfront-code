@@ -240,6 +240,21 @@ refetches the remote dependencies it needs.
 | `veryfront.config.ts` | Framework configuration        |
 | `package.json`        | Dependencies and metadata      |
 
+## Common mistakes
+
+- Put `agents/`, `tools/`, and the other auto-discovered directories at the
+  project root. Veryfront auto-discovers them there, not inside `app/` or
+  `src/`. See [Customizing discovery paths](#customizing-discovery-paths).
+- Start a component that uses state, effects, or event handlers with
+  `"use client"`. Without it, the component renders only on the server and its
+  handlers never run. See [Pages and routing](./pages-and-routing.md).
+- Without an `id`, an agent or tool is named after its file in camelCase:
+  `tools/get-weather.ts` registers as `getWeather`.
+- Set `maxSteps` on an agent that calls many tools. Without it, the agent stops
+  after 20 steps, even before it answers. See [Agents](./agents.md).
+- Give each file its own ID. When two files share one, discovery keeps the
+  first in alphabetical order and ignores the other.
+
 ## Verify it worked
 
 Add a file in any auto-discovered directory and restart `veryfront dev`. For
