@@ -14,8 +14,11 @@ import { getDlxCommand, getInstallCommand, getRunCommand } from "../../utils/pac
 import {
   createProject,
   type CreateProjectResult,
+  listScaffoldTemplates,
   type ProjectCreationObserver,
+  resolveScaffoldTemplate,
 } from "../../shared/project-creation.ts";
+import { loadRemoteTemplate, type RemoteTemplate } from "../../shared/remote-template.ts";
 import { validateProjectName } from "../../shared/project-name.ts";
 import { promptForEnvVars } from "../../utils/env-prompt.ts";
 import { runInteractiveWizard, shouldRunWizard } from "./interactive-wizard.ts";
@@ -36,6 +39,7 @@ interface InitCommandDependencies {
   runWizard?: typeof runInteractiveWizard;
   shouldRunWizard?: typeof shouldRunWizard;
   chooseCloudProject?: typeof chooseCloudProject;
+  loadRemoteTemplate?: typeof loadRemoteTemplate;
 }
 
 const AUTH_REQUIRED_DEPLOY_MESSAGE = "Authentication required for --deploy.";
@@ -59,7 +63,12 @@ export type InitCommandResult =
   | { cancelled: true }
   | ({
     cancelled: false;
-    template: InitTemplate;
+    /** The starter name, or the `--template` value a remote template came from. */
+    template: string;
+    /** `<owner>/<repo>` a remote template was downloaded from. */
+    templateRepository?: string;
+    /** Integrations a remote template's agents call. */
+    templateIntegrations: string[];
     runtime: InitRuntime;
     deployedUrl?: string;
     deployment: InitDeploymentStatus;
@@ -250,7 +259,7 @@ export async function initCommand(
     if (!quiet) logger.info(msg);
   }
 
-  let template: InitTemplate;
+  let template: string;
   let projectName = name;
   let initGit = options.initGit ?? false;
 
@@ -288,6 +297,28 @@ export async function initCommand(
   }
 
   const runtime: InitRuntime = options.runtime ?? wizardRuntime;
+
+  // Bundled starters resolve first and offline. Anything else is a curated
+  // template slug or a public GitHub repository.
+  const starter = resolveScaffoldTemplate(template);
+  let remoteTemplate: RemoteTemplate | undefined;
+  let projectTemplate: InitTemplate | RemoteTemplate;
+  if (starter) {
+    template = starter;
+    projectTemplate = starter;
+  } else {
+    const spinner = quiet ? null : createTransientSpinner(`Downloading template ${template}...`);
+    try {
+      remoteTemplate = await (dependencies.loadRemoteTemplate ?? loadRemoteTemplate)(template, {
+        starterNames: listScaffoldTemplates(),
+      });
+      spinner?.success(`Downloaded ${remoteTemplate.repository}`);
+      projectTemplate = remoteTemplate;
+    } catch (error) {
+      spinner?.error("Template download failed");
+      throw error;
+    }
+  }
   // Whether the target can be written to is `createProject`'s call: it knows
   // which files the template ships, so it refuses exactly the files it would
   // overwrite rather than any directory that happens to exist.
@@ -322,7 +353,7 @@ export async function initCommand(
     {
       name: projectName,
       parentDir,
-      template,
+      template: projectTemplate,
       runtime,
       integrations,
       environmentValues: options.env ?? {},
@@ -476,6 +507,16 @@ export async function initCommand(
 
     console.log(`  Coding agent: ${brand(CODING_AGENT_SKILL_COMMAND)}`);
 
+    const integrationNames = remoteTemplate?.integrations ?? [];
+    if (integrationNames.length) {
+      console.log();
+      console.log(`  Integrations: ${integrationNames.join(", ")}`);
+      console.log(`  Connect them after ${brand("veryfront login")}:`);
+      for (const integration of integrationNames) {
+        console.log(`    veryfront integration connect ${integration}`);
+      }
+    }
+
     const tips: string[] = [];
     if (result.setupTips.length) {
       for (const tip of result.setupTips) {
@@ -497,6 +538,8 @@ export async function initCommand(
     cancelled: false,
     ...result,
     template,
+    templateRepository: remoteTemplate?.repository,
+    templateIntegrations: remoteTemplate?.integrations ?? [],
     runtime,
     deployedUrl,
     deployment,
