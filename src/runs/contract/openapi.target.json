@@ -17450,13 +17450,6 @@
                     "minLength": 1
                   }
                 },
-                "legacy_types": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
                 "custom_names": {
                   "type": "array",
                   "items": {
@@ -34174,7 +34167,6 @@
               },
               "input": {},
               "content": {},
-              "result": {},
               "role": {
                 "type": "string",
                 "enum": [
