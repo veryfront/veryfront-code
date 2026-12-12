@@ -35,6 +35,7 @@ import { afterAll, beforeAll, describe, it as registerTest } from "#veryfront/te
 import { join } from "#veryfront/compat/path/index.ts";
 import { load as loadEnv } from "#veryfront/platform/compat/std/dotenv.ts";
 import { PROVIDER_ENV_KEYS } from "../../scripts/test/suites.ts";
+import { TEMPLATES } from "../../cli/commands/init/catalog.ts";
 import {
   assertCounterHydration,
   assertHtmlDoesNotInclude,
@@ -1128,17 +1129,18 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
   }
 
   /**
-   * GET a project page by Host header (fetch drops a Host override). A session
+   * GET a project path by Host header (fetch drops a Host override). A session
    * cookie keeps the render cache out of the measurement.
    */
   async function requestProjectPage(
     port: number,
     project: string,
+    path = "/",
   ): Promise<{ status: number; body: string; ms: number; timing?: string }> {
     const start = performance.now();
     const conn = await Deno.connect({ hostname: "127.0.0.1", port });
     try {
-      const request = `GET / HTTP/1.1\r\nHost: ${project}.localhost:${port}\r\n` +
+      const request = `GET ${path} HTTP/1.1\r\nHost: ${project}.localhost:${port}\r\n` +
         "Cookie: session=isolation-e2e\r\nConnection: close\r\n\r\n";
       const payload = new TextEncoder().encode(request);
       for (let written = 0; written < payload.length;) {
@@ -3928,5 +3930,222 @@ export default function Home() {
         VERYFRONT_API_TOKEN: "",
       },
     );
+  });
+
+  // Every `veryfront init` template, scaffolded by the compiled binary and
+  // served side by side from one compiled `serve` process, as the hosted
+  // runtime serves projects. A compiled binary always bundles a project's
+  // modules and resolves their dependencies differently from a source run, so
+  // a template can pass tests/integration/rendering/template-pages-worker-
+  // isolation.test.ts and still fail here.
+  //
+  // The templates carry no node_modules: their npm imports load from esm.sh,
+  // as React already does for every project in this suite.
+  const TEMPLATE_ISOLATION_ENV = {
+    WORKER_ISOLATION_ENABLED: "1",
+    WORKER_ISOLATION_DATA: "1",
+    WORKER_ISOLATION_API: "1",
+  };
+
+  type TemplateSetting = "isolation off" | "isolation on" | "isolation on, data function";
+  type TemplateRequest = "page" | "api";
+
+  /**
+   * One GET per template that reaches an API route module without a model
+   * provider. The agent routes export only POST, which needs one: a GET is
+   * answered from the loaded module's exports, so it fails if the route does
+   * not build or load.
+   */
+  const TEMPLATE_API_REQUESTS: Record<string, { path: string; status: number; body: string }> = {
+    "ai-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+    "docs-agent": { path: "/api/uploads", status: 200, body: '{"items":[]}' },
+    "agentic-workflow": { path: "/api/workflows/runs", status: 200, body: '{"runs":[]}' },
+    "multi-agent-system": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+    "coding-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+    "saas-starter": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+  };
+
+  const TEMPLATE_DATA_MARKER = "vf-template-data-ran-in:";
+  const TEMPLATE_DATA_REALM = `
+  let realm = "worker";
+  try {
+    // A project worker may read only the project and framework sources.
+    Deno.statSync("/");
+    realm = "host";
+  } catch {
+    // The worker.
+  }`;
+
+  /**
+   * A data function added to a template's index page, as a project would add
+   * one, that imports and calls a package the template already uses: the
+   * template's Markdown plugin where it has one, React otherwise.
+   */
+  const TEMPLATE_MARKDOWN_DATA_FUNCTION = `
+import templateDataRemarkGfm from "remark-gfm@4.0.1";
+
+export function getServerData() {${TEMPLATE_DATA_REALM}
+  const data: Record<string, unknown> = {};
+  templateDataRemarkGfm.call({ data: () => data });
+  const extensions = Object.keys(data).length > 0 ? "" : "-without-extensions";
+  return { props: { templateData: ${JSON.stringify(TEMPLATE_DATA_MARKER)} + realm + extensions } };
+}
+`;
+
+  /**
+   * React is inert in a project worker, which never renders, so the marker
+   * reports the realm and not what the call returned.
+   */
+  const TEMPLATE_REACT_DATA_FUNCTION = `
+import { isValidElement as templateDataIsValidElement } from "react";
+
+export function getServerData() {${TEMPLATE_DATA_REALM}
+  templateDataIsValidElement(null);
+  return { props: { templateData: ${JSON.stringify(TEMPLATE_DATA_MARKER)} + realm } };
+}
+`;
+
+  /**
+   * Rows that fail today, keyed `<setting> | <template> | <request>`, with
+   * text the server logs for the failure. A listed row must keep failing that
+   * way, in the logs of its own request: when a fix lands the row passes, this
+   * suite fails, and the entry is removed so the row is required from then on.
+   */
+  const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = {};
+
+  /** A served root with every template under `projects/<template id>`. */
+  async function createTemplateProjectsRoot(withDataFunction: boolean): Promise<string> {
+    const root = await Deno.makeTempDir({ prefix: "vf-e2e-templates-" });
+    const projects = join(root, "projects");
+    await Deno.mkdir(projects);
+    for (const { id } of TEMPLATES) {
+      const result = await new Deno.Command(BINARY_PATH, {
+        args: ["init", id, "--template", id, "--skip-install", "--skip-env-prompt", "--yes"],
+        cwd: projects,
+        env: { LOG_FORMAT: "text", VERYFRONT_NO_UPDATE_CHECK: "1" },
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+        signal: AbortSignal.timeout(120_000),
+      }).output();
+      assertEquals(
+        result.code,
+        0,
+        `init --template ${id} failed\n${new TextDecoder().decode(result.stdout)}\n${
+          new TextDecoder().decode(result.stderr)
+        }`,
+      );
+      if (!withDataFunction) continue;
+      const pagePath = join(projects, id, "app", "page.tsx");
+      const usesMarkdown = await exists(join(projects, id, "app", "markdown-renderer.tsx"));
+      await Deno.writeTextFile(
+        pagePath,
+        await Deno.readTextFile(pagePath) +
+          (usesMarkdown ? TEMPLATE_MARKDOWN_DATA_FUNCTION : TEMPLATE_REACT_DATA_FUNCTION),
+      );
+    }
+    return root;
+  }
+
+  /**
+   * Request every template's index page and API route from one server and
+   * check each row, so one failing row does not hide the others.
+   */
+  async function assertTemplatesServed(
+    setting: TemplateSetting,
+    env: Record<string, string>,
+    expectedDataRealm?: "worker",
+  ): Promise<void> {
+    const started = performance.now();
+    const root = await createTemplateProjectsRoot(expectedDataRealm !== undefined);
+    await withServer(
+      root,
+      async (server) => {
+        const problems: string[] = [];
+        const results: string[] = [];
+        // Only the logs this request adds count for a known failure, so one
+        // template's error cannot stand in for another's. Log chunks can
+        // arrive after the response.
+        const loggedSince = async (start: number, text: string): Promise<boolean> => {
+          const deadline = Date.now() + 5_000;
+          while (!server.logs.slice(start).join("").includes(text)) {
+            if (Date.now() >= deadline) return false;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          return true;
+        };
+        const rowFailure = (
+          response: { status: number; body: string },
+          expected: { status: number; body?: string },
+        ): string | undefined => {
+          if (response.status !== expected.status) {
+            return `status ${response.status}, expected ${expected.status}`;
+          }
+          if (expected.body !== undefined && !response.body.includes(expected.body)) {
+            return `body does not contain ${JSON.stringify(expected.body)}`;
+          }
+          return undefined;
+        };
+        const check = async (
+          template: string,
+          request: TemplateRequest,
+          path: string,
+          expected: { status: number; body?: string },
+        ) => {
+          const row = `${setting} | ${template} | ${request}`;
+          const known = TEMPLATE_KNOWN_FAILURES[row];
+          const logStart = server.logs.length;
+          const response = await requestProjectPage(server.port, template, path);
+          const failure = rowFailure(response, expected);
+          let result = "pass";
+          if (failure) result = known ? "known failure" : "FAIL";
+          results.push(`${row} | ${result}`);
+          if (!known) {
+            if (failure) problems.push(`${row}: ${failure}\n${response.body.slice(0, 2000)}`);
+          } else if (!failure) {
+            problems.push(
+              `${row}: passes now. Remove it from TEMPLATE_KNOWN_FAILURES (${known.reason}).`,
+            );
+          } else if (!await loggedSince(logStart, known.logged)) {
+            problems.push(
+              `${row}: fails with ${failure}, not with the known ${JSON.stringify(known.logged)}`,
+            );
+          }
+        };
+
+        for (const { id } of TEMPLATES) {
+          await check(id, "page", "/", {
+            status: 200,
+            body: expectedDataRealm && `${TEMPLATE_DATA_MARKER}${expectedDataRealm}"`,
+          });
+          const api = TEMPLATE_API_REQUESTS[id];
+          if (api) await check(id, "api", api.path, api);
+        }
+
+        console.log(
+          `[template-e2e] ${setting}: ${Math.round(performance.now() - started)}ms\n` +
+            results.map((result) => `[template-e2e] ${result}`).join("\n"),
+        );
+        assertEquals(
+          problems,
+          [],
+          `${problems.join("\n\n")}\n\nRecent logs:\n${server.logs.join("").slice(-16000)}`,
+        );
+      },
+      "production",
+      env,
+    );
+  }
+
+  it("serves every init template's index page and API route with isolation off", async () => {
+    await assertTemplatesServed("isolation off", {});
+  });
+
+  it("serves every init template's index page and API route from project workers", async () => {
+    await assertTemplatesServed("isolation on", TEMPLATE_ISOLATION_ENV);
+  });
+
+  it("runs a data function added to every init template's index page in its project worker", async () => {
+    await assertTemplatesServed("isolation on, data function", TEMPLATE_ISOLATION_ENV, "worker");
   });
 });
