@@ -73,7 +73,7 @@ export function ModelAvatar(
   const provider = resolveProvider(model ?? "");
 
   const base = cn(
-    "mt-1 shrink-0 size-8 rounded-full flex items-center justify-center",
+    "shrink-0 size-8 rounded-full flex items-center justify-center",
     PROVIDER_STYLES[provider],
     className,
   );

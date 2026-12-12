@@ -104,7 +104,7 @@ export function MessageHeader(
     <div
       {...props}
       ref={ref}
-      className={cn("flex w-full items-center gap-2 pt-px pb-3", className)}
+      className={cn("flex w-full items-center gap-2.5 pt-px pb-3", className)}
     >
       {children ?? (
         <>
