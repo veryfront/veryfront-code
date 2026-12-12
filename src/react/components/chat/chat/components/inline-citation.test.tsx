@@ -2,7 +2,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { type ComponentDomOptions, installComponentDom } from "#veryfront/testing/dom-globals.ts";
@@ -158,6 +158,165 @@ describe("InlineCitation", () => {
 
       await unmountReactRoot(root);
     } finally {
+      restore();
+    }
+  });
+
+  it("labels the chip with the page, opens on click with the book and page above the passage, and closes on a second click or Escape", async () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+      const passage =
+        "finished the pulpit without a stairs, substituting a perpendicular side ladder";
+
+      flushSync(() => {
+        root.render(
+          <InlineCitation
+            index={0}
+            source={{ title: "Moby-Dick", page: 52, snippet: passage }}
+          />,
+        );
+      });
+
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation trigger to render");
+      assertEquals(trigger.getAttribute("aria-expanded"), "false");
+      assertEquals(trigger.textContent, "p. 52");
+
+      flushSync(() => trigger.click());
+      const card = document.querySelector("blockquote")?.closest("div[style]");
+      assert(card, "Expected the citation card to open on click, without a hover");
+      assertStringIncludes(card.textContent ?? "", "Moby-Dick · Page 52");
+      assertEquals(document.querySelector("blockquote")?.textContent, passage);
+      assertEquals(trigger.getAttribute("aria-expanded"), "true");
+
+      // The pointer leaving does not close a card opened by click.
+      trigger.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert(document.querySelector("blockquote"), "A clicked card stays open after mouseleave");
+
+      flushSync(() => trigger.click());
+      assertEquals(document.querySelector("blockquote"), null, "A second click closes the card");
+
+      flushSync(() => trigger.click());
+      assert(document.querySelector("blockquote"), "The card reopens on click");
+      flushSync(() => {
+        document.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+      });
+      assertEquals(document.querySelector("blockquote"), null, "Escape closes the card");
+
+      await unmountReactRoot(root);
+    } finally {
+      restore();
+    }
+  });
+
+  it("highlights the quoted words in the passage and pages through every passage the chip cites", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+
+      flushSync(() => {
+        root.render(
+          <InlineCitation
+            index={0}
+            sources={[
+              {
+                title: "Moby-Dick",
+                page: 52,
+                snippet: "… substituting a perpendicular side ladder, like those used at sea. …",
+              },
+              {
+                title: "Moby-Dick",
+                page: 52,
+                snippet: "… mounted the steps as if ascending the main-top of his vessel. …",
+              },
+            ]}
+            quotes={["a perpendicular side ladder,", "the main-top of his vessel."]}
+          />,
+        );
+      });
+
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      assertEquals(trigger.textContent, "p. 52", "two passages on one page share one chip label");
+
+      flushSync(() => trigger.click());
+      const marks = () => [...document.querySelectorAll("mark")].map((m) => m.textContent);
+      assertEquals(marks(), ["a perpendicular side ladder,"]);
+      assertStringIncludes(document.body.textContent ?? "", "1 of 2");
+
+      const next = document.querySelector<HTMLButtonElement>('button[aria-label="Next passage"]');
+      assert(next, "Expected a pager on a chip that cites two passages");
+      flushSync(() => next.click());
+      assertStringIncludes(document.body.textContent ?? "", "2 of 2");
+      // The quote's closing period is matched even though the passage ends the sentence.
+      assertEquals(marks(), ["the main-top of his vessel."]);
+      assertEquals(next.disabled, true, "the last passage has no next page");
+
+      flushSync(() => trigger.click());
+      flushSync(() => trigger.click());
+      assertStringIncludes(
+        document.body.textContent ?? "",
+        "1 of 2",
+        "reopening starts at the first passage again",
+      );
+
+      root.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it("opens as a bottom sheet on a narrow viewport", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+    const desktopWidth = globalThis.innerWidth;
+
+    try {
+      globalThis.innerWidth = 390;
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+
+      flushSync(() => {
+        root.render(
+          <InlineCitation index={0} source={{ title: "Moby-Dick", page: 86, snippet: "…" }} />,
+        );
+      });
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      flushSync(() => trigger.click());
+
+      const card = document.querySelector<HTMLElement>("[data-placement]");
+      assert(card, "Expected the card to open");
+      assertEquals(card.dataset.placement, "sheet");
+      assertEquals(card.style.bottom, "0px");
+      assertEquals(card.style.left, "0px");
+      assertEquals(card.style.right, "0px");
+
+      root.unmount();
+    } finally {
+      globalThis.innerWidth = desktopWidth;
       restore();
     }
   });
