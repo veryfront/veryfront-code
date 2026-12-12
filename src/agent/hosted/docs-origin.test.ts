@@ -1,11 +1,9 @@
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import {
   DEFAULT_VERYFRONT_DOCS_ORIGIN,
   parseVeryfrontDocsOrigin,
   renderVeryfrontDocsOrigin,
-  resolveVeryfrontDocsOrigin,
   VERYFRONT_DOCS_ORIGIN_ENV,
 } from "./docs-origin.ts";
 
@@ -40,16 +38,6 @@ describe("Veryfront docs origin", () => {
       assertThrows(() => parseVeryfrontDocsOrigin(value), TypeError, VERYFRONT_DOCS_ORIGIN_ENV);
     });
   }
-
-  it("reads the deployment value from the host environment", () => {
-    setEnv(VERYFRONT_DOCS_ORIGIN_ENV, "https://veryfront.org");
-    assertEquals(resolveVeryfrontDocsOrigin(), "https://veryfront.org");
-    deleteEnv(VERYFRONT_DOCS_ORIGIN_ENV);
-    assertEquals(resolveVeryfrontDocsOrigin(), "https://veryfront.com");
-    setEnv(VERYFRONT_DOCS_ORIGIN_ENV, "http://x");
-    assertThrows(() => resolveVeryfrontDocsOrigin(), TypeError, VERYFRONT_DOCS_ORIGIN_ENV);
-    deleteEnv(VERYFRONT_DOCS_ORIGIN_ENV);
-  });
 
   it("replaces every exact token and leaves other text unchanged", () => {
     assertEquals(

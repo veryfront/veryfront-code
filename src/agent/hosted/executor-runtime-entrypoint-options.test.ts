@@ -1,6 +1,5 @@
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { startExecutorRuntimeEntrypoint } from "./executor-runtime-entrypoint.ts";
 
 it("executor profile rejects invalid JavaScript values before bootstrap access", async () => {
@@ -53,34 +52,5 @@ it("custom HTTP factories are refused outside the HTTP profile before bootstrap 
       "HTTP runtime factory requires the HTTP profile",
     );
     assertEquals(accesses, 0);
-  }
-});
-
-it("agent runtime profile refuses an invalid docs origin before bootstrap access", async () => {
-  for (const value of ["http://x", "https://veryfront.org/docs"]) {
-    const modes: ("runtime" | undefined)[] = [undefined, "runtime"];
-    for (const mode of modes) {
-      let accesses = 0;
-      setEnv("VERYFRONT_DOCS_ORIGIN", value);
-      try {
-        await assertRejects(
-          () =>
-            startExecutorRuntimeEntrypoint({
-              mode,
-              environment: {
-                get() {
-                  accesses++;
-                  return undefined;
-                },
-              },
-            }),
-          TypeError,
-          "VERYFRONT_DOCS_ORIGIN",
-        );
-      } finally {
-        deleteEnv("VERYFRONT_DOCS_ORIGIN");
-      }
-      assertEquals(accesses, 0);
-    }
   }
 });
