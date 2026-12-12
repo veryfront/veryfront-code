@@ -411,8 +411,15 @@ async function writeScaffoldFiles(
 
     if (fileDir !== projectDir) await fs.mkdir(fileDir, { recursive: true });
 
-    if (typeof file.content === "string") await fs.writeTextFile(filePath, file.content);
-    else await fs.writeFile(filePath, file.content);
+    if (typeof file.content === "string") {
+      await fs.writeTextFile(filePath, file.content);
+    } else {
+      await fs.writeFile(filePath, file.content);
+      // Best effort: Windows has no executable bit to set.
+      if ("executable" in file && file.executable) {
+        await fs.chmod(filePath, 0o755).catch(() => {});
+      }
+    }
     createdPaths.push(file.path);
     logger.debug(`Created file: ${file.path}`);
   }

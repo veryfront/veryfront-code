@@ -34,6 +34,8 @@ export interface GitHubRepository {
 export interface RemoteTemplateFile {
   path: string;
   content: Uint8Array;
+  /** Set when the archive marks the file executable. */
+  executable?: boolean;
 }
 
 /** A template downloaded from a public GitHub repository. */
@@ -338,18 +340,27 @@ function unsafeArchive(reason: string): Error {
   });
 }
 
-function parsePaxPath(record: Uint8Array): string | undefined {
-  const text = decoder.decode(record);
+const SPACE = 0x20;
+const EQUALS = 0x3d;
+
+/**
+ * The `path` of a pax extended header. Record lengths count bytes, so records
+ * are split on the raw bytes and only then decoded.
+ */
+function parsePaxPath(records: Uint8Array): string | undefined {
   let offset = 0;
   let path: string | undefined;
-  while (offset < text.length) {
-    const space = text.indexOf(" ", offset);
+  while (offset < records.length) {
+    const space = records.indexOf(SPACE, offset);
     if (space === -1) break;
-    const length = Number(text.slice(offset, space));
-    if (!Number.isInteger(length) || length <= 0) break;
-    const entry = text.slice(space + 1, offset + length - 1);
-    const equals = entry.indexOf("=");
-    if (equals !== -1 && entry.slice(0, equals) === "path") path = entry.slice(equals + 1);
+    const length = Number(decoder.decode(records.subarray(offset, space)));
+    if (!Number.isInteger(length) || length <= space - offset) break;
+    // A record is `<length> <key>=<value>\n`; the length covers all of it.
+    const record = records.subarray(space + 1, offset + length - 1);
+    const equals = record.indexOf(EQUALS);
+    if (equals !== -1 && decoder.decode(record.subarray(0, equals)) === "path") {
+      path = decoder.decode(record.subarray(equals + 1));
+    }
     offset += length;
   }
   return path;
@@ -384,6 +395,74 @@ export interface ExtractedTemplate {
   skippedLinks: string[];
 }
 
+interface TarEntry {
+  type: string;
+  /** Path as the archive names it, before any check. */
+  path: string;
+  mode: number;
+  data: Uint8Array;
+}
+
+async function gunzipLimited(archive: Uint8Array): Promise<Uint8Array> {
+  try {
+    const stream = new Blob([archive as BlobPart]).stream().pipeThrough(
+      new DecompressionStream("gzip"),
+    );
+    return await readStreamLimited(stream, MAX_EXTRACTED_BYTES + BLOCK * 4, "contents");
+  } catch (error) {
+    if (error instanceof VeryfrontError) throw error;
+    throw unsafeArchive("it is not a gzipped tar archive");
+  }
+}
+
+/**
+ * Every member of a tar archive, with pax and GNU long names already applied
+ * to the member they describe. Paths are returned unchecked.
+ */
+function* readTarEntries(tar: Uint8Array): Generator<TarEntry> {
+  let pendingPath: string | undefined;
+  let offset = 0;
+
+  while (offset + BLOCK <= tar.length) {
+    const header = tar.subarray(offset, offset + BLOCK);
+    if (header.every((byte) => byte === 0)) return;
+
+    const size = readOctal(header, 124, 12);
+    const type = String.fromCharCode(header[156] ?? 0);
+    const dataStart = offset + BLOCK;
+    if (dataStart + size > tar.length) throw unsafeArchive("it is truncated");
+    const data = tar.subarray(dataStart, dataStart + size);
+    offset = dataStart + Math.ceil(size / BLOCK) * BLOCK;
+
+    if (type === "x") pendingPath = parsePaxPath(data);
+    else if (type === "L") pendingPath = readString(data, 0, data.length);
+    // Global pax headers and GNU long link names carry nothing a file needs.
+    else if (type !== "g" && type !== "K") {
+      const prefix = readString(header, 345, 155);
+      const name = readString(header, 0, 100);
+      const path = pendingPath ?? (prefix ? `${prefix}/${name}` : name);
+      pendingPath = undefined;
+      yield { type, path, mode: readOctal(header, 100, 8), data };
+    }
+  }
+}
+
+const REGULAR_FILE_TYPES = new Set(["0", "\0", "7"]);
+const LINK_TYPES = new Set(["1", "2"]);
+const DIRECTORY_TYPE = "5";
+
+/** A file and a directory cannot share a path: `app/page.tsx` cannot go below a file `app`. */
+function assertNoFileBelowFile(paths: ReadonlySet<string>): void {
+  for (const path of paths) {
+    const segments = path.split("/");
+    for (let depth = 1; depth < segments.length; depth++) {
+      if (paths.has(segments.slice(0, depth).join("/"))) {
+        throw unsafeArchive(`"${path}" is below a file`);
+      }
+    }
+  }
+}
+
 /**
  * Extract a gzipped tarball as GitHub serves it. Regular files are returned
  * relative to the archive's single top-level directory. Symlinks and hard
@@ -392,85 +471,36 @@ export interface ExtractedTemplate {
  * the whole archive.
  */
 export async function extractTemplateTarball(archive: Uint8Array): Promise<ExtractedTemplate> {
-  let tar: Uint8Array;
-  try {
-    const stream = new Blob([archive as BlobPart]).stream().pipeThrough(
-      new DecompressionStream("gzip"),
-    );
-    tar = await readStreamLimited(stream, MAX_EXTRACTED_BYTES + BLOCK * 4, "contents");
-  } catch (error) {
-    if (error instanceof VeryfrontError) throw error;
-    throw unsafeArchive("it is not a gzipped tar archive");
-  }
-
+  const tar = await gunzipLimited(archive);
   const files: RemoteTemplateFile[] = [];
   const skippedLinks: string[] = [];
   const seen = new Set<string>();
   const root: { value?: string } = {};
   let extracted = 0;
-  let pendingPath: string | undefined;
-  let offset = 0;
 
-  while (offset + BLOCK <= tar.length) {
-    const header = tar.subarray(offset, offset + BLOCK);
-    if (header.every((byte) => byte === 0)) break;
-
-    const size = readOctal(header, 124, 12);
-    const type = String.fromCharCode(header[156] ?? 0);
-    const dataStart = offset + BLOCK;
-    const dataEnd = dataStart + size;
-    if (dataEnd > tar.length) throw unsafeArchive("it is truncated");
-    const data = tar.subarray(dataStart, dataEnd);
-    offset = dataStart + Math.ceil(size / BLOCK) * BLOCK;
-
-    // Global pax headers and GNU long link names carry nothing a file needs.
-    if (type === "g" || type === "K") continue;
-    if (type === "x") {
-      pendingPath = parsePaxPath(data);
-      continue;
-    }
-    if (type === "L") {
-      pendingPath = readString(data, 0, data.length);
-      continue;
-    }
-
-    const prefix = readString(header, 345, 155);
-    const name = readString(header, 0, 100);
-    const entryPath = pendingPath ?? (prefix ? `${prefix}/${name}` : name);
-    pendingPath = undefined;
-    const path = projectPath(entryPath, root);
-    if (path === null) continue;
-
-    if (type === "1" || type === "2") {
+  for (const entry of readTarEntries(tar)) {
+    const path = projectPath(entry.path, root);
+    if (path === null || entry.type === DIRECTORY_TYPE) continue;
+    if (LINK_TYPES.has(entry.type)) {
       skippedLinks.push(path);
       continue;
     }
-    if (type === "5") continue;
-    if (type !== "0" && type !== "\0" && type !== "7") {
+    if (!REGULAR_FILE_TYPES.has(entry.type)) {
       throw unsafeArchive(`"${path}" is not a regular file`);
     }
-
     if (seen.has(path)) throw unsafeArchive(`"${path}" appears twice`);
     seen.add(path);
-    extracted += size;
+    extracted += entry.data.length;
     if (extracted > MAX_EXTRACTED_BYTES) throw tooLarge("contents", MAX_EXTRACTED_BYTES);
     if (files.length >= MAX_TEMPLATE_FILES) {
       throw unsafeArchive(`it has more than ${MAX_TEMPLATE_FILES} files`);
     }
-    files.push({ path, content: data.slice() });
+    // Git records only one permission bit: whether a file is executable.
+    const executable = (entry.mode & 0o111) !== 0;
+    files.push({ path, content: entry.data.slice(), ...(executable ? { executable } : {}) });
   }
 
-  // A file and a directory cannot share a path: `app` as a file and
-  // `app/page.tsx` would make the second write fail halfway through.
-  for (const path of seen) {
-    const segments = path.split("/");
-    for (let depth = 1; depth < segments.length; depth++) {
-      if (seen.has(segments.slice(0, depth).join("/"))) {
-        throw unsafeArchive(`"${path}" is below a file`);
-      }
-    }
-  }
-
+  assertNoFileBelowFile(seen);
   return { files, skippedLinks };
 }
 
@@ -491,7 +521,7 @@ export function templateIntegrations(files: readonly RemoteTemplateFile[]): stri
       integrations.add(match[1]!);
     }
   }
-  return [...integrations].sort();
+  return [...integrations].sort((left, right) => left.localeCompare(right));
 }
 
 /**

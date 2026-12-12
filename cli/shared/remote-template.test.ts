@@ -15,7 +15,7 @@ import {
   MAX_ARCHIVE_BYTES,
   parseGitHubRepository,
 } from "./remote-template.ts";
-import { buildTarball, TEMPLATE_ENTRIES } from "../test-utils/template-tarball.ts";
+import { buildTarball, paxRecord, TEMPLATE_ENTRIES } from "../test-utils/template-tarball.ts";
 
 interface Call {
   url: string;
@@ -225,6 +225,28 @@ describe("cli/shared/remote-template", () => {
       );
       assertInstanceOf(error, VeryfrontError);
       assertStringIncludes(error.message, "not a gzipped tar archive");
+    });
+
+    it("reads a pax path whose record length counts multi-byte characters", async () => {
+      const longName = `${"é".repeat(55)}.txt`;
+      const { files } = await extractTemplateTarball(
+        await buildTarball([
+          { path: "PaxHeader", type: "x", content: paxRecord("path", `repo-abc/${longName}`) },
+          { path: "repo-abc/placeholder", content: "accent" },
+          { path: "repo-abc/after.txt", content: "next" },
+        ]),
+      );
+      assertEquals(files.map((file) => file.path), [longName, "after.txt"]);
+    });
+
+    it("keeps the executable bit and nothing else", async () => {
+      const { files } = await extractTemplateTarball(
+        await buildTarball([
+          { path: "repo-abc/scripts/dev.sh", content: "#!/bin/sh\n", mode: 0o755 },
+          { path: "repo-abc/README.md", content: "ok", mode: 0o4644 },
+        ]),
+      );
+      assertEquals(files.map((file) => file.executable === true), [true, false]);
     });
 
     it("never returns a link", async () => {

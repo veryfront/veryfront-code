@@ -210,6 +210,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "cli/commands/up/command.test.ts",
   "cli/router.test.ts",
   "tests/integration/adapters/shell-adapter.test.ts",
+  "tests/integration/cli/commands/init-remote-template.test.ts",
   "tests/integration/cli/commands/unlinked-project.test.ts",
   "tests/integration/cli/integration/error-context.test.ts",
   "tests/integration/cli/integration/exit-after-output.test.ts",

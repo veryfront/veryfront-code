@@ -11,9 +11,9 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
 import { join } from "veryfront/platform/path";
 import { VeryfrontError } from "veryfront/errors";
-import { initCommand } from "./init-command.ts";
-import { loadRemoteTemplate } from "../../shared/remote-template.ts";
-import { buildTarball, TEMPLATE_ENTRIES } from "../../test-utils/template-tarball.ts";
+import { initCommand } from "../../../../cli/commands/init/init-command.ts";
+import { loadRemoteTemplate } from "../../../../cli/shared/remote-template.ts";
+import { buildTarball, TEMPLATE_ENTRIES } from "../../../../cli/test-utils/template-tarball.ts";
 
 const PNG_BYTES = "\x89PNG\r\n\x1a\n\x00\xff";
 
@@ -60,6 +60,7 @@ describe("veryfront init --template <remote>", () => {
     const archive = await buildTarball([
       ...TEMPLATE_ENTRIES,
       { path: "acme-triage-abc123/architecture.png", content: PNG_BYTES },
+      { path: "acme-triage-abc123/scripts/dev.sh", content: "#!/bin/sh\n", mode: 0o755 },
     ]);
     const downloads: string[] = [];
     await withParentDir(async (parentDir) => {
@@ -94,6 +95,11 @@ describe("veryfront init --template <remote>", () => {
       const gitignore = await Deno.readTextFile(join(projectDir, ".gitignore"));
       assertStringIncludes(gitignore, "coverage/");
       assertStringIncludes(gitignore, ".env");
+      // Executable scripts stay executable.
+      if (Deno.build.os !== "windows") {
+        const { mode } = await Deno.stat(join(projectDir, "scripts", "dev.sh"));
+        assertEquals((mode ?? 0) & 0o111, 0o111);
+      }
       // Links are never written.
       assertEquals(await exists(join(projectDir, "CLAUDE.md")), false);
       assertEquals(await exists(join(projectDir, "docs")), false);
