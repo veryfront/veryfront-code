@@ -318,6 +318,7 @@ import {
 import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrations/remote-tools.ts";
 import {
   prepareAgentRuntimeStep,
+  resolveStepToolChoice,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
 import {
@@ -5096,6 +5097,7 @@ export class AgentRuntime {
             experimental_repairToolCall: repairToolCall,
             maxOutputTokens,
             ...(temperature === undefined ? {} : { temperature }),
+            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools),
             ...(this.config.parallelToolCalls === undefined
               ? {}
               : { parallelToolCalls: this.config.parallelToolCalls }),
@@ -6592,6 +6594,7 @@ export class AgentRuntime {
           experimental_repairToolCall: repairToolCall,
           maxOutputTokens,
           ...(temperature === undefined ? {} : { temperature }),
+          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools),
           ...(this.config.parallelToolCalls === undefined
             ? {}
             : { parallelToolCalls: this.config.parallelToolCalls }),

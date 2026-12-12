@@ -38,6 +38,32 @@ function createWarningCollector() {
 }
 
 describe("ext-llm-openai/openai-chat-request-builder", () => {
+  it("maps the neutral named tool choice to a forced function", () => {
+    const build = (toolChoice: unknown) =>
+      buildOpenAIChatRequest(
+        "gpt-5.5",
+        "openai",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice,
+        },
+        false,
+        createWarningCollector(),
+      ).tool_choice;
+
+    assertEquals(
+      build({ type: "tool", toolName: "veryfront__search_knowledge" }),
+      { type: "function", function: { name: "veryfront__search_knowledge" } },
+    );
+    assertEquals(build("required"), "required");
+  });
+
   it("sends remote and inline image URLs as image_url", () => {
     for (const url of ["https://example.test/photo.png", "data:image/png;base64,iVBORw=="]) {
       const body = buildOpenAIChatRequest(

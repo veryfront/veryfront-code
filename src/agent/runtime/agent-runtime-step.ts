@@ -56,6 +56,7 @@ import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-clou
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
 import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
+import { mayCaptureModelCallsExactly } from "#veryfront/runtime/runtime-bridge.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -167,6 +168,11 @@ export interface PreparedAgentRuntimeStep {
   startupAuthorizedTools: ToolDefinition[];
   /** Authored startup tools that provider schema capping must retain. */
   configuredBootstrapToolNames: readonly string[];
+  /**
+   * The knowledge search tool this step's model call must call: set on the
+   * first step of a user turn when the agent's own knowledge search is visible.
+   */
+  requiredToolName?: string;
 }
 
 const INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER = "Integration tool discovery status:";
@@ -265,6 +271,24 @@ function getTrustedAllowedSkillIds(
 }
 
 /** Resolve per-step runtime state and the tools visible for that step. */
+/**
+ * A knowledge agent searches before it answers: the first step of a user turn
+ * (the last message is the user's, not a tool result) must call the trusted
+ * knowledge search tool, when the step shows it and the agent did not opt out.
+ */
+function resolveSearchFirstToolName(
+  config: AgentConfig,
+  messages: readonly Message[],
+  knowledgeToolName: string | undefined,
+  visibleTools: readonly ToolDefinition[],
+): string | undefined {
+  if (knowledgeToolName === undefined || config.knowledgeSearchFirst === false) return undefined;
+  if (messages[messages.length - 1]?.role !== "user") return undefined;
+  return somePrivateArray(visibleTools, (tool) => tool.name === knowledgeToolName)
+    ? knowledgeToolName
+    : undefined;
+}
+
 function reserveToolSlots(
   maxTools: number | undefined,
   reservedToolSlots: number | undefined,
@@ -555,5 +579,34 @@ export async function prepareAgentRuntimeStep(
       configuredBootstrapNames,
       getRuntimeRetainedBootstrapToolNames(input.config),
     ),
+    ...requiredToolNameField(
+      resolveSearchFirstToolName(
+        input.config,
+        input.messages,
+        trustedKnowledgeToolName,
+        toolExposurePlan.visible,
+      ),
+    ),
   };
+}
+
+function requiredToolNameField(name: string | undefined): { requiredToolName?: string } {
+  return name === undefined ? {} : { requiredToolName: name };
+}
+
+/** Provider-neutral tool choice naming one tool; each provider adapter maps it. */
+export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
+
+/**
+ * The tool choice a step's model call carries: the step's required tool when
+ * the request still sends it. Exact model call capture refuses a tool choice,
+ * so a run that may capture exactly leaves the choice to the model.
+ */
+export function resolveStepToolChoice(
+  requiredToolName: string | undefined,
+  runtimeTools: Readonly<Record<string, unknown>> | undefined,
+): { toolChoice?: RuntimeNamedToolChoice } {
+  if (requiredToolName === undefined || runtimeTools === undefined) return {};
+  if (!ObjectHasOwn(runtimeTools, requiredToolName) || mayCaptureModelCallsExactly()) return {};
+  return { toolChoice: { type: "tool", toolName: requiredToolName } };
 }

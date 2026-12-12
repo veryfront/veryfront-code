@@ -1383,6 +1383,98 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(observedToolNames.includes("agent_writer"), true);
   });
 
+  function createKnowledgeSearchProbeModel(toolChoices: unknown[]) {
+    const model: ModelRuntime<ModelRuntimeCallOptions> = {
+      provider: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      doGenerate: () => {
+        throw new Error("Expected the streaming path");
+      },
+      doStream: (options) => {
+        toolChoices.push(options.toolChoice);
+        const first = toolChoices.length === 1;
+        return Promise.resolve({
+          stream: new ReadableStream<unknown>({
+            start(controller) {
+              if (first) {
+                controller.enqueue({
+                  type: "tool-call",
+                  toolCallId: "search-call-1",
+                  toolName: "veryfront__search_knowledge",
+                  input: '{"query":"Father Mapple pulpit"}',
+                });
+                controller.enqueue({ type: "finish", finishReason: "tool-calls" });
+              } else {
+                controller.enqueue({ type: "text-delta", id: "text-1", delta: "searched-answer" });
+                controller.enqueue({ type: "finish", finishReason: "stop" });
+              }
+              controller.close();
+            },
+          }),
+        });
+      },
+    };
+    return model;
+  }
+
+  async function runKnowledgeAgentTurn(
+    id: string,
+    model: ModelRuntime<ModelRuntimeCallOptions>,
+    knowledgeSearchFirst?: boolean,
+  ): Promise<string> {
+    const knowledgeAgent = createEphemeralAgent({
+      id,
+      system: "Answer only from the book knowledge.",
+      knowledge: true,
+      ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
+      maxSteps: 4,
+      resolveModelTransport: () => Promise.resolve({ model }),
+    });
+    const handler = createAgUiHandler({ agent: knowledgeAgent });
+    const response = await handler(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          runId: `run_${id}`,
+          threadId: crypto.randomUUID(),
+          messages: [{
+            id: "msg-1",
+            role: "user",
+            parts: [{ type: "text", text: "How does Father Mapple get into his pulpit?" }],
+          }],
+        }),
+      }),
+    );
+    return await response.text();
+  }
+
+  it("makes a model-less knowledge agent search before its first answer step", async () => {
+    const toolChoices: unknown[] = [];
+    const body = await runKnowledgeAgentTurn(
+      "ag-ui-knowledge-search-first",
+      createKnowledgeSearchProbeModel(toolChoices),
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    assertEquals(toolChoices.length, 2);
+    assertEquals(toolChoices[0], { type: "tool", toolName: "veryfront__search_knowledge" });
+    // The tool-result continuation is unconstrained.
+    assertEquals(toolChoices[1], undefined);
+  });
+
+  it("leaves the first step unconstrained when a knowledge agent opts out of searching first", async () => {
+    const toolChoices: unknown[] = [];
+    const body = await runKnowledgeAgentTurn(
+      "ag-ui-knowledge-search-first-opt-out",
+      createKnowledgeSearchProbeModel(toolChoices),
+      false,
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    assertEquals(toolChoices, [undefined, undefined]);
+  });
+
   it("does not re-inject knowledge when a restricted AG-UI allowlist excludes it", async () => {
     let observedToolNames: string[] = [];
     const model: ModelRuntime<ModelRuntimeCallOptions> = {

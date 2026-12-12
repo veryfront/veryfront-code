@@ -1,5 +1,6 @@
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import {
+  hasActiveVeryfrontCloudCatalogScope,
   peekVeryfrontCloudCatalog,
   type VeryfrontCloudCatalogScopeKey,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
@@ -273,24 +274,34 @@ export function isVeryfrontCloudEnabled(): boolean {
   return Boolean(bootstrap.apiToken && hasProjectContext);
 }
 
-/**
- * Default Veryfront Cloud model: `VERYFRONT_DEFAULT_MODEL` when set, otherwise
- * the default the served catalog names once it has loaded for the current
- * credentials and project, otherwise the built-in default.
- */
-export function getDefaultVeryfrontCloudModel(): string {
+/** The served catalog default-model reads use, or undefined before it loads. */
+function readServedCatalog(): ReturnType<typeof peekVeryfrontCloudCatalog> {
+  // A private run reads the catalog it loaded for its own credential.
+  if (hasActiveVeryfrontCloudCatalogScope()) return peekVeryfrontCloudCatalog();
   const bootstrap = getVeryfrontCloudBootstrap();
-  // A context without credentials may carry the key of the run's catalog.
-  const carriedKey = getCurrentVeryfrontCloudContext()?.catalogScopeKey;
-  const served = (bootstrap.apiToken
-    ? peekVeryfrontCloudCatalog({
+  if (bootstrap.apiToken) {
+    return peekVeryfrontCloudCatalog({
       apiBaseUrl: bootstrap.apiBaseUrl,
       apiToken: bootstrap.apiToken,
       ...(bootstrap.projectSlug ? { projectSlug: bootstrap.projectSlug } : {}),
-    })
-    : carriedKey
+    });
+  }
+  // A context without credentials may carry the key of the run's catalog.
+  const carriedKey = getCurrentVeryfrontCloudContext()?.catalogScopeKey;
+  return carriedKey
     ? peekVeryfrontCloudCatalog(carriedKey as VeryfrontCloudCatalogScopeKey)
-    : peekVeryfrontCloudCatalog())?.defaultModelId;
+    : peekVeryfrontCloudCatalog();
+}
+
+/**
+ * Default Veryfront Cloud model: `VERYFRONT_DEFAULT_MODEL` when set, otherwise
+ * the default the served catalog names once it has loaded for the current
+ * credentials and project, otherwise the built-in default. A run whose model
+ * calls use their own credential (application inference on a deployed
+ * runtime) reads the catalog it loaded for that credential, not the host's.
+ */
+export function getDefaultVeryfrontCloudModel(): string {
+  const served = readServedCatalog()?.defaultModelId;
   return normalizeCloudModelString(
     getHostEnv("VERYFRONT_DEFAULT_MODEL"),
     served?.includes("/") ? served : DEFAULT_VERYFRONT_CLOUD_MODEL,
