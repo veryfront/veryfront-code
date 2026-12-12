@@ -45,6 +45,26 @@ veryfront init web-app --template minimal
 veryfront init workflow-app --template agentic-workflow
 ```
 
+### Start from a Veryfront template or a GitHub repository
+
+A `--template` value that is not a bundled starter is looked up in the Veryfront
+template catalog. You can also pass any public GitHub repository as
+`<owner>/<repo>`:
+
+```bash
+# Curated Veryfront template
+veryfront init my-triage --template agentic-case-processing-salesforce
+
+# Public GitHub repository
+veryfront init my-app --template <owner>/<repo>
+```
+
+The CLI downloads the repository's default branch from GitHub without sending
+any credentials and writes its files as they are, including its own
+`package.json`. Symlinks in the repository are not copied. If the template's
+agents call integrations, `init` lists them so you can connect each one with
+`veryfront integration connect <name>` after `veryfront login`.
+
 If the project needs end-user login, add it after the initial app is running
 with `veryfront generate auth <provider>` or by configuring
 [`security.auth.oidc`](../guides/application-auth.md). This works for new
