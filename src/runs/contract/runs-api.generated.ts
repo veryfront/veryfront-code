@@ -2371,7 +2371,6 @@ export interface components {
                 event_class: "fact" | "delta";
                 fields: string[];
                 group: string | null;
-                legacy_types?: string[];
                 name: string;
                 /** @enum {string} */
                 scope: "ag-ui" | "control-plane" | "extension";
@@ -7307,7 +7306,6 @@ export interface components {
             isError: boolean | null;
             messageId?: string;
             parentMessageId?: string;
-            result?: unknown;
             /** @enum {string} */
             role?: "tool";
             toolCallId: string;

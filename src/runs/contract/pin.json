@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "ea79f675bac5f26b53e7cfe212fbe7c9705d90b51316ff06e121e25173844292",
-    "openapi.target.json": "7c932af658542a730078541b27ef822430f526d5b6031243f8b3329e0c33aacd",
+    "runs-api.generated.ts": "5fc6db818dffc637f3cd083e9528c8dbdd6543ba535f0706476cef766f8cad2f",
+    "openapi.target.json": "5a37f66558881324ae264e076f456e32bf529bfecf9cdbe072e1b76af71e06f4",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -59,5 +59,14 @@
     "sourceSha256": "4869beebedbcb00ec33b63a931692f47a103aa1df7068aec1c93996b6f32177e",
     "change": "The append request lists only producer-writable event types. RUN_STARTED, RUN_FINISHED, RUN_ERROR, MODEL_CALL_COMPLETED, RUN_PARKED and STREAM_HEARTBEAT_EMITTED are recorded or streamed by the API and rejected on append; read and stream unions keep them.",
     "generatedBy": "the six payload references removed from AppendRunEventsRequest in this maintained document; its events union in runs-api.generated.ts matches the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "toolResultContentOnly": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 8402,
+    "commit": "317caa65ef30cb9f97b27375923cd3db385df6a8",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "886cf1ece85be128947d0c93a58325916e993ca074343826fd57d6b78dbd3811",
+    "change": "A tool call result carries its output in content only: ToolCallResultPayload no longer declares result. Run event type catalog entries no longer declare legacy_types.",
+    "generatedBy": "the result property removed from ToolCallResultPayload and legacy_types removed from ListRunEventTypesResponse in this maintained document; the two matching members removed from runs-api.generated.ts, matching the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
   }
 }
