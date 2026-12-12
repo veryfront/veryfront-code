@@ -18,6 +18,7 @@ import {
   SandboxShellToolsProviderName,
 } from "#veryfront/extensions/sandbox/index.ts";
 import { getRuntimeAgentSourceContextSchema } from "../runtime/agent-invocation-contract.ts";
+import { resolveVeryfrontDocsOrigin } from "./docs-origin.ts";
 import {
   type HostedRuntimeSourceIdentity,
   snapshotHostedRuntimeSourceIdentity,
@@ -204,6 +205,8 @@ export async function resolveNodeVeryfrontCloudAgentServiceOptions(
 ): Promise<ResolvedNodeVeryfrontCloudAgentServiceOptions> {
   const deploymentArtifact = snapshotOwnDeploymentArtifactOption(options);
   const environment = resolveEnvironment(options);
+  // Hosted agent instructions render this origin; fail at startup on a bad value.
+  resolveVeryfrontDocsOrigin();
 
   await ensureDefaultSchemaValidator();
   await ensureDefaultAuthProvider();

@@ -285,6 +285,20 @@ These settings configure storage and source identity. Execution still requires a
 valid signed admission and current generation ownership. The control plane must
 verify ownership before it accepts events or effects from a replacement owner.
 
+### Hosted docs origin
+
+Hosted agent instructions can name the Veryfront docs with the exact token
+`{{veryfront_docs_origin}}`, for example
+`{{veryfront_docs_origin}}/docs/code/llms.txt`. The hosted runtime replaces the
+token when it builds the system messages, on the agent service and in the
+executor. It does not change project agent files or other text.
+
+Set `VERYFRONT_DOCS_ORIGIN` on the runtime host to choose the origin. The runtime
+captures it at boot, like the variables above. Use a bare `https` origin with no
+path, query or trailing slash, such as `https://veryfront.org`. Any other value
+stops the service at startup. When the variable is unset, the token renders as
+`https://veryfront.com`.
+
 ### Recovery snapshot consumer contract
 
 Use `parseManagedRecoverySnapshotV1` from

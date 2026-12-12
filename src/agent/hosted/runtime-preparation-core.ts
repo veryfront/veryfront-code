@@ -102,6 +102,7 @@ import {
   buildInteractiveVeryfrontCloudRuntimeInstructions,
   resolveHostedRuntimeSkillLoaderToolName,
 } from "#veryfront/agent/hosted/cloud-runtime-system-messages.ts";
+import { renderVeryfrontDocsOrigin } from "#veryfront/agent/hosted/docs-origin.ts";
 import {
   type ExecutorRuntimeGrantData,
   ExecutorRuntimePreparationError,
@@ -1013,7 +1014,7 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
               availableToolNames: allowedToolNames,
               skillLoaderToolName: resolveHostedRuntimeSkillLoaderToolName(allowedToolNames),
             })
-            : definition.system ?? definition.instructions);
+            : renderVeryfrontDocsOrigin(definition.system ?? definition.instructions));
       const definitionToolOptions = () => ({
         ...(definition.toolLoading !== undefined ? { toolLoading: definition.toolLoading } : {}),
         ...(definition.bootstrapTools !== undefined

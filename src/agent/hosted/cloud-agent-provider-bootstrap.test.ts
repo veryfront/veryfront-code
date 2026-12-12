@@ -1,6 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
-import { isMissingOpenTelemetryNodeTelemetryProviderError } from "./cloud-agent-provider-bootstrap.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { it } from "#veryfront/testing/bdd.ts";
+import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  isMissingOpenTelemetryNodeTelemetryProviderError,
+  resolveNodeVeryfrontCloudAgentServiceOptions,
+} from "./cloud-agent-provider-bootstrap.ts";
 
 Deno.test("OpenTelemetry bootstrap distinguishes an absent extension from transitive failures", () => {
   const expectedSource =
@@ -29,4 +34,19 @@ Deno.test("OpenTelemetry bootstrap distinguishes an absent extension from transi
   assertEquals(isMissingOpenTelemetryNodeTelemetryProviderError(missingExtension), true);
   assertEquals(isMissingOpenTelemetryNodeTelemetryProviderError(missingPackage), true);
   assertEquals(isMissingOpenTelemetryNodeTelemetryProviderError(missingTransitiveFile), false);
+});
+
+it("agent service startup refuses an invalid docs origin", async () => {
+  for (const value of ["http://x", "https://veryfront.org/docs"]) {
+    setEnv("VERYFRONT_DOCS_ORIGIN", value);
+    try {
+      await assertRejects(
+        () => resolveNodeVeryfrontCloudAgentServiceOptions({ serviceName: "docs-origin-test" }),
+        TypeError,
+        "VERYFRONT_DOCS_ORIGIN",
+      );
+    } finally {
+      deleteEnv("VERYFRONT_DOCS_ORIGIN");
+    }
+  }
 });

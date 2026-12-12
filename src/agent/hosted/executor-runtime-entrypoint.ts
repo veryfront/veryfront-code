@@ -13,6 +13,7 @@ import {
 } from "./executor-node-bootstrap.ts";
 import { createExecutorRuntimeInstallation } from "./executor-runtime-install.ts";
 import { awaitExecutorCleanup } from "./executor-runtime-settlement.ts";
+import { resolveVeryfrontDocsOrigin } from "./docs-origin.ts";
 export { initializeExecutorRuntimeContracts } from "./executor-runtime-contracts.ts";
 import {
   type ExecutorArtifactManifest,
@@ -104,6 +105,8 @@ export async function startExecutorRuntimeEntrypoint(
   ) {
     throw new TypeError("HTTP runtime factory requires the HTTP profile");
   }
+  // The agent runtime profile renders hosted agent instructions; fail at startup on a bad origin.
+  if (mode === undefined || mode === "runtime") resolveVeryfrontDocsOrigin();
   const environment = options.environment ?? { get: (name) => process.env[name] };
   const { binding } = readExecutorBootstrapConfiguration(environment);
   for (

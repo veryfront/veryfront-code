@@ -1,5 +1,6 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import {
   buildInteractiveVeryfrontCloudRuntimeInstructions,
   buildVeryfrontCloudRuntimeInstructions,
@@ -409,5 +410,85 @@ describe("cloud runtime system messages", () => {
     assertEquals(first[1]?.content === second[1]?.content, false);
     assertEquals(first[1]?.providerOptions, undefined);
     assertEquals(second[1]?.providerOptions, undefined);
+  });
+});
+
+describe("cloud runtime system messages docs origin", () => {
+  const tokenAgent = () =>
+    createAgent({
+      instructions:
+        "Read {{veryfront_docs_origin}}/docs/code/llms.txt first.\n\n<!-- veryfront-runtime-context -->\n\nCite {{veryfront_docs_origin}}/docs/llms.txt.",
+    });
+  const allContent = (messages: { content: string }[]) =>
+    messages.map((message) => message.content).join("\n");
+
+  it("renders the deployment docs origin into hosted agent instructions", () => {
+    setEnv("VERYFRONT_DOCS_ORIGIN", "https://veryfront.org");
+    try {
+      const content = allContent(
+        createVeryfrontCloudRuntimeSystemMessages({ agent: tokenAgent(), projectId: "p" }),
+      );
+      assertStringIncludes(content, "https://veryfront.org/docs/code/llms.txt");
+      assertStringIncludes(content, "https://veryfront.org/docs/llms.txt");
+      assertEquals(content.includes("{{veryfront_docs_origin}}"), false);
+    } finally {
+      deleteEnv("VERYFRONT_DOCS_ORIGIN");
+    }
+  });
+
+  it("renders the production docs origin when the deployment sets none", () => {
+    deleteEnv("VERYFRONT_DOCS_ORIGIN");
+    const content = allContent(
+      buildVeryfrontCloudRuntimeInstructions({
+        agentConfig: tokenAgent(),
+        instructions: "",
+        skills: [],
+        projectId: "p",
+      }),
+    );
+    assertStringIncludes(content, "https://veryfront.com/docs/code/llms.txt");
+    assertEquals(content.includes("{{veryfront_docs_origin}}"), false);
+  });
+
+  it("renders structured agent system messages", () => {
+    setEnv("VERYFRONT_DOCS_ORIGIN", "https://veryfront.org");
+    try {
+      const content = allContent(createVeryfrontCloudRuntimeSystemMessages({
+        agent: createAgent({
+          system: [{ role: "system", content: "Index: {{veryfront_docs_origin}}/docs/llms.txt" }],
+        }),
+      }));
+      assertStringIncludes(content, "Index: https://veryfront.org/docs/llms.txt");
+    } finally {
+      deleteEnv("VERYFRONT_DOCS_ORIGIN");
+    }
+  });
+
+  it("leaves instructions without the token byte-identical", () => {
+    setEnv("VERYFRONT_DOCS_ORIGIN", "https://veryfront.org");
+    try {
+      const agent = createAgent();
+      const withOrigin = createVeryfrontCloudRuntimeSystemMessages({ agent, projectId: "p" });
+      deleteEnv("VERYFRONT_DOCS_ORIGIN");
+      const withoutOrigin = createVeryfrontCloudRuntimeSystemMessages({ agent, projectId: "p" });
+      assertEquals(withOrigin, withoutOrigin);
+    } finally {
+      deleteEnv("VERYFRONT_DOCS_ORIGIN");
+    }
+  });
+
+  it("throws on an invalid deployment docs origin", () => {
+    for (const value of ["http://x", "https://veryfront.org/docs"]) {
+      setEnv("VERYFRONT_DOCS_ORIGIN", value);
+      try {
+        assertThrows(
+          () => createVeryfrontCloudRuntimeSystemMessages({ agent: tokenAgent() }),
+          TypeError,
+          "VERYFRONT_DOCS_ORIGIN",
+        );
+      } finally {
+        deleteEnv("VERYFRONT_DOCS_ORIGIN");
+      }
+    }
   });
 });
