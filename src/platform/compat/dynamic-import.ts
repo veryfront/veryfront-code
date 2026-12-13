@@ -19,13 +19,10 @@ type OpaqueImport = <T = unknown>(specifier: string) => Promise<T>;
  */
 export function createLazyDynamicImport(build: () => OpaqueImport): OpaqueImport {
   let opaqueImport: OpaqueImport | undefined;
-  return function dynamicImport<T = unknown>(specifier: string): Promise<T> {
-    try {
-      opaqueImport ??= build();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    return opaqueImport<T>(specifier);
+  // async, so a refused build is a rejection and never a synchronous throw.
+  return async function dynamicImport<T = unknown>(specifier: string): Promise<T> {
+    opaqueImport ??= build();
+    return await opaqueImport<T>(specifier);
   };
 }
 
