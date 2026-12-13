@@ -41,6 +41,7 @@ import {
   resolveMcpServers,
 } from "./cloud-agent-child-tools.ts";
 import {
+  type ControlPlaneRegistrationLifecycle,
   createControlPlaneRegistrationLifecycle,
   createNodeVeryfrontCloudAgentServiceRuntimeOptions,
   type NodeVeryfrontCloudAgentServicePreparedExecution,
@@ -200,11 +201,11 @@ function createApplicationErrorShutdownLifecycle(
 }
 
 async function stopRegistrationForStartupFailure(
-  lifecycle: AgentServiceServerLifecycle | undefined,
+  lifecycle: ControlPlaneRegistrationLifecycle | undefined,
   logger: Pick<typeof agentLogger, "warn">,
 ): Promise<void> {
   try {
-    await lifecycle?.stop?.();
+    await lifecycle?.stopForStartupFailure();
   } catch (error) {
     logger.warn("Agent service registration cleanup failed during startup rollback", {
       error: error instanceof Error ? error.message : String(error),

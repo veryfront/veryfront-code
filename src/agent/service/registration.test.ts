@@ -162,6 +162,33 @@ describe("agent/agent-service-registration", () => {
     );
   });
 
+  it("marks a service key as instance-scoped only when the instance identity derived it", async () => {
+    const instanceScopedKey = async (
+      config: Parameters<typeof resolveAgentServiceRegistrationInput>[0]["config"],
+    ) =>
+      (await resolveAgentServiceRegistrationInput({ config, serviceName: "veryfront-agent" }))
+        ?.instanceScopedKey;
+
+    assertEquals(await instanceScopedKey(globalAgentServiceConfig({ POD_UID: "pod-uid-1" })), true);
+    assertEquals(
+      await instanceScopedKey(globalAgentServiceConfig({ POD_NAME: "veryfront-agent-a1b2c" })),
+      true,
+    );
+    assertEquals(
+      await instanceScopedKey(globalAgentServiceConfig({})),
+      false,
+      "without an instance identity every instance derives the same key",
+    );
+    assertEquals(
+      await instanceScopedKey({
+        ...globalAgentServiceConfig({ POD_UID: "pod-uid-1" }),
+        VERYFRONT_AGENT_SERVICE_KEY: "shared-key",
+      }),
+      false,
+      "a configured key can be shared between instances",
+    );
+  });
+
   it("skips auto registration when the token or public URL is missing", async () => {
     const withoutToken = await resolveAgentServiceRegistrationInput({
       config: {
@@ -1651,6 +1678,120 @@ describe("agent/agent-service-registration heartbeat recovery", () => {
       log.infos.filter((entry) => entry.message.includes("re-registered")),
       [],
       "a stopped lifecycle must not publish a successful recovery",
+    );
+  });
+});
+
+describe("agent/agent-service-registration deregistration", () => {
+  // A stopped runtime used to leave its registration behind: every pod start
+  // registers a new service key, so the control plane kept one active row per
+  // pod that ever ran until it aged them out.
+  function deregistrationFetch(
+    respond: (signal: AbortSignal | null | undefined) => Response | Promise<Response>,
+  ) {
+    const deletes: { url: string; authorization: string | null; contentType: string | null }[] = [];
+    let otherRequestsAfterDelete = 0;
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      const request = observeFetchRequestInit(init);
+      if (request.method !== "DELETE") {
+        if (deletes.length > 0) otherRequestsAfterDelete++;
+        return Promise.resolve(jsonResponse(serviceResponse));
+      }
+      const headers = new Headers(request.headers ?? {});
+      deletes.push({
+        url: input instanceof Request ? input.url : new URL(input).href,
+        authorization: headers.get("Authorization"),
+        contentType: headers.get("Content-Type"),
+      });
+      return Promise.resolve(respond(request.signal));
+    };
+    return { fetch, deletes, otherRequestsAfterDelete: () => otherRequestsAfterDelete };
+  }
+
+  it("removes its registration once, with the registration credential", async () => {
+    const script = deregistrationFetch(() => jsonResponse({ ok: true }));
+    const log = recordingLogger();
+    const lifecycle = await createAgentServiceRegistrationLifecycle(
+      lifecycleOptions(script.fetch, { logger: log.logger }),
+    );
+
+    await Promise.all([lifecycle.deregister(), lifecycle.deregister()]);
+    await lifecycle.heartbeat();
+
+    assertEquals(script.deletes, [{
+      url: `https://api.example.com/agent-runtimes/push-services/${serviceResponse.service.id}`,
+      authorization: "Bearer token-1",
+      contentType: null,
+    }]);
+    assertEquals(
+      script.otherRequestsAfterDelete(),
+      0,
+      "a deregistered lifecycle must stay stopped",
+    );
+    assertEquals(log.warnings, []);
+  });
+
+  it("treats a registration the control plane no longer knows as removed", async () => {
+    const script = deregistrationFetch(() => jsonResponse({ error: "not found" }, 404));
+    const log = recordingLogger();
+    const lifecycle = await createAgentServiceRegistrationLifecycle(
+      lifecycleOptions(script.fetch, { logger: log.logger }),
+    );
+
+    await lifecycle.deregister();
+
+    assertEquals(script.deletes.length, 1);
+    assertEquals(log.warnings, []);
+  });
+
+  for (
+    const [name, respond] of [
+      ["a control plane without the route", () => jsonResponse({ error: "no route" }, 405)],
+      ["a drained service that keeps its registration", () => jsonResponse({ error: "kept" }, 409)],
+      ["a control plane error", () => jsonResponse({ error: "boom" }, 500)],
+      ["a dropped connection", () => Promise.reject(new TypeError("connection reset"))],
+    ] as const
+  ) {
+    it(`finishes shutdown after ${name}, without retrying`, async () => {
+      const script = deregistrationFetch(respond);
+      const log = recordingLogger();
+      const lifecycle = await createAgentServiceRegistrationLifecycle(
+        lifecycleOptions(script.fetch, { logger: log.logger }),
+      );
+
+      await lifecycle.deregister();
+
+      assertEquals(script.deletes.length, 1);
+      assertEquals(
+        log.warnings.map((entry) => entry.message),
+        ["Agent service deregistration failed"],
+      );
+      assertEquals(log.errors, []);
+    });
+  }
+
+  it("gives up on a control plane that never answers, in bounded time", async () => {
+    using time = new FakeTime();
+    const script = deregistrationFetch((signal) =>
+      abortAwareDelayedJsonResponse({ ok: true }, 600_000, signal)
+    );
+    const log = recordingLogger();
+    const lifecycle = await createAgentServiceRegistrationLifecycle(
+      lifecycleOptions(script.fetch, { logger: log.logger }),
+    );
+
+    let settled = false;
+    const deregistration = lifecycle.deregister().then(() => {
+      settled = true;
+    });
+    await time.tickAsync(2_900);
+    assertEquals(settled, false, "the attempt gets its full allowance");
+    await time.tickAsync(200);
+    await deregistration;
+
+    assertEquals(
+      log.warnings.map((entry) => entry.message),
+      ["Agent service deregistration failed"],
     );
   });
 });
