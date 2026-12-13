@@ -495,6 +495,114 @@ describe("StatOperations", () => {
       }
     });
 
+    it("answers unknown paths from an authoritative published listing without remote lookups", async () => {
+      let searches = 0;
+      let listings = 0;
+      let cacheReads = 0;
+      class CountingFileCache extends FileCache {
+        override getAsync<T>(key: string): Promise<T | undefined> {
+          cacheReads++;
+          return super.getAsync<T>(key);
+        }
+      }
+      const files = [
+        makeFile("pages/index.tsx"),
+        makeFile("pages/about.mdx"),
+        makeFile("notes/readme.txt", { updated_at: "2025-01-01T00:00:00Z" }),
+        makeFile("notes/readme.json", { updated_at: "2025-02-01T00:00:00Z" }),
+      ];
+      const statOps = new StatOperations(
+        createMockClient({
+          listPublishedFiles: () => {
+            listings++;
+            return Promise.resolve([...files]);
+          },
+          searchFiles: () => {
+            searches++;
+            return Promise.resolve([]);
+          },
+        }),
+        new CountingFileCache({ enabled: true, ttl: 60 * 60_000, maxSize: 100 }),
+        new PathNormalizer(),
+        createReleaseProviderWithLateFile(files),
+      );
+      assertEquals(await statOps.resolveFile("pages/index"), "pages/index.tsx");
+      searches = 0;
+      listings = 0;
+      cacheReads = 0;
+
+      // A vulnerability scanner probing one site sends paths no release holds.
+      for (const probe of ["adminer.php", "go.mod", "debug/pprof", "api-docs", "openapi.json"]) {
+        assertEquals(await statOps.resolveFile(probe), null, probe);
+        assertEquals(await statOps.resolveFile(`pages/${probe}`), null, `pages/${probe}`);
+      }
+      assertEquals(await statOps.resolveFile("about"), "pages/about.mdx");
+      // The API search matches `notes/readme.*` and lists the newest first.
+      assertEquals(await statOps.resolveFile("notes/readme"), "notes/readme.json");
+
+      assertEquals(searches, 0, "an authoritative listing needs no API search");
+      assertEquals(cacheReads, 0, "an authoritative listing needs no persistent cache read");
+      assertEquals(listings, 0);
+    });
+
+    it("renews lapsed authority with one listing instead of searching each unknown path", async () => {
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        let searches = 0;
+        let listings = 0;
+        const files = [makeFile("pages/index.tsx")];
+        const statOps = createStatOps(
+          createMockClient({
+            listPublishedFiles: () => {
+              listings++;
+              return Promise.resolve([...files]);
+            },
+            searchFiles: () => {
+              searches++;
+              return Promise.resolve([]);
+            },
+          }),
+          new PathNormalizer(),
+          createReleaseProviderWithLateFile(files),
+          60 * 60_000,
+        );
+        assertEquals(await statOps.resolveFile("pages/index"), "pages/index.tsx");
+        now += 5 * 60_000 + 1;
+
+        const probes = ["adminer.php", "go.mod", "debug/pprof", "api-docs"];
+        assertEquals(
+          await Promise.all(probes.map((probe) => statOps.resolveFile(probe))),
+          [null, null, null, null],
+        );
+        assertEquals(listings, 1, "concurrent misses share one verified listing refresh");
+        assertEquals(searches, 0);
+        assertEquals(statOps.isIndexAuthoritative(), true);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("keeps the API search for branch contexts", async () => {
+      let searches = 0;
+      const files = [makeFile("pages/index.tsx")];
+      const statOps = createStatOps(
+        createMockClient({
+          listAllFiles: () => Promise.resolve([...files]),
+          searchFiles: () => {
+            searches++;
+            return Promise.resolve([]);
+          },
+        }),
+        new PathNormalizer(),
+        createBranchContextWithFiles(files),
+      );
+      assertEquals(await statOps.resolveFile("pages/index"), "pages/index.tsx");
+      assertEquals(await statOps.resolveFile("adminer.php"), null);
+      assertEquals(searches > 0, true, "branch listings are not published absence authority");
+    });
+
     it("drops cached not-found resolutions when a refresh finds new files", async () => {
       const originalNow = Date.now;
       let now = originalNow();
