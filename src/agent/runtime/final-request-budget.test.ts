@@ -656,6 +656,44 @@ describe("final model request budget", () => {
     assertEquals(model.callCount, 0);
   });
 
+  it("gives a model the output table does not list its served output limit", async () => {
+    // veryfront-issue-inbox#5440: a served model missing from the static table
+    // (e.g. a new Claude 5 id) took the 4,096-token fallback and cut replies short.
+    __setVeryfrontCloudCatalogForTests({
+      models: [{
+        id: "new-model",
+        modelId: "acme/new-model",
+        provider: "acme",
+        surface: "openai",
+        aliases: [],
+        operations: ["chat-completions"],
+        capabilities: { limit: { output: 128_000 } },
+      }],
+    });
+    const model = scriptedModel([{ text: "acknowledged" }], {
+      modelId: "veryfront-cloud/acme/new-model",
+      only: "generate",
+    });
+    registerVeryfrontCloudModelFacts(model, () => ({
+      catalogScopeKey: "test-scope" as ReturnType<
+        typeof import("#veryfront/provider/veryfront-cloud/catalog-client.ts").veryfrontCloudCatalogScopeKey
+      >,
+      provider: "acme",
+      surface: "openai",
+      native: true,
+      transportPlan: { transport: "chat-completions", pinned: true },
+    }));
+    const runtime = new AgentRuntime("served-output-agent", {
+      model: model.modelId,
+      system: "Follow the user's request",
+      maxSteps: 1,
+      skills: false,
+      tools: {},
+    }, { resolveModelRuntime: () => model });
+    await runtime.generate("Write a long reply");
+    assertEquals(model.calls[0]?.maxOutputTokens, 128_000);
+  });
+
   it("caps implicit output to the served deployment and keeps the user request", async () => {
     __setVeryfrontCloudCatalogForTests({
       models: [{

@@ -1535,11 +1535,18 @@ function resolvePersistedControls(
   return effective;
 }
 
+const CLAUDE_5_MODEL_ID = /claude-(?:opus|sonnet|haiku|fable|mythos)-5(?:-|$)/i;
+
 function getAnthropicModelMaxOutputTokens(modelId: string | undefined): {
   maxOutputTokens: number;
   isKnownModel: boolean;
 } {
-  if (!modelId) return { maxOutputTokens: 4096, isKnownModel: false };
+  if (!modelId) return { maxOutputTokens: 32_000, isKnownModel: false };
+  // Every Claude 5 model (Opus, Sonnet, Haiku, Fable, Mythos) documents 128K max output:
+  // https://platform.claude.com/docs/en/about-claude/models/overview
+  if (regexpTest(CLAUDE_5_MODEL_ID, modelId)) {
+    return { maxOutputTokens: 128_000, isKnownModel: true };
+  }
   if (
     stringIncludes(modelId, "claude-opus-4-8") ||
     stringIncludes(modelId, "claude-opus-4-7") ||
@@ -1569,7 +1576,9 @@ function getAnthropicModelMaxOutputTokens(modelId: string | undefined): {
   if (stringIncludes(modelId, "claude-3-haiku")) {
     return { maxOutputTokens: 4096, isKnownModel: true };
   }
-  return { maxOutputTokens: 4096, isKnownModel: false };
+  // Unlisted id: 32K fits every current Claude model's documented ceiling (Opus 4/4.1
+  // are the lowest at 32K), where 4K would cut long replies. It is not a cap.
+  return { maxOutputTokens: 32_000, isKnownModel: false };
 }
 
 function resolveAnthropicNeutralThinkingBudget(
