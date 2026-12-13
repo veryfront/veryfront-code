@@ -780,7 +780,7 @@ export async function createControlPlaneRegistrationLifecycle(
       logger: context.infrastructure.logger,
     });
     return {
-      stop: () => lifecycle.stop(),
+      stop: () => lifecycle.deregister(),
     };
   } catch (error) {
     if (config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "enabled") {

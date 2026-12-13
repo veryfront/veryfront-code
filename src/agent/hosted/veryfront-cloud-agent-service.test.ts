@@ -1725,7 +1725,13 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
       globalThis.fetch = originalFetch;
     }
 
-    assertEquals(calls.length, 1);
+    // Registration, then the deregistration that stopping the server sends.
+    assertEquals(calls.length, 2);
+    assertEquals(
+      calls[1]?.url,
+      "https://api.example.com/agent-runtimes/push-services/22222222-2222-4222-a222-222222222222",
+    );
+    assertEquals(calls[1]?.init?.method, "DELETE");
     assertEquals(calls[0]?.url, "https://api.example.com/agent-runtimes/push-services");
     assertEquals(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer token-1");
     assertEquals(JSON.parse(String(calls[0]?.init?.body)).scope_kind, "project");
