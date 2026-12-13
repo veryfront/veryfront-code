@@ -990,7 +990,21 @@ const trustedVirtualFilesystemIds = new IntrinsicWeakMap<object, number>();
 let nextTrustedVirtualFilesystemId = 1;
 
 // Register caches for monitoring
+/**
+ * The defaults object handed to a hosted project that has no config file,
+ * one per config cache identity.
+ *
+ * Whether a config file exists is still decided by reading the source on
+ * every load. This only keeps the resulting defaults object stable, because
+ * callers key their own caches on the config object they were given and a
+ * fresh object per request made each of those caches miss.
+ */
+const hostedDefaultConfigByProject = new LRUCache<string, VeryfrontConfig>({
+  maxEntries: DEFAULT_CONFIG_CACHE_MAX_ENTRIES,
+  estimateSizeOf: () => 1,
+});
 registerLRUCache("config-cache", configCacheByProject);
+registerLRUCache("config-hosted-defaults-cache", hostedDefaultConfigByProject);
 registerLRUCache("config-failure-cache", hostedConfigFailureCacheByProject);
 
 let cacheRevision = 0;
@@ -9282,9 +9296,18 @@ function getConfigInternal(
               duration: `${(performance.now() - getConfigStartTime).toFixed(2)}ms`,
             });
             throwIfHostedConfigAborted(hosted.signal);
+            const sharedDefaults = usePersistentCache && cacheRevision === revisionAtStart
+              ? hostedDefaultConfigByProject.get(effectiveCacheKey)
+              : undefined;
+            if (sharedDefaults) {
+              return createConfigLoadResult(sharedDefaults, defaultConfigProvenance());
+            }
             const config = deepFreezeHostedConfig(
               createFreshDefaults() as VeryfrontConfig,
             );
+            if (usePersistentCache && cacheRevision === revisionAtStart) {
+              hostedDefaultConfigByProject.set(effectiveCacheKey, config);
+            }
             return createConfigLoadResult(config, defaultConfigProvenance());
           } finally {
             sourceReadLease.release();
@@ -9563,6 +9586,7 @@ export function clearConfigCache(): void {
   configCacheByProject.clear();
   mapClear(bunProjectConfigTrackingOwnerCounts);
   hostedConfigFailureCacheByProject.clear();
+  hostedDefaultConfigByProject.clear();
   clearBunProjectConfigModuleTracking();
   cacheRevision++;
 }

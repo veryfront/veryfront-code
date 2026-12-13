@@ -8596,6 +8596,64 @@ export default config as const;
       }, TypeError);
     });
 
+    it("gives a hosted project without a config file one defaults object across loads", async () => {
+      clearConfigCache();
+      const adapter = setup();
+      const sourceContext = {
+        productionMode: true,
+        environmentName: "Production",
+        releaseId: "release-1",
+      } as const;
+      const preparedContext = await prepareDeclarativeConfigContext({
+        environmentName: "Production",
+        environment: {},
+      });
+      let sourceReads = 0;
+      Object.assign(adapter.fs, {
+        getUnderlyingAdapter: () => adapter.fs,
+        isMultiProjectMode: () => true,
+        isVeryfrontAdapter: () => true,
+        exists: async () => false,
+        readFile: async (path: string) => {
+          sourceReads += 1;
+          throw configCandidateNotFound(path);
+        },
+      });
+      const load = (cacheKey: string) =>
+        runWithRequestContext(
+          {
+            projectSlug: "demo",
+            projectId: cacheKey,
+            token: "token",
+            productionMode: true,
+            environmentName: sourceContext.environmentName,
+            releaseId: sourceContext.releaseId,
+          },
+          () =>
+            getHostedConfig("/hosted-no-config", adapter, {
+              cacheKey,
+              sourceContext,
+              preparedContext,
+            }),
+        );
+
+      const first = await load("project-no-config");
+      const readsAfterFirst = sourceReads;
+      const second = await load("project-no-config");
+      const otherProject = await load("project-no-config-other");
+
+      assertEquals(first.title, "Veryfront App");
+      assert(first === second, "expected one defaults object per project");
+      assert(first !== otherProject, "defaults must not be shared across projects");
+      assert(Object.isFrozen(first));
+      // The absence of a config file is still decided by reading the source.
+      assert(sourceReads > readsAfterFirst);
+
+      clearConfigCache();
+      const afterClear = await load("project-no-config");
+      assert(afterClear !== first, "clearing the config cache must drop the defaults object");
+    });
+
     it("keeps hosted loader state and immutable results independent of poisoned primordials", async () => {
       const adapter = setup();
       const sourceContext = {
