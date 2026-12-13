@@ -1672,7 +1672,7 @@ describe("agent/agent-service-registration deregistration", () => {
       }
       const headers = new Headers(request.headers ?? {});
       deletes.push({
-        url: input.toString(),
+        url: input instanceof Request ? input.url : new URL(input).href,
         authorization: headers.get("Authorization"),
         contentType: headers.get("Content-Type"),
       });
