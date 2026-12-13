@@ -5,6 +5,7 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import {
   buildModelCallContextRequest,
+  readModelCallToolChoice,
   resolveModelCallProvider,
   snapshotModelCallAssistantProviderMetadata,
   snapshotModelCallProviderOptions,
@@ -231,15 +232,16 @@ export function createEphemeralHostedExecutorModelBroker(
 }
 
 /**
- * Exact capture records no tool choice, so a captured call drops it: the
- * provider then receives the request the capture records, and a forced
- * knowledge search falls back to the model's own choice.
+ * Exact capture records only a tool choice that names one tool, so a captured
+ * call drops any other kind: the provider then receives the request the
+ * capture records.
  */
 function withoutUncapturedToolChoice<T extends { toolChoice?: unknown }>(
   options: T,
   captureEnabled: boolean,
 ): T {
   if (!captureEnabled || options.toolChoice === undefined) return options;
+  if (readModelCallToolChoice(options.toolChoice) !== undefined) return options;
   const { toolChoice: _uncaptured, ...captured } = options;
   return captured as T;
 }
@@ -382,8 +384,8 @@ async function acknowledgePersistence<T>(
 /**
  * Match the existing durable projection: neutral messages/tools/controls and
  * validated system cache metadata. Exact capture retains assistant replay
- * metadata and complete native provider options; legacy observations omit them. The request uses the ModelCallRequest
- * subset; toolChoice and userId are not durable event fields.
+ * metadata, complete native provider options and a named tool choice; legacy observations omit them. The request uses
+ * the ModelCallRequest subset; userId is not a durable event field.
  * Provider-result assistant content cannot be represented by that contract and
  * refuses hosted dispatch. The broker's local call sequence is not a new
  * durable event field.

@@ -85,12 +85,20 @@ export type ModelCallRequestProviderOptions = Readonly<
 >;
 
 /** Generation controls that materially affect one model call. */
+/** Provider-neutral tool choice that names one tool. */
+export interface ModelCallToolChoice {
+  type: "tool";
+  toolName: string;
+}
+
 export interface ModelCallRequest {
   /** Exact native JSON options, including buckets not selected by the provider. */
   providerOptions?: ModelCallRequestProviderOptions;
   maxOutputTokens?: number;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Forces one named tool; exact capture records it, other tool choices are refused. */
+  toolChoice?: ModelCallToolChoice;
   topP?: number;
   topK?: number;
   stopSequences?: string[];

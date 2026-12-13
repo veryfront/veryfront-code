@@ -30,7 +30,7 @@ import {
 } from "#veryfront/provider/runtime-loader.ts";
 import { runWithMandatoryRunEventSink } from "./run-event-sink-context.ts";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
-import { generateText, mayCaptureModelCallsExactly, streamText } from "./runtime-bridge.ts";
+import { generateText, streamText } from "./runtime-bridge.ts";
 import {
   bindRuntimeObservationWriterCapability,
   createRuntimeObservationWriterCapability,
@@ -1472,26 +1472,57 @@ describe("runtime-bridge", () => {
     }
   });
 
-  it("reports exact capture only for a Veryfront Cloud model under a bound writer", async () => {
-    const sink: AgentRunEventSink = () => undefined;
+  it("records a named tool choice in exact capture and dispatches it", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const toolChoice = { type: "tool", toolName: "lookup" };
+    const recorded: unknown[] = [];
+    const dispatched: unknown[] = [];
+    const sink: AgentRunEventSink = (event) => {
+      assertModelCallContextEvent(event);
+      recorded.push(event.request?.toolChoice);
+      return {
+        eventId: "9007199254740993",
+        projectId,
+        runId: canonicalRunId,
+        modelCallId: event.modelCallId ?? "33333333-3333-4333-8333-333333333333",
+      };
+    };
     bindTestRuntimeObservationWriter({
       sink,
       runId: "33333333-3333-4333-8333-333333333333",
-      canonicalRunId: "22222222-2222-4222-8222-222222222222",
-      projectId: "11111111-1111-4111-8111-111111111111",
+      canonicalRunId,
+      projectId,
     });
-    const dispatch = async () => ({ content: [], finishReason: "stop" as const, usage: {} });
-    const directModel = createGenerateModel("openai", "openai/gpt-test", dispatch);
-    const cloudModel = registerVeryfrontCloudTestModel(
-      createGenerateModel("veryfront-cloud", "veryfront-cloud/openai/gpt-test", dispatch),
-    );
+    const model = registerVeryfrontCloudTestModel({
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+      specificationVersion: "v3",
+      doGenerate: (options) => {
+        dispatched.push(options.toolChoice);
+        return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
+      },
+      doStream: () => Promise.reject(new Error("unused doStream")),
+    });
+    const call = (choice: unknown) =>
+      runWithMandatoryRunEventSink(sink, () =>
+        generateText({
+          model,
+          messages: [{ role: "user", content: "Hello" }],
+          tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+          toolChoice: choice,
+        }));
 
-    assertEquals(mayCaptureModelCallsExactly(cloudModel), false);
-    await runWithMandatoryRunEventSink(sink, () => {
-      assertEquals(mayCaptureModelCallsExactly(directModel), false);
-      assertEquals(mayCaptureModelCallsExactly(cloudModel), true);
-      return Promise.resolve();
-    });
+    await call(toolChoice);
+    assertEquals(recorded, [toolChoice]);
+    assertEquals(dispatched, [toolChoice]);
+
+    await assertRejects(
+      () => call("required"),
+      DurableRunEventPersistenceError,
+      "Exact model call capture does not support these provider controls: toolChoice",
+    );
+    assertEquals(dispatched.length, 1);
   });
 
   it("refuses exact capture when system provider options are not represented", async () => {

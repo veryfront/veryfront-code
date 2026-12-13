@@ -367,7 +367,7 @@ describe("hosted executor model dispatch", () => {
     }
   });
 
-  it("drops a tool choice exact capture cannot record and keeps it before activation", async () => {
+  it("keeps a named tool choice with and without exact capture", async () => {
     const toolChoice = { type: "tool", toolName: "veryfront__search_knowledge" };
     const dispatchedToolChoice = async (exact: boolean, mode: "generate" | "stream") => {
       let dispatched: unknown = "not dispatched";
@@ -395,7 +395,7 @@ describe("hosted executor model dispatch", () => {
     };
 
     for (const mode of ["generate", "stream"] as const) {
-      assertEquals(await dispatchedToolChoice(true, mode), undefined);
+      assertEquals(await dispatchedToolChoice(true, mode), toolChoice);
       assertEquals(await dispatchedToolChoice(false, mode), toolChoice);
     }
   });

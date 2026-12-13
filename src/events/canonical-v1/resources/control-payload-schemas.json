@@ -1786,6 +1786,24 @@
         },
         "parallelToolCalls": {
           "type": "boolean"
+        },
+        "toolChoice": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tool"
+            },
+            "toolName": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "type",
+            "toolName"
+          ],
+          "additionalProperties": false,
+          "description": "Forces the model to call this one named tool."
         }
       },
       "additionalProperties": false

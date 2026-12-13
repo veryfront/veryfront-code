@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "6d4ecb19c5ed9144e80db32a95e1de53eb7c2deddfa5514427b7b7adc1d70ce0",
-    "openapi.target.json": "a9e5ea2f963c6e55058d17f97a397282e7bca5bda14c44d3115bfb48b424ed54",
+    "runs-api.generated.ts": "184453c55d13062e32b4448f902caf377c29d9426de1ef3232dfe2c46abcf0ee",
+    "openapi.target.json": "f1e91251eac372fb27472d089a358f3e3747240c58719191a09e4fccd5ffaee0",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -77,5 +77,15 @@
     "sourceSha256": "e903168b367c4113dc0bd353f488b5f74ad02b7ed2f8ab38614580aa578b9ec7",
     "change": "Input request responder rules take approvers named in a gated tool's code: up to 20 of {type: user, user_id (UUID)}, {type: role, role} or {type: list, name}. Only they decide the request, and responder_rules.approvers_from is code. An input request names those approvers in approvers.",
     "generatedBy": "the source's InputRequestApprover and InputRequestNamedApprover schemas, the approvers property of CreateInputRequestResponderRules, InputRequestResponderRules and InputRequest, and approvers_from of InputRequestResponderRules, applied to this maintained document; the four matching type blocks from the source's runs-api.types.ts (renderRunsTargetArtifacts); deno task contracts:runs:fixtures"
+  },
+  "namedToolChoiceCapture": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "3ec7e1d30ca37779bba88e851d693aa5a5ef7cfd",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "6f9cda49d6d711f7c9f6ac4310d901879c32926bc2c0853e116e27b3707d3bd1",
+    "canonicalSourcePath": "src/usecases/runs/contract/canonical-v1-resources/control-payload-schemas.json",
+    "canonicalSourceSha256": "9126f6be7dc7879e53ce030e074c9b371890e3005be71597989317c96ca81932",
+    "change": "Exact model call requests optionally record toolChoice {type: tool, toolName}: the call forced the model to call that one tool. No other tool choice form is recorded.",
+    "generatedBy": "the toolChoice property applied to the four model call request schemas of this maintained document; the four matching type blocks from veryfront-api renderRunsTargetArtifacts output; canonical control resource copied from the recorded source; deno task contracts:runs:fixtures"
   }
 }

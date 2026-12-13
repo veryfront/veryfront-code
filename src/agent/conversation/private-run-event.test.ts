@@ -392,6 +392,35 @@ it("private model request validates parallel tool control strictly", () => {
   );
 });
 
+it("private model request accepts only a named tool choice", () => {
+  const event = { type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED", messages: [] };
+  assertEquals(
+    isPrivateConversationRunEvent({
+      ...event,
+      request: { toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" } },
+    }),
+    true,
+  );
+  for (
+    const value of [
+      "required",
+      "auto",
+      null,
+      {},
+      { type: "tool" },
+      { type: "tool", toolName: "" },
+      { type: "tool", toolName: 1 },
+      { type: "tool", toolName: "lookup", extra: true },
+      { type: "function", toolName: "lookup" },
+    ]
+  ) {
+    assertEquals(
+      isPrivateConversationRunEvent({ ...event, request: { toolChoice: value } }),
+      false,
+    );
+  }
+});
+
 it("validates complete native provider records as bounded JSON objects", () => {
   const event = {
     type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
