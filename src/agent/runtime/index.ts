@@ -5962,6 +5962,11 @@ export class AgentRuntime {
     // A pause can precede startup preparation; checkpoint existence is not completion.
     let startupSkillLoaded = checkpoint?.startupSkillLoaded === true ||
       this.config.bootstrapSkill === undefined || skillState.hasSubmittedFormInput;
+    // Whether the user turn's first model call is still to come. Startup skill
+    // loading does not make it, so a pause after loading keeps it pending.
+    let searchFirstPending = checkpoint === undefined
+      ? startsUserTurn(currentMessages)
+      : checkpoint.searchFirstPending === true;
 
     const captureRecoveryContinuation = (nextStep: number): AgentPauseCheckpoint =>
       parseAgentPauseCheckpoint({
@@ -5975,6 +5980,7 @@ export class AgentRuntime {
         ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
         recoveredEmptyResponse,
         startupSkillLoaded,
+        ...(searchFirstPending ? { searchFirstPending } : {}),
         recoveredInterruptedLocalToolBatch,
         hasSubmittedFormInput: skillState.hasSubmittedFormInput,
         activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
@@ -6077,7 +6083,6 @@ export class AgentRuntime {
       owesResumeToolCall: !resumeToolCallExecuted && this.#resumeToolCall !== undefined,
     });
     if (runStepBudgetUsed) finalFinishReason = RUN_STEP_BUDGET_FINISH_REASON;
-    const searchFirstTurn = startsUserTurn(currentMessages);
     for (
       let step = startStep;
       !completedWithinStepBudget && step < stepLimit;
@@ -6592,6 +6597,8 @@ export class AgentRuntime {
       );
       const streamLifecycleMode = resolveStreamLifecycleModeFromEnv();
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
+      const firstCallOfUserTurn = searchFirstPending;
+      searchFirstPending = false;
       const streamSource = createRuntimeStreamSource((streamSignal) =>
         streamTextForObservedAgentRuntime({
           model: streamModel,
@@ -6603,7 +6610,7 @@ export class AgentRuntime {
           ...(temperature === undefined ? {} : { temperature }),
           ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
             model: streamModel,
-            firstCallOfUserTurn: searchFirstTurn && step === startStep,
+            firstCallOfUserTurn,
             hasNextStep: step + 1 < maxSteps,
           }),
           ...(this.config.parallelToolCalls === undefined

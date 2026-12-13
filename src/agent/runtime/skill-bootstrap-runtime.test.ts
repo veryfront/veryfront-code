@@ -809,13 +809,19 @@ describe("startup skill and tool bootstrap", () => {
       return { text: "Ready" };
     }], { only: "stream" });
     const { AgentRuntime } = await import("./index.ts");
+    const searchKnowledge = createAgentKnowledgeTool({ system: "", knowledge: true });
+    if (searchKnowledge === undefined) throw new Error("expected a knowledge tool");
     const config = {
       system: "Help",
       model: model.modelId,
       bootstrapSkill: "held-plan",
       skills: ["held-plan"],
-      tools: { load_skill: markTrustedHostToolProvenance(createLoadSkillTool()) },
-      maxSteps: 1,
+      knowledge: true,
+      tools: {
+        load_skill: markTrustedHostToolProvenance(createLoadSkillTool()),
+        veryfront__search_knowledge: searchKnowledge,
+      },
+      maxSteps: 3,
       resolveModelTransport: () => ({ model }),
       onToolResult: () => {
         reads += 1;
@@ -844,11 +850,17 @@ describe("startup skill and tool bootstrap", () => {
       assertEquals(model.callCount, 0);
       assertEquals(reads, 1);
       assertEquals((saved as { startupSkillLoaded?: boolean }).startupSkillLoaded, true);
+      assertEquals((saved as { searchFirstPending?: boolean }).searchFirstPending, true);
       const resumed = new AgentRuntime("bootstrap-held", config, {
         manualPause: { load: async () => saved, acknowledge: async () => false },
       });
       assertStringIncludes(await new Response(await resumed.stream(messages)).text(), "Ready");
       assertEquals(model.callCount, 1);
+      // The resumed first model call still has to search the knowledge first.
+      assertEquals(model.calls[0]?.toolChoice, {
+        type: "tool",
+        toolName: "veryfront__search_knowledge",
+      });
       assertEquals(reads, 1);
     } finally {
       skillRegistryInternal.clearAll();

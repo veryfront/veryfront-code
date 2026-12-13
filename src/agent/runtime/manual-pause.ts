@@ -30,6 +30,8 @@ export interface AgentPauseCheckpoint {
   finishReason?: string;
   recoveredEmptyResponse: boolean;
   startupSkillLoaded?: boolean;
+  /** The user turn's first model call has not run yet (search-first still applies). */
+  searchFirstPending?: boolean;
   recoveredInterruptedLocalToolBatch: boolean;
   resumeToolCallExecuted?: boolean;
   agentWriteFinalResponseToolGuardEnabled?: boolean;
@@ -100,6 +102,7 @@ export const getAgentPauseCheckpointSchema = defineSchema((v) =>
     finishReason: v.string().optional(),
     recoveredEmptyResponse: v.boolean(),
     startupSkillLoaded: v.boolean().optional(),
+    searchFirstPending: v.boolean().optional(),
     recoveredInterruptedLocalToolBatch: v.boolean(),
     resumeToolCallExecuted: v.boolean().optional(),
     agentWriteFinalResponseToolGuardEnabled: v.boolean().optional(),
