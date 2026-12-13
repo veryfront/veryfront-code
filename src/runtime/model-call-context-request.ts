@@ -1381,6 +1381,7 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
   const responseFormat = snapshotResponseFormat(options.responseFormat);
   const hasResponseFormat = options.responseFormat !== undefined;
   const protocol = resolveModelCallProtocol(model);
+  const namedToolChoice = readModelCallToolChoice(options.toolChoice);
   const neutralOptions = {
     ...options,
     prompt: snapshotModelCallInput("prompt", options.prompt),
@@ -1394,6 +1395,8 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
     ...(options.reasoning === undefined
       ? {}
       : { reasoning: snapshotNeutralReasoning(options.reasoning) }),
+    // The recorded and the dispatched choice must be the same owned copy.
+    ...(namedToolChoice === undefined ? {} : { toolChoice: namedToolChoice }),
   };
   if (exactCapture && options.providerOptions !== undefined) {
     return {

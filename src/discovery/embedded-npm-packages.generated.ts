@@ -637,7 +637,7 @@ export const EMBEDDED_NPM_PACKAGES: Readonly<Record<string, readonly string[]>> 
   "yaml": ["2.9.0"],
   "yargs": ["17.7.3"],
   "yargs-parser": ["21.1.1"],
-  "zod": ["4.6.7"],
+  "zod": ["4.3.6", "4.6.7"],
   "zwitch": ["2.0.4"],
 };
 
@@ -959,7 +959,7 @@ export const EMBEDDED_NPM_CONSTRAINTS: Readonly<Record<string, readonly string[]
   "vfile": ["6.0.3"],
   "ws": ["8.23.0"],
   "yaml": ["2.9.0"],
-  "zod": ["4.6.7"],
+  "zod": ["4.3.6", "4.6.7"],
 };
 
 /** The same, for the PROXY binary. */

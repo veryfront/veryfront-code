@@ -1478,9 +1478,11 @@ describe("runtime-bridge", () => {
     const toolChoice = { type: "tool", toolName: "lookup" };
     const recorded: unknown[] = [];
     const dispatched: unknown[] = [];
+    let mutatingSink: (() => void) | undefined;
     const sink: AgentRunEventSink = (event) => {
       assertModelCallContextEvent(event);
       recorded.push(event.request?.toolChoice);
+      mutatingSink?.();
       return {
         eventId: "9007199254740993",
         projectId,
@@ -1517,12 +1519,23 @@ describe("runtime-bridge", () => {
     assertEquals(recorded, [toolChoice]);
     assertEquals(dispatched, [toolChoice]);
 
+    // A caller that changes its choice while the capture persists does not
+    // change the request already recorded or the one dispatched.
+    const mutable = { type: "tool", toolName: "lookup" };
+    mutatingSink = () => {
+      mutable.toolName = "changed";
+    };
+    await call(mutable);
+    mutatingSink = undefined;
+    assertEquals(recorded, [toolChoice, toolChoice]);
+    assertEquals(dispatched, [toolChoice, toolChoice]);
+
     await assertRejects(
       () => call("required"),
       DurableRunEventPersistenceError,
       "Exact model call capture does not support these provider controls: toolChoice",
     );
-    assertEquals(dispatched.length, 1);
+    assertEquals(dispatched.length, 2);
   });
 
   it("refuses exact capture when system provider options are not represented", async () => {
