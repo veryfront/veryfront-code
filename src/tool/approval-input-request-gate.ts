@@ -485,11 +485,11 @@ class ApproversRefused extends Error {
 function approverRefusal(body: unknown): string | undefined {
   if (body === null || typeof body !== "object") return undefined;
   const { slug, code, detail } = body as { slug?: unknown; code?: unknown; detail?: unknown };
-  const key = typeof slug === "string" && objectHasOwn(APPROVER_REFUSALS, slug)
-    ? slug
-    : typeof code === "string" && objectHasOwn(APPROVER_REFUSAL_CODES, code)
-    ? APPROVER_REFUSAL_CODES[code]!
-    : undefined;
+  let key: string | undefined;
+  if (typeof slug === "string" && objectHasOwn(APPROVER_REFUSALS, slug)) key = slug;
+  else if (typeof code === "string" && objectHasOwn(APPROVER_REFUSAL_CODES, code)) {
+    key = APPROVER_REFUSAL_CODES[code];
+  }
   if (key === undefined) return undefined;
   return typeof detail === "string" && detail.trim() ? detail.trim() : APPROVER_REFUSALS[key];
 }
