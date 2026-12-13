@@ -300,19 +300,6 @@ export function createInputRequestApprovalGate(
     const occurrence = dispatched && dispatched.toolCallId === request.toolCallId
       ? dispatched.occurrenceId
       : undefined;
-    // Keyed by tool name as well: a host that runs a second tool under the same call id (a create
-    // falling back to an update, say) asks for that tool's own approval. The canonical arguments are
-    // part of the key, so a call with other arguments never replays this call's request.
-    const argumentsHash = await computeHash(canonicalJson(request.input));
-    const callHash = await computeHash(
-      privateJsonStringify([
-        options.runId,
-        toolCallId,
-        request.toolName,
-        occurrence ?? null,
-        argumentsHash,
-      ])!,
-    );
     const approvers = request.policy.approvers;
     const rules: ResponderRules = {
       exclude_run_starters: true,
@@ -322,6 +309,21 @@ export function createInputRequestApprovalGate(
         : { required_capability: "project.approvals.decide" }),
       ...(request.policy.stepUpSeconds ? { step_up_seconds: request.policy.stepUpSeconds } : {}),
     };
+    // Keyed by tool name as well: a host that runs a second tool under the same call id (a create
+    // falling back to an update, say) asks for that tool's own approval. The canonical arguments are
+    // part of the key, so a call with other arguments never replays this call's request. So are the
+    // rules recovery compares: a wrapper whose inner gate names other approvers asks them anew.
+    const argumentsHash = await computeHash(canonicalJson(request.input));
+    const callHash = await computeHash(
+      privateJsonStringify([
+        options.runId,
+        toolCallId,
+        request.toolName,
+        occurrence ?? null,
+        argumentsHash,
+        canonicalJson(rules),
+      ])!,
+    );
     const summary = fillToolApprovalSummary(request.policy.summary, request.input);
     if (request.policy.summary !== undefined && summary === undefined) {
       // Never log the arguments: they can be private.

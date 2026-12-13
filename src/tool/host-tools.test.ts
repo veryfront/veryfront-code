@@ -12,6 +12,7 @@ import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.t
 import { tool } from "./factory.ts";
 import { role, user } from "./approval.ts";
 import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
+import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
 import { getRemoteToolProvenance } from "./remote-tool-provenance.ts";
@@ -875,6 +876,77 @@ describe("tool/host-tools", () => {
         assertEquals((result as { status?: string }).status, "not_approved");
         assertEquals(policies, []);
         assertEquals(executed, []);
+      });
+
+      it("opens a second input request when the inner gate names other approvers", async () => {
+        // A Runs API that answers a reused idempotency key with another body with 409, and approves
+        // every request it opens.
+        const opened = new Map<string, { body: string; resource: Record<string, unknown> }>();
+        const asked: unknown[] = [];
+        const fetch = (_input: RequestInfo | URL, init?: RequestInit) => {
+          if ((init?.method ?? "GET") !== "POST") {
+            const data = [...opened.values()].map((entry) => entry.resource);
+            return Promise.resolve(new Response(JSON.stringify({ data }), { status: 200 }));
+          }
+          const key = new Headers(init!.headers).get("Idempotency-Key")!;
+          const body = String(init!.body);
+          const known = opened.get(key);
+          if (known && known.body !== body) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ detail: "Idempotency key reused" }), { status: 409 }),
+            );
+          }
+          if (!known) {
+            const sent = JSON.parse(body);
+            asked.push(sent.responder_rules.approvers);
+            opened.set(key, {
+              body,
+              resource: {
+                input_request_id: `ir-${opened.size + 1}`,
+                tool_call_id: sent.tool_call_id,
+                tool_call: sent.tool_call,
+                responder_rules: sent.responder_rules,
+                metadata: sent.metadata ?? null,
+                status: "submitted",
+                created_at: new Date().toISOString(),
+                expires_at: sent.expires_at,
+                response: { values: { decision: "approve" }, actor: { type: "user", id: A } },
+              },
+            });
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify(opened.get(key)!.resource), { status: 201 }),
+          );
+        };
+        const gate = createInputRequestApprovalGate({
+          apiUrl: "http://api.test",
+          authToken: "maker-token",
+          runId: "run-1",
+          pollIntervalMs: 1,
+          fetch: fetch as typeof globalThis.fetch,
+        });
+        const executed: unknown[] = [];
+        const gated = gatedBy([user(B)], executed);
+        const { transfer } = createToolsFromHostDefinitions({
+          transfer: {
+            description: "Move money",
+            inputSchema: amountSchema,
+            approval: { approvers: [user(A)] },
+            execute(this: unknown, input: unknown, context?: ToolExecutionContext) {
+              return gated.execute.call(this, input as { amount: number }, context);
+            },
+          },
+        });
+        const result = await transfer!.execute({ amount: 5 }, {
+          toolCallId: "call-1",
+          requestToolApproval: gate,
+        });
+        assertEquals(result, { ok: true });
+        assertEquals(asked, [
+          [{ type: "user", user_id: A }],
+          [{ type: "user", user_id: B }],
+        ]);
+        assertEquals(executed, [{ amount: 5 }]);
       });
     });
 
