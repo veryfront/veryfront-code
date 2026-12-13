@@ -1500,7 +1500,7 @@ describe("runtime-bridge", () => {
       provider: "veryfront-cloud",
       modelId: "veryfront-cloud/openai/gpt-test",
       specificationVersion: "v3",
-      doGenerate: (options) => {
+      doGenerate: (options: ModelRuntimeCallOptions) => {
         dispatched.push(options.toolChoice);
         return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
       },
@@ -1531,7 +1531,7 @@ describe("runtime-bridge", () => {
     assertEquals(dispatched, [toolChoice, toolChoice]);
 
     await assertRejects(
-      () => call("required"),
+      async () => await call("required"),
       DurableRunEventPersistenceError,
       "Exact model call capture does not support these provider controls: toolChoice",
     );

@@ -1482,9 +1482,11 @@ describe("agent/ag-ui-handler", () => {
     const canonicalRunId = "22222222-2222-4222-8222-222222222222";
     const toolChoices: unknown[] = [];
     const captured: unknown[] = [];
-    const model = createKnowledgeSearchProbeModel(toolChoices);
-    model.provider = "veryfront-cloud";
-    model.modelId = "veryfront-cloud/openai/gpt-test";
+    const model: ModelRuntime<ModelRuntimeCallOptions> = {
+      ...createKnowledgeSearchProbeModel(toolChoices),
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+    };
     registerVeryfrontCloudModelFacts(model, () => ({
       provider: "openai",
       surface: "openai",
@@ -1492,7 +1494,10 @@ describe("agent/ag-ui-handler", () => {
       transportPlan: { transport: "chat-completions", pinned: true },
     }));
     const sink: AgentRunEventSink = (event) => {
-      if (event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || !("modelCallId" in event)) {
+      if (
+        event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || "kind" in event ||
+        event.modelCallId === undefined
+      ) {
         return undefined;
       }
       captured.push(event.request?.toolChoice);
