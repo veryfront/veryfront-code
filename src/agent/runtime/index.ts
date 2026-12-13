@@ -319,6 +319,7 @@ import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrati
 import {
   prepareAgentRuntimeStep,
   resolveStepToolChoice,
+  startsUserTurn,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
 import {
@@ -4872,6 +4873,7 @@ export class AgentRuntime {
         (hasToolReplacements && replacementsRetainingSkillLoader.get(toolReplacements) !== true) ||
         this.config.bootstrapSkill === undefined || skillState.hasSubmittedFormInput;
 
+      const searchFirstTurn = startsUserTurn(currentMessages);
       for (let step = 0; step < maxSteps; step++) {
         throwIfAborted(abortSignal);
         this.status = "thinking";
@@ -5099,6 +5101,7 @@ export class AgentRuntime {
             ...(temperature === undefined ? {} : { temperature }),
             ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
               model: languageModel,
+              firstCallOfUserTurn: searchFirstTurn && step === 0,
               hasNextStep: step + 1 < maxSteps,
             }),
             ...(this.config.parallelToolCalls === undefined
@@ -6074,6 +6077,7 @@ export class AgentRuntime {
       owesResumeToolCall: !resumeToolCallExecuted && this.#resumeToolCall !== undefined,
     });
     if (runStepBudgetUsed) finalFinishReason = RUN_STEP_BUDGET_FINISH_REASON;
+    const searchFirstTurn = startsUserTurn(currentMessages);
     for (
       let step = startStep;
       !completedWithinStepBudget && step < stepLimit;
@@ -6599,6 +6603,7 @@ export class AgentRuntime {
           ...(temperature === undefined ? {} : { temperature }),
           ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
             model: streamModel,
+            firstCallOfUserTurn: searchFirstTurn && step === startStep,
             hasNextStep: step + 1 < maxSteps,
           }),
           ...(this.config.parallelToolCalls === undefined

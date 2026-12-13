@@ -51,8 +51,7 @@ The step stays unforced, and the model decides, when:
 
 - the turn has only one step left, so the search would leave no step to answer;
 - the run exactly captures model calls, which records no tool choice (for
-  example API-started project runs and connected `veryfront dev`); the runtime
-  logs a warning;
+  example API-started project runs and connected `veryfront dev`);
 - the model rejects a forced tool: Anthropic models while thinking is on, and
   Kimi models. The request carries an unsupported-setting warning.
 

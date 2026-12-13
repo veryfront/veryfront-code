@@ -275,23 +275,29 @@ function getTrustedAllowedSkillIds(
 }
 
 /**
- * A knowledge agent searches before it answers: the first step of a user turn
- * (the last message is the user's, not a tool result or a runtime-written
- * recovery note) must call the trusted knowledge search tool, when the step
- * shows it and the agent did not opt out.
+ * A knowledge agent searches before it answers: the knowledge search tool the
+ * first model call of a user turn must call, when the step shows the agent's
+ * own search and the agent did not opt out. The execution loop decides which
+ * call is the first of the turn (see `resolveStepToolChoice`).
  */
 function resolveSearchFirstToolName(
   config: AgentConfig,
-  messages: readonly Message[],
   knowledgeToolName: string | undefined,
   visibleTools: readonly ToolDefinition[],
 ): string | undefined {
   if (knowledgeToolName === undefined || config.knowledgeSearchFirst === false) return undefined;
-  const last = messages[messages.length - 1];
-  if (last === undefined || !isGenuineUserTurnMessage(last)) return undefined;
   return somePrivateArray(visibleTools, (tool) => tool.name === knowledgeToolName)
     ? knowledgeToolName
     : undefined;
+}
+
+/**
+ * Whether an execution starts a user turn: its last message is the user's, not
+ * a tool result or a runtime-written recovery note.
+ */
+export function startsUserTurn(messages: readonly Message[]): boolean {
+  const last = messages[messages.length - 1];
+  return last !== undefined && isGenuineUserTurnMessage(last);
 }
 
 function reserveToolSlots(
@@ -590,7 +596,6 @@ export async function prepareAgentRuntimeStep(
     ...requiredToolNameField(
       resolveSearchFirstToolName(
         input.config,
-        input.messages,
         knowledgeToolName,
         toolExposurePlan.visible,
       ),
@@ -606,24 +611,25 @@ function requiredToolNameField(name: string | undefined): { requiredToolName?: s
 export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
 
 /**
- * The tool choice a step's model call carries: the step's required tool when
- * the request still sends it and another step can answer with its result.
- * Exact model call capture refuses a tool choice, so a call it captures
- * leaves the choice to the model, and says so in the log.
+ * The tool choice a model call carries: the step's required tool on the first
+ * model call of a user turn, when the request still sends it and another step
+ * can answer with its result. Startup skill loading before that call does not
+ * count; recovery notes and tool-result continuations come after it. Exact
+ * model call capture refuses a tool choice, so a call it captures leaves the
+ * choice to the model, and says so in the log.
  */
 export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
-  step: { model: ModelRuntime; hasNextStep: boolean },
+  step: { model: ModelRuntime; firstCallOfUserTurn: boolean; hasNextStep: boolean },
 ): { toolChoice?: RuntimeNamedToolChoice } {
   if (requiredToolName === undefined || runtimeTools === undefined) return {};
-  if (!ObjectHasOwn(runtimeTools, requiredToolName) || !step.hasNextStep) return {};
+  if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};
+  if (!ObjectHasOwn(runtimeTools, requiredToolName)) return {};
   if (mayCaptureModelCallsExactly(step.model)) {
     logger.warn(
       "Knowledge search first not forced: exact model call capture records no tool choice",
-      {
-        toolName: requiredToolName,
-      },
+      { toolName: requiredToolName },
     );
     return {};
   }

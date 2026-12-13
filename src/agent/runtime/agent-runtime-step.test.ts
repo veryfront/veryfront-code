@@ -9,8 +9,10 @@ import type { AgentRuntimeStepState, RuntimeStepToolLoader } from "./agent-runti
 import {
   prepareAgentRuntimeStep,
   resolveStepToolChoice,
+  startsUserTurn,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
+import { markRuntimeGeneratedUserMessage } from "./runtime-message-origin.ts";
 import {
   markTrustedPlatformPolicyToolDefinition,
   markTrustedPlatformPolicyToolResultPart,
@@ -1673,26 +1675,62 @@ describe("resolveStepToolChoice", () => {
 
   it("names the required tool when the request sends it and a later step can answer", () => {
     assertEquals(
-      resolveStepToolChoice("veryfront__search_knowledge", tools, { model, hasNextStep: true }),
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        model,
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
       { toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" } },
     );
   });
 
   it("leaves the choice to the model when no later step can answer", () => {
     assertEquals(
-      resolveStepToolChoice("veryfront__search_knowledge", tools, { model, hasNextStep: false }),
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        model,
+        firstCallOfUserTurn: true,
+        hasNextStep: false,
+      }),
       {},
     );
+  });
+
+  it("leaves later calls of the turn to the model", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        model,
+        firstCallOfUserTurn: false,
+        hasNextStep: true,
+      }),
+      {},
+    );
+  });
+
+  it("starts a user turn only after a genuine user message", () => {
+    const user = { id: "u", role: "user", parts: [{ type: "text", text: "Q" }] } as Message;
+    const toolResult = { id: "t", role: "tool", parts: [] } as unknown as Message;
+    assertEquals(startsUserTurn([user]), true);
+    assertEquals(startsUserTurn([user, toolResult]), false);
+    assertEquals(startsUserTurn([]), false);
+    assertEquals(startsUserTurn([markRuntimeGeneratedUserMessage({ ...user, id: "note" })]), false);
   });
 
   it("leaves the choice to the model when the request does not send the tool", () => {
     assertEquals(
       resolveStepToolChoice("veryfront__search_knowledge", { other: {} }, {
         model,
+        firstCallOfUserTurn: true,
         hasNextStep: true,
       }),
       {},
     );
-    assertEquals(resolveStepToolChoice(undefined, tools, { model, hasNextStep: true }), {});
+    assertEquals(
+      resolveStepToolChoice(undefined, tools, {
+        model,
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      {},
+    );
   });
 });

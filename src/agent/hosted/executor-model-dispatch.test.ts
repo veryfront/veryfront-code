@@ -367,6 +367,39 @@ describe("hosted executor model dispatch", () => {
     }
   });
 
+  it("drops a tool choice exact capture cannot record and keeps it before activation", async () => {
+    const toolChoice = { type: "tool", toolName: "veryfront__search_knowledge" };
+    for (const exact of [true, false]) {
+      for (const mode of ["generate", "stream"] as const) {
+        let dispatched: unknown = "not dispatched";
+        const channels = pair(createHostedBroker({
+          grant: grant(),
+          allowedModelIds,
+          scope: scope(),
+          projectId: "11111111-1111-4111-8111-111111111111",
+          ...(exact ? { modelCallCaptureReceipts: true as const } : {}),
+          resolveModelRuntime: () => model((options) => dispatched = options.toolChoice),
+          runEventSink: (event) => {
+            assertModelCallContextEvent(event);
+            return exact ? receiptFor(event.modelCallId) : undefined;
+          },
+        }));
+        try {
+          const runtime = await proxy(channels);
+          if (mode === "generate") await runtime.doGenerate({ prompt: [...prompt], toolChoice });
+          else {
+            const reader = (await runtime.doStream({ prompt: [...prompt], toolChoice })).stream
+              .getReader();
+            while (!(await reader.read()).done) { /* Drain bounded stream. */ }
+          }
+          assertEquals(dispatched, exact ? undefined : toolChoice);
+        } finally {
+          await channels.close();
+        }
+      }
+    }
+  });
+
   it("rejects invalid assistant metadata before hosted capture or dispatch", async () => {
     for (
       const metadata of [null, [], "invalid", 0, { value: NaN }, { value: 1n }, {

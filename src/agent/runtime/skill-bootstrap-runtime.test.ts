@@ -8,6 +8,7 @@ import { tool } from "#veryfront/tool";
 import { agent } from "../index.ts";
 import { scriptedModel, toolNamesOf } from "./model-runtime.test-helpers.ts";
 import { createRuntimeLoadSkillTool } from "./load-skill-tool.ts";
+import { createAgentKnowledgeTool } from "./knowledge-tools.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { clearMCPRegistry } from "#veryfront/mcp/registry.ts";
@@ -286,6 +287,55 @@ describe("startup skill and tool bootstrap", () => {
       assertEquals(model.callCount, 1);
     });
   }
+
+  it("startup skill loading keeps the knowledge search required on the first model call", async () => {
+    clearMCPRegistry();
+    skillRegistryInternal.clearAll();
+    registerSkill("code-plan", {
+      id: "code-plan",
+      rootPath: "/skills/code-plan",
+      metadata: { name: "code-plan", description: "Plan guidance" },
+      fsAdapter: createSkillTestAdapter({
+        "/skills/code-plan/SKILL.md": "# Code planning guidance",
+      }),
+    });
+    const { AgentRuntime } = await import("./index.ts");
+    const searchKnowledge = createAgentKnowledgeTool({ system: "", knowledge: true });
+    if (searchKnowledge === undefined) throw new Error("expected a knowledge tool");
+    try {
+      for (const mode of ["generate", "stream"] as const) {
+        const model = scriptedModel([{ text: "Ready" }], { only: mode });
+        const runtime = new AgentRuntime(`bootstrap-knowledge-search-first-${mode}`, {
+          system: "Answer from knowledge.",
+          model: model.modelId,
+          bootstrapSkill: "code-plan",
+          skills: ["code-plan"],
+          knowledge: true,
+          tools: {
+            load_skill: markTrustedHostToolProvenance(createLoadSkillTool()),
+            veryfront__search_knowledge: searchKnowledge,
+          },
+          maxSteps: 3,
+          resolveModelTransport: () => ({ model }),
+        });
+        const input = [{
+          id: "request",
+          role: "user" as const,
+          parts: [{ type: "text" as const, text: "Plan the task" }],
+        }];
+        if (mode === "generate") await runtime.generate(input);
+        else await new Response(await runtime.stream(input)).text();
+
+        assertEquals(model.callCount, 1);
+        assertEquals(model.calls[0]?.toolChoice, {
+          type: "tool",
+          toolName: "veryfront__search_knowledge",
+        });
+      }
+    } finally {
+      skillRegistryInternal.clearAll();
+    }
+  });
 
   it("startup skill rejects a project loader before calling it or the model", async () => {
     clearMCPRegistry();

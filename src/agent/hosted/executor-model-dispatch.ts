@@ -230,6 +230,20 @@ export function createEphemeralHostedExecutorModelBroker(
   return createScopedHostedModelBroker(input);
 }
 
+/**
+ * Exact capture records no tool choice, so a captured call drops it: the
+ * provider then receives the request the capture records, and a forced
+ * knowledge search falls back to the model's own choice.
+ */
+function withoutUncapturedToolChoice<T extends { toolChoice?: unknown }>(
+  options: T,
+  captureEnabled: boolean,
+): T {
+  if (!captureEnabled || options.toolChoice === undefined) return options;
+  const { toolChoice: _uncaptured, ...captured } = options;
+  return captured as T;
+}
+
 function createScopedHostedModelBroker(
   input: HostedModelBrokerInput,
   persist?: (
@@ -266,7 +280,11 @@ function createScopedHostedModelBroker(
       assertScope(context);
       const snapshot = {
         ...request,
-        options: snapshotModelCallProviderOptions(request.model, request.options, captureEnabled),
+        options: snapshotModelCallProviderOptions(
+          request.model,
+          withoutUncapturedToolChoice(request.options, captureEnabled),
+          captureEnabled,
+        ),
       };
       return admission.normalize(snapshot);
     },
