@@ -70,6 +70,30 @@ function hasVerifiedListingRefresh(
   return !!contentContext && contentContext.sourceType !== "branch";
 }
 
+/**
+ * Match one resolve search pattern against an index as the API search does:
+ * an exact path, or a prefix followed by one trailing `*` that spans any
+ * characters. Matches are taken newest first, then by extension priority.
+ * Returns `undefined` for any other pattern shape.
+ */
+function matchIndexedSearchPattern(
+  fileIndex: Map<string, ProjectFile>,
+  pattern: string,
+): string | null | undefined {
+  const wildcard = pattern.indexOf("*");
+  if (wildcard === -1) return fileIndex.has(pattern) ? pattern : null;
+  if (wildcard !== pattern.length - 1) return undefined;
+  const prefix = pattern.slice(0, -1);
+  const candidates: Array<{ path: string; updatedAt: string }> = [];
+  for (const [path, file] of fileIndex) {
+    if (path.startsWith(prefix)) candidates.push({ path, updatedAt: file.updated_at ?? "" });
+  }
+  candidates.sort((a, b) =>
+    compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.path, b.path)
+  );
+  return sortPathsByExtensionPriority(candidates, EXTENSION_PRIORITY)[0]?.path ?? null;
+}
+
 interface StatIndexSnapshot {
   scopeKey: string;
   generation: number;
@@ -1052,6 +1076,31 @@ export class StatOperations extends VeryfrontOperationsBase {
     }
   }
 
+  /** The authoritative index's answer, or `undefined` when there is none. */
+  private answerFromAuthoritativeSnapshot(
+    snapshot: StatIndexSnapshot | undefined,
+    scopeKey: string,
+    normalizedPath: string,
+    options: ResolveFileOptions | undefined,
+    resolveStart: number,
+  ): string | null | undefined {
+    if (!snapshot) return undefined;
+    const answer = this.resolveFromAuthoritativeIndex(
+      snapshot,
+      scopeKey,
+      normalizedPath,
+      options,
+      resolveStart,
+    );
+    if (answer !== undefined) {
+      logger.debug("resolveFile answered from authoritative index", {
+        normalizedPath,
+        found: answer !== null,
+      });
+    }
+    return answer;
+  }
+
   /**
    * Resolve from an authoritative index alone: the direct spellings first,
    * then the patterns the post-index API search would send, matched as the
@@ -1082,28 +1131,11 @@ export class StatOperations extends VeryfrontOperationsBase {
     if (/[*?]/.test(normalizedPath)) return undefined;
 
     for (const pattern of this.buildResolveSearchPatterns(normalizedPath, options, "wildcard")) {
-      const wildcard = pattern.indexOf("*");
-      if (wildcard === -1) {
-        if (snapshot.fileIndex.has(pattern)) {
-          return this.retainOriginalApiPath(pattern, snapshot.pathMapping, scopeKey);
-        }
-        continue;
+      const match = matchIndexedSearchPattern(snapshot.fileIndex, pattern);
+      if (match === undefined) return undefined;
+      if (match !== null) {
+        return this.retainOriginalApiPath(match, snapshot.pathMapping, scopeKey);
       }
-      if (wildcard !== pattern.length - 1) return undefined;
-      const prefix = pattern.slice(0, -1);
-      const matches: Array<{ path: string }> = [];
-      for (const path of snapshot.fileIndex.keys()) {
-        if (path.startsWith(prefix)) matches.push({ path });
-      }
-      // The API lists matches newest first; the priority sort is stable.
-      matches.sort((a, b) =>
-        compareStrings(
-          snapshot.fileIndex.get(b.path)?.updated_at ?? "",
-          snapshot.fileIndex.get(a.path)?.updated_at ?? "",
-        ) || compareStrings(a.path, b.path)
-      );
-      const first = sortPathsByExtensionPriority(matches, EXTENSION_PRIORITY)[0];
-      if (first) return this.retainOriginalApiPath(first.path, snapshot.pathMapping, scopeKey);
     }
     return null;
   }
@@ -1243,25 +1275,16 @@ export class StatOperations extends VeryfrontOperationsBase {
     // A verified listing that is still authoritative answers on its own,
     // before the persistent cache or the API search is asked. Unknown paths
     // (a scanner probing /adminer.php, /go.mod, ...) then cost no remote call.
-    if (!pathInvalidatedAtStart && !isScopeInvalidated()) {
-      const authoritative = this.currentAuthoritativeSnapshot(ctx, scopeKey);
-      const answer = authoritative
-        ? this.resolveFromAuthoritativeIndex(
-          authoritative,
-          scopeKey,
-          normalizedPath,
-          options,
-          resolveStart,
-        )
-        : undefined;
-      if (answer !== undefined) {
-        logger.debug("resolveFile answered from authoritative index", {
-          normalizedPath,
-          found: answer !== null,
-        });
-        return answer;
-      }
-    }
+    const earlyAnswer = pathInvalidatedAtStart || isScopeInvalidated()
+      ? undefined
+      : this.answerFromAuthoritativeSnapshot(
+        this.currentAuthoritativeSnapshot(ctx, scopeKey),
+        scopeKey,
+        normalizedPath,
+        options,
+        resolveStart,
+      );
+    if (earlyAnswer !== undefined) return earlyAnswer;
 
     const cachedCandidate = isScopeInvalidated()
       ? undefined
@@ -1334,26 +1357,16 @@ export class StatOperations extends VeryfrontOperationsBase {
       return indexedResolution;
     }
 
-    if (!unshared && !isPathInvalidated() && !isFrameworkSourcePath(normalizedPath)) {
-      const authoritative = await this.authoritativeSnapshotForResolve(snapshot, ctx);
-      const answer = authoritative
-        ? this.resolveFromAuthoritativeIndex(
-          authoritative,
-          scopeKey,
-          normalizedPath,
-          options,
-          resolveStart,
-        )
-        : undefined;
-      if (answer !== undefined) {
-        logger.debug("resolveFile answered from authoritative index", {
-          normalizedPath,
-          found: answer !== null,
-          indexMs,
-        });
-        return answer;
-      }
-    }
+    const indexedAnswer = unshared || isPathInvalidated() || isFrameworkSourcePath(normalizedPath)
+      ? undefined
+      : this.answerFromAuthoritativeSnapshot(
+        await this.authoritativeSnapshotForResolve(snapshot, ctx),
+        scopeKey,
+        normalizedPath,
+        options,
+        resolveStart,
+      );
+    if (indexedAnswer !== undefined) return indexedAnswer;
 
     if (hasCachedFileList && fileIdx.size === 0) {
       logger.debug("resolveFile not found in authoritative empty file list", {
