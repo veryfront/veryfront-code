@@ -751,10 +751,19 @@ function getAgentServiceVersion(
   return context.options.env?.npm_package_version;
 }
 
+/**
+ * The registration lifecycle of a hosted service. A launch that never served
+ * stops heartbeating without removing the registration: a launch that failed
+ * beside a running one would otherwise remove the running one's registration.
+ */
+export type ControlPlaneRegistrationLifecycle = AgentServiceServerLifecycle & {
+  stopForStartupFailure: () => void | Promise<void>;
+};
+
 /** Creates and starts the control plane registration lifecycle if enabled. */
 export async function createControlPlaneRegistrationLifecycle(
   context: NodeVeryfrontCloudAgentServiceContext,
-): Promise<AgentServiceServerLifecycle | undefined> {
+): Promise<ControlPlaneRegistrationLifecycle | undefined> {
   const config = context.infrastructure.getConfig();
   const registrationInput = await resolveAgentServiceRegistrationInput({
     config,
@@ -780,7 +789,10 @@ export async function createControlPlaneRegistrationLifecycle(
       logger: context.infrastructure.logger,
     });
     return {
-      stop: () => lifecycle.deregister(),
+      // A key shared with another instance still serves that instance, so only
+      // an instance-scoped registration is removed on shutdown.
+      stop: () => registrationInput.instanceScopedKey ? lifecycle.deregister() : lifecycle.stop(),
+      stopForStartupFailure: () => lifecycle.stop(),
     };
   } catch (error) {
     if (config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "enabled") {

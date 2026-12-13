@@ -52,6 +52,13 @@ export type ResolvedAgentServiceRegistrationInput = {
   runtime?: string;
   region?: string;
   heartbeatIntervalMs: number;
+  /**
+   * The service key belongs to this instance alone, because it was derived from
+   * the instance's own identity. Only then may a stopping instance remove the
+   * registration: a configured key, or one derived without an instance
+   * identity, can be shared with an instance that is still running.
+   */
+  instanceScopedKey?: boolean;
 };
 /** Public API contract for agent push runtime service rest. */
 export type AgentPushRuntimeServiceRest = {
@@ -188,6 +195,7 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
       runtime: v.string().min(1).max(128).optional(),
       region: v.string().min(1).max(128).optional(),
       heartbeatIntervalMs: v.number().positive(),
+      instanceScopedKey: v.boolean().optional(),
     })
   ),
 );
@@ -475,6 +483,8 @@ export async function resolveAgentServiceRegistrationInput(
     runtime: options.runtime,
     region: config.VERYFRONT_AGENT_SERVICE_REGION,
     heartbeatIntervalMs: config.VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS,
+    instanceScopedKey: config.VERYFRONT_AGENT_SERVICE_KEY === undefined &&
+      podIdentity !== undefined,
   });
 }
 

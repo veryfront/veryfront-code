@@ -162,6 +162,33 @@ describe("agent/agent-service-registration", () => {
     );
   });
 
+  it("marks a service key as instance-scoped only when the instance identity derived it", async () => {
+    const instanceScopedKey = async (
+      config: Parameters<typeof resolveAgentServiceRegistrationInput>[0]["config"],
+    ) =>
+      (await resolveAgentServiceRegistrationInput({ config, serviceName: "veryfront-agent" }))
+        ?.instanceScopedKey;
+
+    assertEquals(await instanceScopedKey(globalAgentServiceConfig({ POD_UID: "pod-uid-1" })), true);
+    assertEquals(
+      await instanceScopedKey(globalAgentServiceConfig({ POD_NAME: "veryfront-agent-a1b2c" })),
+      true,
+    );
+    assertEquals(
+      await instanceScopedKey(globalAgentServiceConfig({})),
+      false,
+      "without an instance identity every instance derives the same key",
+    );
+    assertEquals(
+      await instanceScopedKey({
+        ...globalAgentServiceConfig({ POD_UID: "pod-uid-1" }),
+        VERYFRONT_AGENT_SERVICE_KEY: "shared-key",
+      }),
+      false,
+      "a configured key can be shared between instances",
+    );
+  });
+
   it("skips auto registration when the token or public URL is missing", async () => {
     const withoutToken = await resolveAgentServiceRegistrationInput({
       config: {
