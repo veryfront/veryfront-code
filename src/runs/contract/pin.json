@@ -80,7 +80,8 @@
   },
   "namedToolChoiceCapture": {
     "repository": "veryfront/veryfront-api",
-    "commit": "3ec7e1d30ca37779bba88e851d693aa5a5ef7cfd",
+    "pullRequest": 8433,
+    "commit": "ccbfea1477ccf57fe4ee4a224b066ba61b3eff12",
     "path": "src/api/contracts/execution/pinned/openapi.target.json",
     "sourceSha256": "6f9cda49d6d711f7c9f6ac4310d901879c32926bc2c0853e116e27b3707d3bd1",
     "canonicalSourcePath": "src/usecases/runs/contract/canonical-v1-resources/control-payload-schemas.json",
