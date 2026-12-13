@@ -853,7 +853,7 @@ describe("tool/host-tools", () => {
             requestToolApproval: recordingChannel(policies),
           });
           assertEquals(result, { ok: true });
-          assertEquals(policies, expected);
+          assertEquals<unknown>(policies, expected);
           assertEquals(executed, [{ amount: 5 }]);
         }
       });

@@ -37,10 +37,20 @@ interface ResponderRules {
   approvers?: WireApprover[];
 }
 
-/** API refusals that mean nobody the tool names may be asked: the call is denied, never retried. */
+/**
+ * API refusals that mean nobody the tool names may be asked: the call is denied, never retried. Keyed by the
+ * error slug the Runs contract documents; the API's problem body also carries it as `code` in snake case.
+ */
 const APPROVER_REFUSALS: Record<string, string> = {
-  approval_no_eligible_approvers: "nobody the tool names may approve it.",
-  approval_groups_unsupported: "approver lists are not supported yet.",
+  "approval-no-eligible-approvers": "nobody the tool names may approve it.",
+  "approval-too-many-approvers": "the approvers the tool names are too many people to ask.",
+  "approval-groups-unsupported": "approver lists are not supported yet.",
+};
+/** The `code` each refusal slug is sent with. */
+const APPROVER_REFUSAL_CODES: Record<string, string> = {
+  approval_no_eligible_approvers: "approval-no-eligible-approvers",
+  approval_too_many_approvers: "approval-too-many-approvers",
+  approval_groups_unsupported: "approval-groups-unsupported",
 };
 
 interface InputRequestResource {
@@ -472,9 +482,14 @@ class ApproversRefused extends Error {
 /** The reason the model sees when the API refused the approvers a tool named, or undefined. */
 function approverRefusal(body: unknown): string | undefined {
   if (body === null || typeof body !== "object") return undefined;
-  const { code, detail } = body as { code?: unknown; detail?: unknown };
-  if (typeof code !== "string" || !objectHasOwn(APPROVER_REFUSALS, code)) return undefined;
-  return typeof detail === "string" && detail.trim() ? detail.trim() : APPROVER_REFUSALS[code];
+  const { slug, code, detail } = body as { slug?: unknown; code?: unknown; detail?: unknown };
+  const key = typeof slug === "string" && objectHasOwn(APPROVER_REFUSALS, slug)
+    ? slug
+    : typeof code === "string" && objectHasOwn(APPROVER_REFUSAL_CODES, code)
+    ? APPROVER_REFUSAL_CODES[code]!
+    : undefined;
+  if (key === undefined) return undefined;
+  return typeof detail === "string" && detail.trim() ? detail.trim() : APPROVER_REFUSALS[key];
 }
 
 /** The approvers a tool named, as the Runs API takes them. */

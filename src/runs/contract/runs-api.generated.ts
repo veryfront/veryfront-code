@@ -1530,7 +1530,7 @@ export interface components {
         } & unknown;
         /** @description A newly created run with resolved target and recorded trigger. */
         CreateInputRequestResponderRules: {
-            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
             approvers?: components["schemas"]["InputRequestApprover"][];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
@@ -2113,6 +2113,8 @@ export interface components {
             type: "agent" | "task" | "workflow" | "eval";
         };
         InputRequest: {
+            /** @description On an approval whose approvers were named in code (`responder_rules.approvers_from` is `code`): who decides it, fixed when it opened. Shown to whoever may read the request, the run's starter included, so a chat can say whom it waits for. */
+            approvers?: components["schemas"]["InputRequestNamedApprover"][];
             /**
              * Format: uuid
              * @description Conversation inherited from the run.
@@ -2330,9 +2332,23 @@ export interface components {
             /** @enum {string} */
             type: "select" | "radio";
         };
+        InputRequestNamedApprover: {
+            /** @description Their name, or null when they have none. */
+            name: string | null;
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        };
         InputRequestResponderRules: {
-            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
             approvers?: components["schemas"]["InputRequestApprover"][];
+            /**
+             * @description `code` when the request's approvers were named in code: only `approvers` decide it, never the project's approvers or the account's Owners and Admins, who may still read it.
+             * @enum {string}
+             */
+            approvers_from?: "code";
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /** @description Users the server excluded from answering. */

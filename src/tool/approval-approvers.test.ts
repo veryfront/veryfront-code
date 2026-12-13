@@ -56,7 +56,7 @@ describe("approver targets", () => {
     for (const id of ["", "  ", "u1", "usr_123", `${U1}x`, U1.replaceAll("-", "")]) {
       assertThrows(() => user(id), Error, "user() needs a Veryfront user ID, a UUID");
     }
-    assertEquals(user(U1.toUpperCase()).userId, U1.toUpperCase());
+    assertEquals(user(U1.toUpperCase()), { kind: "user", userId: U1.toUpperCase() });
     assertThrows(() => role("superuser" as "admin"), Error, "owner, admin, developer, member");
     assertThrows(() => list("Finance"), Error, "lowercase letters");
     assertThrows(() => list("1team"), Error, "lowercase letters");
@@ -266,30 +266,52 @@ describe("createInputRequestApprovalGate with named approvers", () => {
     assertEquals(decision.outcome, "approved");
   });
 
+  // The API's problem body names the contract's slug in `type` and `slug`, and the same refusal in snake case in `code`.
   for (
-    const [status, code, detail] of [
-      [403, "approval_no_eligible_approvers", "Nobody the tool names may approve this call."],
-      [422, "approval_groups_unsupported", "Approver lists are not supported yet."],
+    const [status, slug, detail] of [
+      [403, "approval-no-eligible-approvers", "Nobody the tool names may approve this call."],
+      [422, "approval-too-many-approvers", "The tool's approvers resolve to 51 people."],
+      [422, "approval-groups-unsupported", "Approver lists are not supported yet."],
     ] as const
   ) {
-    it(`denies the call with the API's reason on ${code}`, async () => {
-      const { gate, sent } = recordingGate([{ body: { status, code, detail }, status }]);
-      const decision = await gate({
-        toolName: "transfer",
-        toolCallId: "call-1",
-        input: {},
-        policy: { approvers: [list("finance")] },
+    const code = slug.replaceAll("-", "_");
+    for (
+      const [shape, body] of [
+        ["problem body", {
+          type: `https://api.veryfront.com/errors/${slug}`,
+          slug,
+          code,
+          status,
+          detail,
+        }],
+        ["slug only", { slug, status, detail }],
+        ["code only", { code, status, detail }],
+      ] as const
+    ) {
+      it(`denies the call with the API's reason on ${slug} (${shape})`, async () => {
+        const { gate, sent } = recordingGate([{ body, status }]);
+        const decision = await gate({
+          toolName: "transfer",
+          toolCallId: "call-1",
+          input: {},
+          policy: { approvers: [list("finance")] },
+        });
+        assertEquals(decision, { approved: false, outcome: "denied", reason: detail });
+        // Refused outright: never retried, never recovered.
+        assertEquals(sent.length, 1);
+        const refusal = await requireToolApproval(
+          "transfer",
+          { approvers: [list("finance")] },
+          {},
+          {
+            requestToolApproval: () => Promise.resolve(decision),
+          },
+        );
+        assertEquals(
+          refusal?.message,
+          `Nobody could be asked to approve the transfer call: ${detail} It did not run.`,
+        );
       });
-      assertEquals(decision, { approved: false, outcome: "denied", reason: detail });
-      // Refused outright: never retried, never recovered.
-      assertEquals(sent.length, 1);
-      const refusal = await requireToolApproval("transfer", { approvers: [list("finance")] }, {}, {
-        requestToolApproval: () => Promise.resolve(decision),
-      });
-      assertEquals(
-        refusal?.message,
-        `Nobody could be asked to approve the transfer call: ${detail} It did not run.`,
-      );
-    });
+    }
   }
 });
