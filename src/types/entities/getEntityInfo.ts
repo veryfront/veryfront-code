@@ -33,6 +33,7 @@ import {
   INVALID_ROUTE_FILE,
   ROUTE_CONFLICT,
 } from "#veryfront/errors/error-registry/route.ts";
+import { SERVICE_OVERLOADED } from "#veryfront/errors/error-registry/server.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const logger = baseLogger.component("get-entity-by-slug");
@@ -159,7 +160,8 @@ class ResolutionLane {
       return createOnceRelease(() => this.#release());
     }
     if (this.#waiters.length >= this.maxQueued) {
-      throw DYNAMIC_ROUTE_ERROR.create({
+      // Load shedding, not a routing fault: the client may retry (503).
+      throw SERVICE_OVERLOADED.create({
         detail: `${this.queueLabel} exceeds the ${this.maxQueued}-request limit`,
       });
     }
@@ -224,7 +226,7 @@ class ResolutionCapacity {
     context.throwIfCancelled();
     const maxAdmitted = MAX_ACTIVE_GLOBAL_RESOLUTIONS + MAX_QUEUED_GLOBAL_RESOLUTIONS;
     if (this.#admitted >= maxAdmitted) {
-      throw DYNAMIC_ROUTE_ERROR.create({
+      throw SERVICE_OVERLOADED.create({
         detail:
           `Global route resolution capacity exceeds the ${MAX_ACTIVE_GLOBAL_RESOLUTIONS}-active/${MAX_QUEUED_GLOBAL_RESOLUTIONS}-queued limit`,
       });
