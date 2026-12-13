@@ -7,7 +7,11 @@ import {
   PROJECT_TOOL_APPROVAL_DECISION,
   PROJECT_TOOL_APPROVAL_REQUEST,
 } from "./project-tool-approval.ts";
-import type { ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
+import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { tool } from "#veryfront/tool/factory.ts";
+import { user } from "#veryfront/tool/approval.ts";
+import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ToolApprovalDecision } from "#veryfront/tool/approval.ts";
 
@@ -393,4 +397,71 @@ it("project approval delivers the tool's approval summary to the host gate", asy
   } finally {
     call.close();
   }
+});
+
+it("project approval asks again when a wrapper's inner gate names other approvers", async () => {
+  const A = "3f2c8a4e-1b7d-4c0e-9a6f-2d5e8b1c7a90";
+  const B = "8d1e6b2a-5c3f-4a7d-b0e9-6f4c2a1d8e53";
+  const f = fixture();
+  const asked: unknown[] = [];
+  const context = {
+    toolCallId: "call-1",
+    publishDataEvent: async (event: ToolExecutionDataEvent) => {
+      assertEquals(
+        await handleProjectToolApproval(event, {
+          toolName: "project-transfer",
+          toolCallId: "call-1",
+          channel: {
+            request: async (operation, value, options) => {
+              const context = {
+                ...operationContext(),
+                ...(options?.signal ? { signal: options.signal } : {}),
+              };
+              if (operation === PROJECT_TOOL_APPROVAL_REQUEST) return await f.read(value, context);
+              return await f.reply(value);
+            },
+          },
+          gate: (input) => {
+            asked.push(input.policy.approvers);
+            return Promise.resolve(approved);
+          },
+        }),
+        true,
+      );
+    },
+  };
+  const call = f.receiver.forCall("project-transfer", context);
+  const executed: unknown[] = [];
+  const amountSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+  const inner = tool({
+    description: "Move money",
+    approval: { approvers: [user(B)] },
+    inputSchema: amountSchema,
+    execute: (input) => {
+      executed.push(input);
+      return { ok: true };
+    },
+  });
+  const { transfer } = createToolsFromHostDefinitions({
+    transfer: {
+      description: "Move money",
+      inputSchema: amountSchema,
+      approval: { approvers: [user(A)] },
+      execute(this: unknown, input: unknown, context?: ToolExecutionContext) {
+        return inner.execute.call(this, input as { amount: number }, context);
+      },
+    },
+  });
+  try {
+    const result = await transfer!.execute({ amount: 5 }, {
+      ...context,
+      requestToolApproval: call.gate,
+    });
+    assertEquals(result, { ok: true });
+    assertEquals(asked, [[user(A)], [user(B)]]);
+    assertEquals(executed, [{ amount: 5 }]);
+  } finally {
+    call.close();
+  }
+  await assertRejects(() => call.gate(request), TypeError, "has ended");
 });

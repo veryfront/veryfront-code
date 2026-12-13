@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "5fc6db818dffc637f3cd083e9528c8dbdd6543ba535f0706476cef766f8cad2f",
-    "openapi.target.json": "5a37f66558881324ae264e076f456e32bf529bfecf9cdbe072e1b76af71e06f4",
+    "runs-api.generated.ts": "6d4ecb19c5ed9144e80db32a95e1de53eb7c2deddfa5514427b7b7adc1d70ce0",
+    "openapi.target.json": "a9e5ea2f963c6e55058d17f97a397282e7bca5bda14c44d3115bfb48b424ed54",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -68,5 +68,14 @@
     "sourceSha256": "886cf1ece85be128947d0c93a58325916e993ca074343826fd57d6b78dbd3811",
     "change": "A tool call result carries its output in content only: ToolCallResultPayload no longer declares result. Run event type catalog entries no longer declare legacy_types.",
     "generatedBy": "the result property removed from ToolCallResultPayload and legacy_types removed from ListRunEventTypesResponse in this maintained document; the two matching members removed from runs-api.generated.ts, matching the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "toolApprovers": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 8376,
+    "commit": "936e62ad86876312be3d72e7edc99c8e8f536080",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "e903168b367c4113dc0bd353f488b5f74ad02b7ed2f8ab38614580aa578b9ec7",
+    "change": "Input request responder rules take approvers named in a gated tool's code: up to 20 of {type: user, user_id (UUID)}, {type: role, role} or {type: list, name}. Only they decide the request, and responder_rules.approvers_from is code. An input request names those approvers in approvers.",
+    "generatedBy": "the source's InputRequestApprover and InputRequestNamedApprover schemas, the approvers property of CreateInputRequestResponderRules, InputRequestResponderRules and InputRequest, and approvers_from of InputRequestResponderRules, applied to this maintained document; the four matching type blocks from the source's runs-api.types.ts (renderRunsTargetArtifacts); deno task contracts:runs:fixtures"
   }
 }
