@@ -648,6 +648,28 @@ describe("agent/runtime-step", () => {
         ["load_skill", "veryfront__tool_search"],
       );
     });
+    it("requires the knowledge search on a user turn when the host supplies the names", async () => {
+      const tools = {
+        load_skill: trustedLoader(),
+        veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+      };
+      const userTurn = [{
+        id: "m1",
+        role: "user",
+        parts: [{ type: "text", text: "Q" }],
+      }] as Message[];
+      const hosted = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools, __vfToolBootstrapNames: ["load_skill", "veryfront__search_knowledge"] },
+        { messages: userTurn },
+      ));
+      const hostedHidden = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools, __vfToolBootstrapNames: ["load_skill"] },
+        { messages: userTurn },
+      ));
+
+      assertEquals(hosted.requiredToolName, "veryfront__search_knowledge");
+      assertEquals(hostedHidden.requiredToolName, undefined);
+    });
   });
 
   it("keeps provider-native tools authorized but deferred until veryfront__tool_search loads them", async () => {

@@ -445,14 +445,16 @@ export async function prepareAgentRuntimeStep(
   // bootstrap the loader the skill catalog names, chosen by trusted
   // provenance; a project tool owning a loader spelling is never bootstrapped.
   let bootstrapToolNames = getRuntimeToolBootstrapNames(input.config);
-  // Hosted runs fold knowledge search into the names they supply. A direct run
-  // shows the agent's own knowledge search up front, chosen by provenance.
+  // The agent's own knowledge search, chosen by provenance. Search-first reads
+  // it on every run; hosted runs fold it into the names they supply, so only a
+  // direct run bootstraps it here.
+  const knowledgeToolName = resolveTrustedKnowledgeToolName(
+    input.config.tools,
+    input.remoteToolSources,
+  );
   let trustedKnowledgeToolName: string | undefined;
   if (bootstrapToolNames === undefined) {
-    trustedKnowledgeToolName = resolveTrustedKnowledgeToolName(
-      input.config.tools,
-      input.remoteToolSources,
-    );
+    trustedKnowledgeToolName = knowledgeToolName;
     const trustedSkillLoaderToolName = resolveTrustedSkillLoaderToolName(input.config.tools);
     const provenanceBootstrapToolNames = new IntrinsicSet<string>();
     if (trustedSkillLoaderToolName !== undefined) {
@@ -589,7 +591,7 @@ export async function prepareAgentRuntimeStep(
       resolveSearchFirstToolName(
         input.config,
         input.messages,
-        trustedKnowledgeToolName,
+        knowledgeToolName,
         toolExposurePlan.visible,
       ),
     ),
