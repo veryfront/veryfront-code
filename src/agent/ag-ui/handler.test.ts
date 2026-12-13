@@ -29,6 +29,13 @@ import { registerSkill, skillRegistryInternal } from "#veryfront/skill/registry.
 import { getEffectiveAgentSystem } from "../runtime/effective-agent-system.ts";
 import { flattenSystemInstructions } from "../runtime/tool-inventory.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
+import { registerVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
+import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
 
 const encoder = new TextEncoder();
@@ -1468,6 +1475,55 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(toolChoices[0], { type: "tool", toolName: "veryfront__search_knowledge" });
     // The tool-result continuation is unconstrained.
     assertEquals(toolChoices[1], undefined);
+  });
+
+  it("makes a knowledge agent search first on an exactly captured Veryfront Cloud call", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const toolChoices: unknown[] = [];
+    const captured: unknown[] = [];
+    const model: ModelRuntime<ModelRuntimeCallOptions> = {
+      ...createKnowledgeSearchProbeModel(toolChoices),
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+    };
+    registerVeryfrontCloudModelFacts(model, () => ({
+      provider: "openai",
+      surface: "openai",
+      native: true,
+      transportPlan: { transport: "chat-completions", pinned: true },
+    }));
+    const sink: AgentRunEventSink = (event) => {
+      if (
+        event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || "kind" in event ||
+        event.modelCallId === undefined
+      ) {
+        return undefined;
+      }
+      captured.push(event.request?.toolChoice);
+      return {
+        eventId: String(captured.length),
+        projectId,
+        runId: canonicalRunId,
+        modelCallId: event.modelCallId,
+      };
+    };
+    bindRuntimeObservationWriterCapability(
+      sink,
+      createRuntimeObservationWriterCapability({
+        scope: { runId: "33333333-3333-4333-8333-333333333333", canonicalRunId, projectId },
+      }),
+    );
+
+    const body = await runWithMandatoryRunEventSink(
+      sink,
+      () => runKnowledgeAgentTurn("ag-ui-knowledge-search-first-captured", model),
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    const searchFirst = { type: "tool", toolName: "veryfront__search_knowledge" };
+    assertEquals(toolChoices, [searchFirst, undefined]);
+    assertEquals(captured, [searchFirst, undefined]);
   });
 
   it("leaves the first step unconstrained when a knowledge agent opts out of searching first", async () => {

@@ -49,6 +49,7 @@ import type {
   ModelCallRequestProviderOptions,
   ModelCallResponseFormat,
   ModelCallTool,
+  ModelCallToolChoice,
 } from "./model-call-context.ts";
 
 type ModelCallRuntimeMetadata = Pick<
@@ -288,6 +289,26 @@ function readOwnEnumerableDataDescriptor(
   }
   return descriptor?.enumerable === true && ObjectHasOwn(descriptor, "value")
     ? descriptor
+    : undefined;
+}
+
+/**
+ * The neutral `{ type: "tool", toolName }` choice that names one tool, as an
+ * owned copy, or undefined for any other tool choice.
+ */
+export function readModelCallToolChoice(value: unknown): ModelCallToolChoice | undefined {
+  if (value === null || typeof value !== "object" || ArrayIsArray(value)) return undefined;
+  let keys: PropertyKey[];
+  try {
+    keys = reflectOwnKeys(value as SnapshotContainer);
+  } catch {
+    return undefined;
+  }
+  if (keys.length !== 2) return undefined;
+  const type = readOwnEnumerableDataDescriptor(value, "type")?.value;
+  const toolName = readOwnEnumerableDataDescriptor(value, "toolName")?.value;
+  return type === "tool" && typeof toolName === "string" && toolName.length > 0
+    ? { type: "tool", toolName }
     : undefined;
 }
 
@@ -1360,6 +1381,7 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
   const responseFormat = snapshotResponseFormat(options.responseFormat);
   const hasResponseFormat = options.responseFormat !== undefined;
   const protocol = resolveModelCallProtocol(model);
+  const namedToolChoice = readModelCallToolChoice(options.toolChoice);
   const neutralOptions = {
     ...options,
     prompt: snapshotModelCallInput("prompt", options.prompt),
@@ -1373,6 +1395,8 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
     ...(options.reasoning === undefined
       ? {}
       : { reasoning: snapshotNeutralReasoning(options.reasoning) }),
+    // The recorded and the dispatched choice must be the same owned copy.
+    ...(namedToolChoice === undefined ? {} : { toolChoice: namedToolChoice }),
   };
   if (exactCapture && options.providerOptions !== undefined) {
     return {
@@ -1439,13 +1463,17 @@ export function buildModelCallContextRequest(
 ): ModelCallRequest | undefined {
   const reasoning = resolvePersistedReasoning(model, options);
   const request = buildModelCallRequest(resolvePersistedControls(model, options), reasoning);
-  if (exactCapture && options.providerOptions !== undefined) {
-    return {
-      ...request,
-      providerOptions: options.providerOptions as ModelCallRequestProviderOptions,
-    };
-  }
-  return request;
+  if (!exactCapture) return request;
+  // Exact capture refuses any other tool choice before it records the request.
+  const toolChoice = readModelCallToolChoice(options.toolChoice);
+  if (options.providerOptions === undefined && toolChoice === undefined) return request;
+  return {
+    ...request,
+    ...(toolChoice ? { toolChoice } : {}),
+    ...(options.providerOptions === undefined
+      ? {}
+      : { providerOptions: options.providerOptions as ModelCallRequestProviderOptions }),
+  };
 }
 
 function resolveOpenAIParallelToolCalls(

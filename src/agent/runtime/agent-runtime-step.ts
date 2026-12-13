@@ -56,11 +56,7 @@ import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-clou
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
 import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
-import { mayCaptureModelCallsExactly } from "#veryfront/runtime/runtime-bridge.ts";
 import { isGenuineUserTurnMessage } from "./runtime-message-origin.ts";
-import { serverLogger } from "#veryfront/utils";
-
-const logger = serverLogger.component("agent");
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -615,23 +611,15 @@ export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
  * model call of a user turn, when the request still sends it and another step
  * can answer with its result. Startup skill loading before that call does not
  * count; recovery notes and tool-result continuations come after it. Exact
- * model call capture refuses a tool choice, so a call it captures leaves the
- * choice to the model, and says so in the log.
+ * model call capture records this choice with the request.
  */
 export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
-  step: { model: ModelRuntime; firstCallOfUserTurn: boolean; hasNextStep: boolean },
+  step: { firstCallOfUserTurn: boolean; hasNextStep: boolean },
 ): { toolChoice?: RuntimeNamedToolChoice } {
   if (requiredToolName === undefined || runtimeTools === undefined) return {};
   if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};
   if (!ObjectHasOwn(runtimeTools, requiredToolName)) return {};
-  if (mayCaptureModelCallsExactly(step.model)) {
-    logger.warn(
-      "Knowledge search first not forced: exact model call capture records no tool choice",
-      { toolName: requiredToolName },
-    );
-    return {};
-  }
   return { toolChoice: { type: "tool", toolName: requiredToolName } };
 }

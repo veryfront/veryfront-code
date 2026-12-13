@@ -1670,13 +1670,11 @@ describe("agent/runtime-step", () => {
 });
 
 describe("resolveStepToolChoice", () => {
-  const model = { provider: "openai", modelId: "gpt-test" } as unknown as ModelRuntime;
   const tools = { veryfront__search_knowledge: {} };
 
   it("names the required tool when the request sends it and a later step can answer", () => {
     assertEquals(
       resolveStepToolChoice("veryfront__search_knowledge", tools, {
-        model,
         firstCallOfUserTurn: true,
         hasNextStep: true,
       }),
@@ -1687,7 +1685,6 @@ describe("resolveStepToolChoice", () => {
   it("leaves the choice to the model when no later step can answer", () => {
     assertEquals(
       resolveStepToolChoice("veryfront__search_knowledge", tools, {
-        model,
         firstCallOfUserTurn: true,
         hasNextStep: false,
       }),
@@ -1698,7 +1695,6 @@ describe("resolveStepToolChoice", () => {
   it("leaves later calls of the turn to the model", () => {
     assertEquals(
       resolveStepToolChoice("veryfront__search_knowledge", tools, {
-        model,
         firstCallOfUserTurn: false,
         hasNextStep: true,
       }),
@@ -1718,7 +1714,6 @@ describe("resolveStepToolChoice", () => {
   it("leaves the choice to the model when the request does not send the tool", () => {
     assertEquals(
       resolveStepToolChoice("veryfront__search_knowledge", { other: {} }, {
-        model,
         firstCallOfUserTurn: true,
         hasNextStep: true,
       }),
@@ -1726,7 +1721,6 @@ describe("resolveStepToolChoice", () => {
     );
     assertEquals(
       resolveStepToolChoice(undefined, tools, {
-        model,
         firstCallOfUserTurn: true,
         hasNextStep: true,
       }),

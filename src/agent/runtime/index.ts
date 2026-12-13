@@ -5101,7 +5101,6 @@ export class AgentRuntime {
             maxOutputTokens,
             ...(temperature === undefined ? {} : { temperature }),
             ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
-              model: languageModel,
               firstCallOfUserTurn: searchFirstTurn && step === 0,
               hasNextStep: step + 1 < maxSteps,
             }),
@@ -6611,7 +6610,6 @@ export class AgentRuntime {
           maxOutputTokens,
           ...(temperature === undefined ? {} : { temperature }),
           ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
-            model: streamModel,
             firstCallOfUserTurn,
             hasNextStep: step + 1 < maxSteps,
           }),

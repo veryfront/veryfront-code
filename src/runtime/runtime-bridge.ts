@@ -77,6 +77,7 @@ import { getRuntimeObservationWriterBinding } from "./runtime-observation-carrie
 import type { AgentRunModelCallCaptureReceipt } from "./model-call-capture-receipt.ts";
 import {
   buildModelCallContextRequest,
+  readModelCallToolChoice,
   resolveModelCallProvider,
   snapshotModelCallAssistantProviderMetadata,
   snapshotModelCallContextMessages,
@@ -867,23 +868,19 @@ function hasUnsupportedExactCapturePromptProviderOptions(
   });
 }
 
-/**
- * Whether a call to `model` in the current run is exactly captured, which
- * refuses a `toolChoice`: a trusted observation writer is bound and the model
- * is a Veryfront Cloud model, the same test the capture itself applies.
- */
-export function mayCaptureModelCallsExactly(model: ModelRuntime): boolean {
-  return getRuntimeObservationWriterBinding(getActiveRunEventSinks().mandatory) !== undefined &&
-    readVeryfrontCloudModelFacts(model) !== undefined;
-}
-
 function assertExactModelCallCaptureControlsSupported(
   directOptions: DirectModelOptions,
 ): void {
   const unsupportedControls: string[] = [];
+  // The capture records a tool choice that names one tool, and no other kind.
+  if (
+    directOptions.toolChoice !== undefined &&
+    readModelCallToolChoice(directOptions.toolChoice) === undefined
+  ) {
+    pushPrivateArray(unsupportedControls, "toolChoice");
+  }
   forEachPrivateArray(
     [
-      "toolChoice",
       "headers",
       "includeRawChunks",
     ] as const,
