@@ -64,6 +64,31 @@ describe("ext-llm-openai/openai-chat-request-builder", () => {
     assertEquals(build("required"), "required");
   });
 
+  it("drops the neutral named tool choice with a warning for Kimi models", () => {
+    for (const modelId of ["kimi-k2.6", "moonshotai/kimi-k2.5"]) {
+      const warnings = createWarningCollector();
+      const body = buildOpenAIChatRequest(
+        modelId,
+        "moonshotai",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" },
+        },
+        false,
+        warnings,
+      );
+
+      assertEquals("tool_choice" in body, false);
+      assertEquals(warnings.drain().map((warning) => warning.setting), ["toolChoice"]);
+    }
+  });
+
   it("sends remote and inline image URLs as image_url", () => {
     for (const url of ["https://example.test/photo.png", "data:image/png;base64,iVBORw=="]) {
       const body = buildOpenAIChatRequest(

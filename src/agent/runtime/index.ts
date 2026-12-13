@@ -5097,7 +5097,10 @@ export class AgentRuntime {
             experimental_repairToolCall: repairToolCall,
             maxOutputTokens,
             ...(temperature === undefined ? {} : { temperature }),
-            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools),
+            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+              model: languageModel,
+              hasNextStep: step + 1 < maxSteps,
+            }),
             ...(this.config.parallelToolCalls === undefined
               ? {}
               : { parallelToolCalls: this.config.parallelToolCalls }),
@@ -6594,7 +6597,10 @@ export class AgentRuntime {
           experimental_repairToolCall: repairToolCall,
           maxOutputTokens,
           ...(temperature === undefined ? {} : { temperature }),
-          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools),
+          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+            model: streamModel,
+            hasNextStep: step + 1 < maxSteps,
+          }),
           ...(this.config.parallelToolCalls === undefined
             ? {}
             : { parallelToolCalls: this.config.parallelToolCalls }),

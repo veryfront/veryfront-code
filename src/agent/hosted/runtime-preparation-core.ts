@@ -1030,6 +1030,9 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
           ? { toolResultContext: definition.toolResultContext }
           : {}),
         ...(definition.knowledge !== undefined ? { knowledge: definition.knowledge } : {}),
+        ...(definition.knowledgeSearchFirst !== undefined
+          ? { knowledgeSearchFirst: definition.knowledgeSearchFirst }
+          : {}),
       });
       const canonicalPersistenceOptions = () => ({
         ...(execution.kind === "canonical"

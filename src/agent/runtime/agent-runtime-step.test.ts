@@ -8,6 +8,7 @@ import type { AgentConfig, AgentSystem, Message, ToolResultPart } from "../types
 import type { AgentRuntimeStepState, RuntimeStepToolLoader } from "./agent-runtime-step.ts";
 import {
   prepareAgentRuntimeStep,
+  resolveStepToolChoice,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
 import {
@@ -1641,5 +1642,35 @@ describe("agent/runtime-step", () => {
       "read_file",
       "load_skill",
     ]);
+  });
+});
+
+describe("resolveStepToolChoice", () => {
+  const model = { provider: "openai", modelId: "gpt-test" } as unknown as ModelRuntime;
+  const tools = { veryfront__search_knowledge: {} };
+
+  it("names the required tool when the request sends it and a later step can answer", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, { model, hasNextStep: true }),
+      { toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" } },
+    );
+  });
+
+  it("leaves the choice to the model when no later step can answer", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, { model, hasNextStep: false }),
+      {},
+    );
+  });
+
+  it("leaves the choice to the model when the request does not send the tool", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", { other: {} }, {
+        model,
+        hasNextStep: true,
+      }),
+      {},
+    );
+    assertEquals(resolveStepToolChoice(undefined, tools, { model, hasNextStep: true }), {});
   });
 });

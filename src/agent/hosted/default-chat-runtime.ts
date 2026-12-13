@@ -496,6 +496,9 @@ function createRuntimeAgentConfig(input: PreparedHostedRuntimeAgentOptions): Age
       ? { toolResultContext: input.options.toolResultContext }
       : {}),
     ...(input.options.knowledge !== undefined ? { knowledge: input.options.knowledge } : {}),
+    ...(input.options.knowledgeSearchFirst !== undefined
+      ? { knowledgeSearchFirst: input.options.knowledgeSearchFirst }
+      : {}),
     providerTools: input.toolAssembly.providerToolNames,
     __vfToolBootstrapNames: input.toolAssembly.modelVisibleToolNames,
     ...(input.toolAssembly.toolSchemaTarget === undefined

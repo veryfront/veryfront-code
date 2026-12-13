@@ -319,6 +319,7 @@ export function createAgentServiceRuntime<
       bootstrapSkill: agentConfig.bootstrapSkill,
       toolResultContext: agentConfig.toolResultContext,
       knowledge: agentConfig.knowledge,
+      knowledgeSearchFirst: agentConfig.knowledgeSearchFirst,
     }),
     server: {
       port: config.PORT,

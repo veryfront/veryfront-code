@@ -284,7 +284,10 @@ export interface AgentConfig<TOutput = any> {
   /**
    * With knowledge enabled, the first model step of each user turn must call
    * the knowledge search tool, so an answer rests on a search made in that
-   * run. Later steps choose freely. Default true; false lets the model decide.
+   * run. Later steps choose freely. Not forced when the turn has one step left,
+   * when the run exactly captures model calls, or when the model rejects a
+   * forced tool (Anthropic with thinking, Kimi). Default true; false lets the
+   * model decide.
    */
   knowledgeSearchFirst?: boolean;
   /**

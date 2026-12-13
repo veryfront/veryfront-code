@@ -715,6 +715,7 @@ describe("executor runtime preparation", () => {
       toolLoading: "eager",
       toolResultContext: resultContextLimits,
       knowledge: knowledgeSelector,
+      knowledgeSearchFirst: false,
       mcpServers: [{
         kind: "veryfront-studio",
         required: false,
@@ -786,6 +787,7 @@ describe("executor runtime preparation", () => {
       assert(prepared && typeof prepared === "object" && !Array.isArray(prepared));
       assertEquals(prepared.ok, true);
       assertEquals(capturedInput?.options.knowledge, knowledgeSelector);
+      assertEquals(capturedInput?.options.knowledgeSearchFirst, false);
       assertEquals(capturedInput?.options.toolLoading, "eager");
       assertEquals(capturedInput?.options.toolResultContext, resultContextLimits);
 

@@ -10,6 +10,11 @@ function readNeutralToolName(toolChoice: unknown): string | undefined {
     : undefined;
 }
 
+/** Whether the choice is the neutral `{ type: "tool", toolName }` that names one tool. */
+export function isNeutralNamedToolChoice(toolChoice: unknown): boolean {
+  return readNeutralToolName(toolChoice) !== undefined;
+}
+
 /** Chat Completions names a forced function as `{ type: "function", function: { name } }`. */
 export function toOpenAIChatToolChoice(toolChoice: unknown): unknown {
   const name = readNeutralToolName(toolChoice);

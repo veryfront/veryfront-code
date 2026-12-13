@@ -117,6 +117,7 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
         "Knowledge selector exceeds 1024 entries",
       ),
     ]).optional(),
+    knowledgeSearchFirst: v.boolean().optional(),
     /**
      * Tool names an agent author explicitly switched off with `false`. The
      * positive `tools` selector cannot express a denial, so hosted preparation
@@ -281,6 +282,11 @@ export function parseRuntimeAgentMarkdownDefinition(
     ? Array.isArray(attrs.skills) ? parseStringArray(attrs.skills, "skills") : attrs.skills
     : undefined;
   const knowledge = Object.hasOwn(attrs, "knowledge") ? attrs.knowledge : undefined;
+  const knowledgeSearchFirst = readOptionalAlias(
+    attrs,
+    "knowledge-search-first",
+    "knowledgeSearchFirst",
+  );
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
   const bootstrapTools = readOptionalAlias(attrs, "bootstrap-tools", "bootstrapTools");
   const optionalBootstrapTools = readOptionalAlias(
@@ -343,6 +349,7 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(providerTools ? { providerTools } : {}),
     ...(skills === undefined ? {} : { skills }),
     ...(knowledge === undefined ? {} : { knowledge }),
+    ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
     ...(toolLoading === undefined ? {} : { toolLoading }),
     ...(bootstrapTools === undefined ? {} : { bootstrapTools }),
     ...(optionalBootstrapTools === undefined ? {} : { optionalBootstrapTools }),

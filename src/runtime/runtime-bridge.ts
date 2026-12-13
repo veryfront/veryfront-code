@@ -868,12 +868,13 @@ function hasUnsupportedExactCapturePromptProviderOptions(
 }
 
 /**
- * Whether model calls in the current run may be exactly captured, which
- * refuses a `toolChoice`. True whenever a trusted observation writer is bound,
- * before the model's own facts are known.
+ * Whether a call to `model` in the current run is exactly captured, which
+ * refuses a `toolChoice`: a trusted observation writer is bound and the model
+ * is a Veryfront Cloud model, the same test the capture itself applies.
  */
-export function mayCaptureModelCallsExactly(): boolean {
-  return getRuntimeObservationWriterBinding(getActiveRunEventSinks().mandatory) !== undefined;
+export function mayCaptureModelCallsExactly(model: ModelRuntime): boolean {
+  return getRuntimeObservationWriterBinding(getActiveRunEventSinks().mandatory) !== undefined &&
+    readVeryfrontCloudModelFacts(model) !== undefined;
 }
 
 function assertExactModelCallCaptureControlsSupported(

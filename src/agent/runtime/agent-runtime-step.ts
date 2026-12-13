@@ -57,6 +57,10 @@ import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
 import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
 import { mayCaptureModelCallsExactly } from "#veryfront/runtime/runtime-bridge.ts";
+import { isGenuineUserTurnMessage } from "./runtime-message-origin.ts";
+import { serverLogger } from "#veryfront/utils";
+
+const logger = serverLogger.component("agent");
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -270,11 +274,11 @@ function getTrustedAllowedSkillIds(
     : undefined;
 }
 
-/** Resolve per-step runtime state and the tools visible for that step. */
 /**
  * A knowledge agent searches before it answers: the first step of a user turn
- * (the last message is the user's, not a tool result) must call the trusted
- * knowledge search tool, when the step shows it and the agent did not opt out.
+ * (the last message is the user's, not a tool result or a runtime-written
+ * recovery note) must call the trusted knowledge search tool, when the step
+ * shows it and the agent did not opt out.
  */
 function resolveSearchFirstToolName(
   config: AgentConfig,
@@ -283,7 +287,8 @@ function resolveSearchFirstToolName(
   visibleTools: readonly ToolDefinition[],
 ): string | undefined {
   if (knowledgeToolName === undefined || config.knowledgeSearchFirst === false) return undefined;
-  if (messages[messages.length - 1]?.role !== "user") return undefined;
+  const last = messages[messages.length - 1];
+  if (last === undefined || !isGenuineUserTurnMessage(last)) return undefined;
   return somePrivateArray(visibleTools, (tool) => tool.name === knowledgeToolName)
     ? knowledgeToolName
     : undefined;
@@ -299,6 +304,7 @@ function reserveToolSlots(
   return Math.max(0, maxTools - reservedToolSlots);
 }
 
+/** Resolve per-step runtime state and the tools visible for that step. */
 export async function prepareAgentRuntimeStep(
   input: PrepareAgentRuntimeStepInput,
 ): Promise<PreparedAgentRuntimeStep> {
@@ -599,14 +605,25 @@ export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
 
 /**
  * The tool choice a step's model call carries: the step's required tool when
- * the request still sends it. Exact model call capture refuses a tool choice,
- * so a run that may capture exactly leaves the choice to the model.
+ * the request still sends it and another step can answer with its result.
+ * Exact model call capture refuses a tool choice, so a call it captures
+ * leaves the choice to the model, and says so in the log.
  */
 export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
+  step: { model: ModelRuntime; hasNextStep: boolean },
 ): { toolChoice?: RuntimeNamedToolChoice } {
   if (requiredToolName === undefined || runtimeTools === undefined) return {};
-  if (!ObjectHasOwn(runtimeTools, requiredToolName) || mayCaptureModelCallsExactly()) return {};
+  if (!ObjectHasOwn(runtimeTools, requiredToolName) || !step.hasNextStep) return {};
+  if (mayCaptureModelCallsExactly(step.model)) {
+    logger.warn(
+      "Knowledge search first not forced: exact model call capture records no tool choice",
+      {
+        toolName: requiredToolName,
+      },
+    );
+    return {};
+  }
   return { toolChoice: { type: "tool", toolName: requiredToolName } };
 }

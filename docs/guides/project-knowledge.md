@@ -44,8 +44,17 @@ first step, so the agent can search knowledge without a tool search first.
 
 The first model step of each user turn must call `veryfront__search_knowledge`,
 so an answer rests on a search made in that run. Later steps choose freely. Set
-`knowledgeSearchFirst: false` to let the model decide. Anthropic rejects a forced
-tool call while thinking is on, so that step stays unforced there.
+`knowledgeSearchFirst: false` (`knowledge-search-first: false` in Markdown) to
+let the model decide.
+
+The step stays unforced, and the model decides, when:
+
+- the turn has only one step left, so the search would leave no step to answer;
+- the run exactly captures model calls, which records no tool choice (for
+  example API-started project runs and connected `veryfront dev`); the runtime
+  logs a warning;
+- the model rejects a forced tool: Anthropic models while thinking is on, and
+  Kimi models. The request carries an unsupported-setting warning.
 
 For `knowledge: true`, the framework tool accepts `query`, `limit`, `cursor`,
 `shard_count`, and `shard_index`. It returns compact result pages with a

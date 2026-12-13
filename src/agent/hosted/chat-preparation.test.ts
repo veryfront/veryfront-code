@@ -1118,6 +1118,7 @@ Deno.test("prepareHostedChatExecution forwards trusted authored runtime context 
       toolLoading?: unknown;
       toolResultContext?: unknown;
       knowledge?: unknown;
+      knowledgeSearchFirst?: unknown;
     }
     | undefined;
 
@@ -1141,6 +1142,7 @@ Deno.test("prepareHostedChatExecution forwards trusted authored runtime context 
       toolLoading: "deferred",
       toolResultContext: { maxInlineBytes: 32, previewBytes: 16 },
       knowledge: { "knowledge/public/**": true, "knowledge/private/**": false },
+      knowledgeSearchFirst: false,
     },
     apiUrl: "https://api.example.com",
     abortSignal: new AbortController().signal,
@@ -1170,6 +1172,7 @@ Deno.test("prepareHostedChatExecution forwards trusted authored runtime context 
     "knowledge/public/**": true,
     "knowledge/private/**": false,
   });
+  assertEquals(recordedOptions?.knowledgeSearchFirst, false);
 });
 
 Deno.test("prepareHostedChatExecution keeps the closed tools selector through runtime construction", async () => {
