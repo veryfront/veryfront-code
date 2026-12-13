@@ -874,32 +874,36 @@ export async function createAgentServiceRegistrationLifecycle(
     teardown.abort();
   };
 
+  const removeRegistration = async () => {
+    stop();
+    // An aborted tick settles first, so it cannot register again behind the removal.
+    await heartbeatInFlight?.catch(() => {});
+    const serviceId = service.id;
+    try {
+      await retryWithBackoff(
+        (signal) =>
+          deregisterAgentPushRuntimeService(
+            { apiUrl: input.apiUrl, authToken: input.authToken, serviceId },
+            fetchImpl,
+            signal,
+          ),
+        { maxAttempts: 1, timeoutMs: DEREGISTRATION_TIMEOUT_MS },
+      );
+      options.logger?.info?.("Agent service deregistered from control plane", { serviceId });
+    } catch (error) {
+      // Shutdown goes on: the control plane ages the registration out by itself.
+      options.logger?.warn?.("Agent service deregistration failed", {
+        serviceId,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
   let deregistration: Promise<void> | undefined;
-  const deregister = () =>
-    deregistration ??= (async () => {
-      stop();
-      // An aborted tick settles first, so it cannot register again behind the removal.
-      await heartbeatInFlight?.catch(() => {});
-      const serviceId = service.id;
-      try {
-        await retryWithBackoff(
-          (signal) =>
-            deregisterAgentPushRuntimeService(
-              { apiUrl: input.apiUrl, authToken: input.authToken, serviceId },
-              fetchImpl,
-              signal,
-            ),
-          { maxAttempts: 1, timeoutMs: DEREGISTRATION_TIMEOUT_MS },
-        );
-        options.logger?.info?.("Agent service deregistered from control plane", { serviceId });
-      } catch (error) {
-        // Shutdown goes on: the control plane ages the registration out by itself.
-        options.logger?.warn?.("Agent service deregistration failed", {
-          serviceId,
-          error: getErrorMessage(error),
-        });
-      }
-    })();
+  const deregister = () => {
+    deregistration ??= removeRegistration();
+    return deregistration;
+  };
 
   const lifecycle: AgentServiceRegistrationLifecycle = {
     serviceId: service.id,

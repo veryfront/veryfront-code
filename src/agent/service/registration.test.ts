@@ -1660,7 +1660,7 @@ describe("agent/agent-service-registration deregistration", () => {
   // registers a new service key, so the control plane kept one active row per
   // pod that ever ran until it aged them out.
   function deregistrationFetch(
-    respond: (signal: AbortSignal | undefined) => Response | Promise<Response>,
+    respond: (signal: AbortSignal | null | undefined) => Response | Promise<Response>,
   ) {
     const deletes: { url: string; authorization: string | null; contentType: string | null }[] = [];
     let otherRequestsAfterDelete = 0;
@@ -1670,13 +1670,13 @@ describe("agent/agent-service-registration deregistration", () => {
         if (deletes.length > 0) otherRequestsAfterDelete++;
         return Promise.resolve(jsonResponse(serviceResponse));
       }
-      const headers = new Headers(request.headers ?? undefined);
+      const headers = new Headers(request.headers ?? {});
       deletes.push({
         url: input.toString(),
         authorization: headers.get("Authorization"),
         contentType: headers.get("Content-Type"),
       });
-      return Promise.resolve(respond(request.signal ?? undefined));
+      return Promise.resolve(respond(request.signal));
     };
     return { fetch, deletes, otherRequestsAfterDelete: () => otherRequestsAfterDelete };
   }
