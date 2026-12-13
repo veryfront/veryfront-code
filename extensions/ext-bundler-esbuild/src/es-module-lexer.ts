@@ -53,7 +53,8 @@ export function restoreSpecifierNames(
   code: string,
   specifiers: ReadonlyArray<{ n?: string; s: number; e: number; d: number }>,
 ): void {
-  for (const specifier of specifiers) {
+  for (let index = 0; index < specifiers.length; index++) { // NOSONAR: callers may run with a replaced array iterator; traversal must stay index-based.
+    const specifier = specifiers[index]!;
     if (specifier.n !== undefined || specifier.d === -2) continue;
     const raw = code.slice(specifier.s, specifier.e);
     // A static specifier spans the text between its quotes; a dynamic one

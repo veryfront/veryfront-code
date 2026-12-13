@@ -93,6 +93,18 @@ describe("EsModuleLexer", () => {
       );
     });
 
+    it("does not use the array iterator", () => {
+      const code = `import "x";`;
+      const specifiers = [{ n: undefined as string | undefined, s: 8, e: 9, d: -1 }];
+      Object.defineProperty(specifiers, Symbol.iterator, {
+        value: () => {
+          throw new Error("array iterator used");
+        },
+      });
+      restoreSpecifierNames(code, specifiers);
+      assertEquals(specifiers[0]!.n, "x");
+    });
+
     it("keeps a name the lexer already decoded", () => {
       const specifiers = [{ n: "decoded", s: 8, e: 9, d: -1 }];
       restoreSpecifierNames(`import "x";`, specifiers);
