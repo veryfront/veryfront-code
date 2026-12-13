@@ -30,6 +30,32 @@ function createWarningCollector() {
 }
 
 describe("ext-llm-openai/openai-responses-request-builder", () => {
+  it("maps the neutral named tool choice to a forced function", () => {
+    const build = (toolChoice: unknown) =>
+      buildOpenAIResponsesRequest(
+        "gpt-5.5",
+        "openai",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice,
+        },
+        false,
+        createWarningCollector(),
+      ).tool_choice;
+
+    assertEquals(
+      build({ type: "tool", toolName: "veryfront__search_knowledge" }),
+      { type: "function", name: "veryfront__search_knowledge" },
+    );
+    assertEquals(build("required"), "required");
+  });
+
   for (const provider of ["openai", "veryfront-cloud"] as const) {
     for (const filename of ["request.pdf", undefined]) {
       it(`sends inline PDF data through file_data for ${provider}, filename ${filename}`, () => {

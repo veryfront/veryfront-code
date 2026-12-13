@@ -318,6 +318,8 @@ import {
 import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrations/remote-tools.ts";
 import {
   prepareAgentRuntimeStep,
+  resolveStepToolChoice,
+  startsUserTurn,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
 import {
@@ -4871,6 +4873,7 @@ export class AgentRuntime {
         (hasToolReplacements && replacementsRetainingSkillLoader.get(toolReplacements) !== true) ||
         this.config.bootstrapSkill === undefined || skillState.hasSubmittedFormInput;
 
+      const searchFirstTurn = startsUserTurn(currentMessages);
       for (let step = 0; step < maxSteps; step++) {
         throwIfAborted(abortSignal);
         this.status = "thinking";
@@ -5096,6 +5099,11 @@ export class AgentRuntime {
             experimental_repairToolCall: repairToolCall,
             maxOutputTokens,
             ...(temperature === undefined ? {} : { temperature }),
+            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+              model: languageModel,
+              firstCallOfUserTurn: searchFirstTurn && step === 0,
+              hasNextStep: step + 1 < maxSteps,
+            }),
             ...(this.config.parallelToolCalls === undefined
               ? {}
               : { parallelToolCalls: this.config.parallelToolCalls }),
@@ -5954,6 +5962,11 @@ export class AgentRuntime {
     // A pause can precede startup preparation; checkpoint existence is not completion.
     let startupSkillLoaded = checkpoint?.startupSkillLoaded === true ||
       this.config.bootstrapSkill === undefined || skillState.hasSubmittedFormInput;
+    // Whether the user turn's first model call is still to come. Startup skill
+    // loading does not make it, so a pause after loading keeps it pending.
+    let searchFirstPending = checkpoint === undefined
+      ? startsUserTurn(currentMessages)
+      : checkpoint.searchFirstPending === true;
 
     const captureRecoveryContinuation = (nextStep: number): AgentPauseCheckpoint =>
       parseAgentPauseCheckpoint({
@@ -5967,6 +5980,7 @@ export class AgentRuntime {
         ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
         recoveredEmptyResponse,
         startupSkillLoaded,
+        ...(searchFirstPending ? { searchFirstPending } : {}),
         recoveredInterruptedLocalToolBatch,
         hasSubmittedFormInput: skillState.hasSubmittedFormInput,
         activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
@@ -6583,6 +6597,8 @@ export class AgentRuntime {
       );
       const streamLifecycleMode = resolveStreamLifecycleModeFromEnv();
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
+      const firstCallOfUserTurn = searchFirstPending;
+      searchFirstPending = false;
       const streamSource = createRuntimeStreamSource((streamSignal) =>
         streamTextForObservedAgentRuntime({
           model: streamModel,
@@ -6592,6 +6608,11 @@ export class AgentRuntime {
           experimental_repairToolCall: repairToolCall,
           maxOutputTokens,
           ...(temperature === undefined ? {} : { temperature }),
+          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+            model: streamModel,
+            firstCallOfUserTurn,
+            hasNextStep: step + 1 < maxSteps,
+          }),
           ...(this.config.parallelToolCalls === undefined
             ? {}
             : { parallelToolCalls: this.config.parallelToolCalls }),

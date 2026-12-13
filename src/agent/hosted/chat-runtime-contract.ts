@@ -170,6 +170,8 @@ export type HostedChatRuntimeCreationOptions<TRuntimeAgentDefinition, TThinkingC
   toolResultContext?: AgentConfig["toolResultContext"];
   /** Authored framework knowledge selection. Request overrides cannot set this. */
   knowledge?: AgentConfig["knowledge"];
+  /** Authored knowledge search-first opt-out. Request overrides cannot set this. */
+  knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
   /**
    * Marks `allowedTools` as config-derived (no request-level override):
    * skill runtime infrastructure is preserved for empty selectors and skill

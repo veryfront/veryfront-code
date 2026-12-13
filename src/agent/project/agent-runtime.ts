@@ -367,6 +367,9 @@ export async function createRuntimeAgentDefinitionFromAgent(
       ? {}
       : { toolResultContext: config.toolResultContext }),
     ...(config.knowledge === undefined ? {} : { knowledge: config.knowledge }),
+    ...(config.knowledgeSearchFirst === undefined
+      ? {}
+      : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),

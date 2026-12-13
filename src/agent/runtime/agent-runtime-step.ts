@@ -56,6 +56,11 @@ import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-clou
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
 import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
+import { mayCaptureModelCallsExactly } from "#veryfront/runtime/runtime-bridge.ts";
+import { isGenuineUserTurnMessage } from "./runtime-message-origin.ts";
+import { serverLogger } from "#veryfront/utils";
+
+const logger = serverLogger.component("agent");
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -167,6 +172,11 @@ export interface PreparedAgentRuntimeStep {
   startupAuthorizedTools: ToolDefinition[];
   /** Authored startup tools that provider schema capping must retain. */
   configuredBootstrapToolNames: readonly string[];
+  /**
+   * The knowledge search tool this step's model call must call: set on the
+   * first step of a user turn when the agent's own knowledge search is visible.
+   */
+  requiredToolName?: string;
 }
 
 const INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER = "Integration tool discovery status:";
@@ -264,7 +274,32 @@ function getTrustedAllowedSkillIds(
     : undefined;
 }
 
-/** Resolve per-step runtime state and the tools visible for that step. */
+/**
+ * A knowledge agent searches before it answers: the knowledge search tool the
+ * first model call of a user turn must call, when the step shows the agent's
+ * own search and the agent did not opt out. The execution loop decides which
+ * call is the first of the turn (see `resolveStepToolChoice`).
+ */
+function resolveSearchFirstToolName(
+  config: AgentConfig,
+  knowledgeToolName: string | undefined,
+  visibleTools: readonly ToolDefinition[],
+): string | undefined {
+  if (knowledgeToolName === undefined || config.knowledgeSearchFirst === false) return undefined;
+  return somePrivateArray(visibleTools, (tool) => tool.name === knowledgeToolName)
+    ? knowledgeToolName
+    : undefined;
+}
+
+/**
+ * Whether an execution starts a user turn: its last message is the user's, not
+ * a tool result or a runtime-written recovery note.
+ */
+export function startsUserTurn(messages: readonly Message[]): boolean {
+  const last = messages[messages.length - 1];
+  return last !== undefined && isGenuineUserTurnMessage(last);
+}
+
 function reserveToolSlots(
   maxTools: number | undefined,
   reservedToolSlots: number | undefined,
@@ -275,6 +310,7 @@ function reserveToolSlots(
   return Math.max(0, maxTools - reservedToolSlots);
 }
 
+/** Resolve per-step runtime state and the tools visible for that step. */
 export async function prepareAgentRuntimeStep(
   input: PrepareAgentRuntimeStepInput,
 ): Promise<PreparedAgentRuntimeStep> {
@@ -415,14 +451,16 @@ export async function prepareAgentRuntimeStep(
   // bootstrap the loader the skill catalog names, chosen by trusted
   // provenance; a project tool owning a loader spelling is never bootstrapped.
   let bootstrapToolNames = getRuntimeToolBootstrapNames(input.config);
-  // Hosted runs fold knowledge search into the names they supply. A direct run
-  // shows the agent's own knowledge search up front, chosen by provenance.
+  // The agent's own knowledge search, chosen by provenance. Search-first reads
+  // it on every run; hosted runs fold it into the names they supply, so only a
+  // direct run bootstraps it here.
+  const knowledgeToolName = resolveTrustedKnowledgeToolName(
+    input.config.tools,
+    input.remoteToolSources,
+  );
   let trustedKnowledgeToolName: string | undefined;
   if (bootstrapToolNames === undefined) {
-    trustedKnowledgeToolName = resolveTrustedKnowledgeToolName(
-      input.config.tools,
-      input.remoteToolSources,
-    );
+    trustedKnowledgeToolName = knowledgeToolName;
     const trustedSkillLoaderToolName = resolveTrustedSkillLoaderToolName(input.config.tools);
     const provenanceBootstrapToolNames = new IntrinsicSet<string>();
     if (trustedSkillLoaderToolName !== undefined) {
@@ -555,5 +593,45 @@ export async function prepareAgentRuntimeStep(
       configuredBootstrapNames,
       getRuntimeRetainedBootstrapToolNames(input.config),
     ),
+    ...requiredToolNameField(
+      resolveSearchFirstToolName(
+        input.config,
+        knowledgeToolName,
+        toolExposurePlan.visible,
+      ),
+    ),
   };
+}
+
+function requiredToolNameField(name: string | undefined): { requiredToolName?: string } {
+  return name === undefined ? {} : { requiredToolName: name };
+}
+
+/** Provider-neutral tool choice naming one tool; each provider adapter maps it. */
+export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
+
+/**
+ * The tool choice a model call carries: the step's required tool on the first
+ * model call of a user turn, when the request still sends it and another step
+ * can answer with its result. Startup skill loading before that call does not
+ * count; recovery notes and tool-result continuations come after it. Exact
+ * model call capture refuses a tool choice, so a call it captures leaves the
+ * choice to the model, and says so in the log.
+ */
+export function resolveStepToolChoice(
+  requiredToolName: string | undefined,
+  runtimeTools: Readonly<Record<string, unknown>> | undefined,
+  step: { model: ModelRuntime; firstCallOfUserTurn: boolean; hasNextStep: boolean },
+): { toolChoice?: RuntimeNamedToolChoice } {
+  if (requiredToolName === undefined || runtimeTools === undefined) return {};
+  if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};
+  if (!ObjectHasOwn(runtimeTools, requiredToolName)) return {};
+  if (mayCaptureModelCallsExactly(step.model)) {
+    logger.warn(
+      "Knowledge search first not forced: exact model call capture records no tool choice",
+      { toolName: requiredToolName },
+    );
+    return {};
+  }
+  return { toolChoice: { type: "tool", toolName: requiredToolName } };
 }

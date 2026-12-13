@@ -17,6 +17,7 @@ import {
   defineOpenAIProviderOptions,
   readOpenAIProviderOptions,
 } from "./openai-provider-options.ts";
+import { isNeutralNamedToolChoice, toOpenAIChatToolChoice } from "./openai-tool-choice.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -57,6 +58,11 @@ type WarningCollector = {
 
 function isNativeOpenAIModel(modelId: string): boolean {
   return /^(gpt-|o[134](-|$)|chatgpt-)/.test(modelId);
+}
+
+/** Kimi accepts only `auto` and `none`; a named forced tool is rejected. */
+function rejectsNamedToolChoice(modelId: string): boolean {
+  return /(^|\/)kimi-/.test(modelId);
 }
 
 function isFixedSamplingModel(modelId: string): boolean {
@@ -193,6 +199,19 @@ export function buildOpenAIChatRequest(
       ? { user: options.userId }
       : {}),
   });
+  const toolChoiceFields = () => {
+    if (options.toolChoice === undefined) return {};
+    if (rejectsNamedToolChoice(modelId) && isNeutralNamedToolChoice(options.toolChoice)) {
+      warnings.push({
+        type: "unsupported-setting",
+        provider: "openai",
+        setting: "toolChoice",
+        details: "Dropped because this model rejects a named tool choice.",
+      });
+      return {};
+    }
+    return { tool_choice: toOpenAIChatToolChoice(options.toolChoice) };
+  };
   const body: OpenAICompatibleChatRequest = {
     model: modelId,
     messages,
@@ -200,7 +219,7 @@ export function buildOpenAIChatRequest(
     ...tokenLimitFields(),
     ...samplingAndStopFields(),
     ...(tools ? { tools } : {}),
-    ...(options.toolChoice !== undefined ? { tool_choice: options.toolChoice } : {}),
+    ...toolChoiceFields(),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
     ...penaltyFields(),
     ...(reasoning !== undefined ? { reasoning_effort: reasoning.effort } : {}),

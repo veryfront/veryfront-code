@@ -87,6 +87,9 @@ export function createRuntimeAgentFromMarkdownDefinition(
       ? {}
       : { toolResultContext: definition.toolResultContext }),
     ...(definition.knowledge === undefined ? {} : { knowledge: definition.knowledge }),
+    ...(definition.knowledgeSearchFirst === undefined
+      ? {}
+      : { knowledgeSearchFirst: definition.knowledgeSearchFirst }),
   });
 
   markdownDefinitionByAgent.set(runtimeAgent, definition);

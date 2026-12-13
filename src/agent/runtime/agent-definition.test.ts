@@ -450,6 +450,7 @@ it("runtime definitions retain structured discovery and access settings", () => 
   const settings = {
     skills: { "support-*": true, "support-internal": false },
     knowledge: { "support/**": true, "support/private/**": false },
+    knowledgeSearchFirst: false,
     toolLoading: "deferred" as const,
     bootstrapTools: ["get_run"],
     optionalBootstrapTools: ["create_file"],
@@ -478,6 +479,7 @@ skills:
 knowledge:
   support/**: true
   support/private/**: false
+knowledge-search-first: false
 tool-loading: deferred
 bootstrap-tools:
   - get_run
@@ -491,6 +493,7 @@ Help users.`,
   });
   assertEquals(result.skills, { "support-*": true, "support-internal": false });
   assertEquals(result.knowledge, { "support/**": true, "support/private/**": false });
+  assertEquals(result.knowledgeSearchFirst, false);
   assertEquals(result.toolLoading, "deferred");
   assertEquals(result.bootstrapTools, ["get_run"]);
   assertEquals(result.optionalBootstrapTools, ["create_file"]);

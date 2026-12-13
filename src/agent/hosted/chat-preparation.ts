@@ -188,6 +188,7 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     bootstrapSkill?: AgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
+    knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
   };
   projectId: string | null;
   authToken: string;
@@ -630,6 +631,9 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.agentConfig.knowledge !== undefined
         ? { knowledge: input.agentConfig.knowledge }
         : {}),
+      ...(input.agentConfig.knowledgeSearchFirst !== undefined
+        ? { knowledgeSearchFirst: input.agentConfig.knowledgeSearchFirst }
+        : {}),
     };
   }
 
@@ -752,6 +756,7 @@ export async function prepareHostedChatExecution<
     bootstrapSkill?: AgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
+    knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
   },
   TRuntimeResult extends HostedChatRuntimeCreationResult,
 >(

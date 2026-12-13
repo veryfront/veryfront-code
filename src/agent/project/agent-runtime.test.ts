@@ -233,6 +233,7 @@ Deno.test("project agent runtime keeps framework knowledge out of hosted tool pr
     id: "knowledge-projection",
     system: "Answer with scoped knowledge.",
     knowledge: { "knowledge/public/**": true },
+    knowledgeSearchFirst: false,
     tools: { inspect },
   });
 
@@ -248,6 +249,7 @@ Deno.test("project agent runtime keeps framework knowledge out of hosted tool pr
   }, support.id);
 
   assertEquals(definition.knowledge, { "knowledge/public/**": true });
+  assertEquals(definition.knowledgeSearchFirst, false);
   assertEquals(definition.tools, ["inspect"]);
   assertEquals([...inlineTools.keys()], ["inspect"]);
 });

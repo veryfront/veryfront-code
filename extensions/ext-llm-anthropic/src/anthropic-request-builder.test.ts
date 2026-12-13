@@ -65,6 +65,46 @@ async function runNoBrandEval(script: string): Promise<unknown> {
 }
 
 describe("ext-llm-anthropic/anthropic-request-builder", () => {
+  it("maps the neutral tool choices and drops a forced one while thinking", () => {
+    const build = (toolChoice: unknown, reasoning?: { enabled: boolean; effort: "high" }) => {
+      const warnings = createWarningCollector();
+      const body = buildAnthropicMessagesRequest(
+        "claude-sonnet-4-5",
+        "anthropic",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice,
+          ...(reasoning ? { reasoning } : {}),
+        },
+        false,
+        warnings,
+      );
+      return { toolChoice: body.tool_choice, warnings: warnings.drain() };
+    };
+
+    assertEquals(build({ type: "tool", toolName: "veryfront__search_knowledge" }).toolChoice, {
+      type: "tool",
+      name: "veryfront__search_knowledge",
+    });
+    assertEquals(build("required").toolChoice, { type: "any" });
+    assertEquals(build({ type: "tool", name: "native" }).toolChoice, {
+      type: "tool",
+      name: "native",
+    });
+    const thinking = build(
+      { type: "tool", toolName: "veryfront__search_knowledge" },
+      { enabled: true, effort: "high" },
+    );
+    assertEquals(thinking.toolChoice, undefined);
+    assertEquals(thinking.warnings.map((warning) => warning.setting), ["toolChoice"]);
+  });
+
   for (const url of ["data:application/pdf;base64,JVBERi0=", "https://example.test/report.pdf"]) {
     it(`preserves PDF documents from ${url.startsWith("data:") ? "bytes" : "URLs"}`, () => {
       const body = buildAnthropicMessagesRequest(

@@ -30,7 +30,7 @@ import {
 } from "#veryfront/provider/runtime-loader.ts";
 import { runWithMandatoryRunEventSink } from "./run-event-sink-context.ts";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
-import { generateText, streamText } from "./runtime-bridge.ts";
+import { generateText, mayCaptureModelCallsExactly, streamText } from "./runtime-bridge.ts";
 import {
   bindRuntimeObservationWriterCapability,
   createRuntimeObservationWriterCapability,
@@ -1470,6 +1470,28 @@ describe("runtime-bridge", () => {
         }));
       assertEquals(dispatches, 1);
     }
+  });
+
+  it("reports exact capture only for a Veryfront Cloud model under a bound writer", async () => {
+    const sink: AgentRunEventSink = () => undefined;
+    bindTestRuntimeObservationWriter({
+      sink,
+      runId: "33333333-3333-4333-8333-333333333333",
+      canonicalRunId: "22222222-2222-4222-8222-222222222222",
+      projectId: "11111111-1111-4111-8111-111111111111",
+    });
+    const dispatch = async () => ({ content: [], finishReason: "stop" as const, usage: {} });
+    const directModel = createGenerateModel("openai", "openai/gpt-test", dispatch);
+    const cloudModel = registerVeryfrontCloudTestModel(
+      createGenerateModel("veryfront-cloud", "veryfront-cloud/openai/gpt-test", dispatch),
+    );
+
+    assertEquals(mayCaptureModelCallsExactly(cloudModel), false);
+    await runWithMandatoryRunEventSink(sink, () => {
+      assertEquals(mayCaptureModelCallsExactly(directModel), false);
+      assertEquals(mayCaptureModelCallsExactly(cloudModel), true);
+      return Promise.resolve();
+    });
   });
 
   it("refuses exact capture when system provider options are not represented", async () => {
