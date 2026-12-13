@@ -190,32 +190,32 @@ export function createProjectToolApprovalReceiver(scope: {
     operation,
     requestOperation,
     forCall(toolName: string, context: ToolExecutionContext) {
-      let closed = false;
-      let requestId: string | undefined;
-      let decision: ReturnType<typeof createPrivateDeferred<Decision>> | undefined;
-      let signal = context.abortSignal
+      let ended = false;
+      // One ask at a time; once it settles the call may ask again, as an inner gate that names other
+      // approvers than its wrapper's does.
+      let asking: (() => void) | undefined;
+      const callSignal = context.abortSignal
         ? joinPrivateAbortSignals(context.abortSignal, scope.signal)
         : scope.signal;
-      let retirement: ReturnType<typeof createPrivateDeferred<void>> | undefined;
-      const active = () => {
-        scope.assertActive();
-        scope.signal.throwIfAborted();
-        signal.throwIfAborted();
-        if (closed) throw new TypeError("Project tool approval call has ended");
-      };
       const close = () => {
-        closed = true;
-        if (requestId) pending.delete(requestId);
-        signal.removeEventListener("abort", abort);
-        decision?.reject(new TypeError("Project tool approval call has ended"));
-        retirement?.resolve();
+        ended = true;
+        asking?.();
       };
-      const abort = () => close();
       const gate: ToolApprovalGate = async (request, requestSignal) => {
-        active();
-        if (decision) throw new TypeError("Project tool already requested approval for this call");
-        if (requestSignal) signal = joinPrivateAbortSignals(signal, requestSignal);
-        active();
+        const live = (signal: AbortSignal) => {
+          scope.assertActive();
+          scope.signal.throwIfAborted();
+          signal.throwIfAborted();
+          if (ended) throw new TypeError("Project tool approval call has ended");
+        };
+        live(callSignal);
+        if (asking) {
+          throw new TypeError("Project tool is already asking for approval for this call");
+        }
+        const signal = requestSignal
+          ? joinPrivateAbortSignals(callSignal, requestSignal)
+          : callSignal;
+        live(signal);
         if (!context.toolCallId || !context.publishDataEvent) {
           throw new TypeError("Project tool approval stream is unavailable");
         }
@@ -227,19 +227,34 @@ export function createProjectToolApprovalReceiver(scope: {
           input: executorToolJson(request.input, maxArgumentBytes),
           policy: request.policy,
         });
-        requestId = event.approvalRequestId;
-        decision = createPrivateDeferred<Decision>();
+        const requestId = event.approvalRequestId;
+        const decision = createPrivateDeferred<Decision>();
         // Observe rejection before publishing: cancellation may race the stream acknowledgement.
         void chainPrivatePromise(decision.promise, () => {}, () => {});
-        retirement = createPrivateDeferred<void>();
+        const retirement = createPrivateDeferred<void>();
+        let settled = false;
+        const active = () => {
+          live(signal);
+          if (settled) throw new TypeError("Project tool approval call has ended");
+        };
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (asking === finish) asking = undefined;
+          pending.delete(requestId);
+          signal.removeEventListener("abort", finish);
+          decision.reject(new TypeError("Project tool approval call has ended"));
+          retirement.resolve();
+        };
+        asking = finish;
         pending.set(requestId, {
           resolve: decision.resolve,
           active,
           request: event,
           closed: retirement.promise,
         });
-        signal.addEventListener("abort", abort, { once: true });
-        if (signal.aborted) abort();
+        signal.addEventListener("abort", finish, { once: true });
+        if (signal.aborted) finish();
         try {
           // Keep the progress frame small. The authenticated broker reads the bounded
           // normalized arguments through the nonce rather than squeezing them into UI progress.
@@ -248,7 +263,7 @@ export function createProjectToolApprovalReceiver(scope: {
           active();
           return await observePrivatePromise(decision.promise);
         } finally {
-          close();
+          finish();
         }
       };
       return { gate, close };
