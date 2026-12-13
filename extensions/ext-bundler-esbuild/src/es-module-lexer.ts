@@ -37,16 +37,17 @@ export class EsModuleLexer implements ModuleLexer {
   }
 }
 
-const QUOTED_WITHOUT_ESCAPES = /^(["'])[^"'\\\r\n]*\1$/;
-const UNQUOTED_WITHOUT_ESCAPES = /^[^"'\\\r\n]*$/;
+const STRING_LITERAL = /^"(?:[^"\\\r\n]|\\[\s\S])*"$|^'(?:[^'\\\r\n]|\\[\s\S])*'$/;
 
 /**
  * es-module-lexer decodes each specifier with an indirect `eval` and swallows
  * the error, so where the runtime disallows code generation from strings every
- * import comes back without a name. A specifier without escape sequences is
- * its own source text, so the name is restored from there. One with escapes,
- * or a dynamic import whose argument is not a plain string literal, stays
- * unnamed, as the lexer reports a non-literal import.
+ * import comes back without a name. A string-literal specifier without escape
+ * sequences is its own source text, so its name is restored from there. One
+ * with escape sequences cannot be decoded here and throws: returning it
+ * unnamed would report a literal import as a non-literal one. A dynamic import
+ * whose argument is not a string literal stays unnamed, as the lexer reports
+ * it.
  */
 export function restoreSpecifierNames(
   code: string,
@@ -55,10 +56,18 @@ export function restoreSpecifierNames(
   for (const specifier of specifiers) {
     if (specifier.n !== undefined || specifier.d === -2) continue;
     const raw = code.slice(specifier.s, specifier.e);
-    if (specifier.d === -1) {
-      if (UNQUOTED_WITHOUT_ESCAPES.test(raw)) specifier.n = raw;
-    } else if (QUOTED_WITHOUT_ESCAPES.test(raw)) {
-      specifier.n = raw.slice(1, -1);
+    // A static specifier spans the text between its quotes; a dynamic one
+    // spans the whole argument expression.
+    const isDynamic = specifier.d > -1;
+    if (isDynamic && !STRING_LITERAL.test(raw)) continue;
+    const text = isDynamic ? raw.slice(1, -1) : raw;
+    if (text.includes("\\")) {
+      throw new TypeError(
+        `Cannot decode import specifier ${raw} at offset ${specifier.s}: it uses escape ` +
+          "sequences and this runtime disallows code generation from strings. " +
+          "Write the specifier without escape sequences.",
+      );
     }
+    specifier.n = text;
   }
 }

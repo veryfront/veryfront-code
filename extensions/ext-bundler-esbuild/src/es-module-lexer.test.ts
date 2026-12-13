@@ -4,7 +4,7 @@
  * @module extensions/ext-bundler-esbuild/es-module-lexer.test
  */
 
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertThrows } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 
 import { EsModuleLexer, restoreSpecifierNames } from "./es-module-lexer.ts";
@@ -55,18 +55,42 @@ describe("EsModuleLexer", () => {
       assertEquals(unnamed.map((specifier) => specifier.n), named);
     });
 
-    it("leaves non-literal, escaped and import.meta specifiers unnamed", async () => {
+    it("leaves non-literal dynamic imports and import.meta unnamed", async () => {
       const code =
-        `await import(name);\nawait import(\`./\${name}.ts\`);\nawait import("a\\x62");\nimport "c\\x64";\nimport.meta.url;`;
-      const { unnamed } = await parseUnnamed(code);
+        `await import(name);\nawait import(\`./\${name}.ts\`);\nawait import("a" + "b");\nimport.meta.url;`;
+      const { named, unnamed } = await parseUnnamed(code);
       restoreSpecifierNames(code, unnamed);
-      assertEquals(unnamed.map((specifier) => specifier.n), [
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-      ]);
+      assertEquals(named, [undefined, undefined, undefined, undefined]);
+      assertEquals(unnamed.map((specifier) => specifier.n), named);
+    });
+
+    it("restores a specifier that contains the other quote character", async () => {
+      const code = `import "it's.ts";\nawait import('say-"hi".ts');`;
+      const { named, unnamed } = await parseUnnamed(code);
+      restoreSpecifierNames(code, unnamed);
+      assertEquals(unnamed.map((specifier) => specifier.n), named);
+    });
+
+    // Offsets are written by hand: where code generation from strings is
+    // disallowed, parsing these sources is itself the failure under test.
+    it("throws for a static specifier it cannot decode", () => {
+      const code = `import "c\\x64";`;
+      const unnamed = [{ n: undefined, s: code.indexOf('"') + 1, e: code.lastIndexOf('"'), d: -1 }];
+      assertThrows(
+        () => restoreSpecifierNames(code, unnamed),
+        TypeError,
+        "Cannot decode import specifier",
+      );
+    });
+
+    it("throws for a literal dynamic specifier it cannot decode", () => {
+      const code = `await import("a\\x62");`;
+      const unnamed = [{ n: undefined, s: code.indexOf('"'), e: code.lastIndexOf('"') + 1, d: 6 }];
+      assertThrows(
+        () => restoreSpecifierNames(code, unnamed),
+        TypeError,
+        "Cannot decode import specifier",
+      );
     });
 
     it("keeps a name the lexer already decoded", () => {
