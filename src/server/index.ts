@@ -59,6 +59,7 @@ import {
   type NodeWebSocketConnection,
   type NodeWebSocketServer,
 } from "#veryfront/extensions/websocket";
+import { resolveNativeGlobal } from "./native-global.ts";
 import { type NodeUpgradeEventSource, NodeUpgradeLifecycle } from "./node-upgrade-lifecycle.ts";
 
 export type { MemoryRecycleEvent } from "#veryfront/utils/memory/index.ts";
@@ -221,8 +222,7 @@ export type VeryfrontHandler = ((req: Request, nativeContext?: unknown) => Promi
 // The DNT (Deno-to-Node) build replaces all `Response` and `globalThis` references
 // with an undici polyfill, which breaks `instanceof Response` checks in frameworks
 // like h3. We use Function constructor to access the real global scope directly.
-// eslint-disable-next-line no-new-func
-const _nativeGlobal = new Function("return this")() as typeof globalThis;
+const _nativeGlobal = resolveNativeGlobal();
 const _NativeResponse: typeof Response = _nativeGlobal.Response;
 
 function toNativeResponse(res: Response): Response {
