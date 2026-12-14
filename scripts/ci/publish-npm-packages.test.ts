@@ -527,9 +527,9 @@ describe("npm package publishing", () => {
     );
   });
 
-  // npm acknowledged ext-react-ssr@0.1.1290-rc.27476 at 20:13 and never showed
-  // it, while every other package of that batch landed. Its intent blocked
-  // every later run until the artifact would expire.
+  // npm acknowledged ext-react-ssr@0.1.1290-rc.27476 at 20:13 and held it in
+  // publish-time scanning, while every other package of that batch landed. Its
+  // intent blocked every later run until the artifact would expire.
   const STUCK_INTENT = {
     id: 7,
     run: "400",
@@ -547,8 +547,8 @@ describe("npm package publishing", () => {
       versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
     }],
   };
-  // 2026-12-14T07:00:00Z, almost eleven hours after the stuck intent.
-  const AFTER_ABANDON_AGE = "1797231600";
+  // 2026-12-15T22:00:00Z, past the 48-hour abandon age of the stuck intent.
+  const AFTER_ABANDON_AGE = "1797372000";
 
   it("treats a long-unconfirmed version npm never showed as abandoned", async () => {
     const { output } = await runRcTagSettle(
@@ -564,19 +564,20 @@ describe("npm package publishing", () => {
     const stdout = decoder.decode(output.stdout);
     assertStringIncludes(
       stdout,
-      "::warning::Run 400 recorded 0.1.1290-rc.27476 more than 6 hours ago and npm still does not show it for: @veryfront/ext-react-ssr. Treating that publication as abandoned.",
+      "::warning::Run 400 recorded 0.1.1290-rc.27476 more than 48 hours ago and npm still does not show it for: @veryfront/ext-react-ssr. Treating that publication as abandoned.",
     );
     assertStringIncludes(stdout, "Every earlier RC publication has settled.");
   });
 
-  it("keeps refusing a version npm has not shown before the abandon age", async () => {
+  it("keeps refusing a version npm may still release from scanning", async () => {
     const { output } = await runRcTagSettle(
       STUCK_REGISTRY,
       {
         SETTLE_COMMAND: "run_rc_unsettled_check",
         VERSION: "0.1.1290-rc.27480",
-        // 2026-12-14T02:00:00Z: under six hours after the intent.
-        NPM_RC_NOW_EPOCH_SECONDS: "1797213600",
+        // 2026-12-15T06:00:00Z: past npm's 24-hour scanning window, but under
+        // the 48-hour abandon age.
+        NPM_RC_NOW_EPOCH_SECONDS: "1797314400",
       },
       [STUCK_INTENT],
     );

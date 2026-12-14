@@ -19,7 +19,7 @@
 #                    rc-publication-intent artifact, without a matching
 #                    rc-publication-settled artifact, has not landed. An
 #                    intent older than NPM_RC_INTENT_ABANDON_AFTER_SECONDS
-#                    (default 6 hours) whose version npm still does not show
+#                    (default 48 hours) whose version npm still does not show
 #                    is treated as abandoned, with a warning.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   rc-publication-marker <dir>
@@ -948,19 +948,22 @@ run_rc_tag_settle() {
 # To clear one, re-run that run's prerelease job, or delete its intent artifact
 # once you have checked that its version will never land.
 #
-# npm can acknowledge a publish and never show the version (seen for one
-# package of a 30-package batch). Such an intent would block every later run
+# npm's publish-time scanning can hold an acknowledged version for hours before
+# showing it, and asks publishers to contact support only once 24 hours have
+# passed. An intent whose version never appears would block every later run
 # until the artifact expires. Once an intent is older than
-# NPM_RC_INTENT_ABANDON_AFTER_SECONDS, far past the longest delay npm has shown
-# between acknowledging a publish and showing it, a package whose version npm
-# still does not show is treated as abandoned and no longer blocks. Every
+# NPM_RC_INTENT_ABANDON_AFTER_SECONDS, twice that 24-hour window, a package
+# whose version npm still does not show is treated as abandoned and no longer
+# blocks. Waiting out the window is deliberate: a held version that is
+# released lands with the rc tag, so abandoning it early would let rc move
+# backwards. Every
 # version of the intent that npm does show must still settle. If an abandoned
 # version lands later with the rc tag, rc is then behind the highest RC and the
 # prior check refuses to publish until rc is corrected, so a late write can
 # never pass unnoticed.
 RC_INTENT_ARTIFACT="rc-publication-intent"
 RC_SETTLED_ARTIFACT="rc-publication-settled"
-NPM_RC_INTENT_ABANDON_AFTER_SECONDS="${NPM_RC_INTENT_ABANDON_AFTER_SECONDS:-21600}"
+NPM_RC_INTENT_ABANDON_AFTER_SECONDS="${NPM_RC_INTENT_ABANDON_AFTER_SECONDS:-172800}"
 
 # Record the version and exact package set this run is about to publish, and
 # say through GITHUB_OUTPUT (record-intent) whether to upload it. A re-run
