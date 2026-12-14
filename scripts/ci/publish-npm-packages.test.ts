@@ -4125,85 +4125,199 @@ describe("npm core publication suspension", () => {
     );
   });
 
-  it("writes the tested core tarball and its provenance as release assets", async () => {
+  async function writeReleaseArtifact(
+    stateDir: string,
+    artifactDir: string,
+    packages: Array<{ name: string; file: string; manifest?: Record<string, unknown> }>,
+  ): Promise<void> {
+    await Deno.mkdir(artifactDir);
+    const entries = [];
+    for (const [index, { name, file, manifest }] of packages.entries()) {
+      const packageRoot = `${stateDir}/staging-${index}/package`;
+      await Deno.mkdir(packageRoot, { recursive: true });
+      await Deno.writeTextFile(
+        `${packageRoot}/package.json`,
+        JSON.stringify({ name, version: "0.1.0", gitHead: sha, ...manifest }),
+      );
+      const tar = await new Deno.Command("tar", {
+        args: ["-czf", `${artifactDir}/${file}`, "package"],
+        cwd: `${stateDir}/staging-${index}`,
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(tar.code, 0, decoder.decode(tar.stderr));
+      entries.push({
+        name,
+        version: "0.1.0",
+        file,
+        sha256: await sha256File(`${artifactDir}/${file}`),
+      });
+    }
+    await Deno.writeTextFile(
+      `${artifactDir}/manifest.json`,
+      JSON.stringify({
+        schemaVersion: 1,
+        rootPackage: "veryfront",
+        rootExtensionNames: [],
+        packages: entries,
+      }),
+    );
+  }
+
+  const RELEASE_PACKAGES = [
+    { name: "veryfront", file: "veryfront-0.1.0.tgz" },
+    { name: "@veryfront/ext-yaml", file: "veryfront-ext-yaml-0.1.0.tgz" },
+  ];
+
+  async function runReleaseAssets(
+    stateDir: string,
+    env: Record<string, string> = {},
+    names = "@veryfront/ext-yaml veryfront",
+  ) {
+    const outputDir = `${stateDir}/release`;
+    await Deno.mkdir(outputDir);
+    const output = await runBash(
+      [
+        "set -euo pipefail",
+        'source "$SCRIPT_PATH"',
+        "verify_npm_compatibility_artifact() { :; }",
+        "package_names_from_workspace() { printf '%s\\n' $NAMES; }",
+        'run_release_assets "$OUTPUT_DIR"',
+      ].join("\n"),
+      {
+        VERSION: "0.1.0",
+        GITHUB_SHA: sha,
+        NPM_PACK_DIR: `${stateDir}/artifact`,
+        OUTPUT_DIR: outputDir,
+        NAMES: names,
+        PATH: Deno.env.get("PATH") ?? "",
+        ...env,
+      },
+    );
+    return { output, outputDir };
+  }
+
+  it("attaches every package's tested tarball, its provenance and an index", async () => {
     await withTempDir(async (stateDir) => {
-      const artifactDir = `${stateDir}/artifact`;
-      const outputDir = `${stateDir}/release`;
-      await writeCanonicalTarballArtifact(stateDir, artifactDir);
-      await Deno.mkdir(outputDir);
-      const output = await runBash(
-        [
-          "set -euo pipefail",
-          'source "$SCRIPT_PATH"',
-          "verify_npm_compatibility_artifact() { :; }",
-          'run_core_release_assets "$OUTPUT_DIR"',
-        ].join("\n"),
-        {
-          VERSION: "0.1.0",
-          GITHUB_SHA: sha,
-          NPM_PACK_DIR: artifactDir,
-          OUTPUT_DIR: outputDir,
-          PATH: Deno.env.get("PATH") ?? "",
-        },
-      );
+      await writeReleaseArtifact(stateDir, `${stateDir}/artifact`, RELEASE_PACKAGES);
+      const { output, outputDir } = await runReleaseAssets(stateDir);
       assertEquals(output.code, 0, decoder.decode(output.stderr));
-      const tarball = await Deno.readFile(`${outputDir}/veryfront-0.1.0.tgz`);
-      assertEquals(
-        tarball,
-        await Deno.readFile(`${artifactDir}/veryfront-0.1.0.tgz`),
-      );
-      const digest = new Uint8Array(
-        await crypto.subtle.digest("SHA-512", tarball),
-      );
-      const integrity = `sha512-${btoa(String.fromCharCode(...digest))}`;
-      assertEquals(
-        JSON.parse(
-          await Deno.readTextFile(
-            `${outputDir}/veryfront-0.1.0.npm-provenance.json`,
+      assertEquals([...Deno.readDirSync(outputDir)].map((entry) => entry.name).sort(), [
+        "veryfront-0.1.0.npm-provenance.json",
+        "veryfront-0.1.0.release-packages.json",
+        "veryfront-0.1.0.tgz",
+        "veryfront-ext-yaml-0.1.0.npm-provenance.json",
+        "veryfront-ext-yaml-0.1.0.tgz",
+      ]);
+      for (const { name, file } of RELEASE_PACKAGES) {
+        const tarball = await Deno.readFile(`${outputDir}/${file}`);
+        assertEquals(tarball, await Deno.readFile(`${stateDir}/artifact/${file}`));
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-512", tarball));
+        const integrity = `sha512-${btoa(String.fromCharCode(...digest))}`;
+        assertEquals(
+          JSON.parse(
+            await Deno.readTextFile(
+              `${outputDir}/${file.replace(/\.tgz$/, ".npm-provenance.json")}`,
+            ),
           ),
-        ),
+          {
+            schema_version: 1,
+            package: { name, version: "0.1.0", integrity },
+            git_head: sha,
+            repository: "https://github.com/veryfront/veryfront-code",
+          },
+        );
+      }
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(`${outputDir}/veryfront-0.1.0.release-packages.json`)),
         {
           schema_version: 1,
-          package: { name: "veryfront", version: "0.1.0", integrity },
+          version: "0.1.0",
           git_head: sha,
           repository: "https://github.com/veryfront/veryfront-code",
+          npm_core_suspended: false,
+          packages: ["@veryfront/ext-yaml", "veryfront"],
         },
       );
     });
   });
 
+  it("records a suspended core in the index and refuses an unknown suspension value", async () => {
+    for (
+      const [value, code, recorded] of [["true", 0, true], ["", 0, false], [
+        "yes",
+        1,
+        undefined,
+      ]] as const
+    ) {
+      await withTempDir(async (stateDir) => {
+        await writeReleaseArtifact(stateDir, `${stateDir}/artifact`, RELEASE_PACKAGES);
+        const { output, outputDir } = await runReleaseAssets(stateDir, {
+          NPM_CORE_PUBLISH_SUSPENDED: value,
+        });
+        assertEquals(output.code, code, decoder.decode(output.stderr));
+        if (code !== 0) {
+          assertEquals([...Deno.readDirSync(outputDir)], []);
+          return;
+        }
+        const index = JSON.parse(
+          await Deno.readTextFile(`${outputDir}/veryfront-0.1.0.release-packages.json`),
+        );
+        assertEquals(index.npm_core_suspended, recorded);
+      });
+    }
+  });
+
   for (
-    const [label, env, message] of [
+    const [label, packages, env, names, message] of [
       [
         "a short commit",
+        RELEASE_PACKAGES,
         { GITHUB_SHA: "0123456" },
+        undefined,
         "full lowercase commit SHA",
       ],
-      ["another version", { VERSION: "0.2.0" }, "Canonical artifact file"],
+      [
+        "another version",
+        RELEASE_PACKAGES,
+        { VERSION: "0.2.0" },
+        undefined,
+        "Canonical artifact file",
+      ],
+      [
+        "an extension missing from the tested artifact",
+        RELEASE_PACKAGES.slice(0, 1),
+        {},
+        undefined,
+        "Canonical artifact file for @veryfront/ext-yaml",
+      ],
+      [
+        "an extension packed from another commit",
+        [RELEASE_PACKAGES[0], { ...RELEASE_PACKAGES[1], manifest: { gitHead: "f".repeat(40) } }],
+        {},
+        undefined,
+        "does not contain @veryfront/ext-yaml@0.1.0",
+      ],
+      [
+        "a package list without the core",
+        RELEASE_PACKAGES,
+        {},
+        "@veryfront/ext-yaml",
+        "Could not list the release packages",
+      ],
+      [
+        "a package name outside the scope",
+        RELEASE_PACKAGES,
+        {},
+        "veryfront left-pad",
+        "cannot name a release asset",
+      ],
     ] as const
   ) {
     it(`refuses release assets for ${label}`, async () => {
       await withTempDir(async (stateDir) => {
-        const artifactDir = `${stateDir}/artifact`;
-        const outputDir = `${stateDir}/release`;
-        await writeCanonicalTarballArtifact(stateDir, artifactDir);
-        await Deno.mkdir(outputDir);
-        const output = await runBash(
-          [
-            "set -euo pipefail",
-            'source "$SCRIPT_PATH"',
-            "verify_npm_compatibility_artifact() { :; }",
-            'run_core_release_assets "$OUTPUT_DIR"',
-          ].join("\n"),
-          {
-            VERSION: "0.1.0",
-            GITHUB_SHA: sha,
-            NPM_PACK_DIR: artifactDir,
-            OUTPUT_DIR: outputDir,
-            PATH: Deno.env.get("PATH") ?? "",
-            ...env,
-          },
-        );
+        await writeReleaseArtifact(stateDir, `${stateDir}/artifact`, [...packages]);
+        const { output, outputDir } = await runReleaseAssets(stateDir, env, names);
         assertEquals(output.code === 0, false);
         assertStringIncludes(decoder.decode(output.stderr), message);
         assertEquals([...Deno.readDirSync(outputDir)], []);
