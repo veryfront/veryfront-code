@@ -96,7 +96,11 @@ describe("npm hold watch", () => {
         version: "0.1.2-rc.7",
         run_id: "9",
         recorded_at: "2026-12-08T10:00:00Z",
-        missing: ["@veryfront/ext-react-ssr"],
+        missing: ["@veryfront/ext-react-ssr", "@veryfront/ext-yaml"],
+        details: [
+          "@veryfront/ext-react-ssr: npm does not show 0.1.2-rc.7",
+          "@veryfront/ext-yaml: rc is behind 0.1.2-rc.7",
+        ],
       }],
       [],
     );
@@ -104,7 +108,10 @@ describe("npm hold watch", () => {
     const create = result.calls.find((call) => call.startsWith("issue create"));
     assertStringIncludes(String(create), "--title npm has not published 0.1.2-rc.7");
     assertStringIncludes(String(create), "--assignee release-owner");
-    assertStringIncludes(result.calls.join("\n"), "- `@veryfront/ext-react-ssr`");
+    assertStringIncludes(
+      result.calls.join("\n"),
+      "- @veryfront/ext-react-ssr: npm does not show 0.1.2-rc.7\n- @veryfront/ext-yaml: rc is behind 0.1.2-rc.7",
+    );
     assertStringIncludes(
       result.calls.join("\n"),
       "[Record an npm block](https://example.invalid/workflows/npm-block.yml)",
@@ -118,6 +125,7 @@ describe("npm hold watch", () => {
         run_id: "9",
         recorded_at: "2026-12-08T10:00:00Z",
         missing: ["veryfront"],
+        details: ["veryfront: the npm packument could not be read"],
       }],
       [{ number: 41, title: "npm has not published 0.1.2-rc.7" }],
     );
@@ -147,7 +155,13 @@ describe("npm hold watch", () => {
   it("fails before touching issues without a valid assignee", async () => {
     for (const assignee of ["", "bad name", "-leading"]) {
       const result = await runIssueStep(
-        [{ version: "0.1.2-rc.7", run_id: "9", recorded_at: "x", missing: ["veryfront"] }],
+        [{
+          version: "0.1.2-rc.7",
+          run_id: "9",
+          recorded_at: "x",
+          missing: ["veryfront"],
+          details: ["veryfront: x"],
+        }],
         [],
         assignee,
       );
@@ -207,11 +221,50 @@ describe("npm block record", () => {
     }
   });
 
-  it("attaches the record to the public release and reads it back", async () => {
+  async function runAttach(existing: string[]): Promise<{ code: number; calls: string[] }> {
     const job = (await readWorkflow("npm-block.yml")).jobs.record;
     const run = String(step(job, "Attach the block record to the release").run);
-    assertStringIncludes(run, 'gh release upload "v${VERSION}"');
-    assertStringIncludes(run, "--repo veryfront/veryfront --clobber");
-    assertStringIncludes(run, 'grep -qx "veryfront-${VERSION}.npm-blocked.json"');
+    return await withTempDir(async (dir) => {
+      await Deno.writeTextFile(`${dir}/assets`, existing.map((name) => `${name}\n`).join(""));
+      const stub = [
+        "gh() {",
+        '  printf "%s\\n" "$*" >> "$GH_LOG"',
+        '  case "$1 $2" in',
+        '    "release view") cat "$ASSETS" ;;',
+        '    "release upload") printf "%s\\n" "${4##*/}" >> "$ASSETS" ;;',
+        "  esac",
+        "}",
+      ].join("\n");
+      const output = await new Deno.Command("bash", {
+        args: ["-c", `${stub}\n${run}`],
+        env: {
+          PATH: Deno.env.get("PATH") ?? "",
+          RUNNER_TEMP: dir,
+          GH_LOG: `${dir}/gh.log`,
+          ASSETS: `${dir}/assets`,
+          VERSION: "0.1.2-rc.7",
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      const calls = (await Deno.readTextFile(`${dir}/gh.log`)).trim().split("\n");
+      return { code: output.code, calls };
+    });
+  }
+
+  it("attaches the record to the public release without replacing one, and reads it back", async () => {
+    const { code, calls } = await runAttach(["veryfront-0.1.2-rc.7.tgz"]);
+    assertEquals(code, 0);
+    const upload = calls.filter((call) => call.startsWith("release upload"));
+    assertEquals(upload.length, 1);
+    assertStringIncludes(upload[0], "--repo veryfront/veryfront");
+    assertEquals(upload[0].includes("--clobber"), false);
+    assertEquals(calls.at(-1)?.startsWith("release view"), true);
+  });
+
+  it("keeps an existing block record instead of replacing it", async () => {
+    const { code, calls } = await runAttach(["veryfront-0.1.2-rc.7.npm-blocked.json"]);
+    assertEquals(code, 0);
+    assertEquals(calls.some((call) => call.startsWith("release upload")), false);
   });
 });

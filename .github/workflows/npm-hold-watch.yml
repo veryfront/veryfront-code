@@ -3,8 +3,9 @@ name: npm hold watch
 # Release assets and framework pins never wait for npm, so a version npm
 # acknowledged and then holds (for example for publish-time malware scanning)
 # would otherwise go unnoticed. Two hours after npm acknowledged a publication
-# it still does not show, this opens an issue assigned to a person, and closes
-# it once npm shows the version or its publication record expires.
+# it has not settled (the version is not shown, or its rc tag is behind), this
+# opens an issue assigned to a person, and closes it once npm settles it or its
+# publication record expires.
 
 on:
   schedule:
@@ -66,10 +67,10 @@ jobs:
             [ -n "$hold" ] || continue
             version="$(jq -er '.version' <<<"$hold")"
             title="${title_prefix}${version}"
-            missing="$(jq -r '.missing[] | "- `" + . + "`"' <<<"$hold")"
+            missing="$(jq -r '.details[] | "- " + .' <<<"$hold")"
             recorded_at="$(jq -er '.recorded_at' <<<"$hold")"
             body="$(printf '%s\n' \
-              "npm acknowledged the publication of \`${version}\` at ${recorded_at} but still does not show:" \
+              "npm acknowledged the publication of \`${version}\` at ${recorded_at} but has not settled it:" \
               "" "$missing" "" \
               "The GitHub release and framework pins use the release assets and do not wait for npm." \
               "Later RCs stay off npm until npm shows this version; after 48 hours it is treated as abandoned." \
@@ -83,12 +84,12 @@ jobs:
               gh issue edit "$number" --body "$body" > /dev/null
             fi
           done < "$holds"
-          # A hold no longer reported is over: npm shows the version, or its
-          # publication record expired.
+          # A hold no longer reported is over: npm settled the publication, or
+          # its publication record expired.
           while IFS=$'\t' read -r number title; do
             [ -n "$number" ] || continue
             version="${title#"$title_prefix"}"
             if ! jq -se --arg version "$version" 'any(.[]; .version == $version)' "$holds" > /dev/null; then
-              gh issue close "$number" --comment "npm no longer has \`${version}\` pending: it shows the version, or its publication record expired. Seen by ${RUN_URL}."
+              gh issue close "$number" --comment "npm no longer has \`${version}\` pending: it settled the publication, or its publication record expired. Seen by ${RUN_URL}."
             fi
           done < <(jq -r --arg prefix "$title_prefix" '.[] | select(.title | startswith($prefix)) | [.number, .title] | @tsv' <<<"$open_issues")

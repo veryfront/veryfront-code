@@ -62,7 +62,14 @@ jobs:
         run: |
           set -euo pipefail
           record="${RUNNER_TEMP}/veryfront-${VERSION}.npm-blocked.json"
-          gh release upload "v${VERSION}" "$record" --repo veryfront/veryfront --clobber
+          # Never replace an existing record: a replacement deletes it before
+          # uploading, so a failed upload would lift the block.
+          assets="$(gh release view "v${VERSION}" --repo veryfront/veryfront --json assets --jq '.assets[].name')"
+          if grep -qx "veryfront-${VERSION}.npm-blocked.json" <<<"$assets"; then
+            echo "${VERSION} already carries an npm block record; keeping it."
+          else
+            gh release upload "v${VERSION}" "$record" --repo veryfront/veryfront
+          fi
           # Read it back: pins must see it before anyone relies on it.
           gh release view "v${VERSION}" --repo veryfront/veryfront --json assets \
             --jq '.assets[].name' | grep -qx "veryfront-${VERSION}.npm-blocked.json"

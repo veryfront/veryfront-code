@@ -1140,14 +1140,17 @@ run_rc_unsettled_check() {
 }
 
 # Report every RC publication npm acknowledged at least
-# NPM_RC_HOLD_ALERT_AFTER_SECONDS ago and still does not show, as one JSON line
-# {version, run_id, recorded_at, missing: [package names]} per publication.
-# Prints nothing when npm shows everything. A package whose packument cannot
-# be read counts as missing, so an outage is reported rather than hidden.
+# NPM_RC_HOLD_ALERT_AFTER_SECONDS ago and has not settled, as one JSON line
+# {version, run_id, recorded_at, missing: [package names], details: [reasons]}
+# per publication. A package is unsettled while npm does not show the version,
+# while its rc tag is behind (which also keeps later RCs off npm), or while its
+# packument cannot be read, so an outage is reported rather than hidden.
+# Prints nothing when every publication has settled. Each package is read once,
+# all in parallel, so the report fits the watch deadline during an npm outage.
 run_rc_hold_report() {
   require_env GITHUB_REPOSITORY
-  local now unsettled workdir artifact_id run_id intent_epoch pending_version package_name document fetch_status
-  local -a missing=()
+  local now unsettled workdir artifact_id run_id intent_epoch pending_version package_name index decision
+  local -a missing=() details=() names=()
   if ! [[ "${NPM_RC_HOLD_ALERT_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::NPM_RC_HOLD_ALERT_AFTER_SECONDS must be a positive whole number of seconds." >&2
     return 1
@@ -1155,28 +1158,58 @@ run_rc_hold_report() {
   now="$(read_current_epoch)" || return 1
   workdir="$(mktemp -d)"
   unsettled="$(read_unsettled_rc_intents "${workdir}")" || return 1
+  local -a due=()
   while read -r artifact_id run_id intent_epoch pending_version; do
     [[ -n "${artifact_id}" ]] || continue
-    if (( now - intent_epoch < NPM_RC_HOLD_ALERT_AFTER_SECONDS )); then
-      continue
-    fi
-    missing=()
-    while IFS= read -r package_name; do
-      [[ -n "${package_name}" ]] || continue
-      fetch_status=0
-      document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
-      if [[ "${fetch_status}" -ne 0 ]] ||
-        ! jq -e --arg version "${pending_version}" '.versions[$version] != null' <<<"${document}" >/dev/null 2>&1; then
-        missing+=("${package_name}")
-      fi
-    done < "${workdir}/${artifact_id}.packages"
-    if [[ "${#missing[@]}" -gt 0 ]]; then
-      printf '%s\n' "${missing[@]}" | jq -R . | jq -cs \
-        --arg version "${pending_version}" --arg run_id "${run_id}" \
-        --arg recorded_at "$(jq -nr --argjson epoch "${intent_epoch}" '$epoch | todateiso8601')" \
-        '{version: $version, run_id: $run_id, recorded_at: $recorded_at, missing: .}'
+    if (( now - intent_epoch >= NPM_RC_HOLD_ALERT_AFTER_SECONDS )); then
+      due+=("${artifact_id} ${run_id} ${intent_epoch} ${pending_version}")
     fi
   done <<< "${unsettled}"
+  [[ "${#due[@]}" -gt 0 ]] || return 0
+  local entry
+  for entry in "${due[@]}"; do
+    cat "${workdir}/${entry%% *}.packages"
+  done | sed '/^$/d' | sort -u > "${workdir}/names"
+  while IFS= read -r package_name; do names+=("${package_name}"); done < "${workdir}/names"
+  for index in "${!names[@]}"; do
+    (
+      fetch_status=0
+      fetch_npm_abbreviated_packument "${names[${index}]}" > "${workdir}/packument.${index}" || fetch_status=$?
+      echo "${fetch_status}" > "${workdir}/packument.${index}.status"
+    ) &
+  done
+  wait
+  for entry in "${due[@]}"; do
+    read -r artifact_id run_id intent_epoch pending_version <<< "${entry}"
+    missing=()
+    details=()
+    while IFS= read -r package_name; do
+      [[ -n "${package_name}" ]] || continue
+      index="$(grep -nxF -- "${package_name}" "${workdir}/names" | cut -d: -f1)"
+      index=$((index - 1))
+      decision=unreadable
+      if [[ "$(cat "${workdir}/packument.${index}.status" 2>/dev/null)" == 0 ]]; then
+        decision="$(VERSION="${pending_version}" rc_tag_settle_decision own < "${workdir}/packument.${index}" 2>/dev/null)" ||
+          decision=unreadable
+      fi
+      case "${decision}" in
+        settled) continue ;;
+        wait) details+=("${package_name}: npm does not show ${pending_version}") ;;
+        lagging\ *) details+=("${package_name}: rc is behind ${decision#lagging }") ;;
+        unknown) details+=("${package_name}: npm shows no attestations to order its RCs") ;;
+        *) details+=("${package_name}: the npm packument could not be read") ;;
+      esac
+      missing+=("${package_name}")
+    done < "${workdir}/${artifact_id}.packages"
+    if [[ "${#missing[@]}" -gt 0 ]]; then
+      jq -cn \
+        --arg version "${pending_version}" --arg run_id "${run_id}" \
+        --arg recorded_at "$(jq -nr --argjson epoch "${intent_epoch}" '$epoch | todateiso8601')" \
+        --argjson missing "$(printf '%s\n' "${missing[@]}" | jq -R . | jq -cs .)" \
+        --argjson details "$(printf '%s\n' "${details[@]}" | jq -R . | jq -cs .)" \
+        '{version: $version, run_id: $run_id, recorded_at: $recorded_at, missing: $missing, details: $details}'
+    fi
+  done
 }
 
 # Each child uses its own shell state and the parent's verified canonical artifact.

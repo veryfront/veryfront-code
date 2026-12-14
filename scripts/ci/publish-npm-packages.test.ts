@@ -342,9 +342,18 @@ describe("npm package publishing", () => {
           ...env,
         },
       );
+      const readsByPackage: Record<string, number> = {};
+      for await (const entry of Deno.readDir(stateDir)) {
+        if (entry.name.startsWith("count-")) {
+          readsByPackage[decodeURIComponent(entry.name.slice("count-".length))] = Number(
+            await Deno.readTextFile(`${stateDir}/${entry.name}`),
+          );
+        }
+      }
       return {
         output,
         reads: Number(await Deno.readTextFile(`${stateDir}/read-count`)),
+        readsByPackage,
       };
     });
   }
@@ -640,8 +649,37 @@ describe("npm package publishing", () => {
           run_id: "400",
           recorded_at: "2026-12-13T20:13:50Z",
           missing: ["@veryfront/ext-react-ssr"],
+          details: ["@veryfront/ext-react-ssr: npm does not show 0.1.1290-rc.27476"],
         }],
       );
+    });
+
+    it("reports a visible version whose rc tag is behind", async () => {
+      const { output } = await runRcTagSettle(
+        {
+          ...STUCK_REGISTRY,
+          "@veryfront/ext-react-ssr": [{
+            rc: "0.1.1290-rc.27470",
+            versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
+          }],
+        },
+        LATER,
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(JSON.parse(decoder.decode(output.stdout)).details, [
+        "@veryfront/ext-react-ssr: rc is behind 0.1.1290-rc.27476",
+      ]);
+    });
+
+    it("reads each package once however many publications name it", async () => {
+      const { output, readsByPackage } = await runRcTagSettle(STUCK_REGISTRY, LATER, [
+        STUCK_INTENT,
+        { ...STUCK_INTENT, id: 8, run: "401", version: "0.1.1290-rc.27477" },
+      ]);
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout).trim().split("\n").length, 2);
+      assertEquals(readsByPackage, { "@veryfront/ext-react-ssr": 1, "@veryfront/ext-yaml": 1 });
     });
 
     it("reports nothing before the alert age", async () => {
