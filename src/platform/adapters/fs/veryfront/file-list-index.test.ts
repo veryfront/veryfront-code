@@ -97,8 +97,15 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
       assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), undefined);
       version = 1;
 
+      assertEquals(index.servesAnotherScope("scope-a"), false);
+      assertEquals(index.servesAnotherScope("scope-b"), true);
+
       index.clear();
       assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), undefined);
+      assertEquals(index.servesAnotherScope("scope-b"), false);
+
+      await index.build("scope-b");
+      assertEquals(index.getKnownContent("app/page.tsx", "scope-b"), "page");
     });
 
     it("does not trust an index kept after its file list expired", async () => {

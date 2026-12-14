@@ -143,7 +143,18 @@ export class FileListIndex {
     return !this.isSourceInvalidated?.(contentContext);
   }
 
-  /** Whether the fresh index built for this scope says the path is absent. */
+  /** Whether an index built for a different scope is still within its staleness limit. */
+  servesAnotherScope(cacheKey?: string): boolean {
+    return this.index !== null && this.indexScopeKey !== (cacheKey ?? null) &&
+      Date.now() - this.indexBuiltAt < INDEX_STALENESS_LIMIT_MS;
+  }
+
+  /** Read the file list and build the index for this scope. */
+  async build(cacheKey?: string, contentContext?: ResolvedContentContext | null): Promise<void> {
+    await this.ensureReady();
+    await this.getOrBuild(cacheKey, contentContext);
+  }
+
   isKnownMissing(
     normalizedPath: string,
     cacheKey?: string,

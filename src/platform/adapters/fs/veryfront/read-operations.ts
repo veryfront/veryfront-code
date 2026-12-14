@@ -45,6 +45,8 @@ const logger = baseLogger.component("read-operations");
 const IN_FLIGHT_REQUEST_TIMEOUT_MS = 15_000;
 const MAX_IN_FLIGHT_REQUESTS = 100;
 const IN_FLIGHT_CLEANUP_INTERVAL_MS = 1_000;
+/** How long a file list that could not renew the index is left alone. */
+const FILE_LIST_INDEX_RENEWAL_RETRY_MS = 30_000;
 const MAX_EXTENSION_RESOLUTION_ENTRIES = 1_024;
 interface ReadSignalOptions {
   readonly signal?: AbortSignal;
@@ -60,6 +62,8 @@ export class ReadOperations {
   /** Caches extensionless base paths → resolved full paths to avoid repeated API resolution calls */
   private readonly extensionResolutionCache = new Map<string, string>();
   private requestBranchScope: string | null | undefined;
+  private fileListIndexRenewal: Promise<void> | null = null;
+  private fileListIndexRenewalRetryAt = 0;
 
   constructor(
     private readonly client: VeryfrontApiClient,
@@ -392,6 +396,35 @@ export class ReadOperations {
     }
 
     return match;
+  }
+
+  /**
+   * Build the file list index in the background when it cannot answer for
+   * this scope, so the reads after a persistent cache hit are answered from
+   * memory.
+   *
+   * Never awaited by a read: a slow or failing file list must not delay
+   * content the persistent cache already returned. One renewal runs at a time,
+   * a renewal that leaves the index unusable is not repeated for
+   * `FILE_LIST_INDEX_RENEWAL_RETRY_MS`, and an index that is serving another
+   * scope is left alone, so alternating scopes do not rebuild it on each read.
+   */
+  private renewFileListIndex(
+    fileListCacheKey: string | undefined,
+    contentContext: ResolvedContentContext | null,
+  ): void {
+    if (this.fileListIndexRenewal || Date.now() < this.fileListIndexRenewalRetryAt) return;
+    if (this.fileListIndex.isFreshFor(fileListCacheKey, contentContext)) return;
+    if (this.fileListIndex.servesAnotherScope(fileListCacheKey)) return;
+
+    const settle = () => {
+      this.fileListIndexRenewal = null;
+      if (!this.fileListIndex.isFreshFor(fileListCacheKey, contentContext)) {
+        this.fileListIndexRenewalRetryAt = Date.now() + FILE_LIST_INDEX_RENEWAL_RETRY_MS;
+      }
+    };
+    this.fileListIndexRenewal = this.fileListIndex.build(fileListCacheKey, contentContext)
+      .then(settle, settle);
   }
 
   private setupInFlightFetch(
@@ -785,47 +818,28 @@ export class ReadOperations {
     // name such a fallback could have served it from is absent too: the
     // extension candidates of a name without a source extension, and the
     // sibling extensions of a name with one.
-    let fileListMatch: FileListMatchResult | undefined;
-    if (
+    const releaseListAnswers = Boolean(
       isProduction && isPublished && currentReleaseId && !skipPersistentCaches &&
-      apiPath === normalizedPath
-    ) {
-      if (this.fileListIndex.isFreshFor(fileListCacheKey, effectiveContentContext)) {
-        const indexed = this.fileListIndex.getKnownContent(
-          normalizedPath,
-          fileListCacheKey,
-          effectiveContentContext,
-        );
-        if (
-          indexed !== undefined &&
-          !isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath)
-        ) {
-          logContentMetric("FILE_LIST_HIT", {
-            path: normalizedPath,
-            mode: effectiveContentContext?.sourceType ?? "unknown",
-            cacheKey,
-            isPreviewMode,
-          });
-          setRequestScopedFile(cacheKey, indexed);
-          return indexed;
-        }
-      } else {
-        // Neither memory answer rebuilds the index, and a persistent cache hit
-        // returns before the file list is read. So build or renew it here, or
-        // every read keeps going back to the persistent cache.
-        fileListMatch = await this.getFileListCacheHit(
-          normalizedPath,
-          cacheKeyPrefix,
+        apiPath === normalizedPath,
+    );
+    if (releaseListAnswers) {
+      const indexed = this.fileListIndex.getKnownContent(
+        normalizedPath,
+        fileListCacheKey,
+        effectiveContentContext,
+      );
+      if (
+        indexed !== undefined &&
+        !isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath)
+      ) {
+        logContentMetric("FILE_LIST_HIT", {
+          path: normalizedPath,
+          mode: effectiveContentContext?.sourceType ?? "unknown",
           cacheKey,
-          isProduction,
-          skipPersistentCaches,
           isPreviewMode,
-          effectiveContentContext,
-          fileListCacheKey,
-        );
-        if (fileListMatch.status === "hit" && fileListMatch.content !== undefined) {
-          return fileListMatch.content;
-        }
+        });
+        setRequestScopedFile(cacheKey, indexed);
+        return indexed;
       }
 
       const candidates = [normalizedPath];
@@ -855,9 +869,14 @@ export class ReadOperations {
       isPrefixInvalidated,
       ctx,
     );
-    if (persistentCached !== null) return persistentCached;
+    if (persistentCached !== null) {
+      // This return skips the file list read below, the only place the index
+      // is built. Without a renewal every later read comes back here.
+      if (releaseListAnswers) this.renewFileListIndex(fileListCacheKey, effectiveContentContext);
+      return persistentCached;
+    }
 
-    fileListMatch ??= await this.getFileListCacheHit(
+    const fileListMatch = await this.getFileListCacheHit(
       normalizedPath,
       cacheKeyPrefix,
       cacheKey,
