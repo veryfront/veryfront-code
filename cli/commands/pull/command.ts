@@ -51,6 +51,7 @@ import {
 import {
   computeContentDigest,
   preflightSyncState,
+  readSyncTarget,
   SYNC_STATE_RELATIVE_PATH,
   type SyncFileSnapshot,
   writeSyncTarget,
@@ -70,6 +71,7 @@ export const getPullArgsSchema = defineSchema((v) =>
     force: v.boolean().default(false),
     dryRun: v.boolean().default(false),
     prune: v.boolean().default(false),
+    overwriteLocal: v.boolean().default(false),
     quiet: v.boolean().default(false),
   })
 );
@@ -91,6 +93,7 @@ export const parsePullArgs = createArgParser(PullArgsSchema, {
   force: CommonArgs.force,
   dryRun: CommonArgs.dryRun,
   prune: { keys: ["prune"], type: "boolean" },
+  overwriteLocal: { keys: ["overwrite-local"], type: "boolean" },
   quiet: CommonArgs.quiet,
 });
 
@@ -127,6 +130,11 @@ export interface PullOptions {
   dryRun?: boolean;
   /** Delete managed local files that are absent from the selected source */
   prune?: boolean;
+  /**
+   * Allow pull to replace local files edited since the last sync. Without it,
+   * pull refuses and changes nothing; --yes and --force never imply it.
+   */
+  overwriteLocal?: boolean;
   /** Quiet mode - suppress spinner/progress output */
   quiet?: boolean;
 }
@@ -433,18 +441,33 @@ function compareCodeUnits(left: string, right: string): number {
  * is not reported. An existing path that cannot be read is conservatively
  * reported as an overwrite: the subsequent write may still succeed and destroy
  * content that could not be compared.
+ *
+ * A local file whose content is exactly the last synced copy for this target
+ * (`syncedFiles`) holds no local edit: only the remote moved, and replacing it
+ * loses nothing. Without such a baseline every differing file counts as an
+ * edit, which keeps the check meaningful outside Git and on first pulls.
  */
-async function findOverwrittenLocalEdits(ops: readonly WriteOp[]): Promise<string[]> {
+async function findOverwrittenLocalEdits(
+  ops: readonly WriteOp[],
+  syncedFiles: Readonly<Record<string, SyncFileSnapshot>> = {},
+): Promise<string[]> {
   const fs = createFileSystem();
   const modified: string[] = [];
   for (let i = 0; i < ops.length; i += CONCURRENCY) {
     const batch = ops.slice(i, i + CONCURRENCY);
     const results = await Promise.all(batch.map(async (op) => {
+      let local: string;
       try {
-        return await fs.readTextFile(op.path) === op.content ? null : op.relativePath;
+        local = await fs.readTextFile(op.path);
       } catch (error) {
         return isNotFoundError(error) ? null : op.relativePath;
       }
+      if (local === op.content) return null;
+      const synced = Object.hasOwn(syncedFiles, op.relativePath)
+        ? syncedFiles[op.relativePath]
+        : undefined;
+      if (synced && synced.digest === await computeContentDigest(local)) return null;
+      return op.relativePath;
     }));
     for (const path of results) {
       if (path !== null) modified.push(path);
@@ -731,6 +754,44 @@ function warnOverwrittenLocalEdits(paths: readonly string[], dryRun = false): vo
   logInfo("Commit or stash those changes first to keep them.");
 }
 
+/**
+ * Refuse a pull that would replace local edits. Skipping the prompt (--yes,
+ * --force) or silencing output (--quiet) is not consent to discard work, so
+ * only the dedicated --overwrite-local flag lets the pull continue.
+ */
+function localEditsRefusal(projectSlug: string, paths: readonly string[]): Error {
+  const count = `${paths.length} local file${paths.length === 1 ? "" : "s"}`;
+  return INVALID_ARGUMENT.create({
+    detail:
+      `Pull from ${projectSlug} would overwrite ${count} edited since the last sync: ${
+        formatOverwrittenPaths(paths)
+      }. No local files were changed. Keep a copy of those changes (for example, commit them ` +
+      `in Git), then re-run with --overwrite-local to replace them with the remote copy.`,
+  });
+}
+
+/**
+ * The last synced snapshot for this pull's target, used to tell a local edit
+ * from a file the remote changed since the last sync. Environment and release
+ * pulls record no sync baseline, so every differing file counts as an edit.
+ * An unreadable sync state fails the pull instead of being treated as empty.
+ */
+async function readPullSyncBaseline(
+  projectDir: string,
+  config: ResolvedConfig,
+  project: { id: string },
+  source: PullSource,
+): Promise<Record<string, SyncFileSnapshot>> {
+  const branch = syncBranchForPullSource(source);
+  if (!branch) return {};
+  const target = await readSyncTarget(projectDir, {
+    controlPlane: config.apiUrl,
+    projectId: project.id,
+    branch,
+  });
+  return target?.files ?? {};
+}
+
 function syncBranchForPullSource(source: PullSource): string | null {
   switch (source.type) {
     case "main":
@@ -779,6 +840,7 @@ async function pullSingleProject(
   config: ResolvedConfig,
   quiet = false,
   transport?: typeof fetch,
+  overwriteLocal = false,
 ): Promise<PullProjectResult> {
   const sourceLabel = formatPullSource(source);
   let spinner = quiet
@@ -893,10 +955,18 @@ async function pullSingleProject(
   }
 
   // Which local edits this pull discards is the one thing a count cannot say,
-  // and --yes is consent to skip the prompt, not consent to lose work unseen.
+  // and --yes is consent to skip the prompt, not consent to lose work at all:
+  // only --overwrite-local lets a pull replace them.
   const overwrittenLocalEdits = writeOps.length > 0
-    ? await findOverwrittenLocalEdits(writeOps)
+    ? await findOverwrittenLocalEdits(
+      writeOps,
+      await readPullSyncBaseline(projectDir, config, project, source),
+    )
     : [];
+
+  if (!dryRun && !overwriteLocal && overwrittenLocalEdits.length > 0) {
+    throw localEditsRefusal(projectSlug, overwrittenLocalEdits);
+  }
 
   if (
     !force &&
@@ -917,6 +987,9 @@ async function pullSingleProject(
     }
   } else if (overwrittenLocalEdits.length > 0 && !quiet) {
     warnOverwrittenLocalEdits(overwrittenLocalEdits, dryRun);
+    if (dryRun && !overwriteLocal) {
+      logInfo("Without --overwrite-local, pull refuses and leaves every local file unchanged.");
+    }
   }
 
   if (!dryRun && syncBranchForPullSource(source)) {
@@ -1038,6 +1111,7 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
         force = false,
         dryRun = false,
         prune = false,
+        overwriteLocal = false,
         quiet = false,
       } = options;
 
@@ -1121,6 +1195,7 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
           config,
           quiet,
           options.transport,
+          overwriteLocal,
         );
         return;
       }
@@ -1155,6 +1230,7 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
             config,
             quiet,
             options.transport,
+            overwriteLocal,
           );
           totalWritten += result.written;
           totalDeleted += result.deleted;

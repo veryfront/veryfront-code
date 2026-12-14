@@ -29,7 +29,7 @@ import {
 import type { ApiClient } from "#cli/shared/config";
 import { readProjectLink } from "../../shared/project-link.ts";
 import { resetInteractiveMode, setAutoConfirm } from "../../shared/interactive.ts";
-import { computeContentDigest, readSyncTarget } from "../../sync/state.ts";
+import { computeContentDigest, readSyncTarget, writeSyncTarget } from "../../sync/state.ts";
 import { join } from "veryfront/platform/path";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, getEnv, makeTempDir, setEnv } from "#veryfront/testing/deno-compat.ts";
@@ -890,6 +890,7 @@ describe("pullCommand", () => {
         projectSlug: "alpha",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -1625,6 +1626,7 @@ describe("pullCommand", () => {
         branch: "studio-change",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -1699,6 +1701,7 @@ describe("pullCommand", () => {
             branch: "studio-change",
             prune: true,
             force: true,
+            overwriteLocal: true,
             quiet: true,
           }),
       );
@@ -2356,6 +2359,7 @@ describe("pullCommand", () => {
         projectSlug: "alpha",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -2483,6 +2487,7 @@ describe("pullCommand", () => {
         branch: "studio-change",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -2925,23 +2930,42 @@ describe("pullCommand", () => {
   });
 });
 
-describe("pull local edit reporting", () => {
+describe("pull local edit protection", () => {
+  const REMOTE_CONTENT = "export const value = 1;\n";
+  const LOCAL_CONTENT = "export const value = 2;\n";
+
+  interface LocalEditPullOptions {
+    force?: boolean;
+    quiet?: boolean;
+    dryRun?: boolean;
+    overwriteLocal?: boolean;
+    autoConfirm?: boolean;
+    remotePath?: string;
+    /** Content recorded as the last synced copy in `.veryfront/sync-state.json`. */
+    syncedContent?: string;
+  }
+
+  interface LocalEditPullResult {
+    warnings: string[];
+    content: string;
+    error: unknown;
+    syncState: string | null;
+  }
+
   /**
-   * Issue #1456's only recovery from the package.json push conflict was a
-   * pull, and the pull "silently overwrote an unrelated local edit": the
-   * confirmation counts files, and `--yes` skips it entirely. Naming the
-   * differing paths is what makes the overwrite a choice.
+   * A local edit that has not been pushed is the user's only copy. Pull must
+   * not destroy it because the prompt was skipped (--yes), suppressed
+   * (--quiet), or answered without seeing the list.
    */
   async function runPullWithLocalEdit(
-    options: { force: boolean; quiet?: boolean; dryRun?: boolean; remotePath?: string },
-  ): Promise<{ warnings: string[]; content: string }> {
+    options: LocalEditPullOptions,
+  ): Promise<LocalEditPullResult> {
     const originalWarn = console.warn;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
     const projectDir = await makeTempDir();
     const warnings: string[] = [];
     const remotePath = options.remotePath ?? "app.ts";
-    const autoConfirm = !options.force && options.quiet === true;
 
     try {
       Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
@@ -2949,42 +2973,63 @@ describe("pull local edit reporting", () => {
       Deno.env.set("VERYFRONT_PROJECT_SLUG", "alpha");
       _resetEnvironmentConfig();
 
-      await Deno.writeTextFile(join(projectDir, remotePath), "export const value = 2;\n");
+      await Deno.writeTextFile(join(projectDir, remotePath), LOCAL_CONTENT);
+      if (options.syncedContent !== undefined) {
+        await writeSyncTarget(projectDir, {
+          controlPlane: "https://control.example.test",
+          projectId: "proj_alpha",
+          projectSlug: "alpha",
+          branch: "main",
+          files: { [remotePath]: { digest: await computeContentDigest(options.syncedContent) } },
+        });
+      }
 
-      if (autoConfirm) setAutoConfirm(true);
+      if (options.autoConfirm) setAutoConfirm(true);
 
       console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-      await withMockFetch(
-        (input: string | URL | Request, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input, init);
-          const url = new URL(request.url);
-          if (url.pathname === "/projects/alpha") {
-            return Promise.resolve(Response.json({ id: "proj_alpha", slug: "alpha" }));
-          }
-          if (url.pathname === "/projects/alpha/files") {
-            return Promise.resolve(Response.json({
-              data: [{
-                path: remotePath,
-                content: "export const value = 1;\n",
-                version_id: "00000000-0000-4000-8000-000000000001",
-              }],
-              page_info: {},
-            }));
-          }
-          throw new Error(`Unexpected request: ${url.pathname}`);
-        },
-        () =>
-          pullCommand({
-            projectDir,
-            force: options.force,
-            quiet: options.quiet,
-            dryRun: options.dryRun,
-          }),
-      );
+      let error: unknown = null;
+      try {
+        await withMockFetch(
+          (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            if (url.pathname === "/projects/alpha") {
+              return Promise.resolve(Response.json({ id: "proj_alpha", slug: "alpha" }));
+            }
+            if (url.pathname === "/projects/alpha/files") {
+              return Promise.resolve(Response.json({
+                data: [{
+                  path: remotePath,
+                  content: REMOTE_CONTENT,
+                  version_id: "00000000-0000-4000-8000-000000000001",
+                }],
+                page_info: {},
+              }));
+            }
+            throw new Error(`Unexpected request: ${url.pathname}`);
+          },
+          () =>
+            pullCommand({
+              projectDir,
+              force: options.force,
+              quiet: options.quiet,
+              dryRun: options.dryRun,
+              overwriteLocal: options.overwriteLocal,
+            }),
+        );
+      } catch (caught) {
+        error = caught;
+      }
 
-      return { warnings, content: await Deno.readTextFile(join(projectDir, remotePath)) };
+      const syncStatePath = join(projectDir, ".veryfront", "sync-state.json");
+      return {
+        warnings,
+        error,
+        content: await Deno.readTextFile(join(projectDir, remotePath)),
+        syncState: await exists(syncStatePath) ? await Deno.readTextFile(syncStatePath) : null,
+      };
     } finally {
-      if (autoConfirm) resetInteractiveMode();
+      if (options.autoConfirm) resetInteractiveMode();
       console.warn = originalWarn;
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
@@ -2992,27 +3037,92 @@ describe("pull local edit reporting", () => {
     }
   }
 
-  it("names the local files it overwrites even when --yes skips the prompt", async () => {
-    const { warnings, content } = await runPullWithLocalEdit({ force: true });
+  function assertRefusedWithoutWriting(
+    result: LocalEditPullResult,
+    expectedSyncState: string | null = null,
+  ): void {
+    assertInstanceOf(result.error, VeryfrontError);
+    const message = describeTestError(result.error);
+    assertStringIncludes(message, "app.ts");
+    assertStringIncludes(message, "--overwrite-local");
+    assertStringIncludes(message, "No local files were changed");
+    assertEquals(result.content, LOCAL_CONTENT);
+    assertEquals(result.syncState, expectedSyncState);
+  }
 
-    assertEquals(content, "export const value = 1;\n");
+  it("refuses to overwrite a local edit when --yes skips the prompt", async () => {
+    assertRefusedWithoutWriting(await runPullWithLocalEdit({ autoConfirm: true }));
+  });
+
+  it("refuses to overwrite a local edit when --force skips the prompt", async () => {
+    assertRefusedWithoutWriting(await runPullWithLocalEdit({ force: true }));
+  });
+
+  it("refuses to overwrite a local edit in quiet mode", async () => {
+    assertRefusedWithoutWriting(
+      await runPullWithLocalEdit({ autoConfirm: true, quiet: true }),
+    );
+  });
+
+  it("refuses to overwrite a local edit before asking for interactive confirmation", async () => {
+    assertRefusedWithoutWriting(await runPullWithLocalEdit({}));
+  });
+
+  it("refuses when the local file differs from the last synced copy", async () => {
+    const result = await runPullWithLocalEdit({
+      force: true,
+      syncedContent: "export const value = 0;\n",
+    });
+    // The pre-existing baseline must survive untouched: a refused pull records nothing.
+    assertRefusedWithoutWriting(result, result.syncState);
+    assertStringIncludes(
+      result.syncState ?? "",
+      await computeContentDigest("export const value = 0;\n"),
+    );
+  });
+
+  it("overwrites a local edit only with --overwrite-local, and names it", async () => {
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      autoConfirm: true,
+      overwriteLocal: true,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
     assertStringIncludes(
       warnings.join("\n"),
       "Pull will overwrite 1 local file that differs from the remote copy: app.ts.",
     );
   });
 
-  it("suppresses overwrite warnings in quiet confirmation mode", async () => {
-    const { warnings, content } = await runPullWithLocalEdit({ force: false, quiet: true });
+  it("updates a file left unchanged since the last sync without --overwrite-local", async () => {
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      force: true,
+      syncedContent: LOCAL_CONTENT,
+    });
 
-    assertEquals(content, "export const value = 1;\n");
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
+    assertEquals(warnings.some((line) => line.includes("overwrite")), false);
+  });
+
+  it("suppresses overwrite warnings in quiet mode with --overwrite-local", async () => {
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      autoConfirm: true,
+      quiet: true,
+      overwriteLocal: true,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
     assertEquals(warnings.some((line) => line.includes("Pull will overwrite")), false);
   });
 
-  it("uses conditional wording for dry-run overwrite warnings", async () => {
-    const { warnings, content } = await runPullWithLocalEdit({ force: false, dryRun: true });
+  it("reports local edits in a dry run without refusing or writing", async () => {
+    const { warnings, content, error } = await runPullWithLocalEdit({ dryRun: true });
 
-    assertEquals(content, "export const value = 2;\n");
+    assertEquals(error, null);
+    assertEquals(content, LOCAL_CONTENT);
     const warning = warnings.join("\n");
     assertStringIncludes(warning, "Pull would overwrite 1 local file");
     assertEquals(warning.includes("Pull will overwrite"), false);
@@ -3020,9 +3130,14 @@ describe("pull local edit reporting", () => {
 
   it("sanitizes remote paths before printing overwrite warnings", async () => {
     const remotePath = "app\x1b[31m.ts";
-    const { warnings, content } = await runPullWithLocalEdit({ force: true, remotePath });
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      force: true,
+      overwriteLocal: true,
+      remotePath,
+    });
 
-    assertEquals(content, "export const value = 1;\n");
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
     const warning = warnings.join("\n");
     assertEquals(warning.includes("\x1b"), false);
     assertStringIncludes(warning, "app.ts");

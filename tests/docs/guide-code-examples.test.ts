@@ -1277,16 +1277,18 @@ describe("Guide: move-studio-changes-to-git.md", () => {
       "0.0.42",
       "--prune",
       "--yes",
+      "--overwrite-local",
     ]);
     const parsedPull = parsePullArgs(pullArgs);
 
     assert(parsedPull.success);
     assertEquals(parsedPull.data.release, "0.0.42");
     assertEquals(parsedPull.data.prune, true);
+    assertEquals(parsedPull.data.overwriteLocal, true);
     assertEquals(pullArgs.yes, true);
     assertStringIncludes(
       guide,
-      'veryfront pull --release "$VERYFRONT_RELEASE" --prune --yes',
+      'veryfront pull --release "$VERYFRONT_RELEASE" --prune --yes --overwrite-local',
     );
     assertStringIncludes(guide, "BASE_GIT_SHA");
     assertStringIncludes(guide, "gh pr create");
