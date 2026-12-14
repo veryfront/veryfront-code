@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { InlineCitation, Sources } from "veryfront/chat";
+import * as React from "react";
+import { Chat, extractSourcesFromParts, InlineCitation, Message, Sources } from "veryfront/chat";
+import type { ChatMessage, Source, UseChatResult } from "veryfront/chat";
 import {
   DocsCode,
   DocsComposition,
@@ -9,7 +11,7 @@ import {
   DocsPropsTable,
   DocsSection,
 } from "../../.storybook/docs";
-import { sourceList } from "../fixtures/chat";
+import { bookConversation, createChangeHandler, sourceList } from "../fixtures/chat";
 import { ReviewSurface, StoryFrame } from "../support/StoryFrame";
 
 const importCode = `import { InlineCitation, Sources } from "veryfront/chat"`;
@@ -44,6 +46,13 @@ function SourcesDocsPage() {
       </DocsSection>
 
       <DocsSection
+        title="Book passage"
+        description="A knowledge agent's answer. Each page chip opens a card on hover or tap with the book, the page and the cited passage, the quoted words highlighted. A chip over two passages pages through them; on a phone the card is a bottom sheet."
+      >
+        <DocsExampleAuto of={BookPassage} />
+      </DocsSection>
+
+      <DocsSection
         title="Empty"
         description="`Sources` renders nothing when the source list is empty."
       >
@@ -74,7 +83,7 @@ function SourcesDocsPage() {
               name: "sources",
               type: "Source[]",
               description:
-                "Sources to render. Each has title, optional url, score, snippet.",
+                "Sources to render. Each has title, optional url, score, snippet, and page for a document.",
             },
             {
               name: "onSourceClick",
@@ -90,7 +99,7 @@ function SourcesDocsPage() {
         />
         <DocsPropsTable
           component="InlineCitation"
-          description="Inline superscript citation marker with hover card"
+          description="Inline citation chip (the page, or the number) with a card on hover or tap"
           props={[
             {
               name: "index",
@@ -101,6 +110,17 @@ function SourcesDocsPage() {
               name: "source",
               type: "Source",
               description: "Source shown in the hover card",
+            },
+            {
+              name: "sources",
+              type: "Source[]",
+              description:
+                "Every passage the marker cites; the card pages through them. A document source labels the chip with its page.",
+            },
+            {
+              name: "quotes",
+              type: "string[]",
+              description: "Words the answer quotes; each one found in a passage is highlighted",
             },
             {
               name: "onClick",
@@ -237,4 +257,139 @@ export const Composed: Story = {
       </ReviewSurface>
     </StoryFrame>
   ),
+};
+
+// The runtime cites by passage number: `[1]`, or `[1, 2]` for one chip over
+// two passages. The chip shows the page, never the number.
+const CITATION_MARKER = /\[(\d+(?:\s*,\s*\d+)*)\]/g;
+const QUOTED = /"([^"]+)"/g;
+
+/**
+ * Answer text with each marker rendered as the real `InlineCitation`. The
+ * quotes in the sentences a marker closes are highlighted in its passages.
+ */
+function CitedText(
+  { text, sources }: { text: string; sources: Source[] },
+): React.ReactElement {
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(CITATION_MARKER)) {
+    const ids = match[1].split(",").map((id) => Number(id.trim()) - 1);
+    const cited = ids.map((id) => sources[id]).filter((source) => source !== undefined);
+    if (cited.length === 0 || match.index === undefined) continue;
+    const sentences = text.slice(cursor, match.index);
+    const quotes = [...sentences.matchAll(QUOTED)].map((quote) => quote[1]);
+    nodes.push(sentences);
+    nodes.push(
+      <InlineCitation key={match.index} index={ids[0]} sources={cited} quotes={quotes} />,
+    );
+    cursor = match.index + match[0].length;
+  }
+  nodes.push(text.slice(cursor));
+  return <p className="my-2 text-[15px] leading-7 text-[var(--foreground)]">{nodes}</p>;
+}
+
+/** The default answer anatomy, with the markers in the text wired to the message's passages. */
+function CitedAnswer({ message }: { message: ChatMessage }): React.ReactElement {
+  const sources = extractSourcesFromParts(message.parts);
+  return (
+    <Message.Root message={message}>
+      <Message.Header />
+      <Message.Content>
+        {(part) =>
+          part.type === "text"
+            ? <CitedText text={part.content} sources={sources} />
+            : <Message.Part part={part} />}
+      </Message.Content>
+      <div className="mt-1.5 flex items-center gap-0.5">
+        <Message.Actions />
+      </div>
+    </Message.Root>
+  );
+}
+
+function BookChat(): React.ReactElement {
+  const [messages, setMessages] = React.useState<ChatMessage[]>(bookConversation);
+  const [input, setInput] = React.useState("");
+
+  const appendMessage = React.useCallback((text: string) => {
+    if (!text.trim()) return;
+    setMessages((current) => [
+      ...current,
+      {
+        id: `book-user-${current.length + 1}`,
+        role: "user",
+        createdAt: new Date().toISOString(),
+        parts: [{ type: "text", text }],
+      },
+    ]);
+  }, []);
+
+  const chat = React.useMemo<UseChatResult>(() => ({
+    messages,
+    input,
+    isLoading: false,
+    error: null,
+    inferenceMode: "cloud",
+    setInput,
+    setModel: () => {},
+    sendMessage: async ({ text }) => {
+      appendMessage(text);
+      setInput("");
+    },
+    editMessage: () => Promise.resolve(),
+    getBranches: () => ({ current: 1, total: 1 }),
+    switchBranch: () => {},
+    reload: async () => setMessages(bookConversation),
+    stop: () => {},
+    setMessages,
+    addToolOutput: () => {},
+    handleInputChange: createChangeHandler(setInput),
+    handleSubmit: async (event?: React.FormEvent) => {
+      event?.preventDefault();
+      appendMessage(input);
+      setInput("");
+    },
+  }), [appendMessage, input, messages]);
+
+  return (
+    <div className="vf-story-canvas">
+      <div className="vf-chat-panel">
+        <Chat
+          chat={chat}
+          placeholder="Ask about the book"
+          renderMessage={(message) =>
+            message.role === "assistant"
+              ? <CitedAnswer message={message} />
+              : <Message message={message} />}
+        />
+      </div>
+    </div>
+  );
+}
+
+export const BookPassage: Story = {
+  name: "Book passage",
+  parameters: {
+    docs: {
+      source: {
+        code: `import { extractSourcesFromParts, InlineCitation } from "veryfront/chat";
+
+// Each source-document part carries the book, the page and the passage.
+const passages = extractSourcesFromParts(message.parts);
+// passages[0] -> { title: "Moby-Dick", page: 52, snippet: "… a perpendicular side ladder …" }
+
+<p>
+  Father Mapple gets into the pulpit by climbing "a perpendicular side ladder," …
+  as if going up to "the main-top of his vessel."{" "}
+  <InlineCitation
+    index={0}
+    sources={[passages[0], passages[1]]}
+    quotes={["a perpendicular side ladder,", "the main-top of his vessel."]}
+  />
+</p>`,
+      },
+    },
+  },
+  render: () => <BookChat />,
 };
