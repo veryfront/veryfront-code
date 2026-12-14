@@ -9,6 +9,7 @@ import {
   toProxyPrincipal,
 } from "./proxy-access-control.ts";
 import { register, reset } from "../extensions/contracts.ts";
+import { isHostedVeryfrontDomain } from "#veryfront/server/utils/domain-parser.ts";
 import type { AuthProvider } from "../extensions/auth/index.ts";
 
 /** Create a deterministic auth provider for proxy access-control tests. */
@@ -285,11 +286,209 @@ describe("proxy/proxy-access-control", () => {
   it("builds sign-in redirect URLs without allowing protocol-relative return paths", () => {
     assertEquals(
       buildProxyAuthRedirectUrl(new URL("https://app.preview.veryfront.com//evil.com?a=1")),
-      "https://veryfront.com/sign-in?from=%2Fevil.com%3Fa%3D1",
+      "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.preview.veryfront.com%2Fevil.com%3Fa%3D1",
     );
     assertEquals(
       buildProxyAuthRedirectUrl(new URL("https://app.production.veryfront.com/dashboard?a=1")),
       "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.production.veryfront.com%2Fdashboard%3Fa%3D1",
+    );
+  });
+
+  /** The return address a sign-in redirect carries, as Studio reads it. */
+  function returnAddress(redirect: string): string | null {
+    return new URL(redirect).searchParams.get("from");
+  }
+
+  it("returns a signed-out visitor to the app on every hosted Veryfront host", () => {
+    for (
+      const [host, signInApex] of [
+        ["daily-changelog-agent.staging.veryfront.com", "veryfront.com"],
+        ["app.production.veryfront.com", "veryfront.com"],
+        ["app.preview.veryfront.com", "veryfront.com"],
+        ["app.my-environment.veryfront.com", "veryfront.com"],
+        ["app--feature-x.preview.veryfront.com", "veryfront.com"],
+        ["app.veryfront.com", "veryfront.com"],
+        ["app.production.veryfront.org", "veryfront.org"],
+        ["app.staging.veryfront.org", "veryfront.org"],
+        ["app.preview.veryfront.org", "veryfront.org"],
+        ["app--feature-x.preview.veryfront.org", "veryfront.org"],
+      ]
+    ) {
+      const redirect = buildProxyAuthRedirectUrl(new URL(`http://${host}/some/page?x=1`), host);
+      assertEquals(new URL(redirect).origin, `https://${signInApex}`, host);
+      assertEquals(new URL(redirect).pathname, "/sign-in", host);
+      assertEquals(returnAddress(redirect), `https://${host}/some/page?x=1`, host);
+    }
+    assertEquals(
+      buildProxyAuthRedirectUrl(new URL("https://daily-changelog-agent.staging.veryfront.com/")),
+      "https://veryfront.com/sign-in?from=https%3A%2F%2Fdaily-changelog-agent.staging.veryfront.com%2F",
+    );
+    // The bare apex is the sign-in host itself: a path is already complete.
+    for (const apex of ["veryfront.com", "veryfront.org"]) {
+      assertEquals(
+        buildProxyAuthRedirectUrl(new URL(`https://${apex}/some/page?x=1`), apex),
+        `https://${apex}/sign-in?from=%2Fsome%2Fpage%3Fx%3D1`,
+      );
+    }
+  });
+
+  it("never sends a full return address for a host off the platform's own domains", () => {
+    for (
+      const host of [
+        "app.example.com",
+        "evil.staging.veryfront.com.attacker.tld",
+        "veryfront.com.attacker.tld",
+        "veryfront.org.attacker.tld",
+        "notveryfront.com",
+        "staging-veryfront.com",
+        "attacker.tld",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+      ]
+    ) {
+      const redirect = buildProxyAuthRedirectUrl(new URL(`https://${host}/some/page?x=1`), host);
+      assertEquals(redirect, "https://veryfront.com/sign-in?from=%2Fsome%2Fpage%3Fx%3D1", host);
+    }
+    // Userinfo naming a platform domain: the host is the part after `@`.
+    assertEquals(
+      buildProxyAuthRedirectUrl(new URL("https://veryfront.com@attacker.tld/some/page")),
+      "https://veryfront.com/sign-in?from=%2Fsome%2Fpage",
+    );
+    assertEquals(
+      buildProxyAuthRedirectUrl(
+        new URL("https://app.staging.veryfront.com:pw@attacker.tld/some/page"),
+      ),
+      "https://veryfront.com/sign-in?from=%2Fsome%2Fpage",
+    );
+  });
+
+  it("never sends a full return address for a malformed name under a platform domain", () => {
+    for (
+      const host of [
+        "a..veryfront.com",
+        ".veryfront.com",
+        "x_y.veryfront.com",
+        "evil.tld;.veryfront.com",
+        "x_y.staging.veryfront.org",
+      ]
+    ) {
+      const redirect = buildProxyAuthRedirectUrl(new URL("https://internal/some/page?x=1"), host);
+      assertEquals(returnAddress(redirect), "/some/page?x=1", host);
+    }
+  });
+
+  it("judges a hosted name well-formed exactly as the domain parser does", () => {
+    for (
+      const host of [
+        "app.staging.veryfront.com",
+        "app--feature-x.preview.veryfront.org",
+        "a-.veryfront.com",
+        "-a.veryfront.com",
+        "1.veryfront.com",
+        "a..veryfront.com",
+        ".veryfront.com",
+        "x_y.veryfront.com",
+        "evil.tld;.veryfront.com",
+        "a~b.veryfront.com",
+        "a!b.staging.veryfront.org",
+        "xn--bcher-kva.veryfront.com",
+      ]
+    ) {
+      const redirect = buildProxyAuthRedirectUrl(new URL("https://internal/page"), host);
+      assertEquals(
+        returnAddress(redirect) === `https://${host}/page`,
+        isHostedVeryfrontDomain(host),
+        host,
+      );
+    }
+  });
+
+  it("takes the return host from the routed host, not from the request URL", () => {
+    // The URL names a platform host, the routed host is a custom domain.
+    assertEquals(
+      buildProxyAuthRedirectUrl(
+        new URL("https://app.staging.veryfront.com/some/page"),
+        "app.example.com",
+      ),
+      "https://veryfront.com/sign-in?from=%2Fsome%2Fpage",
+    );
+    // A routed host that is not a bare authority is refused outright.
+    for (
+      const routedHost of [
+        "veryfront.com@attacker.tld",
+        "app.staging.veryfront.com@attacker.tld",
+        "app.staging.veryfront.com/@attacker.tld",
+        "app.staging.veryfront.com\\@attacker.tld",
+        "app.staging.veryfront.com#attacker.tld",
+        "app.staging.veryfront.com?attacker.tld",
+        " app.staging.veryfront.com",
+      ]
+    ) {
+      assertThrows(
+        () => buildProxyAuthRedirectUrl(new URL("https://attacker.tld/"), routedHost),
+        TypeError,
+        "Host header is invalid",
+        routedHost,
+      );
+    }
+  });
+
+  it("normalises the hosted return host and always returns over https without a port", () => {
+    for (
+      const routedHost of [
+        "App.Staging.VERYFRONT.com",
+        "app.staging.veryfront.com.",
+        "app.staging.veryfront.com:8443",
+        "APP.staging.veryfront.com.:80",
+      ]
+    ) {
+      assertEquals(
+        returnAddress(
+          buildProxyAuthRedirectUrl(new URL("http://internal:9999/some/page?x=1"), routedHost),
+        ),
+        "https://app.staging.veryfront.com/some/page?x=1",
+        routedHost,
+      );
+    }
+    assertEquals(
+      returnAddress(
+        buildProxyAuthRedirectUrl(
+          new URL("http://user:pass@App.Staging.Veryfront.com.:8080/some/page#section"),
+        ),
+      ),
+      "https://app.staging.veryfront.com/some/page",
+    );
+  });
+
+  it("encodes the hosted return path and query exactly once", () => {
+    const redirect = buildProxyAuthRedirectUrl(
+      new URL(
+        "https://app.staging.veryfront.com/a%20b/c%2Fd?q=%2F%26&next=https%3A%2F%2Fx.test&e=a+b",
+      ),
+    );
+    assertEquals(
+      redirect,
+      "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.staging.veryfront.com%2Fa%2520b%2Fc%252Fd%3Fq%3D%252F%2526%26next%3Dhttps%253A%252F%252Fx.test%26e%3Da%2Bb",
+    );
+    assertEquals(
+      returnAddress(redirect),
+      "https://app.staging.veryfront.com/a%20b/c%2Fd?q=%2F%26&next=https%3A%2F%2Fx.test&e=a+b",
+    );
+    // A protocol-relative path cannot move the return address to another host.
+    assertEquals(
+      returnAddress(
+        buildProxyAuthRedirectUrl(new URL("https://app.staging.veryfront.com//attacker.tld/x")),
+      ),
+      "https://app.staging.veryfront.com/attacker.tld/x",
+    );
+  });
+
+  it("keeps a configured customer sign-in origin in charge of hosted-looking hosts", () => {
+    const buildRedirect = createProxyAuthRedirectBuilder("https://platform.example.test");
+    assertEquals(
+      buildRedirect(new URL("https://app.staging.veryfront.com/some/page?x=1")),
+      "https://platform.example.test/sign-in?from=%2Fsome%2Fpage%3Fx%3D1",
     );
   });
 
@@ -370,7 +569,7 @@ describe("proxy/proxy-access-control", () => {
     // close and staging previews stay unreachable while signed in.
     assertEquals(
       buildProxyAuthRedirectUrl(new URL("https://app.preview.veryfront.org/dashboard?a=1")),
-      "https://veryfront.org/sign-in?from=%2Fdashboard%3Fa%3D1",
+      "https://veryfront.org/sign-in?from=https%3A%2F%2Fapp.preview.veryfront.org%2Fdashboard%3Fa%3D1",
     );
     // Staging serves `*.production.veryfront.org` (it resolves to
     // cname.veryfront.org, like the staging API), so its deployments sign in on
@@ -570,7 +769,8 @@ describe("proxy/proxy-access-control", () => {
       {
         status: 302,
         message: "Authentication required",
-        redirectUrl: "https://veryfront.com/sign-in?from=%2Fdashboard",
+        redirectUrl:
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.preview.veryfront.com%2Fdashboard",
       },
     );
 
@@ -587,7 +787,8 @@ describe("proxy/proxy-access-control", () => {
       {
         status: 302,
         message: "Authentication required",
-        redirectUrl: "https://veryfront.com/sign-in?from=%2Fdashboard",
+        redirectUrl:
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.preview.veryfront.com%2Fdashboard",
       },
     );
 
