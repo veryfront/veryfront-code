@@ -1748,7 +1748,7 @@ describe("official Bun npm bootstrap", () => {
 });
 
 describe("registry Docker Deno bootstrap", () => {
-  it("copies the authoritative installer into both actual generated Dockerfiles", async () => {
+  it("copies the authoritative installer into every actual generated Dockerfile", async () => {
     const workflow = await parseYamlFile(".github/workflows/cicd.yml");
     const jobs = asRecord(workflow.jobs, "CI jobs");
     let count = 0;
@@ -1808,7 +1808,8 @@ describe("registry Docker Deno bootstrap", () => {
         }
       }
     }
-    assertEquals(count, 2);
+    // RC release-asset validation, RC npm validation and stable validation.
+    assertEquals(count, 3);
     // The exact same generated shell is exercised against canonical failure,
     // official fallback success and corrupt fallback rejection above.
   });

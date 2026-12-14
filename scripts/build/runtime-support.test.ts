@@ -211,7 +211,11 @@ describe("npm smoke Node support contract", () => {
       "${{ needs.tested-run.outputs.release_number }}",
       "Prerelease publish must use the tested artifact's release number",
     );
-    const prereleaseSteps = steps(prereleaseJob, "prerelease job");
+    // npm publication runs in its own job after admission.
+    const prereleaseSteps = steps(
+      record(jobs["npm-rc-publication"], "npm RC publication job"),
+      "npm RC publication job",
+    );
     assert(
       prereleaseSteps.some((step) =>
         step.uses ===

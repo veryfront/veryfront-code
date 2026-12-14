@@ -439,6 +439,28 @@ function sanitizeDiagnostics(text: string): string {
   return redactAbsolutePaths(sanitized);
 }
 
+/**
+ * Pin every first-party package, direct or transitive, to its release asset
+ * and close the registry to the @veryfront scope: any first-party package npm
+ * would still fetch from the registry fails the install.
+ */
+export async function pinReleaseAssets(
+  workDir: string,
+  overrides: Record<string, string>,
+): Promise<void> {
+  const manifestPath = `${workDir}/package.json`;
+  const manifest = JSON.parse(await Deno.readTextFile(manifestPath));
+  manifest.overrides = { ...overrides };
+  await Deno.writeTextFile(
+    manifestPath,
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  await Deno.writeTextFile(
+    `${workDir}/.npmrc`,
+    `@veryfront:registry=${CLOSED_FIRST_PARTY_REGISTRY}\n`,
+  );
+}
+
 /** Deterministic ordinal ordering, matching the Bash glob expansion order. */
 function compareOrdinal(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -467,7 +489,24 @@ interface InstallPlan {
   /** Registry mode only: the package names and exact version under test. */
   registryPackageNames?: string[];
   registryVersion?: string;
+  /**
+   * Release-asset mode only: every first-party package installs from its
+   * release asset URL, pinned by `overrides`, with the registry closed to the
+   * @veryfront scope so nothing first-party can come from npm.
+   */
+  releaseAssetOverrides?: Record<string, string>;
 }
+
+/** Release asset file name of a first-party package, as `npm pack` names it. */
+export function releaseAssetName(packageName: string, version: string): string {
+  if (packageName === "veryfront") return `veryfront-${version}.tgz`;
+  const match = /^@veryfront\/(ext-[a-z0-9][a-z0-9-]*)$/.exec(packageName);
+  if (!match) fail(`package ${packageName} has no release asset name`);
+  return `veryfront-${match[1]}-${version}.tgz`;
+}
+
+/** An unreachable registry for the @veryfront scope in release-asset mode. */
+export const CLOSED_FIRST_PARTY_REGISTRY = "https://registry.invalid/";
 
 function parseRegistryConfiguration(): {
   registryUrl: string;
@@ -475,6 +514,7 @@ function parseRegistryConfiguration(): {
   authSpec: string;
   packageNames: string[];
   version: string;
+  releaseAssetOverrides?: Record<string, string>;
 } {
   const version = Deno.env.get("VF_NPM_REGISTRY_VERSION")!;
   const packages = Deno.env.get("VF_NPM_REGISTRY_PACKAGES");
@@ -505,6 +545,25 @@ function parseRegistryConfiguration(): {
     );
   }
 
+  // Release-asset mode installs every first-party package from the release
+  // download URL of this exact version instead of the registry.
+  const releaseAssetUrl = Deno.env.get("VF_NPM_RELEASE_ASSET_URL") ?? "";
+  if (releaseAssetUrl !== "") {
+    if (coreTarball !== "") {
+      fail("release-asset mode and a core tarball are exclusive");
+    }
+    if (
+      !releaseAssetUrl.startsWith("https://") ||
+      releaseAssetUrl.includes("?") || releaseAssetUrl.includes("#") ||
+      !releaseAssetUrl.endsWith(`/v${version}`)
+    ) {
+      fail(
+        "release asset URL must be the HTTPS download URL of this exact release",
+      );
+    }
+  }
+  const releaseAssetOverrides: Record<string, string> = {};
+
   const rootSpecs: string[] = [];
   const packageNames: string[] = [];
   let authSpec = "";
@@ -517,9 +576,13 @@ function parseRegistryConfiguration(): {
     ) {
       fail("registry package list contains an invalid package name");
     }
-    const spec = packageName === "veryfront" && coreTarball !== ""
+    let spec = packageName === "veryfront" && coreTarball !== ""
       ? coreTarball
       : `${packageName}@${version}`;
+    if (releaseAssetUrl !== "") {
+      spec = `${releaseAssetUrl}/${releaseAssetName(packageName, version)}`;
+      releaseAssetOverrides[packageName] = spec;
+    }
     packageNames.push(packageName);
     if (packageName === AUTH_PACKAGE) {
       authSpec = spec;
@@ -538,7 +601,14 @@ function parseRegistryConfiguration(): {
       "core tarball was given but the registry package list has no veryfront",
     );
   }
-  return { registryUrl, rootSpecs, authSpec, packageNames, version };
+  return {
+    registryUrl,
+    rootSpecs,
+    authSpec,
+    packageNames,
+    version,
+    ...(releaseAssetUrl === "" ? {} : { releaseAssetOverrides }),
+  };
 }
 
 /** How the Deno load checks treat the consumer's node_modules. */
@@ -547,8 +617,18 @@ let denoNodeModulesDir: "auto" | "manual" = "auto";
 async function prepareArtifacts(workDir: string): Promise<InstallPlan> {
   if (Deno.env.get("VF_NPM_REGISTRY_VERSION")) {
     smokeFailureStatus = 22;
-    const { registryUrl, rootSpecs, authSpec, packageNames, version } =
-      parseRegistryConfiguration();
+    const {
+      registryUrl,
+      rootSpecs,
+      authSpec,
+      packageNames,
+      version,
+      releaseAssetOverrides,
+    } = parseRegistryConfiguration();
+    if (releaseAssetOverrides) {
+      // URL dependencies need the npm-built node_modules, as a core tarball does.
+      denoNodeModulesDir = "manual";
+    }
     const coreSpec = rootSpecs.find((spec) => spec.startsWith("/"));
     let installSpecs = rootSpecs;
     if (coreSpec) {
@@ -574,6 +654,7 @@ async function prepareArtifacts(workDir: string): Promise<InstallPlan> {
       registryMode: true,
       registryPackageNames: packageNames,
       registryVersion: version,
+      ...(releaseAssetOverrides ? { releaseAssetOverrides } : {}),
     };
   }
 
@@ -2027,6 +2108,9 @@ async function runSmoke(workDir: string): Promise<void> {
       cwd: workDir,
       timeoutMs: 60_000,
     });
+    if (plan.releaseAssetOverrides) {
+      await pinReleaseAssets(workDir, plan.releaseAssetOverrides);
+    }
     await npmInstall(workDir, plan, plan.rootInstallSpecs);
     if (plan.registryMode) {
       // This consumer tests the exact first-party release just published.

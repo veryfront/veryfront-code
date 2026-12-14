@@ -8,7 +8,6 @@ import {
   REQUEST_TIMEOUT_MS,
 } from "../../../scripts/ci/registry-release-integrity.ts";
 import { DEFAULT_SMOKE_BUDGET_MS, ESM_SH_OUTAGE } from "../../../scripts/test/npm-install-smoke.ts";
-import { SUSPENDED_RC_MARKER_PACKAGE } from "../../../scripts/ci/publish-rc-packages.ts";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import { evaluateWorkflowCondition, evaluateWorkflowExpression } from "./workflow-condition.ts";
 
@@ -79,6 +78,15 @@ function tokenRepositories(job: YamlRecord): string[] {
   return repositories.trim().split("\n");
 }
 
+// The public releases list, as the dispatch guard reads it, holding `tags`.
+function releasesWith(...tags: string[]): string {
+  return JSON.stringify(
+    tags.map((tag) => ({ draft: false, prerelease: tag.includes("-"), tag_name: `v${tag}` })),
+  );
+}
+
+const RELEASES_STUB = 'gh() { printf "%s\\n" "$RELEASES"; }\n';
+
 async function runCurrentRcGuard(
   guard: YamlRecord,
   prelude: string,
@@ -88,7 +96,7 @@ async function runCurrentRcGuard(
     const outputFile = `${stateDir}/github-output`;
     const output = await new Deno.Command("bash", {
       args: ["-c", prelude + String(guard.run)],
-      env: { RC_TAG_PACKAGE: "veryfront", ...env, GITHUB_OUTPUT: outputFile },
+      env: { ...env, GITHUB_OUTPUT: outputFile },
       stdout: "piped",
       stderr: "piped",
     }).output();
@@ -841,8 +849,25 @@ printf '%064d  %s\n' 0 "$1"
         asRecord(job.outputs, `${jobName} outputs`).version,
         "${{ steps.version.outputs.version }}",
       );
+      // RCs publish to npm in their own job, which the release path never
+      // waits for; the stable release publishes to npm itself.
+      const npmJob = jobName === "prerelease"
+        ? asRecord(jobs["npm-rc-publication"], "npm RC publication job")
+        : job;
+      const npmJobSteps = steps(npmJob, `${jobName} npm job`);
+      if (jobName === "prerelease") {
+        assertEquals(asRecord(npmJob, "npm RC publication job").needs, [
+          "prerelease",
+          "tested-run",
+        ]);
+        assertEquals(
+          jobSteps.some((step) => String(step.run ?? "").includes("publish-npm-packages.sh")),
+          false,
+          "prerelease must not touch npm",
+        );
+      }
       assert(
-        jobSteps.some((step) =>
+        npmJobSteps.some((step) =>
           step.name ===
             (jobName === "prerelease"
               ? "Publish tested RC npm artifact"
@@ -851,12 +876,12 @@ printf '%064d  %s\n' 0 "$1"
         `${jobName} must publish npm packages`,
       );
       const publishStep = namedStep(
-        job,
+        npmJob,
         jobName === "prerelease"
           ? "Publish tested RC npm artifact"
           : "Publish tested stable npm artifact",
       );
-      const npmPinStep = namedStep(job, "Pin npm CLI for publication");
+      const npmPinStep = namedStep(npmJob, "Pin npm CLI for publication");
       assertEquals(
         asRecord(npmPinStep.env, `${jobName} npm pin environment`),
         { NPM_CLI_VERSION: "11.12.1" },
@@ -866,12 +891,14 @@ printf '%064d  %s\n' 0 "$1"
         'npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}"',
       );
       assert(
-        jobSteps.indexOf(npmPinStep) < jobSteps.indexOf(publishStep),
+        npmJobSteps.indexOf(npmPinStep) < npmJobSteps.indexOf(publishStep),
         `${jobName} must pin npm before publication`,
       );
       assertEquals(
         asRecord(publishStep.env, `${jobName} publish environment`).VERSION,
-        "${{ steps.version.outputs.version }}",
+        jobName === "prerelease"
+          ? "${{ needs.prerelease.outputs.version }}"
+          : "${{ steps.version.outputs.version }}",
         `${jobName} must pass the computed version to the publish script`,
       );
       assertEquals(
@@ -962,10 +989,11 @@ printf '%064d  %s\n' 0 "$1"
     });
   }
 
-  it("publishes GitHub RC assets in parallel with registry validation without weakening dispatch", async () => {
+  it("publishes GitHub RC assets in parallel with npm publication without weakening dispatch", async () => {
     const jobs = await readJobs();
-    const npm = asRecord(jobs.prerelease, "npm prerelease job");
-    const npmSteps = steps(npm, "npm prerelease job");
+    const npm = asRecord(jobs["npm-rc-publication"], "npm RC publication job");
+    const npmSteps = steps(npm, "npm RC publication job");
+    const admission = asRecord(jobs.prerelease, "prerelease job");
     // The intent is recorded before the first npm write and cleared only
     // after npm shows this run's rc tags (issue-inbox#4564).
     assertEquals(
@@ -996,6 +1024,9 @@ printf '%064d  %s\n' 0 "$1"
       "rc-publication-settled",
     );
     assertStringIncludes(String(npmSteps.at(-1)?.if), "success()");
+    // Only a publication npm shows clears the intent; a held one keeps later
+    // RCs off npm.
+    assertStringIncludes(String(npmSteps.at(-1)?.if), "steps.publish.outputs.settled == 'true'");
     assertEquals(npmSteps.some((step) => step.id === "release-app-token"), false);
 
     const github = asRecord(jobs["github-prerelease"], "GitHub prerelease job");
@@ -1014,6 +1045,7 @@ printf '%064d  %s\n' 0 "$1"
       attestations: "write",
     });
     assertEquals(npm.permissions, { actions: "read", contents: "read", "id-token": "write" });
+    assertEquals(admission.permissions, { contents: "read" });
     assertEquals(
       JSON.stringify(github).includes("VERYFRONT_RELEASE_APP_"),
       false,
@@ -1056,8 +1088,38 @@ printf '%064d  %s\n' 0 "$1"
     ) {
       assertStringIncludes(prepareAssets, asset);
     }
-    const registry = asRecord(jobs["registry-validation-rc"], "registry job");
-    assertEquals(registry.needs, ["prerelease", "version-check", "tested-run"]);
+    // The gating validation installs from the published release assets; npm
+    // validation follows npm publication and gates nothing.
+    const registry = asRecord(jobs["registry-validation-rc"], "release asset validation job");
+    assertEquals(registry.needs, [
+      "prerelease",
+      "publish-public-release",
+      "version-check",
+      "tested-run",
+    ]);
+    const npmRegistry = asRecord(jobs["npm-registry-validation-rc"], "npm registry validation job");
+    assertEquals(npmRegistry.needs, [
+      "prerelease",
+      "npm-rc-publication",
+      "version-check",
+      "tested-run",
+    ]);
+    for (
+      const name of [
+        "github-prerelease",
+        "publish-public-release",
+        "registry-validation-rc",
+        "quality-gate-registry",
+        "publish-current-release",
+        "dispatch-framework-pins",
+      ]
+    ) {
+      const needs = asRecord(jobs[name], name).needs;
+      assert(Array.isArray(needs));
+      for (const npmJob of ["npm-rc-publication", "npm-registry-validation-rc"]) {
+        assertEquals(needs.includes(npmJob), false, `${name} must not wait for ${npmJob}`);
+      }
+    }
   });
 
   it("attaches every package tarball and provenance, attested, to every RC release", async () => {
@@ -2020,6 +2082,8 @@ fi
           "--env",
           "NPM_PACK_DIR",
           "--env",
+          "RELEASE_ASSET_URL",
+          "--env",
           "HOME=/registry/home",
           "--env",
           "DENO_DIR=/registry/deno-cache",
@@ -2073,7 +2137,7 @@ fi
     const jobs = await readJobs();
     for (
       const [name, group] of [
-        ["prerelease", "veryfront-rc-publication"],
+        ["npm-rc-publication", "veryfront-rc-publication"],
         ["quality-gate-registry", "veryfront-rc-dispatch"],
       ] as const
     ) {
@@ -2082,14 +2146,13 @@ fi
     }
     const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
     const guard = namedStep(dispatch, "Check current RC tag");
+    // The newest RC release, never npm's rc tag, identifies superseded RCs.
     assertStringIncludes(
       String(guard.run),
-      '"https://registry.npmjs.org/-/package/${RC_TAG_PACKAGE}/dist-tags"',
+      "gh api 'repos/veryfront/veryfront/releases?per_page=100'",
     );
-    assertEquals(
-      asRecord(guard.env, "current RC tag environment").RC_TAG_PACKAGE,
-      "${{ needs.prerelease.outputs.npm_core_suspended == 'true' && '@veryfront%2Fext-auth-jwt' || 'veryfront' }}",
-    );
+    assertEquals(/\bregistry\.npmjs\.org\b/.test(String(guard.run)), false);
+    assertEquals(asRecord(guard.env, "current RC environment").GH_TOKEN, "${{ github.token }}");
     const dispatchSteps = steps(dispatch, "dispatch release job");
     const token = namedStep(dispatch, "Create release GitHub App token");
     assertEquals(
@@ -2118,17 +2181,17 @@ fi
       ["", "0.1.2", "true", 0, "dispatch=true"],
     ] as const
   ) {
-    it(`guards ${candidate} dispatch against ${current || "no tag"}`, async () => {
+    it(`guards ${candidate} dispatch against ${current || "no release"}`, async () => {
       const jobs = await readJobs();
       const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
       const guard = namedStep(dispatch, "Check current RC tag");
       const { output, githubOutput } = await runCurrentRcGuard(
         guard,
-        'curl() { printf "%s\\n" "$CURRENT_TAGS"; }\n',
+        RELEASES_STUB,
         {
           IS_STABLE: stable,
           VERSION: candidate,
-          CURRENT_TAGS: JSON.stringify(current ? { rc: current } : {}),
+          RELEASES: current ? releasesWith(current, "0.1.1", "0.1.2-rc.3") : "[]",
         },
       );
       assertEquals(output.code, expectedCode, decoder.decode(output.stderr));
@@ -2164,8 +2227,9 @@ fi
       ["0.1.10-rc.1", "0.1.9-rc.999", 0, "dispatch=false"],
       ["0.1.2-rc.9007199254740993", "0.1.2-rc.9007199254740992", 0, "dispatch=false"],
       ["0.1.2-rc.1.preview.1", "0.1.2-rc.1.preview.1", 0, "dispatch=true"],
-      ["0.1.2", "0.1.2-rc.200", 4, ""],
-      ["0.1.2-rc..200", "0.1.2-rc.200", 4, ""],
+      // Only RC releases count; with none the guard fails closed.
+      ["0.1.2", "0.1.2-rc.200", 5, ""],
+      ["0.1.2-rc..200", "0.1.2-rc.200", 5, ""],
       ["0.1.2-rc.0201", "0.1.2-rc.200", 5, ""],
       ["0.1.2-rc.200", "0.1.2-rc.0200", 5, ""],
     ] as const
@@ -2176,11 +2240,11 @@ fi
       const guard = namedStep(dispatch, "Check current RC tag");
       const { output, githubOutput } = await runCurrentRcGuard(
         guard,
-        'curl() { printf "%s\\n" "$CURRENT_TAGS"; }\n',
+        RELEASES_STUB,
         {
           IS_STABLE: "false",
           VERSION: candidate,
-          CURRENT_TAGS: JSON.stringify({ rc: current }),
+          RELEASES: releasesWith(current),
         },
       );
       assertEquals(output.code, expectedCode, decoder.decode(output.stderr));
@@ -2189,62 +2253,81 @@ fi
     });
   }
 
-  for (const tags of ["{}", "not-json", '{"rc":123}', '{"rc":null}', '{"rc":""}']) {
-    it(`fails closed on invalid registry dist-tags ${tags}`, async () => {
+  for (
+    const [label, releases] of [
+      ["no releases", "[]"],
+      [
+        "only drafts",
+        JSON.stringify([{ draft: true, prerelease: true, tag_name: "v0.1.2-rc.200" }]),
+      ],
+      ["only stable releases", releasesWith("0.1.2")],
+      ["not JSON", "not-json"],
+      ["an invalid RC tag", releasesWith("0.1.2-rc.200", "0.1.2-rc.0201")],
+    ] as const
+  ) {
+    it(`fails closed on releases with ${label}`, async () => {
       const jobs = await readJobs();
       const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
       const guard = namedStep(dispatch, "Check current RC tag");
-      const { output, githubOutput } = await runCurrentRcGuard(
-        guard,
-        'curl() { printf "%s\\n" "$CURRENT_TAGS"; }\n',
-        {
-          IS_STABLE: "false",
-          VERSION: "0.1.2-rc.200",
-          CURRENT_TAGS: tags,
-        },
-      );
+      const { output, githubOutput } = await runCurrentRcGuard(guard, RELEASES_STUB, {
+        IS_STABLE: "false",
+        VERSION: "0.1.2-rc.200",
+        RELEASES: releases,
+      });
       assert(output.code !== 0);
       assertEquals(githubOutput, "");
     });
   }
 
-  for (
-    const [rcTagPackage, expectedUrl] of [
-      ["veryfront", "https://registry.npmjs.org/-/package/veryfront/dist-tags"],
-      [
-        "@veryfront%2Fext-auth-jwt",
-        "https://registry.npmjs.org/-/package/@veryfront%2Fext-auth-jwt/dist-tags",
-      ],
-    ] as const
-  ) {
-    it(`reads the RC tag from ${rcTagPackage}`, async () => {
-      const jobs = await readJobs();
-      const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
-      const guard = namedStep(dispatch, "Check current RC tag");
+  it("compares the candidate with the newest published RC release, ignoring drafts", async () => {
+    const jobs = await readJobs();
+    const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
+    const guard = namedStep(dispatch, "Check current RC tag");
+    const releases = JSON.stringify([
+      { draft: false, prerelease: true, tag_name: "v0.1.2-rc.9" },
+      { draft: true, prerelease: true, tag_name: "v0.1.2-rc.11" },
+      { draft: false, prerelease: true, tag_name: "v0.1.2-rc.10" },
+      { draft: false, prerelease: false, tag_name: "v0.1.1" },
+    ]);
+    for (
+      const [candidate, expected] of [["0.1.2-rc.10", "dispatch=true"], [
+        "0.1.2-rc.9",
+        "dispatch=false",
+      ]]
+    ) {
       const { output, githubOutput } = await runCurrentRcGuard(
         guard,
-        'curl() { printf "%s\\n" "${@: -1}" >&2; printf "%s\\n" "$CURRENT_TAGS"; }\n',
-        {
-          IS_STABLE: "false",
-          VERSION: "0.1.2-rc.201",
-          RC_TAG_PACKAGE: rcTagPackage,
-          CURRENT_TAGS: JSON.stringify({ rc: "0.1.2-rc.201" }),
-        },
+        'gh() { printf "%s\\n" "$*" >&2; printf "%s\\n" "$RELEASES"; }\n',
+        { IS_STABLE: "false", VERSION: candidate, RELEASES: releases },
       );
       assertEquals(output.code, 0, decoder.decode(output.stderr));
-      assertEquals(decoder.decode(output.stderr), `${expectedUrl}\n`);
-      assertStringIncludes(githubOutput, "dispatch=true");
-    });
-  }
+      assertEquals(
+        decoder.decode(output.stderr),
+        "api repos/veryfront/veryfront/releases?per_page=100\n",
+      );
+      assertStringIncludes(githubOutput, expected);
+    }
+  });
 
-  it("fails closed on registry transport errors and skips lookup for stable dispatch", async () => {
+  it("orders releases with the dispatch comparator", async () => {
+    const jobs = await readJobs();
+    const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
+    const guard = String(namedStep(dispatch, "Check current RC tag").run);
+    const definitions = [...guard.matchAll(/def rc_key:\n([\s\S]*?\];)/g)].map((match) =>
+      match[1].split("\n").map((line) => line.trim()).join("\n")
+    );
+    assertEquals(definitions.length, 2);
+    assertEquals(definitions[0], definitions[1]);
+  });
+
+  it("fails closed when the releases cannot be read and skips the lookup for stable dispatch", async () => {
     const jobs = await readJobs();
     const dispatch = asRecord(jobs["quality-gate-registry"], "dispatch release job");
     const guard = namedStep(dispatch, "Check current RC tag");
     for (const stable of ["false", "true"]) {
       const { output, githubOutput } = await runCurrentRcGuard(
         guard,
-        "curl() { echo lookup >&2; return 22; }\n",
+        "gh() { echo lookup >&2; return 22; }\n",
         {
           IS_STABLE: stable,
           VERSION: stable === "true" ? "0.1.2" : "0.1.2-rc.200",
@@ -2484,29 +2567,62 @@ describe("folded registry dispatch", () => {
 });
 
 describe("parallel RC registry validation with folded stable dispatch", () => {
-  it("validates RCs after npm without public assets or release credentials", async () => {
+  it("validates RCs from published release assets without release credentials", async () => {
     const jobs = await readJobs();
-    const registry = asRecord(jobs["registry-validation-rc"], "RC registry validator");
-    assertEquals(registry.name, "registry validation (RC)");
-    assertEquals(registry.needs, ["prerelease", "version-check", "tested-run"]);
+    const registry = asRecord(jobs["registry-validation-rc"], "RC asset validator");
+    assertEquals(registry.name, "release asset validation (RC)");
+    assertEquals(registry.needs, [
+      "prerelease",
+      "publish-public-release",
+      "version-check",
+      "tested-run",
+    ]);
     assertEquals(registry.environment, undefined);
     assertEquals(registry.concurrency, undefined);
-    assertEquals(registry.permissions, { actions: "read", contents: "read" });
+    assertEquals(registry.permissions, { contents: "read" });
     assertEquals(
       registry.if,
-      "${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' }}",
+      "${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.publish-public-release.result == 'success' }}",
     );
     assertEquals(JSON.stringify(registry).includes("VERYFRONT_RELEASE_APP_"), false);
+    assertEquals(JSON.stringify(registry).includes("npm-rc-publication"), false);
     const validate = namedStep(registry, "Validate exact registry release");
+    assertEquals(
+      asRecord(validate.env, "asset validation env").RELEASE_ASSET_URL,
+      "https://github.com/veryfront/veryfront/releases/download/v${{ needs.prerelease.outputs.version }}",
+    );
     assertStringIncludes(String(validate.run), "--read-only");
     assertStringIncludes(String(validate.run), "--cap-drop ALL");
     assertStringIncludes(String(validate.run), "bash scripts/ci/registry-release-smoke.sh");
-    assertEquals(
-      steps(registry, "RC registry").filter((step) =>
-        String(step.uses).startsWith("actions/create-github-app-token@")
-      ).length,
-      0,
-    );
+    for (const job of [registry, asRecord(jobs["npm-registry-validation-rc"], "npm validator")]) {
+      assertEquals(
+        steps(job, "RC registry").filter((step) =>
+          String(step.uses).startsWith("actions/create-github-app-token@")
+        ).length,
+        0,
+      );
+    }
+  });
+
+  it("validates npm RCs without gating release dispatch", async () => {
+    const jobs = await readJobs();
+    const npmValidator = asRecord(jobs["npm-registry-validation-rc"], "npm RC validator");
+    assertEquals(npmValidator.needs, [
+      "prerelease",
+      "npm-rc-publication",
+      "version-check",
+      "tested-run",
+    ]);
+    assertEquals(npmValidator.permissions, { actions: "read", contents: "read" });
+    for (const [name, job] of Object.entries(jobs)) {
+      const needs = asRecord(job, name).needs;
+      if (!Array.isArray(needs)) continue;
+      assertEquals(
+        needs.includes("npm-registry-validation-rc"),
+        false,
+        `${name} must not wait for npm validation`,
+      );
+    }
   });
 
   it("joins registry and public assets before RC dispatch while keeping stable validation inline", async () => {
@@ -2583,11 +2699,13 @@ describe("RC dispatch join failure handling", () => {
       stderr: "piped",
     }).output();
     assertEquals(output.code, 0);
-    const validator = asRecord(jobs["registry-validation-rc"], "RC validator");
-    assertEquals(
-      namedStep(validator, "Validate exact registry release").run,
-      namedStep(join, "Validate exact registry release").run,
-    );
+    for (const name of ["registry-validation-rc", "npm-registry-validation-rc"]) {
+      const validator = asRecord(jobs[name], "RC validator");
+      assertEquals(
+        namedStep(validator, "Validate exact registry release").run,
+        namedStep(join, "Validate exact registry release").run,
+      );
+    }
     assertEquals(
       Object.values(jobs).filter((job) => asRecord(job, "job").name === "quality gate (registry)")
         .length,
@@ -2610,11 +2728,19 @@ describe("bounded RC publication and deferred metadata verification", () => {
     );
     const jobs = await readJobs();
     const registry = asRecord(
-      jobs["registry-validation-rc"],
-      "RC registry validator",
+      jobs["npm-registry-validation-rc"],
+      "RC npm registry validator",
     );
     assertEquals(registry.permissions, { actions: "read", contents: "read" });
     assertEquals(registry.environment, undefined);
+    const assets = asRecord(jobs["registry-validation-rc"], "RC release asset validator");
+    assertEquals(assets.permissions, { contents: "read" });
+    assertEquals(assets.environment, undefined);
+    assertEquals(
+      asRecord(namedStep(assets, "Validate exact registry release").env, "asset validation env")
+        .RELEASE_ASSET_URL,
+      "https://github.com/veryfront/veryfront/releases/download/v${{ needs.prerelease.outputs.version }}",
+    );
     const setupMs = Number(
       namedStep(
         registry,
@@ -2870,11 +2996,14 @@ describe("immutable latest release recovery", () => {
 
 it("diagnoses failed RC publishing without building or executing installed packages", async () => {
   const jobs = await readJobs();
-  const registry = asRecord(jobs["registry-validation-rc"], "RC registry job");
+  const registry = asRecord(jobs["npm-registry-validation-rc"], "npm RC registry job");
   const diagnostic = namedStep(registry, "Diagnose failed RC publish");
-  assertEquals(diagnostic.if, "${{ needs.prerelease.result != 'success' }}");
+  assertEquals(diagnostic.if, "${{ needs.npm-rc-publication.result == 'failure' }}");
   for (const name of ["Build registry validation image", "Validate exact registry release"]) {
-    assertEquals(namedStep(registry, name).if, "${{ needs.prerelease.result == 'success' }}");
+    assertEquals(
+      namedStep(registry, name).if,
+      "${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}",
+    );
   }
   for (
     const required of [
@@ -2901,7 +3030,7 @@ it("diagnoses failed RC publishing without building or executing installed packa
 
 it("reports failed RC diagnostics as a formatted failure without a stack trace", async () => {
   const jobs = await readJobs();
-  const registry = asRecord(jobs["registry-validation-rc"], "RC registry job");
+  const registry = asRecord(jobs["npm-registry-validation-rc"], "npm RC registry job");
   const run = String(namedStep(registry, "Diagnose failed RC publish").run);
   const start = run.indexOf("-e '") + "-e '".length;
   const script = run.slice(start, run.lastIndexOf("'"));
@@ -2934,12 +3063,12 @@ describe("npm core publication mode", () => {
       asRecord(prerelease.outputs, "prerelease outputs").npm_core_suspended,
       "${{ steps.core-mode.outputs.suspended }}",
     );
-    const prereleaseSteps = steps(prerelease, "npm prerelease job");
-    const publish = namedStep(prerelease, "Publish tested RC npm artifact");
-    assert(prereleaseSteps.indexOf(mode) < prereleaseSteps.indexOf(publish));
+    const publication = asRecord(jobs["npm-rc-publication"], "npm RC publication job");
+    assertStringIncludes(String(publication.needs), "prerelease");
+    const publish = namedStep(publication, "Publish tested RC npm artifact");
     assertEquals(
       asRecord(publish.env, "publish environment").NPM_CORE_PUBLISH_SUSPENDED,
-      "${{ steps.core-mode.outputs.suspended }}",
+      "${{ needs.prerelease.outputs.npm_core_suspended }}",
     );
     for (
       const [raw, code, expected] of [
@@ -2975,16 +3104,17 @@ describe("npm core publication mode", () => {
     );
   });
 
-  it("reads the dispatch rc tag from the package the publisher completes last", async () => {
+  it("reads the dispatch rc tag from public releases whatever the core mode", async () => {
     const jobs = await readJobs();
     const guard = namedStep(
       asRecord(jobs["quality-gate-registry"], "dispatch release job"),
       "Check current RC tag",
     );
-    assertStringIncludes(
-      String(asRecord(guard.env, "guard environment").RC_TAG_PACKAGE),
-      `'${SUSPENDED_RC_MARKER_PACKAGE.replaceAll("/", "%2F")}'`,
-    );
+    const env = asRecord(guard.env, "guard environment");
+    assertEquals(env.RC_TAG_PACKAGE, undefined);
+    assertStringIncludes(String(guard.run), "repos/veryfront/veryfront/releases");
+    assertEquals(/\bregistry\.npmjs\.org\b/.test(String(guard.run)), false);
+    assertEquals(JSON.stringify(env).includes("npm_core_suspended"), false);
   });
 
   it("treats every status esm.sh fetches retry as an outage once retries run out", () => {

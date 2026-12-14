@@ -392,11 +392,17 @@ describe("canonical npm artifact workflow", () => {
 
   it("publishes the tested artifact for both prerelease and stable releases", async () => {
     const jobs = await readJobs();
-    for (const jobName of ["prerelease", "release"] as const) {
+    // npm-rc-publication follows prerelease, which waits for the release gate.
+    const admission = asRecord(jobs.prerelease, "prerelease job");
+    assert(
+      Array.isArray(admission.needs) && admission.needs.includes("quality-gate-release"),
+      "prerelease must wait for the canonical npm artifact through the release gate",
+    );
+    for (const jobName of ["npm-rc-publication", "release"] as const) {
       const job = asRecord(jobs[jobName], `${jobName} job`);
       assert(
         Array.isArray(job.needs) &&
-          job.needs.includes("quality-gate-release") &&
+          job.needs.includes(jobName === "release" ? "quality-gate-release" : "prerelease") &&
           job.needs.includes("tested-run"),
         `${jobName} must wait for the canonical npm artifact through the release gate`,
       );
@@ -422,7 +428,7 @@ describe("canonical npm artifact workflow", () => {
       );
       const publish = namedStep(
         job,
-        jobName === "prerelease"
+        jobName === "npm-rc-publication"
           ? "Check earlier RC publications"
           : "Publish tested stable npm artifact",
       );
