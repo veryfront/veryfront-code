@@ -120,9 +120,12 @@ export function Floating({
       const c = ref.current;
       if (!c) return;
       const cw = c.offsetWidth;
-      // A capped surface is measured at its cap, which never exceeds the room on
-      // its side, so a re-measure keeps the side the natural height chose.
+      // Measure the natural height: the cap from the last placement would hide
+      // content that has since grown, and keep the surface on the cramped side.
+      const cap = c.style.getPropertyValue(FLOATING_AVAILABLE_HEIGHT);
+      c.style.removeProperty(FLOATING_AVAILABLE_HEIGHT);
       const ch = c.offsetHeight;
+      if (cap) c.style.setProperty(FLOATING_AVAILABLE_HEIGHT, cap);
       const vw = ownerWindow.innerWidth;
       const vh = ownerWindow.innerHeight;
       const isRtl = ownerWindow.getComputedStyle(anchor).direction === "rtl";
@@ -167,11 +170,24 @@ export function Floating({
       : 0;
     ownerWindow.addEventListener("scroll", update, true);
     ownerWindow.addEventListener("resize", update);
-    // Content that changes size while open (a pager, a late image) re-places the surface.
-    const ResizeObserverImpl = (ownerWindow as Window & { ResizeObserver?: typeof ResizeObserver })
-      .ResizeObserver;
-    const resizeObserver = ResizeObserverImpl ? new ResizeObserverImpl(update) : null;
-    if (ref.current) resizeObserver?.observe(ref.current);
+    // Content that changes while open re-places the surface: a resize (a late image), or new
+    // content behind an unchanged cap (a pager), which a ResizeObserver would not see.
+    const observers = ownerWindow as Window & {
+      ResizeObserver?: typeof ResizeObserver;
+      MutationObserver?: typeof MutationObserver;
+    };
+    const resizeObserver = observers.ResizeObserver ? new observers.ResizeObserver(update) : null;
+    const mutationObserver = observers.MutationObserver
+      ? new observers.MutationObserver(update)
+      : null;
+    if (ref.current) {
+      resizeObserver?.observe(ref.current);
+      mutationObserver?.observe(ref.current, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
     const onPointer = (e: MouseEvent) => {
       const t = e.target;
       if (!(t instanceof ownerWindow.Node)) return;
@@ -197,6 +213,7 @@ export function Floating({
       ownerWindow.removeEventListener("scroll", update, true);
       ownerWindow.removeEventListener("resize", update);
       resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
       ownerDocument.removeEventListener("mousedown", onPointer);
       unregisterDismissableLayer();
     };

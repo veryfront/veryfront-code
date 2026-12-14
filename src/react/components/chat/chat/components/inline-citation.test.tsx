@@ -419,6 +419,84 @@ describe("InlineCitation", () => {
     }
   });
 
+  it("keeps the passage on its first quote when the card's height settles after it opens", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+    const resizeCallbacks: Array<() => void> = [];
+    class FakeResizeObserver {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    Object.defineProperty(dom.window, "ResizeObserver", {
+      configurable: true,
+      value: FakeResizeObserver,
+    });
+    const elementProto = dom.window.Element.prototype;
+    const htmlProto = dom.window.HTMLElement.prototype;
+    const scrollTop = Object.getOwnPropertyDescriptor(elementProto, "scrollTop");
+    const offsetTop = Object.getOwnPropertyDescriptor(htmlProto, "offsetTop");
+    const scrolled = new WeakMap<Element, number>();
+    Object.defineProperty(elementProto, "scrollTop", {
+      configurable: true,
+      get(this: Element) {
+        return scrolled.get(this) ?? 0;
+      },
+      set(this: Element, value: number) {
+        scrolled.set(this, value);
+      },
+    });
+    Object.defineProperty(htmlProto, "offsetTop", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.tagName === "MARK" ? 300 : 0;
+      },
+    });
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+      flushSync(() => {
+        root.render(
+          <InlineCitation
+            index={0}
+            source={{ title: "Moby-Dick", page: 52, snippet: "… a perpendicular side ladder …" }}
+            quotes={["a perpendicular side ladder"]}
+          />,
+        );
+      });
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      flushSync(() => trigger.click());
+
+      const passage = document.querySelector("blockquote");
+      assert(passage, "Expected the passage to render");
+      assertEquals(passage.scrollTop, 276, "opens on the quote, a line below the top");
+
+      // The card is capped after it opens: the browser clamps the scroll against the taller scrollport.
+      passage.scrollTop = 120;
+      for (const callback of resizeCallbacks) callback();
+      assertEquals(
+        passage.scrollTop,
+        276,
+        "the passage is back on its quote once its height settles",
+      );
+
+      root.unmount();
+    } finally {
+      if (scrollTop) Object.defineProperty(elementProto, "scrollTop", scrollTop);
+      if (offsetTop) Object.defineProperty(htmlProto, "offsetTop", offsetTop);
+      restore();
+    }
+  });
+
   it("closes only the card on Escape when it is open inside a dialog", async () => {
     const dom = new JSDOM(
       '<!doctype html><html><body><div id="dialog"><div id="root"></div></div></body></html>',

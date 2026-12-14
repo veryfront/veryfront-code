@@ -499,6 +499,66 @@ describe("Floating placement", () => {
     assertEquals(surface.style.top, "12px", "300 - 8 - 280");
   });
 
+  it("measures grown content without its old cap, so it moves to the side that has room", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      pretendToBeVisual: true,
+      url: "https://example.com/",
+    });
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+    let naturalHeight = 82;
+    Object.defineProperty(dom.window.HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute("data-grows")) return 0;
+        const room = Number.parseFloat(this.style.getPropertyValue("--floating-available-height"));
+        return Number.isFinite(room) ? Math.min(naturalHeight, room) : naturalHeight;
+      },
+    });
+    const rootElement = dom.window.document.getElementById("root");
+    assert(rootElement);
+    const root = createRoot(rootElement);
+
+    function Grows({ text }: { text: string }): React.ReactElement {
+      const anchorRef = React.useRef<HTMLButtonElement | null>(null);
+      const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
+        anchorRef.current = node;
+        // 100-116: 84px above, 468px below.
+        if (node) node.getBoundingClientRect = () => new DOMRect(500, 100, 40, 16);
+      }, []);
+      return (
+        <div data-vf-ui="">
+          <button ref={setAnchor} type="button">Anchor</button>
+          <Floating anchorRef={anchorRef} open side="top" onDismiss={() => {}} data-grows="">
+            {text}
+          </Floating>
+        </div>
+      );
+    }
+
+    try {
+      flushSync(() => root.render(<Grows text="A short passage" />));
+      await waitFor(() =>
+        document.querySelector<HTMLElement>("[data-grows]")?.dataset.side === "top"
+      );
+      // Let the follow-up frame of the first placement pass, so only the change below can re-place it.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // New content behind an unchanged cap: the surface keeps its size, so only the content change can re-place it.
+      naturalHeight = 360;
+      flushSync(() => root.render(<Grows text="A passage long enough to need the room below" />));
+      await waitFor(() =>
+        document.querySelector<HTMLElement>("[data-grows]")?.dataset.side === "bottom"
+      );
+      const surface = document.querySelector<HTMLElement>("[data-grows]");
+      assert(surface);
+      assertEquals(surface.style.getPropertyValue("--floating-available-height"), "468px");
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
   it("caps a surface that fits neither side to the roomier one, measured at its natural height", async () => {
     const surface = await placeSurface("bottom", 360);
     assertEquals(surface.dataset.side, "top", "284px above beats 268px below");

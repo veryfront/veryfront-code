@@ -274,11 +274,24 @@ function InlineCitationPager(): React.ReactElement | null {
   );
 }
 
-/** Opens a scrolled passage on its first highlighted quote, a line below the top so the lead-in shows. */
-function scrollToFirstQuote(node: HTMLQuoteElement | null): void {
-  const mark = node?.querySelector("mark");
-  if (!node || !mark) return;
-  node.scrollTop = Math.max(0, mark.offsetTop - 24);
+/** Puts a scrolled passage on its first highlighted quote, a line below the top so the lead-in shows. */
+function alignFirstQuote(node: HTMLQuoteElement): void {
+  const mark = node.querySelector("mark");
+  if (mark) node.scrollTop = Math.max(0, mark.offsetTop - 24);
+}
+
+/**
+ * Opens a passage on its first quote, and again whenever its height settles: the card is capped
+ * to the room beside the chip only after it opens, and a shorter scrollport clamps the scroll.
+ */
+function scrollToFirstQuote(node: HTMLQuoteElement | null): (() => void) | undefined {
+  if (!node) return;
+  alignFirstQuote(node);
+  const ResizeObserverImpl = node.ownerDocument.defaultView?.ResizeObserver;
+  if (!ResizeObserverImpl) return;
+  const observer = new ResizeObserverImpl(() => alignFirstQuote(node));
+  observer.observe(node);
+  return () => observer.disconnect();
 }
 
 function InlineCitationCardBody(): React.ReactElement | null {
