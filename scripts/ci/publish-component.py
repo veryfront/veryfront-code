@@ -1,11 +1,12 @@
 """Read-only Code release witness; no npm/public release write authority.
 
-Publisher CI identity and the npm package's historical source revision are
+Publisher CI identity and the package's historical source revision are
 separate facts. Native asset checksums identify compiled materials; this receipt
 is not a compiled-build attestation or a staging qualification result.
 
-While npm publication of the core package is suspended, the package is read
-from the public release instead: its provenance record and tarball assets.
+The core package is read from the public release, never from npm: every
+release carries its provenance record and tarball as assets, and npm may hold
+a version for hours after the release is out.
 """
 import base64
 import hashlib
@@ -279,15 +280,8 @@ def packaged_manifest(tarball):
     return json.loads(found[0],object_pairs_hook=unique)
 
 
-def registry_package(version,read_public):
-    package=read_public('https://registry.npmjs.org/veryfront/'+quote(version,safe=''))
-    require(package.get('name')=='veryfront' and package.get('version')==version
-            and package.get('repository',{}).get('url')==SOURCE_URL,'npm package identity')
-    return package.get('gitHead'),package.get('dist',{}).get('integrity')
-
-
 def release_package(version,assets,read_asset):
-    # Same facts as the registry record, from the provenance the publishing run
+    # The facts an npm registry record would carry, from the provenance the publishing run
     # attached, bound to the tarball bytes and its packaged manifest.
     provenance_asset=release_asset(assets,'veryfront-'+version+'.npm-provenance.json')
     tarball_asset=release_asset(assets,'veryfront-'+version+'.tgz')
@@ -317,14 +311,8 @@ def witness(version,env,read_public=public_json,read_source=source_json,read_ass
             'CI source context')
     sha=env.get('GITHUB_SHA','');require(re.fullmatch(SHA,sha),'CI commit format')
     for key in ('GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT'):require(re.fullmatch(r'[1-9][0-9]{0,19}',env.get(key,'')),key+' format')
-    # The publishing run's own mode selects the package source; a registry miss
-    # never selects the release on its own.
-    suspended=env.get('NPM_CORE_PUBLISH_SUSPENDED');require(suspended in ('true','false'),'core package publication mode')
-    if suspended=='true':
-        release=public_release(version,read_public)
-        origin,integrity,package_asset=release_package(version,release['assets'],read_asset)
-    else:
-        origin,integrity=registry_package(version,read_public)
+    release=public_release(version,read_public)
+    origin,integrity,package_asset=release_package(version,release['assets'],read_asset)
     require(type(origin) is str and re.fullmatch(SHA,origin)
             and type(integrity) is str and re.fullmatch(INTEGRITY,integrity),'package gitHead and integrity format')
     material=base64.b64decode(integrity[7:],validate=True)
@@ -335,7 +323,6 @@ def witness(version,env,read_public=public_json,read_source=source_json,read_ass
         comparison=read_source('repos/veryfront/veryfront-code/compare/'+origin+'...'+sha)
         require(comparison.get('status')=='ahead' and comparison.get('base_commit',{}).get('sha')==origin,
                 'package gitHead is an ancestor of the CI commit')
-    if suspended=='false':release=public_release(version,read_public)
     assets=release['assets']
     binaries={}
     for platform,architecture in [('linux/amd64','x64'),('linux/arm64','arm64')]:
@@ -346,7 +333,7 @@ def witness(version,env,read_public=public_json,read_source=source_json,read_ass
     code_release={'repository':'veryfront/veryfront','release_id':release['id'],'version':version,
                   'package_source_revision':origin,
                   'package':{'name':'veryfront','version':version,'integrity':integrity},'binaries':binaries}
-    if suspended=='true':code_release['package_asset']=package_asset
+    code_release['package_asset']=package_asset
     return {'schema_version':1,'component':'code',
             'source':{'repository':'veryfront/veryfront-code','sha':sha,
                       'ci_run_id':int(env['GITHUB_RUN_ID']),'ci_run_attempt':int(env['GITHUB_RUN_ATTEMPT'])},

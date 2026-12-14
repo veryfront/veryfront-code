@@ -3490,9 +3490,9 @@ jobs:
 
   publish-platform-component:
     name: Publish platform component
-    # The witness reads the core from npm unless its publication is suspended,
-    # so it waits for npm publication, which nothing on the release path does.
-    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, npm-rc-publication, release]
+    # The witness reads the core from the release assets, never from npm, so
+    # it does not wait for npm publication.
+    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, release]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           inputs.maintenance_release_number == '' &&
@@ -3524,12 +3524,10 @@ jobs:
           esac
           test -n "$version"
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Witness immutable npm and compiled release materials
+      - name: Witness immutable package and compiled release materials
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
-          # While npm refuses the core package, it is witnessed from the release.
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: python3 -I scripts/ci/publish-component.py "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

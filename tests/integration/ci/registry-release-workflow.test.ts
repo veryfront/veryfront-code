@@ -989,13 +989,16 @@ printf '%064d  %s\n' 0 "$1"
     });
   }
 
-  it("orders the npm-reading platform component witness after npm publication", async () => {
+  it("witnesses the platform component from release assets without waiting for npm", async () => {
     const jobs = await readJobs();
     const witness = asRecord(jobs["publish-platform-component"], "platform component job");
     assert(Array.isArray(witness.needs));
-    assert(witness.needs.includes("npm-rc-publication"));
-    // It still runs when npm publication fails or is skipped, and fails loudly itself.
-    assertStringIncludes(String(witness.if), "always()");
+    assertEquals(witness.needs.includes("npm-rc-publication"), false);
+    const step = namedStep(witness, "Witness immutable package and compiled release materials");
+    assertEquals(
+      Object.keys(asRecord(step.env, "witness environment")).includes("NPM_CORE_PUBLISH_SUSPENDED"),
+      false,
+    );
   });
 
   it("publishes GitHub RC assets in parallel with npm publication without weakening dispatch", async () => {
