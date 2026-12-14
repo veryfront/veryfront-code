@@ -1567,6 +1567,7 @@ function createNamespaceOnLoadHandler(options: {
             contents,
             pathHelper.toFileUrl(filePath).href,
             workerImportMap,
+            analyze,
           )
           : contents,
         loader: getLoaderForFile(filePath),
@@ -1587,11 +1588,18 @@ async function rewriteBundledImportMetaUrl(
   source: string,
   moduleUrl: string,
   importMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Promise<string> {
+  // The parse behind this rewrite is synchronous CPU work, so it runs where
+  // the build's analysis runs.
   const rewritten = await rewriteImportMetaLocations(
     source,
     moduleUrl,
     (specifier, referrer) => resolveBundledImportMetaSpecifier(specifier, referrer, importMap),
+    undefined,
+    undefined,
+    undefined,
+    analyze.locateImportMeta,
   );
   if (rewritten !== null) return rewritten;
   throw new TypeError(
@@ -2285,6 +2293,7 @@ function createProjectBoundaryPlugin(
                 source.contents,
                 pathHelper.toFileUrl(source.logicalPath).href,
                 workerImportMap,
+                analyze,
               )
               : source.contents,
             loader: getLoaderForFile(source.logicalPath),
@@ -2619,7 +2628,7 @@ function buildTranspiledModuleSourceUncached(options: {
           ...userExternals,
         ],
         stdin: {
-          contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports),
+          contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports, analyze),
           loader,
           resolveDir: pathHelper.dirname(resolvedPath),
           sourcefile: resolvedPath,
