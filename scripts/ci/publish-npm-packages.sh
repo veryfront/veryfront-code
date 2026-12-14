@@ -17,8 +17,9 @@
 #   rc-unsettled-check
 #                    Refuse while a version named by an earlier run's
 #                    rc-publication-intent artifact, without a matching
-#                    rc-publication-settled artifact, has not landed. An
-#                    intent whose run finished over 6h ago is treated as lost.
+#                    rc-publication-settled artifact, has not landed. A
+#                    package still missing that version 6h after its run's
+#                    prerelease job finished is treated as lost.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   rc-publication-marker <dir>
 #                    Write <dir>/version and <dir>/packages for that artifact,
@@ -918,27 +919,56 @@ run_rc_tag_settle() {
 # runner, whose write can still land and move rc backwards (issue-inbox#4564).
 # Refuse to publish until every such version is visible with rc at or above it.
 # npm can also acknowledge a publish and never show it (issue-inbox#5459). A
-# write still missing RC_INTENT_LOST_AFTER_SECONDS after its run finished is
-# treated as lost, not pending; until then, re-run that run's prerelease job,
-# or delete its intent artifact once you have checked that it will never land.
+# package still missing its version RC_INTENT_LOST_AFTER_SECONDS after that
+# run's prerelease job last finished is treated as lost, not pending; packages
+# that do show it still go through the normal rc check. Until then, re-run that
+# run's prerelease job, or delete its intent artifact once you have checked
+# that it will never land.
 RC_INTENT_ARTIFACT="rc-publication-intent"
 RC_SETTLED_ARTIFACT="rc-publication-settled"
-# npm has landed acknowledged publishes close to an hour late, and the
-# publishing run already waits an hour for its own write before it finishes.
+# A margin, not a measured npm delay: the publishing job already waits up to
+# an hour for its own write (cicd.yml), so this allows six times that.
 RC_INTENT_LOST_AFTER_SECONDS=21600
+RC_PUBLISH_JOB_NAME="prerelease"
 
 rc_now_epoch() {
   date -u +%s
 }
 
-# Succeeds only when run $1 finished at least RC_INTENT_LOST_AFTER_SECONDS ago.
-# A run that is still going, was re-run, or cannot be read is never lost.
+# Succeeds only when every attempt of run $1's prerelease job has finished,
+# the latest at least RC_INTENT_LOST_AFTER_SECONDS ago. The clock follows that
+# job, not the run, so re-running an unrelated failed job does not reset it.
+# A job still going, no such job, or an unreadable run is never lost.
 rc_intent_run_lost() {
-  local run_id="$1" finished_at
-  finished_at="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" \
-    --jq 'select(.status == "completed") | .updated_at | fromdateiso8601')" || return 1
+  local run_id="$1" finishes finished_at
+  finishes="$(gh api --paginate \
+    "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?filter=all&per_page=100" \
+    --jq ".jobs[] | select(.name == \"${RC_PUBLISH_JOB_NAME}\") | if .status == \"completed\" then .completed_at else \"pending\" end")" || return 1
+  finished_at="$(jq -Rnr '[inputs | select(length > 0)]
+    | if length == 0 or any(. == "pending") then empty
+      else map(fromdateiso8601) | max end' <<< "${finishes}" 2>/dev/null)" || return 1
   [[ "${finished_at}" =~ ^[0-9]+$ ]] || return 1
   (( $(rc_now_epoch) - finished_at >= RC_INTENT_LOST_AFTER_SECONDS ))
+}
+
+# Probe npm once, without waiting, for version $1 of each package on stdin.
+# Prints "lost <package>" when npm shows the package without that version (or
+# not at all), else "landed <package>". A read that fails counts as landed, so
+# the normal rc check, which retries, still covers it.
+rc_lost_intent_probe() {
+  local version="$1" package_name document fetch_status
+  while IFS= read -r package_name; do
+    [[ -n "${package_name}" ]] || continue
+    fetch_status=0
+    document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+    if [[ "${fetch_status}" -eq 2 ]] || { [[ "${fetch_status}" -eq 0 ]] &&
+      jq -e --arg version "${version}" '(.versions // {}) | has($version) | not' \
+        <<< "${document}" > /dev/null 2>&1; }; then
+      echo "lost ${package_name}"
+    else
+      echo "landed ${package_name}"
+    fi
+  done
 }
 
 # Record the version and exact package set this run is about to publish, and
@@ -1003,6 +1033,7 @@ run_rc_publication_marker() {
 run_rc_unsettled_check() {
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
   local intents settled artifact_id run_id intent_at workdir pending_version pending_packages settle_status
+  local probe lost_packages lost_list
   if ! intents="$(gh api --paginate \
     "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id) \(.created_at)"')" ||
@@ -1041,15 +1072,29 @@ run_rc_unsettled_check() {
       return 1
     fi
     if rc_intent_run_lost "${run_id}"; then
-      echo "::warning::Run ${run_id} finished more than $((RC_INTENT_LOST_AFTER_SECONDS / 3600))h ago without confirming ${pending_version} on npm; treating its unconfirmed writes as lost. Intent artifact ${artifact_id} no longer blocks ${VERSION}."
-      continue
+      probe="$(rc_lost_intent_probe "${pending_version}" <<< "${pending_packages}")"
+      lost_packages="$(sed -n 's/^lost //p' <<< "${probe}")"
+      if [[ -n "${lost_packages}" ]]; then
+        lost_list="$(tr '\n' ' ' <<< "${lost_packages}")"
+        lost_list="${lost_list% }"
+        echo "::warning::Run ${run_id}'s ${RC_PUBLISH_JOB_NAME} job finished more than $((RC_INTENT_LOST_AFTER_SECONDS / 3600))h ago, and npm still has no ${pending_version} of ${lost_list}. Treating those writes as lost: ${pending_version} is an incomplete RC. Intent artifact ${artifact_id} no longer waits on them."
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          printf -- '- RC %s from run %s is incomplete: npm never showed it for %s.\n' \
+            "${pending_version}" "${run_id}" "${lost_list}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+      fi
+      # Packages that do show the version may still carry a late rc write.
+      pending_packages="$(sed -n 's/^landed //p' <<< "${probe}")"
+      if [[ -z "${pending_packages}" ]]; then
+        continue
+      fi
     fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
     settle_status=0
     (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
       run_rc_tag_settle own) || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
-      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land. It stops blocking $((RC_INTENT_LOST_AFTER_SECONDS / 3600))h after run ${run_id} finishes." >&2
+      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land. A package still missing it stops blocking $((RC_INTENT_LOST_AFTER_SECONDS / 3600))h after that run's ${RC_PUBLISH_JOB_NAME} job finishes." >&2
       return 1
     fi
   done <<< "${intents}"

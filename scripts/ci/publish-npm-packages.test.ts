@@ -320,8 +320,11 @@ describe("npm package publishing", () => {
           '  case "$*" in',
           '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run) \\(.at // "2026-12-07T10:00:00Z")"\' "$MARKERS_FILE" ;;',
           '    *"artifacts?name=rc-publication-settled"*) printf \'%s %s\\n\' $SETTLED_RUNS ;;',
-          // FINISHED_RUNS maps a completed run id to its finish epoch; others are still running.
-          '    *"/actions/runs/"*) local run="${2##*/runs/}"; jq -r --arg run "$run" \'.[$run] // empty\' <<< "$FINISHED_RUNS" ;;',
+          // RUN_JOBS maps a run id to its jobs; the script's own --jq filter runs on them.
+          '    *"/actions/runs/"*) local arg prev="" url="" filter="" run',
+          '      for arg in "$@"; do [ "$prev" = --jq ] && filter="$arg"; case "$arg" in repos/*) url="$arg" ;; esac; prev="$arg"; done',
+          '      run="${url##*/runs/}"; run="${run%%/*}"',
+          '      jq -c --arg run "$run" \'{jobs: (.[$run] // [])}\' <<< "$RUN_JOBS" | jq -r "$filter" ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -334,7 +337,7 @@ describe("npm package publishing", () => {
           READS_FILE: readsFile,
           MARKERS_FILE: markersFile,
           SETTLED_RUNS: "",
-          FINISHED_RUNS: "{}",
+          RUN_JOBS: "{}",
           NOW_EPOCH: String(Date.parse("2026-12-07T12:00:00Z") / 1000),
           GITHUB_REPOSITORY: "veryfront/veryfront-code",
           GITHUB_RUN_ID: "500",
@@ -508,42 +511,127 @@ describe("npm package publishing", () => {
     );
   });
 
-  it("stops waiting on a version npm lost long after its run finished", async () => {
-    // issue-inbox#5459: npm acknowledged ext-react-ssr@rc.27476 and never
-    // showed it. Its run finished hours ago, so the write cannot land any more.
-    const { output, reads } = await runRcTagSettle(
-      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
-      {
-        SETTLE_COMMAND: "run_rc_unsettled_check",
-        VERSION: "0.1.1289-rc.26377",
-        FINISHED_RUNS: JSON.stringify({
-          "400": Date.parse("2026-12-07T05:59:59Z") / 1000,
-        }),
-      },
-      [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
-    );
-    assertEquals(output.code, 0, decoder.decode(output.stderr));
-    assertEquals(reads, 0);
-    assertStringIncludes(
-      decoder.decode(output.stdout),
-      "::warning::Run 400 finished more than 6h ago without confirming 0.1.1289-rc.26376 on npm",
-    );
+  const prereleaseJob = (status: string, completedAt: string | null) => ({
+    name: "prerelease",
+    status,
+    completed_at: completedAt,
   });
 
-  it("keeps waiting on an unsettled version whose run finished recently", async () => {
+  it("stops waiting on a version npm lost long after its run's prerelease job finished", async () => {
+    // issue-inbox#5459: npm acknowledged ext-react-ssr@rc.27476 and never
+    // showed it. Its prerelease job finished hours ago, so the write is lost.
+    // A re-run of an unrelated job in that run does not restart the clock.
+    const summary = await Deno.makeTempFile();
+    try {
+      const { output, reads } = await runRcTagSettle(
+        [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+        {
+          SETTLE_COMMAND: "run_rc_unsettled_check",
+          VERSION: "0.1.1289-rc.26377",
+          GITHUB_STEP_SUMMARY: summary,
+          RUN_JOBS: JSON.stringify({
+            "400": [
+              prereleaseJob("completed", "2026-12-07T05:59:59Z"),
+              { name: "build-binaries", status: "in_progress", completed_at: null },
+            ],
+          }),
+        },
+        [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(reads, 1);
+      assertStringIncludes(
+        decoder.decode(output.stdout),
+        "::warning::Run 400's prerelease job finished more than 6h ago, and npm still has no 0.1.1289-rc.26376 of @veryfront/ext-yaml.",
+      );
+      assertStringIncludes(
+        await Deno.readTextFile(summary),
+        "RC 0.1.1289-rc.26376 from run 400 is incomplete: npm never showed it for @veryfront/ext-yaml.",
+      );
+    } finally {
+      await Deno.remove(summary);
+    }
+  });
+
+  it("keeps waiting on an unsettled version whose prerelease job finished recently", async () => {
     const { output } = await runRcTagSettle(
       [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
       {
         SETTLE_COMMAND: "run_rc_unsettled_check",
         VERSION: "0.1.1289-rc.26377",
-        FINISHED_RUNS: JSON.stringify({
-          "400": Date.parse("2026-12-07T06:00:01Z") / 1000,
+        RUN_JOBS: JSON.stringify({
+          "400": [prereleaseJob("completed", "2026-12-07T06:00:01Z")],
         }),
       },
       [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
     );
     assertNotEquals(output.code, 0);
     assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
+  });
+
+  it("keeps waiting while a re-run of the prerelease job is still going", async () => {
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1289-rc.26377",
+        RUN_JOBS: JSON.stringify({
+          "400": [
+            prereleaseJob("completed", "2026-12-07T01:00:00Z"),
+            prereleaseJob("in_progress", null),
+          ],
+        }),
+      },
+      [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
+  });
+
+  it("still checks the rc tag of packages that show a version lost elsewhere", async () => {
+    const markers = [{
+      id: 7,
+      run: "400",
+      version: "0.1.1289-rc.26376",
+      packages: ["@veryfront/ext-yaml", "@veryfront/ext-react-ssr"],
+    }];
+    const env = {
+      SETTLE_COMMAND: "run_rc_unsettled_check",
+      VERSION: "0.1.1289-rc.26377",
+      RUN_JOBS: JSON.stringify({
+        "400": [prereleaseJob("completed", "2026-12-07T01:00:00Z")],
+      }),
+    };
+    const missing = [{
+      rc: "0.1.1289-rc.26374",
+      versions: ["0.1.1289-rc.26374"],
+    }];
+    const settled = await runRcTagSettle({
+      "@veryfront/ext-yaml": [{
+        rc: "0.1.1289-rc.26376",
+        versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"],
+      }],
+      "@veryfront/ext-react-ssr": missing,
+    }, env, markers);
+    assertEquals(settled.output.code, 0, decoder.decode(settled.output.stderr));
+    assertStringIncludes(
+      decoder.decode(settled.output.stdout),
+      "npm still has no 0.1.1289-rc.26376 of @veryfront/ext-react-ssr.",
+    );
+
+    // ext-yaml shows the version but rc lags it: a late rc write can still land.
+    const lagging = await runRcTagSettle({
+      "@veryfront/ext-yaml": [{
+        rc: "0.1.1289-rc.26374",
+        versions: ["0.1.1289-rc.26374", "0.1.1289-rc.26376"],
+      }],
+      "@veryfront/ext-react-ssr": missing,
+    }, env, markers);
+    assertNotEquals(lagging.output.code, 0);
+    assertStringIncludes(
+      decoder.decode(lagging.output.stderr),
+      "Run 400 may still land",
+    );
   });
 
   it("publishes once an earlier run's unsettled version has landed", async () => {
