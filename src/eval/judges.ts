@@ -108,6 +108,16 @@ async function resolveJudgeModel(
   return resolveModel(resolveRuntimeModel(model ?? DEFAULT_JUDGE_MODEL));
 }
 
+/** Settle with `promise`, or reject with the abort reason as soon as `signal` aborts. */
+function rejectOnAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 /**
  * Run one judge model call with the model the judge is configured for.
  *
@@ -131,15 +141,20 @@ async function withJudgeModel<T>(
   const guard = createModelRuntimeResolverAbortGuard(projectRunResolver, signal);
   try {
     signal?.throwIfAborted();
-    const transport = await resolveAgentModelTransport({
-      agentId: "eval-judge",
-      config: { model: model ?? DEFAULT_JUDGE_MODEL } as AgentConfig,
-      context: undefined,
-      modelOverride: undefined,
-      mode: "generate",
-      resolveModelRuntime: projectRunResolver,
-    });
-    signal?.throwIfAborted();
+    // A cancelled evaluation stops waiting for the catalog at once, as on the
+    // ambient path. The guard has revoked the resolver by then, so the
+    // abandoned resolution can send nothing further.
+    const transport = await rejectOnAbort(
+      resolveAgentModelTransport({
+        agentId: "eval-judge",
+        config: { model: model ?? DEFAULT_JUDGE_MODEL } as AgentConfig,
+        context: undefined,
+        modelOverride: undefined,
+        mode: "generate",
+        resolveModelRuntime: projectRunResolver,
+      }),
+      signal,
+    );
     return await call(transport.languageModel);
   } finally {
     guard.dispose();

@@ -89,6 +89,37 @@ describe("eval/judges project-run inference credential", () => {
     deleteEnv("VERYFRONT_PROJECT_SLUG");
   });
 
+  it("stops waiting for the run's catalog when the evaluation is cancelled", async () => {
+    const controller = new AbortController();
+    const requests: Array<string | null> = [];
+    // The catalog request does not answer until the test ends; a cancelled judge
+    // must not wait for it, and must send nothing after the cancellation.
+    let release: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => release = resolve);
+    installMockFetch(
+      ((input: URL | Request | string, init?: RequestInit) => {
+        requests.push(new Request(input, init).headers.get("Authorization"));
+        setTimeout(() => controller.abort(), 0);
+        return pending;
+      }) as typeof fetch,
+    );
+    try {
+      const started = Date.now();
+      const result = await runWithProjectRunInferenceCredential(
+        INFERENCE_TOKEN,
+        () => judges.llm.rubric({ model: MANAGED_MODEL })({ ...RECORD, signal: controller.signal }),
+      );
+      assertEquals(result.pass, false);
+      assertEquals(Date.now() - started < 1_000, true);
+      assertEquals(requests, [`Bearer ${INFERENCE_TOKEN}`]);
+    } finally {
+      // Let the shared request settle so its timeout is cleared.
+      release(new Response(null, { status: 503 }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assertEquals(requests, [`Bearer ${INFERENCE_TOKEN}`]);
+  });
+
   for (const judge of JUDGES) {
     it(`sends the ${judge.name} judge's model call with the run's inference credential`, async () => {
       const requests = captureRequests();
