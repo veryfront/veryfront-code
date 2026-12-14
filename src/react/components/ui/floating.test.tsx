@@ -417,3 +417,92 @@ describe("Floating SSR and hydration", () => {
     }
   });
 });
+
+describe("Floating placement", () => {
+  async function placeSurface(
+    side: "top" | "bottom",
+    surfaceHeight: number,
+  ): Promise<HTMLElement> {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      pretendToBeVisual: true,
+      url: "https://example.com/",
+    });
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+    const proto = dom.window.HTMLElement.prototype;
+    Object.defineProperty(proto, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-placed") ? 320 : 0;
+      },
+    });
+    Object.defineProperty(proto, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute("data-placed")) return 0;
+        const room = Number.parseFloat(this.style.getPropertyValue("--floating-available-height"));
+        return Number.isFinite(room) ? Math.min(surfaceHeight, room) : surfaceHeight;
+      },
+    });
+    const rootElement = dom.window.document.getElementById("root");
+    assert(rootElement);
+    const root = createRoot(rootElement);
+
+    function Placed(): React.ReactElement {
+      const anchorRef = React.useRef<HTMLButtonElement | null>(null);
+      const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
+        anchorRef.current = node;
+        if (node) node.getBoundingClientRect = () => new DOMRect(500, 300, 40, 16);
+      }, []);
+      return (
+        <div data-vf-ui="">
+          <button ref={setAnchor} type="button">Anchor</button>
+          <Floating
+            anchorRef={anchorRef}
+            open
+            side={side}
+            align="center"
+            onDismiss={() => {}}
+            data-placed=""
+          >
+            Surface
+          </Floating>
+        </div>
+      );
+    }
+
+    try {
+      flushSync(() => root.render(<Placed />));
+      await waitFor(() =>
+        document.querySelector<HTMLElement>("[data-placed]")?.style.visibility === "visible"
+      );
+      const surface = document.querySelector<HTMLElement>("[data-placed]");
+      assert(surface);
+      return surface.cloneNode(true) as HTMLElement;
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  }
+
+  it("opens on the preferred side, centred on the anchor, when the surface fits there", async () => {
+    const surface = await placeSurface("top", 200);
+    assertEquals(surface.dataset.side, "top");
+    assertEquals(surface.style.top, "92px", "300 - 8 - 200");
+    assertEquals(surface.style.left, "360px", "500 + 40 / 2 - 320 / 2");
+  });
+
+  it("flips to the other side when only that side has room", async () => {
+    const surface = await placeSurface("bottom", 280);
+    assertEquals(surface.dataset.side, "top", "280px fits the 284px above, not the 268px below");
+    assertEquals(surface.style.top, "12px", "300 - 8 - 280");
+  });
+
+  it("caps a surface that fits neither side to the roomier one, measured at its natural height", async () => {
+    const surface = await placeSurface("bottom", 360);
+    assertEquals(surface.dataset.side, "top", "284px above beats 268px below");
+    assertEquals(surface.style.getPropertyValue("--floating-available-height"), "284px");
+    assertEquals(surface.style.top, "8px", "300 - 8 - 284");
+  });
+});
