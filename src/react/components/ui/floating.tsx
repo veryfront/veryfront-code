@@ -115,15 +115,20 @@ export function Floating({
     const ownerWindow = ownerDocument?.defaultView;
     if (!ownerWindow) return;
 
-    const update = () => {
+    /**
+     * Place the surface. `natural` measures it without the cap from the last
+     * placement: on open, and when its content changes, so grown content can move
+     * it to the side with room. Lifting the cap resets scroll offsets inside the
+     * surface, so a page scroll or resize keeps it on and measures the capped
+     * height, which never exceeds the room on its side and so keeps that side.
+     */
+    const place = (natural: boolean) => {
       const a = anchor.getBoundingClientRect();
       const c = ref.current;
       if (!c) return;
       const cw = c.offsetWidth;
-      // Measure the natural height: the cap from the last placement would hide
-      // content that has since grown, and keep the surface on the cramped side.
-      const cap = c.style.getPropertyValue(FLOATING_AVAILABLE_HEIGHT);
-      c.style.removeProperty(FLOATING_AVAILABLE_HEIGHT);
+      const cap = natural ? c.style.getPropertyValue(FLOATING_AVAILABLE_HEIGHT) : "";
+      if (cap) c.style.removeProperty(FLOATING_AVAILABLE_HEIGHT);
       const ch = c.offsetHeight;
       if (cap) c.style.setProperty(FLOATING_AVAILABLE_HEIGHT, cap);
       const vw = ownerWindow.innerWidth;
@@ -159,16 +164,24 @@ export function Floating({
         ...(matchTriggerWidth ? { minWidth: a.width } : null),
       } as React.CSSProperties);
     };
-    update();
+    const placeNatural = () => place(true);
+    const update = () => place(false);
+    // A scroll inside the surface (its own passage) does not move the anchor.
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof ownerWindow.Node && ref.current?.contains(target)) return;
+      update();
+    };
+    placeNatural();
     // Re-measure on the next frame: when a menu mounts already-open
     // (`defaultOpen`), the first synchronous measurement can land before the
     // portalled surface has its final layout, leaving it stuck at the hidden
     // origin. A rAF re-run positions it once layout settles. Guarded because
     // `requestAnimationFrame` is browser-only (absent in test/SSR envs).
     const raf = typeof ownerWindow.requestAnimationFrame === "function"
-      ? ownerWindow.requestAnimationFrame(update)
+      ? ownerWindow.requestAnimationFrame(placeNatural)
       : 0;
-    ownerWindow.addEventListener("scroll", update, true);
+    ownerWindow.addEventListener("scroll", onScroll, true);
     ownerWindow.addEventListener("resize", update);
     // Content that changes while open re-places the surface: a resize (a late image), or new
     // content behind an unchanged cap (a pager), which a ResizeObserver would not see.
@@ -178,7 +191,7 @@ export function Floating({
     };
     const resizeObserver = observers.ResizeObserver ? new observers.ResizeObserver(update) : null;
     const mutationObserver = observers.MutationObserver
-      ? new observers.MutationObserver(update)
+      ? new observers.MutationObserver(placeNatural)
       : null;
     if (ref.current) {
       resizeObserver?.observe(ref.current);
@@ -210,7 +223,7 @@ export function Floating({
     ownerDocument.addEventListener("mousedown", onPointer);
     return () => {
       if (raf) ownerWindow.cancelAnimationFrame(raf);
-      ownerWindow.removeEventListener("scroll", update, true);
+      ownerWindow.removeEventListener("scroll", onScroll, true);
       ownerWindow.removeEventListener("resize", update);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();

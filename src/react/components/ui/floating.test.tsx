@@ -559,6 +559,73 @@ describe("Floating placement", () => {
     }
   });
 
+  it("leaves a capped surface alone while the reader scrolls inside it, so its scroll position holds", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      pretendToBeVisual: true,
+      url: "https://example.com/",
+    });
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+    let measurements = 0;
+    Object.defineProperty(dom.window.HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.hasAttribute("data-scrolls")) return 0;
+        measurements += 1;
+        return 360;
+      },
+    });
+    const rootElement = dom.window.document.getElementById("root");
+    assert(rootElement);
+    const root = createRoot(rootElement);
+
+    function Scrolls(): React.ReactElement {
+      const anchorRef = React.useRef<HTMLButtonElement | null>(null);
+      const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
+        anchorRef.current = node;
+        if (node) node.getBoundingClientRect = () => new DOMRect(500, 300, 40, 16);
+      }, []);
+      return (
+        <div data-vf-ui="">
+          <button ref={setAnchor} type="button">Anchor</button>
+          <Floating anchorRef={anchorRef} open side="top" onDismiss={() => {}} data-scrolls="">
+            <blockquote>A passage taller than the room it has</blockquote>
+          </Floating>
+        </div>
+      );
+    }
+
+    try {
+      flushSync(() => root.render(<Scrolls />));
+      await waitFor(() =>
+        document.querySelector<HTMLElement>("[data-scrolls]")?.style.visibility === "visible"
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const surface = document.querySelector<HTMLElement>("[data-scrolls]");
+      const passage = surface?.querySelector("blockquote");
+      assert(surface && passage);
+      let capLifted = false;
+      const removeProperty = surface.style.removeProperty.bind(surface.style);
+      surface.style.removeProperty = (name: string) => {
+        if (name === "--floating-available-height") capLifted = true;
+        return removeProperty(name);
+      };
+      const before = measurements;
+
+      passage.dispatchEvent(new dom.window.Event("scroll"));
+      assertEquals(measurements, before, "a scroll inside the surface does not move its anchor");
+      assertEquals(capLifted, false, "the cap stays on, so the passage keeps its scroll offset");
+
+      dom.window.document.dispatchEvent(new dom.window.Event("scroll"));
+      assert(measurements > before, "a page scroll still re-places the surface");
+      assertEquals(capLifted, false, "re-placing on a page scroll keeps the cap on");
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
   it("caps a surface that fits neither side to the roomier one, measured at its natural height", async () => {
     const surface = await placeSurface("bottom", 360);
     assertEquals(surface.dataset.side, "top", "284px above beats 268px below");
