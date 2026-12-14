@@ -2846,7 +2846,8 @@ export function clearTranspiledModuleSourcesForProject(
     if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
   }
   for (const key of stale) transpiledModuleSources.delete(key);
-  for (const key of [...transpiledModuleSourceBuilds.keys()]) {
+  // Deleting the entry a Map iteration is on is safe.
+  for (const key of transpiledModuleSourceBuilds.keys()) {
     if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
   }
 }
