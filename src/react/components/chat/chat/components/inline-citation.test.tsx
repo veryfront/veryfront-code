@@ -10,7 +10,7 @@ import { registerDismissableLayer } from "../../../ui/dismissable-layer.ts";
 import { InlineCitation } from "./inline-citation.tsx";
 
 const DOM_OPTIONS: ComponentDomOptions = {
-  windowGlobals: ["self", "innerWidth", "innerHeight"],
+  windowGlobals: ["self", "innerWidth", "innerHeight", "DOMRect"],
 };
 
 describe("InlineCitation", () => {
@@ -290,16 +290,14 @@ describe("InlineCitation", () => {
       '<!doctype html><html><body><div id="root"></div></body></html>',
       { url: "https://example.com/" },
     );
+    // 1024x600: the chip sits at 100-116. A 360px card has 84px above it and 468px below.
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
     const restore = installComponentDom(dom, DOM_OPTIONS);
-    const viewport = { width: globalThis.innerWidth, height: globalThis.innerHeight };
     const rectOf = HTMLElement.prototype.getBoundingClientRect;
     const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
 
     try {
-      // 1024x600: the chip sits at 100-116. A 360px card has 84px above it and 468px below.
-      globalThis.innerWidth = 1024;
-      globalThis.innerHeight = 600;
-      Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
       HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
         if (this.tagName === "BUTTON") return new DOMRect(500, 100, 40, 16);
         return rectOf.call(this);
@@ -339,8 +337,6 @@ describe("InlineCitation", () => {
     } finally {
       HTMLElement.prototype.getBoundingClientRect = rectOf;
       if (offsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
-      globalThis.innerWidth = viewport.width;
-      globalThis.innerHeight = viewport.height;
       restore();
     }
   });
@@ -545,11 +541,10 @@ describe("InlineCitation", () => {
       '<!doctype html><html><body><div id="root"></div></body></html>',
       { url: "https://example.com/" },
     );
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 390 });
     const restore = installComponentDom(dom, DOM_OPTIONS);
-    const desktopWidth = globalThis.innerWidth;
 
     try {
-      globalThis.innerWidth = 390;
       const rootElement = document.getElementById("root");
       assert(rootElement, "Expected root element to exist");
       const root = createRoot(rootElement);
@@ -572,7 +567,6 @@ describe("InlineCitation", () => {
 
       root.unmount();
     } finally {
-      globalThis.innerWidth = desktopWidth;
       restore();
     }
   });

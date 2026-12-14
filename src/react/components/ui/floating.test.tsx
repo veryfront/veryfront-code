@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Floating } from "./floating.tsx";
 
 const DOM_OPTIONS: ComponentDomOptions = {
-  windowGlobals: ["self", "KeyboardEvent", "innerWidth", "innerHeight"],
+  windowGlobals: ["self", "KeyboardEvent", "innerWidth", "innerHeight", "DOMRect"],
   windowBound: ["addEventListener", "removeEventListener"],
 };
 
