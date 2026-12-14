@@ -2,6 +2,8 @@ import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import { FileCache } from "../cache/file-cache.ts";
+import { isImmutableReleaseFileCacheKey } from "#veryfront/cache/immutable-l1.ts";
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
 import { namesInvalidatedFile } from "./invalidation-state.ts";
@@ -813,6 +815,12 @@ export class ReadOperations {
     // content of a file it holds inline, and the absence of a name it cannot
     // satisfy.
     //
+    // Content served this way skips the backend's authorization, so it obeys
+    // the immutable L1 TTL (`cache/immutable-l1.ts`): it is answered only
+    // inside that lifetime of the last persistent cache read that reached the
+    // backend for this request authority. Keys the L1 admits are left to the
+    // L1: a hit on them may itself be an L1 answer, which confirms nothing.
+    //
     // The cache can hold content under a name the list lacks, because a read
     // that fell back to a sibling extension stores what it found under the
     // name that was asked for. So a name counts as absent only when every
@@ -823,9 +831,13 @@ export class ReadOperations {
       isProduction && isPublished && currentReleaseId && !skipPersistentCaches &&
         apiPath === normalizedPath,
     );
+    const indexContentMaxAgeMs = releaseListAnswers && !isImmutableReleaseFileCacheKey(cacheKey)
+      ? this.cache.getImmutableL1Ttl()
+      : 0;
     if (releaseListAnswers) {
       const indexed = this.fileListIndex.getKnownContent(
         normalizedPath,
+        indexContentMaxAgeMs,
         fileListCacheKey,
         effectiveContentContext,
       );
@@ -860,6 +872,13 @@ export class ReadOperations {
       if (knownMissing) throw createNotFoundLikeError(normalizedPath);
     }
 
+    // This request's own optimistic write can answer the read below without
+    // the backend, and so can a read that started before now. Neither confirms
+    // anything, which is the rule the immutable L1 applies at admission.
+    const requestCache = getRequestCacheContext();
+    const answersFromBackend = !requestCache?.cache.has(cacheKey) &&
+      !requestCache?.pending.has(cacheKey);
+    const persistentReadStartedAt = Date.now();
     const persistentCached = await this.getProductionPersistentCacheHit(
       normalizedPath,
       cacheKeyPrefix,
@@ -873,7 +892,12 @@ export class ReadOperations {
     if (persistentCached !== null) {
       // This return skips the file list read below, the only place the index
       // is built. Without a renewal every later read comes back here.
-      if (releaseListAnswers) this.renewFileListIndex(fileListCacheKey, effectiveContentContext);
+      if (releaseListAnswers) {
+        if (indexContentMaxAgeMs > 0 && answersFromBackend) {
+          this.fileListIndex.confirmContent(fileListCacheKey, persistentReadStartedAt);
+        }
+        this.renewFileListIndex(fileListCacheKey, effectiveContentContext);
+      }
       return persistentCached;
     }
 

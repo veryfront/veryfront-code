@@ -26,6 +26,12 @@ export class FileListIndex {
   private indexBuiltAt = 0;
   private indexFresh = false;
   private readyPromise: Promise<void> | null = null;
+  /**
+   * The last backend read that returned content for a scope, and when it
+   * started. Inline content is served from memory only inside the window that
+   * read opens; see `getKnownContent`.
+   */
+  private contentConfirmation: { scopeKey: string | null; startedAt: number } | null = null;
 
   constructor(
     private readonly getFileListCache?: (
@@ -43,6 +49,7 @@ export class FileListIndex {
   }
 
   clear(): void {
+    this.contentConfirmation = null;
     if (!this.index) return;
 
     const indexedWithContent = this.index.size;
@@ -163,12 +170,39 @@ export class FileListIndex {
     return this.isFreshFor(cacheKey, contentContext) && !this.pathSet!.has(normalizedPath);
   }
 
-  /** Inline content the fresh index built for this scope holds for the path. */
+  /**
+   * Record a backend read that returned content for this scope.
+   *
+   * `startedAt` is when that read began, not when it answered: a revocation or
+   * a publish can land while it is in flight, so the window is measured from
+   * the earlier moment, as the immutable L1 measures its entries.
+   */
+  confirmContent(cacheKey: string | undefined, startedAt: number): void {
+    this.contentConfirmation = { scopeKey: cacheKey ?? null, startedAt };
+  }
+
+  /**
+   * Inline content the fresh index built for this scope holds for the path.
+   *
+   * A hit here is served with no backend call, so no server-side
+   * authorization happens and a publish seen by another pod stays invisible.
+   * Those are the two windows the immutable L1 TTL bounds
+   * (`cache/immutable-l1.ts`), and this path shares that bound: `maxAgeMs` is
+   * the L1 lifetime in force, and content is answered only while the last
+   * confirmed backend read for the same scope is younger than it. With no such
+   * read, a `maxAgeMs` of zero, or a clock that stepped backward, the answer is
+   * `undefined` and the caller reads through the backend.
+   */
   getKnownContent(
     normalizedPath: string,
+    maxAgeMs: number,
     cacheKey?: string,
     contentContext?: ResolvedContentContext | null,
   ): string | undefined {
+    const confirmation = this.contentConfirmation;
+    if (!confirmation || confirmation.scopeKey !== (cacheKey ?? null)) return undefined;
+    const age = Date.now() - confirmation.startedAt;
+    if (!(age >= 0 && age < maxAgeMs)) return undefined;
     return this.isFreshFor(cacheKey, contentContext) ? this.index!.get(normalizedPath) : undefined;
   }
 

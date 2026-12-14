@@ -223,7 +223,15 @@ export class FileCache {
     });
   }
 
-  private getImmutableL1Ttl(): number {
+  /**
+   * The immutable L1 lifetime in force for this instance, in milliseconds;
+   * `0` when the tier is off.
+   *
+   * Public because it is the one bound on content served from process memory
+   * without the backend being consulted. Any other path that does so must
+   * take its lifetime from here, not from a constant of its own.
+   */
+  getImmutableL1Ttl(): number {
     // A non-finite lifetime would either stamp entries that never expire
     // (Infinity) or defeat every comparison it feeds (NaN), so it falls back
     // to the process-wide default. Before backend initialization, fail closed

@@ -1,3 +1,4 @@
+import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -77,35 +78,59 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
         () => invalidated,
       );
 
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), undefined);
+      using time = new FakeTime();
+      const known = (path: string, scope: string, maxAgeMs = 5_000) =>
+        index.getKnownContent(path, maxAgeMs, scope);
+
+      index.confirmContent("scope-a", Date.now());
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
 
       await index.match("app/page.tsx", "scope-a");
       const readsAfterBuild = listReads;
-
       assertEquals(index.isFreshFor("scope-a"), true);
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), "page");
-      assertEquals(index.getKnownContent("big.bin", "scope-a"), undefined);
-      assertEquals(index.getKnownContent("deno.json", "scope-a"), undefined);
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-b"), undefined);
-      assertEquals(listReads, readsAfterBuild);
+
+      // A built index alone answers no content: a backend read must confirm it.
+      index.clear();
+      await index.match("app/page.tsx", "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+
+      index.confirmContent("scope-a", Date.now());
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
+      assertEquals(known("big.bin", "scope-a"), undefined);
+      assertEquals(known("deno.json", "scope-a"), undefined);
+      assertEquals(known("app/page.tsx", "scope-b"), undefined);
+      assertEquals(known("app/page.tsx", "scope-a", 0), undefined);
+      assertEquals(listReads, readsAfterBuild + 1);
+
+      // The window is measured from the start of the confirming read.
+      time.tick(4_999);
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
+      time.tick(1);
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      assertEquals(index.isFreshFor("scope-a"), true);
+
+      // A confirmation from the future is a clock that stepped back: refuse.
+      index.confirmContent("scope-a", Date.now() + 1);
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("scope-a", Date.now());
 
       invalidated = true;
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), undefined);
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
       invalidated = false;
 
       version = 2;
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), undefined);
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
       version = 1;
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
 
       assertEquals(index.servesAnotherScope("scope-a"), false);
       assertEquals(index.servesAnotherScope("scope-b"), true);
 
+      // Clearing drops the confirmation with the index.
       index.clear();
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-a"), undefined);
       assertEquals(index.servesAnotherScope("scope-b"), false);
-
-      await index.build("scope-b");
-      assertEquals(index.getKnownContent("app/page.tsx", "scope-b"), "page");
+      await index.build("scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
     });
 
     it("does not trust an index kept after its file list expired", async () => {
