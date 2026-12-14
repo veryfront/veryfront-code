@@ -35,13 +35,12 @@
 #                    fail closed: a name@version that already exists on npm is
 #                    never accepted as this workflow's publish. Requires:
 #                    VERSION, GITHUB_SHA, NPM_PACK_DIR.
-#   core-release-assets <dir>
-#                    Copy the verified canonical `veryfront` tarball to
-#                    <dir>/veryfront-$VERSION.tgz and write its provenance record
-#                    to <dir>/veryfront-$VERSION.npm-provenance.json, for
-#                    publication as GitHub release assets of every RC, whether
-#                    or not npm also publishes the core. Requires: VERSION,
-#                    GITHUB_SHA, NPM_PACK_DIR.
+#   release-assets <dir>
+#                    Copy the verified canonical tarball of the core and of every
+#                    npm package to <dir>, each with its provenance record and an
+#                    index of the packages, for publication as GitHub release
+#                    assets of every release, whatever npm does. Requires:
+#                    VERSION, GITHUB_SHA, NPM_PACK_DIR.
 #
 # NPM_CORE_PUBLISH_SUSPENDED=true removes the root `veryfront` package from npm
 # publication while every @veryfront/ext-* package still publishes. The release
@@ -52,7 +51,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|rc-publication-marker <dir>|preflight|release-publish|core-release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|rc-publication-marker <dir>|preflight|release-publish|release-assets <dir>>" >&2
   exit 2
 }
 
@@ -1246,16 +1245,42 @@ run_release_publish() {
   wait_for_stable_npm_git_heads "${published_packages[@]}"
 }
 
-# Publish the canonical core tarball as release assets of every RC. Framework
-# pins install the core from these assets, so they must not depend on npm.
-# The provenance record carries the same identity the npm registry would:
-# exact name, exact version, SHA-512 integrity of the bytes, source commit and
-# source repository. Consumers verify the tarball against it before installing.
-run_core_release_assets() {
-  local output_dir="${1:-}" tarball manifest integrity target
+# Release asset file names follow `npm pack`: `veryfront-<version>` for the
+# core and `veryfront-<extension>-<version>` for @veryfront/<extension>.
+release_asset_base() {
+  local package_name="$1"
+  case "${package_name}" in
+    veryfront) printf 'veryfront-%s\n' "${VERSION}" ;;
+    @veryfront/ext-*)
+      if [[ ! "${package_name#@veryfront/}" =~ ^ext-[a-z0-9][a-z0-9-]*$ ]]; then
+        echo "::error::Package name ${package_name} cannot name a release asset." >&2
+        return 1
+      fi
+      printf 'veryfront-%s-%s\n' "${package_name#@veryfront/}" "${VERSION}"
+      ;;
+    *)
+      echo "::error::Package name ${package_name} cannot name a release asset." >&2
+      return 1
+      ;;
+  esac
+}
+
+# Publish the canonical tarball of the core and of every npm package as
+# release assets of every release. Framework pins install first-party packages
+# from these assets, so they must not depend on npm. Each provenance record
+# carries the identity the npm registry would: exact name, exact version,
+# SHA-512 integrity of the bytes, source commit and source repository.
+# Consumers verify each tarball against it before installing. The index
+# `veryfront-$VERSION.release-packages.json` lists every package attached and
+# whether npm publication of the core was suspended for this release, so
+# consumers know which packages npm should show. Nothing is written to <dir> unless every package is ready.
+run_release_assets() {
+  local output_dir="${1:-}" staging package_name base tarball manifest integrity
+  local -a names=()
   require_env VERSION GITHUB_SHA NPM_PACK_DIR
+  validate_npm_core_publish_suspended
   if [[ -z "${output_dir}" || ! -d "${output_dir}" ]]; then
-    echo "::error::core-release-assets requires an existing output directory." >&2
+    echo "::error::release-assets requires an existing output directory." >&2
     return 1
   fi
   if [[ ! "${GITHUB_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -1263,36 +1288,59 @@ run_core_release_assets() {
     return 1
   fi
   verify_npm_compatibility_artifact
-  tarball="$(canonical_tarball_for_package_name veryfront)"
-  if [[ ! -f "${tarball}" ]]; then
-    echo "::error::Canonical veryfront tarball is missing." >&2
+  # The core always ships here, even while npm publication of it is suspended.
+  local listed
+  if ! listed="$(package_names_from_workspace)" || ! grep -qx veryfront <<<"${listed}"; then
+    echo "::error::Could not list the release packages." >&2
     return 1
   fi
-  manifest="$(tar -xzOf "${tarball}" package/package.json)"
-  if ! jq -e --arg version "${VERSION}" \
-    '.name == "veryfront" and .version == $version' <<<"${manifest}" >/dev/null; then
-    echo "::error::Canonical veryfront tarball does not contain veryfront@${VERSION}." >&2
-    return 1
-  fi
-  integrity="sha512-$(openssl dgst -sha512 -binary "${tarball}" | base64 | tr -d '\n')"
-  if [[ ! "${integrity}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]]; then
-    echo "::error::Computed veryfront tarball integrity is malformed." >&2
-    return 1
-  fi
-  target="${output_dir}/veryfront-${VERSION}.tgz"
-  cp -- "${tarball}" "${target}"
-  jq -n \
+  while IFS= read -r package_name; do
+    [[ -n "${package_name}" ]] && names+=("${package_name}")
+  done <<<"${listed}"
+  staging="$(mktemp -d)"
+  for package_name in "${names[@]}"; do
+    base="$(release_asset_base "${package_name}")" || return 1
+    tarball="$(canonical_tarball_for_package_name "${package_name}")" || return 1
+    if [[ ! -f "${tarball}" ]]; then
+      echo "::error::Canonical ${package_name} tarball is missing." >&2
+      return 1
+    fi
+    manifest="$(tar -xzOf "${tarball}" package/package.json)"
+    if ! jq -e --arg name "${package_name}" --arg version "${VERSION}" --arg git_head "${GITHUB_SHA}" \
+      '.name == $name and .version == $version and .gitHead == $git_head' <<<"${manifest}" >/dev/null; then
+      echo "::error::Canonical ${package_name} tarball does not contain ${package_name}@${VERSION} from ${GITHUB_SHA}." >&2
+      return 1
+    fi
+    integrity="sha512-$(openssl dgst -sha512 -binary "${tarball}" | base64 | tr -d '\n')"
+    if [[ ! "${integrity}" =~ ^sha512-[A-Za-z0-9+/]{86}==$ ]]; then
+      echo "::error::Computed ${package_name} tarball integrity is malformed." >&2
+      return 1
+    fi
+    cp -- "${tarball}" "${staging}/${base}.tgz"
+    jq -n \
+      --arg name "${package_name}" \
+      --arg version "${VERSION}" \
+      --arg integrity "${integrity}" \
+      --arg git_head "${GITHUB_SHA}" \
+      --arg repository "${CORE_RELEASE_REPOSITORY}" \
+      '{
+        schema_version: 1,
+        package: {name: $name, version: $version, integrity: $integrity},
+        git_head: $git_head,
+        repository: $repository
+      }' > "${staging}/${base}.npm-provenance.json"
+    echo "Prepared ${package_name}@${VERSION} release assets (${integrity})."
+  done
+  printf '%s\n' "${names[@]}" | jq -R . | jq -s \
     --arg version "${VERSION}" \
-    --arg integrity "${integrity}" \
     --arg git_head "${GITHUB_SHA}" \
     --arg repository "${CORE_RELEASE_REPOSITORY}" \
-    '{
-      schema_version: 1,
-      package: {name: "veryfront", version: $version, integrity: $integrity},
-      git_head: $git_head,
-      repository: $repository
-    }' > "${output_dir}/veryfront-${VERSION}.npm-provenance.json"
-  echo "Prepared veryfront@${VERSION} release assets (${integrity})."
+    --argjson npm_core_suspended "${NPM_CORE_PUBLISH_SUSPENDED:-false}" \
+    '{schema_version: 1, version: $version, git_head: $git_head, repository: $repository,
+      npm_core_suspended: $npm_core_suspended, packages: .}' \
+    > "${staging}/veryfront-${VERSION}.release-packages.json"
+  mv -- "${staging}"/* "${output_dir}/"
+  rmdir -- "${staging}"
 }
 
 if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
@@ -1304,7 +1352,7 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
     rc-publication-marker) run_rc_publication_marker "${2:-}" ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;
-    core-release-assets) run_core_release_assets "${2:-}" ;;
+    release-assets) run_release_assets "${2:-}" ;;
     *) usage ;;
   esac
 fi

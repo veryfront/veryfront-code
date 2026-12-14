@@ -1922,6 +1922,9 @@ jobs:
     permissions:
       actions: read
       contents: read
+      # Build provenance attestations of the release assets.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1957,10 +1960,10 @@ jobs:
           done
           cp scripts/install.sh dist/public-release/
 
-      # Every RC release carries the core tarball and its provenance record,
-      # whether or not npm also has the core: downstream framework pins install
-      # the core from these release assets.
-      - name: Download tested npm compatibility artifact for core release assets
+      # Every RC release carries the tarball and provenance record of the core
+      # and of every npm package, whatever npm does: downstream framework pins
+      # install first-party packages from these release assets.
+      - name: Download tested npm compatibility artifact for release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -1968,11 +1971,19 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Prepare core release assets
+      - name: Prepare package release assets
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
-        run: scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release
+          # Recorded in the index: production promotion exempts a suspended core from npm.
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
+        run: scripts/ci/publish-npm-packages.sh release-assets dist/public-release
+
+      # Signed build provenance for every asset; framework pins verify it.
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/public-release/*
 
       - name: Upload public release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2016,6 +2027,7 @@ jobs:
       actions: read
       contents: write
       id-token: write
+      attestations: write
     steps:
       - name: Require merge correctness dependencies
         env:
@@ -2173,11 +2185,16 @@ jobs:
           done
           cp scripts/install.sh dist/public-release/
           cp scripts/install.ps1 dist/public-release/
-          # The stable release carries the core tarball and its provenance
-          # record as well as npm: framework pins install the core from them.
+          # The stable release carries every package tarball and its provenance
+          # record as well as npm: framework pins install from them.
           NPM_PACK_DIR="${GITHUB_WORKSPACE}/dist/npm-compatibility" \
-            scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release
+            scripts/ci/publish-npm-packages.sh release-assets dist/public-release
           (cd dist/public-release && sha256sum veryfront-* install.sh install.ps1 > SHA256SUMS)
+
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/public-release/*
 
       - name: Upload public release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2191,10 +2208,13 @@ jobs:
   # Downloaded publication assets are data and must never be executed.
   publish-public-release:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success') || (needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success')) }}
-    needs: [prerelease, github-prerelease, release, version-check]
+    needs: [prerelease, github-prerelease, release, version-check, tested-run]
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     permissions:
+      # Reads the tested npm artifact and the release asset attestations.
+      actions: read
+      attestations: read
       contents: write
     steps:
       - name: Resolve published version
@@ -2218,34 +2238,92 @@ jobs:
           name: public-release-${{ github.sha }}
           path: public-release-assets
 
-      # Every release, RC or stable, must carry the core tarball and its
-      # provenance record whatever the npm core mode: framework pins install
-      # the core from them. Refuse to publish a release without both.
-      - name: Require core release assets
+      # The bytes every package asset must carry.
+      - name: Download tested npm compatibility artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-compatibility-${{ github.sha }}
+          path: tested-npm-artifact
+          run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      # Every release, RC or stable, must carry the tarball and provenance
+      # record of the core and of every package it lists, whatever npm does:
+      # framework pins install first-party packages from them. Refuse to
+      # publish a release with any asset missing or differing from the tested
+      # artifact.
+      - name: Require release assets
         env:
           VERSION: ${{ steps.version.outputs.version }}
           GIT_HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
-          tarball="public-release-assets/veryfront-${VERSION}.tgz"
-          provenance="public-release-assets/veryfront-${VERSION}.npm-provenance.json"
-          for asset in "$tarball" "$provenance"; do
-            if [ ! -s "$asset" ]; then
-              echo "::error::Release asset ${asset##*/} is missing; refusing to publish v${VERSION}."
-              exit 1
-            fi
-          done
-          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-          if ! jq -e --arg version "$VERSION" --arg integrity "$integrity" --arg git_head "$GIT_HEAD" '
-            type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
-            and .schema_version == 1
-            and .package == {name: "veryfront", version: $version, integrity: $integrity}
-            and .git_head == $git_head
-            and .repository == "https://github.com/veryfront/veryfront-code"
-          ' "$provenance" > /dev/null; then
-            echo "::error::Release asset ${provenance##*/} does not describe ${tarball##*/}; refusing to publish v${VERSION}."
+          assets="public-release-assets"
+          tested="tested-npm-artifact/manifest.json"
+          index="${assets}/veryfront-${VERSION}.release-packages.json"
+          refuse() {
+            echo "::error::$1; refusing to publish v${VERSION}."
             exit 1
-          fi
+          }
+          [ -s "$index" ] || refuse "Release asset ${index##*/} is missing"
+          [ -s "$tested" ] || refuse "The tested npm artifact manifest is missing"
+          # The index lists the core and every extension the core depends on.
+          jq -e --arg version "$VERSION" --arg git_head "$GIT_HEAD" --slurpfile tested "$tested" '
+            type == "object" and (keys == ["git_head", "npm_core_suspended", "packages", "repository", "schema_version", "version"])
+            and (.npm_core_suspended | type == "boolean")
+            and .schema_version == 1 and .version == $version and .git_head == $git_head
+            and .repository == "https://github.com/veryfront/veryfront-code"
+            and (.packages | type == "array" and all(type == "string") and (unique | length) == length)
+            and (.packages | index("veryfront")) != null
+            and ($tested[0].rootExtensionNames | type == "array")
+            and ($tested[0].rootExtensionNames - .packages) == []
+          ' "$index" > /dev/null || refuse "Release asset ${index##*/} does not list this release's packages"
+          while IFS= read -r name; do
+            case "$name" in
+              veryfront) base="veryfront-${VERSION}" ;;
+              @veryfront/ext-*)
+                [[ "${name#@veryfront/}" =~ ^ext-[a-z0-9][a-z0-9-]*$ ]] || refuse "Package ${name} cannot name a release asset"
+                base="veryfront-${name#@veryfront/}-${VERSION}"
+                ;;
+              *) refuse "Package ${name} cannot name a release asset" ;;
+            esac
+            tarball="${assets}/${base}.tgz"
+            provenance="${assets}/${base}.npm-provenance.json"
+            for asset in "$tarball" "$provenance"; do
+              [ -s "$asset" ] || refuse "Release asset ${asset##*/} is missing"
+            done
+            expected="$(jq -er --arg name "$name" --arg version "$VERSION" '
+              [.packages[] | select(.name == $name and .version == $version) | .sha256]
+              | if length == 1 then .[0] else error("not unique") end
+            ' "$tested")" || refuse "The tested npm artifact has no single ${name}@${VERSION}"
+            actual="$(sha256sum "$tarball" | cut -d ' ' -f 1)"
+            [ "$actual" = "$expected" ] || refuse "Release asset ${tarball##*/} differs from the tested artifact"
+            integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+            if ! jq -e --arg name "$name" --arg version "$VERSION" --arg integrity "$integrity" --arg git_head "$GIT_HEAD" '
+              type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
+              and .schema_version == 1
+              and .package == {name: $name, version: $version, integrity: $integrity}
+              and .git_head == $git_head
+              and .repository == "https://github.com/veryfront/veryfront-code"
+            ' "$provenance" > /dev/null; then
+              refuse "Release asset ${provenance##*/} does not describe ${tarball##*/}"
+            fi
+          done < <(jq -r '.packages[]' "$index")
+
+      # Every asset must carry the build provenance this run signed for it.
+      - name: Verify release asset attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_DIGEST: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for asset in public-release-assets/*; do
+            gh attestation verify "$asset" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml" \
+              --source-digest "$SOURCE_DIGEST" \
+              --deny-self-hosted-runners > /dev/null
+          done
 
       - name: Create release GitHub App token
         id: release-app-token
@@ -2569,8 +2647,13 @@ jobs:
           set -euo pipefail
           probe_dir="$(mktemp -d)"
           trap 'rm -rf "$probe_dir"' EXIT
+          package_assets=()
+          for asset in public-release-assets/veryfront-*.tgz public-release-assets/veryfront-*.npm-provenance.json \
+            "public-release-assets/veryfront-${VERSION}.release-packages.json"; do
+            package_assets+=("${asset##*/}")
+          done
           for asset in veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64 \
-            "veryfront-${VERSION}.tgz" "veryfront-${VERSION}.npm-provenance.json"; do
+            "${package_assets[@]}"; do
             test -s "public-release-assets/$asset"
             curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
               --proto '=https' --proto-redir '=https' \
