@@ -3216,14 +3216,11 @@ jobs:
         id: payload
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: |
-          # Receivers take the core from the GitHub release when npm lacks it.
-          if [ "$NPM_CORE_PUBLISH_SUSPENDED" = true ]; then
-            payload=$(jq -cn --arg version "$VERSION" '{version: $version, npm_core_available: false}')
-          else
-            payload=$(jq -cn --arg version "$VERSION" '{version: $version}')
-          fi
+          # Receivers always take the core from the GitHub release: dispatch
+          # waits for the release assets to validate, but npm may still be
+          # holding the version.
+          payload=$(jq -cn --arg version "$VERSION" '{version: $version, npm_core_available: false}')
           echo "payload=$payload" >> "$GITHUB_OUTPUT"
 
       - name: Create release GitHub App token
