@@ -79,6 +79,21 @@ function escapeLayerRegistered(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** A rect as a plain object: `DOMRect` is not a global in every runtime the suite runs on. */
+function rect(x: number, y: number, width: number, height: number): DOMRect {
+  return {
+    x,
+    y,
+    width,
+    height,
+    left: x,
+    top: y,
+    right: x + width,
+    bottom: y + height,
+    toJSON: () => ({}),
+  };
+}
+
 describe("Floating SSR and hydration", () => {
   for (const surfaceCase of surfaceCases) {
     it(`keeps default-open ${surfaceCase.name} deterministic and portals after hydration`, async () => {
@@ -453,7 +468,7 @@ describe("Floating placement", () => {
       const anchorRef = React.useRef<HTMLButtonElement | null>(null);
       const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
         anchorRef.current = node;
-        if (node) node.getBoundingClientRect = () => new DOMRect(500, 300, 40, 16);
+        if (node) node.getBoundingClientRect = () => rect(500, 300, 40, 16);
       }, []);
       return (
         <div data-vf-ui="">
@@ -525,7 +540,7 @@ describe("Floating placement", () => {
       const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
         anchorRef.current = node;
         // 100-116: 84px above, 468px below.
-        if (node) node.getBoundingClientRect = () => new DOMRect(500, 100, 40, 16);
+        if (node) node.getBoundingClientRect = () => rect(500, 100, 40, 16);
       }, []);
       return (
         <div data-vf-ui="">
@@ -584,7 +599,7 @@ describe("Floating placement", () => {
       const anchorRef = React.useRef<HTMLButtonElement | null>(null);
       const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
         anchorRef.current = node;
-        if (node) node.getBoundingClientRect = () => new DOMRect(500, 300, 40, 16);
+        if (node) node.getBoundingClientRect = () => rect(500, 300, 40, 16);
       }, []);
       return (
         <div data-vf-ui="">

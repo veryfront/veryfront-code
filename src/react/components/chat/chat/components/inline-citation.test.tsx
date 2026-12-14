@@ -13,6 +13,21 @@ const DOM_OPTIONS: ComponentDomOptions = {
   windowGlobals: ["self", "innerWidth", "innerHeight"],
 };
 
+/** A rect as a plain object: `DOMRect` is not a global in every runtime the suite runs on. */
+function rect(x: number, y: number, width: number, height: number): DOMRect {
+  return {
+    x,
+    y,
+    width,
+    height,
+    left: x,
+    top: y,
+    right: x + width,
+    bottom: y + height,
+    toJSON: () => ({}),
+  };
+}
+
 describe("InlineCitation", () => {
   it("exposes the trigger and hover card as compound parts", async () => {
     assert(typeof InlineCitation.Trigger === "function");
@@ -290,21 +305,21 @@ describe("InlineCitation", () => {
       '<!doctype html><html><body><div id="root"></div></body></html>',
       { url: "https://example.com/" },
     );
+    // 1024x600: the chip sits at 100-116. A 360px card has 84px above it and 468px below.
+    // The viewport and the element stubs live on this test's own JSDOM window, so
+    // closing it discards them.
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 1024 });
+    Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
     const restore = installComponentDom(dom, DOM_OPTIONS);
-    const viewport = { width: globalThis.innerWidth, height: globalThis.innerHeight };
-    const rectOf = HTMLElement.prototype.getBoundingClientRect;
-    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    const htmlProto = dom.window.HTMLElement.prototype;
+    const rectOf = htmlProto.getBoundingClientRect;
 
     try {
-      // 1024x600: the chip sits at 100-116. A 360px card has 84px above it and 468px below.
-      globalThis.innerWidth = 1024;
-      globalThis.innerHeight = 600;
-      Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
-      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-        if (this.tagName === "BUTTON") return new DOMRect(500, 100, 40, 16);
+      htmlProto.getBoundingClientRect = function (this: HTMLElement) {
+        if (this.tagName === "BUTTON") return rect(500, 100, 40, 16);
         return rectOf.call(this);
       };
-      Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      Object.defineProperty(htmlProto, "offsetHeight", {
         configurable: true,
         get(this: HTMLElement) {
           if (!this.hasAttribute("data-citation-card")) return 0;
@@ -337,10 +352,6 @@ describe("InlineCitation", () => {
 
       root.unmount();
     } finally {
-      HTMLElement.prototype.getBoundingClientRect = rectOf;
-      if (offsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
-      globalThis.innerWidth = viewport.width;
-      globalThis.innerHeight = viewport.height;
       restore();
     }
   });
@@ -545,11 +556,10 @@ describe("InlineCitation", () => {
       '<!doctype html><html><body><div id="root"></div></body></html>',
       { url: "https://example.com/" },
     );
+    Object.defineProperty(dom.window, "innerWidth", { configurable: true, value: 390 });
     const restore = installComponentDom(dom, DOM_OPTIONS);
-    const desktopWidth = globalThis.innerWidth;
 
     try {
-      globalThis.innerWidth = 390;
       const rootElement = document.getElementById("root");
       assert(rootElement, "Expected root element to exist");
       const root = createRoot(rootElement);
@@ -572,7 +582,6 @@ describe("InlineCitation", () => {
 
       root.unmount();
     } finally {
-      globalThis.innerWidth = desktopWidth;
       restore();
     }
   });
