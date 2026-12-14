@@ -285,7 +285,7 @@ describe("InlineCitation", () => {
     }
   });
 
-  it("caps a card that fits neither side of the chip to the roomier side, so it never runs off the screen", () => {
+  it("measures the card before it picks a side, so a card near the top of the screen opens below, uncapped", async () => {
     const dom = new JSDOM(
       '<!doctype html><html><body><div id="root"></div></body></html>',
       { url: "https://example.com/" },
@@ -293,16 +293,27 @@ describe("InlineCitation", () => {
     const restore = installComponentDom(dom, DOM_OPTIONS);
     const viewport = { width: globalThis.innerWidth, height: globalThis.innerHeight };
     const rectOf = HTMLElement.prototype.getBoundingClientRect;
+    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
 
     try {
-      // 1024x600: the chip sits at 300-316, and a 360px card fits neither above (284px) nor below (268px).
+      // 1024x600: the chip sits at 100-116. A 360px card has 84px above it and 468px below.
       globalThis.innerWidth = 1024;
       globalThis.innerHeight = 600;
+      Object.defineProperty(dom.window, "innerHeight", { configurable: true, value: 600 });
       HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-        if (this.tagName === "BUTTON") return new DOMRect(500, 300, 40, 16);
-        if (this.dataset.placement) return new DOMRect(0, 0, 320, 360);
+        if (this.tagName === "BUTTON") return new DOMRect(500, 100, 40, 16);
         return rectOf.call(this);
       };
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (!this.hasAttribute("data-citation-card")) return 0;
+          const room = Number.parseFloat(
+            this.style.getPropertyValue("--floating-available-height"),
+          );
+          return Number.isFinite(room) ? Math.min(360, room) : 360;
+        },
+      });
       const rootElement = document.getElementById("root");
       assert(rootElement, "Expected root element to exist");
       const root = createRoot(rootElement);
@@ -315,21 +326,95 @@ describe("InlineCitation", () => {
       const trigger = document.querySelector("button");
       assert(trigger, "Expected citation chip to render");
       flushSync(() => trigger.click());
-
-      const card = document.querySelector<HTMLElement>("[data-placement]");
-      assert(card, "Expected the card to open");
-      assertEquals(card.dataset.placement, "above", "the roomier side is above the chip");
-      assertEquals(
-        card.style.getPropertyValue("--citation-card-room"),
-        "284px",
-        "the card is capped to the 284px above the chip, so its passage scrolls",
+      await waitFor(() =>
+        document.querySelector<HTMLElement>("[data-citation-card]")?.style.visibility === "visible"
       );
+
+      const card = document.querySelector<HTMLElement>("[data-citation-card]");
+      assert(card, "Expected the card to open");
+      assertEquals(card.dataset.side, "bottom", "the 84px above the chip cannot hold the card");
+      assertEquals(card.style.getPropertyValue("--floating-available-height"), "468px");
 
       root.unmount();
     } finally {
       HTMLElement.prototype.getBoundingClientRect = rectOf;
+      if (offsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight);
       globalThis.innerWidth = viewport.width;
       globalThis.innerHeight = viewport.height;
+      restore();
+    }
+  });
+
+  it("opens the card inside the dialog that holds the citation, so its buttons stay reachable", () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div data-vf-ui=""><div data-vf-modal-content=""><div id="root"></div></div></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+      flushSync(() => {
+        root.render(
+          <InlineCitation index={0} source={{ title: "Moby-Dick", page: 52, snippet: "…" }} />,
+        );
+      });
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      flushSync(() => trigger.click());
+
+      const card = document.querySelector<HTMLElement>("[data-citation-card]");
+      assert(card, "Expected the card to open");
+      assertEquals(card.parentElement, document.querySelector("[data-vf-modal-content]"));
+
+      root.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it("returns focus to the chip when Escape closes the card", async () => {
+    const dom = new JSDOM(
+      '<!doctype html><html><body><div id="root"></div></body></html>',
+      { url: "https://example.com/" },
+    );
+    const restore = installComponentDom(dom, DOM_OPTIONS);
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "Expected root element to exist");
+      const root = createRoot(rootElement);
+      flushSync(() => {
+        root.render(
+          <InlineCitation
+            index={0}
+            sources={[
+              { title: "Moby-Dick", page: 86, snippet: "Bildad's passage." },
+              { title: "Moby-Dick", page: 87, snippet: "Peleg's passage." },
+            ]}
+          />,
+        );
+      });
+      const trigger = document.querySelector("button");
+      assert(trigger, "Expected citation chip to render");
+      flushSync(() => trigger.click());
+      const next = document.querySelector<HTMLButtonElement>('button[aria-label="Next passage"]');
+      assert(next, "Expected the pager to render");
+      next.focus();
+
+      flushSync(() => {
+        document.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
+      });
+      await waitFor(() => document.activeElement === trigger);
+      assertEquals(document.querySelector("blockquote"), null, "Escape closes the card");
+      assertEquals(document.activeElement, trigger, "focus goes back to the chip");
+
+      root.unmount();
+    } finally {
       restore();
     }
   });
@@ -400,7 +485,7 @@ describe("InlineCitation", () => {
       assert(trigger, "Expected citation chip to render");
       flushSync(() => trigger.click());
 
-      const card = document.querySelector<HTMLElement>("[data-placement]");
+      const card = document.querySelector<HTMLElement>("[data-citation-card]");
       assert(card, "Expected the card to open");
       assertEquals(card.dataset.placement, "sheet");
       assertEquals(card.style.bottom, "0px");

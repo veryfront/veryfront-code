@@ -1,9 +1,6 @@
 import * as React from "react";
-import { createPortal } from "react-dom";
 import { createStrictContext } from "../../../create-strict-context.ts";
-import { useIsomorphicLayoutEffect } from "../../../ui/use-isomorphic-layout-effect.ts";
-import { UI_SCOPE_SELECTOR } from "../../../ui/design-tokens.ts";
-import { registerDismissableLayer } from "../../../ui/dismissable-layer.ts";
+import { Floating } from "../../../ui/floating.tsx";
 import type { Source } from "./sources.tsx";
 import { cn } from "../../theme.ts";
 
@@ -27,9 +24,6 @@ export interface InlineCitationProps {
   children?: React.ReactNode;
 }
 
-/** Where the open card sits: above or below the marker, or a bottom sheet on a phone. */
-type CardPlacement = "above" | "below" | "sheet";
-
 interface InlineCitationContextValue {
   index: number;
   sources: Source[];
@@ -40,16 +34,15 @@ interface InlineCitationContextValue {
   triggerClasses?: string;
   onCitationClick?: (index: number) => void;
   cardVisible: boolean;
-  cardStyle: React.CSSProperties;
-  placement: CardPlacement;
-  /** Where the open card is portalled, so no stacking context around the answer covers it. */
-  portalContainer: HTMLElement | null;
+  /** A phone: the card opens as a bottom sheet instead of beside the marker. */
+  sheet: boolean;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
   show: () => void;
   hide: () => void;
+  close: () => void;
   /** Open the card and keep it open until a second click, Escape or a click outside. */
   toggle: () => void;
   setTriggerRef: (node: HTMLButtonElement | null) => void;
-  setCardRef: (node: HTMLDivElement | null) => void;
 }
 
 const [InlineCitationContext, useInlineCitation] = createStrictContext<InlineCitationContextValue>(
@@ -59,7 +52,14 @@ const [InlineCitationContext, useInlineCitation] = createStrictContext<InlineCit
 
 /** Below this viewport width the card opens as a bottom sheet. */
 const SHEET_MAX_WIDTH_PX = 640;
-const VIEWPORT_PADDING_PX = 8;
+const CARD_STYLE: React.CSSProperties = { zIndex: 9999 };
+const SHEET_STYLE: React.CSSProperties = {
+  top: "auto",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  zIndex: 9999,
+};
 
 /** `p. 52`, or `p. 52, 53` when the cited passages span pages; `null` without pages. */
 function formatCitationPages(sources: Source[]): string | null {
@@ -196,7 +196,11 @@ export interface InlineCitationCardProps extends React.HTMLAttributes<HTMLDivEle
   ref?: React.Ref<HTMLDivElement>;
 }
 
-/** Positioned card: above or below the marker, or a bottom sheet on a phone. */
+/**
+ * The card, on the shared `Floating` surface: above the marker when it fits, below when only that
+ * side has room, capped to the roomier side otherwise, or a bottom sheet on a phone. `Floating`
+ * keeps it inside an enclosing dialog, and its Escape returns focus to the marker.
+ */
 function InlineCitationCard({
   className,
   children,
@@ -206,34 +210,23 @@ function InlineCitationCard({
   ref,
   ...props
 }: InlineCitationCardProps): React.ReactElement | null {
-  const {
-    sources,
-    cardVisible,
-    cardStyle,
-    placement,
-    portalContainer,
-    show,
-    hide,
-    setCardRef,
-  } = useInlineCitation();
+  const { sources, cardVisible, sheet, triggerRef, show, hide, close } = useInlineCitation();
 
-  const setRef = React.useCallback((node: HTMLDivElement | null) => {
-    setCardRef(node);
-    if (typeof ref === "function") ref(node);
-    else if (ref) ref.current = node;
-  }, [ref, setCardRef]);
-
-  if (!cardVisible || sources.length === 0) return null;
-
-  const card = (
-    <div
+  return (
+    <Floating
       {...props}
-      ref={setRef}
-      data-placement={placement}
-      style={{ ...cardStyle, ...style }}
+      anchorRef={triggerRef}
+      open={cardVisible && sources.length > 0}
+      side="top"
+      align="center"
+      onDismiss={close}
+      contentRef={ref}
+      data-citation-card=""
+      data-placement={sheet ? "sheet" : undefined}
+      style={{ ...(sheet ? SHEET_STYLE : CARD_STYLE), ...style }}
       className={cn(
         "group/citation animate-in fade-in duration-150",
-        placement === "sheet" ? "w-full" : "w-80",
+        sheet ? "w-full" : "w-80",
         className,
       )}
       onMouseEnter={(event) => {
@@ -246,9 +239,8 @@ function InlineCitationCard({
       }}
     >
       {children ?? <InlineCitationCardBody />}
-    </div>
+    </Floating>
   );
-  return portalContainer ? createPortal(card, portalContainer) : card;
 }
 InlineCitationCard.displayName = "InlineCitation.Card";
 
@@ -299,7 +291,7 @@ function InlineCitationCardBody(): React.ReactElement | null {
     <div
       className={cn(
         // A long passage scrolls inside the card: the card never runs off a short screen or fills a phone.
-        "flex max-h-[min(24rem,60vh,var(--citation-card-room,100vh))] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        "flex max-h-[min(24rem,60vh,var(--floating-available-height,100vh))] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
         "group-data-[placement=sheet]/citation:max-h-[70vh]",
         "group-data-[placement=sheet]/citation:rounded-b-none group-data-[placement=sheet]/citation:rounded-t-2xl",
         "group-data-[placement=sheet]/citation:border-t group-data-[placement=sheet]/citation:border-[var(--outline-border)]",
@@ -407,79 +399,19 @@ function InlineCitationRoot({
   const [active, setActive] = React.useState(0);
   const timerRef = React.useRef<ReturnType<typeof setTimeout>>(undefined);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const cardRef = React.useRef<HTMLDivElement>(null);
-  const [cardStyle, setCardStyle] = React.useState<React.CSSProperties>({});
-  const [placement, setPlacement] = React.useState<CardPlacement>("above");
-  const [portalContainer, setPortalContainer] = React.useState<HTMLElement | null>(null);
-
-  const positionCard = React.useCallback((card: HTMLDivElement | null) => {
-    const trigger = triggerRef.current;
-    if (!trigger) return;
-    // The nearest token scope keeps the card's colours; the body is the fallback.
-    setPortalContainer(
-      trigger.closest<HTMLElement>(UI_SCOPE_SELECTOR) ?? trigger.ownerDocument.body,
-    );
-
-    const viewportWidth = globalThis.innerWidth;
-    const viewportHeight = globalThis.innerHeight;
-    if (viewportWidth < SHEET_MAX_WIDTH_PX) {
-      // A phone: a bottom sheet keeps the cited answer visible above it.
-      setPlacement("sheet");
-      setCardStyle({ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 9999 });
-      return;
-    }
-
-    const triggerRect = trigger.getBoundingClientRect();
-    const cardRect = card?.getBoundingClientRect();
-    const measuredWidth = cardRect?.width || 320;
-    const measuredHeight = cardRect?.height ?? 0;
-    const centeredLeft = triggerRect.left + triggerRect.width / 2 - measuredWidth / 2;
-    const left = Math.max(
-      VIEWPORT_PADDING_PX,
-      Math.min(centeredLeft, viewportWidth - measuredWidth - VIEWPORT_PADDING_PX),
-    );
-    // The room on each side of the chip. A card that fits neither side goes to the roomier one
-    // and is capped to it, so its passage scrolls instead of running off the screen.
-    const roomAbove = triggerRect.top - 2 * VIEWPORT_PADDING_PX;
-    const roomBelow = viewportHeight - triggerRect.bottom - 2 * VIEWPORT_PADDING_PX;
-    const above = measuredHeight <= roomAbove ||
-      (measuredHeight > roomBelow && roomAbove >= roomBelow);
-    const room = Math.max(0, above ? roomAbove : roomBelow);
-    const capped = { "--citation-card-room": `${room}px` } as React.CSSProperties;
-    if (above) {
-      setPlacement("above");
-      setCardStyle({
-        ...capped,
-        position: "fixed",
-        left,
-        bottom: viewportHeight - triggerRect.top + VIEWPORT_PADDING_PX,
-        zIndex: 9999,
-      });
-    } else {
-      setPlacement("below");
-      setCardStyle({
-        ...capped,
-        position: "fixed",
-        left,
-        top: triggerRect.bottom + VIEWPORT_PADDING_PX,
-        zIndex: 9999,
-      });
-    }
-  }, []);
+  const [sheet, setSheet] = React.useState(false);
 
   const open = React.useCallback(() => {
     setActive(0);
+    setSheet(globalThis.innerWidth < SHEET_MAX_WIDTH_PX);
     setCardVisible(true);
   }, []);
 
   const show = React.useCallback(() => {
     clearTimeout(timerRef.current);
     if (cardVisible) return;
-    timerRef.current = setTimeout(() => {
-      positionCard(cardRef.current);
-      open();
-    }, 150);
-  }, [cardVisible, open, positionCard]);
+    timerRef.current = setTimeout(open, 150);
+  }, [cardVisible, open]);
 
   const hide = React.useCallback(() => {
     clearTimeout(timerRef.current);
@@ -499,38 +431,12 @@ function InlineCitationRoot({
       return;
     }
     clearTimeout(timerRef.current);
-    positionCard(cardRef.current);
     setPinned(true);
     if (!cardVisible) open();
-  }, [cardVisible, close, open, pinned, positionCard]);
-
-  // Re-place the card once it has its height, and whenever paging changes it.
-  useIsomorphicLayoutEffect(() => {
-    if (cardVisible) positionCard(cardRef.current);
-  }, [active, cardVisible, positionCard]);
-
-  React.useEffect(() => {
-    if (!pinned) return;
-    const onPointerDown = (event: Event) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (triggerRef.current?.contains(target) || cardRef.current?.contains(target)) return;
-      close();
-    };
-    // Escape goes through the shared arbiter, so inside a Dialog it closes only the card.
-    const unregisterLayer = registerDismissableLayer(document, () => cardRef.current, close);
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      unregisterLayer();
-    };
-  }, [close, pinned]);
+  }, [cardVisible, close, open, pinned]);
 
   const setTriggerRef = React.useCallback((node: HTMLButtonElement | null) => {
     triggerRef.current = node;
-  }, []);
-  const setCardRef = React.useCallback((node: HTMLDivElement | null) => {
-    cardRef.current = node;
   }, []);
 
   React.useEffect(() => () => clearTimeout(timerRef.current), []);
@@ -544,14 +450,13 @@ function InlineCitationRoot({
     triggerClasses: className,
     onCitationClick: onClick,
     cardVisible,
-    cardStyle,
-    placement,
-    portalContainer,
+    sheet,
+    triggerRef,
     show,
     hide,
+    close,
     toggle,
     setTriggerRef,
-    setCardRef,
   }), [
     index,
     sources,
@@ -560,14 +465,12 @@ function InlineCitationRoot({
     className,
     onClick,
     cardVisible,
-    cardStyle,
-    placement,
-    portalContainer,
+    sheet,
     show,
     hide,
+    close,
     toggle,
     setTriggerRef,
-    setCardRef,
   ]);
 
   return (
