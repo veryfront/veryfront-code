@@ -214,8 +214,8 @@ export function createModelRuntimeResolverAbortScope(
 
 export interface ResolveAgentModelTransportInput {
   agentId: string;
-  /** Only the model and its transport hook decide the transport. */
-  config: Pick<AgentConfig, "model" | "resolveModelTransport">;
+  /** Only the model and its transport hook decide the transport; the rest is not read. */
+  config: Partial<AgentConfig>;
   context: Record<string, unknown> | undefined;
   modelOverride: string | undefined;
   mode: "generate" | "stream";
