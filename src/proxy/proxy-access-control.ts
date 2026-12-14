@@ -239,6 +239,7 @@ const NativeURL = URL;
 const NativeEncodeURIComponent = encodeURIComponent;
 const IntrinsicReflectApply = Reflect.apply;
 const StringPrototypeEndsWith = String.prototype.endsWith;
+const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
 const URLProtocolGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "protocol")!.get!;
 const URLUsernameGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "username")!.get!;
 const URLPasswordGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "password")!.get!;
@@ -287,6 +288,33 @@ function urlHash(url: URL): string {
 function isTrustedProxyReturnHost(requestHostname: string, configuredHostname: string): boolean {
   return requestHostname === configuredHostname ||
     stringEndsWith(requestHostname, `.${configuredHostname}`);
+}
+
+/**
+ * Whether every dot-separated label is non-empty and made of `a-z`, `0-9` and
+ * `-` only: the rule `isHostedVeryfrontDomain` applies in the domain parser.
+ * The host parser accepts names such as `a..veryfront.com`, `x_y.veryfront.com`
+ * and `evil.tld;.veryfront.com`; none of them names a deployment.
+ *
+ * Written against captured intrinsics like the rest of this boundary, so it
+ * holds after a String or RegExp method is patched. The lock test in
+ * `proxy-access-control.test.ts` fails if the two rules drift apart.
+ */
+function hasWellFormedHostLabels(hostname: string): boolean {
+  let labelLength = 0;
+  for (let index = 0; index < hostname.length; index++) {
+    const code = IntrinsicReflectApply(StringPrototypeCharCodeAt, hostname, [index]) as number;
+    if (code === 0x2e) {
+      if (labelLength === 0) return false;
+      labelLength = 0;
+      continue;
+    }
+    const isLowerAlpha = code >= 0x61 && code <= 0x7a;
+    const isDigit = code >= 0x30 && code <= 0x39;
+    if (!isLowerAlpha && !isDigit && code !== 0x2d) return false;
+    labelLength++;
+  }
+  return labelLength > 0;
 }
 
 /**
@@ -355,8 +383,11 @@ export function createProxyAuthRedirectBuilder(configuredOrigin?: string) {
     // a port or a `//host` path cannot smuggle a foreign target into `from`.
     // A custom domain keeps a path-only `from` (open-redirect hardening).
     // The bare apex is the sign-in host itself, so a path is already complete.
+    // A name that is not made of well-formed labels (`a..veryfront.com`,
+    // `x_y.veryfront.com`) is no deployment host and keeps the path too.
     const hostedApex = resolveHostedApex(requestHostname);
-    const returnTarget = hostedApex && requestHostname !== hostedApex
+    const returnTarget = hostedApex && requestHostname !== hostedApex &&
+        hasWellFormedHostLabels(requestHostname)
       ? `https://${requestHostname}${returnPath}`
       : returnPath;
     const signInApex = hostedApex ?? DEFAULT_SIGN_IN_APEX;

@@ -9,6 +9,7 @@ import {
   toProxyPrincipal,
 } from "./proxy-access-control.ts";
 import { register, reset } from "../extensions/contracts.ts";
+import { isHostedVeryfrontDomain } from "#veryfront/server/utils/domain-parser.ts";
 import type { AuthProvider } from "../extensions/auth/index.ts";
 
 /** Create a deterministic auth provider for proxy access-control tests. */
@@ -314,11 +315,9 @@ describe("proxy/proxy-access-control", () => {
       ]
     ) {
       const redirect = buildProxyAuthRedirectUrl(new URL(`http://${host}/some/page?x=1`), host);
-      assertEquals(
-        redirect,
-        `https://${signInApex}/sign-in?from=${encodeURIComponent(`https://${host}/some/page?x=1`)}`,
-        host,
-      );
+      assertEquals(new URL(redirect).origin, `https://${signInApex}`, host);
+      assertEquals(new URL(redirect).pathname, "/sign-in", host);
+      assertEquals(returnAddress(redirect), `https://${host}/some/page?x=1`, host);
     }
     assertEquals(
       buildProxyAuthRedirectUrl(new URL("https://daily-changelog-agent.staging.veryfront.com/")),
@@ -362,6 +361,47 @@ describe("proxy/proxy-access-control", () => {
       ),
       "https://veryfront.com/sign-in?from=%2Fsome%2Fpage",
     );
+  });
+
+  it("never sends a full return address for a malformed name under a platform domain", () => {
+    for (
+      const host of [
+        "a..veryfront.com",
+        ".veryfront.com",
+        "x_y.veryfront.com",
+        "evil.tld;.veryfront.com",
+        "x_y.staging.veryfront.org",
+      ]
+    ) {
+      const redirect = buildProxyAuthRedirectUrl(new URL("https://internal/some/page?x=1"), host);
+      assertEquals(returnAddress(redirect), "/some/page?x=1", host);
+    }
+  });
+
+  it("judges a hosted name well-formed exactly as the domain parser does", () => {
+    for (
+      const host of [
+        "app.staging.veryfront.com",
+        "app--feature-x.preview.veryfront.org",
+        "a-.veryfront.com",
+        "-a.veryfront.com",
+        "1.veryfront.com",
+        "a..veryfront.com",
+        ".veryfront.com",
+        "x_y.veryfront.com",
+        "evil.tld;.veryfront.com",
+        "a~b.veryfront.com",
+        "a!b.staging.veryfront.org",
+        "xn--bcher-kva.veryfront.com",
+      ]
+    ) {
+      const redirect = buildProxyAuthRedirectUrl(new URL("https://internal/page"), host);
+      assertEquals(
+        returnAddress(redirect) === `https://${host}/page`,
+        isHostedVeryfrontDomain(host),
+        host,
+      );
+    }
   });
 
   it("takes the return host from the routed host, not from the request URL", () => {
