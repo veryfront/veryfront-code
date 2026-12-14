@@ -176,6 +176,29 @@ printf 'stub-denort' > "\${dest}/denort"
 printf 'stub-denort' > "\${dest}/denort.exe"
 `;
 
+// Git Bash on Windows runner images can lack unzip; the action then extracts
+// with PowerShell's Expand-Archive. cygpath -w passes the path through here.
+const POWERSHELL_STUB = `#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  *'Expand-Archive -LiteralPath $env:ZIP_PATH -DestinationPath $env:DENORT_DIR -Force'*) ;;
+  *) echo "unexpected powershell command: $*" >&2; exit 1 ;;
+esac
+[ -f "\${ZIP_PATH}" ]
+echo powershell >> "\${VF_TEST_CURL_LOG}"
+printf 'stub-denort' > "\${DENORT_DIR}/denort"
+printf 'stub-denort' > "\${DENORT_DIR}/denort.exe"
+`;
+
+const CYGPATH_STUB = `#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = "-w" ]
+printf '%s\\n' "$2"
+`;
+
+/** Tools the fetch script and its stubs need when PATH must not offer unzip. */
+const BASE_TOOLS = ["bash", "mkdir", "awk", "rm", "sha256sum", "shasum"];
+
 const STUB_BODY = "stub-denort-archive-payload";
 
 async function sha256Hex(text: string): Promise<string> {
@@ -200,10 +223,16 @@ interface FetchResult {
  * can produce a preimage of a real pin; the comparison itself runs as written.
  */
 async function runFetch(
-  { target = "x86_64-unknown-linux-gnu", corrupt = false, faultSeconds = 0 }: {
+  {
+    target = "x86_64-unknown-linux-gnu",
+    corrupt = false,
+    faultSeconds = 0,
+    extractor = "unzip",
+  }: {
     target?: string;
     corrupt?: boolean;
     faultSeconds?: number | "forever";
+    extractor?: "unzip" | "powershell" | "none";
   } = {},
 ): Promise<FetchResult> {
   const root = await Deno.makeTempDir({ prefix: "fetch-denort-" });
@@ -212,7 +241,25 @@ async function runFetch(
     await Deno.mkdir(bin);
     await Deno.mkdir(`${root}/runner-temp`);
     await Deno.writeTextFile(`${bin}/curl`, CURL_STUB, { mode: 0o755 });
-    await Deno.writeTextFile(`${bin}/unzip`, UNZIP_STUB, { mode: 0o755 });
+    let path = `${bin}:\${PATH}`;
+    if (extractor !== "unzip") {
+      // Only the tools the script needs, so no system unzip is on PATH.
+      for (const tool of BASE_TOOLS) {
+        const found = await new Deno.Command("bash", {
+          args: ["-c", `command -v ${tool}`],
+          stdout: "piped",
+        }).output();
+        const location = new TextDecoder().decode(found.stdout).trim();
+        if (found.code === 0 && location) await Deno.symlink(location, `${bin}/${tool}`);
+      }
+      if (extractor === "powershell") {
+        await Deno.writeTextFile(`${bin}/powershell.exe`, POWERSHELL_STUB, { mode: 0o755 });
+        await Deno.writeTextFile(`${bin}/cygpath`, CYGPATH_STUB, { mode: 0o755 });
+      }
+      path = bin;
+    } else {
+      await Deno.writeTextFile(`${bin}/unzip`, UNZIP_STUB, { mode: 0o755 });
+    }
     await Deno.writeTextFile(`${root}/github-env`, "");
     await Deno.writeTextFile(`${root}/calls`, "");
     const script = (await fetchScript()).replaceAll(
@@ -224,7 +271,7 @@ async function runFetch(
       `${root}/wrapper.sh`,
       [
         "#!/usr/bin/env bash",
-        `export PATH="${bin}:\${PATH}"`,
+        `export PATH="${path}"`,
         `export RUNNER_TEMP="${root}/runner-temp"`,
         `export GITHUB_ENV="${root}/github-env"`,
         `export DENORT_TARGET="${target}"`,
@@ -359,6 +406,24 @@ describe("deno compile base binary", () => {
     assertEquals(result.code, 0, result.stderr);
     assertMatch(result.githubEnv, /^DENORT_BIN=.*\/denort\.exe$/m);
     assert(result.denortBinExists);
+  });
+
+  it("extracts with PowerShell when the Windows runner has no unzip", async () => {
+    const result = await runFetch({ target: "x86_64-pc-windows-msvc", extractor: "powershell" });
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.calls.includes("powershell"), true, result.calls.join(","));
+    assertMatch(result.githubEnv, /^DENORT_BIN=.*\/denort\.exe$/m);
+    assert(result.denortBinExists);
+  });
+
+  it("fails with a clear message when no extraction tool is available", async () => {
+    const result = await runFetch({ extractor: "none" });
+    assert(result.code !== 0);
+    assertStringIncludes(
+      result.stderr,
+      "No tool is available to extract denort-x86_64-unknown-linux-gnu.zip",
+    );
+    assertEquals(result.githubEnv, "");
   });
 
   it("retries through a dropped connection instead of failing the leg", async () => {

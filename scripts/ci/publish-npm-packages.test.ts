@@ -253,7 +253,8 @@ describe("npm package publishing", () => {
   // Versions carry npm attestations unless listed in unattested.
   type Packument =
     | { rc?: string; versions: string[]; unattested?: string[] }
-    | { missing: true };
+    | { missing: true }
+    | { unreadable: true };
   async function runRcTagSettle(
     reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
@@ -308,6 +309,7 @@ describe("npm package publishing", () => {
           '  total=$(cat "$STATE_DIR/read-count"); echo $((total + 1)) > "$STATE_DIR/read-count"',
           '  local doc; doc=$(jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1])\' "$READS_FILE")',
           '  if [ "$(jq -r \'.missing // false\' <<< "$doc")" = true ]; then printf \'{"error":"Not found"}\\n404\'; return 0; fi',
+          '  if [ "$(jq -r \'.unreadable // false\' <<< "$doc")" = true ]; then printf \'{"error":"Bad gateway"}\\n502\'; return 0; fi',
           '  jq -c \'{"dist-tags": (if .rc then {rc: .rc} else {} end), versions: ((.unattested // []) as $u | .versions | map(. as $v | {key: $v, value: (if ($u | index($v)) != null then {dist: {}} else {dist: {attestations: {provenance: {}}}} end)}) | from_entries)}\' <<< "$doc"',
           "  printf '\\n200'",
           "}",
@@ -335,6 +337,8 @@ describe("npm package publishing", () => {
           GITHUB_RUN_ID: "500",
           VERSION: "0.1.1289-rc.26376",
           NPM_RC_TAG_SETTLE_ROUNDS: "6",
+          // 2026-12-07T10:30:00Z: half an hour after the default intent time.
+          NPM_RC_NOW_EPOCH_SECONDS: "1796639400",
           ...env,
         },
       );
@@ -520,6 +524,137 @@ describe("npm package publishing", () => {
     assertStringIncludes(
       decoder.decode(output.stdout),
       "Every earlier RC publication has settled.",
+    );
+  });
+
+  // npm acknowledged ext-react-ssr@0.1.1290-rc.27476 at 20:13 and held it in
+  // publish-time scanning, while every other package of that batch landed. Its
+  // intent blocked every later run until the artifact would expire.
+  const STUCK_INTENT = {
+    id: 7,
+    run: "400",
+    version: "0.1.1290-rc.27476",
+    packages: ["@veryfront/ext-react-ssr", "@veryfront/ext-yaml"],
+    at: "2026-12-13T20:13:50Z",
+  };
+  const STUCK_REGISTRY = {
+    "@veryfront/ext-react-ssr": [{
+      rc: "0.1.1290-rc.27470",
+      versions: ["0.1.1290-rc.27470"],
+    }],
+    "@veryfront/ext-yaml": [{
+      rc: "0.1.1290-rc.27476",
+      versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
+    }],
+  };
+  // 2026-12-15T22:00:00Z, past the 48-hour abandon age of the stuck intent.
+  const AFTER_ABANDON_AGE = "1797372000";
+
+  it("treats a long-unconfirmed version npm never showed as abandoned", async () => {
+    const { output } = await runRcTagSettle(
+      STUCK_REGISTRY,
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [STUCK_INTENT],
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(
+      stdout,
+      "::warning::Run 400 recorded 0.1.1290-rc.27476 more than 48 hours ago and npm still does not show it for: @veryfront/ext-react-ssr. Treating that publication as abandoned.",
+    );
+    assertStringIncludes(stdout, "Every earlier RC publication has settled.");
+  });
+
+  it("keeps refusing a version npm may still release from scanning", async () => {
+    const { output } = await runRcTagSettle(
+      STUCK_REGISTRY,
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        // 2026-12-15T06:00:00Z: past npm's 24-hour scanning window, but under
+        // the 48-hour abandon age.
+        NPM_RC_NOW_EPOCH_SECONDS: "1797314400",
+      },
+      [STUCK_INTENT],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "Run 400 may still land 0.1.1290-rc.27476 on npm. Refusing to publish 0.1.1290-rc.27480",
+    );
+  });
+
+  it("never abandons an old intent whose version is visible but rc lags", async () => {
+    const { output } = await runRcTagSettle(
+      {
+        "@veryfront/ext-react-ssr": [{
+          rc: "0.1.1290-rc.27470",
+          versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
+        }],
+        "@veryfront/ext-yaml": STUCK_REGISTRY["@veryfront/ext-yaml"],
+      },
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [STUCK_INTENT],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
+  });
+
+  it("never abandons an old intent while npm cannot be read", async () => {
+    const { output } = await runRcTagSettle(
+      {
+        ...STUCK_REGISTRY,
+        "@veryfront/ext-react-ssr": [{ unreadable: true }],
+      },
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [STUCK_INTENT],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
+  });
+
+  it("refuses an intent whose creation time cannot be read", async () => {
+    const { output } = await runRcTagSettle(
+      STUCK_REGISTRY,
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [{ ...STUCK_INTENT, at: "yesterday" }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "has no readable creation time",
+    );
+  });
+
+  it("refuses to publish once an abandoned version lands late and rc lags", async () => {
+    // The abandoned write lands after rc.27480, moving rc back to rc.27476.
+    const { output } = await runRcTagSettle(
+      [{
+        rc: "0.1.1290-rc.27476",
+        versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476", "0.1.1290-rc.27480"],
+      }],
+      { SETTLE_SCOPE: "prior", VERSION: "0.1.1290-rc.27481" },
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "Refusing to publish 0.1.1290-rc.27481",
     );
   });
 

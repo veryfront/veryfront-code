@@ -17,7 +17,10 @@
 #   rc-unsettled-check
 #                    Refuse while a version named by an earlier run's
 #                    rc-publication-intent artifact, without a matching
-#                    rc-publication-settled artifact, has not landed.
+#                    rc-publication-settled artifact, has not landed. An
+#                    intent older than NPM_RC_INTENT_ABANDON_AFTER_SECONDS
+#                    (default 48 hours) whose version npm still does not show
+#                    is treated as abandoned, with a warning.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   rc-publication-marker <dir>
 #                    Write <dir>/version and <dir>/packages for that artifact,
@@ -762,6 +765,8 @@ NPM_RC_TAG_SETTLE_DELAY_SECONDS="${NPM_RC_TAG_SETTLE_DELAY_SECONDS:-10}"
 # Prints "wait", "settled" or "lagging <version>" for one packument document.
 # With "prior", this run has not published yet: only require rc at the highest
 # visible prerelease, so an earlier run whose write is still landing blocks it.
+# With "abandon", an earlier run's version that npm does not show prints
+# "absent" instead of "wait"; a visible one must settle as with "own".
 rc_tag_settle_decision() {
   jq -er --arg candidate "${VERSION}" --arg scope "${1:-own}" "${RC_KEY_JQ}"'
     # Any prerelease CI published can carry a delayed --tag rc write, whatever
@@ -783,6 +788,7 @@ rc_tag_settle_decision() {
         and ([(.versions // {} | keys[]) | select(test("-") and . != $candidate)] | length) > 0
       then "unknown"
       elif $scope == "own" and ($line | index($candidate)) == null then "wait"
+      elif $scope == "abandon" and ($line | index($candidate)) == null then "absent"
       elif ($line | length) == 0 then "settled"
       else ($line | max_by(rc_key)) as $highest
       | if $rc != "" and ($rc | rc_key) >= ($highest | rc_key) then "settled"
@@ -811,12 +817,16 @@ fetch_npm_abbreviated_packument() {
 # prior: before choosing any tag, refuse to publish while an earlier run's rc
 # write is still landing. A publisher that timed out in its own settle wait
 # releases the lock, so this check must not trust that it held (#4564).
+# abandon: like own for an earlier run's intent that is past its abandon age,
+# except that a package npm does not show $VERSION for counts as settled and
+# is listed in RC_ABANDONED_PACKAGES_FILE when that is set. A version that is
+# visible must still settle, and lagging or unreadable packages still fail.
 run_rc_tag_settle() {
   local scope="${1:-own}"
   require_env VERSION
   validate_npm_core_publish_suspended
   case "${scope}" in
-    own | prior) ;;
+    own | prior | abandon) ;;
     *)
       echo "::error::Unknown rc tag settle scope \"${scope}\"." >&2
       return 1
@@ -829,7 +839,7 @@ run_rc_tag_settle() {
   # A package that settles can lag again when a delayed write lands, so every
   # package stays under observation until two consecutive rounds find the
   # whole batch settled.
-  local -a names=() unsettled=()
+  local -a names=() unsettled=() absent=()
   local package_dir package_name round document decision target fetch_status settled_rounds=0
   if [[ -n "${RC_SETTLE_PACKAGES:-}" ]]; then
     # The package set an earlier run recorded, not today's package_dirs.
@@ -843,11 +853,16 @@ run_rc_tag_settle() {
   fi
   for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
     unsettled=()
+    absent=()
     for package_name in "${names[@]}"; do
       fetch_status=0
       document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
       if [[ "${fetch_status}" -eq 2 && "${scope}" == prior ]]; then
         # A package npm has never seen has no earlier rc write to wait for.
+        continue
+      fi
+      if [[ "${fetch_status}" -eq 2 && "${scope}" == abandon ]]; then
+        absent+=("${package_name}")
         continue
       fi
       if [[ "${fetch_status}" -eq 2 ]]; then
@@ -866,6 +881,13 @@ run_rc_tag_settle() {
       fi
       case "${decision}" in
         settled) ;;
+        absent)
+          if [[ "${scope}" != abandon ]]; then
+            echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
+            return 1
+          fi
+          absent+=("${package_name}")
+          ;;
         unknown)
           echo "::warning::npm shows no attestations for ${package_name}, so its CI-published RCs cannot be told apart; retrying (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
           unsettled+=("${package_name}")
@@ -888,6 +910,13 @@ run_rc_tag_settle() {
     if [[ "${#unsettled[@]}" -eq 0 ]]; then
       settled_rounds=$((settled_rounds + 1))
       if [[ "${settled_rounds}" -ge 2 ]]; then
+        if [[ "${scope}" == abandon && -n "${RC_ABANDONED_PACKAGES_FILE:-}" ]]; then
+          if [[ "${#absent[@]}" -gt 0 ]]; then
+            printf '%s\n' "${absent[@]}" > "${RC_ABANDONED_PACKAGES_FILE}"
+          else
+            : > "${RC_ABANDONED_PACKAGES_FILE}"
+          fi
+        fi
         echo "rc tags are settled for every published package (${scope})."
         return 0
       fi
@@ -918,8 +947,23 @@ run_rc_tag_settle() {
 # Refuse to publish until every such version is visible with rc at or above it.
 # To clear one, re-run that run's prerelease job, or delete its intent artifact
 # once you have checked that its version will never land.
+#
+# npm's publish-time scanning can hold an acknowledged version for hours before
+# showing it, and asks publishers to contact support only once 24 hours have
+# passed. An intent whose version never appears would block every later run
+# until the artifact expires. Once an intent is older than
+# NPM_RC_INTENT_ABANDON_AFTER_SECONDS, twice that 24-hour window, a package
+# whose version npm still does not show is treated as abandoned and no longer
+# blocks. Waiting out the window is deliberate: a held version that is
+# released lands with the rc tag, so abandoning it early would let rc move
+# backwards. Every
+# version of the intent that npm does show must still settle. If an abandoned
+# version lands later with the rc tag, rc is then behind the highest RC and the
+# prior check refuses to publish until rc is corrected, so a late write can
+# never pass unnoticed.
 RC_INTENT_ARTIFACT="rc-publication-intent"
 RC_SETTLED_ARTIFACT="rc-publication-settled"
+NPM_RC_INTENT_ABANDON_AFTER_SECONDS="${NPM_RC_INTENT_ABANDON_AFTER_SECONDS:-172800}"
 
 # Record the version and exact package set this run is about to publish, and
 # say through GITHUB_OUTPUT (record-intent) whether to upload it. A re-run
@@ -983,6 +1027,16 @@ run_rc_publication_marker() {
 run_rc_unsettled_check() {
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
   local intents settled artifact_id run_id intent_at workdir pending_version pending_packages settle_status
+  local now intent_epoch settle_scope abandoned
+  if ! [[ "${NPM_RC_INTENT_ABANDON_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::NPM_RC_INTENT_ABANDON_AFTER_SECONDS must be a positive whole number of seconds." >&2
+    return 1
+  fi
+  now="${NPM_RC_NOW_EPOCH_SECONDS:-$(date -u +%s)}"
+  if ! [[ "${now}" =~ ^[0-9]+$ ]]; then
+    echo "::error::Could not read the current time; refusing to publish ${VERSION}." >&2
+    return 1
+  fi
   if ! intents="$(gh api --paginate \
     "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id) \(.created_at)"')" ||
@@ -1020,13 +1074,30 @@ run_rc_unsettled_check() {
       echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
       return 1
     fi
+    # An unreadable creation time never makes an intent old enough to abandon.
+    if ! intent_epoch="$(jq -nr --arg at "${intent_at}" '$at | fromdateiso8601' 2>/dev/null)" ||
+      ! [[ "${intent_epoch}" =~ ^[0-9]+$ ]]; then
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} has no readable creation time; refusing to publish ${VERSION}." >&2
+      return 1
+    fi
+    settle_scope=own
+    if (( now - intent_epoch >= NPM_RC_INTENT_ABANDON_AFTER_SECONDS )); then
+      settle_scope=abandon
+    fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
     settle_status=0
     (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
-      run_rc_tag_settle own) || settle_status=$?
+      RC_ABANDONED_PACKAGES_FILE="${workdir}/${artifact_id}.abandoned" \
+      run_rc_tag_settle "${settle_scope}") || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
       echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
       return 1
+    fi
+    if [[ "${settle_scope}" == abandon ]]; then
+      abandoned="$(paste -sd ' ' "${workdir}/${artifact_id}.abandoned")"
+      if [[ -n "${abandoned}" ]]; then
+        echo "::warning::Run ${run_id} recorded ${pending_version} more than $((NPM_RC_INTENT_ABANDON_AFTER_SECONDS / 3600)) hours ago and npm still does not show it for: ${abandoned}. Treating that publication as abandoned. If it lands later, rc falls behind and publishing stops until rc is corrected."
+      fi
     fi
   done <<< "${intents}"
   echo "Every earlier RC publication has settled."
