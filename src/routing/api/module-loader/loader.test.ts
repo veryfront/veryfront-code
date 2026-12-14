@@ -16,6 +16,7 @@ import {
   bundledModuleScopeDiscriminator,
   bundlerForcesTypeScript,
   canDirectImportSpecifier,
+  clearTranspiledModuleSourcesForProject,
   compiledCommonJSDependencies,
   createNativeCommonJSPlugin,
   generateCompiledBinaryRequireShim,
@@ -1380,6 +1381,90 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         ...options,
         config: { security: { remoteHosts: [] } } as VeryfrontConfig,
       });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps one supplied import map's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      await fs.writeTextFile(join(projectDir, "one.ts"), `export const value = "one";`);
+      await fs.writeTextFile(join(projectDir, "two.ts"), `export const value = "two";`);
+      const modulePath = join(projectDir, "mapped-handler.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { value } from "mapped";\nexport const GET = () => new Response(value);`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-j" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const prepare = (target: string) =>
+        prepareHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: { resolve: { importMap: { imports: { mapped: target } } } } as VeryfrontConfig,
+        });
+
+      const first = await prepare("./one.ts");
+      const second = await prepare("./two.ts");
+
+      assertMatch(first.source, /"one"/);
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("drops a project's builds when the project is invalidated", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "invalidated-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepareAs = (projectId: string) =>
+        runWithRequestContext(
+          { projectSlug: `${projectId}-slug`, projectId, token: "test-token" },
+          () =>
+            prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined }),
+        );
+
+      await prepareAs("reuse-project-one");
+      await prepareAs("reuse-project-two");
+      const readsAfterBuilds = reads(modulePath);
+
+      clearTranspiledModuleSourcesForProject(["reuse-project-one", undefined]);
+      await prepareAs("reuse-project-two");
+      assertEquals(reads(modulePath), readsAfterBuilds);
+      await prepareAs("reuse-project-one");
+      assertEquals(reads(modulePath) > readsAfterBuilds, true);
+    });
+
+    it("does not keep a build that an invalidation overtook", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "overtaken-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-l" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const invalidating = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (basename(path) === basename(modulePath)) {
+              clearTranspiledModuleSourcesForProject(["another-project"]);
+            }
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+
+      await prepareHandlerModule({
+        projectDir,
+        modulePath,
+        adapter: invalidating,
+        config: undefined,
+      });
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
 
       assertEquals(reads(modulePath) > readsAfterFirst, true);
     });

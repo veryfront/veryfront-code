@@ -18,6 +18,7 @@ import {
 import { clearSnippetCacheForProject } from "#veryfront/rendering/snippet-renderer.ts";
 import { resetApiHandlerForProject } from "#veryfront/server/handlers/request/api/pages-api-handler.ts";
 import { clearSourceMissCache } from "#veryfront/modules/server/module-source-resolution-cache.ts";
+import { clearTranspiledModuleSourcesForProject } from "#veryfront/routing/api/module-loader/loader.ts";
 import { invalidateProjectMiddlewareCache } from "#veryfront/server/runtime-handler/project-middleware.ts";
 
 const logger = serverLogger.component("cache-invalidation");
@@ -121,6 +122,8 @@ export async function invalidateProjectCaches(
 
   logger.debug("Clearing snippet cache (per-project)", { projectSlug });
   clearSnippetCacheForProject(projectSlug);
+
+  clearTranspiledModuleSourcesForProject([projectId, projectSlug]);
 
   logger.debug("Clearing API route handler cache (per-project)", { projectSlug });
   try {

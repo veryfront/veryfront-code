@@ -2769,7 +2769,10 @@ registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
 export function __clearTranspiledModuleSourceCacheForTests(): void {
   transpiledModuleSources.clear();
   transpiledModuleSourceBuilds.clear();
+  transpiledModuleSourceGeneration += 1;
 }
+
+const REUSE_KEY_SEPARATOR = "\u0000";
 
 /** Length-framed, so no two part lists share an encoding. */
 function frameKeyParts(parts: readonly string[]): string {
@@ -2809,15 +2812,44 @@ async function transpiledModuleSourceKey(
   const fingerprint = await fs.getSourceSnapshotFingerprint();
   if (typeof identity !== "string" || identity === "") return undefined;
   if (typeof fingerprint !== "string" || fingerprint === "") return undefined;
-  return await computeCodeHash({
+  const digest = await computeCodeHash({
     code: frameKeyParts(["transpiled-module-source:v1", ...scope]),
     css: frameKeyParts([identity, fingerprint]),
     sourceMap: await bundledModuleScopeDiscriminator(),
   });
+  // The project stays readable outside the digest so an invalidation can
+  // find a project's builds. `scope[0]` is the project key.
+  return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
 }
 
 /** Builds in progress, so concurrent requests for one module share a build. */
-const transpiledModuleSourceBuilds = new Map<string, Promise<string>>();
+const transpiledModuleSourceBuilds = new Map<string, { readonly source: Promise<string> }>();
+/** Advanced by every invalidation, so a build that began before one is not kept. */
+let transpiledModuleSourceGeneration = 0;
+
+/**
+ * Drop a project's reusable builds. A build also reads things the snapshot
+ * fingerprint does not describe, and a project invalidation is how a change
+ * to one of those is announced.
+ */
+export function clearTranspiledModuleSourcesForProject(
+  projectIdentities: readonly (string | undefined)[],
+): void {
+  transpiledModuleSourceGeneration += 1;
+  const prefixes: string[] = [];
+  for (const identity of projectIdentities) {
+    if (identity) prefixes.push(`project:${identity}${REUSE_KEY_SEPARATOR}`);
+  }
+  if (prefixes.length === 0) return;
+  const stale: string[] = [];
+  for (const key of transpiledModuleSources.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
+  }
+  for (const key of stale) transpiledModuleSources.delete(key);
+  for (const key of [...transpiledModuleSourceBuilds.keys()]) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
+  }
+}
 
 async function reuseTranspiledModuleSource(
   adapter: RuntimeAdapter,
@@ -2832,22 +2864,29 @@ async function reuseTranspiledModuleSource(
   if (reused !== undefined) return reused;
 
   const building = transpiledModuleSourceBuilds.get(key);
-  if (building) return await building;
+  if (building) return await building.source;
 
-  const attempt = (async () => {
-    const source = await build();
-    // The source may have moved on while the build read it. Keep the build
-    // only if the snapshot it started from is still the current one.
-    if (await currentTranspiledModuleSourceKey(adapter, scope) === key) {
-      transpiledModuleSources.set(key, source);
-    }
-    return source;
-  })();
-  transpiledModuleSourceBuilds.set(key, attempt);
+  const generation = transpiledModuleSourceGeneration;
+  const entry = {
+    source: (async () => {
+      const source = await build();
+      // The source may have moved on while the build read it. Keep the build
+      // only if the snapshot it started from is still the current one and no
+      // invalidation arrived meanwhile.
+      if (
+        await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+        generation === transpiledModuleSourceGeneration
+      ) {
+        transpiledModuleSources.set(key, source);
+      }
+      return source;
+    })(),
+  };
+  transpiledModuleSourceBuilds.set(key, entry);
   try {
-    return await attempt;
+    return await entry.source;
   } finally {
-    if (transpiledModuleSourceBuilds.get(key) === attempt) {
+    if (transpiledModuleSourceBuilds.get(key) === entry) {
       transpiledModuleSourceBuilds.delete(key);
     }
   }
@@ -2869,19 +2908,26 @@ async function currentTranspiledModuleSourceKey(
 }
 
 /**
- * A supplied config is the caller's authority for which remote hosts a build
- * may fetch from, and it need not come from the source snapshot. A build made
- * under one allow-list must not serve a request that carries another.
+ * What a build reads from a supplied config: the remote hosts it may fetch
+ * from and the import mappings that take precedence over the project's own.
+ * A supplied config is the caller's authority and need not come from the
+ * source snapshot, so a build made under one must not serve a request that
+ * carries another.
  */
-function suppliedRemoteHostsKey(config: VeryfrontConfig | undefined): string {
+function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
   if (config === undefined) return "config:none";
   const remoteHosts = config.security?.remoteHosts;
-  if (!Array.isArray(remoteHosts)) return "config:default-hosts";
   const hosts: string[] = [];
-  for (let index = 0; index < remoteHosts.length; index += 1) {
-    hosts.push(String(remoteHosts[index]));
+  if (Array.isArray(remoteHosts)) {
+    for (let index = 0; index < remoteHosts.length; index += 1) {
+      hosts.push(String(remoteHosts[index]));
+    }
   }
-  return `config:hosts:${frameKeyParts(hosts)}`;
+  return frameKeyParts([
+    Array.isArray(remoteHosts) ? "hosts" : "default-hosts",
+    frameKeyParts(hosts),
+    JSON.stringify(config.resolve?.importMap ?? null),
+  ]);
 }
 
 /**
@@ -2903,7 +2949,7 @@ function buildTranspiledModuleSource(
       options.frameworkLinkage,
       options.inertComponentImports ? "data" : "route",
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
-      suppliedRemoteHostsKey(options.config),
+      suppliedConfigKey(options.config),
     ]
     : undefined;
   return reuseTranspiledModuleSource(
