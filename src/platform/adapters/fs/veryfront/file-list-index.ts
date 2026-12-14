@@ -125,18 +125,14 @@ export class FileListIndex {
   }
 
   /**
-   * Whether the index already built for this scope says the path is absent.
+   * Whether the index already built for this scope can answer from memory.
    *
-   * Reads only what an earlier `match` left in memory: it never waits for the
+   * Reads only what an earlier `match` left behind: it never waits for the
    * file list and never refreshes it. Anything short of a fresh index for the
    * same scope and source snapshot answers `false`, so the caller falls back
    * to its normal lookups.
    */
-  isKnownMissing(
-    normalizedPath: string,
-    cacheKey?: string,
-    contentContext?: ResolvedContentContext | null,
-  ): boolean {
+  isFreshFor(cacheKey?: string, contentContext?: ResolvedContentContext | null): boolean {
     if (!this.index || !this.pathSet || !this.indexFresh) return false;
     if (this.indexScopeKey !== (cacheKey ?? null)) return false;
     if (Date.now() - this.indexBuiltAt >= INDEX_STALENESS_LIMIT_MS) return false;
@@ -144,8 +140,25 @@ export class FileListIndex {
       this.indexSnapshotVersion === undefined ||
       this.indexSnapshotVersion !== this.getSnapshotVersion?.()
     ) return false;
-    if (this.isSourceInvalidated?.(contentContext)) return false;
-    return !this.pathSet.has(normalizedPath);
+    return !this.isSourceInvalidated?.(contentContext);
+  }
+
+  /** Whether the fresh index built for this scope says the path is absent. */
+  isKnownMissing(
+    normalizedPath: string,
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): boolean {
+    return this.isFreshFor(cacheKey, contentContext) && !this.pathSet!.has(normalizedPath);
+  }
+
+  /** Inline content the fresh index built for this scope holds for the path. */
+  getKnownContent(
+    normalizedPath: string,
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): string | undefined {
+    return this.isFreshFor(cacheKey, contentContext) ? this.index!.get(normalizedPath) : undefined;
   }
 
   async findFirstWithContent(

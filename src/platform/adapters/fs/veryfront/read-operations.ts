@@ -774,9 +774,10 @@ export class ReadOperations {
     const requestCached = this.getRequestScopedHit(normalizedPath, cacheKey, ctx);
     if (requestCached !== null) return requestCached;
 
-    // A release's files never change, so once its file list is indexed, a
-    // name the list cannot satisfy is absent for good. Answer that from memory
-    // instead of asking the persistent cache, which is a remote round trip.
+    // A release's files never change, so its indexed file list answers from
+    // memory what the persistent cache, a remote round trip, would answer: the
+    // content of a file it holds inline, and the absence of a name it cannot
+    // satisfy.
     //
     // The cache can hold content under a name the list lacks, because a read
     // that fell back to a sibling extension stores what it found under the
@@ -784,10 +785,49 @@ export class ReadOperations {
     // name such a fallback could have served it from is absent too: the
     // extension candidates of a name without a source extension, and the
     // sibling extensions of a name with one.
+    let fileListMatch: FileListMatchResult | undefined;
     if (
       isProduction && isPublished && currentReleaseId && !skipPersistentCaches &&
       apiPath === normalizedPath
     ) {
+      if (this.fileListIndex.isFreshFor(fileListCacheKey, effectiveContentContext)) {
+        const indexed = this.fileListIndex.getKnownContent(
+          normalizedPath,
+          fileListCacheKey,
+          effectiveContentContext,
+        );
+        if (
+          indexed !== undefined &&
+          !isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath)
+        ) {
+          logContentMetric("FILE_LIST_HIT", {
+            path: normalizedPath,
+            mode: effectiveContentContext?.sourceType ?? "unknown",
+            cacheKey,
+            isPreviewMode,
+          });
+          setRequestScopedFile(cacheKey, indexed);
+          return indexed;
+        }
+      } else {
+        // Neither memory answer rebuilds the index, and a persistent cache hit
+        // returns before the file list is read. So build or renew it here, or
+        // every read keeps going back to the persistent cache.
+        fileListMatch = await this.getFileListCacheHit(
+          normalizedPath,
+          cacheKeyPrefix,
+          cacheKey,
+          isProduction,
+          skipPersistentCaches,
+          isPreviewMode,
+          effectiveContentContext,
+          fileListCacheKey,
+        );
+        if (fileListMatch.status === "hit" && fileListMatch.content !== undefined) {
+          return fileListMatch.content;
+        }
+      }
+
       const candidates = [normalizedPath];
       if (!optional) {
         const split = hasKnownExt && !requiresExactPublishedPath(apiPath)
@@ -817,7 +857,7 @@ export class ReadOperations {
     );
     if (persistentCached !== null) return persistentCached;
 
-    const fileListMatch = await this.getFileListCacheHit(
+    fileListMatch ??= await this.getFileListCacheHit(
       normalizedPath,
       cacheKeyPrefix,
       cacheKey,

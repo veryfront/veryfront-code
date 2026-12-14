@@ -913,10 +913,10 @@ describe("ReadOperations", () => {
           () => readOps.readTextFile(path),
         );
 
-      // The first read builds the file list index.
+      // The first read builds the file list index, which already answers it.
       await assertRejects(() => read("veryfront.config.ts"), Error, "404 Not Found");
       const lookupsAfterIndexBuilt = lookups.length;
-      assertEquals(lookupsAfterIndexBuilt, 1);
+      assertEquals(lookupsAfterIndexBuilt, 0);
 
       for (const path of ["veryfront.config.ts", "veryfront.config.mjs", "deno.json", "lib/util"]) {
         await assertRejects(() => read(path), Error, "404 Not Found");
@@ -924,6 +924,169 @@ describe("ReadOperations", () => {
 
       assertEquals(lookups.length, lookupsAfterIndexBuilt);
       assertEquals(apiFetchCount, 0);
+    });
+
+    it("serves consecutive requests for a release from the file list without a persistent cache lookup", async () => {
+      // The persistent cache is remote on a hosted runtime: one round trip per
+      // lookup. A release's listing already holds these files in memory.
+      for (
+        const context of [
+          { sourceType: "release" as const, projectSlug: "test", releaseId: "rel-warm" },
+          {
+            sourceType: "environment" as const,
+            projectSlug: "test",
+            releaseId: "rel-warm",
+            environmentName: "staging",
+          },
+        ]
+      ) {
+        const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100 });
+        const lookups: string[] = [];
+        const writes: string[] = [];
+        const getAsync = cache.getAsync.bind(cache);
+        cache.getAsync = ((key: string) => {
+          lookups.push(key);
+          return getAsync(key);
+        }) as typeof cache.getAsync;
+        const set = cache.set.bind(cache);
+        cache.set = ((key: string, value: unknown) => {
+          writes.push(key);
+          return set(key, value);
+        }) as typeof cache.set;
+        let apiFetchCount = 0;
+        let listReads = 0;
+        const readOps = new ReadOperations(
+          createMockClient({
+            getPublishedFileContent: () => {
+              apiFetchCount++;
+              return Promise.resolve("published API content");
+            },
+          }),
+          cache,
+          new PathNormalizer(),
+          {
+            ...createReleaseContext("rel-warm"),
+            getContentContext: () => context,
+          },
+          (path: string) => path,
+          () => {
+            listReads++;
+            return Promise.resolve([
+              { path: "veryfront.config.ts", content: "export default {};" },
+              { path: "public/index.html", content: "<h1>home</h1>" },
+            ]);
+          },
+          () => 1,
+        );
+        readOps.setFileListReadyPromise(Promise.resolve());
+        // One call per read, as each hosted request phase enters its own scope.
+        const read = (path: string) =>
+          runWithRequestContext(
+            {
+              projectSlug: "test",
+              token: "token-1",
+              productionMode: true,
+              releaseId: "rel-warm",
+              environmentName: context.sourceType === "environment" ? "staging" : null,
+            },
+            () => readOps.readTextFile(path),
+          );
+        const serveRequest = async () => {
+          await assertRejects(() => read("veryfront.config.js"), Error, "404 Not Found");
+          assertEquals(await read("veryfront.config.ts"), "export default {};");
+          assertEquals(await read("public/index.html"), "<h1>home</h1>");
+        };
+
+        await serveRequest();
+        const lookupsAfterFirstRequest = lookups.length;
+        const writesAfterFirstRequest = writes.length;
+        const listReadsAfterFirstRequest = listReads;
+
+        await serveRequest();
+        await serveRequest();
+
+        assertEquals(lookups.length, lookupsAfterFirstRequest, context.sourceType);
+        assertEquals(writes.length, writesAfterFirstRequest, context.sourceType);
+        assertEquals(listReads, listReadsAfterFirstRequest, context.sourceType);
+        assertEquals(apiFetchCount, 0);
+      }
+    });
+
+    it("renews a lapsed release index from the file list, not the persistent cache", async () => {
+      const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100 });
+      const lookups: string[] = [];
+      const getAsync = cache.getAsync.bind(cache);
+      cache.getAsync = ((key: string) => {
+        lookups.push(key);
+        return getAsync(key);
+      }) as typeof cache.getAsync;
+      let listReads = 0;
+      const readOps = new ReadOperations(
+        createMockClient(),
+        cache,
+        new PathNormalizer(),
+        createReleaseContext("rel-lapsed"),
+        (path: string) => path,
+        () => {
+          listReads++;
+          return Promise.resolve([{ path: "public/index.html", content: "<h1>home</h1>" }]);
+        },
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = () =>
+        runWithRequestContext(
+          { projectSlug: "test", token: "token-1", productionMode: true, releaseId: "rel-lapsed" },
+          () => readOps.readTextFile("public/index.html"),
+        );
+      const originalNow = Date.now;
+      let now = originalNow();
+      Date.now = () => now;
+      try {
+        assertEquals(await read(), "<h1>home</h1>");
+        assertEquals(listReads, 1);
+
+        // Past the index staleness limit a persistent cache hit must not
+        // become the permanent answer: that hit never rebuilds the index.
+        now += 5 * 60 * 1000 + 1;
+        assertEquals(await read(), "<h1>home</h1>");
+        assertEquals(await read(), "<h1>home</h1>");
+
+        assertEquals(listReads, 2);
+        assertEquals(lookups, []);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    it("answers each request authority from its own release file list", async () => {
+      const listKeys: Array<string | undefined> = [];
+      const readOps = new ReadOperations(
+        createMockClient(),
+        new FileCache({ enabled: true, ttl: 60000, maxSize: 100 }),
+        new PathNormalizer(),
+        createReleaseContext("rel-authority"),
+        (path: string) => path,
+        (cacheKey) => {
+          listKeys.push(cacheKey);
+          return Promise.resolve([{ path: "app/page.tsx", content: `listing ${listKeys.length}` }]);
+        },
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = (token: string) =>
+        runWithRequestContext(
+          { projectSlug: "test", token, productionMode: true, releaseId: "rel-authority" },
+          () => readOps.readTextFile("app/page.tsx"),
+        );
+
+      assertEquals(await read("token-1"), "listing 1");
+      assertEquals(await read("token-1"), "listing 1");
+      // Another credential is another scope: it reads its own listing instead
+      // of the content indexed for the first one.
+      assertEquals(await read("token-2"), "listing 2");
+      assertEquals(listKeys.length, 2);
+      assertEquals(listKeys[0] === listKeys[1], false);
     });
 
     it("still serves content cached under a name whose sibling the release holds", async () => {
