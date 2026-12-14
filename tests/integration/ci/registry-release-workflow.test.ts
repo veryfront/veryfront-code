@@ -2405,15 +2405,12 @@ fi
       asRecord(payloadStep.env, "dispatch payload environment"),
       {
         VERSION: "${{ steps.version.outputs.version }}",
-        NPM_CORE_PUBLISH_SUSPENDED: "${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}",
       },
     );
-    for (
-      const [suspended, expected] of [
-        ["false", '{"version":"0.1.2-rc.200"}'],
-        ["true", '{"version":"0.1.2-rc.200","npm_core_available":false}'],
-      ]
-    ) {
+    // Whether or not npm core publication is suspended, receivers take the
+    // core from the GitHub release, never from npm.
+    const expected = '{"version":"0.1.2-rc.200","npm_core_available":false}';
+    for (const suspended of ["false", "true"]) {
       await withTempDir(async (stateDir) => {
         const outputFile = `${stateDir}/github-output`;
         const output = await new Deno.Command("bash", {
@@ -2437,7 +2434,7 @@ fi
     );
     assertStringIncludes(
       String(payloadStep.run),
-      "'{version: $version}'",
+      "'{version: $version, npm_core_available: false}'",
       "dispatch payload must be constructed as JSON by jq",
     );
     assert(
