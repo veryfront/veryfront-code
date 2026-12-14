@@ -1,5 +1,11 @@
 import { resolveRuntimeModel } from "#veryfront/agent/runtime/model-resolution.ts";
 import {
+  createModelRuntimeResolverAbortGuard,
+  resolveAgentModelTransport,
+} from "#veryfront/agent/runtime/model-transport.ts";
+import { createProjectRunInferenceModelResolver } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
+import type { AgentConfig } from "#veryfront/agent/types.ts";
+import {
   loadVeryfrontCloudModelCatalog,
   type ModelRuntime,
   resolveModel,
@@ -100,6 +106,44 @@ async function resolveJudgeModel(
   await loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS, signal });
   signal?.throwIfAborted();
   return resolveModel(resolveRuntimeModel(model ?? DEFAULT_JUDGE_MODEL));
+}
+
+/**
+ * Run one judge model call with the model the judge is configured for.
+ *
+ * Inside a project-run execution (a hosted eval), a model id resolves exactly
+ * as an agent's does there: through the run's inference credential, with the
+ * served catalog that credential sees. The run's ambient API credential is not
+ * an inference credential, and Veryfront Cloud refuses it. The resolver is
+ * single-call authority, so it is revoked when the call ends or is cancelled.
+ * A model runtime the eval author passed is called as given.
+ */
+async function withJudgeModel<T>(
+  model: string | ModelRuntime | undefined,
+  signal: AbortSignal | undefined,
+  call: (model: ModelRuntime) => PromiseLike<T>,
+): Promise<T> {
+  const projectRunResolver = model && typeof model === "object"
+    ? undefined
+    : createProjectRunInferenceModelResolver();
+  if (!projectRunResolver) return await call(await resolveJudgeModel(model, signal));
+
+  const guard = createModelRuntimeResolverAbortGuard(projectRunResolver, signal);
+  try {
+    signal?.throwIfAborted();
+    const transport = await resolveAgentModelTransport({
+      agentId: "eval-judge",
+      config: { model: model ?? DEFAULT_JUDGE_MODEL } as AgentConfig,
+      context: undefined,
+      modelOverride: undefined,
+      mode: "generate",
+      resolveModelRuntime: projectRunResolver,
+    });
+    signal?.throwIfAborted();
+    return await call(transport.languageModel);
+  } finally {
+    guard.dispose();
+  }
 }
 
 function truncate(value: string, maxChars: number): string {
@@ -383,24 +427,24 @@ function createLlmRubricJudge(
 
   return async (input) => {
     try {
-      const model = await resolveJudgeModel(options.model, input.signal);
-      const response = await generateText({
-        model,
-        messages: [
-          {
-            role: "system",
-            content: buildRubricSystemPrompt(threshold, framing),
-          },
-          {
-            role: "user",
-            content: buildRubricDataPrompt(input, framing),
-          },
-        ],
-        maxOutputTokens,
-        temperature: options.temperature ?? 0,
-        ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
-        ...(input.signal ? { abortSignal: input.signal } : {}),
-      });
+      const response = await withJudgeModel(options.model, input.signal, (model) =>
+        generateText({
+          model,
+          messages: [
+            {
+              role: "system",
+              content: buildRubricSystemPrompt(threshold, framing),
+            },
+            {
+              role: "user",
+              content: buildRubricDataPrompt(input, framing),
+            },
+          ],
+          maxOutputTokens,
+          temperature: options.temperature ?? 0,
+          ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
+          ...(input.signal ? { abortSignal: input.signal } : {}),
+        }));
 
       return parseJudgeResponse(response.text, threshold);
     } catch (error) {
@@ -448,20 +492,24 @@ function createLlmGroundednessJudge(
 
   return async (input) => {
     try {
-      const model = await resolveJudgeModel(validatedOptions.model, input.signal);
-      const response = await generateText({
-        model,
-        messages: [{
-          role: "user",
-          content: buildGroundednessPrompt(input, { threshold, maxEvidenceChars }),
-        }],
-        maxOutputTokens,
-        temperature: validatedOptions.temperature ?? 0,
-        ...(validatedOptions.providerOptions
-          ? { providerOptions: validatedOptions.providerOptions }
-          : {}),
-        ...(input.signal ? { abortSignal: input.signal } : {}),
-      });
+      const response = await withJudgeModel(
+        validatedOptions.model,
+        input.signal,
+        (model) =>
+          generateText({
+            model,
+            messages: [{
+              role: "user",
+              content: buildGroundednessPrompt(input, { threshold, maxEvidenceChars }),
+            }],
+            maxOutputTokens,
+            temperature: validatedOptions.temperature ?? 0,
+            ...(validatedOptions.providerOptions
+              ? { providerOptions: validatedOptions.providerOptions }
+              : {}),
+            ...(input.signal ? { abortSignal: input.signal } : {}),
+          }),
+      );
 
       return parseJudgeResponse(response.text, threshold);
     } catch (error) {
