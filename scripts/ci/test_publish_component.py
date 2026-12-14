@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import gzip
 from copy import deepcopy
 import hashlib
 import importlib.util
@@ -20,31 +21,60 @@ publisher=importlib.util.module_from_spec(spec);spec.loader.exec_module(publishe
 VERSION='0.1.1278'
 SOURCE='b'*40
 ENV={'GITHUB_ACTIONS':'true','GITHUB_REPOSITORY':'veryfront/veryfront-code','GITHUB_REF':'refs/heads/main',
-     'GITHUB_EVENT_NAME':'push','GITHUB_SHA':'a'*40,'GITHUB_RUN_ID':'101','GITHUB_RUN_ATTEMPT':'1',
-     'NPM_CORE_PUBLISH_SUSPENDED':'false'}
-SUSPENDED={**ENV,'NPM_CORE_PUBLISH_SUSPENDED':'true'}
+     'GITHUB_EVENT_NAME':'push','GITHUB_SHA':'a'*40,'GITHUB_RUN_ID':'101','GITHUB_RUN_ATTEMPT':'1'}
+
+def tarball(manifest,extra=()):
+    # Byte-identical for equal input, so every Facts instance serves the same assets.
+    output=io.BytesIO()
+    with gzip.GzipFile(fileobj=output,mode='wb',mtime=0) as compressed,tarfile.open(fileobj=compressed,mode='w') as archive:
+        for name,content in [('package/package.json',json.dumps(manifest).encode()),*extra]:
+            member=tarfile.TarInfo(name);member.size=len(content)
+            archive.addfile(member,io.BytesIO(content))
+    return output.getvalue()
 
 class Facts:
+    """A public release carrying the native binaries and the core package assets.
+    npm is never read: any registry request fails the test."""
     def __init__(self):
         self.calls=[]
-        self.package={'name':'veryfront','version':VERSION,'gitHead':SOURCE,
-          'repository':{'url':'git+https://github.com/veryfront/veryfront-code.git'},
-          'dist':{'integrity':'sha512-'+base64.b64encode(b'p'*64).decode()}}
         self.release={'id':501,'tag_name':'v'+VERSION,'draft':False,'assets':[]}
         for index,name in enumerate(['veryfront-linux-x64','veryfront-proxy-linux-x64','veryfront-linux-arm64','veryfront-proxy-linux-arm64'],1):
             self.release['assets'].append({'id':600+index,'name':name,'digest':'sha256:'+str(index)*64,'size':1000+index})
         self.ancestry={'status':'ahead','base_commit':{'sha':SOURCE}}
+        self.manifest={'name':'veryfront','version':VERSION,'gitHead':SOURCE,
+                       'repository':{'type':'git','url':'git+https://github.com/veryfront/veryfront-code.git'}}
+        self.provenance={'schema_version':1,'package':{'name':'veryfront','version':VERSION,'integrity':None},
+                         'git_head':SOURCE,'repository':'https://github.com/veryfront/veryfront-code'}
+        self.extra=()
+        self.downloads=[]
+        self.built=False
+    def build(self):
+        self.built=True
+        self.tgz=tarball(self.manifest,self.extra)
+        if self.provenance['package']['integrity'] is None:
+            self.provenance['package']['integrity']='sha512-'+base64.b64encode(hashlib.sha512(self.tgz).digest()).decode()
+        self.record=json.dumps(self.provenance).encode()
+        self.blobs={701:self.tgz,702:self.record}
+        self.release['assets']+=[
+            {'id':701,'name':'veryfront-'+VERSION+'.tgz','size':len(self.tgz),'digest':'sha256:'+hashlib.sha256(self.tgz).hexdigest()},
+            {'id':702,'name':'veryfront-'+VERSION+'.npm-provenance.json','size':len(self.record),
+             'digest':'sha256:'+hashlib.sha256(self.record).hexdigest()}]
+        return self
     def public(self,path):
         self.calls.append(path)
-        if path=='https://registry.npmjs.org/veryfront/'+VERSION:return deepcopy(self.package)
+        assert not path.startswith('https://registry.npmjs.org/'),'the witness must not read npm'
         assert path=='https://api.github.com/repos/veryfront/veryfront/releases/tags/v'+VERSION
+        if not self.built:self.build()
         return deepcopy(self.release)
     def source(self,path):
         self.calls.append(path)
         if '/commits/' in path:return {'sha':SOURCE}
         assert path=='repos/veryfront/veryfront-code/compare/'+SOURCE+'...'+ENV['GITHUB_SHA']
         return deepcopy(self.ancestry)
-    def witness(self,env=None):return publisher.witness(VERSION,env or ENV,self.public,self.source)
+    def asset(self,asset_id,size):
+        self.downloads.append(asset_id)
+        return self.blobs[asset_id]
+    def witness(self,env=None):return publisher.witness(VERSION,env or ENV,self.public,self.source,self.asset)
 
 class CodeWitnessTests(unittest.TestCase):
     def test_existing_release_facts_are_separate_from_the_witnessing_program(self):
@@ -65,10 +95,13 @@ class CodeWitnessTests(unittest.TestCase):
             facts=Facts()
             with self.subTest(key=key),self.assertRaises(ValueError):facts.witness({**ENV,key:value})
             self.assertEqual(facts.calls,[])
-    def test_package_version_integrity_or_source_substitution_is_refused(self):
-        for key,value in [('version','0.1.1279'),('gitHead','main'),('dist',{'integrity':'unchecked'})]:
-            facts=Facts();facts.package[key]=value
-            with self.subTest(key=key),self.assertRaises(ValueError):facts.witness()
+    def test_npm_is_never_read_whatever_the_core_publication_mode(self):
+        for mode in (None,'false','true'):
+            facts=Facts();env={**ENV}
+            if mode is not None:env['NPM_CORE_PUBLISH_ENV']=mode
+            with self.subTest(mode=mode):
+                self.assertEqual(facts.witness(env)['release']['package_asset']['asset_id'],701)
+                self.assertFalse(any('registry.npmjs.org' in call for call in facts.calls))
     def test_missing_duplicate_or_unhashed_native_binary_is_refused(self):
         for mode in ['missing','duplicate','digest']:
             facts=Facts()
@@ -81,49 +114,9 @@ class CodeWitnessTests(unittest.TestCase):
             facts=Facts();facts.release[key]=value
             with self.subTest(key=key),self.assertRaises(ValueError):facts.witness()
 
-def tarball(manifest,extra=()):
-    output=io.BytesIO()
-    with tarfile.open(fileobj=output,mode='w:gz') as archive:
-        for name,content in [('package/package.json',json.dumps(manifest).encode()),*extra]:
-            member=tarfile.TarInfo(name);member.size=len(content)
-            archive.addfile(member,io.BytesIO(content))
-    return output.getvalue()
-
-class SuspendedFacts(Facts):
-    """The core package exists only as release assets; the registry has no record."""
-    def __init__(self):
-        super().__init__()
-        self.manifest={'name':'veryfront','version':VERSION,'gitHead':SOURCE,
-                       'repository':{'type':'git','url':'git+https://github.com/veryfront/veryfront-code.git'}}
-        self.provenance={'schema_version':1,'package':{'name':'veryfront','version':VERSION,'integrity':None},
-                         'git_head':SOURCE,'repository':'https://github.com/veryfront/veryfront-code'}
-        self.extra=()
-        self.downloads=[]
-    def build(self):
-        self.tgz=tarball(self.manifest,self.extra)
-        if self.provenance['package']['integrity'] is None:
-            self.provenance['package']['integrity']='sha512-'+base64.b64encode(hashlib.sha512(self.tgz).digest()).decode()
-        self.record=json.dumps(self.provenance).encode()
-        self.blobs={701:self.tgz,702:self.record}
-        self.release['assets']+=[
-            {'id':701,'name':'veryfront-'+VERSION+'.tgz','size':len(self.tgz),'digest':'sha256:'+hashlib.sha256(self.tgz).hexdigest()},
-            {'id':702,'name':'veryfront-'+VERSION+'.npm-provenance.json','size':len(self.record),
-             'digest':'sha256:'+hashlib.sha256(self.record).hexdigest()}]
-        return self
-    def public(self,path):
-        if path.startswith('https://registry.npmjs.org/'):
-            self.calls.append(path)
-            raise HTTPError(path,404,'Not Found',{},None)
-        return super().public(path)
-    def asset(self,asset_id,size):
-        self.downloads.append(asset_id)
-        return self.blobs[asset_id]
-    def witness(self,env=None):
-        return publisher.witness(VERSION,env or SUSPENDED,self.public,self.source,self.asset)
-
-class SuspendedCoreWitnessTests(unittest.TestCase):
+class CorePackageWitnessTests(unittest.TestCase):
     def test_release_provenance_and_tarball_supply_the_package_facts(self):
-        facts=SuspendedFacts().build();result=facts.witness()
+        facts=Facts().build();result=facts.witness()
         self.assertEqual(result['release']['package_source_revision'],SOURCE)
         self.assertEqual(result['release']['package'],
                          {'name':'veryfront','version':VERSION,'integrity':facts.provenance['package']['integrity']})
@@ -135,25 +128,13 @@ class SuspendedCoreWitnessTests(unittest.TestCase):
         self.assertFalse(any('registry.npmjs.org' in call for call in facts.calls))
         self.assertIn('repos/veryfront/veryfront-code/compare/'+SOURCE+'...'+ENV['GITHUB_SHA'],facts.calls)
 
-    def test_registry_receipt_is_unchanged_when_not_suspended(self):
-        result=Facts().witness()
-        self.assertEqual(set(result['release']),{'repository','release_id','version','package_source_revision','package','binaries'})
-
-    def test_missing_or_unknown_mode_is_refused_before_any_read(self):
-        for value in [None,'','yes','True']:
-            facts=SuspendedFacts().build();env={**SUSPENDED}
-            if value is None:del env['NPM_CORE_PUBLISH_SUSPENDED']
-            else:env['NPM_CORE_PUBLISH_SUSPENDED']=value
-            with self.subTest(value=value),self.assertRaises(ValueError):facts.witness(env)
-            self.assertEqual(facts.calls,[])
-
     def test_tarball_that_differs_from_provenance_or_release_digest_is_refused(self):
         def wrong_integrity(f):f.provenance['package']['integrity']='sha512-'+base64.b64encode(b'q'*64).decode()
         def wrong_digest(f):f.release['assets'][-2]['digest']='sha256:'+'0'*64
         def swapped_bytes(f):f.blobs[701]=f.tgz[:-1]+bytes([f.tgz[-1]^1])
         def short_read(f):f.blobs[701]=f.tgz[:-1]
         for mutate in (wrong_integrity,wrong_digest,swapped_bytes,short_read):
-            facts=SuspendedFacts()
+            facts=Facts()
             if mutate is wrong_integrity:mutate(facts)
             facts.build()
             if mutate is not wrong_integrity:mutate(facts)
@@ -162,20 +143,20 @@ class SuspendedCoreWitnessTests(unittest.TestCase):
     def test_provenance_that_names_another_package_or_source_is_refused(self):
         for key,value in [('git_head','main'),('repository','https://github.com/foreign/veryfront-code'),
                           ('schema_version',2),('extra',True),('package',{'name':'veryfront','version':'0.1.1279','integrity':None})]:
-            facts=SuspendedFacts();facts.provenance[key]=value;facts.build()
+            facts=Facts();facts.provenance[key]=value;facts.build()
             with self.subTest(key=key),self.assertRaises(ValueError):facts.witness()
 
     def test_packaged_manifest_must_match_provenance(self):
         for key,value in [('gitHead','c'*40),('version','0.1.1279'),('name','other'),
                           ('repository',{'url':'git+https://github.com/foreign/veryfront-code.git'})]:
-            facts=SuspendedFacts();facts.manifest[key]=value;facts.build()
+            facts=Facts();facts.manifest[key]=value;facts.build()
             with self.subTest(key=key),self.assertRaises(ValueError):facts.witness()
-        facts=SuspendedFacts();facts.extra=[('package/package.json',json.dumps(facts.manifest).encode())];facts.build()
+        facts=Facts();facts.extra=[('package/package.json',json.dumps(facts.manifest).encode())];facts.build()
         with self.assertRaises(ValueError):facts.witness()
 
     def test_missing_or_duplicate_package_assets_are_refused(self):
         for mode in ['tarball','provenance','duplicate']:
-            facts=SuspendedFacts().build()
+            facts=Facts().build()
             if mode=='tarball':facts.release['assets'].pop(-2)
             elif mode=='provenance':facts.release['assets'].pop()
             else:facts.release['assets'].append(deepcopy(facts.release['assets'][-1]))
@@ -183,18 +164,18 @@ class SuspendedCoreWitnessTests(unittest.TestCase):
             self.assertEqual(facts.downloads,[])
 
     def test_ancestry_check_still_binds_the_provenance_source(self):
-        facts=SuspendedFacts().build();facts.ancestry={'status':'diverged','base_commit':{'sha':SOURCE}}
+        facts=Facts().build();facts.ancestry={'status':'diverged','base_commit':{'sha':SOURCE}}
         with self.assertRaises(ValueError):facts.witness()
 
-    def test_waits_for_the_release_in_suspended_mode(self):
-        facts=SuspendedFacts().build();attempts=[];elapsed=[0]
+    def test_waits_for_the_release_before_reading_its_package(self):
+        facts=Facts().build();attempts=[];elapsed=[0]
         def public(url):
             if '/releases/tags/' in url:
                 attempts.append(url)
                 if len(attempts)<2:raise HTTPError(url,404,'Not Found',{},None)
             return facts.public(url)
         def sleep(seconds):elapsed[0]+=seconds
-        result=publisher.witness_when_ready(VERSION,SUSPENDED,public,facts.source,
+        result=publisher.witness_when_ready(VERSION,ENV,public,facts.source,
             clock=lambda:elapsed[0],sleep=sleep,read_asset=facts.asset)
         self.assertEqual(len(attempts),2)
         self.assertEqual(result['release']['package_asset']['asset_id'],701)
@@ -275,7 +256,7 @@ class ReleaseReadinessTests(unittest.TestCase):
             return facts.public(url)
         def sleep(seconds):elapsed[0]+=seconds
         result=publisher.witness_when_ready(VERSION,ENV,public,facts.source,
-            clock=lambda:elapsed[0],sleep=sleep)
+            clock=lambda:elapsed[0],sleep=sleep,read_asset=facts.asset)
         self.assertEqual(elapsed[0],60)
         self.assertEqual(len(attempts),3)
         self.assertEqual(result['release']['package_source_revision'],SOURCE)
@@ -290,7 +271,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         def sleep(seconds):elapsed[0]+=seconds
         with self.assertRaises(TimeoutError):
             publisher.witness_when_ready(VERSION,ENV,public,Facts().source,
-                clock=lambda:elapsed[0],sleep=sleep)
+                clock=lambda:elapsed[0],sleep=sleep,read_asset=Facts().build().asset)
         self.assertEqual(elapsed[0],900)
         self.assertEqual(len(attempts),30)
 
@@ -300,7 +281,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         def public(url):raise HTTPError(url,404,'Not Found',{},None)
         def sleep(seconds):elapsed[0]+=seconds
         with self.assertRaises(publisher.Unpublished) as caught:
-            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep)
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,read_asset=Facts().build().asset)
         self.assertEqual(publisher.refusal_line(VERSION,caught.exception),
                          'stable '+VERSION+' not published; dispatch CI/CD on main')
 
@@ -323,10 +304,10 @@ class ReleaseReadinessTests(unittest.TestCase):
         for status in (401,403,429):
             def public(url):raise HTTPError(url,status,'Refused',{},None)
             with self.subTest(status=status),self.assertRaises(HTTPError):
-                publisher.witness_when_ready(VERSION,ENV,public,Facts().source,sleep=no_sleep)
+                publisher.witness_when_ready(VERSION,ENV,public,Facts().source,sleep=no_sleep,read_asset=Facts().build().asset)
         facts=Facts();facts.release['assets'][0]['digest']=None
         with self.assertRaises(ValueError):
-            publisher.witness_when_ready(VERSION,ENV,facts.public,facts.source,sleep=no_sleep)
+            publisher.witness_when_ready(VERSION,ENV,facts.public,facts.source,sleep=no_sleep,read_asset=facts.asset)
 
     def test_transient_server_and_transport_failures_are_retried(self):
         failures={'server':lambda url:HTTPError(url,502,'Bad Gateway',{},None),
@@ -342,7 +323,7 @@ class ReleaseReadinessTests(unittest.TestCase):
             def sleep(seconds):elapsed[0]+=seconds
             with self.subTest(failure=name),contextlib.redirect_stderr(log):
                 result=publisher.witness_when_ready(VERSION,ENV,public,facts.source,
-                    clock=lambda:elapsed[0],sleep=sleep)
+                    clock=lambda:elapsed[0],sleep=sleep,read_asset=facts.asset)
                 self.assertEqual(result['release']['package_source_revision'],SOURCE)
                 self.assertEqual(elapsed[0],5)
                 self.assertIn('Retrying after a transient read failure',log.getvalue())
@@ -355,7 +336,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         def sleep(seconds):elapsed[0]+=seconds
         with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(HTTPError):
             publisher.witness_when_ready(VERSION,ENV,public,Facts().source,
-                clock=lambda:elapsed[0],sleep=sleep)
+                clock=lambda:elapsed[0],sleep=sleep,read_asset=Facts().build().asset)
         self.assertEqual(len(attempts),5)
         self.assertEqual(elapsed[0],75)
 
@@ -368,7 +349,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         def sleep(seconds):elapsed[0]+=seconds
         with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(HTTPError):
             publisher.witness_when_ready(VERSION,ENV,public,Facts().source,
-                clock=lambda:elapsed[0],sleep=sleep)
+                clock=lambda:elapsed[0],sleep=sleep,read_asset=Facts().build().asset)
         self.assertEqual(elapsed[0],900)
         # 29 waits, then retries at 870, 875 and 885 s. The sleep that reaches
         # the deadline is not followed by another attempt.
@@ -391,7 +372,7 @@ class ReleaseReadinessTests(unittest.TestCase):
             publisher.subprocess.run=run
             try:
                 with self.subTest(failure=name),contextlib.redirect_stderr(log):
-                    result=publisher.witness_when_ready(VERSION,ENV,facts.public,clock=lambda:elapsed[0],sleep=sleep)
+                    result=publisher.witness_when_ready(VERSION,ENV,facts.public,clock=lambda:elapsed[0],sleep=sleep,read_asset=facts.asset)
                     self.assertEqual(result['release']['package_source_revision'],SOURCE)
                     self.assertEqual(elapsed[0],5)
                     self.assertIn('Retrying after a transient read failure (source read commit',log.getvalue())
@@ -412,7 +393,7 @@ class ReleaseReadinessTests(unittest.TestCase):
         publisher.subprocess.run=run
         try:
             with contextlib.redirect_stderr(io.StringIO()):
-                publisher.witness_when_ready(VERSION,ENV,public,clock=lambda:elapsed[0],sleep=sleep)
+                publisher.witness_when_ready(VERSION,ENV,public,clock=lambda:elapsed[0],sleep=sleep,read_asset=facts.asset)
         finally:
             publisher.subprocess.run=original
         self.assertEqual(elapsed[0],870)
@@ -428,7 +409,7 @@ class ReleaseReadinessTests(unittest.TestCase):
             publisher.subprocess.run=run
             try:
                 with self.subTest(stderr=stderr),self.assertRaises(ValueError) as refused:
-                    publisher.witness_when_ready(VERSION,ENV,Facts().public,sleep=no_sleep)
+                    publisher.witness_when_ready(VERSION,ENV,Facts().public,sleep=no_sleep,read_asset=Facts().build().asset)
                 self.assertEqual(publisher.refusal_reason(refused.exception),'failed check: source read commit')
             finally:
                 publisher.subprocess.run=original
@@ -440,17 +421,17 @@ class RefusalReportTests(unittest.TestCase):
         raise AssertionError('The witness must refuse these facts')
 
     def test_refusal_names_the_failed_check(self):
-        def git_head(f):f.package['gitHead']='main'
+        def git_head(f):f.provenance['git_head']='main'
         def ancestry(f):f.ancestry={'status':'diverged','base_commit':{'sha':SOURCE}}
         def digest(f):f.release['assets'][0]['digest']=None
         def draft(f):f.release['draft']=True
-        for mutate,expected in [(git_head,'package gitHead and integrity format'),
+        for mutate,expected in [(git_head,'provenance gitHead and integrity format'),
                                 (ancestry,'package gitHead is an ancestor of the CI commit'),
                                 (digest,'release asset veryfront-linux-x64 id, size and digest'),
                                 (draft,'release record identity')]:
             facts=Facts();mutate(facts)
             with self.subTest(case=mutate.__name__):self.assertEqual(self.reason(facts),'failed check: '+expected)
-        facts=SuspendedFacts().build();facts.blobs[701]=facts.tgz[:-1]+bytes([facts.tgz[-1]^1])
+        facts=Facts().build();facts.blobs[701]=facts.tgz[:-1]+bytes([facts.tgz[-1]^1])
         self.assertEqual(self.reason(facts),'failed check: release asset veryfront-'+VERSION+'.tgz digest')
 
     def test_http_refusal_reports_status_and_route_without_query_or_body(self):
@@ -563,7 +544,7 @@ class RateLimitTests(unittest.TestCase):
         def sleep(seconds):elapsed[0]+=seconds
         with contextlib.redirect_stderr(log):
             result=publisher.witness_when_ready(VERSION,ENV,public,facts.source,clock=lambda:elapsed[0],sleep=sleep,
-                                                wall=lambda:wall+elapsed[0])
+                                                wall=lambda:wall+elapsed[0],read_asset=facts.asset)
         return result,elapsed[0],log.getvalue()
 
     def test_secondary_rate_limit_waits_for_retry_after(self):
@@ -586,20 +567,20 @@ class RateLimitTests(unittest.TestCase):
         def no_sleep(_):self.fail('A wait past the deadline must not start')
         def public(url):raise rate_limited(url,headers={'Retry-After':str(16*60)})
         with self.assertRaises(HTTPError):
-            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:0,sleep=no_sleep,wall=lambda:0)
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:0,sleep=no_sleep,wall=lambda:0,read_asset=Facts().build().asset)
 
     def test_plain_forbidden_is_still_refused_at_once(self):
         def no_sleep(_):self.fail('A permission refusal must not be retried')
         def public(url):raise rate_limited(url,headers={'X-RateLimit-Remaining':'4999'},message='Resource not accessible by integration')
         with self.assertRaises(HTTPError):
-            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,sleep=no_sleep)
+            publisher.witness_when_ready(VERSION,ENV,public,Facts().source,sleep=no_sleep,read_asset=Facts().build().asset)
 
     def run_repeated(self,public,jitter=lambda:0.0):
         waits=[];elapsed=[0]
         def sleep(seconds):waits.append(seconds);elapsed[0]+=seconds
         with contextlib.redirect_stderr(io.StringIO()):
             result=publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,
-                                                wall=lambda:1796000000+elapsed[0],jitter=jitter)
+                                                wall=lambda:1796000000+elapsed[0],jitter=jitter,read_asset=Facts().build().asset)
         return result,waits
 
     def limited_then_served(self,limited_attempts,headers,message='You have exceeded a secondary rate limit.'):
@@ -637,7 +618,7 @@ class RateLimitTests(unittest.TestCase):
         def sleep(seconds):waits.append(seconds);elapsed[0]+=seconds
         with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(HTTPError):
             publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,
-                                         wall=lambda:0,jitter=lambda:0.0)
+                                         wall=lambda:0,jitter=lambda:0.0,read_asset=Facts().build().asset)
         self.assertEqual(len(waits),publisher.RATE_LIMIT_RETRIES)
         self.assertEqual(len(attempts),publisher.RATE_LIMIT_RETRIES+1)
 
@@ -648,7 +629,7 @@ class RateLimitTests(unittest.TestCase):
         def sleep(seconds):waits.append(seconds);elapsed[0]+=seconds
         with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(HTTPError):
             publisher.witness_when_ready(VERSION,ENV,public,Facts().source,clock=lambda:elapsed[0],sleep=sleep,
-                                         wall=lambda:0,jitter=lambda:0.0)
+                                         wall=lambda:0,jitter=lambda:0.0,read_asset=Facts().build().asset)
         # 60+120+240+480 would end at 900 s, the deadline itself, so the fourth wait is refused.
         self.assertEqual(waits,[60,120,240])
         self.assertLess(sum(waits),15*60)
