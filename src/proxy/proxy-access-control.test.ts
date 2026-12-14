@@ -372,12 +372,20 @@ describe("proxy/proxy-access-control", () => {
       buildProxyAuthRedirectUrl(new URL("https://app.preview.veryfront.org/dashboard?a=1")),
       "https://veryfront.org/sign-in?from=%2Fdashboard%3Fa%3D1",
     );
-    // Production-mode deployments keep the default apex, unchanged since #1827.
+    // Staging serves `*.production.veryfront.org` (it resolves to
+    // cname.veryfront.org, like the staging API), so its deployments sign in on
+    // veryfront.org too; production deployments stay on veryfront.com.
     assertEquals(
       buildProxyAuthRedirectUrl(
         new URL("https://app.production.veryfront.org/dashboard?a=1"),
       ),
-      "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.production.veryfront.org%2Fdashboard%3Fa%3D1",
+      "https://veryfront.org/sign-in?from=https%3A%2F%2Fapp.production.veryfront.org%2Fdashboard%3Fa%3D1",
+    );
+    assertEquals(
+      buildProxyAuthRedirectUrl(
+        new URL("https://app.production.veryfront.com/dashboard?a=1"),
+      ),
+      "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.production.veryfront.com%2Fdashboard%3Fa%3D1",
     );
     assertEquals(
       buildProxyAuthRedirectUrl(new URL("https://veryfront.org/dashboard")),

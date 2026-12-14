@@ -235,15 +235,11 @@ const DEFAULT_SIGN_IN_APEX = "veryfront.com";
  * returned to a veryfront.org host that never receives it, so the redirect loop
  * could not close and staging previews were unreachable while signed in.
  */
-function resolveSignInApex(hostname: string, isHostedProductionDeployment: boolean): string {
-  // Production-mode deployments keep the default apex. `*.production.veryfront.org`
-  // has signed in at veryfront.com since #1827, and which environment owns that
-  // hostname is not derivable from the code, so it is left alone rather than
-  // changed on an assumption. Only preview hosts, which the cluster shows split
-  // cleanly (production serves *.preview.veryfront.com, staging serves
-  // *.preview.veryfront.org), are routed by apex here.
-  if (isHostedProductionDeployment) return DEFAULT_SIGN_IN_APEX;
-
+function resolveSignInApex(hostname: string): string {
+  // Every hosted deployment signs in on its own apex. Staging serves both
+  // `*.preview.veryfront.org` and `*.production.veryfront.org` (both resolve to
+  // cname.veryfront.org, like the staging API); production serves the
+  // `.veryfront.com` hosts.
   for (const apex of SIGN_IN_APEX_DOMAINS) {
     if (hostname === apex || stringEndsWith(hostname, `.${apex}`)) return apex;
   }
@@ -367,7 +363,7 @@ export function createProxyAuthRedirectBuilder(configuredOrigin?: string) {
       ? `https://${requestHostname}${returnPath}`
       : returnPath;
 
-    const signInApex = resolveSignInApex(requestHostname, isHostedProductionDeployment);
+    const signInApex = resolveSignInApex(requestHostname);
     return `https://${signInApex}/sign-in?from=${NativeEncodeURIComponent(returnTarget)}`;
   };
 }

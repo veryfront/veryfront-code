@@ -3176,7 +3176,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          `https://veryfront.com/sign-in?from=${encodeURIComponent(deploymentUrl)}`,
+          `https://veryfront.org/sign-in?from=${encodeURIComponent(deploymentUrl)}`,
         );
 
         await handler.close();
