@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { computeHash } from "#veryfront/utils";
 import { dependencyStorePlacement, storeMaxBytes } from "./index.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
+import { locateImportMetaSites } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
 import {
   type DependencySource,
   DependencyStore,
@@ -501,6 +502,28 @@ describe("esm.sh dependency source", () => {
     assertStringIncludes(code, `from "react"`);
     assertStringIncludes(code, `from "node:path"`);
     assertEquals(/(?:from|import)\s*\(?\s*["']https?:/.test(code), false);
+  });
+
+  it("finds a module's import.meta reads where it is told to, and by default off the build's thread", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export { here } from "./here.mjs";` },
+      "https://esm.sh/here.mjs": { text: `export const here = import.meta.url;` },
+    });
+    const located: string[] = [];
+    const supplied = await createEsmShDependencySource({
+      fetch,
+      locateImportMeta: (source) => {
+        located.push(source);
+        return locateImportMetaSites(source);
+      },
+    }).build(EXACT);
+
+    // Only the module that reads its location is parsed.
+    assertEquals(located, [`export const here = import.meta.url;`]);
+    assertStringIncludes(supplied, `"https://esm.sh/here.mjs"`);
+    assertEquals(supplied.includes("import.meta"), false);
+    // The default locator gives the same module.
+    assertEquals(await createEsmShDependencySource({ fetch }).build(EXACT), supplied);
   });
 
   it("reports an unreachable or failing build source by the dependency's name", async () => {

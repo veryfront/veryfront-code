@@ -89,6 +89,10 @@ async function validateRemoteModuleSource(
     contents,
     moduleUrl,
     resolveImportMetaSpecifier,
+    undefined,
+    undefined,
+    undefined,
+    analyze?.locateImportMeta,
   );
   if (rewritten === null) {
     throw new TypeError(

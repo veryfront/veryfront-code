@@ -19,7 +19,11 @@ import {
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { HTTP_MODULE_FETCH_TIMEOUT_MS } from "#veryfront/utils/constants/http.ts";
 import { MAX_BUNDLE_CHUNK_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
-import { rewriteImportMetaLocations } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import {
+  type ImportMetaLocator,
+  rewriteImportMetaLocations,
+} from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
+import { getProjectBuildLimiter } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
 import { restrictedRuntimeModuleReason } from "#veryfront/routing/api/module-loader/http-validator.ts";
 import { rangeAdmitsVersion } from "#veryfront/platform/compat/semver.ts";
@@ -145,14 +149,26 @@ function exactVersionIn(text: string | null, name: string): string | null {
   return path.exec(text)?.[1] ?? null;
 }
 
+/** Dependency builds share one place in the analysis workers' round-robin. */
+const DEPENDENCY_BUILD_KEY = "dependency-store";
+
 export function createEsmShDependencySource(
   options: {
     fetch?: RegistryFetch;
     /** Bytes of registry modules one build may read before it is stopped. */
     maxBuildBytes?: number;
+    /**
+     * Where a module's `import.meta` reads are found. Defaults to the
+     * server's analysis workers: the parse is synchronous CPU work on a
+     * module of up to megabytes, and dependencies are built on the server
+     * every project shares.
+     */
+    locateImportMeta?: ImportMetaLocator;
   } = {},
 ): DependencySource {
   const fetchModule = options.fetch ?? fetchFromEsmSh;
+  const locateImportMeta: ImportMetaLocator = options.locateImportMeta ??
+    ((source) => getProjectBuildLimiter().sharedImportMetaLocator(DEPENDENCY_BUILD_KEY)(source));
 
   async function fetchText(url: string, request: DependencyRequest): Promise<RegistryResponse> {
     const label = describeDependency(request);
@@ -231,7 +247,15 @@ export function createEsmShDependencySource(
             }
             // Bundling erases each module's own URL, so its `import.meta`
             // locations are written out before that happens.
-            const located = await rewriteImportMetaLocations(text, args.path);
+            const located = await rewriteImportMetaLocations(
+              text,
+              args.path,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              locateImportMeta,
+            );
             if (located === null) {
               throw dependencyUnavailableError(
                 `Dependency ${

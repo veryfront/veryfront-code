@@ -46,6 +46,7 @@ import {
   ProjectBuildLimiter,
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
+import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -861,7 +862,11 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
     const never: ProjectBuildLimiter = new ProjectBuildLimiter(
       { buildBudgetMs: 20 },
-      () => ({ analyze: () => new Promise(() => {}), terminate() {} }),
+      () => ({
+        analyze: () => new Promise(() => {}),
+        locateImportMeta: () => new Promise(() => {}),
+        terminate() {},
+      }),
     );
     const previous = __setProjectBuildLimiterForTests(never);
     try {
@@ -872,6 +877,47 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     } finally {
       __setProjectBuildLimiterForTests(previous);
       never.close();
+    }
+  });
+
+  it("parses a route's import.meta reads on an analysis worker, not the request loop", async () => {
+    const tmpDir = await makeTempDir();
+    await fs.writeTextFile(
+      join(tmpDir, "helper.ts"),
+      `export const helperUrl = import.meta.url;`,
+    );
+    const modulePath = join(tmpDir, "located-handler.ts");
+    await fs.writeTextFile(
+      modulePath,
+      [
+        `import { helperUrl } from "./helper.ts";`,
+        `export const GET = () => new Response(import.meta.url + helperUrl);`,
+      ].join("\n"),
+    );
+    const located: string[] = [];
+    const counting = new ProjectBuildLimiter({}, () => ({
+      analyze: (source, options) => analyzeSourceCapabilities(source, options),
+      locateImportMeta: (source) => {
+        located.push(source);
+        return locateImportMetaSites(source);
+      },
+      terminate() {},
+    }));
+    const previous = __setProjectBuildLimiterForTests(counting);
+    try {
+      const prepared = await prepareHandlerModule({
+        projectDir: tmpDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(located.length, 2, "the route and its helper are each parsed on a worker");
+      assertEquals(prepared.source.includes("import.meta.url"), false);
+      assertMatch(prepared.source, /located-handler\.ts/);
+      assertMatch(prepared.source, /helper\.ts/);
+    } finally {
+      __setProjectBuildLimiterForTests(previous);
+      counting.close();
     }
   });
 

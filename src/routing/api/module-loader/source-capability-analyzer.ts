@@ -564,6 +564,137 @@ function safeStringLiteral(value: string): string {
   return literal;
 }
 
+interface SourceRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** One place a module reads its own location, as a range of its source. */
+export type ImportMetaSite =
+  | (SourceRange & {
+    readonly kind: "resolve-call";
+    readonly argument:
+      | { readonly kind: "missing" }
+      | { readonly kind: "static"; readonly specifier: string }
+      | (SourceRange & { readonly kind: "dynamic" });
+  })
+  | (SourceRange & { readonly kind: "resolve-reference" | "url" | "object" })
+  | (SourceRange & { readonly kind: "path"; readonly property: "dirname" | "filename" });
+
+/**
+ * Every `import.meta` read in a module, in source order of discovery.
+ * `unsupported` marks a read that has no source range to rewrite.
+ */
+export interface ImportMetaSites {
+  readonly sites: readonly ImportMetaSite[];
+  readonly unsupported: boolean;
+}
+
+/** Finds a module's `import.meta` reads, possibly off the calling thread. */
+export type ImportMetaLocator = (source: string) => Promise<ImportMetaSites | null>;
+
+/**
+ * Parse a module and list its `import.meta` reads. This is the synchronous
+ * CPU part of rewriting them, and its result is plain data, so a server build
+ * runs it in an analysis worker. Null when the source cannot be parsed.
+ */
+export async function locateImportMetaSites(
+  source: string,
+  parser?: ParseOnlyParser,
+): Promise<ImportMetaSites | null> {
+  const program = await parseSource(source, {}, parser);
+  if (program === null) return null;
+
+  const sites: ImportMetaSite[] = [];
+  let unsupported = false;
+
+  function locateResolveCall(node: ASTNode): void {
+    if (!hasSourceRange(node, source.length)) {
+      unsupported = true;
+      return;
+    }
+    const { start, end } = node;
+    const args = callArguments(node);
+    const argument = args.length === 1 ? args[0] : undefined;
+    if (argument === undefined) {
+      sites.push({ kind: "resolve-call", start, end, argument: { kind: "missing" } });
+      return;
+    }
+    const specifier = staticString(argument);
+    if (specifier !== null) {
+      sites.push({ kind: "resolve-call", start, end, argument: { kind: "static", specifier } });
+    } else if (hasSourceRange(argument, source.length)) {
+      sites.push({
+        kind: "resolve-call",
+        start,
+        end,
+        argument: { kind: "dynamic", start: argument.start, end: argument.end },
+      });
+    } else {
+      unsupported = true;
+    }
+  }
+
+  const visit = (node: ASTNode): void => {
+    if (
+      isCallExpression(node) && isNode(node.callee) &&
+      isImportMetaResolve(node.callee)
+    ) {
+      locateResolveCall(node);
+      return;
+    }
+    if (isImportMetaResolve(node)) {
+      if (hasSourceRange(node, source.length)) {
+        sites.push({ kind: "resolve-reference", start: node.start, end: node.end });
+      } else {
+        unsupported = true;
+      }
+      return;
+    }
+    if (isImportMetaUrl(node) && hasSourceRange(node, source.length)) {
+      sites.push({ kind: "url", start: node.start, end: node.end });
+      return;
+    }
+    const property = importMetaPathProperty(node);
+    if (property !== null && hasSourceRange(node, source.length)) {
+      sites.push({ kind: "path", start: node.start, end: node.end, property });
+      return;
+    }
+    if (isImportMeta(node) && hasSourceRange(node, source.length)) {
+      sites.push({ kind: "object", start: node.start, end: node.end });
+      return;
+    }
+    forEachChild(node, visit);
+  };
+  visit(program);
+  return { sites, unsupported };
+}
+
+function locateImportMetaSitesInProcess(source: string): Promise<ImportMetaSites | null> {
+  return locateImportMetaSites(source);
+}
+
+function rangeFits(range: SourceRange, sourceLength: number): boolean {
+  return Number.isInteger(range.start) && Number.isInteger(range.end) &&
+    range.start >= 0 && range.start <= range.end && range.end <= sourceLength;
+}
+
+/**
+ * A located site is rewritten by slicing the source at its range, so a range
+ * outside the source is refused whatever produced it.
+ */
+function importMetaSitesFit(located: ImportMetaSites, sourceLength: number): boolean {
+  for (let index = 0; index < located.sites.length; index++) {
+    const site = located.sites[index] as ImportMetaSite;
+    if (!rangeFits(site, sourceLength)) return false;
+    if (
+      site.kind === "resolve-call" && site.argument.kind === "dynamic" &&
+      !rangeFits(site.argument, sourceLength)
+    ) return false;
+  }
+  return true;
+}
+
 /**
  * Bind location-sensitive import metadata to its declaring module before
  * bundling, without touching inert source text.
@@ -575,6 +706,7 @@ export async function rewriteImportMetaLocations(
   rewriteResolveCall?: ImportMetaResolveCallRewriter,
   rewriteResolveArgument?: ImportMetaResolveArgumentRewriter,
   rewriteResolveReference?: ImportMetaResolveReferenceRewriter,
+  locate: ImportMetaLocator = locateImportMetaSitesInProcess,
 ): Promise<string | null> {
   if (!(ReflectApply(StringPrototypeIncludes, source, [IMPORT_KEYWORD]) as boolean)) return source;
   const importIndex = ReflectApply(StringPrototypeIndexOf, source, [IMPORT_KEYWORD]) as number;
@@ -584,8 +716,8 @@ export async function rewriteImportMetaLocations(
       importIndex + IMPORT_KEYWORD.length,
     ]) as boolean)
   ) return source;
-  const program = await parseSource(source);
-  if (program === null) return null;
+  const located = await locate(source);
+  if (located === null || !importMetaSitesFit(located, source.length)) return null;
 
   const replacements: Array<{ start: number; end: number; value: string }> = [];
   const pendingResolutions: Array<{
@@ -598,8 +730,8 @@ export async function rewriteImportMetaLocations(
     end: number;
     replacement: string | null | Promise<string | null>;
   }> = [];
-  let unsupportedResolve = false;
-  function rewriteMissingImportMetaArgument(node: ASTNode & { start: number; end: number }): void {
+  let unsupportedResolve = located.unsupported;
+  function rewriteMissingImportMetaArgument(node: SourceRange): void {
     if (rewriteResolveCall) {
       pendingResolveCallRewrites.push({
         start: node.start,
@@ -617,34 +749,33 @@ export async function rewriteImportMetaLocations(
     }
   }
 
-  function rewriteImportMetaArgument(
-    node: ASTNode & { start: number; end: number },
-    argument: ASTNode,
-    specifier: string | null,
-  ): void {
-    if (
-      specifier === null && rewriteResolveArgument && hasSourceRange(argument, source.length)
-    ) {
-      const argumentSource = source.slice(argument.start, argument.end);
-      pendingResolveCallRewrites.push({
-        start: node.start,
-        end: node.end,
-        replacement: (async () => {
-          const rewrittenArgument = await rewriteImportMetaLocations(
-            argumentSource,
-            moduleUrl,
-            resolveSpecifier,
-            rewriteResolveCall,
-            rewriteResolveArgument,
-            rewriteResolveReference,
-          );
-          if (rewrittenArgument === null) return null;
-          return await rewriteResolveArgument(rewrittenArgument, moduleUrl);
-        })(),
-      });
-    } else if (specifier === null) {
+  function rewriteDynamicImportMetaArgument(node: SourceRange, argument: SourceRange): void {
+    if (!rewriteResolveArgument) {
       unsupportedResolve = true;
-    } else if (rewriteResolveCall) {
+      return;
+    }
+    const argumentSource = source.slice(argument.start, argument.end);
+    pendingResolveCallRewrites.push({
+      start: node.start,
+      end: node.end,
+      replacement: (async () => {
+        const rewrittenArgument = await rewriteImportMetaLocations(
+          argumentSource,
+          moduleUrl,
+          resolveSpecifier,
+          rewriteResolveCall,
+          rewriteResolveArgument,
+          rewriteResolveReference,
+          locate,
+        );
+        if (rewrittenArgument === null) return null;
+        return await rewriteResolveArgument(rewrittenArgument, moduleUrl);
+      })(),
+    });
+  }
+
+  function rewriteStaticImportMetaArgument(node: SourceRange, specifier: string): void {
+    if (rewriteResolveCall) {
       pendingResolveCallRewrites.push({
         start: node.start,
         end: node.end,
@@ -670,20 +801,7 @@ export async function rewriteImportMetaLocations(
     }
   }
 
-  function rewriteImportMetaCall(node: ASTNode): void {
-    const args = callArguments(node);
-    const argument = args.length === 1 ? args[0] : undefined;
-    const specifier = argument === undefined ? null : staticString(argument);
-    if (!hasSourceRange(node, source.length)) {
-      unsupportedResolve = true;
-    } else if (argument === undefined) {
-      rewriteMissingImportMetaArgument(node);
-    } else {
-      rewriteImportMetaArgument(node, argument, specifier);
-    }
-  }
-
-  function rewriteImportMetaObject(node: ASTNode & { start: number; end: number }): void {
+  function rewriteImportMetaObject(node: SourceRange): void {
     if (!rewriteResolveReference) {
       unsupportedResolve = true;
       return;
@@ -714,50 +832,39 @@ export async function rewriteImportMetaLocations(
     return true;
   }
 
-  const visit = (node: ASTNode): void => {
-    if (
-      isCallExpression(node) && isNode(node.callee) &&
-      isImportMetaResolve(node.callee)
-    ) {
-      rewriteImportMetaCall(node);
-      return;
-    }
-    if (isImportMetaResolve(node)) {
-      if (rewriteResolveReference && hasSourceRange(node, source.length)) {
+  for (let index = 0; index < located.sites.length; index++) {
+    const site = located.sites[index] as ImportMetaSite;
+    if (site.kind === "resolve-call") {
+      if (site.argument.kind === "missing") rewriteMissingImportMetaArgument(site);
+      else if (site.argument.kind === "static") {
+        rewriteStaticImportMetaArgument(site, site.argument.specifier);
+      } else rewriteDynamicImportMetaArgument(site, site.argument);
+    } else if (site.kind === "resolve-reference") {
+      if (rewriteResolveReference) {
         pendingResolveCallRewrites.push({
-          start: node.start,
-          end: node.end,
+          start: site.start,
+          end: site.end,
           replacement: rewriteResolveReference(moduleUrl),
         });
       } else {
         unsupportedResolve = true;
       }
-      return;
-    }
-    if (isImportMetaUrl(node) && hasSourceRange(node, source.length)) {
+    } else if (site.kind === "url") {
       replacements.push({
-        start: node.start,
-        end: node.end,
+        start: site.start,
+        end: site.end,
         value: safeStringLiteral(moduleUrl),
       });
-      return;
-    }
-    const importMetaPath = importMetaPathProperty(node);
-    if (importMetaPath !== null && hasSourceRange(node, source.length)) {
+    } else if (site.kind === "path") {
       replacements.push({
-        start: node.start,
-        end: node.end,
-        value: importMetaPathValue(moduleUrl, importMetaPath),
+        start: site.start,
+        end: site.end,
+        value: importMetaPathValue(moduleUrl, site.property),
       });
-      return;
+    } else {
+      rewriteImportMetaObject(site);
     }
-    if (isImportMeta(node) && hasSourceRange(node, source.length)) {
-      rewriteImportMetaObject(node);
-      return;
-    }
-    forEachChild(node, visit);
-  };
-  visit(program);
+  }
   if (unsupportedResolve) return null;
 
   if (rewriteResolveCall || rewriteResolveArgument || rewriteResolveReference) {
