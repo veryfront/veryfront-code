@@ -1,20 +1,7 @@
-import { resolveRuntimeModel } from "#veryfront/agent/runtime/model-resolution.ts";
-import {
-  createModelRuntimeResolverAbortGuard,
-  resolveAgentModelTransport,
-} from "#veryfront/agent/runtime/model-transport.ts";
-import { createProjectRunInferenceModelResolver } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
-import type { AgentConfig } from "#veryfront/agent/types.ts";
-import {
-  loadVeryfrontCloudModelCatalog,
-  type ModelRuntime,
-  resolveModel,
-} from "#veryfront/provider";
-
-/** Longest a judge waits for the served catalog before resolving its model. */
-const CATALOG_MAX_WAIT_MS = 3_000;
+import type { ModelRuntime } from "#veryfront/provider";
 import { generateText } from "#veryfront/runtime/runtime-bridge.ts";
 
+import { withJudgeModel } from "./judge-model.ts";
 import { classifyEvalModelAccessDenial, isEvalModelAccessDeniedError } from "./model-access.ts";
 import type { EvalAnswerGroundednessMetricOptions } from "./types.ts";
 import {
@@ -76,7 +63,6 @@ export interface EvalLlmGroundednessJudgeOptions {
   providerOptions?: Record<string, unknown>;
 }
 
-const DEFAULT_JUDGE_MODEL = "auto";
 const DEFAULT_THRESHOLD = 0.8;
 const DEFAULT_MAX_EVIDENCE_CHARS = 12_000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 800;
@@ -94,71 +80,6 @@ function asJson(value: unknown): string {
 function clampScore(score: number): number {
   if (!Number.isFinite(score)) return 0;
   return Math.max(0, Math.min(1, score));
-}
-
-async function resolveJudgeModel(
-  model: string | ModelRuntime | undefined,
-  signal?: AbortSignal,
-): Promise<ModelRuntime> {
-  if (model && typeof model === "object") return model;
-  // Whether the judge model routes through Veryfront Cloud reads the served catalog.
-  // A cancelled evaluation stops waiting for it at once.
-  await loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS, signal });
-  signal?.throwIfAborted();
-  return resolveModel(resolveRuntimeModel(model ?? DEFAULT_JUDGE_MODEL));
-}
-
-/** Settle with `promise`, or reject with the abort reason as soon as `signal` aborts. */
-function rejectOnAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return promise;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
-
-/**
- * Run one judge model call with the model the judge is configured for.
- *
- * Inside a project-run execution (a hosted eval), a model id resolves exactly
- * as an agent's does there: through the run's inference credential, with the
- * served catalog that credential sees. The run's ambient API credential is not
- * an inference credential, and Veryfront Cloud refuses it. The resolver is
- * single-call authority, so it is revoked when the call ends or is cancelled.
- * A model runtime the eval author passed is called as given.
- */
-async function withJudgeModel<T>(
-  model: string | ModelRuntime | undefined,
-  signal: AbortSignal | undefined,
-  call: (model: ModelRuntime) => PromiseLike<T>,
-): Promise<T> {
-  const projectRunResolver = model && typeof model === "object"
-    ? undefined
-    : createProjectRunInferenceModelResolver();
-  if (!projectRunResolver) return await call(await resolveJudgeModel(model, signal));
-
-  const guard = createModelRuntimeResolverAbortGuard(projectRunResolver, signal);
-  try {
-    signal?.throwIfAborted();
-    // A cancelled evaluation stops waiting for the catalog at once, as on the
-    // ambient path. The guard has revoked the resolver by then, so the
-    // abandoned resolution can send nothing further.
-    const transport = await rejectOnAbort(
-      resolveAgentModelTransport({
-        agentId: "eval-judge",
-        config: { model: model ?? DEFAULT_JUDGE_MODEL } as AgentConfig,
-        context: undefined,
-        modelOverride: undefined,
-        mode: "generate",
-        resolveModelRuntime: projectRunResolver,
-      }),
-      signal,
-    );
-    return await call(transport.languageModel);
-  } finally {
-    guard.dispose();
-  }
 }
 
 function truncate(value: string, maxChars: number): string {

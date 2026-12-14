@@ -1,10 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { runWithProjectRunInferenceCredential } from "#veryfront/agent/runtime/project-run-inference-credential.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
-import { clearModelProviders } from "#veryfront/provider";
+import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
+import { withJudgeModel } from "#veryfront/eval/judge-model.ts";
 import { servedCatalogPayload } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { __resetVeryfrontCloudCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { ModelRuntime } from "veryfront/provider";
@@ -14,16 +15,18 @@ import { judges } from "veryfront/eval";
 const INFERENCE_TOKEN = "project-run-inference-token";
 const AMBIENT_TOKEN = "project-scoped-api-token";
 const MANAGED_MODEL = "veryfront-cloud/openai/gpt-test";
+const REVOKED = "Project run inference credential is no longer active";
 const VERDICT = { score: 0.9, pass: true, explanation: "Meets the rubric." };
 const encoder = new TextEncoder();
 
+type FetchInput = URL | Request | string;
 type CapturedRequest = { catalog: boolean; origin: string; authorization: string | null };
 
 /** Serves the catalog and one judge verdict, recording each request's kind, origin and bearer. */
 function captureRequests(): CapturedRequest[] {
   const requests: CapturedRequest[] = [];
   installMockFetch(
-    ((input: URL | Request | string, init?: RequestInit) => {
+    ((input: FetchInput, init?: RequestInit) => {
       const request = new Request(input, init);
       const url = new URL(request.url);
       const catalog = request.method === "GET" && url.pathname.endsWith("/models");
@@ -97,7 +100,7 @@ describe("eval/judges project-run inference credential", () => {
     let release: (response: Response) => void = () => {};
     const pending = new Promise<Response>((resolve) => release = resolve);
     installMockFetch(
-      ((input: URL | Request | string, init?: RequestInit) => {
+      ((input: FetchInput, init?: RequestInit) => {
         requests.push(new Request(input, init).headers.get("Authorization"));
         setTimeout(() => controller.abort(), 0);
         return pending;
@@ -118,6 +121,111 @@ describe("eval/judges project-run inference credential", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     assertEquals(requests, [`Bearer ${INFERENCE_TOKEN}`]);
+  });
+
+  it("revokes the judge's model once its call ends, while the run is still executing", async () => {
+    captureRequests();
+    await runWithProjectRunInferenceCredential(INFERENCE_TOKEN, async () => {
+      let retained: ModelRuntime | undefined;
+      await withJudgeModel(MANAGED_MODEL, undefined, (model) => {
+        retained = model;
+        return Promise.resolve();
+      });
+      assertExists(retained);
+      await assertRejects(
+        async () => await retained!.doStream({ prompt: [] }),
+        TypeError,
+        REVOKED,
+      );
+    });
+  });
+
+  it("revokes the judge's model when its call fails or is cancelled", async () => {
+    captureRequests();
+    await runWithProjectRunInferenceCredential(INFERENCE_TOKEN, async () => {
+      let failed: ModelRuntime | undefined;
+      await assertRejects(() =>
+        withJudgeModel(MANAGED_MODEL, undefined, (model) => {
+          failed = model;
+          return Promise.reject(new Error("judge call failed"));
+        })
+      );
+      assertExists(failed);
+      await assertRejects(async () => await failed!.doStream({ prompt: [] }), TypeError, REVOKED);
+
+      const controller = new AbortController();
+      let cancelled: ModelRuntime | undefined;
+      let cancelledCall: Promise<unknown> | undefined;
+      const judging = withJudgeModel(MANAGED_MODEL, controller.signal, (model) => {
+        cancelled = model;
+        controller.abort();
+        // Sent after the cancellation, before the judge call has settled.
+        cancelledCall = Promise.resolve(model.doStream({ prompt: [] })).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        return cancelledCall;
+      });
+      await judging;
+      assertExists(cancelled);
+      const refusal = await cancelledCall;
+      assertEquals(refusal instanceof TypeError && refusal.message.includes(REVOKED), true);
+    });
+  });
+
+  it("calls a project provider's judge model without the run's inference credential", async () => {
+    const requests = captureRequests();
+    let calls = 0;
+    registerModelProvider("project-test", () => ({
+      provider: "project-test",
+      modelId: "judge",
+      doGenerate() {
+        calls++;
+        return Promise.resolve({ content: [{ type: "text", text: JSON.stringify(VERDICT) }] });
+      },
+      doStream() {
+        throw new Error("doStream should not be called");
+      },
+    }));
+
+    const result = await runWithProjectRunInferenceCredential(
+      INFERENCE_TOKEN,
+      () => judges.llm.rubric({ model: "project-test/judge" })(RECORD),
+    );
+
+    assertEquals(result, VERDICT);
+    assertEquals(calls, 1);
+    // Nothing but the run's own catalog load went out, and nothing with the ambient credential.
+    assertEquals(requests.filter((request) => !request.catalog), []);
+    assertEquals(
+      requests.filter((request) => request.authorization !== `Bearer ${INFERENCE_TOKEN}`),
+      [],
+    );
+  });
+
+  it("stops the eval when Veryfront Cloud refuses the run's inference credential", async () => {
+    const authorizations: Array<string | null> = [];
+    installMockFetch(
+      ((input: FetchInput, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (request.method === "GET" && new URL(request.url).pathname.endsWith("/models")) {
+          return Promise.resolve(Response.json(servedCatalogPayload()));
+        }
+        authorizations.push(request.headers.get("Authorization"));
+        return Promise.resolve(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }) as typeof fetch,
+    );
+
+    const error = await assertRejects(() =>
+      runWithProjectRunInferenceCredential(
+        INFERENCE_TOKEN,
+        () => judges.llm.rubric({ model: MANAGED_MODEL })(RECORD),
+      )
+    );
+
+    assertEquals((error as { status?: number }).status, 401);
+    assertEquals(authorizations.length > 0, true);
+    assertEquals(new Set(authorizations), new Set([`Bearer ${INFERENCE_TOKEN}`]));
   });
 
   for (const judge of JUDGES) {
