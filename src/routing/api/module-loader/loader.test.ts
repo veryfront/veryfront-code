@@ -11,6 +11,7 @@ import {
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { basename, join, toFileUrl } from "#veryfront/compat/path";
 import {
+  __clearTranspiledModuleSourceCacheForTests,
   buildFailure,
   bundledModuleScopeDiscriminator,
   bundlerForcesTypeScript,
@@ -1221,6 +1222,215 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       __setCompiledBinaryForTests(undefined);
       __setFrameworkResolverForTests(undefined);
     }
+  });
+
+  describe("build reuse for an unchanged source snapshot", () => {
+    function snapshotAdapter(snapshot: { fingerprint?: string; identity?: string }): {
+      adapter: RuntimeAdapter;
+      reads: (path: string) => number;
+    } {
+      const reads = new Map<string, number>();
+      return {
+        // The build reads through the canonical path, so count by file name.
+        reads: (path) => reads.get(basename(path)) ?? 0,
+        adapter: {
+          ...adapter,
+          fs: {
+            ...adapter.fs,
+            readFile(path: string) {
+              reads.set(basename(path), (reads.get(basename(path)) ?? 0) + 1);
+              return fs.readTextFile(path);
+            },
+            getSourceSnapshotFingerprint: () => snapshot.fingerprint,
+            getSourceSnapshotIdentity: () => snapshot.identity,
+          },
+        } as RuntimeAdapter,
+      };
+    }
+
+    it("builds a handler once while the snapshot fingerprint is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "reused-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-a" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      const readsAfterFirst = reads(modulePath);
+      assertEquals(readsAfterFirst > 0, true);
+      const second = await prepareHandlerModule(options);
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(second.sha256, first.sha256);
+    });
+
+    it("shares one build between concurrent requests for the same module", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "concurrent-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-i" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const single = await prepareHandlerModule(options);
+      const readsPerBuild = reads(modulePath);
+      __clearTranspiledModuleSourceCacheForTests();
+      const [first, second] = await Promise.all([
+        prepareHandlerModule(options),
+        prepareHandlerModule(options),
+      ]);
+
+      assertEquals(reads(modulePath), readsPerBuild * 2);
+      assertEquals(first.sha256, single.sha256);
+      assertEquals(second.sha256, single.sha256);
+    });
+
+    it("builds without reuse when the adapter cannot name its snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "unnamed-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted, reads } = snapshotAdapter({});
+      const failing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          getSourceSnapshotIdentity: () => Promise.reject(new Error("unavailable")),
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter: failing, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule(options);
+
+      assertMatch(first.source, /"one"/);
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("rebuilds when the snapshot fingerprint changes", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "changed-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-b" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("two");`);
+      snapshot.fingerprint = "fingerprint-2";
+      const second = await prepareHandlerModule(options);
+
+      assertMatch(first.source, /"one"/);
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("keeps one snapshot identity's build from another with the same fingerprint", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "identity-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-c" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await prepareHandlerModule(options);
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("two");`);
+      snapshot.identity = "branch:reuse-d";
+      const second = await prepareHandlerModule(options);
+
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("keeps one environment's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "environment-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-e" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await runWithProjectEnv({ REUSE_SCOPE: "a" }, () => prepareHandlerModule(options));
+      const readsAfterFirst = reads(modulePath);
+      await runWithProjectEnv({ REUSE_SCOPE: "b" }, () => prepareHandlerModule(options));
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps one remote-host allow-list's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "allow-list-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-h" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted };
+
+      await prepareHandlerModule({
+        ...options,
+        config: { security: { remoteHosts: ["https://one.example.com"] } } as VeryfrontConfig,
+      });
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({
+        ...options,
+        config: { security: { remoteHosts: [] } } as VeryfrontConfig,
+      });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    for (
+      const [name, snapshot] of [
+        ["no fingerprint", { identity: "branch:reuse-f" }],
+        ["no identity", { fingerprint: "fingerprint-1" }],
+      ] as const
+    ) {
+      it(`rebuilds every time when the snapshot has ${name}`, async () => {
+        __clearTranspiledModuleSourceCacheForTests();
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "unproven-handler.ts");
+        await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+        const { adapter: counted, reads } = snapshotAdapter(snapshot);
+        const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+        await prepareHandlerModule(options);
+        const readsAfterFirst = reads(modulePath);
+        await prepareHandlerModule(options);
+
+        assertEquals(reads(modulePath) > readsAfterFirst, true);
+      });
+    }
+
+    it("does not keep a build whose snapshot changed while it ran", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "raced-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-g" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const racing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (basename(path) === basename(modulePath)) snapshot.fingerprint = "fingerprint-2";
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+
+      await prepareHandlerModule({ projectDir, modulePath, adapter: racing, config: undefined });
+      snapshot.fingerprint = "fingerprint-1";
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
   });
 
   it("prepares an isolated handler in a compiled runtime that links the framework", async () => {

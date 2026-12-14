@@ -87,6 +87,8 @@ import {
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
+import { registerLRUCache } from "#veryfront/cache/registry.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { currentRequestContext } from "#veryfront/platform/request-context-access.ts";
 export {
@@ -2385,7 +2387,7 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   );
 }
 
-function buildTranspiledModuleSource(options: {
+function buildTranspiledModuleSourceUncached(options: {
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
@@ -2742,6 +2744,172 @@ function buildTranspiledModuleSource(options: {
       });
     },
     { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
+  );
+}
+
+const TRANSPILED_SOURCE_CACHE_MAX_ENTRIES = 512;
+const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+/**
+ * A build also reads what the snapshot fingerprint does not describe, such as
+ * remote modules and installed packages. The lifetime bounds how long a build
+ * can outlive a change there.
+ */
+const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const transpiledModuleSources = new LRUCache<string, string>({
+  maxEntries: TRANSPILED_SOURCE_CACHE_MAX_ENTRIES,
+  maxSizeBytes: TRANSPILED_SOURCE_CACHE_MAX_BYTES,
+  ttlMs: TRANSPILED_SOURCE_CACHE_TTL_MS,
+  // UTF-16 code units, the upper bound of what the string holds in memory.
+  estimateSizeOf: (source) => source.length * 2,
+});
+registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
+
+/** @internal */
+export function __clearTranspiledModuleSourceCacheForTests(): void {
+  transpiledModuleSources.clear();
+  transpiledModuleSourceBuilds.clear();
+}
+
+/** Length-framed, so no two part lists share an encoding. */
+function frameKeyParts(parts: readonly string[]): string {
+  let framed = "";
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    framed += `${part.length}:${part}`;
+  }
+  return framed;
+}
+
+/**
+ * The key a build may be reused under, or `undefined` when the adapter cannot
+ * prove which source it built from.
+ *
+ * A handler for mutable source is created anew for every request, so without
+ * this each request bundles its route again. The adapter's snapshot identity
+ * names whose source this is and its fingerprint is a digest of that source's
+ * content, so an unchanged pair means every project file the build reads is
+ * unchanged. An adapter that offers either without the other, or neither, as
+ * a local filesystem does, gets a fresh build every time. The module scope
+ * discriminator keeps a build made under one project, environment or
+ * environment overlay from serving another.
+ */
+async function transpiledModuleSourceKey(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+): Promise<string | undefined> {
+  const fs = adapter.fs;
+  if (
+    typeof fs.getSourceSnapshotFingerprint !== "function" ||
+    typeof fs.getSourceSnapshotIdentity !== "function"
+  ) {
+    return undefined;
+  }
+  const identity = await fs.getSourceSnapshotIdentity();
+  const fingerprint = await fs.getSourceSnapshotFingerprint();
+  if (typeof identity !== "string" || identity === "") return undefined;
+  if (typeof fingerprint !== "string" || fingerprint === "") return undefined;
+  return await computeCodeHash({
+    code: frameKeyParts(["transpiled-module-source:v1", ...scope]),
+    css: frameKeyParts([identity, fingerprint]),
+    sourceMap: await bundledModuleScopeDiscriminator(),
+  });
+}
+
+/** Builds in progress, so concurrent requests for one module share a build. */
+const transpiledModuleSourceBuilds = new Map<string, Promise<string>>();
+
+async function reuseTranspiledModuleSource(
+  adapter: RuntimeAdapter,
+  scope: readonly string[] | undefined,
+  build: () => Promise<string>,
+): Promise<string> {
+  if (scope === undefined) return await build();
+  const key = await currentTranspiledModuleSourceKey(adapter, scope);
+  if (key === undefined) return await build();
+
+  const reused = transpiledModuleSources.get(key);
+  if (reused !== undefined) return reused;
+
+  const building = transpiledModuleSourceBuilds.get(key);
+  if (building) return await building;
+
+  const attempt = (async () => {
+    const source = await build();
+    // The source may have moved on while the build read it. Keep the build
+    // only if the snapshot it started from is still the current one.
+    if (await currentTranspiledModuleSourceKey(adapter, scope) === key) {
+      transpiledModuleSources.set(key, source);
+    }
+    return source;
+  })();
+  transpiledModuleSourceBuilds.set(key, attempt);
+  try {
+    return await attempt;
+  } finally {
+    if (transpiledModuleSourceBuilds.get(key) === attempt) {
+      transpiledModuleSourceBuilds.delete(key);
+    }
+  }
+}
+
+/** An adapter that fails to name its snapshot has not proven it: no reuse. */
+async function currentTranspiledModuleSourceKey(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+): Promise<string | undefined> {
+  try {
+    return await transpiledModuleSourceKey(adapter, scope);
+  } catch (error) {
+    logger.debug("Source snapshot could not be named; building without reuse", {
+      reason: redactedErrorMessage(error),
+    });
+    return undefined;
+  }
+}
+
+/**
+ * A supplied config is the caller's authority for which remote hosts a build
+ * may fetch from, and it need not come from the source snapshot. A build made
+ * under one allow-list must not serve a request that carries another.
+ */
+function suppliedRemoteHostsKey(config: VeryfrontConfig | undefined): string {
+  if (config === undefined) return "config:none";
+  const remoteHosts = config.security?.remoteHosts;
+  if (!Array.isArray(remoteHosts)) return "config:default-hosts";
+  const hosts: string[] = [];
+  for (let index = 0; index < remoteHosts.length; index += 1) {
+    hosts.push(String(remoteHosts[index]));
+  }
+  return `config:hosts:${frameKeyParts(hosts)}`;
+}
+
+/**
+ * Build a module, or reuse the build of the same module from the same source.
+ */
+function buildTranspiledModuleSource(
+  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0],
+): Promise<string> {
+  // A render build also reports its stylesheets through `renderStylesheets`,
+  // and resolved decorator options come from outside the source snapshot, so
+  // neither is described by the reuse key.
+  const reusable = !options.workerRender && options.renderLayoutPaths === undefined &&
+    options.resolvedDecoratorOptions === undefined;
+  const scope = reusable
+    ? [
+      buildProjectKey(options.projectDir),
+      pathHelper.resolve(options.projectDir),
+      pathHelper.resolve(options.modulePath),
+      options.frameworkLinkage,
+      options.inertComponentImports ? "data" : "route",
+      options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
+      suppliedRemoteHostsKey(options.config),
+    ]
+    : undefined;
+  return reuseTranspiledModuleSource(
+    options.adapter,
+    scope,
+    () => buildTranspiledModuleSourceUncached(options),
   );
 }
 
