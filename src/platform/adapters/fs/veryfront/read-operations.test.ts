@@ -985,6 +985,7 @@ describe("ReadOperations", () => {
       // The persistent cache is remote on a hosted runtime: one round trip per
       // lookup. A release's listing already holds these files in memory.
       const { cache, lookups, writes } = createCountingFileCache();
+      let elapsed = 0;
       let apiFetchCount = 0;
       let listReads = 0;
       const readOps = new ReadOperations(
@@ -1006,6 +1007,7 @@ describe("ReadOperations", () => {
           ]);
         },
         () => 1,
+        () => elapsed,
       );
       readOps.setFileListReadyPromise(Promise.resolve());
       // One call per read, as each hosted request phase enters its own scope.
@@ -1018,22 +1020,21 @@ describe("ReadOperations", () => {
         assertEquals(await read("public/index.html"), "<h1>home</h1>");
         return lookups.length - before;
       };
-      using time = new FakeTime();
 
       // Cold: every read asks the backend, and the listing fills the cache.
       assertEquals(await lookupsForRequest(), 3);
       const writesAfterFirstRequest = writes.length;
       const listReadsAfterFirstRequest = listReads;
-      // The first backend hit opens the window; the rest is read from memory.
-      assertEquals(await lookupsForRequest(), 1);
+      // A backend hit that returns what the listing holds opens that file's
+      // window. Inside it the file is read from memory.
+      assertEquals(await lookupsForRequest(), 2);
       assertEquals(await lookupsForRequest(), 0);
-      time.tick(IMMUTABLE_L1_DEFAULT_TTL_MS - 1);
+      elapsed += IMMUTABLE_L1_DEFAULT_TTL_MS - 1;
       assertEquals(await lookupsForRequest(), 0);
 
-      // Past the lifetime the next read goes back to the backend. Its hit
-      // opens the next window, so the request pays one lookup, not one per file.
-      time.tick(1);
-      assertEquals(await lookupsForRequest(), 1);
+      // Past the lifetime each file goes back to the backend once.
+      elapsed += 1;
+      assertEquals(await lookupsForRequest(), 2);
       assertEquals(await lookupsForRequest(), 0);
 
       assertEquals(writes.length, writesAfterFirstRequest);
@@ -1043,6 +1044,7 @@ describe("ReadOperations", () => {
 
     it("serves no listed content from memory once the immutable L1 lifetime has passed without a backend hit", async () => {
       const { cache, lookups } = createCountingFileCache();
+      let elapsed = 0;
       const readOps = new ReadOperations(
         createMockClient(),
         cache,
@@ -1051,6 +1053,7 @@ describe("ReadOperations", () => {
         (path: string) => path,
         () => Promise.resolve([{ path: "public/index.html", content: "<h1>home</h1>" }]),
         () => 1,
+        () => elapsed,
       );
       readOps.setFileListReadyPromise(Promise.resolve());
       const read = () =>
@@ -1058,8 +1061,6 @@ describe("ReadOperations", () => {
           environmentRequest("rel-bound"),
           () => readOps.readTextFile("public/index.html"),
         );
-      using time = new FakeTime();
-
       await read();
       await read();
       const lookupsWhenConfirmed = lookups.length;
@@ -1074,7 +1075,7 @@ describe("ReadOperations", () => {
         lookups.push(key);
         return Promise.resolve(undefined);
       }) as typeof cache.getAsync;
-      time.tick(IMMUTABLE_L1_DEFAULT_TTL_MS);
+      elapsed += IMMUTABLE_L1_DEFAULT_TTL_MS;
       await read();
       await read();
       await read();
@@ -1088,6 +1089,45 @@ describe("ReadOperations", () => {
       await read();
       await read();
       assertEquals(lookups.length - lookupsWhenDisabled, 2);
+    });
+
+    it("does not serve listed content the backend disagrees with", async () => {
+      // Another pod can refresh a persistent entry this pod's listing has not
+      // caught up with. Such a hit must not confirm the listing's older bytes.
+      const { cache, lookups } = createCountingFileCache();
+      const readOps = new ReadOperations(
+        createMockClient(),
+        cache,
+        new PathNormalizer(),
+        createEnvironmentContext("rel-diverged"),
+        (path: string) => path,
+        () => Promise.resolve([{ path: "public/index.html", content: "<h1>listed</h1>" }]),
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = () =>
+        runWithRequestContext(
+          environmentRequest("rel-diverged"),
+          () => readOps.readTextFile("public/index.html"),
+        );
+
+      assertEquals(await read(), "<h1>listed</h1>");
+      assertEquals(await read(), "<h1>listed</h1>");
+      assertEquals(await read(), "<h1>listed</h1>");
+      assertEquals(lookups.length, 2);
+
+      cache.getAsync = ((key: string) => {
+        lookups.push(key);
+        return Promise.resolve("<h1>refreshed</h1>");
+      }) as typeof cache.getAsync;
+      readOps.clearFileListIndex();
+      assertEquals(await read(), "<h1>refreshed</h1>");
+      await settleBackgroundWork();
+      const lookupsBefore = lookups.length;
+
+      assertEquals(await read(), "<h1>refreshed</h1>");
+      assertEquals(await read(), "<h1>refreshed</h1>");
+      assertEquals(lookups.length - lookupsBefore, 2);
     });
 
     it("leaves release keys the immutable L1 admits to the L1", async () => {
@@ -1147,14 +1187,16 @@ describe("ReadOperations", () => {
       assertEquals(await read(), "<h1>home</h1>");
       assertEquals(lookups.length, lookupsWhenConfirmed);
 
-      // A publish poke clears the index on the pod that receives it. The
-      // next read asks the backend, and the index is rebuilt behind its hit.
+      // A publish poke clears the index on the pod that receives it, and its
+      // confirmations with it. The index is rebuilt behind the next backend
+      // hit, and a further hit has to confirm the new one.
       readOps.clearFileListIndex();
       assertEquals(await read(), "<h1>home</h1>");
-      assertEquals(lookups.length, lookupsWhenConfirmed + 1);
       await settleBackgroundWork();
       assertEquals(await read(), "<h1>home</h1>");
-      assertEquals(lookups.length, lookupsWhenConfirmed + 1);
+      assertEquals(lookups.length, lookupsWhenConfirmed + 2);
+      assertEquals(await read(), "<h1>home</h1>");
+      assertEquals(lookups.length, lookupsWhenConfirmed + 2);
 
       // During a release invalidation neither memory nor the cache answers.
       invalidating = true;
@@ -1290,12 +1332,13 @@ describe("ReadOperations", () => {
         await settleBackgroundWork();
       }
 
-      // A backend hit confirms one authority at a time, so neither is served
-      // content confirmed for the other. Each read costs what it cost before:
-      // one persistent lookup, no write and no file list read.
+      // token-2 holds the index: one backend hit confirms it, then it reads
+      // from memory. token-1 is never served content confirmed for token-2 and
+      // costs what it cost before: one persistent lookup per read. No write
+      // and no file list read for either.
       assertEquals(
         [lookups.length - before[0]!, writes.length - before[1]!, listReads - before[2]!],
-        [6, 0, 0],
+        [4, 0, 0],
       );
     });
 

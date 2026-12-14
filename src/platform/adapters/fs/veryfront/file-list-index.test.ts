@@ -1,4 +1,3 @@
-import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -69,6 +68,7 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
       let version = 1;
       let invalidated = false;
       let listReads = 0;
+      let elapsed = 0;
       const index = new FileListIndex(
         () => {
           listReads += 1;
@@ -76,43 +76,45 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
         },
         () => version,
         () => invalidated,
+        () => elapsed,
       );
 
-      using time = new FakeTime();
       const known = (path: string, scope: string, maxAgeMs = 5_000) =>
         index.getKnownContent(path, maxAgeMs, scope);
 
-      index.confirmContent("scope-a", Date.now());
+      // Nothing to confirm before an index exists.
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
       assertEquals(known("app/page.tsx", "scope-a"), undefined);
 
       await index.match("app/page.tsx", "scope-a");
       const readsAfterBuild = listReads;
       assertEquals(index.isFreshFor("scope-a"), true);
 
-      // A built index alone answers no content: a backend read must confirm it.
-      index.clear();
-      await index.match("app/page.tsx", "scope-a");
+      // A built index alone answers no content: a backend read must confirm it,
+      // for that path, under that scope, with the same content.
       assertEquals(known("app/page.tsx", "scope-a"), undefined);
-
-      index.confirmContent("scope-a", Date.now());
-      assertEquals(known("app/page.tsx", "scope-a"), "page");
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-b");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("app/page.tsx", "other bytes", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("big.bin", "bytes", elapsed, "scope-a");
       assertEquals(known("big.bin", "scope-a"), undefined);
+
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
       assertEquals(known("deno.json", "scope-a"), undefined);
       assertEquals(known("app/page.tsx", "scope-b"), undefined);
       assertEquals(known("app/page.tsx", "scope-a", 0), undefined);
-      assertEquals(listReads, readsAfterBuild + 1);
+      assertEquals(listReads, readsAfterBuild);
 
-      // The window is measured from the start of the confirming read.
-      time.tick(4_999);
+      // The window is measured from the start of the confirming read, on the
+      // monotonic clock.
+      elapsed += 4_999;
       assertEquals(known("app/page.tsx", "scope-a"), "page");
-      time.tick(1);
+      elapsed += 1;
       assertEquals(known("app/page.tsx", "scope-a"), undefined);
       assertEquals(index.isFreshFor("scope-a"), true);
-
-      // A confirmation from the future is a clock that stepped back: refuse.
-      index.confirmContent("scope-a", Date.now() + 1);
-      assertEquals(known("app/page.tsx", "scope-a"), undefined);
-      index.confirmContent("scope-a", Date.now());
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
 
       invalidated = true;
       assertEquals(known("app/page.tsx", "scope-a"), undefined);
@@ -123,10 +125,15 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
       version = 1;
       assertEquals(known("app/page.tsx", "scope-a"), "page");
 
+      // A backend read that disagrees withdraws the confirmation.
+      index.confirmContent("app/page.tsx", "other bytes", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
+
       assertEquals(index.servesAnotherScope("scope-a"), false);
       assertEquals(index.servesAnotherScope("scope-b"), true);
 
-      // Clearing drops the confirmation with the index.
+      // Clearing drops the confirmations with the index.
       index.clear();
       assertEquals(index.servesAnotherScope("scope-b"), false);
       await index.build("scope-a");

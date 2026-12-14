@@ -27,11 +27,11 @@ export class FileListIndex {
   private indexFresh = false;
   private readyPromise: Promise<void> | null = null;
   /**
-   * The last backend read that returned content for a scope, and when it
-   * started. Inline content is served from memory only inside the window that
-   * read opens; see `getKnownContent`.
+   * Per path, when the last backend read that returned exactly the indexed
+   * content started, on the monotonic clock. Held per index object, so the
+   * confirmations of an index go with it when it is cleared or rebuilt.
    */
-  private contentConfirmation: { scopeKey: string | null; startedAt: number } | null = null;
+  private readonly contentConfirmedAt = new WeakMap<Map<string, string>, Map<string, number>>();
 
   constructor(
     private readonly getFileListCache?: (
@@ -42,6 +42,12 @@ export class FileListIndex {
     private readonly isSourceInvalidated?: (
       contentContext?: ResolvedContentContext | null,
     ) => boolean,
+    /**
+     * Monotonic elapsed time, for the content confirmation window only. That
+     * window is a security bound, and a wall clock stepped backward must not
+     * widen it.
+     */
+    readonly elapsedNow: () => number = () => performance.now(),
   ) {}
 
   setReadyPromise(promise: Promise<void>): void {
@@ -49,7 +55,6 @@ export class FileListIndex {
   }
 
   clear(): void {
-    this.contentConfirmation = null;
     if (!this.index) return;
 
     const indexedWithContent = this.index.size;
@@ -171,14 +176,37 @@ export class FileListIndex {
   }
 
   /**
-   * Record a backend read that returned content for this scope.
+   * Record a backend read that returned `content` for the path.
    *
-   * `startedAt` is when that read began, not when it answered: a revocation or
-   * a publish can land while it is in flight, so the window is measured from
-   * the earlier moment, as the immutable L1 measures its entries.
+   * Only a read that returned exactly what the index holds confirms it. When
+   * the backend holds other bytes, the listing is behind it, and the path is
+   * not answered from memory again until a later read agrees.
+   *
+   * `startedAt` is when that read began on `elapsedNow`, not when it answered:
+   * a revocation or a publish can land while it is in flight, so the window is
+   * measured from the earlier moment, as the immutable L1 measures its entries.
    */
-  confirmContent(cacheKey: string | undefined, startedAt: number): void {
-    this.contentConfirmation = { scopeKey: cacheKey ?? null, startedAt };
+  confirmContent(
+    normalizedPath: string,
+    content: string,
+    startedAt: number,
+    cacheKey?: string,
+  ): void {
+    const index = this.index;
+    if (!index || this.indexScopeKey !== (cacheKey ?? null)) return;
+    const indexed = index.get(normalizedPath);
+    if (indexed === undefined) return;
+
+    let confirmedAt = this.contentConfirmedAt.get(index);
+    if (indexed !== content) {
+      confirmedAt?.delete(normalizedPath);
+      return;
+    }
+    if (!confirmedAt) {
+      confirmedAt = new Map();
+      this.contentConfirmedAt.set(index, confirmedAt);
+    }
+    confirmedAt.set(normalizedPath, startedAt);
   }
 
   /**
@@ -188,10 +216,10 @@ export class FileListIndex {
    * authorization happens and a publish seen by another pod stays invisible.
    * Those are the two windows the immutable L1 TTL bounds
    * (`cache/immutable-l1.ts`), and this path shares that bound: `maxAgeMs` is
-   * the L1 lifetime in force, and content is answered only while the last
-   * confirmed backend read for the same scope is younger than it. With no such
-   * read, a `maxAgeMs` of zero, or a clock that stepped backward, the answer is
-   * `undefined` and the caller reads through the backend.
+   * the L1 lifetime in force, and a path is answered only while the last
+   * backend read that returned the same content for it, under the same scope,
+   * is younger than that. With no such read, or a `maxAgeMs` of zero, the
+   * answer is `undefined` and the caller reads through the backend.
    */
   getKnownContent(
     normalizedPath: string,
@@ -199,11 +227,11 @@ export class FileListIndex {
     cacheKey?: string,
     contentContext?: ResolvedContentContext | null,
   ): string | undefined {
-    const confirmation = this.contentConfirmation;
-    if (!confirmation || confirmation.scopeKey !== (cacheKey ?? null)) return undefined;
-    const age = Date.now() - confirmation.startedAt;
-    if (!(age >= 0 && age < maxAgeMs)) return undefined;
-    return this.isFreshFor(cacheKey, contentContext) ? this.index!.get(normalizedPath) : undefined;
+    if (!this.index || !this.isFreshFor(cacheKey, contentContext)) return undefined;
+    const startedAt = this.contentConfirmedAt.get(this.index)?.get(normalizedPath);
+    if (startedAt === undefined || Number.isNaN(maxAgeMs)) return undefined;
+    if (this.elapsedNow() - startedAt >= maxAgeMs) return undefined;
+    return this.index.get(normalizedPath);
   }
 
   async findFirstWithContent(

@@ -78,6 +78,7 @@ export class ReadOperations {
       contentContext?: ResolvedContentContext | null,
     ) => Promise<Array<{ path: string; content?: string }> | undefined>,
     private readonly getSourceSnapshotVersion?: () => number,
+    elapsedNow?: () => number,
   ) {
     this.fileListIndex = new FileListIndex(
       this.getFileListCache,
@@ -90,6 +91,7 @@ export class ReadOperations {
           ) ?? false
           : false;
       },
+      elapsedNow,
     );
   }
 
@@ -816,10 +818,11 @@ export class ReadOperations {
     // satisfy.
     //
     // Content served this way skips the backend's authorization, so it obeys
-    // the immutable L1 TTL (`cache/immutable-l1.ts`): it is answered only
+    // the immutable L1 TTL (`cache/immutable-l1.ts`): a file is answered only
     // inside that lifetime of the last persistent cache read that reached the
-    // backend for this request authority. Keys the L1 admits are left to the
-    // L1: a hit on them may itself be an L1 answer, which confirms nothing.
+    // backend for this request authority and returned the same content. Keys
+    // the L1 admits are left to the L1: a hit on them may itself be an L1
+    // answer, which confirms nothing.
     //
     // The cache can hold content under a name the list lacks, because a read
     // that fell back to a sibling extension stores what it found under the
@@ -878,7 +881,7 @@ export class ReadOperations {
     const requestCache = getRequestCacheContext();
     const answersFromBackend = !requestCache?.cache.has(cacheKey) &&
       !requestCache?.pending.has(cacheKey);
-    const persistentReadStartedAt = Date.now();
+    const persistentReadStartedAt = this.fileListIndex.elapsedNow();
     const persistentCached = await this.getProductionPersistentCacheHit(
       normalizedPath,
       cacheKeyPrefix,
@@ -894,7 +897,12 @@ export class ReadOperations {
       // is built. Without a renewal every later read comes back here.
       if (releaseListAnswers) {
         if (indexContentMaxAgeMs > 0 && answersFromBackend) {
-          this.fileListIndex.confirmContent(fileListCacheKey, persistentReadStartedAt);
+          this.fileListIndex.confirmContent(
+            normalizedPath,
+            persistentCached,
+            persistentReadStartedAt,
+            fileListCacheKey,
+          );
         }
         this.renewFileListIndex(fileListCacheKey, effectiveContentContext);
       }
