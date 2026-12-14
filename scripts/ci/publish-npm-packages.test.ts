@@ -3567,9 +3567,9 @@ describe("RC publication deadline", () => {
           new URL("../../.github/workflows/cicd.yml", import.meta.url),
         ),
       ) as {
-        jobs: { prerelease: { steps: { name?: string; run?: string }[] } };
+        jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
       };
-      const publish = workflow.jobs.prerelease.steps.find((step) =>
+      const publish = workflow.jobs["npm-rc-publication"].steps.find((step) =>
         step.name === "Publish tested RC npm artifact"
       )!;
       await withTempDir(async (stateDir) => {
@@ -3584,6 +3584,7 @@ describe("RC publication deadline", () => {
           ].join("\n"),
           {
             PUBLISH_STATUS: String(status),
+            GITHUB_OUTPUT: `${stateDir}/output`,
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
           },
@@ -3609,9 +3610,9 @@ describe("RC publication deadline", () => {
         new URL("../../.github/workflows/cicd.yml", import.meta.url),
       ),
     ) as {
-      jobs: { prerelease: { steps: { name?: string; run?: string }[] } };
+      jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
     };
-    const check = workflow.jobs.prerelease.steps.find((step) =>
+    const check = workflow.jobs["npm-rc-publication"].steps.find((step) =>
       step.name === "Check earlier RC publications"
     )!;
     for (const failing of ["", " rc-tag-settle prior", " rc-unsettled-check"]) {
@@ -3646,6 +3647,7 @@ describe("RC publication deadline", () => {
           {
             FAILING: failing,
             GITHUB_REPOSITORY: "veryfront/veryfront-code",
+            GITHUB_OUTPUT: `${stateDir}/output`,
             GITHUB_RUN_ID: "500",
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             VERSION: "0.1.1289-rc.26376",

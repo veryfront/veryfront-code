@@ -190,13 +190,15 @@ describe("repository hardening", () => {
       "npm-compatibility-artifact",
     );
     const prerelease = jobBlock(workflow, "prerelease");
+    const npmPublication = jobBlock(workflow, "npm-rc-publication");
     assert(
       compatibilityArtifact.indexOf(
         "deno run -A scripts/ci/prepare-rc-build.ts",
       ) <
         compatibilityArtifact.indexOf("deno task build:npm"),
     );
-    assert(prerelease.includes("npm-compatibility-artifact.ts materialize"));
+    assert(npmPublication.includes("npm-compatibility-artifact.ts materialize"));
+    assertEquals(npmPublication.includes("deno task build:npm"), false);
     assertEquals(prerelease.includes("deno task build:npm"), false);
 
     assertEquals(publishScript.includes("NPM_TOKEN"), false);

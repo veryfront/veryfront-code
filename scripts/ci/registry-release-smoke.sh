@@ -19,7 +19,7 @@ registry_smoke_failure_classification() {
 
 registry_release_smoke_main() {
 	set -euo pipefail
-	local root_dir version registry_url registry_authority metadata_status smoke_status classification package_name registry_packages rc_tag_arg core_tarball
+	local root_dir version registry_url registry_authority metadata_status smoke_status classification package_name registry_packages rc_tag_arg core_tarball release_asset_url
 	local -a package_args=()
 	local -a package_names=()
 	core_tarball=""
@@ -70,6 +70,42 @@ registry_release_smoke_main() {
 		echo "REGISTRY RELEASE FAIL [configuration]: stable releases are not supported while npm publication of veryfront is suspended." >&2
 		return 1
 	fi
+	# RELEASE_ASSET_URL selects release-asset validation: every first-party
+	# package installs from the GitHub release of this exact version and npm is
+	# never consulted for them, as a framework pin installs them.
+	release_asset_url="${RELEASE_ASSET_URL:-}"
+	if [[ -n "$release_asset_url" ]]; then
+		if [[ "$release_asset_url" != "https://github.com/veryfront/veryfront/releases/download/v${version}" ]]; then
+			echo "REGISTRY RELEASE FAIL [configuration]: RELEASE_ASSET_URL must be the download URL of release v${version}." >&2
+			return 1
+		fi
+		while IFS= read -r package_name; do
+			package_names+=("$package_name")
+			if [[ "${VF_NPM_SMOKE_DRY_RUN:-}" == "1" ]]; then
+				printf 'RELEASE_ASSET_PACKAGE=%s\n' "$package_name"
+			fi
+		done < <(package_names_from_workspace)
+		if [[ "${VF_NPM_SMOKE_DRY_RUN:-}" == "1" ]]; then
+			return 0
+		fi
+		printf -v registry_packages '%s\n' "${package_names[@]}"
+		set +e
+		VF_NPM_REGISTRY_PACKAGES="$registry_packages" \
+			VF_NPM_REGISTRY_URL="$registry_url" \
+			VF_NPM_REGISTRY_VERSION="$version" \
+			VF_NPM_RELEASE_ASSET_URL="$release_asset_url" \
+			deno run -A "$root_dir/scripts/test/npm-install-smoke.ts"
+		smoke_status=$?
+		set -e
+		if [[ "$smoke_status" -ne 0 ]]; then
+			classification="$(registry_smoke_failure_classification "$smoke_status")"
+			echo "::error::Release asset ${classification} smoke failed for ${version}. Downstream deploy dispatches remain blocked." >&2
+			return 1
+		fi
+		echo "Release asset smoke: ${version} passed install, API, page, and workflow checks from its release assets."
+		return 0
+	fi
+
 	while IFS= read -r package_name; do
 		package_names+=("$package_name")
 		# While npm refuses the core, it is validated from the tested tarball

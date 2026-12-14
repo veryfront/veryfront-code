@@ -1685,10 +1685,9 @@ jobs:
   # merge-queue run skips the test jobs upstream of the gates, and a job
   # without a status function would skip with them.
   prerelease:
-    # Serialize npm publication and RC tag writes independently of dispatch.
-    concurrency:
-      group: veryfront-rc-publication
-      queue: max
+    # Admits a tested commit as an RC and fixes its version and npm core mode.
+    # It never touches npm: the GitHub release, its assets and framework pins
+    # follow from this job, while npm publication runs beside them.
     # Admission rejects a failed, cancelled or unjustifiably skipped correctness job here, before
     # the production environment is requested; the first step repeats the check fail-closed.
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.version-check.result == 'success' && needs.quality-gate-artifact.result == 'success' && needs.quality-gate-release.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.outputs.is_stable == 'false' && (needs.ci.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.ci.result == 'skipped')) && (needs.coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.coverage.result == 'skipped')) && (needs.tests.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests.result == 'skipped')) && (needs.tests-node.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node.result == 'skipped')) && (needs.tests-node-sandbox.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node-sandbox.result == 'skipped')) && (needs.tests-bun.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-bun.result == 'skipped')) && (needs.tests-binary-e2e.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-binary-e2e.result == 'skipped')) && (needs.tests-e2e-rsc-browser.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-e2e-rsc-browser.result == 'skipped')) && (needs.merged-coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.merged-coverage.result == 'skipped') || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')) }}
@@ -1715,9 +1714,7 @@ jobs:
       # release cannot mix suspended and normal steps.
       npm_core_suspended: ${{ steps.core-mode.outputs.suspended }}
     permissions:
-      actions: read
       contents: read
-      id-token: write
     steps:
       - name: Require merge correctness dependencies
         env:
@@ -1764,24 +1761,6 @@ jobs:
           done
           exit "$failed"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-deno
-        timeout-minutes: 5
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-          package-manager-cache: false
-
-      - name: Pin npm CLI for publication
-        env:
-          NPM_CLI_VERSION: "11.12.1"
-        run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}"
-
       - name: Resolve npm core publication mode
         id: core-mode
         env:
@@ -1808,6 +1787,46 @@ jobs:
           echo "version=${RC_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Publishing RC: ${RC_VERSION}"
 
+
+  npm-rc-publication:
+    name: npm RC publication
+    # npm stays the public channel, with fail-closed rc ordering. Nothing on
+    # the release path waits for this job: the GitHub release and framework
+    # pins go ahead from the release assets.
+    # Serialize npm publication and RC tag writes independently of dispatch.
+    concurrency:
+      group: veryfront-rc-publication
+      queue: max
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.prerelease.result == 'success' }}
+    needs: [prerelease, tested-run]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    environment: production
+    outputs:
+      # published: npm shows this RC and its rc tags.
+      npm_state: ${{ steps.publish.outputs.settled == 'true' && 'published' || 'pending' }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-deno
+        timeout-minutes: 5
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Pin npm CLI for publication
+        env:
+          NPM_CLI_VERSION: "11.12.1"
+        run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}" # zizmor: ignore[adhoc-packages] pinned exact npm CLI, as in the stable release job
+
       - name: Download tested npm compatibility artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1823,10 +1842,10 @@ jobs:
         # prior 6m + unsettled 8m, plus materialize
         timeout-minutes: 20
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
           # Lists and reads rc-publication artifacts (actions: read).
           GH_TOKEN: ${{ github.token }}
           RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
@@ -1867,16 +1886,17 @@ jobs:
           retention-days: 7
 
       - name: Publish tested RC npm artifact
+        id: publish
         # publish 8m + own 62m
         timeout-minutes: 72
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_GIT_HEAD_WAIT_TOTAL_SECONDS: "180"
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
           # While npm refuses the core package, publish extensions only and
           # ship the core as release assets.
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
           RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
           # "Check earlier RC publications" materialized the tarballs into npm/.
@@ -1897,14 +1917,16 @@ jobs:
           RC_SETTLE_PACKAGES="$(cat "$RC_PUBLICATION_MARKER/packages")" \
             NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
             scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
-          if [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
+          if [[ "$settle_status" == 0 ]]; then
+            echo "settled=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
             echo "::error::npm did not show this run's RC versions and rc tags within an hour." >&2
           fi
           exit "$settle_status"
 
       # Clears this run's intent for later publishers.
       - name: Record settled RC publication
-        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        if: ${{ success() && steps.publish.outputs.settled == 'true' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-settled
@@ -2680,9 +2702,104 @@ jobs:
             --notes "Binaries available at: https://github.com/veryfront/veryfront/releases/tag/v${VERSION}"
 
   registry-validation-rc:
-    name: registry validation (RC)
+    name: release asset validation (RC)
+    # Installs every first-party package of this RC from its release assets,
+    # as framework pins do, with npm closed to them. Release dispatch waits for
+    # this job, never for npm.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.publish-public-release.result == 'success' }}
+    needs: [prerelease, publish-public-release, version-check, tested-run]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build registry validation image
+        timeout-minutes: 5
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          build_context="$(mktemp -d)"
+          cleanup() {
+            rm -rf "$build_context"
+          }
+          trap cleanup EXIT INT TERM
+          awk '/^    - name: Install pinned Deno$/ { found=1; next }
+               found && /^      run: \|$/ { body=1; next }
+               body && /^        / { sub(/^        /, ""); print; next }
+               body && /^$/ { print; next }
+               body { exit }' .github/actions/setup-deno/action.yml > "$build_context/install-deno.sh"
+          test -s "$build_context/install-deno.sh"
+          cat > "$build_context/Dockerfile" <<'DOCKERFILE'
+          FROM node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7
+          RUN apt-get update \
+            && apt-get install -y --no-install-recommends ca-certificates curl jq unzip \
+            && rm -rf /var/lib/apt/lists/*
+          COPY install-deno.sh /tmp/install-deno.sh
+          RUN RUNNER_TEMP=/tmp GITHUB_PATH=/tmp/deno-path bash /tmp/install-deno.sh \
+            && cp /tmp/deno-2.9.7-x86_64-unknown-linux-gnu/deno /usr/local/bin/deno \
+            && /usr/local/bin/deno --version \
+            && rm -rf /tmp/deno-2.9.7-x86_64-unknown-linux-gnu /tmp/install-deno.sh /tmp/deno-path
+          RUN mkdir /registry && chown 1000:1000 /registry
+          WORKDIR /registry
+          DOCKERFILE
+          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Validate exact registry release
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          RC_VERSION: ${{ needs.prerelease.outputs.version }}
+          STABLE_VERSION: ""
+          GITHUB_SHA: ${{ github.sha }}
+          IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
+          RELEASE_ASSET_URL: https://github.com/veryfront/veryfront/releases/download/v${{ needs.prerelease.outputs.version }}
+        run: |
+          set -euo pipefail
+          container_name="veryfront-registry-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT INT TERM
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --name "$container_name" \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=bridge \
+            --volume /registry \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --env RC_VERSION \
+            --env STABLE_VERSION \
+            --env GITHUB_SHA \
+            --env IS_STABLE \
+            --env NPM_CORE_PUBLISH_SUSPENDED \
+            --env NPM_PACK_DIR \
+            --env RELEASE_ASSET_URL \
+            --env HOME=/registry/home \
+            --env DENO_DIR=/registry/deno-cache \
+            --env TMPDIR=/registry/tmp \
+            --env npm_config_cache=/registry/npm-cache \
+            --env GITHUB_ACTIONS \
+            --env RUNNER_OS \
+            --env CI=true \
+            "$REGISTRY_IMAGE" \
+            bash -euo pipefail -c 'mkdir -p /registry/home /registry/deno-cache /registry/tmp /registry/npm-cache /registry/workspace
+          tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
+          cd /registry/workspace
+          bash scripts/ci/registry-release-smoke.sh'
+
+
+  npm-registry-validation-rc:
+    name: registry validation (npm RC)
+    # Validates what npm users install. Release dispatch does not wait for it:
+    # framework pins install from the release assets, validated above.
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' }}
-    needs: [prerelease, version-check, tested-run]
+    needs: [prerelease, npm-rc-publication, version-check, tested-run]
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     permissions:
       # actions: read downloads the tested npm artifact while the core is suspended.
@@ -2690,26 +2807,21 @@ jobs:
       contents: read
     timeout-minutes: 65
     steps:
-      - name: Report selected release result
+      - name: Report npm publication state
         env:
-          IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
-          PRERELEASE_RESULT: ${{ needs.prerelease.result }}
-          STABLE_RELEASE_RESULT: skipped
+          NPM_RESULT: ${{ needs.npm-rc-publication.result }}
+          NPM_STATE: ${{ needs.npm-rc-publication.outputs.npm_state }}
         run: |
-          if [ "$IS_STABLE" = "true" ]; then
-            selected_result_name="STABLE_RELEASE_RESULT"
-          else
-            selected_result_name="PRERELEASE_RESULT"
-          fi
-          selected_result="${!selected_result_name}"
-          if [ "$selected_result" != "success" ]; then
-            echo "::warning::REGISTRY RELEASE NON-SUCCESS [configuration]: $selected_result_name finished with $selected_result. Registry validation will continue, but downstream release dispatch remains blocked." >&2
+          if [ "$NPM_RESULT" != "success" ]; then
+            echo "::warning::npm RC publication finished with $NPM_RESULT; npm registry validation is skipped. The release and its pins use the release assets." >&2
+          elif [ "$NPM_STATE" != "published" ]; then
+            echo "::warning::npm does not show this RC yet ($NPM_STATE); npm registry validation is skipped. The release and its pins use the release assets." >&2
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Diagnose failed RC publish
-        if: ${{ needs.prerelease.result != 'success' }}
+        if: ${{ needs.npm-rc-publication.result == 'failure' }}
         env:
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           GITHUB_SHA: ${{ github.sha }}
@@ -2747,7 +2859,7 @@ jobs:
           }
           '
       - name: Download tested npm compatibility artifact for the suspended core
-        if: ${{ needs.prerelease.result == 'success' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -2755,7 +2867,7 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Build registry validation image
-        if: ${{ needs.prerelease.result == 'success' }}
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         timeout-minutes: 5
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
@@ -2787,7 +2899,7 @@ jobs:
           DOCKERFILE
           docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
-        if: ${{ needs.prerelease.result == 'success' }}
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
@@ -2820,6 +2932,7 @@ jobs:
             --env IS_STABLE \
             --env NPM_CORE_PUBLISH_SUSPENDED \
             --env NPM_PACK_DIR \
+            --env RELEASE_ASSET_URL \
             --env HOME=/registry/home \
             --env DENO_DIR=/registry/deno-cache \
             --env TMPDIR=/registry/tmp \
@@ -2972,6 +3085,7 @@ jobs:
             --env IS_STABLE \
             --env NPM_CORE_PUBLISH_SUSPENDED \
             --env NPM_PACK_DIR \
+            --env RELEASE_ASSET_URL \
             --env HOME=/registry/home \
             --env DENO_DIR=/registry/deno-cache \
             --env TMPDIR=/registry/tmp \
@@ -3015,22 +3129,31 @@ jobs:
         env:
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
           VERSION: ${{ steps.version.outputs.version }}
-          # While npm refuses the core, the auth extension's rc tag moves under
-          # the same serialized publication and identifies superseded releases.
-          RC_TAG_PACKAGE: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' && '@veryfront%2Fext-auth-jwt' || 'veryfront' }}
+          # Reads the public releases only.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$IS_STABLE" = true ]; then
             dispatch=true
           else
+            # The newest published RC release identifies superseded releases.
+            # It moves with the release assets, so npm never holds dispatch.
             # This App-key runner executes only fixed workflow logic. Keep the
             # comparator in parity with the publisher through the workflow test.
-            tags="$(curl --fail --silent --show-error --max-time 60 --retry 0 \
-              --header 'Cache-Control: no-cache' \
-              "https://registry.npmjs.org/-/package/${RC_TAG_PACKAGE}/dist-tags")"
-            current_rc="$(printf '%s\n' "$tags" | jq -er '
-              if type == "object" and (.rc | type == "string" and length > 0)
-              then .rc else error("Published RC tag is missing or invalid") end
+            releases="$(gh api 'repos/veryfront/veryfront/releases?per_page=100')"
+            current_rc="$(printf '%s\n' "$releases" | jq -er '
+              def rc_key:
+                capture("^(?<major>0|[1-9][0-9]*)\\.(?<minor>0|[1-9][0-9]*)\\.(?<patch>0|[1-9][0-9]*)-(?<pre>[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)$") as $version
+                | ([$version.major, $version.minor, $version.patch] | map([length, .]))
+                  + [($version.pre | split(".") | map(
+                      if test("^[0-9]+$") then
+                        if test("^(0|[1-9][0-9]*)$") then [0, length, .]
+                        else error("Numeric prerelease identifiers cannot have leading zeroes") end
+                      else [1, .] end
+                    ))];
+              [.[] | select(.draft == false and .prerelease == true) | .tag_name | ltrimstr("v")]
+              | map(. as $tag | if ([rc_key] | length) == 1 then $tag else error("Invalid RC release tag \($tag)") end)
+              | if length > 0 then max_by(rc_key) else error("No published RC release") end
             ')"
             dispatch="$(jq -ner --arg candidate "$VERSION" --arg current "${current_rc}" --arg mode dispatch '
               # Compare integer components by digit count then digits, without losing
@@ -3148,10 +3271,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.quality-gate-registry.outputs.current_release }}
           RELEASE_BASE: https://github.com/veryfront/veryfront/releases/download
-          NPM_REGISTRY: https://registry.npmjs.org/veryfront
           RECORD_TAG: current-release
-          # While npm refuses the core, the release carries its tarball and provenance.
-          NPM_CORE_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: |
           set -euo pipefail
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -3169,36 +3289,23 @@ jobs:
           sha512() {
             echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"
           }
-          if [ "$NPM_CORE_SUSPENDED" = true ]; then
-            tarball_url="${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.tgz"
-            fetch "${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.npm-provenance.json" "$work/provenance.json"
-            fetch "$tarball_url" "$work/package.tgz"
-            jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
-              if type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
-                and .schema_version == 1
-                and (.package | type == "object" and keys == ["integrity", "name", "version"])
-                and .package.name == "veryfront" and .package.version == $version
-                and .package.integrity == $integrity
-                and .repository == "https://github.com/veryfront/veryfront-code"
-                and (.git_head | type == "string" and test("^[0-9a-f]{40}$"))
-              then {schema_version: 1, version: $version, tarball_url: $url,
-                    integrity: $integrity, source_sha: .git_head}
-              else error("Release provenance does not match its published tarball") end
-            ' "$work/provenance.json" > "$work/record.json"
-          else
-            tarball_url="${NPM_REGISTRY}/-/veryfront-${VERSION}.tgz"
-            fetch "${NPM_REGISTRY}/${VERSION}" "$work/metadata.json"
-            fetch "$tarball_url" "$work/package.tgz"
-            jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
-              if type == "object" and .name == "veryfront" and .version == $version
-                and .repository.url == "git+https://github.com/veryfront/veryfront-code.git"
-                and .dist.integrity == $integrity and .dist.tarball == $url
-                and (.gitHead | type == "string" and test("^[0-9a-f]{40}$"))
-              then {schema_version: 1, version: $version, tarball_url: $url,
-                    integrity: $integrity, source_sha: .gitHead}
-              else error("npm metadata does not match its published tarball") end
-            ' "$work/metadata.json" > "$work/record.json"
-          fi
+          # Every release carries the core tarball and its provenance: the record
+          # never waits for npm.
+          tarball_url="${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.tgz"
+          fetch "${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.npm-provenance.json" "$work/provenance.json"
+          fetch "$tarball_url" "$work/package.tgz"
+          jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
+            if type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
+              and .schema_version == 1
+              and (.package | type == "object" and keys == ["integrity", "name", "version"])
+              and .package.name == "veryfront" and .package.version == $version
+              and .package.integrity == $integrity
+              and .repository == "https://github.com/veryfront/veryfront-code"
+              and (.git_head | type == "string" and test("^[0-9a-f]{40}$"))
+            then {schema_version: 1, version: $version, tarball_url: $url,
+                  integrity: $integrity, source_sha: .git_head}
+            else error("Release provenance does not match its published tarball") end
+          ' "$work/provenance.json" > "$work/record.json"
 
           if gh release view "$RECORD_TAG" --json body --jq .body > "$work/current.json" 2> "$work/view.err"; then
             exists=true
@@ -3357,7 +3464,9 @@ jobs:
 
   publish-platform-component:
     name: Publish platform component
-    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, release]
+    # The witness reads the core from npm unless its publication is suspended,
+    # so it waits for npm publication, which nothing on the release path does.
+    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, npm-rc-publication, release]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           inputs.maintenance_release_number == '' &&
