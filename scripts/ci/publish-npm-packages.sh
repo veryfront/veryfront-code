@@ -17,7 +17,8 @@
 #   rc-unsettled-check
 #                    Refuse while a version named by an earlier run's
 #                    rc-publication-intent artifact, without a matching
-#                    rc-publication-settled artifact, has not landed.
+#                    rc-publication-settled artifact, has not landed. An
+#                    intent whose run finished over 6h ago is treated as lost.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
 #   rc-publication-marker <dir>
 #                    Write <dir>/version and <dir>/packages for that artifact,
@@ -916,10 +917,29 @@ run_rc_tag_settle() {
 # a settled artifact belongs to a run that failed, was cancelled or lost its
 # runner, whose write can still land and move rc backwards (issue-inbox#4564).
 # Refuse to publish until every such version is visible with rc at or above it.
-# To clear one, re-run that run's prerelease job, or delete its intent artifact
-# once you have checked that its version will never land.
+# npm can also acknowledge a publish and never show it (issue-inbox#5459). A
+# write still missing RC_INTENT_LOST_AFTER_SECONDS after its run finished is
+# treated as lost, not pending; until then, re-run that run's prerelease job,
+# or delete its intent artifact once you have checked that it will never land.
 RC_INTENT_ARTIFACT="rc-publication-intent"
 RC_SETTLED_ARTIFACT="rc-publication-settled"
+# npm has landed acknowledged publishes close to an hour late, and the
+# publishing run already waits an hour for its own write before it finishes.
+RC_INTENT_LOST_AFTER_SECONDS=21600
+
+rc_now_epoch() {
+  date -u +%s
+}
+
+# Succeeds only when run $1 finished at least RC_INTENT_LOST_AFTER_SECONDS ago.
+# A run that is still going, was re-run, or cannot be read is never lost.
+rc_intent_run_lost() {
+  local run_id="$1" finished_at
+  finished_at="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" \
+    --jq 'select(.status == "completed") | .updated_at | fromdateiso8601')" || return 1
+  [[ "${finished_at}" =~ ^[0-9]+$ ]] || return 1
+  (( $(rc_now_epoch) - finished_at >= RC_INTENT_LOST_AFTER_SECONDS ))
+}
 
 # Record the version and exact package set this run is about to publish, and
 # say through GITHUB_OUTPUT (record-intent) whether to upload it. A re-run
@@ -1020,12 +1040,16 @@ run_rc_unsettled_check() {
       echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
       return 1
     fi
+    if rc_intent_run_lost "${run_id}"; then
+      echo "::warning::Run ${run_id} finished more than $((RC_INTENT_LOST_AFTER_SECONDS / 3600))h ago without confirming ${pending_version} on npm; treating its unconfirmed writes as lost. Intent artifact ${artifact_id} no longer blocks ${VERSION}."
+      continue
+    fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
     settle_status=0
     (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
       run_rc_tag_settle own) || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
-      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land. It stops blocking $((RC_INTENT_LOST_AFTER_SECONDS / 3600))h after run ${run_id} finishes." >&2
       return 1
     fi
   done <<< "${intents}"

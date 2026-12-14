@@ -300,6 +300,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "sleep() { :; }",
+          'rc_now_epoch() { echo "$NOW_EPOCH"; }',
           "package_dirs() { printf '%s\\n' $PACKAGE_DIRS; }",
           "curl() {",
           '  local key="${!#}"; key="${key##*/}"',
@@ -319,6 +320,8 @@ describe("npm package publishing", () => {
           '  case "$*" in',
           '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run) \\(.at // "2026-12-07T10:00:00Z")"\' "$MARKERS_FILE" ;;',
           '    *"artifacts?name=rc-publication-settled"*) printf \'%s %s\\n\' $SETTLED_RUNS ;;',
+          // FINISHED_RUNS maps a completed run id to its finish epoch; others are still running.
+          '    *"/actions/runs/"*) local run="${2##*/runs/}"; jq -r --arg run "$run" \'.[$run] // empty\' <<< "$FINISHED_RUNS" ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -331,6 +334,8 @@ describe("npm package publishing", () => {
           READS_FILE: readsFile,
           MARKERS_FILE: markersFile,
           SETTLED_RUNS: "",
+          FINISHED_RUNS: "{}",
+          NOW_EPOCH: String(Date.parse("2026-12-07T12:00:00Z") / 1000),
           GITHUB_REPOSITORY: "veryfront/veryfront-code",
           GITHUB_RUN_ID: "500",
           VERSION: "0.1.1289-rc.26376",
@@ -501,6 +506,44 @@ describe("npm package publishing", () => {
       decoder.decode(output.stderr),
       "Run 400 may still land 0.1.1289-rc.26376 on npm. Refusing to publish 0.1.1289-rc.26377",
     );
+  });
+
+  it("stops waiting on a version npm lost long after its run finished", async () => {
+    // issue-inbox#5459: npm acknowledged ext-react-ssr@rc.27476 and never
+    // showed it. Its run finished hours ago, so the write cannot land any more.
+    const { output, reads } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1289-rc.26377",
+        FINISHED_RUNS: JSON.stringify({
+          "400": Date.parse("2026-12-07T05:59:59Z") / 1000,
+        }),
+      },
+      [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(reads, 0);
+    assertStringIncludes(
+      decoder.decode(output.stdout),
+      "::warning::Run 400 finished more than 6h ago without confirming 0.1.1289-rc.26376 on npm",
+    );
+  });
+
+  it("keeps waiting on an unsettled version whose run finished recently", async () => {
+    const { output } = await runRcTagSettle(
+      [{ rc: "0.1.1289-rc.26374", versions: ["0.1.1289-rc.26374"] }],
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1289-rc.26377",
+        FINISHED_RUNS: JSON.stringify({
+          "400": Date.parse("2026-12-07T06:00:01Z") / 1000,
+        }),
+      },
+      [{ id: 7, run: "400", version: "0.1.1289-rc.26376" }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
   });
 
   it("publishes once an earlier run's unsettled version has landed", async () => {
