@@ -22,6 +22,10 @@
 #                    (default 48 hours) whose version npm still does not show
 #                    is treated as abandoned, with a warning.
 #                    Requires: VERSION, GITHUB_REPOSITORY, GITHUB_RUN_ID, GH_TOKEN.
+#   rc-hold-report   Print one JSON line per RC publication that npm acknowledged
+#                    NPM_RC_HOLD_ALERT_AFTER_SECONDS (default 2 hours) ago and
+#                    still does not show, naming the missing packages.
+#                    Requires: GITHUB_REPOSITORY, GH_TOKEN.
 #   rc-publication-marker <dir>
 #                    Write <dir>/version and <dir>/packages for that artifact,
 #                    keeping an earlier attempt's packages of the same run.
@@ -51,7 +55,7 @@ set -euo pipefail
 CORE_RELEASE_REPOSITORY="https://github.com/veryfront/veryfront-code"
 
 usage() {
-  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|rc-publication-marker <dir>|preflight|release-publish|release-assets <dir>>" >&2
+  echo "Usage: $0 <rc-publish|rc-tag-settle [own|prior]|rc-unsettled-check|rc-hold-report|rc-publication-marker <dir>|preflight|release-publish|release-assets <dir>>" >&2
   exit 2
 }
 
@@ -935,7 +939,7 @@ run_rc_tag_settle() {
   else
     echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}" >&2
   fi
-  return 1
+  return "${RC_NOT_SETTLED_STATUS}"
 }
 
 # Before its first npm write, every RC publisher uploads an
@@ -961,8 +965,12 @@ run_rc_tag_settle() {
 # prior check refuses to publish until rc is corrected, so a late write can
 # never pass unnoticed.
 RC_INTENT_ARTIFACT="rc-publication-intent"
+# Exit status when npm has not yet shown what was asked for within the rounds:
+# a publication npm may still land, as opposed to an error.
+RC_NOT_SETTLED_STATUS=75
 RC_SETTLED_ARTIFACT="rc-publication-settled"
 NPM_RC_INTENT_ABANDON_AFTER_SECONDS="${NPM_RC_INTENT_ABANDON_AFTER_SECONDS:-172800}"
+NPM_RC_HOLD_ALERT_AFTER_SECONDS="${NPM_RC_HOLD_ALERT_AFTER_SECONDS:-7200}"
 
 # Record the version and exact package set this run is about to publish, and
 # say through GITHUB_OUTPUT (record-intent) whether to upload it. A re-run
@@ -1023,31 +1031,23 @@ run_rc_publication_marker() {
   fi
 }
 
-run_rc_unsettled_check() {
-  require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
-  local intents settled artifact_id run_id intent_at workdir pending_version pending_packages settle_status
-  local now intent_epoch settle_scope abandoned
-  if ! [[ "${NPM_RC_INTENT_ABANDON_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
-    echo "::error::NPM_RC_INTENT_ABANDON_AFTER_SECONDS must be a positive whole number of seconds." >&2
-    return 1
-  fi
-  now="${NPM_RC_NOW_EPOCH_SECONDS:-$(date -u +%s)}"
-  if ! [[ "${now}" =~ ^[0-9]+$ ]]; then
-    echo "::error::Could not read the current time; refusing to publish ${VERSION}." >&2
-    return 1
-  fi
+# Writes one line "<artifact id> <run id> <intent epoch> <version>" per
+# rc-publication-intent artifact of another run without a later settled
+# artifact, and that intent's packages to <workdir>/<artifact id>.packages.
+# Fails on anything it cannot read, so callers fail closed.
+read_unsettled_rc_intents() {
+  local workdir="$1" intents settled artifact_id run_id intent_at pending_version pending_packages intent_epoch
   if ! intents="$(gh api --paginate \
     "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_INTENT_ARTIFACT}&per_page=100" \
     --jq '.artifacts[] | select(.expired | not) | "\(.id) \(.workflow_run.id) \(.created_at)"')" ||
     ! settled="$(gh api --paginate \
       "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${RC_SETTLED_ARTIFACT}&per_page=100" \
       --jq '.artifacts[] | "\(.workflow_run.id) \(.created_at)"')"; then
-    echo "::error::Could not list RC publication artifacts; refusing to publish ${VERSION}." >&2
+    echo "::error::Could not list RC publication artifacts." >&2
     return 1
   fi
-  workdir="$(mktemp -d)"
   while read -r artifact_id run_id intent_at; do
-    if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID}" ]]; then
+    if [[ -z "${artifact_id}" || "${run_id}" == "${GITHUB_RUN_ID:-}" ]]; then
       continue
     fi
     # A re-run attempt keeps the run id and its earlier attempt's intent, so
@@ -1060,25 +1060,59 @@ run_rc_unsettled_check() {
       ! gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" > "${workdir}/${artifact_id}.zip" ||
       ! pending_version="$(unzip -p "${workdir}/${artifact_id}.zip" version)" ||
       ! pending_packages="$(unzip -p "${workdir}/${artifact_id}.zip" packages)"; then
-      echo "::error::Could not read ${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id}; refusing to publish ${VERSION}." >&2
+      echo "::error::Could not read ${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id}." >&2
       return 1
     fi
     pending_version="${pending_version%$'\n'}"
     if ! [[ "${pending_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]; then
-      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version; refusing to publish ${VERSION}." >&2
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names an invalid version." >&2
       return 1
     fi
     if [[ -z "${pending_packages//[[:space:]]/}" ]] ||
       grep -qvE '^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$' <<< "${pending_packages}"; then
-      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages; refusing to publish ${VERSION}." >&2
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} names invalid packages." >&2
       return 1
     fi
     # An unreadable creation time never makes an intent old enough to abandon.
     if ! intent_epoch="$(jq -nr --arg at "${intent_at}" '$at | fromdateiso8601' 2>/dev/null)" ||
       ! [[ "${intent_epoch}" =~ ^[0-9]+$ ]]; then
-      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} has no readable creation time; refusing to publish ${VERSION}." >&2
+      echo "::error::${RC_INTENT_ARTIFACT} artifact ${artifact_id} from run ${run_id} has no readable creation time." >&2
       return 1
     fi
+    printf '%s\n' "${pending_packages}" > "${workdir}/${artifact_id}.packages"
+    printf '%s %s %s %s\n' "${artifact_id}" "${run_id}" "${intent_epoch}" "${pending_version}"
+  done <<< "${intents}"
+}
+
+read_current_epoch() {
+  local now="${NPM_RC_NOW_EPOCH_SECONDS:-$(date -u +%s)}"
+  if ! [[ "${now}" =~ ^[0-9]+$ ]]; then
+    echo "::error::Could not read the current time." >&2
+    return 1
+  fi
+  printf '%s\n' "${now}"
+}
+
+run_rc_unsettled_check() {
+  require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
+  local unsettled workdir artifact_id run_id intent_epoch pending_version pending_packages settle_status
+  local now settle_scope abandoned
+  if ! [[ "${NPM_RC_INTENT_ABANDON_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::NPM_RC_INTENT_ABANDON_AFTER_SECONDS must be a positive whole number of seconds." >&2
+    return 1
+  fi
+  if ! now="$(read_current_epoch)"; then
+    echo "::error::Refusing to publish ${VERSION}." >&2
+    return 1
+  fi
+  workdir="$(mktemp -d)"
+  if ! unsettled="$(read_unsettled_rc_intents "${workdir}")"; then
+    echo "::error::Refusing to publish ${VERSION}." >&2
+    return 1
+  fi
+  while read -r artifact_id run_id intent_epoch pending_version; do
+    [[ -n "${artifact_id}" ]] || continue
+    pending_packages="$(cat "${workdir}/${artifact_id}.packages")"
     settle_scope=own
     if (( now - intent_epoch >= NPM_RC_INTENT_ABANDON_AFTER_SECONDS )); then
       settle_scope=abandon
@@ -1090,6 +1124,9 @@ run_rc_unsettled_check() {
       run_rc_tag_settle "${settle_scope}") || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
       echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+      if [[ "${settle_status}" -eq "${RC_NOT_SETTLED_STATUS}" ]]; then
+        return "${RC_NOT_SETTLED_STATUS}"
+      fi
       return 1
     fi
     if [[ "${settle_scope}" == abandon ]]; then
@@ -1098,8 +1135,48 @@ run_rc_unsettled_check() {
         echo "::warning::Run ${run_id} recorded ${pending_version} more than $((NPM_RC_INTENT_ABANDON_AFTER_SECONDS / 3600)) hours ago and npm still does not show it for: ${abandoned}. Treating that publication as abandoned. If it lands later, rc falls behind and publishing stops until rc is corrected."
       fi
     fi
-  done <<< "${intents}"
+  done <<< "${unsettled}"
   echo "Every earlier RC publication has settled."
+}
+
+# Report every RC publication npm acknowledged at least
+# NPM_RC_HOLD_ALERT_AFTER_SECONDS ago and still does not show, as one JSON line
+# {version, run_id, recorded_at, missing: [package names]} per publication.
+# Prints nothing when npm shows everything. A package whose packument cannot
+# be read counts as missing, so an outage is reported rather than hidden.
+run_rc_hold_report() {
+  require_env GITHUB_REPOSITORY
+  local now unsettled workdir artifact_id run_id intent_epoch pending_version package_name document fetch_status
+  local -a missing=()
+  if ! [[ "${NPM_RC_HOLD_ALERT_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "::error::NPM_RC_HOLD_ALERT_AFTER_SECONDS must be a positive whole number of seconds." >&2
+    return 1
+  fi
+  now="$(read_current_epoch)" || return 1
+  workdir="$(mktemp -d)"
+  unsettled="$(read_unsettled_rc_intents "${workdir}")" || return 1
+  while read -r artifact_id run_id intent_epoch pending_version; do
+    [[ -n "${artifact_id}" ]] || continue
+    if (( now - intent_epoch < NPM_RC_HOLD_ALERT_AFTER_SECONDS )); then
+      continue
+    fi
+    missing=()
+    while IFS= read -r package_name; do
+      [[ -n "${package_name}" ]] || continue
+      fetch_status=0
+      document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
+      if [[ "${fetch_status}" -ne 0 ]] ||
+        ! jq -e --arg version "${pending_version}" '.versions[$version] != null' <<<"${document}" >/dev/null 2>&1; then
+        missing+=("${package_name}")
+      fi
+    done < "${workdir}/${artifact_id}.packages"
+    if [[ "${#missing[@]}" -gt 0 ]]; then
+      printf '%s\n' "${missing[@]}" | jq -R . | jq -cs \
+        --arg version "${pending_version}" --arg run_id "${run_id}" \
+        --arg recorded_at "$(jq -nr --argjson epoch "${intent_epoch}" '$epoch | todateiso8601')" \
+        '{version: $version, run_id: $run_id, recorded_at: $recorded_at, missing: .}'
+    fi
+  done <<< "${unsettled}"
 }
 
 # Each child uses its own shell state and the parent's verified canonical artifact.
@@ -1349,6 +1426,7 @@ if [[ "${BASH_SOURCE[0]}" = "$0" ]]; then
     rc-publish) run_rc_publish ;;
     rc-tag-settle) run_rc_tag_settle "${2:-own}" ;;
     rc-unsettled-check) run_rc_unsettled_check ;;
+    rc-hold-report) run_rc_hold_report ;;
     rc-publication-marker) run_rc_publication_marker "${2:-}" ;;
     preflight) run_preflight ;;
     release-publish) run_release_publish ;;

@@ -320,7 +320,7 @@ describe("npm package publishing", () => {
           "gh() {",
           '  case "$*" in',
           '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run) \\(.at // "2026-12-07T10:00:00Z")"\' "$MARKERS_FILE" ;;',
-          '    *"artifacts?name=rc-publication-settled"*) printf \'%s %s\\n\' $SETTLED_RUNS ;;',
+          "    *\"artifacts?name=rc-publication-settled\"*) printf '%s %s\\n' $SETTLED_RUNS ;;",
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -581,7 +581,8 @@ describe("npm package publishing", () => {
       },
       [STUCK_INTENT],
     );
-    assertNotEquals(output.code, 0);
+    // 75: npm may still land it, which the workflow reports as a hold.
+    assertEquals(output.code, 75);
     assertStringIncludes(
       decoder.decode(output.stderr),
       "Run 400 may still land 0.1.1290-rc.27476 on npm. Refusing to publish 0.1.1290-rc.27480",
@@ -625,6 +626,66 @@ describe("npm package publishing", () => {
     assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
   });
 
+  describe("rc-hold-report", () => {
+    // 2026-12-15T06:00:00Z, about 34 hours after STUCK_INTENT was recorded.
+    const LATER = { SETTLE_COMMAND: "run_rc_hold_report", NPM_RC_NOW_EPOCH_SECONDS: "1797314400" };
+
+    it("reports a version npm acknowledged two hours ago and still does not show", async () => {
+      const { output } = await runRcTagSettle(STUCK_REGISTRY, LATER, [STUCK_INTENT]);
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(
+        decoder.decode(output.stdout).trim().split("\n").map((line) => JSON.parse(line)),
+        [{
+          version: "0.1.1290-rc.27476",
+          run_id: "400",
+          recorded_at: "2026-12-13T20:13:50Z",
+          missing: ["@veryfront/ext-react-ssr"],
+        }],
+      );
+    });
+
+    it("reports nothing before the alert age", async () => {
+      const { output } = await runRcTagSettle(
+        STUCK_REGISTRY,
+        { ...LATER, NPM_RC_HOLD_ALERT_AFTER_SECONDS: "200000" },
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout), "");
+    });
+
+    it("reports nothing once the publication settled", async () => {
+      const { output } = await runRcTagSettle(
+        STUCK_REGISTRY,
+        { ...LATER, SETTLED_RUNS: "400 2026-12-14T00:00:00Z" },
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout), "");
+    });
+
+    it("counts a package npm cannot be read for as missing", async () => {
+      const { output } = await runRcTagSettle(
+        { ...STUCK_REGISTRY, "@veryfront/ext-yaml": [{ unreadable: true }] },
+        LATER,
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(JSON.parse(decoder.decode(output.stdout)).missing, [
+        "@veryfront/ext-react-ssr",
+        "@veryfront/ext-yaml",
+      ]);
+    });
+
+    it("fails when an intent cannot be read", async () => {
+      const { output } = await runRcTagSettle(STUCK_REGISTRY, LATER, [
+        { ...STUCK_INTENT, version: "$(touch pwned)" },
+      ]);
+      assertEquals(output.code, 1);
+      assertStringIncludes(decoder.decode(output.stderr), "names an invalid version");
+    });
+  });
+
   it("refuses an intent whose creation time cannot be read", async () => {
     const { output } = await runRcTagSettle(
       STUCK_REGISTRY,
@@ -656,6 +717,7 @@ describe("npm package publishing", () => {
       decoder.decode(output.stderr),
       "Refusing to publish 0.1.1290-rc.27481",
     );
+    assertEquals(output.code, 75);
   });
 
   it("refuses to publish when an unsettled marker names an invalid version", async () => {
@@ -1408,11 +1470,7 @@ describe("npm package publishing", () => {
         const sleeps = lines.filter((line) => line === "sleep").length;
         assertEquals(
           sleeps,
-          scenario === "converges" || scenario === "budget"
-            ? 2
-            : scenario === "exhausted"
-            ? 3
-            : 0,
+          { converges: 2, budget: 2, exhausted: 3 }[scenario as string] ?? 0,
         );
         if (scenario === "converges") {
           assertEquals(lines.slice(2), [
@@ -3599,6 +3657,55 @@ describe("RC publication deadline", () => {
           );
         } else {
           assertEquals(stderr, "");
+        }
+      });
+    });
+  }
+
+  for (
+    const [settle, code, settled] of [[0, 0, true], [75, 0, false], [124, 0, false], [
+      9,
+      9,
+      false,
+    ]] as const
+  ) {
+    let outcome = "a held version";
+    if (code) outcome = "a failure";
+    else if (settled) outcome = "settled";
+    it(`treats settle status ${settle} after an acknowledged publish as ${outcome}`, async () => {
+      const workflow = parse(
+        await Deno.readTextFile(
+          new URL("../../.github/workflows/cicd.yml", import.meta.url),
+        ),
+      ) as {
+        jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
+      };
+      const publish = workflow.jobs["npm-rc-publication"].steps.find((step) =>
+        step.name === "Publish tested RC npm artifact"
+      )!;
+      await withTempDir(async (stateDir) => {
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            'timeout() { case "$*" in *" rc-tag-settle own") return "$SETTLE_STATUS" ;; *) return 0 ;; esac; }',
+            'mkdir -p "$RC_PUBLICATION_MARKER"; echo @veryfront/ext-yaml > "$RC_PUBLICATION_MARKER/packages"',
+            publish.run!,
+          ].join("\n"),
+          {
+            SETTLE_STATUS: String(settle),
+            VERSION: "0.1.0-rc.1",
+            GITHUB_OUTPUT: `${stateDir}/output`,
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
+          },
+        );
+        assertEquals(output.code, code, decoder.decode(output.stderr));
+        const outputs = await Deno.readTextFile(`${stateDir}/output`).catch(() => "");
+        assertEquals(outputs.includes("settled=true"), settled);
+        if (settle === 75 || settle === 124) {
+          assertStringIncludes(
+            decoder.decode(output.stdout),
+            "::warning::npm acknowledged 0.1.0-rc.1",
+          );
         }
       });
     });
