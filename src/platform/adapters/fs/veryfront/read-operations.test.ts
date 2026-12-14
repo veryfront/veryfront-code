@@ -1,4 +1,8 @@
 import { IMMUTABLE_L1_DEFAULT_TTL_MS } from "#veryfront/cache/immutable-l1.ts";
+import {
+  getRequestCacheContext,
+  runWithCacheBatching,
+} from "#veryfront/cache/request-cache-batcher.ts";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors";
@@ -1128,6 +1132,51 @@ describe("ReadOperations", () => {
       assertEquals(await read(), "<h1>refreshed</h1>");
       assertEquals(await read(), "<h1>refreshed</h1>");
       assertEquals(lookups.length - lookupsBefore, 2);
+    });
+
+    it("does not confirm listed content from a hit the request cache answered", async () => {
+      const { cache, lookups } = createCountingFileCache();
+      const readOps = new ReadOperations(
+        createMockClient(),
+        cache,
+        new PathNormalizer(),
+        createEnvironmentContext("rel-request-cache"),
+        (path: string) => path,
+        () => Promise.resolve([{ path: "public/index.html", content: "<h1>home</h1>" }]),
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = () =>
+        runWithRequestContext(
+          environmentRequest("rel-request-cache"),
+          () => readOps.readTextFile("public/index.html"),
+        );
+      await read();
+
+      // A write this request made while the read was in flight supersedes the
+      // backend's answer, so the hit is not the backend's.
+      const getAsync = cache.getAsync.bind(cache);
+      cache.getAsync = ((key: string) => {
+        const requestCache = getRequestCacheContext()!;
+        requestCache.mutationVersions.set(key, (requestCache.mutationVersions.get(key) ?? 0) + 1);
+        return getAsync(key);
+      }) as typeof cache.getAsync;
+      await runWithCacheBatching(read);
+      await runWithCacheBatching(read);
+
+      // Nor is a hit on a key the request already holds.
+      cache.getAsync = getAsync;
+      await runWithCacheBatching(() => {
+        getRequestCacheContext()!.cache.set(lookups[0]!, null);
+        return read();
+      });
+      const lookupsUnconfirmed = lookups.length;
+      assertEquals(lookupsUnconfirmed, 4);
+
+      // A plain backend hit confirms, and the next read is from memory.
+      await runWithCacheBatching(read);
+      await runWithCacheBatching(read);
+      assertEquals(lookups.length - lookupsUnconfirmed, 1);
     });
 
     it("leaves release keys the immutable L1 admits to the L1", async () => {

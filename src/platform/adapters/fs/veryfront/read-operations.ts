@@ -876,11 +876,13 @@ export class ReadOperations {
     }
 
     // This request's own optimistic write can answer the read below without
-    // the backend, and so can a read that started before now. Neither confirms
+    // the backend: one already made, one that lands while the read is in
+    // flight, or a read that started before now. None of them confirms
     // anything, which is the rule the immutable L1 applies at admission.
     const requestCache = getRequestCacheContext();
-    const answersFromBackend = !requestCache?.cache.has(cacheKey) &&
-      !requestCache?.pending.has(cacheKey);
+    const requestMutationVersion = requestCache?.mutationVersions.get(cacheKey);
+    const requestHoldsKey = (requestCache?.cache.has(cacheKey) ?? false) ||
+      (requestCache?.pending.has(cacheKey) ?? false);
     const persistentReadStartedAt = this.fileListIndex.elapsedNow();
     const persistentCached = await this.getProductionPersistentCacheHit(
       normalizedPath,
@@ -896,7 +898,9 @@ export class ReadOperations {
       // This return skips the file list read below, the only place the index
       // is built. Without a renewal every later read comes back here.
       if (releaseListAnswers) {
-        if (indexContentMaxAgeMs > 0 && answersFromBackend) {
+        const answeredByBackend = !requestHoldsKey &&
+          requestCache?.mutationVersions.get(cacheKey) === requestMutationVersion;
+        if (indexContentMaxAgeMs > 0 && answeredByBackend) {
           this.fileListIndex.confirmContent(
             normalizedPath,
             persistentCached,
