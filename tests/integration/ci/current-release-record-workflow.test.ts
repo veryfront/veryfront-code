@@ -216,7 +216,8 @@ describe("current release record", () => {
     const recordEnv = asRecord(step0(job).env, "record env");
     assertEquals(recordEnv.NPM_CORE_SUSPENDED, undefined);
     assertEquals(recordEnv.NPM_REGISTRY, undefined);
-    assertEquals(/\bregistry\.npmjs\.org\b/.test(String(step0(job).run)), false);
+    // No npm lookup of any kind.
+    assertEquals(String(step0(job).run).includes("npmjs"), false);
     assertEquals(job.permissions, { contents: "write" });
     assertEquals(job.concurrency, { group: "veryfront-current-release", queue: "max" });
     for (

@@ -2151,7 +2151,8 @@ fi
       String(guard.run),
       "gh api 'repos/veryfront/veryfront/releases?per_page=100'",
     );
-    assertEquals(/\bregistry\.npmjs\.org\b/.test(String(guard.run)), false);
+    // No npm lookup of any kind.
+    assertEquals(String(guard.run).includes("npmjs"), false);
     assertEquals(asRecord(guard.env, "current RC environment").GH_TOKEN, "${{ github.token }}");
     const dispatchSteps = steps(dispatch, "dispatch release job");
     const token = namedStep(dispatch, "Create release GitHub App token");
@@ -3113,7 +3114,8 @@ describe("npm core publication mode", () => {
     const env = asRecord(guard.env, "guard environment");
     assertEquals(env.RC_TAG_PACKAGE, undefined);
     assertStringIncludes(String(guard.run), "repos/veryfront/veryfront/releases");
-    assertEquals(/\bregistry\.npmjs\.org\b/.test(String(guard.run)), false);
+    // No npm lookup of any kind.
+    assertEquals(String(guard.run).includes("npmjs"), false);
     assertEquals(JSON.stringify(env).includes("npm_core_suspended"), false);
   });
 
