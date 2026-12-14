@@ -413,7 +413,8 @@ export class ReadOperations {
     fileListCacheKey: string | undefined,
     contentContext: ResolvedContentContext | null,
   ): void {
-    if (this.fileListIndexRenewal || Date.now() < this.fileListIndexRenewalRetryAt) return;
+    if (this.fileListIndexRenewal !== null) return;
+    if (Date.now() < this.fileListIndexRenewalRetryAt) return;
     if (this.fileListIndex.isFreshFor(fileListCacheKey, contentContext)) return;
     if (this.fileListIndex.servesAnotherScope(fileListCacheKey)) return;
 
