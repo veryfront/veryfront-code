@@ -1249,6 +1249,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       };
     }
 
+    function prepareAsProject(projectId: string, options: LoadModuleOptions) {
+      return runWithRequestContext(
+        { projectSlug: `${projectId}-slug`, projectId, token: "test-token" },
+        () => prepareHandlerModule(options),
+      );
+    }
+
     it("builds a handler once while the snapshot fingerprint is unchanged", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
@@ -1420,11 +1427,12 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
       const { adapter: counted, reads } = snapshotAdapter(snapshot);
       const prepareAs = (projectId: string) =>
-        runWithRequestContext(
-          { projectSlug: `${projectId}-slug`, projectId, token: "test-token" },
-          () =>
-            prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined }),
-        );
+        prepareAsProject(projectId, {
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: undefined,
+        });
 
       await prepareAs("reuse-project-one");
       await prepareAs("reuse-project-two");
