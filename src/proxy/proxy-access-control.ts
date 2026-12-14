@@ -219,32 +219,14 @@ export async function extractProxyPrincipal(
 }
 
 /**
- * Apex domains that may host the sign-in page, most specific first.
+ * The platform's own apex domains, most specific first. Each hosts its own
+ * sign-in page, and only hosts under one of them count as hosted deployments.
  *
- * The result is always one of these constants, never a value taken from the
+ * A sign-in host is always one of these constants, never a value taken from the
  * request, so a forged Host header cannot redirect a user off-platform.
  */
 const SIGN_IN_APEX_DOMAINS = ["veryfront.org", "veryfront.com"] as const;
 const DEFAULT_SIGN_IN_APEX = "veryfront.com";
-
-/**
- * Pick the sign-in host matching the environment the request arrived on.
- *
- * This used to be hardcoded to production. A staging visitor was therefore sent
- * to veryfront.com to sign in, received a cookie scoped to that domain, and
- * returned to a veryfront.org host that never receives it, so the redirect loop
- * could not close and staging previews were unreachable while signed in.
- */
-function resolveSignInApex(hostname: string): string {
-  // Every hosted deployment signs in on its own apex. Staging serves both
-  // `*.preview.veryfront.org` and `*.production.veryfront.org` (both resolve to
-  // cname.veryfront.org, like the staging API); production serves the
-  // `.veryfront.com` hosts.
-  for (const apex of SIGN_IN_APEX_DOMAINS) {
-    if (hostname === apex || stringEndsWith(hostname, `.${apex}`)) return apex;
-  }
-  return DEFAULT_SIGN_IN_APEX;
-}
 
 /**
  * Build the Studio sign-in URL for a protected proxy request.
@@ -307,9 +289,18 @@ function isTrustedProxyReturnHost(requestHostname: string, configuredHostname: s
     stringEndsWith(requestHostname, `.${configuredHostname}`);
 }
 
-function isHostedProductionHostname(hostname: string): boolean {
-  return stringEndsWith(hostname, ".production.veryfront.org") ||
-    stringEndsWith(hostname, ".production.veryfront.com");
+/**
+ * The platform apex a host is, or sits under as a hosted deployment, if any.
+ *
+ * Staging serves `*.veryfront.org` (it resolves to cname.veryfront.org, like the
+ * staging API); production serves `*.veryfront.com`. A custom domain, or any
+ * other host, has none.
+ */
+function resolveHostedApex(hostname: string): string | undefined {
+  for (const apex of SIGN_IN_APEX_DOMAINS) {
+    if (isTrustedProxyReturnHost(hostname, apex)) return apex;
+  }
+  return undefined;
 }
 
 /** Parse operator configuration once; request handling retains only immutable strings. */
@@ -353,17 +344,22 @@ export function createProxyAuthRedirectBuilder(configuredOrigin?: string) {
       return `${origin}/sign-in?from=${NativeEncodeURIComponent(returnTarget)}`;
     }
 
-    const isHostedProductionDeployment = isHostedProductionHostname(requestHostname);
-    // For hosted production, preserve the absolute origin so the user returns to
-    // the correct subdomain — but rebuild it from the allowlisted hostname and the
-    // already-sanitized path instead of the raw request URL. This prevents
-    // userinfo/port/other components of the inbound URL from smuggling a foreign
-    // target into the `from` param (open-redirect hardening).
-    const returnTarget = isHostedProductionDeployment
+    // Every hosted deployment signs in on its own apex and returns to its own
+    // host. Sign-in used to be hardcoded to production: a staging visitor got a
+    // veryfront.com cookie that never reaches a veryfront.org host. The return
+    // address used to be absolute for production hosts only: a visitor to any
+    // other environment host landed on Studio instead of the app.
+    //
+    // The absolute address is rebuilt from the normalized platform hostname and
+    // the already-sanitized path, never from the raw request URL, so userinfo,
+    // a port or a `//host` path cannot smuggle a foreign target into `from`.
+    // A custom domain keeps a path-only `from` (open-redirect hardening).
+    // The bare apex is the sign-in host itself, so a path is already complete.
+    const hostedApex = resolveHostedApex(requestHostname);
+    const returnTarget = hostedApex && requestHostname !== hostedApex
       ? `https://${requestHostname}${returnPath}`
       : returnPath;
-
-    const signInApex = resolveSignInApex(requestHostname);
+    const signInApex = hostedApex ?? DEFAULT_SIGN_IN_APEX;
     return `https://${signInApex}/sign-in?from=${NativeEncodeURIComponent(returnTarget)}`;
   };
 }
