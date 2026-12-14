@@ -737,13 +737,22 @@ async function confirmPullWrite(
   // The overwrite list goes above the prompt rather than inside it: the answer
   // to "continue?" depends on which of the user's own edits are in it.
   if (!quiet && overwrittenLocalEdits.length > 0) {
-    warnOverwrittenLocalEdits(overwrittenLocalEdits);
+    // Under --yes no real prompt follows, so "commit first" could not be acted on.
+    warnOverwrittenLocalEdits(overwrittenLocalEdits, { offerKeepHint: isInteractive() });
   }
   return await confirmPrompt(`This will ${action} in ${projectDir}. Continue?`, false);
 }
 
-/** Name the local edits a pull is about to discard, so it never does so silently. */
-function warnOverwrittenLocalEdits(paths: readonly string[], dryRun = false): void {
+/**
+ * Name the local edits a pull is about to discard, so it never does so
+ * silently. The "commit first" hint is only offered while the user can still
+ * act on it: before a prompt or in a dry run, not after --overwrite-local with
+ * the prompt skipped, when the files are about to be replaced.
+ */
+function warnOverwrittenLocalEdits(
+  paths: readonly string[],
+  { dryRun = false, offerKeepHint = true }: { dryRun?: boolean; offerKeepHint?: boolean } = {},
+): void {
   logWarning(
     `Pull ${dryRun ? "would" : "will"} overwrite ${paths.length} local file${
       paths.length === 1 ? "" : "s"
@@ -751,7 +760,7 @@ function warnOverwrittenLocalEdits(paths: readonly string[], dryRun = false): vo
       formatOverwrittenPaths(paths)
     }.`,
   );
-  logInfo("Commit or stash those changes first to keep them.");
+  if (offerKeepHint) logInfo("Commit or stash those changes first to keep them.");
 }
 
 /**
@@ -766,7 +775,8 @@ function localEditsRefusal(projectSlug: string, paths: readonly string[]): Error
       `Pull from ${projectSlug} would overwrite ${count} edited since the last sync: ${
         formatOverwrittenPaths(paths)
       }. No local files were changed. Keep a copy of those changes (for example, commit them ` +
-      `in Git), then re-run with --overwrite-local to replace them with the remote copy.`,
+      `in Git), then re-run the pull from a terminal with --overwrite-local to replace them with the ` +
+      `remote copy.`,
   });
 }
 
@@ -986,7 +996,9 @@ async function pullSingleProject(
       return { written: 0, deleted: 0, cancelled: true };
     }
   } else if (overwrittenLocalEdits.length > 0 && !quiet) {
-    warnOverwrittenLocalEdits(overwrittenLocalEdits, dryRun);
+    // Outside a dry run this branch is only reached with --overwrite-local and
+    // the prompt skipped, so the files are replaced next: no "keep them" hint.
+    warnOverwrittenLocalEdits(overwrittenLocalEdits, { dryRun, offerKeepHint: dryRun });
     if (dryRun && !overwriteLocal) {
       logInfo("Without --overwrite-local, pull refuses and leaves every local file unchanged.");
     }

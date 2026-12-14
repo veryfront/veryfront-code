@@ -2943,10 +2943,13 @@ describe("pull local edit protection", () => {
     remotePath?: string;
     /** Content recorded as the last synced copy in `.veryfront/sync-state.json`. */
     syncedContent?: string;
+    /** Pull through the multi-project path (`--projects alpha`) instead. */
+    viaProjects?: boolean;
   }
 
   interface LocalEditPullResult {
     warnings: string[];
+    infos: string[];
     content: string;
     error: unknown;
     syncState: string | null;
@@ -2961,10 +2964,13 @@ describe("pull local edit protection", () => {
     options: LocalEditPullOptions,
   ): Promise<LocalEditPullResult> {
     const originalWarn = console.warn;
+    const originalLog = console.log;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
     const projectDir = await makeTempDir();
+    const targetDir = options.viaProjects ? join(projectDir, "alpha") : projectDir;
     const warnings: string[] = [];
+    const infos: string[] = [];
     const remotePath = options.remotePath ?? "app.ts";
 
     try {
@@ -2973,9 +2979,10 @@ describe("pull local edit protection", () => {
       Deno.env.set("VERYFRONT_PROJECT_SLUG", "alpha");
       _resetEnvironmentConfig();
 
-      await Deno.writeTextFile(join(projectDir, remotePath), LOCAL_CONTENT);
+      await Deno.mkdir(targetDir, { recursive: true });
+      await Deno.writeTextFile(join(targetDir, remotePath), LOCAL_CONTENT);
       if (options.syncedContent !== undefined) {
-        await writeSyncTarget(projectDir, {
+        await writeSyncTarget(targetDir, {
           controlPlane: "https://control.example.test",
           projectId: "proj_alpha",
           projectSlug: "alpha",
@@ -2987,6 +2994,7 @@ describe("pull local edit protection", () => {
       if (options.autoConfirm) setAutoConfirm(true);
 
       console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+      console.log = (...args: unknown[]) => infos.push(args.map(String).join(" "));
       let error: unknown = null;
       try {
         await withMockFetch(
@@ -3015,22 +3023,25 @@ describe("pull local edit protection", () => {
               quiet: options.quiet,
               dryRun: options.dryRun,
               overwriteLocal: options.overwriteLocal,
+              ...(options.viaProjects ? { projects: ["alpha"] } : {}),
             }),
         );
       } catch (caught) {
         error = caught;
       }
 
-      const syncStatePath = join(projectDir, ".veryfront", "sync-state.json");
+      const syncStatePath = join(targetDir, ".veryfront", "sync-state.json");
       return {
         warnings,
+        infos,
         error,
-        content: await Deno.readTextFile(join(projectDir, remotePath)),
+        content: await Deno.readTextFile(join(targetDir, remotePath)),
         syncState: await exists(syncStatePath) ? await Deno.readTextFile(syncStatePath) : null,
       };
     } finally {
       if (options.autoConfirm) resetInteractiveMode();
       console.warn = originalWarn;
+      console.log = originalLog;
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
       await Deno.remove(projectDir, { recursive: true });
@@ -3082,7 +3093,7 @@ describe("pull local edit protection", () => {
   });
 
   it("overwrites a local edit only with --overwrite-local, and names it", async () => {
-    const { warnings, content, error } = await runPullWithLocalEdit({
+    const { warnings, infos, content, error } = await runPullWithLocalEdit({
       autoConfirm: true,
       overwriteLocal: true,
     });
@@ -3093,6 +3104,27 @@ describe("pull local edit protection", () => {
       warnings.join("\n"),
       "Pull will overwrite 1 local file that differs from the remote copy: app.ts.",
     );
+    // The prompt was skipped and the file is replaced next, so a "commit first
+    // to keep them" hint would come too late to act on.
+    assertEquals(infos.some((line) => line.includes("Commit or stash")), false);
+  });
+
+  it("refuses a local edit on the --projects path without --overwrite-local", async () => {
+    const { content, error } = await runPullWithLocalEdit({ force: true, viaProjects: true });
+
+    assertEquals(error === null, false);
+    assertEquals(content, LOCAL_CONTENT);
+  });
+
+  it("passes --overwrite-local through on the --projects path", async () => {
+    const { content, error } = await runPullWithLocalEdit({
+      force: true,
+      overwriteLocal: true,
+      viaProjects: true,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
   });
 
   it("updates a file left unchanged since the last sync without --overwrite-local", async () => {
@@ -3119,10 +3151,11 @@ describe("pull local edit protection", () => {
   });
 
   it("reports local edits in a dry run without refusing or writing", async () => {
-    const { warnings, content, error } = await runPullWithLocalEdit({ dryRun: true });
+    const { warnings, infos, content, error } = await runPullWithLocalEdit({ dryRun: true });
 
     assertEquals(error, null);
     assertEquals(content, LOCAL_CONTENT);
+    assertStringIncludes(infos.join("\n"), "Commit or stash those changes first to keep them.");
     const warning = warnings.join("\n");
     assertStringIncludes(warning, "Pull would overwrite 1 local file");
     assertEquals(warning.includes("Pull will overwrite"), false);
