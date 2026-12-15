@@ -286,6 +286,40 @@ describe("Redis terminal-run retention repair beside live workers", () => {
   });
 
   it({
+    name: "requeues a delivery that was too young during repair once it is abandoned",
+    ignore: !redisUrl,
+  }, async () => {
+    await withStore(async ({ open, raw, stream, group }) => {
+      const worker = await open("worker-dies-later");
+      const runId = crypto.randomUUID();
+      await createFailedRun(worker, runId);
+      await worker.enqueue({
+        runId,
+        workflowId: "retention-proof",
+        input: {},
+        createdAt: new Date(),
+      });
+      const delivery = await worker.dequeue();
+      assertExists(delivery);
+      const maintenance = await open("retention-sweeper");
+      await drainRepair(maintenance);
+      assertEquals(await pendingOwners(raw, stream, group), [
+        { id: delivery.deliveryId!, consumer: "worker-dies-later" },
+      ]);
+
+      // The worker dies after repair finished; a later sweep must still free the delivery.
+      await ageDelivery(raw, stream, group, "worker-dies-later", delivery.deliveryId!);
+      await maintenance.listTerminalRunRetentionCandidates(new Date(), 10);
+
+      assertEquals(await pendingOwners(raw, stream, group), []);
+      const replacement = await maintenance.dequeue();
+      assertExists(replacement);
+      assertEquals(replacement.runId, runId);
+      assertEquals(replacement.deliveryId === delivery.deliveryId, false);
+    });
+  });
+
+  it({
     name: "repairs a store once across processes",
     ignore: !redisUrl,
   }, async () => {

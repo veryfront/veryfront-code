@@ -55,7 +55,10 @@ import {
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
 import { createWorkflowAgentNodeRunner } from "./workflow-agent-child.ts";
-import { startWorkflowRetentionSweeper } from "./workflow-run-retention.ts";
+import {
+  PROJECT_WORKFLOW_STORE_PREFIX,
+  startWorkflowRetentionSweeper,
+} from "./workflow-run-retention.ts";
 import { adaptManagedEvalRunStream } from "./managed-eval-run-stream.ts";
 import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts";
 import { agentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
@@ -1344,6 +1347,20 @@ export function projectWorkflowRedisConfig(
   };
 }
 
+/**
+ * Where retention looks for stores on the Redis that `projectWorkflowRedisUrl` selects.
+ *
+ * The host Redis holds every project's stores. A captured workflow's Redis is the project's own
+ * credential, so its sweep stays inside that project's namespace.
+ */
+export function projectWorkflowRetentionPrefix(
+  projectId: string,
+  target: ProjectWorkflowRedisTargetScope = {},
+): string {
+  if (target.runtimeConfiguration === undefined) return PROJECT_WORKFLOW_STORE_PREFIX;
+  return `${PROJECT_WORKFLOW_STORE_PREFIX}${encodeWorkflowRedisScope(projectId)}:`;
+}
+
 /** Captured workflows may use only their installed project's persisted-state credential. */
 export function projectWorkflowRedisUrl(
   projectId: string,
@@ -1386,9 +1403,11 @@ async function createRuntimeWorkflowClient(
   if (backend.initialize) {
     await backend.initialize();
   }
-  // Run state has no TTL; this hourly sweep deletes finished runs from every project store.
-  const hostRedisUrl = getHostEnv("REDIS_URL")?.trim();
-  if (hostRedisUrl) startWorkflowRetentionSweeper(hostRedisUrl);
+  // Run state has no TTL; an hourly sweep per Redis URL deletes finished runs from its stores.
+  startWorkflowRetentionSweeper(
+    redisUrl,
+    projectWorkflowRetentionPrefix(options.projectId, options),
+  );
 
   return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
     statePersistence: "durable" as const,

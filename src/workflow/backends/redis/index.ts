@@ -621,8 +621,33 @@ for _, member in ipairs(members) do
 end
 return result`;
 
+// Only a delivery idle past the threshold whose run nobody locks or claims is abandoned.
+// A running or waiting run may be held without its lock (the executor releases it while a
+// run waits, and enableLocking: false never takes it), so its delivery is never requeued.
+const ABANDONED_DELIVERY_LUA = `
+local function abandonedDelivery(
+  localPending, id, runId, idle, minIdle, lockPrefix, claimPrefix, runPrefix
+)
+  if localPending[id] or idle < minIdle then return false end
+  if redis.call('exists', lockPrefix .. runId) == 1 then return false end
+  if redis.call('exists', claimPrefix .. runId) == 1 then return false end
+  local status = redis.call('hget', runPrefix .. runId, 'status')
+  return status ~= 'running' and status ~= 'waiting'
+end
+local function requeueDelivery(stream, group, id, fields, cleanupKey, liveKey)
+  local liveId = redis.call('xadd', stream, '*', unpack(fields))
+  redis.pcall('xack', stream, group, id)
+  redis.call('xdel', stream, id)
+  redis.call('srem', cleanupKey, id)
+  redis.call('srem', liveKey, id)
+  redis.call('sadd', cleanupKey, liveId)
+  redis.call('sadd', liveKey, liveId)
+  return liveId
+end`;
+
 const BACKFILL_QUEUE_MESSAGE_INDEX_SCRIPT = `-- backfill-workflow-queue-message-index
 ${ADVANCE_RUN_RETENTION_REVISION_LUA}
+${ABANDONED_DELIVERY_LUA}
 local function decimalGreaterThan(left, right)
   if #left ~= #right then return #left > #right end
   return left > right
@@ -661,15 +686,10 @@ local function queueEntryState(id)
 end
 local localPending = {}
 for _, pendingId in ipairs(cjson.decode(ARGV[8])) do localPending[pendingId] = true end
--- Only a delivery idle past the threshold whose run nobody locks or claims is abandoned.
--- A running or waiting run may be held without its lock (the executor releases it while a
--- run waits, and enableLocking: false never takes it), so its delivery is never requeued.
 local function abandoned(id, runId, idle)
-  if localPending[id] or idle < tonumber(ARGV[9]) then return false end
-  if redis.call('exists', ARGV[10] .. runId) == 1 then return false end
-  if redis.call('exists', ARGV[11] .. runId) == 1 then return false end
-  local status = redis.call('hget', ARGV[5] .. runId, 'status')
-  return status ~= 'running' and status ~= 'waiting'
+  return abandonedDelivery(
+    localPending, id, runId, idle, tonumber(ARGV[9]), ARGV[10], ARGV[11], ARGV[5]
+  )
 end
 if ARGV[4] == '0-0' then return { '1', '' } end
 local entries = redis.call('xrange', KEYS[1], ARGV[1], ARGV[4], 'COUNT', ARGV[2])
@@ -687,12 +707,7 @@ for _, entry in ipairs(entries) do
       if state ~= 'acknowledged' then
         local liveId = id
         if state == 'pending' and abandoned(id, runId, idle) then
-          liveId = redis.call('xadd', KEYS[1], '*', unpack(fields))
-          redis.pcall('xack', KEYS[1], ARGV[6], id)
-          redis.call('xdel', KEYS[1], id)
-          redis.call('srem', cleanupKey, id)
-          redis.call('srem', liveKey, id)
-          redis.call('sadd', cleanupKey, liveId)
+          liveId = requeueDelivery(KEYS[1], ARGV[6], id, fields, cleanupKey, liveKey)
         end
         redis.call('sadd', liveKey, liveId)
         local runKey = ARGV[5] .. runId
@@ -710,6 +725,48 @@ for _, entry in ipairs(entries) do
 end
 local complete = (#entries < tonumber(ARGV[2]) or lastId == ARGV[4]) and '1' or '0'
 return { complete, lastId }`;
+
+/**
+ * Requeue one page of abandoned pending deliveries. Runs on every sweep after repair, so a
+ * delivery that was still fresh during repair is freed once its consumer stops for good.
+ * The page cursor is kept in the repair progress hash and wraps to the start after the end.
+ *
+ * KEYS[1] = stream, KEYS[2] = repair progress hash
+ * ARGV[1] = group, ARGV[2] = min idle ms, ARGV[3] = page size,
+ * ARGV[4] = queue-messages prefix, ARGV[5] = queue-live-messages prefix, ARGV[6] = run prefix,
+ * ARGV[7] = lock prefix, ARGV[8] = claim prefix, ARGV[9] = JSON ids pending in this process
+ */
+const REQUEUE_ABANDONED_DELIVERIES_SCRIPT = `-- requeue-abandoned-workflow-deliveries
+${ABANDONED_DELIVERY_LUA}
+local cursor = redis.call('hget', KEYS[2], 'pendingCursor') or '-'
+local pending = redis.pcall('xpending', KEYS[1], ARGV[1], 'IDLE', ARGV[2], cursor, '+', ARGV[3])
+if type(pending) ~= 'table' or pending.err then return 0 end
+local localPending = {}
+for _, pendingId in ipairs(cjson.decode(ARGV[9])) do localPending[pendingId] = true end
+local requeued = 0
+for _, entry in ipairs(pending) do
+  local id = entry[1]
+  local rows = redis.call('xrange', KEYS[1], id, id)
+  local fields = rows[1] and rows[1][2] or {}
+  for index = 1, #fields, 2 do
+    if fields[index] == 'runId' and fields[index + 1] ~= '' then
+      local runId = fields[index + 1]
+      if abandonedDelivery(
+        localPending, id, runId, tonumber(entry[3]), tonumber(ARGV[2]), ARGV[7], ARGV[8], ARGV[6]
+      ) then
+        requeueDelivery(KEYS[1], ARGV[1], id, fields, ARGV[4] .. runId, ARGV[5] .. runId)
+        requeued = requeued + 1
+      end
+      break
+    end
+  end
+end
+if #pending < tonumber(ARGV[3]) then
+  redis.call('hdel', KEYS[2], 'pendingCursor')
+else
+  redis.call('hset', KEYS[2], 'pendingCursor', '(' .. pending[#pending][1])
+end
+return requeued`;
 
 /** Outcome of one call into the one-time terminal-retention index repair. */
 type TerminalRetentionRepairState = "complete" | "incomplete" | "busy";
@@ -2874,6 +2931,35 @@ export class RedisBackend implements WorkflowBackend {
     return { cursor: nextCursor, server };
   }
 
+  private localPendingMessageIds(): string[] {
+    const localPendingIds: string[] = [];
+    for (const messageIds of this.pendingMessageIds.values()) {
+      for (const messageId of messageIds) {
+        reflectApply(arrayPush, localPendingIds, [messageId]);
+      }
+    }
+    return localPendingIds;
+  }
+
+  /** Requeue one page of deliveries abandoned by consumers that stopped after repair. */
+  private async requeueAbandonedDeliveries(client: RedisAdapter): Promise<void> {
+    await client.eval(
+      REQUEUE_ABANDONED_DELIVERIES_SCRIPT,
+      [this.config.streamKey, this.terminalRetentionRepairKey()],
+      [
+        this.config.groupName,
+        String(TERMINAL_RETENTION_REPAIR_MIN_IDLE_MS),
+        String(TERMINAL_RETENTION_REPAIR_PAGE_LIMIT),
+        `${this.storagePrefix()}queue-messages:`,
+        `${this.storagePrefix()}queue-live-messages:`,
+        `${this.storagePrefix()}run:`,
+        `${this.storagePrefix()}lock:`,
+        `${this.storagePrefix()}claim:`,
+        JSON.stringify(this.localPendingMessageIds()),
+      ],
+    );
+  }
+
   /** @returns The next exclusive stream cursor, or `null` once the high-water mark is reached. */
   private async backfillTerminalQueueIndexPage(
     client: RedisAdapter,
@@ -2881,12 +2967,7 @@ export class RedisBackend implements WorkflowBackend {
     highWater: string,
     limit: number,
   ): Promise<string | null> {
-    const localPendingIds: string[] = [];
-    for (const messageIds of this.pendingMessageIds.values()) {
-      for (const messageId of messageIds) {
-        reflectApply(arrayPush, localPendingIds, [messageId]);
-      }
-    }
+    const localPendingIds = this.localPendingMessageIds();
     const raw = await client.eval(
       BACKFILL_QUEUE_MESSAGE_INDEX_SCRIPT,
       [
@@ -3102,6 +3183,7 @@ export class RedisBackend implements WorkflowBackend {
     // Another process is repairing this store: stop until the next scheduled sweep.
     if (repair === "busy") return { candidates: [], hasMore: false };
     if (repair === "incomplete") return { candidates: [], hasMore: true };
+    await this.requeueAbandonedDeliveries(client);
     const raw = await client.eval(
       LIST_TERMINAL_RETENTION_CANDIDATES_SCRIPT,
       [this.terminalRunRetentionIndexKey(), this.terminalRunRetentionMembersKey()],

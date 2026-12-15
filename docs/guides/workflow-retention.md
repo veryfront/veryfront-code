@@ -89,8 +89,10 @@ A per-store lock lets one process advance the repair at a time. A sweep that
 finds the lock held returns no candidates with `hasMore` set to `false`, and
 the next scheduled sweep continues.
 
-The repair requeues a pending Redis delivery owned by another consumer only
-when all of these hold:
+After the repair, every sweep also checks one page of pending Redis deliveries,
+so a delivery that was still fresh during the repair is freed once its consumer
+stops for good. The repair and these checks requeue a pending Redis delivery
+owned by another consumer only when all of these hold:
 
 - Redis reports the delivery idle for at least 2 minutes, twice the default
   stalled-run threshold.

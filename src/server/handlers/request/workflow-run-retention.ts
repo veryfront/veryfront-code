@@ -82,13 +82,16 @@ function logSweepFailure(step: string, error: unknown): void {
   });
 }
 
-/** Redis-backed stores for the host's runtime Valkey. */
-export function redisWorkflowRetentionStores(url: string): WorkflowRetentionStores {
+/** Redis-backed stores under `within` on one Redis server. */
+export function redisWorkflowRetentionStores(
+  url: string,
+  within: string,
+): WorkflowRetentionStores {
   return {
     async listPrefixes() {
       const discovery = new RedisBackend({ url });
       try {
-        return await discovery.listStoragePrefixes(PROJECT_WORKFLOW_STORE_PREFIX);
+        return await discovery.listStoragePrefixes(within);
       } finally {
         await discovery.destroy();
       }
@@ -103,13 +106,20 @@ export function redisWorkflowRetentionStores(url: string): WorkflowRetentionStor
   };
 }
 
-let sweeperStarted = false;
+const sweeperTimers = new Map<string, ReturnType<typeof setInterval>[]>();
 
-/** Start the hourly sweep once per process; the first sweep runs right away. */
-export function startWorkflowRetentionSweeper(url: string): void {
-  if (sweeperStarted) return;
-  sweeperStarted = true;
-  const stores = redisWorkflowRetentionStores(url);
+/**
+ * Start the hourly sweep once per Redis URL and store prefix; the first sweep runs right away.
+ *
+ * Each workflow Redis URL gets its own sweeper, so stores on a project's own Redis are swept
+ * with that project's credential and only within `within`.
+ *
+ * @returns Whether a new sweeper was started.
+ */
+export function startWorkflowRetentionSweeper(url: string, within: string): boolean {
+  const key = `${within}\n${url}`;
+  if (sweeperTimers.has(key)) return false;
+  const stores = redisWorkflowRetentionStores(url, within);
   let running = false;
   const sweep = async () => {
     if (running) return;
@@ -123,6 +133,18 @@ export function startWorkflowRetentionSweeper(url: string): void {
       running = false;
     }
   };
-  unrefTimer(setTimeout(sweep, 0));
-  unrefTimer(setInterval(sweep, WORKFLOW_RETENTION_SWEEP_INTERVAL_MS));
+  const first = setTimeout(sweep, 0);
+  const hourly = setInterval(sweep, WORKFLOW_RETENTION_SWEEP_INTERVAL_MS);
+  unrefTimer(first);
+  unrefTimer(hourly);
+  sweeperTimers.set(key, [first, hourly]);
+  return true;
+}
+
+/** Stop every sweeper this process started. */
+export function stopWorkflowRetentionSweepers(): void {
+  for (const timers of sweeperTimers.values()) {
+    for (const timer of timers) clearInterval(timer);
+  }
+  sweeperTimers.clear();
 }

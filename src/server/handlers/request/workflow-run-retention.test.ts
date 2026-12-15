@@ -5,6 +5,8 @@ import { MemoryBackend } from "#veryfront/workflow";
 import type { WorkflowRun, WorkflowStatus } from "#veryfront/workflow/types.ts";
 import {
   reapExpiredWorkflowRuns,
+  startWorkflowRetentionSweeper,
+  stopWorkflowRetentionSweepers,
   sweepExpiredWorkflowRuns,
   WORKFLOW_RUN_RETENTION_MS,
 } from "./workflow-run-retention.ts";
@@ -121,5 +123,30 @@ describe("sweepExpiredWorkflowRuns", () => {
     }, NOW);
 
     assertEquals(result, { stores: 0, deleted: 0 });
+  });
+});
+
+describe("startWorkflowRetentionSweeper", () => {
+  it("starts one sweeper per Redis URL and store prefix", () => {
+    try {
+      assertEquals(
+        startWorkflowRetentionSweeper("redis://host.invalid", "vf:workflow:project:"),
+        true,
+      );
+      assertEquals(
+        startWorkflowRetentionSweeper("redis://host.invalid", "vf:workflow:project:"),
+        false,
+      );
+      assertEquals(
+        startWorkflowRetentionSweeper("redis://project.invalid", "vf:workflow:project:p:"),
+        true,
+      );
+      assertEquals(
+        startWorkflowRetentionSweeper("redis://project.invalid", "vf:workflow:project:p:"),
+        false,
+      );
+    } finally {
+      stopWorkflowRetentionSweepers();
+    }
   });
 });
