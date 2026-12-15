@@ -27,6 +27,9 @@ export const PROJECT_RUNNER_BIN_ENV = "VERYFRONT_PROJECT_RUNNER_BIN";
 /** How long a runner may take to connect and present its token. */
 export const PROJECT_RUNNER_START_TIMEOUT_MS = 10_000;
 
+/** How long a connected runner may go without reporting its memory. */
+export const PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS = 10_000;
+
 /** Deno permissions of the worker inside the runner. */
 export interface ProjectRunnerPermissions {
   read: readonly string[] | boolean;
@@ -44,6 +47,8 @@ export interface ProjectRunnerProcessOptions {
   /** Override for tests: the command that starts a runner, without the socket path. */
   command?: readonly string[];
   startTimeoutMs?: number;
+  /** How long a connected runner may go without reporting its memory. */
+  memoryReportTimeoutMs?: number;
 }
 
 /**
@@ -146,6 +151,9 @@ export class ProjectRunnerProcess {
   private writes: Promise<void> = Promise.resolve();
   private started = false;
   private ended = false;
+  private memoryBytes: number | undefined = undefined;
+  private memoryReportDueAt: number | null = null;
+  private readonly memoryReportTimeoutMs: number;
   private readonly exit = Promise.withResolvers<void>();
   private spawned = false;
   private cleanup: Promise<void> = Promise.resolve();
@@ -163,6 +171,8 @@ export class ProjectRunnerProcess {
     this.permissions = options.permissions;
     this.command = options.command;
     this.startTimeoutMs = options.startTimeoutMs ?? PROJECT_RUNNER_START_TIMEOUT_MS;
+    this.memoryReportTimeoutMs = options.memoryReportTimeoutMs ??
+      PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS;
   }
 
   /**
@@ -191,17 +201,25 @@ export class ProjectRunnerProcess {
   }
 
   /**
-   * Resident memory of the runner process in bytes. Returns undefined when
-   * there is no live runner process or the platform offers no reading (only
-   * Linux does). Throws when a live runner's memory cannot be read.
+   * Resident memory of the runner process in bytes, as the runner last
+   * reported it. Returns undefined while there is no connected runner. Throws
+   * when a connected runner has stopped reporting.
    */
   readMemoryBytes(): number | undefined {
-    const child = this.child;
-    if (!child || this.ended || Deno.build.os !== "linux") return undefined;
-    const status = Deno.readTextFileSync(`/proc/${child.pid}/status`);
-    const match = /^VmRSS:\s+(\d+) kB$/m.exec(status);
-    if (!match) throw new Error("Project runner memory is not reported");
-    return Number(match[1]) * 1024;
+    if (this.ended || this.memoryReportDueAt === null) return undefined;
+    if (Date.now() > this.memoryReportDueAt) {
+      throw new Error("Project runner stopped reporting its memory");
+    }
+    return this.memoryBytes;
+  }
+
+  private recordMemoryReport(bytes: number): void {
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      this.fail("Project runner sent an invalid memory report");
+      return;
+    }
+    this.memoryBytes = bytes;
+    this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
   }
 
   /** Kill the runner and release everything the host holds for it. */
@@ -275,9 +293,12 @@ export class ProjectRunnerProcess {
     if (!port || this.ended) return;
     port.onmessage = (event: MessageEvent) => this.send(event.data);
 
+    this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
     for await (const message of frames) {
       if (this.ended) return;
-      port.postMessage(message);
+      // A bare number is the runner's own memory report, never a worker message.
+      if (typeof message === "number") this.recordMemoryReport(message);
+      else port.postMessage(message);
     }
     if (!this.ended) this.fail("Project runner closed its connection");
   }

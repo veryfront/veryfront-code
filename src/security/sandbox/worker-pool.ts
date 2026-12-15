@@ -46,9 +46,8 @@
  * terminated. This is a heuristic guard, not a hard boundary: a worker that
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
- * A worker that runs in a runner process is measured directly instead: its
- * resident memory is read each interval and compared with the same budget.
- * That reading exists on Linux only.
+ * A worker that runs in a runner process is measured directly instead: the
+ * runner reports its resident memory, which is compared with the same budget.
  *
  * @module security/sandbox/worker-pool
  */
@@ -1472,9 +1471,9 @@ export class WorkerPool {
 
   /**
    * A worker that runs in a process of its own keeps its allocations out of
-   * this process, so its memory is read from the runner process and compared
-   * with the budget directly. A runner whose memory cannot be read is replaced
-   * as well: an unmeasured runner would have no budget at all.
+   * this process, so the memory its runner reports is compared with the budget
+   * directly. A runner that has stopped reporting is replaced as well: an
+   * unmeasured runner would have no budget at all.
    */
   private enforceRunnerMemoryBudgets(): void {
     // Map iteration tolerates the deletions a breach makes.

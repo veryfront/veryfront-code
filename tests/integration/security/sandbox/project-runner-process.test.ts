@@ -89,10 +89,8 @@ describe("project runner process", () => {
         await routeRequest("r3", "export const POST = () => new Promise(() => {});"),
       );
 
-      // Only Linux reports a runner's memory.
       const memory = worker.readRunnerMemoryBytes();
-      if (Deno.build.os === "linux") assert(memory !== undefined && memory > 1024 * 1024);
-      else assertEquals(memory, undefined);
+      assert(memory !== undefined && memory > 1024 * 1024);
 
       Deno.kill(pid, "SIGKILL");
 
@@ -146,6 +144,45 @@ describe("project runner process", () => {
 
       await failed.promise;
       assertEquals(runner.failureReason, "Project runner failed: did not connect in time");
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  });
+
+  runnerIt("stops trusting a connected runner that never reports its memory", async () => {
+    const codecUrl = import.meta.resolve("#veryfront/security/sandbox/runner-frame-codec.ts");
+    const quiet = `
+      import { encodeRunnerFrame } from ${JSON.stringify(codecUrl)};
+      const token = await new Response(Deno.stdin.readable).text();
+      const connection = await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+      await connection.write(encodeRunnerFrame({ type: "hello", token }));
+      await new Promise((r) => setTimeout(r, 60000));
+    `;
+    const runner = new ProjectRunnerProcess({
+      permissions: buildWorkerPermissions([]),
+      command: [Deno.execPath(), "eval", "--allow-all", quiet],
+      memoryReportTimeoutMs: 300,
+    });
+    const channel = new MessageChannel();
+    try {
+      assertEquals(runner.readMemoryBytes(), undefined);
+      runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+        channel.port2,
+      ]);
+
+      const deadline = Date.now() + 10_000;
+      let stale = false;
+      while (!stale && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        try {
+          runner.readMemoryBytes();
+        } catch {
+          stale = true;
+        }
+      }
+      assert(stale);
     } finally {
       runner.terminate();
       await runner.closed;

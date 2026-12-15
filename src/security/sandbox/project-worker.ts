@@ -597,8 +597,8 @@ export class ProjectWorker {
 
   /**
    * Resident memory of this worker's runner process in bytes, or undefined
-   * when the worker has no runner process or the platform offers no reading.
-   * Throws when a live runner's memory cannot be read.
+   * when the worker has no connected runner process. Throws when a connected
+   * runner has stopped reporting its memory.
    */
   readRunnerMemoryBytes(): number | undefined {
     return this.worker instanceof ProjectRunnerProcess ? this.worker.readMemoryBytes() : undefined;
