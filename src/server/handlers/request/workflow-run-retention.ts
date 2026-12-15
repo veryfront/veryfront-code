@@ -1,6 +1,6 @@
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { serverLogger } from "#veryfront/utils";
-import { RedisBackend, reapTerminalRuns, type WorkflowBackend } from "#veryfront/workflow";
+import { reapTerminalRuns, RedisBackend, type WorkflowBackend } from "#veryfront/workflow";
 
 /** Finished workflow runs are deleted from the runtime store after this long. */
 export const WORKFLOW_RUN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -91,7 +91,12 @@ export function redisWorkflowRetentionStores(url: string): WorkflowRetentionStor
       }
     },
     open: (prefix) =>
-      new RedisBackend({ url, prefix, streamKey: `${prefix}stream`, groupName: `${prefix}workers` }),
+      new RedisBackend({
+        url,
+        prefix,
+        streamKey: `${prefix}stream`,
+        groupName: `${prefix}workers`,
+      }),
   };
 }
 

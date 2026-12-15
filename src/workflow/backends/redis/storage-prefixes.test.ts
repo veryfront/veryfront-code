@@ -1,6 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { RedisBackend, type RedisAdapter } from "./index.ts";
+import { type RedisAdapter, RedisBackend } from "./index.ts";
 
 /** Only SCAN is needed to discover stores; it pages two keys at a time like a real cursor. */
 function scanOnlyClient(keys: string[]): RedisAdapter {
