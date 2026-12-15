@@ -295,11 +295,7 @@ export function mapRuntimeEventToAgUi(
   state: StreamTransformState,
   event: RuntimeDataEvent,
 ): MappedAgUiEvent[] {
-  return passageCitationsOf(state).cite(
-    state,
-    event,
-    mapRuntimeStreamEventToAgUiEvents(state, event),
-  );
+  return passageCitationsOf(state).cite(event, mapRuntimeStreamEventToAgUiEvents(state, event));
 }
 
 export function finalizeRunEvents(
@@ -307,5 +303,5 @@ export function finalizeRunEvents(
   response: Parameters<typeof finalizeAgUiEvents>[1],
 ): MappedAgUiEvent[] {
   // Closing the run closes its open text span, which is where that span is cited.
-  return passageCitationsOf(state).cite(state, null, finalizeAgUiEvents(state, response));
+  return passageCitationsOf(state).cite(null, finalizeAgUiEvents(state, response));
 }

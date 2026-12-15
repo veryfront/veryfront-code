@@ -278,27 +278,34 @@ describe("agent/ag-ui passage citations", () => {
 
   /**
    * The quoted span is cited inside itself: one start, its marker and its source
-   * before its end, and no frame for the span after that end.
+   * before its end, under the message its text went to, and no frame for the span
+   * after that end. The encoder's end frame can name another message than the span's
+   * start, so the end is found by the span's content id.
    */
   function assertCitedInsideQuotedSpan(frames: Frame[], marker: string): void {
-    const spanOf = ({ payload }: Frame) => `${payload.messageId} ${payload.contentId}`;
-    const isText = (frame: Frame) => frame.event.startsWith("TextMessage");
     const first = frames.findIndex((frame) => frame.event === "TextMessageContent");
-    const span = spanOf(frames[first]!);
-    const ofSpan = (frame: Frame) => isText(frame) && spanOf(frame) === span;
+    const { messageId, contentId } = frames[first]!.payload;
+    const ofSpan = ({ event, payload }: Frame) =>
+      event.startsWith("TextMessage") && payload.messageId === messageId &&
+      payload.contentId === contentId;
     const start = frames.findIndex((frame) => frame.event === "TextMessageStart" && ofSpan(frame));
-    const end = frames.findIndex((frame) => frame.event === "TextMessageEnd" && ofSpan(frame));
+    const end = frames.findIndex((frame, index) =>
+      index > first && frame.event === "TextMessageEnd" && frame.payload.contentId === contentId
+    );
     assertEquals(start >= 0 && start < first && first < end, true, "the span starts and ends");
 
     const inside = frames.slice(start, end);
-    assertEquals(
-      inside.filter((frame) => frame.event === "TextMessageContent")
-        .map((frame) => frame.payload.delta).join(""),
-      UNENDED_QUOTE + marker,
-    );
+    const content = inside.filter((frame) => frame.event === "TextMessageContent");
+    assertEquals(content.map((frame) => frame.payload.delta).join(""), UNENDED_QUOTE + marker);
+    assertEquals(content.every(ofSpan), true, "the marker goes where the span's text went");
     const isPassage = (frame: Frame) =>
       frame.event === "DocumentCited" && frame.payload.page === 52;
     assertEquals(inside.filter(isPassage).length, 1, "the source is inside the span");
+    assertEquals(
+      inside.filter(isPassage).map((frame) => frame.payload.parentMessageId),
+      [messageId],
+      "the source names the span's message",
+    );
     assertEquals(frames.filter(isPassage).length, 1, "the source is sent once");
     assertEquals(frames.slice(end + 1).filter(ofSpan), [], "nothing follows the closed span");
     assertEquals(
@@ -357,6 +364,20 @@ describe("agent/ag-ui passage citations", () => {
     ["text-delta of another block", [{ type: "text-delta", id: "text-2", delta: "Next." }]],
     ["text-delta naming another message", [
       { type: "text-delta", id: "text-1", messageId: "assistant-msg-2", delta: "Next." },
+    ]],
+    ["text-delta naming another message, without an id", [
+      { type: "text-delta", messageId: "assistant-msg-2", delta: "Next." },
+    ]],
+    ["text-start naming another message", [
+      { type: "text-start", id: "text-2", messageId: "assistant-msg-2" },
+    ]],
+    ["text-end naming another message", [
+      { type: "text-end", id: "text-1", messageId: "assistant-msg-2" },
+    ]],
+    // `message-start` switches the encoder's message without closing the span; the
+    // next text-delta closes it under the new message.
+    ["message-start of another message", [
+      { type: "message-start", messageId: "assistant-msg-2" },
     ]],
     ["reasoning-start", [{ type: "reasoning-start", id: "reasoning-1" }]],
     ["reasoning-delta", [{ type: "reasoning-delta", id: "reasoning-1", delta: "Hm." }]],
@@ -451,6 +472,26 @@ describe("agent/ag-ui passage citations", () => {
       }
     });
   }
+
+  it("names the span's message on a passage a later source sends after a message switch", async () => {
+    const run = [
+      ...QUOTING_RUN.filter((event) =>
+        event.type !== "text-end" && event.type !== "message-finish"
+      ),
+      { type: "message-start", messageId: "assistant-msg-2" },
+      { type: "source-url", sourceId: "web-1", url },
+      { type: "text-end", id: "text-1" },
+      { type: "message-finish" },
+    ];
+    for (const frames of await runRawPaths(run)) {
+      assertEquals(readAnswer(frames).text, QUOTING_ANSWER);
+      assertEquals(
+        frames.filter((frame) => frame.event === "DocumentCited" && frame.payload.page === 52)
+          .map((frame) => frame.payload.parentMessageId),
+        ["assistant-msg-1"],
+      );
+    }
+  });
 
   it("leaves the stream unchanged for a run without a knowledge search", async () => {
     const run: RuntimeEvent[] = [
