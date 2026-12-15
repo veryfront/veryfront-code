@@ -89,7 +89,8 @@ describe("ChatMessageList", () => {
   it("keeps the canonical tool rendering in the default transcript", () => {
     const html = renderToString(<ChatMessageList messages={[toolMessage]} />);
 
-    assertStringIncludes(html, "search_docs");
+    // Production (the unit-test env) shows each tool call as one plain line.
+    assertStringIncludes(html, "Searched docs");
   });
 
   it("forwards source selection to the default Message anatomy", () => {

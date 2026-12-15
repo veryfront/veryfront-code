@@ -67,8 +67,8 @@ describe("Message.Content — composability contract", () => {
         </Message.Content>
       </Message.Root>,
     );
-    // Default tool card renders (tool name is present).
-    assertStringIncludes(html, "search_docs");
+    // The default tool row renders: one plain line in production (the unit-test env).
+    assertStringIncludes(html, "Searched docs");
   });
 
   it("restyles: className merges onto the Content wrapper", () => {
