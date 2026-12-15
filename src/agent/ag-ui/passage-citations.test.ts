@@ -257,6 +257,100 @@ describe("agent/ag-ui passage citations", () => {
     assertEquals(names.indexOf("DocumentCited") < names.indexOf("RunFinished"), true);
   });
 
+  for (
+    const [transition, events] of [
+      ["reasoning", [{ type: "reasoning-start", id: "reasoning-1" }, {
+        type: "reasoning-delta",
+        id: "reasoning-1",
+        delta: "Check the ladder.",
+      }, { type: "reasoning-end", id: "reasoning-1" }]],
+      ["a tool call", [{ type: "tool-input-start", toolCallId: "tool-2", toolName: "get_time" }, {
+        type: "tool-input-available",
+        toolCallId: "tool-2",
+        toolName: "get_time",
+        input: {},
+      }, { type: "tool-output-available", toolCallId: "tool-2", output: { now: "noon" } }]],
+      ["another text block", []],
+    ] as Array<[string, RuntimeEvent[]]>
+  ) {
+    it(`cites an unended quoted text block before ${transition} closes it`, async () => {
+      const run: RuntimeEvent[] = [
+        ...SEARCH_EVENTS,
+        {
+          type: "text-delta",
+          id: "text-1",
+          delta: "Father Mapple climbs a perpendicular side ladder, like those used in " +
+            "mounting a ship from a boat at sea",
+        },
+        ...events,
+        { type: "text-delta", id: "text-2", delta: "He then hauls it up after him." },
+        { type: "text-end", id: "text-2" },
+        { type: "message-finish" },
+      ];
+      const expected = [
+        "TextMessageStart text-1",
+        "TextMessageContent text-1 Father Mapple climbs a perpendicular side ladder, like " +
+        "those used in mounting a ship from a boat at sea",
+        "TextMessageContent text-1 [1]",
+        "TextMessageEnd text-1",
+        "TextMessageStart text-2",
+        "TextMessageContent text-2 He then hauls it up after him.",
+        "TextMessageEnd text-2",
+      ];
+      const textFrames = (frames: Frame[]) =>
+        frames
+          .filter((frame) => frame.event.startsWith("TextMessage"))
+          .map(({ event, payload }) =>
+            [event, payload.contentId, payload.delta].filter(Boolean).join(" ")
+          );
+
+      for (const frames of [await runAgUiHandler(run), runMappedRuntimeEvents(run)]) {
+        assertEquals(textFrames(frames), expected);
+        assertEquals(readAnswer(frames).citations.map((citation) => citation.page), [52]);
+      }
+    });
+  }
+
+  it("numbers a quoted passage after a source a data event already cited", async () => {
+    const run: RuntimeEvent[] = [
+      ...SEARCH_EVENTS,
+      {
+        type: "data-source-url",
+        data: { sourceId: "web-1", url: "https://example.com/whaling", title: "Whaling" },
+      },
+      ...QUOTING_RUN.slice(SEARCH_EVENTS.length),
+    ];
+
+    for (const frames of [await runAgUiHandler(run), runMappedRuntimeEvents(run)]) {
+      assertEquals(readAnswer(frames).text, QUOTING_ANSWER.replace("[1]", "[2]"));
+      assertEquals(
+        frames
+          .filter((frame) => frame.event === "UrlCited" || frame.event === "DocumentCited")
+          .map((frame) => `${frame.event} ${frame.payload.sourceId === "web-1"}`),
+        ["UrlCited true", "DocumentCited false"],
+      );
+    }
+  });
+
+  it("flushes a cited passage before a later source a data event cites", async () => {
+    const run: RuntimeEvent[] = [
+      ...QUOTING_RUN.filter((event) => event.type !== "text-end"),
+      {
+        type: "data-source-document",
+        data: { sourceId: "doc-2", mediaType: "application/pdf", title: "Appendix" },
+      },
+      { type: "text-end", id: "text-1" },
+    ];
+
+    for (const frames of [await runAgUiHandler(run), runMappedRuntimeEvents(run)]) {
+      assertEquals(readAnswer(frames).text, QUOTING_ANSWER);
+      assertEquals(readAnswer(frames).citations.map((citation) => citation.title), [
+        "Moby-Dick",
+        "Appendix",
+      ]);
+    }
+  });
+
   it("leaves the stream unchanged for a run without a knowledge search", async () => {
     const run: RuntimeEvent[] = [
       { type: "message-start", messageId: "assistant-msg-1" },

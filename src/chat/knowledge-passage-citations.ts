@@ -639,6 +639,29 @@ function textKey(event: { id: string; contentId?: string }): string {
 /** A runtime stream event before a client encoding: a record with a type. */
 type RuntimeStreamEvent = Record<string, unknown> & { type: string };
 
+/**
+ * Runtime events after which a client encoding has closed the open text block, even
+ * though no `text-end` arrived for it.
+ */
+const TEXT_CLOSING_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "message-start",
+  "reasoning-start",
+  "reasoning-delta",
+  "reasoning-end",
+  "tool-input-start",
+  "tool-input-delta",
+  "tool-input-available",
+  "tool-input-error",
+  "tool-output-available",
+  "tool-output-error",
+  "tool-output-denied",
+  "step-start",
+  "start-step",
+  "step-end",
+  "finish-step",
+  "error",
+]);
+
 /** Whether a runtime stream event has the fields the citation step reads from its type. */
 function isCitationStepEvent(event: RuntimeStreamEvent): boolean {
   switch (event.type) {
@@ -658,6 +681,29 @@ function isCitationStepEvent(event: RuntimeStreamEvent): boolean {
   }
 }
 
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/** The text block of a runtime text event: its message and its content id. */
+function runtimeTextIdentity(event: RuntimeStreamEvent): string {
+  return (nonEmptyString(event.messageId) ?? "") + "\n" +
+    (nonEmptyString(event.contentId) ?? nonEmptyString(event.id) ?? "");
+}
+
+/**
+ * The id of the source a `data-source-url` or `data-source-document` event cites, as
+ * the client encoding names it, or null when the event cites no source.
+ */
+function dataEventSourceId(event: RuntimeStreamEvent): string | null {
+  if (event.type !== "data-source-url" && event.type !== "data-source-document") return null;
+  if (!isRecord(event.data)) return null;
+  const required = nonEmptyString(
+    event.type === "data-source-url" ? event.data.url : event.data.mediaType,
+  );
+  return required === null ? null : nonEmptyString(event.data.sourceId) ?? required;
+}
+
 /**
  * Passage citations for a runtime event stream that is encoded straight to a client,
  * without the chat UI message stream: it reads each tool's name from the stream and
@@ -667,22 +713,51 @@ function isCitationStepEvent(event: RuntimeStreamEvent): boolean {
 export class RuntimeStreamPassageCitations {
   readonly #citations = new KnowledgePassageCitations();
   readonly #toolNames = new Map<string, string>();
+  /** The text block the stream has open, or null between blocks. */
+  #openText: string | null = null;
 
   /** Rewrite one runtime event; returns the events to encode in its place. */
   apply(event: RuntimeStreamEvent): RuntimeStreamEvent[] {
     if (typeof event.toolCallId === "string" && typeof event.toolName === "string") {
       this.#toolNames.set(event.toolCallId, event.toolName);
     }
+    return [...this.#closeText(event), ...this.#cite(event)];
+  }
+
+  /**
+   * A text block can end without `text-end`: reasoning, a tool call, a step or another
+   * text block closes it. Its last quoted sentence gets its marker, and its cited
+   * passages their sources, while the block is still open for the client.
+   */
+  #closeText(event: RuntimeStreamEvent): RuntimeStreamEvent[] {
+    const isText = event.type === "text-start" || event.type === "text-delta";
+    const identity = isText ? runtimeTextIdentity(event) : null;
+    const closes = isText
+      ? this.#openText !== null && this.#openText !== identity
+      : TEXT_CLOSING_EVENT_TYPES.has(event.type);
+    const closing = closes ? this.#citations.finish() : [];
+    if (isText) this.#openText = identity;
+    else if (closes || event.type === "text-end") this.#openText = null;
+    return closing;
+  }
+
+  #cite(event: RuntimeStreamEvent): RuntimeStreamEvent[] {
+    const toolNameOf = (toolCallId: string) => this.#toolNames.get(toolCallId);
+    const sourceId = dataEventSourceId(event);
+    if (sourceId !== null) {
+      // The client encoding turns this event into a citation: count it as a source, after
+      // the passages cited before it, and pass the event itself on unchanged.
+      const counted = this.#citations.apply({ type: "source-url", sourceId, url: "" }, toolNameOf);
+      return [...counted.slice(0, -1), event];
+    }
     if (!isCitationStepEvent(event)) return [event];
     // The step reads only the fields checked above and keeps every other field as is.
-    return this.#citations.apply(
-      event as ChatStreamEvent,
-      (toolCallId) => this.#toolNames.get(toolCallId),
-    );
+    return this.#citations.apply(event as ChatStreamEvent, toolNameOf);
   }
 
   /** The closing markers and sources still owed when the stream ends. */
   finish(): RuntimeStreamEvent[] {
+    this.#openText = null;
     return this.#citations.finish();
   }
 }
