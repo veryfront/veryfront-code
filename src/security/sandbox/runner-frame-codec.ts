@@ -48,37 +48,49 @@ function appendBinary(section: BinarySection, bytes: Uint8Array, kind: "b" | "a"
   return { [TAG]: kind, o: offset, l: bytes.byteLength };
 }
 
-function encodeValue(value: unknown, section: BinarySection, depth: number): JsonValue {
-  if (depth > MAX_RUNNER_FRAME_DEPTH) throw new RunnerFrameError("value is nested too deeply");
+function encodePrimitive(value: unknown): JsonValue | undefined {
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;
   if (value === undefined) return { [TAG]: "u" };
-  if (typeof value === "number") {
-    if (Number.isFinite(value) && !Object.is(value, -0)) return value;
-    return { [TAG]: "n", v: Object.is(value, -0) ? "-0" : String(value) };
-  }
   if (typeof value === "bigint") return { [TAG]: "i", v: value.toString() };
-  if (typeof value !== "object") {
+  if (typeof value !== "number") return undefined;
+  if (Object.is(value, -0)) return { [TAG]: "n", v: "-0" };
+  return Number.isFinite(value) ? value : { [TAG]: "n", v: String(value) };
+}
+
+function encodeArray(value: unknown[], section: BinarySection, depth: number): JsonValue {
+  const encoded: JsonValue[] = [];
+  for (let index = 0; index < value.length; index++) {
+    encoded.push(encodeValue(value[index], section, depth + 1));
+  }
+  return encoded;
+}
+
+function encodeObject(
+  value: Record<string, unknown>,
+  section: BinarySection,
+  depth: number,
+): JsonValue {
+  const encoded: { [key: string]: JsonValue } = {};
+  for (const key of Object.keys(value)) {
+    encoded[key] = encodeValue(value[key], section, depth + 1);
+  }
+  return Object.hasOwn(value, TAG) ? { [TAG]: "o", v: encoded } : encoded;
+}
+
+function encodeValue(value: unknown, section: BinarySection, depth: number): JsonValue {
+  if (depth > MAX_RUNNER_FRAME_DEPTH) throw new RunnerFrameError("value is nested too deeply");
+  const primitive = encodePrimitive(value);
+  if (primitive !== undefined) return primitive;
+  if (typeof value !== "object" || value === null) {
     throw new RunnerFrameError(`cannot carry a ${typeof value}`);
   }
   if (value instanceof Uint8Array) return appendBinary(section, value, "b");
   if (value instanceof ArrayBuffer) return appendBinary(section, new Uint8Array(value), "a");
-  if (Array.isArray(value)) {
-    const encoded: JsonValue[] = [];
-    for (let index = 0; index < value.length; index++) {
-      encoded.push(encodeValue(value[index], section, depth + 1));
-    }
-    return encoded;
-  }
+  if (Array.isArray(value)) return encodeArray(value, section, depth);
   if (!isPlainObject(value)) {
     throw new RunnerFrameError("cannot carry an object that is not a plain object");
   }
-  const encoded: { [key: string]: JsonValue } = {};
-  let escaped = false;
-  for (const key of Object.keys(value)) {
-    if (key === TAG) escaped = true;
-    encoded[key] = encodeValue(value[key], section, depth + 1);
-  }
-  return escaped ? { [TAG]: "o", v: encoded } : encoded;
+  return encodeObject(value, section, depth);
 }
 
 /** Encode one protocol message as a complete frame, length prefix included. */
@@ -116,26 +128,31 @@ function readBinary(node: { [key: string]: JsonValue }, binary: Uint8Array): Uin
   return binary.slice(offset, offset + length);
 }
 
+const TAGGED_NUMBERS: ReadonlyMap<JsonValue | undefined, number> = new Map([
+  ["NaN", NaN],
+  ["Infinity", Infinity],
+  ["-Infinity", -Infinity],
+  ["-0", -0],
+]);
+
 function decodeTagged(
   node: { [key: string]: JsonValue },
   binary: Uint8Array,
   depth: number,
 ): unknown {
   const kind = node[TAG];
+  const value = node.v;
   if (kind === "u") return undefined;
   if (kind === "b") return readBinary(node, binary);
   if (kind === "a") return readBinary(node, binary).buffer;
-  if (kind === "n") {
-    if (node.v === "NaN") return NaN;
-    if (node.v === "Infinity") return Infinity;
-    if (node.v === "-Infinity") return -Infinity;
-    if (node.v === "-0") return -0;
-  }
-  if (kind === "i" && typeof node.v === "string" && /^-?\d+$/.test(node.v)) return BigInt(node.v);
-  if (kind === "o" && typeof node.v === "object" && node.v !== null && !Array.isArray(node.v)) {
-    return decodeObject(node.v, binary, depth);
-  }
+  if (kind === "n" && TAGGED_NUMBERS.has(value)) return TAGGED_NUMBERS.get(value);
+  if (kind === "i" && typeof value === "string" && /^-?\d+$/.test(value)) return BigInt(value);
+  if (kind === "o" && isJsonObject(value)) return decodeObject(value, binary, depth);
   throw new RunnerFrameError("has an unknown tagged value");
+}
+
+function isJsonObject(value: JsonValue | undefined): value is { [key: string]: JsonValue } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function decodeObject(
