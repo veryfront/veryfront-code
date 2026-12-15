@@ -23270,7 +23270,7 @@ export const connectors: IntegrationConfig[] = [
       "id": "google-bigquery__run_query",
       "name": "Run SQL Query",
       "description": "Run SQL query (SELECT by default)",
-      "requiresWrite": false,
+      "requiresWrite": true,
       "endpoint": {
         "method": "POST",
         "url": "https://bigquery.googleapis.com/bigquery/v2/projects/{projectId}/queries",

@@ -3167,6 +3167,13 @@ describe("integration endpoint specs", () => {
     assertEquals(getTool("servicenow", "create_request_item").requiresWrite, true);
   });
 
+  it("marks SQL tools that can run DML or DDL as write tools, whatever today's scope", () => {
+    // BigQuery runs INSERT, DELETE and DROP through the same jobs.query call.
+    // The read-only scope only blocks them at runtime; the tool is not read-only.
+    assertEquals(getTool("google-bigquery", "run_query").requiresWrite, true);
+    assertEquals(getTool("snowflake", "run_query").requiresWrite, true);
+  });
+
   it("publishes provider-declared historical summary contracts for email list/search tools", () => {
     const gmailListEmails = getTool("gmail", "list_emails");
     const outlookListEmails = getTool("outlook", "list_emails");
