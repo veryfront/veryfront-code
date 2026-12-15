@@ -444,10 +444,25 @@ export class KnowledgePassageCitations {
     toolNameOf: (toolCallId: string) => string | undefined,
   ): ChatStreamEvent[] {
     switch (event.type) {
-      case "tool-output-available":
+      case "tool-output-available": {
+        // Text this output follows is cited from the passages known while it was written.
+        const closed = this.finish();
         if (event.preliminary !== true) this.#record(toolNameOf(event.toolCallId), event.output);
         // A source derived from this output follows it; earlier citations come first.
-        return [...this.#flushSources(), event];
+        return [...closed, event];
+      }
+      // A non-text part ends the text before it, even without `text-end`.
+      case "reasoning-start":
+      case "reasoning-delta":
+      case "tool-input-start":
+      case "tool-input-delta":
+      case "tool-input-available":
+      case "tool-input-error":
+      case "tool-output-error":
+      case "tool-output-denied":
+      case "start-step":
+      case "finish-step":
+        return [...this.finish(), event];
       case "source-document":
       case "source-url": {
         const sources = this.#flushSources();
@@ -469,9 +484,14 @@ export class KnowledgePassageCitations {
         return [...this.finish(), event];
       case "abort":
       case "error":
-        return [...this.#flushSources(), event];
-      default:
-        return [event];
+        return [...this.finish(), event];
+      default: {
+        const sourceId = dataEventSourceId(event);
+        if (sourceId === null) return [event];
+        const sources = this.#flushSources();
+        this.noteSource(sourceId);
+        return [...sources, event];
+      }
     }
   }
 
@@ -482,7 +502,8 @@ export class KnowledgePassageCitations {
   }
 
   /**
-   * End every text block still open, as when a stream finishes without `text-end`.
+   * End every text block still open, as when a stream finishes or moves on to a
+   * non-text part without `text-end`.
    * Returns the marker each block's last sentence earns and the sources not yet emitted.
    */
   finish(): ChatStreamEvent[] {
@@ -629,6 +650,23 @@ function toSourceDocument(
     ...(passage.page === undefined ? {} : { page: passage.page }),
     passage: trimCitedPassage(passage.text, quotedWordIndexes),
   };
+}
+
+/**
+ * The source id a `data-source-url` or `data-source-document` event lists, or null when
+ * it lists none. Same rule as the AG-UI `UrlCited` and `DocumentCited` frames: the url or
+ * media type is required and stands in for a missing source id.
+ */
+function dataEventSourceId(event: ChatStreamEvent): string | null {
+  if (event.type !== "data-source-url" && event.type !== "data-source-document") return null;
+  const data = "data" in event ? event.data : undefined;
+  if (typeof data !== "object" || data === null) return null;
+  const record = data as Record<string, unknown>;
+  const required = event.type === "data-source-url" ? record.url : record.mediaType;
+  if (typeof required !== "string" || required.length === 0) return null;
+  return typeof record.sourceId === "string" && record.sourceId.length > 0
+    ? record.sourceId
+    : required;
 }
 
 /** The text block a stream event belongs to: its content id, or the message id when it has none. */

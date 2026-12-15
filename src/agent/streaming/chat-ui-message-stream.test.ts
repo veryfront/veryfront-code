@@ -719,6 +719,130 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     );
   });
 
+  it("marks quoted text without text-end before the reasoning or tool call that follows it", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship";
+    const runFollowedBy = async (next: Array<Record<string, unknown>>) => {
+      const stream = createSseStream([
+        { type: "message-start", messageId: "framework-message" },
+        {
+          type: "tool-input-available",
+          toolCallId: "search-1",
+          toolName: "veryfront__search_knowledge",
+          input: { query: "pulpit ladder" },
+        },
+        { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+        { type: "text-start", id: "text-1" },
+        { type: "text-delta", id: "text-1", delta: quoted },
+        ...next,
+        { type: "message-finish" },
+      ]);
+      const chunks = await collectChunks(
+        createChatUiMessageStreamFromDataStream(
+          { stream },
+          { generateMessageId: () => "assistant-message" },
+        ),
+      );
+      return chunks.flatMap((chunk) => {
+        if (chunk.type === "text-delta") return [chunk.delta];
+        if (chunk.type === "reasoning-start") return [chunk.type];
+        if (chunk.type === "tool-input-available" && chunk.toolCallId === "tool-2") {
+          return [chunk.type];
+        }
+        return [];
+      });
+    };
+
+    assertEquals(
+      await runFollowedBy([
+        { type: "reasoning-start", id: "reasoning-1" },
+        { type: "reasoning-delta", id: "reasoning-1", delta: "Checking more." },
+        { type: "reasoning-end", id: "reasoning-1" },
+      ]),
+      [quoted, "[1]", "reasoning-start"],
+    );
+    assertEquals(
+      await runFollowedBy([{
+        type: "tool-input-available",
+        toolCallId: "tool-2",
+        toolName: "get_file",
+        input: { path: "knowledge/other.md" },
+      }]),
+      [quoted, "[1]", "tool-input-available"],
+    );
+  });
+
+  it("numbers a quoted passage after a data-source event the stream already sent", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const runAfterSource = async (source: Record<string, unknown>) => {
+      const stream = createSseStream([
+        { type: "message-start", messageId: "framework-message" },
+        source,
+        {
+          type: "tool-input-available",
+          toolCallId: "search-1",
+          toolName: "veryfront__search_knowledge",
+          input: { query: "pulpit ladder" },
+        },
+        { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+        { type: "text-start", id: "text-1" },
+        {
+          type: "text-delta",
+          id: "text-1",
+          delta: "He used a perpendicular side ladder, like those used in mounting a ship.",
+        },
+        { type: "text-end", id: "text-1" },
+        { type: "message-finish" },
+      ]);
+      const chunks = await collectChunks(
+        createChatUiMessageStreamFromDataStream(
+          { stream },
+          { generateMessageId: () => "assistant-message" },
+        ),
+      );
+      return chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join("");
+    };
+    const answer = "He used a perpendicular side ladder, like those used in mounting a ship.[2]";
+
+    const url = "https://example.com/first";
+    for (
+      const source of [
+        { type: "data-source-url", data: { sourceId: "web-1", url } },
+        { type: "data-source-url", data: { url } },
+        {
+          type: "data-source-document",
+          data: { sourceId: "doc-1", mediaType: "text/markdown", title: "First document" },
+        },
+        { type: "data-source-document", data: { mediaType: "text/markdown", title: "Doc" } },
+      ]
+    ) {
+      assertEquals(await runAfterSource(source), answer, source.type);
+    }
+    // A data event without the field its source needs is no source the client lists.
+    assertEquals(
+      await runAfterSource({ type: "data-source-url", data: { sourceId: "web-1" } }),
+      answer.replace("[2]", "[1]"),
+    );
+  });
+
   it("replaces a derived source with richer upstream metadata", async () => {
     const path = "knowledge/product/limits.md";
     const fallbackSource = {
