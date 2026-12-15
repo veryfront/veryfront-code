@@ -125,6 +125,8 @@ async function executeDurableFormInputFlow(
       ? execContext.toolCallId
       : `form_input-${crypto.randomUUID()}`;
 
+  let finalSnapshot: InputRequestOutput | undefined;
+
   // Explicitly type the executeDurableHumanInputFlow generics so
   // `created`/`createdRequest`/`current` are correctly typed downstream.
   // (The contract DSL erases callback parameter types through .transform, so
@@ -166,8 +168,20 @@ async function executeDurableFormInputFlow(
         conversationId,
         inputRequestId: created.id,
       }),
-    resolveSnapshot: (current) => resolveDurableInputRequestResult(context, current),
+    resolveSnapshot: (current) => {
+      const resolved = resolveDurableInputRequestResult(context, current);
+      if (resolved) finalSnapshot = current;
+      return resolved;
+    },
   });
+
+  if (finalSnapshot) {
+    // The stream carries request state only; submitted values stay in the tool result.
+    await execContext?.publishDataEvent?.(buildInputRequestLifecycleDataEvent({
+      action: "updated",
+      inputRequest: { ...finalSnapshot, latestResponse: null },
+    }));
+  }
 
   return {
     ...result,
