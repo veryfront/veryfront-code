@@ -257,99 +257,200 @@ describe("agent/ag-ui passage citations", () => {
     assertEquals(names.indexOf("DocumentCited") < names.indexOf("RunFinished"), true);
   });
 
-  for (
-    const [transition, events] of [
-      ["reasoning", [{ type: "reasoning-start", id: "reasoning-1" }, {
-        type: "reasoning-delta",
-        id: "reasoning-1",
-        delta: "Check the ladder.",
-      }, { type: "reasoning-end", id: "reasoning-1" }]],
-      ["a tool call", [{ type: "tool-input-start", toolCallId: "tool-2", toolName: "get_time" }, {
-        type: "tool-input-available",
-        toolCallId: "tool-2",
-        toolName: "get_time",
-        input: {},
-      }, { type: "tool-output-available", toolCallId: "tool-2", output: { now: "noon" } }]],
-      ["another text block", []],
-    ] as Array<[string, RuntimeEvent[]]>
-  ) {
-    it(`cites an unended quoted text block before ${transition} closes it`, async () => {
-      const run: RuntimeEvent[] = [
+  // The rows below follow the contract, not single cases: `getExecutorDataEventSchema`
+  // makes the id of every text event optional, the encoder closes or switches a text
+  // span on the listed transitions, and it turns the listed source shapes into
+  // `UrlCited` or `DocumentCited`.
+  const UNENDED_QUOTE = "Father Mapple climbs a perpendicular side ladder, like those used in " +
+    "mounting a ship from a boat at sea";
+  const withId = (id: string | undefined) => (id === undefined ? {} : { id });
+  const quoteDelta = (id?: string): RuntimeEvent => ({
+    type: "text-delta",
+    ...withId(id),
+    delta: UNENDED_QUOTE,
+  });
+  const tool = { toolCallId: "tool-2", toolName: "get_time" };
+
+  /** The frames of both raw runtime paths for one run. */
+  async function runRawPaths(run: RuntimeEvent[]): Promise<Frame[][]> {
+    return [runMappedRuntimeEvents(run), await runAgUiHandler(run)];
+  }
+
+  /**
+   * The quoted span is cited inside itself: one start, its marker and its source
+   * before its end, and no frame for the span after that end.
+   */
+  function assertCitedInsideQuotedSpan(frames: Frame[], marker: string): void {
+    const spanOf = ({ payload }: Frame) => `${payload.messageId} ${payload.contentId}`;
+    const isText = (frame: Frame) => frame.event.startsWith("TextMessage");
+    const first = frames.findIndex((frame) => frame.event === "TextMessageContent");
+    const span = spanOf(frames[first]!);
+    const ofSpan = (frame: Frame) => isText(frame) && spanOf(frame) === span;
+    const start = frames.findIndex((frame) => frame.event === "TextMessageStart" && ofSpan(frame));
+    const end = frames.findIndex((frame) => frame.event === "TextMessageEnd" && ofSpan(frame));
+    assertEquals(start >= 0 && start < first && first < end, true, "the span starts and ends");
+
+    const inside = frames.slice(start, end);
+    assertEquals(
+      inside.filter((frame) => frame.event === "TextMessageContent")
+        .map((frame) => frame.payload.delta).join(""),
+      UNENDED_QUOTE + marker,
+    );
+    const isPassage = (frame: Frame) =>
+      frame.event === "DocumentCited" && frame.payload.page === 52;
+    assertEquals(inside.filter(isPassage).length, 1, "the source is inside the span");
+    assertEquals(frames.filter(isPassage).length, 1, "the source is sent once");
+    assertEquals(frames.slice(end + 1).filter(ofSpan), [], "nothing follows the closed span");
+    assertEquals(
+      frames.filter((frame) =>
+        frame.event === "TextMessageContent" && /\[\d+\]/u.test(String(frame.payload.delta))
+      ).length,
+      1,
+      "the marker is sent once",
+    );
+  }
+
+  const TEXT_SHAPES: Array<[string, RuntimeEvent[]]> = [
+    ["start, delta and end with an id", [
+      { type: "text-start", id: "text-1" },
+      quoteDelta("text-1"),
+      { type: "text-end", id: "text-1" },
+    ]],
+    ["start, delta and end without an id", [
+      { type: "text-start" },
+      quoteDelta(),
+      { type: "text-end" },
+    ]],
+    ["delta with an id, end without", [quoteDelta("text-1"), { type: "text-end" }]],
+    ["delta without an id, end with one", [quoteDelta(), { type: "text-end", id: "text-1" }]],
+    ["start with an id, delta and end without", [
+      { type: "text-start", id: "text-1" },
+      quoteDelta(),
+      { type: "text-end" },
+    ]],
+    ["start without an id, delta and end with one", [
+      { type: "text-start" },
+      quoteDelta("text-1"),
+      { type: "text-end", id: "text-1" },
+    ]],
+    ["delta and end with different ids", [quoteDelta("text-1"), { type: "text-end", id: "x" }]],
+    ["a delta with an id and no end", [quoteDelta("text-1")]],
+    ["a delta without an id and no end", [quoteDelta()]],
+  ];
+
+  for (const [shape, events] of TEXT_SHAPES) {
+    for (const messageStart of [true, false]) {
+      const name = `${shape}${messageStart ? "" : ", no message-start"}`;
+      it(`cites a quoted span inside itself: ${name}`, async () => {
+        const run = [
+          ...SEARCH_EVENTS.slice(messageStart ? 0 : 1),
+          ...events,
+          { type: "message-finish" },
+        ];
+        for (const frames of await runRawPaths(run)) assertCitedInsideQuotedSpan(frames, "[1]");
+      });
+    }
+  }
+
+  const TEXT_CLOSING_TRANSITIONS: Array<[string, RuntimeEvent[]]> = [
+    ["text-start of another block", [{ type: "text-start", id: "text-2" }]],
+    ["text-delta of another block", [{ type: "text-delta", id: "text-2", delta: "Next." }]],
+    ["text-delta naming another message", [
+      { type: "text-delta", id: "text-1", messageId: "assistant-msg-2", delta: "Next." },
+    ]],
+    ["reasoning-start", [{ type: "reasoning-start", id: "reasoning-1" }]],
+    ["reasoning-delta", [{ type: "reasoning-delta", id: "reasoning-1", delta: "Hm." }]],
+    ["tool-input-start", [{ type: "tool-input-start", ...tool }]],
+    ["tool-input-delta", [{ type: "tool-input-delta", ...tool, inputTextDelta: "{" }]],
+    ["tool-input-available", [{ type: "tool-input-available", ...tool, input: {} }]],
+    ["tool-input-error", [{ type: "tool-input-error", ...tool, input: {}, errorText: "bad" }]],
+    ["tool-output-available", [{ type: "tool-output-available", ...tool, output: {} }]],
+    ["tool-output-error", [{ type: "tool-output-error", ...tool, errorText: "failed" }]],
+    ["tool-output-denied", [{ type: "tool-output-denied", ...tool }]],
+    ["step-start", [{ type: "step-start" }]],
+    ["start-step", [{ type: "start-step" }]],
+    ["step-end", [{ type: "step-end" }]],
+    ["finish-step", [{ type: "finish-step" }]],
+    ["error", [{ type: "error", error: "boom" }]],
+    ["the end of the run", []],
+  ];
+
+  for (const [transition, events] of TEXT_CLOSING_TRANSITIONS) {
+    it(`cites an unended quoted span before it closes on ${transition}`, async () => {
+      const run = [
         ...SEARCH_EVENTS,
-        {
-          type: "text-delta",
-          id: "text-1",
-          delta: "Father Mapple climbs a perpendicular side ladder, like those used in " +
-            "mounting a ship from a boat at sea",
-        },
+        quoteDelta("text-1"),
         ...events,
-        { type: "text-delta", id: "text-2", delta: "He then hauls it up after him." },
-        { type: "text-end", id: "text-2" },
+        { type: "text-delta", id: "text-3", delta: "He then hauls it up after him." },
+        { type: "text-end", id: "text-3" },
         { type: "message-finish" },
       ];
-      const expected = [
-        "TextMessageStart text-1",
-        "TextMessageContent text-1 Father Mapple climbs a perpendicular side ladder, like " +
-        "those used in mounting a ship from a boat at sea",
-        "TextMessageContent text-1 [1]",
-        "TextMessageEnd text-1",
-        "TextMessageStart text-2",
-        "TextMessageContent text-2 He then hauls it up after him.",
-        "TextMessageEnd text-2",
-      ];
-      const textFrames = (frames: Frame[]) =>
-        frames
-          .filter((frame) => frame.event.startsWith("TextMessage"))
-          .map(({ event, payload }) =>
-            [event, payload.contentId, payload.delta].filter(Boolean).join(" ")
-          );
-
-      for (const frames of [await runAgUiHandler(run), runMappedRuntimeEvents(run)]) {
-        assertEquals(textFrames(frames), expected);
-        assertEquals(readAnswer(frames).citations.map((citation) => citation.page), [52]);
-      }
+      for (const frames of await runRawPaths(run)) assertCitedInsideQuotedSpan(frames, "[1]");
     });
   }
 
-  it("numbers a quoted passage after a source a data event already cited", async () => {
-    const run: RuntimeEvent[] = [
-      ...SEARCH_EVENTS,
-      {
-        type: "data-source-url",
-        data: { sourceId: "web-1", url: "https://example.com/whaling", title: "Whaling" },
-      },
-      ...QUOTING_RUN.slice(SEARCH_EVENTS.length),
-    ];
+  const url = "https://example.com/whaling";
+  /** Source events, each with the id the encoder gives its frame, or null for no frame. */
+  const SOURCE_SHAPES: Array<[string, RuntimeEvent, string | null]> = [
+    ["source-url with a sourceId", { type: "source-url", sourceId: "web-1", url }, "web-1"],
+    ["source-url without a sourceId", { type: "source-url", url }, url],
+    ["source-document", {
+      type: "source-document",
+      sourceId: "doc-2",
+      mediaType: "application/pdf",
+      title: "Appendix",
+    }, "doc-2"],
+    ["data-source-url with a sourceId", {
+      type: "data-source-url",
+      data: { sourceId: "web-1", url },
+    }, "web-1"],
+    ["data-source-url without a sourceId", { type: "data-source-url", data: { url } }, url],
+    ["data-source-url without a url", { type: "data-source-url", data: { sourceId: "x" } }, null],
+    ["data-source-document with a sourceId", {
+      type: "data-source-document",
+      data: { sourceId: "doc-2", mediaType: "application/pdf", title: "Appendix" },
+    }, "doc-2"],
+    ["data-source-document without a sourceId", {
+      type: "data-source-document",
+      data: { mediaType: "application/pdf", title: "Appendix" },
+    }, "application/pdf"],
+    ["data-source-document without a media type", {
+      type: "data-source-document",
+      data: { sourceId: "doc-2", title: "Appendix" },
+    }, null],
+  ];
+  const citedSourceIds = (frames: Frame[]) =>
+    frames
+      .filter((frame) => frame.event === "UrlCited" || frame.event === "DocumentCited")
+      .map((frame) => frame.payload.page === 52 ? "<passage>" : frame.payload.sourceId);
 
-    for (const frames of [await runAgUiHandler(run), runMappedRuntimeEvents(run)]) {
-      assertEquals(readAnswer(frames).text, QUOTING_ANSWER.replace("[1]", "[2]"));
-      assertEquals(
-        frames
-          .filter((frame) => frame.event === "UrlCited" || frame.event === "DocumentCited")
-          .map((frame) => `${frame.event} ${frame.payload.sourceId === "web-1"}`),
-        ["UrlCited true", "DocumentCited false"],
-      );
-    }
-  });
+  for (const [shape, source, sourceId] of SOURCE_SHAPES) {
+    it(`numbers a quoted passage after an earlier source: ${shape}`, async () => {
+      const run = [...SEARCH_EVENTS, source, quoteDelta("text-1"), { type: "message-finish" }];
+      for (const frames of await runRawPaths(run)) {
+        assertCitedInsideQuotedSpan(frames, sourceId === null ? "[1]" : "[2]");
+        assertEquals(
+          citedSourceIds(frames),
+          sourceId === null ? ["<passage>"] : [sourceId, "<passage>"],
+        );
+      }
+    });
 
-  it("flushes a cited passage before a later source a data event cites", async () => {
-    const run: RuntimeEvent[] = [
-      ...QUOTING_RUN.filter((event) => event.type !== "text-end"),
-      {
-        type: "data-source-document",
-        data: { sourceId: "doc-2", mediaType: "application/pdf", title: "Appendix" },
-      },
-      { type: "text-end", id: "text-1" },
-    ];
-
-    for (const frames of [await runAgUiHandler(run), runMappedRuntimeEvents(run)]) {
-      assertEquals(readAnswer(frames).text, QUOTING_ANSWER);
-      assertEquals(readAnswer(frames).citations.map((citation) => citation.title), [
-        "Moby-Dick",
-        "Appendix",
-      ]);
-    }
-  });
+    it(`sends a cited passage before a later source: ${shape}`, async () => {
+      const run = [
+        ...QUOTING_RUN.filter((event) => event.type !== "text-end"),
+        source,
+        { type: "text-end", id: "text-1" },
+      ];
+      for (const frames of await runRawPaths(run)) {
+        assertEquals(readAnswer(frames).text, QUOTING_ANSWER);
+        assertEquals(
+          citedSourceIds(frames),
+          sourceId === null ? ["<passage>"] : ["<passage>", sourceId],
+        );
+      }
+    });
+  }
 
   it("leaves the stream unchanged for a run without a knowledge search", async () => {
     const run: RuntimeEvent[] = [

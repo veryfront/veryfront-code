@@ -5,7 +5,7 @@ import type {
   AgUiRuntimeStreamEvent,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { parseDataStreamSseEvents } from "#veryfront/agent/streaming/data-stream.ts";
-import { RuntimeStreamPassageCitations } from "#veryfront/chat/knowledge-passage-citations.ts";
+import { AgUiPassageCitations } from "#veryfront/agent/ag-ui/passage-citation-frames.ts";
 import {
   type AgUiEncoderStateOptions,
   createAgUiEncoderState,
@@ -280,12 +280,12 @@ export function parseSseJsonEvents(chunk: string): {
  * that encodes raw runtime events for a client maps them here, so each one cites the
  * knowledge search passages its answer quotes without wiring the step itself.
  */
-const passageCitationsByState = new WeakMap<StreamTransformState, RuntimeStreamPassageCitations>();
+const passageCitationsByState = new WeakMap<StreamTransformState, AgUiPassageCitations>();
 
-function passageCitationsOf(state: StreamTransformState): RuntimeStreamPassageCitations {
+function passageCitationsOf(state: StreamTransformState): AgUiPassageCitations {
   let citations = passageCitationsByState.get(state);
   if (!citations) {
-    citations = new RuntimeStreamPassageCitations();
+    citations = new AgUiPassageCitations();
     passageCitationsByState.set(state, citations);
   }
   return citations;
@@ -295,8 +295,10 @@ export function mapRuntimeEventToAgUi(
   state: StreamTransformState,
   event: RuntimeDataEvent,
 ): MappedAgUiEvent[] {
-  return passageCitationsOf(state).apply(event).flatMap((cited) =>
-    mapRuntimeStreamEventToAgUiEvents(state, cited)
+  return passageCitationsOf(state).cite(
+    state,
+    event,
+    mapRuntimeStreamEventToAgUiEvents(state, event),
   );
 }
 
@@ -304,13 +306,6 @@ export function finalizeRunEvents(
   state: StreamTransformState,
   response: Parameters<typeof finalizeAgUiEvents>[1],
 ): MappedAgUiEvent[] {
-  // A stream can end without `text-end`: its last quoted sentence still gets its marker
-  // and every cited passage its source, before the run closes. A failed or paused run
-  // emits nothing more.
-  const closing = state.sawTerminalError || state.manuallyPaused
-    ? []
-    : passageCitationsOf(state).finish().flatMap((cited) =>
-      mapRuntimeStreamEventToAgUiEvents(state, cited)
-    );
-  return [...closing, ...finalizeAgUiEvents(state, response)];
+  // Closing the run closes its open text span, which is where that span is cited.
+  return passageCitationsOf(state).cite(state, null, finalizeAgUiEvents(state, response));
 }
