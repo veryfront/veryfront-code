@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ChatContextProvider, ToolCall } from "veryfront/chat";
+import { type ChatDynamicToolPart, ChatContextProvider, ToolCall } from "veryfront/chat";
 import {
   DocsCode,
   DocsComposition,
@@ -35,12 +35,19 @@ function ToolCallDocsPage() {
     <DocsPage>
       <DocsHero
         title="ToolCall"
-        lead="An expandable card for a single tool invocation — parameters, result or error, and a status badge that reflects the tool's lifecycle."
+        lead="A single tool invocation. On a deployed page it's one plain line a reader understands; in development it's an expandable card with parameters, result or error, and a status badge."
       />
 
       <DocsSection
+        title="On a deployed page"
+        description={'In production each tool call is one line in plain words, read from the tool\'s name: it shimmers while running, then shows a check or a cross. Parameters, results and error text stay out of view. Pass `variant="card"` to show the card anyway.'}
+      >
+        <DocsExampleAuto of={OnADeployedPage} />
+      </DocsSection>
+
+      <DocsSection
         title="Running"
-        description="While a tool is executing, the card shows a 'Running' status and its parameters."
+        description={'In development (or with `variant="card"`), a running tool shows a \'Running\' status and its parameters.'}
       >
         <DocsExampleAuto of={Running} />
       </DocsSection>
@@ -104,7 +111,7 @@ function ToolCallDocsPage() {
               name: "variant",
               type: '"card" | "compact"',
               description:
-                "Presentation only. Defaults to compact for skill tools, card otherwise.",
+                "Presentation only. Defaults to compact for skill tools and in production, card in development.",
             },
           ]}
         />
@@ -126,6 +133,39 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+const searchKnowledgePart: ChatDynamicToolPart = {
+  type: "dynamic-tool",
+  toolCallId: "tool-search-knowledge-1",
+  toolName: "veryfront__search_knowledge",
+  state: "output-available",
+  input: { query: "Bildad lay offer Ishmael" },
+  output: { data: [{ path: "knowledge/source-c2b8937d.md" }], total_matches: 1 },
+};
+
+export const OnADeployedPage: Story = {
+  tags: ["!dev"],
+  parameters: {
+    docs: {
+      source: {
+        code: `import { ToolCall } from "veryfront/chat";
+
+// In production: one plain line per call, no JSON.
+<ToolCall tool={part} />`,
+      },
+    },
+  },
+  render: () => (
+    <StoryFrame maxWidth="720px">
+      <div className="flex flex-col gap-3">
+        <ToolCall tool={runningToolPart} />
+        <ToolCall tool={searchKnowledgePart} />
+        <ToolCall tool={completedToolPart} />
+        <ToolCall tool={erroredToolPart} />
+      </div>
+    </StoryFrame>
+  ),
+};
+
 export const Running: Story = {
   tags: ["!dev"],
   parameters: {
@@ -134,6 +174,7 @@ export const Running: Story = {
         code: `import { ToolCall } from "veryfront/chat";
 
 <ToolCall
+  variant="card"
   tool={{
     type: "tool-search_docs",
     toolCallId: "tool-search-docs-running",
@@ -147,7 +188,7 @@ export const Running: Story = {
   },
   render: () => (
     <StoryFrame maxWidth="720px">
-      <ToolCall tool={runningToolPart} />
+      <ToolCall variant="card" tool={runningToolPart} />
     </StoryFrame>
   ),
 };
@@ -162,6 +203,7 @@ export const Completed: Story = {
 // Tool cards collapse by default (the trigger row shows name + status).
 // Pass \`defaultExpanded\` to open the params/result anatomy.
 <ToolCall
+  variant="card"
   defaultExpanded
   tool={{
     type: "tool-search_docs",
@@ -180,7 +222,7 @@ export const Completed: Story = {
   },
   render: () => (
     <StoryFrame maxWidth="720px">
-      <ToolCall tool={completedToolPart} defaultExpanded />
+      <ToolCall variant="card" tool={completedToolPart} defaultExpanded />
     </StoryFrame>
   ),
 };
@@ -254,6 +296,7 @@ const ErrorState: Story = {
         code: `import { ToolCall } from "veryfront/chat";
 
 <ToolCall
+  variant="card"
   tool={{
     type: "tool-trigger_deploy",
     toolCallId: "tool-trigger-deploy-1",
@@ -268,7 +311,7 @@ const ErrorState: Story = {
   },
   render: () => (
     <StoryFrame maxWidth="720px">
-      <ToolCall tool={erroredToolPart} />
+      <ToolCall variant="card" tool={erroredToolPart} />
     </StoryFrame>
   ),
 };
