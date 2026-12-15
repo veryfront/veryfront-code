@@ -140,15 +140,14 @@ import { agent } from "veryfront/agent";
 export default agent({
   id: "researcher",
   model: "veryfront-cloud/anthropic/claude-sonnet-4-6",
-  system: "Research topics thoroughly using web search.",
-  providerTools: ["web_search"],
+  system: "Break a topic into its key facts and open questions.",
   maxSteps: 5,
 });
 ```
 
-Provider-native web search uses the `web_search` tool name and requires a
-provider/model that supports it. Use `providerTools` for provider-executed
-tools. Use `tools` for local tools that your app defines.
+The researcher works from what the model knows and what the request contains.
+To give it live web results, see
+[Web search and web fetch](./tools.md#web-search-and-web-fetch).
 
 ```ts
 // agents/writer.ts
@@ -208,7 +207,7 @@ For wrapping a single agent:
 import { agentAsTool, getAgent } from "veryfront/agent";
 
 const researcher = getAgent("researcher");
-const researchTool = agentAsTool(researcher, "Research a topic using web search");
+const researchTool = agentAsTool(researcher, "Research a topic");
 ```
 
 The tool returns the delegate's `text`, its `status`, and the number of tool calls it made
