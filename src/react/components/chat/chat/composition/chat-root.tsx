@@ -24,7 +24,11 @@ import type { AttachmentInfo } from "../components/attachment-pill.tsx";
 import type { FeedbackValue } from "../components/message-feedback.tsx";
 import type { Source } from "../components/sources.tsx";
 import type { BranchInfo } from "#veryfront/agent/react";
-import { ChatContextProvider } from "../contexts/chat-context.tsx";
+import {
+  ChatContextProvider,
+  ChatRowContextProvider,
+  type ChatRowContextValue,
+} from "../contexts/chat-context.tsx";
 import type { ChatContextValue } from "../contexts/chat-context.tsx";
 import { attachmentsToFileParts, hasPendingAttachments } from "../chat-attachments.ts";
 
@@ -264,18 +268,61 @@ export function ChatRoot(
     ],
   );
 
+  // Rows read only what changes when a turn starts or ends, so finished
+  // messages don't re-render on every token or keystroke.
+  const latestMessageId = messages.at(-1)?.id;
+  const agentName = agent?.name;
+  const agentAvatarUrl = agent?.avatarUrl;
+  const rowAgent = React.useMemo(
+    () =>
+      agentName === undefined && agentAvatarUrl === undefined
+        ? undefined
+        : { name: agentName, avatarUrl: agentAvatarUrl },
+    [agentName, agentAvatarUrl],
+  );
+  const rowContextValue = React.useMemo<ChatRowContextValue>(
+    () => ({
+      status,
+      streamingMessageId,
+      latestMessageId,
+      agent: rowAgent,
+      onReload,
+      editMessage,
+      getBranches,
+      switchBranch,
+      onFeedback,
+      onSourceClick,
+      theme,
+    }),
+    [
+      status,
+      streamingMessageId,
+      latestMessageId,
+      rowAgent,
+      onReload,
+      editMessage,
+      getBranches,
+      switchBranch,
+      onFeedback,
+      onSourceClick,
+      theme,
+    ],
+  );
+
   return (
     <ChatContextProvider value={contextValue}>
-      <style nonce={nonce} dangerouslySetInnerHTML={{ __html: tokenCSS }} />
-      <ChatContainer
-        ref={ref}
-        {...UI_SCOPE_ATTRS}
-        className={cn(theme.container, "relative", className)}
-        style={{ maxHeight, ...style }}
-        {...containerProps}
-      >
-        {children}
-      </ChatContainer>
+      <ChatRowContextProvider value={rowContextValue}>
+        <style nonce={nonce} dangerouslySetInnerHTML={{ __html: tokenCSS }} />
+        <ChatContainer
+          ref={ref}
+          {...UI_SCOPE_ATTRS}
+          className={cn(theme.container, "relative", className)}
+          style={{ maxHeight, ...style }}
+          {...containerProps}
+        >
+          {children}
+        </ChatContainer>
+      </ChatRowContextProvider>
     </ChatContextProvider>
   );
 }

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import * as React from "react";
-import { type ChatMessage, ChatMessageList, Message } from "veryfront/chat";
+import { Chat, type ChatMessage, ChatMessageList } from "veryfront/chat";
 import {
   DocsCode,
   DocsComposition,
@@ -23,8 +23,12 @@ import {
  *   __vfChatPerf.dom()         { nodes, heapMB }
  *
  * Args: `messageCount`, `contentVisibility` (CSS containment on each row) and
- * `memoRows` (rows through `renderMessage` as `React.memo(Message)`). URL form:
+ * `inChat` (inside `Chat.Root`, whose context changes on every token, as in `<Chat>`). URL form:
  * iframe.html?id=chat-performance-long-transcript--long-transcript&args=messageCount:1000;contentVisibility:!true
+ *
+ * Storybook's highlight feature walks every DOM node on each mutation, which
+ * swamps a 1000+ message transcript. Measure a static build with
+ * `features: { highlight: false }` in `.storybook/main.ts` to see the chat alone.
  *
  * `scroll` and `stream` resolve to frame stats: frames, p95, max, over16, over33,
  * longTaskMs, and (stream) React commits with their mean actualDuration.
@@ -37,7 +41,7 @@ const compositionTree =
   +-- ChatMessageList  <- the transcript under test (scroll container)
   |     +-- ChatMessageList.Content  <- default loop, one Message per turn
   |           +-- Message.Root [data-message-item]  <- the row content-visibility targets
-  +-- renderMessage  <- memoRows: each row as React.memo(Message), skipped unless its message changed
+  +-- Chat.Root  <- inChat: the context a real <Chat> gives, new on every token
   +-- <style>  <- contentVisibility: content-visibility: auto on each row`;
 
 function LongTranscriptDocsPage() {
@@ -72,11 +76,11 @@ function LongTranscriptDocsPage() {
                 "Apply content-visibility: auto; contain-intrinsic-size: auto 200px to every message row",
             },
             {
-              name: "memoRows",
+              name: "inChat",
               type: "boolean",
-              default: "false",
+              default: "true",
               description:
-                "Render rows through renderMessage as React.memo(Message), so an update re-renders only the changed message",
+                "Render inside Chat.Root, whose context changes on every token, as the <Chat> preset does",
             },
           ]}
         />
@@ -303,19 +307,14 @@ function recordFrames(
 const contentVisibilityCss =
   "[data-message-item]{content-visibility:auto;contain-intrinsic-size:auto 200px}";
 
-const MemoMessage = React.memo(function MemoMessage({ message }: { message: ChatMessage }) {
-  return <Message message={message} />;
-});
-const renderMemoMessage = (message: ChatMessage) => <MemoMessage message={message} />;
-
 type LongTranscriptArgs = {
   messageCount: number;
   contentVisibility: boolean;
-  memoRows: boolean;
+  inChat: boolean;
 };
 
 function LongTranscriptHarness(
-  { messageCount, contentVisibility, memoRows }: LongTranscriptArgs,
+  { messageCount, contentVisibility, inChat }: LongTranscriptArgs,
 ) {
   const count = Math.max(2, Number(messageCount) || 500);
   const mountRef = React.useRef<ChatPerfApi["mount"]>({ start: performance.now() });
@@ -407,11 +406,18 @@ function LongTranscriptHarness(
     <div className="flex h-screen flex-col">
       {contentVisibility ? <style>{contentVisibilityCss}</style> : null}
       <React.Profiler id="long-transcript" onRender={onRender}>
-        <ChatMessageList
-          messages={messages}
-          isLoading={isLoading}
-          renderMessage={memoRows ? renderMemoMessage : undefined}
-        />
+        {inChat
+          ? (
+            <Chat.Root
+              messages={messages}
+              isLoading={isLoading}
+              status={isLoading ? "streaming" : "ready"}
+              streamingMessageId={isLoading ? messages[messages.length - 1]?.id : null}
+            >
+              <ChatMessageList messages={messages} isLoading={isLoading} />
+            </Chat.Root>
+          )
+          : <ChatMessageList messages={messages} isLoading={isLoading} />}
       </React.Profiler>
     </div>
   );
@@ -424,11 +430,11 @@ const meta = {
     layout: "fullscreen",
     docs: { page: LongTranscriptDocsPage },
   },
-  args: { messageCount: 500, contentVisibility: false, memoRows: false },
+  args: { messageCount: 500, contentVisibility: false, inChat: true },
   argTypes: {
     messageCount: { control: { type: "number", min: 2, step: 100 } },
     contentVisibility: { control: "boolean" },
-    memoRows: { control: "boolean" },
+    inChat: { control: "boolean" },
   },
   render: (args) => (
     // Remount on count change so the mount timing restarts.

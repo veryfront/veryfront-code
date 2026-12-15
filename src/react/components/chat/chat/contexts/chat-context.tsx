@@ -108,3 +108,70 @@ export function useChatContextOptional(): ChatContextValue | null {
 
 /** Render chat context provider. */
 export const ChatContextProvider = ChatContext.Provider;
+
+/**
+ * What a transcript row reads from the chat: the values that change when a
+ * turn starts or ends, never on each token or keystroke. Rows read this rather
+ * than {@link ChatContextValue}, which is new on every token (`messages`) and
+ * every keystroke (`input`), so a finished message does not re-render while
+ * the next one streams. Internal: `<Chat.Root>` provides it next to the chat
+ * context.
+ */
+export interface ChatRowContextValue {
+  status?: ChatStatus;
+  streamingMessageId?: string | null;
+  /** Id of the last message in the transcript. */
+  latestMessageId?: string;
+  agent?: { name?: string; avatarUrl?: string | null };
+  onReload?: () => void;
+  editMessage?: (messageId: string, newText: string) => Promise<void>;
+  getBranches?: (messageId: string) => BranchInfo;
+  switchBranch?: (messageId: string, branchIndex: number) => void;
+  onFeedback?: (messageId: string, feedback: FeedbackValue) => void;
+  onSourceClick?: (source: Source, index: number) => void;
+  theme: ChatTheme;
+}
+
+const ChatRowContext = React.createContext<ChatRowContextValue | null>(null);
+
+/** Provides {@link ChatRowContextValue}; `<Chat.Root>` renders it. */
+export const ChatRowContextProvider = ChatRowContext.Provider;
+
+/**
+ * Read the row values of the enclosing chat. Under `<Chat.Root>` it subscribes
+ * only to {@link ChatRowContextValue}. Under a bare `ChatContextProvider` (an
+ * app that provides the public context itself) it reads that context instead,
+ * as rows did before.
+ */
+export function useChatRowContext(): ChatRowContextValue | null {
+  const row = React.useContext(ChatRowContext);
+  if (row) return row;
+  // `use` may be called conditionally; this branch only runs without a row provider.
+  const chat = React.use(ChatContext);
+  return chat ? toChatRowContextValue(chat) : null;
+}
+
+function toChatRowContextValue(chat: ChatContextValue): ChatRowContextValue {
+  return {
+    status: chat.status,
+    streamingMessageId: chat.streamingMessageId,
+    latestMessageId: chat.messages.at(-1)?.id,
+    agent: chat.agent,
+    onReload: chat.onReload,
+    editMessage: chat.editMessage,
+    getBranches: chat.getBranches,
+    switchBranch: chat.switchBranch,
+    onFeedback: chat.onFeedback,
+    onSourceClick: chat.onSourceClick,
+    theme: chat.theme,
+  };
+}
+
+/**
+ * Read the full chat context from a branch that runs only in some renders
+ * (`React.use` may be called conditionally). Prefer {@link useChatRowContext}
+ * inside rows: this subscribes to every token.
+ */
+export function readChatContextInBranch(): ChatContextValue | null {
+  return React.use(ChatContext);
+}

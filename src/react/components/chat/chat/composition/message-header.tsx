@@ -9,7 +9,7 @@
 import * as React from "react";
 import type { ChatMessage } from "#veryfront/agent/react";
 import { cn } from "../../theme.ts";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { useChatRowContext } from "../contexts/chat-context.tsx";
 import { useMessageContext } from "../contexts/message-context.tsx";
 import { AgentAvatar } from "./agent-avatar.tsx";
 
@@ -48,7 +48,7 @@ export function MessageHeaderName(
   { className, children, ref, ...props }: MessageHeaderNameProps,
 ): React.ReactElement {
   const { message } = useMessageContext();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const agentName = metadataString(message.metadata, "agentName") ??
     chat?.agent?.name ??
     metadataString(message.metadata, "agentId");
@@ -91,7 +91,7 @@ export function MessageHeader(
   { className, children, ref, ...props }: MessageHeaderProps,
 ): React.ReactElement | null {
   const { message, role } = useMessageContext();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   if (role === "user") return null;
 
   const agentName = metadataString(message.metadata, "agentName") ??
