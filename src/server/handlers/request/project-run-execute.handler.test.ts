@@ -1370,14 +1370,18 @@ describe("workflow capability transport boundary", () => {
             assertEquals(response.success, false);
             assertStringIncludes(response.error, "redirect");
           })));
+      // Node start, refused child admission, then the node's finish on the same host origin.
       assertEquals(calls.map((call) => call.url), [
         `https://api.veryfront.com/runs/${parentId}/events`,
         "https://api.veryfront.com/runs",
+        `https://api.veryfront.com/runs/${parentId}/events`,
       ]);
-      assertEquals(calls.map((call) => call.redirect), ["manual", "manual"]);
+      assertEquals(calls.map((call) => call.redirect), ["manual", "manual", "manual"]);
       assertEquals(calls[0]?.authorization, `Bearer ${writer}`);
       assertEquals(calls[1]?.authorization, "Bearer unit-parent-invocation");
       assertEquals(calls[1]?.writer, writer);
+      assertEquals(calls[2]?.authorization, `Bearer ${writer}`);
+      assertEquals(calls[2]?.writer, null);
       assertEquals(localExecutions, 0);
     });
   }
@@ -22926,4 +22930,180 @@ describe("project observation private embedding batch isolation", () => {
       else assertEquals(seen.length, privateIndex + 1);
     });
   }
+});
+
+describe("workflow code steps on the run", () => {
+  const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+  const projectId = "22222222-2222-4222-8222-222222222222";
+  const isStepEvent = (event: Record<string, unknown>) =>
+    event.type === "STEP_STARTED" || event.type === "STEP_FINISHED";
+
+  async function runCodeStepWorkflow(input: {
+    runId: string;
+    steps: (events: Record<string, unknown>[]) => WorkflowNode[];
+    refuseStepEvents?: boolean;
+  }) {
+    const events: Record<string, unknown>[] = [];
+    let refused = 0;
+    const definition = workflow({
+      id: "publish",
+      steps: input.steps(events),
+    }).definition as unknown as WorkflowDefinition;
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      findWorkflowById: async () => ({
+        id: "publish",
+        filePath: "workflows/publish.ts",
+        exportName: "default",
+        definition,
+      }),
+      createWorkflowClient: (config) => createWorkflowClient(config),
+      // Result polling must yield to the event loop: a step now waits on a real write.
+      sleep: () => new Promise((resolve) => setTimeout(resolve, 0)),
+    }));
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${input.runId}/execute`,
+      {
+        runId: input.runId,
+        canonicalRunId,
+        kind: "workflow",
+        target: "workflow:publish",
+        projectId,
+      },
+      {
+        "X-Veryfront-Inference-Token": "inference-token",
+        "x-veryfront-run-event-token": createProjectRunEventToken({
+          runId: input.runId,
+          projectId,
+          canonicalRunId,
+        }),
+      },
+    );
+    const ctx = createCtx(publicKeyPem);
+    ctx.projectId = projectId;
+    const result = await withEnv(
+      { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+      () =>
+        withMockFetch((url, init) => {
+          assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
+          const batch = requestJsonBody(init);
+          assert(Array.isArray(batch?.events));
+          const batchEvents = batch.events as Record<string, unknown>[];
+          if (input.refuseStepEvents && batchEvents.some(isStepEvent)) {
+            refused++;
+            return Promise.resolve(new Response(null, { status: 500 }));
+          }
+          events.push(...batchEvents);
+          return Promise.resolve(Response.json({
+            run_id: canonicalRunId,
+            latest_event_id: events.length + 1,
+            appended_count: batchEvents.length,
+          }));
+        }, () => handler.handle(request, ctx)),
+    );
+    assertExists(result.response);
+    return {
+      response: await result.response.json(),
+      steps: events.filter(isStepEvent),
+      refused,
+    };
+  }
+
+  const codeStep = (id: string, execute: () => unknown) =>
+    step(id, {
+      tool: tool({
+        id,
+        description: id,
+        inputSchema: defineSchema((v) => v.object({}).passthrough())(),
+        execute: () => Promise.resolve(execute()),
+      }),
+    });
+
+  it("records each code step's start before it runs and its finish after", async () => {
+    const seenByPost: unknown[] = [];
+    const { response, steps } = await runCodeStepWorkflow({
+      runId: "run_workflow_code_steps",
+      steps: (events) => [
+        codeStep("collect", () => {
+          // The start is on the run before the step's own code runs.
+          assertEquals(events.filter(isStepEvent), [{
+            type: "STEP_STARTED",
+            stepId: "collect",
+            stepName: "collect",
+          }]);
+          return { issues: 3 };
+        }),
+        dependsOn(
+          codeStep("post", () => {
+            seenByPost.push(...events.filter(isStepEvent).map((event) => event.type));
+            return { ts: "1734300000.000100" };
+          }),
+          "collect",
+        ),
+      ],
+    });
+
+    assertEquals(response.success, true, JSON.stringify(response));
+    // `collect` had finished on the run before `post` started.
+    assertEquals(seenByPost, ["STEP_STARTED", "STEP_FINISHED", "STEP_STARTED"]);
+    assertEquals(steps, [
+      { type: "STEP_STARTED", stepId: "collect", stepName: "collect" },
+      { type: "STEP_FINISHED", stepId: "collect", stepName: "collect", status: "completed" },
+      { type: "STEP_STARTED", stepId: "post", stepName: "post" },
+      { type: "STEP_FINISHED", stepId: "post", stepName: "post", status: "completed" },
+    ]);
+  });
+
+  it("finishes a failing code step with its error", async () => {
+    const { response, steps } = await runCodeStepWorkflow({
+      runId: "run_workflow_code_step_failure",
+      steps: () => [
+        codeStep("post", () => {
+          throw new Error(
+            "Slack refused the post: channel_not_found at https://bot:xoxb-secret@slack.example/api",
+          );
+        }),
+      ],
+    });
+
+    assertEquals(response.success, false);
+    assertEquals(JSON.stringify(steps).includes("xoxb-secret"), false);
+    assertEquals(steps, [
+      { type: "STEP_STARTED", stepId: "post", stepName: "post" },
+      {
+        type: "STEP_FINISHED",
+        stepId: "post",
+        stepName: "post",
+        status: "failed",
+        errorMessage: steps[1]?.errorMessage,
+      },
+    ]);
+    assertStringIncludes(String(steps[1]?.errorMessage), "Slack refused the post");
+  });
+
+  it("runs the steps to their own result when step events cannot be written", async () => {
+    let executed = 0;
+    const { response, steps, refused } = await runCodeStepWorkflow({
+      runId: "run_workflow_code_step_events_lost",
+      refuseStepEvents: true,
+      steps: () => [
+        codeStep("collect", () => {
+          executed++;
+          return { issues: 3 };
+        }),
+        dependsOn(
+          codeStep("post", () => {
+            executed++;
+            return { ts: "1734300000.000100" };
+          }),
+          "collect",
+        ),
+      ],
+    });
+
+    assertEquals(response.success, true, JSON.stringify(response));
+    assertEquals(executed, 2);
+    assertEquals(steps, []);
+    // The first refusal closes the advisory lane; later step events are not retried.
+    assertEquals(refused, 1);
+  });
 });
