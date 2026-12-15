@@ -557,6 +557,8 @@ export class ApprovalManager {
     approval: PersistedPendingApproval,
     decision: ApprovalDecision,
   ): Promise<void> {
+    // A denial answers nothing (veryfront-issue-inbox#5586): only an approval must carry the answer.
+    if (!decision.approved) return;
     const schema = await this.resolveResponseSchema(runId, approval);
     if (!schema) return;
 

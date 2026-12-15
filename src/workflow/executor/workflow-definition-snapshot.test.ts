@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { defineSchema } from "#veryfront/schemas/define.ts";
 
 import { VeryfrontError } from "#veryfront/errors";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
@@ -205,6 +206,39 @@ describe("workflow definition snapshot", () => {
       VeryfrontError,
       "timeout must be greater than zero",
     );
+  });
+
+  // veryfront-issue-inbox#5586: the Approval card asks the decision as `decision` and `comment`, beside one field per
+  // property of the answer, so an answer cannot use either name.
+  it("rejects an approval responseSchema with a decision or comment property", () => {
+    for (const name of ["decision", "comment"]) {
+      assertThrows(
+        () =>
+          captureWorkflowDefinition(workflowWith({
+            id: "review",
+            config: {
+              type: "wait",
+              waitType: "approval",
+              message: "Approve?",
+              responseSchema: defineSchema((v) => v.object({ [name]: v.string() }))(),
+              checkpoint: true,
+            },
+          })),
+        VeryfrontError,
+        `responseSchema cannot name a property "${name}"`,
+      );
+    }
+    const accepted = captureWorkflowDefinition(workflowWith({
+      id: "review",
+      config: {
+        type: "wait",
+        waitType: "approval",
+        message: "Approve?",
+        responseSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+        checkpoint: true,
+      },
+    }));
+    assert(accepted);
   });
 
   it("rejects an unmarked raw wait on the reserved delay name", () => {
