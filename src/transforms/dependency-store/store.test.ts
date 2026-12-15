@@ -526,6 +526,63 @@ describe("esm.sh dependency source", () => {
     assertEquals(await createEsmShDependencySource({ fetch }).build(EXACT), supplied);
   });
 
+  it("bundles a module that is JavaScript but not TypeScript", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export { here, pick } from "./here.mjs";` },
+      "https://esm.sh/here.mjs": {
+        // An arrow function in a conditional's last branch: the TypeScript
+        // grammar reads `(b) : c =>` as a typed arrow function and fails.
+        text: `const a = 1, b = 2;\nexport const pick = a ? (b) : c => c;\n` +
+          `export const here = import.meta.url;`,
+      },
+    });
+
+    const code = await createEsmShDependencySource({ fetch }).build(EXACT);
+
+    assertStringIncludes(code, `"https://esm.sh/here.mjs"`);
+    assertEquals(code.includes("import.meta"), false);
+    const built = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    assertEquals(built.pick, 2);
+  });
+
+  it("keeps import.meta.resolve of a package name throwing where the package guards it", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export { assets, near, none } from "./here.mjs";` },
+      "https://esm.sh/here.mjs": {
+        text: `export function assets() {\n` +
+          `  try { return import.meta.resolve("some-package/package.json"); } catch { return "guarded"; }\n` +
+          `}\n` +
+          `export function none() { return import.meta.resolve("some-package"); }\n` +
+          `export const near = import.meta.resolve("./near.mjs");`,
+      },
+    });
+
+    const code = await createEsmShDependencySource({ fetch }).build(EXACT);
+
+    assertEquals(code.includes("import.meta"), false);
+    const built = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    assertEquals(built.near, "https://esm.sh/near.mjs");
+    assertEquals(built.assets(), "guarded");
+    assertThrows(() => built.none(), TypeError, `Cannot resolve "some-package"`);
+  });
+
+  it("still refuses import.meta uses it cannot bind to the module", async () => {
+    for (
+      const text of [
+        `export const meta = import.meta;`,
+        `export const resolve = import.meta.resolve;`,
+        `export const found = (name) => import.meta.resolve(name);`,
+      ]
+    ) {
+      const { fetch } = registry({
+        [ENTRY]: { text: `export * from "./here.mjs";` },
+        "https://esm.sh/here.mjs": { text },
+      });
+      const error = await assertRejects(() => createEsmShDependencySource({ fetch }).build(EXACT));
+      assertStringIncludes(String(error), "uses import.meta in a way that cannot be kept");
+    }
+  });
+
   it("reports an unreachable or failing build source by the dependency's name", async () => {
     const unreachable = createEsmShDependencySource({
       fetch: () => Promise.reject(new TypeError("network down")),

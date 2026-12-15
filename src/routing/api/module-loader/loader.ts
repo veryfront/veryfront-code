@@ -2774,9 +2774,29 @@ const transpiledModuleSources = new LRUCache<string, string>({
 });
 registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
 
+const TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES = 256;
+/**
+ * A build can also fail for a reason outside the source snapshot, such as a
+ * package registry that is unreachable, so a failure is remembered far more
+ * briefly than a build.
+ */
+const TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS = 30 * 1000;
+
+/**
+ * Builds that failed. A handler for mutable source is created anew for every
+ * request, so without this a route that cannot build runs its whole failing
+ * build again on each one.
+ */
+const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: unknown }>({
+  maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
+  ttlMs: TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS,
+});
+registerLRUCache("api-transpiled-module-source-failure-cache", transpiledModuleSourceFailures);
+
 /** @internal */
 export function __clearTranspiledModuleSourceCacheForTests(): void {
   transpiledModuleSources.clear();
+  transpiledModuleSourceFailures.clear();
   transpiledModuleSourceBuilds.clear();
   transpiledModuleSourceGeneration += 1;
 }
@@ -2855,6 +2875,11 @@ export function clearTranspiledModuleSourcesForProject(
     if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
   }
   for (const key of stale) transpiledModuleSources.delete(key);
+  const staleFailures: string[] = [];
+  for (const key of transpiledModuleSourceFailures.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) staleFailures.push(key);
+  }
+  for (const key of staleFailures) transpiledModuleSourceFailures.delete(key);
   // Deleting the entry a Map iteration is on is safe.
   for (const key of transpiledModuleSourceBuilds.keys()) {
     if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
@@ -2873,22 +2898,32 @@ async function reuseTranspiledModuleSource(
   const reused = transpiledModuleSources.get(key);
   if (reused !== undefined) return reused;
 
+  const failed = transpiledModuleSourceFailures.get(key);
+  if (failed !== undefined) throw failed.error;
+
   const building = transpiledModuleSourceBuilds.get(key);
   if (building) return await building.source;
 
   const generation = transpiledModuleSourceGeneration;
+  // The source may have moved on while the build read it. Keep the outcome
+  // only if the snapshot it started from is still the current one and no
+  // invalidation arrived meanwhile.
+  const stillCurrent = async () =>
+    await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+    generation === transpiledModuleSourceGeneration;
   const entry = {
     source: (async () => {
-      const source = await build();
-      // The source may have moved on while the build read it. Keep the build
-      // only if the snapshot it started from is still the current one and no
-      // invalidation arrived meanwhile.
-      if (
-        await currentTranspiledModuleSourceKey(adapter, scope) === key &&
-        generation === transpiledModuleSourceGeneration
-      ) {
-        transpiledModuleSources.set(key, source);
+      let source: string;
+      try {
+        source = await build();
+      } catch (error) {
+        // A build refused for lack of capacity says nothing about the source.
+        if (!(error instanceof ProjectBuildLimitError) && await stillCurrent()) {
+          transpiledModuleSourceFailures.set(key, { error });
+        }
+        throw error;
       }
+      if (await stillCurrent()) transpiledModuleSources.set(key, source);
       return source;
     })(),
   };

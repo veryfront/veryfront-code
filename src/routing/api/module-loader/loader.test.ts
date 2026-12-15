@@ -1342,6 +1342,47 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(second.sha256, single.sha256);
     });
 
+    it("fails a handler that cannot build once while the snapshot is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one"`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-j" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await assertRejects(() => prepareAsProject("reuse-j", options));
+      const readsAfterFirst = reads(modulePath);
+      assertEquals(readsAfterFirst > 0, true);
+      const second = await assertRejects(() => prepareAsProject("reuse-j", options));
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(String(second), String(first));
+
+      // A fix changes the fingerprint, and the next request builds it.
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      snapshot.fingerprint = "fingerprint-2";
+      const fixed = await prepareAsProject("reuse-j", options);
+      assertMatch(fixed.source, /GET/);
+    });
+
+    it("builds a failed handler again once its project is invalidated", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken-then-invalidated.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one"`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await assertRejects(() => prepareAsProject("reuse-k", options));
+      const readsAfterFirst = reads(modulePath);
+      clearTranspiledModuleSourcesForProject(["reuse-k", "reuse-k-slug"]);
+      await assertRejects(() => prepareAsProject("reuse-k", options));
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
     it("builds without reuse when the adapter cannot name its snapshot", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

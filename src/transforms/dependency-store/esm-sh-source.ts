@@ -46,7 +46,28 @@ const FETCH_RETRY_DELAY_MS = 100;
  * bundled into one. Bump it with any change to them, so servers running the
  * old and the new rules during a rolling deploy never share a module.
  */
-export const ESM_SH_BUILDER_VERSION = "esm-sh.1";
+export const ESM_SH_BUILDER_VERSION = "esm-sh.2";
+
+/**
+ * What a static `import.meta.resolve(specifier)` becomes in a bundled registry
+ * module. A path or URL resolves against the module's own URL. A package name
+ * has nothing to resolve against: loaded from the registry by URL, the call
+ * throws, and packages guard it for that reason, so it still throws here
+ * instead of failing the whole build.
+ */
+function bundledImportMetaResolveCall(specifier: string, moduleUrl: string): string {
+  if (/^(?:\.\.?\/|\/|[A-Za-z][A-Za-z\d+.-]*:)/.test(specifier)) {
+    try {
+      return JSON.stringify(new URL(specifier, moduleUrl).href);
+    } catch {
+      // Not a URL after all: it throws like any other unresolvable specifier.
+    }
+  }
+  const message = JSON.stringify(
+    `Cannot resolve ${JSON.stringify(specifier)} from a bundled dependency`,
+  );
+  return `(() => { throw new TypeError(${message}); })()`;
+}
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 /** The `node:` name of a built-in module, with or without the prefix, or null. */
 function builtinModuleOf(specifier: string): string | null {
@@ -251,7 +272,7 @@ export function createEsmShDependencySource(
               text,
               args.path,
               undefined,
-              undefined,
+              bundledImportMetaResolveCall,
               undefined,
               undefined,
               locateImportMeta,
