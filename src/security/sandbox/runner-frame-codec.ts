@@ -36,8 +36,9 @@ interface BinarySection {
   length: number;
 }
 
+/** Callers pass a value they have already found to be neither null nor a primitive. */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null) return false;
+  if (typeof value !== "object") return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }

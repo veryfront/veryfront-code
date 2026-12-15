@@ -190,6 +190,20 @@ export class ProjectRunnerProcess {
     );
   }
 
+  /**
+   * Resident memory of the runner process in bytes. Returns undefined when
+   * there is no live runner process or the platform offers no reading (only
+   * Linux does). Throws when a live runner's memory cannot be read.
+   */
+  readMemoryBytes(): number | undefined {
+    const child = this.child;
+    if (!child || this.ended || Deno.build.os !== "linux") return undefined;
+    const status = Deno.readTextFileSync(`/proc/${child.pid}/status`);
+    const match = /^VmRSS:\s+(\d+) kB$/m.exec(status);
+    if (!match) throw new Error("Project runner memory is not reported");
+    return Number(match[1]) * 1024;
+  }
+
   /** Kill the runner and release everything the host holds for it. */
   terminate(): void {
     if (this.ended) return;

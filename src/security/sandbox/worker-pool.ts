@@ -46,6 +46,9 @@
  * terminated. This is a heuristic guard, not a hard boundary: a worker that
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
+ * A worker that runs in a runner process is measured directly instead: its
+ * resident memory is read each interval and compared with the same budget.
+ * That reading exists on Linux only.
  *
  * @module security/sandbox/worker-pool
  */
@@ -1421,6 +1424,7 @@ export class WorkerPool {
       logger.debug("Process memory statistics unavailable for worker guard", { error });
       return;
     }
+    this.enforceRunnerMemoryBudgets();
     const now = Date.now();
     const previous = this.lastMemorySample;
     const intervalStart = this.lastMemorySampleAt;
@@ -1463,6 +1467,36 @@ export class WorkerPool {
           ),
         );
       }
+    }
+  }
+
+  /**
+   * A worker that runs in a process of its own keeps its allocations out of
+   * this process, so its memory is read from the runner process and compared
+   * with the budget directly. A runner whose memory cannot be read is replaced
+   * as well: an unmeasured runner would have no budget at all.
+   */
+  private enforceRunnerMemoryBudgets(): void {
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
+      let bytes: number | undefined;
+      try {
+        bytes = entry.worker.readRunnerMemoryBytes?.();
+      } catch (error) {
+        logger.debug("Runner memory statistics unavailable for worker guard", { error });
+        bytes = Number.POSITIVE_INFINITY;
+      }
+      if (bytes === undefined || bytes <= this.config.workerMemoryBudgetBytes) continue;
+      this.breachWorker(
+        projectId,
+        entry,
+        new WorkerPoolLimitError(
+          "memory_budget",
+          `Worker exceeded its ${
+            Math.round(this.config.workerMemoryBudgetBytes / MIB)
+          } MiB memory budget; the worker was replaced`,
+        ),
+      );
     }
   }
 

@@ -89,6 +89,11 @@ describe("project runner process", () => {
         await routeRequest("r3", "export const POST = () => new Promise(() => {});"),
       );
 
+      // Only Linux reports a runner's memory.
+      const memory = worker.readRunnerMemoryBytes();
+      if (Deno.build.os === "linux") assert(memory !== undefined && memory > 1024 * 1024);
+      else assertEquals(memory, undefined);
+
       Deno.kill(pid, "SIGKILL");
 
       await assertRejects(() => pending, Error, "Worker crashed");
