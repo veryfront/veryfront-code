@@ -87,6 +87,7 @@ describe("runner frame codec", () => {
     assertEquals(roundTrip(value), { $vf: "b", o: 0, l: 4, inner: { $vf: "u" } });
     const decoded = roundTrip(withProtoKey) as Record<string, unknown>;
     assert(Object.hasOwn(decoded, "__proto__"));
+    assertEquals(Object.getOwnPropertyDescriptor(decoded, "__proto__")?.value, { polluted: true });
     assertEquals(Object.getPrototypeOf(decoded), Object.prototype);
     assertEquals(({} as Record<string, unknown>).polluted, undefined);
   });

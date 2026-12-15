@@ -71,7 +71,9 @@ function encodeObject(
   section: BinarySection,
   depth: number,
 ): JsonValue {
-  const encoded: { [key: string]: JsonValue } = {};
+  // No prototype, so a `__proto__` key is stored as a property of its own on
+  // runtimes where assigning it would otherwise set the prototype.
+  const encoded: { [key: string]: JsonValue } = Object.create(null);
   for (const key of Object.keys(value)) {
     encoded[key] = encodeValue(value[key], section, depth + 1);
   }
