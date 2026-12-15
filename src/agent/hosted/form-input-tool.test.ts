@@ -610,31 +610,33 @@ describe("agent/hosted-form-input-tool", () => {
     using time = new FakeTime(new Date(CREATED_AT));
     const publishedEvents: Array<Record<string, unknown>> = [];
     let fetchCalls = 0;
-    globalThis.fetch = () => {
+    const mockFetch = () => {
       fetchCalls++;
       return Promise.resolve(
         jsonResponse(createInputRequestRecord(), fetchCalls === 1 ? 201 : 200),
       );
     };
 
-    const formInputTool = createHostedFormInputTool(createContext(), API_URL);
-    let settled = false;
-    const execution = Promise.resolve(formInputTool.execute(
-      createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
-      {
-        toolCallId: TOOL_CALL_ID,
-        publishDataEvent: (event) => {
-          publishedEvents.push(event as Record<string, unknown>);
+    await withMockFetch(mockFetch, async () => {
+      const formInputTool = createHostedFormInputTool(createContext(), API_URL);
+      let settled = false;
+      const execution = Promise.resolve(formInputTool.execute(
+        createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+        {
+          toolCallId: TOOL_CALL_ID,
+          publishDataEvent: (event) => {
+            publishedEvents.push(event as Record<string, unknown>);
+          },
         },
-      },
-    )).finally(() => {
-      settled = true;
+      )).finally(() => {
+        settled = true;
+      });
+      const rejection = assertRejects(() => execution, Error, "Run cancelled");
+      while (!settled) {
+        await time.tickAsync(1_000);
+      }
+      await rejection;
     });
-    const rejection = assertRejects(() => execution, Error, "Run cancelled");
-    while (!settled) {
-      await time.tickAsync(1_000);
-    }
-    await rejection;
 
     assertEquals(publishedEvents.map(lifecycleSummary), [
       { action: "created", status: "open", latestResponse: null },
