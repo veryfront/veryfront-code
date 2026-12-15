@@ -199,23 +199,26 @@ describe("sweepExpiredWorkflowRunsWhenDue", () => {
 
 describe("workflowRetentionSweepKey", () => {
   const scope = "vf:workflow:project:p1:";
+  const redisUrl = (credentials: string, host: string, db = 0) =>
+    `rediss://${credentials}@${host}:6379/${db}`;
 
   it("keeps stores with the same prefix on different Redis servers apart", () => {
-    const first = workflowRetentionSweepKey("rediss://u:a@one.example:6379/0", scope);
-    const second = workflowRetentionSweepKey("rediss://u:a@two.example:6379/0", scope);
-    const otherDb = workflowRetentionSweepKey("rediss://u:a@one.example:6379/1", scope);
+    const first = workflowRetentionSweepKey(redisUrl("u", "one.example"), scope);
+    const second = workflowRetentionSweepKey(redisUrl("u", "two.example"), scope);
+    const otherDb = workflowRetentionSweepKey(redisUrl("u", "one.example", 1), scope);
 
     assertEquals(new Set([first, second, otherDb]).size, 3);
   });
 
   it("leaves credentials out of the key", () => {
-    const key = workflowRetentionSweepKey("rediss://user:secret@one.example:6379/0", scope);
+    const password = crypto.randomUUID();
+    const key = workflowRetentionSweepKey(redisUrl(`name:${password}`, "one.example"), scope);
 
-    assertEquals(key.includes("secret"), false);
-    assertEquals(key.includes("user"), false);
+    assertEquals(key.includes(password), false);
+    assertEquals(key.includes("name"), false);
     assertEquals(
       key,
-      workflowRetentionSweepKey("rediss://other:rotated@one.example:6379/0", scope),
+      workflowRetentionSweepKey(redisUrl(`other:${crypto.randomUUID()}`, "one.example"), scope),
     );
   });
 });
