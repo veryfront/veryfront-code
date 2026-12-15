@@ -19,14 +19,13 @@ describe("Alert", () => {
     );
   });
 
-  it("maps each variant to its fill + border token pair", () => {
-    const variants = ["default", "warning", "error", "success"] as const;
-    const tokenFor = { default: "info", warning: "warning", error: "error", success: "success" };
-    for (const variant of variants) {
+  it("draws every variant as Studio's tan notice: one fill, no border", () => {
+    // A failure reads as a neutral notice; the icon and copy carry the severity.
+    for (const variant of ["default", "warning", "error", "success"] as const) {
       const html = renderToString(<Alert variant={variant}>hi</Alert>);
-      const token = tokenFor[variant];
-      assertStringIncludes(html, `bg-[var(--alert-${token}-bg)]`);
-      assertStringIncludes(html, `border-[var(--alert-${token}-border)]`);
+      assertStringIncludes(html, "bg-[var(--alert-info-bg)]");
+      assert(!/\bborder\b|border-\[/.test(html), `${variant} alert should have no border`);
+      assert(!/alert-(error|warning|success)-bg/.test(html), `${variant} alert should not tint`);
     }
   });
 });

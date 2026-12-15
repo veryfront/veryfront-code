@@ -35,12 +35,12 @@ function AlertDocsPage() {
     <DocsPage>
       <DocsHero
         title="Alert"
-        lead="A soft-fill status callout — one of the sanctioned bg+border surfaces. The fill is a mode-invariant light pastel, so text stays dark in both themes."
+        lead="A tan notice with no border, as in Studio. Every variant shares the fill; the icon and copy carry the severity."
       />
 
       <DocsSection
         title="Variants"
-        description="`variant` sets the colour scheme: `default` (info), `warning`, `error`, `success`."
+        description="`variant` names the intent: `default` (info), `warning`, `error`, `success`. All four draw the same tan notice."
       >
         <DocsExampleAuto of={Variants} />
       </DocsSection>
