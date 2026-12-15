@@ -30904,6 +30904,873 @@ export const connectors: IntegrationConfig[] = [
     },
   },
   {
+    "name": "keito",
+    "displayName": "Keito",
+    "icon": "keito.svg",
+    "description": "Track time, projects, expenses and invoices with Keito",
+    "auth": {
+      "type": "api-key",
+      "requiredApis": [{
+        "name": "Keito API & Developers settings",
+        "enableUrl": "https://app.keito.ai",
+      }],
+      "keyName": "KEITO_API_KEY",
+      "headerName": "Authorization",
+      "headerPrefix": "Bearer",
+      "additionalHeaders": { "Keito-Account-Id": "KEITO_ACCOUNT_ID" },
+      "docsUrl": "https://keito.ai/docs/auth/api-keys",
+    },
+    "envVars": [{
+      "name": "KEITO_API_KEY",
+      "description": "Keito API key (starts with kto_)",
+      "required": true,
+      "sensitive": true,
+      "placeholder": "kto_...",
+      "docsUrl": "https://keito.ai/docs/auth/api-keys",
+    }, {
+      "name": "KEITO_ACCOUNT_ID",
+      "description": "Keito Company ID (sent as the Keito-Account-Id header)",
+      "required": true,
+      "sensitive": false,
+      "docsUrl": "https://keito.ai/docs/auth/api-keys",
+    }],
+    "tools": [{
+      "id": "keito__get_current_user",
+      "name": "Get Current User",
+      "description": "Get current user",
+      "requiresWrite": false,
+      "endpoint": { "method": "GET", "url": "https://app.keito.ai/api/v2/users/me" },
+    }, {
+      "id": "keito__list_clients",
+      "name": "List Clients",
+      "description": "List clients",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/clients",
+        "params": {
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return clients updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["clients"],
+            "collectionName": "clients",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "currency" }, {
+              "name": "is_active",
+            }],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "address, tax, discount and payment terms",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_projects",
+      "name": "List Projects",
+      "description": "List projects",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/projects",
+        "params": {
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return projects updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["projects"],
+            "collectionName": "projects",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "code" },
+              { "name": "client", "kind": "object" },
+              { "name": "is_active" },
+              { "name": "is_billable" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "budgets, rates, task and people assignments, and notes",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_tasks",
+      "name": "List Tasks",
+      "description": "List tasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/tasks",
+        "params": {
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Return the tasks assigned to this Keito project. Use it to find a task_id for keito__create_time_entry.",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return tasks updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["tasks"],
+            "collectionName": "tasks",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "billable_by_default" },
+              { "name": "is_active" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rates, budgets and parent task details",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_time_entries",
+      "name": "List Time Entries",
+      "description": "List time entries",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/time_entries",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Start date (YYYY-MM-DD). Returns entries with spent_date on or after it.",
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "End date (YYYY-MM-DD). Returns entries with spent_date on or before it.",
+          },
+          "user_id": { "type": "string", "in": "query", "description": "Filter by Keito user ID" },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito project ID",
+          },
+          "task_id": { "type": "string", "in": "query", "description": "Filter by Keito task ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by billed status",
+          },
+          "is_running": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter to running timers",
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval state: unsubmitted, submitted, approved or rejected",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return entries updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["time_entries"],
+            "collectionName": "timeEntries",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "hours" },
+              { "name": "billable" },
+              { "name": "is_locked" },
+              { "name": "is_billed" },
+              { "name": "user", "kind": "contact" },
+              { "name": "client", "kind": "object" },
+              { "name": "project", "kind": "object" },
+              { "name": "task", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "notes, rates, metadata, invoice links and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__get_time_entry",
+      "name": "Get Time Entry",
+      "description": "Get time entry",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/time_entries/{timeEntryId}",
+        "params": {
+          "timeEntryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Keito time entry ID (from keito__list_time_entries)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "keito__create_time_entry",
+      "name": "Create Time Entry",
+      "description": "Create time entry",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.keito.ai/api/v2/time_entries",
+        "body": {
+          "project_id": {
+            "type": "string",
+            "description": "Keito project ID (from keito__list_projects)",
+            "required": true,
+          },
+          "task_id": {
+            "type": "string",
+            "description":
+              "Keito task ID assigned to the project (from keito__list_tasks with project_id)",
+            "required": true,
+          },
+          "spent_date": {
+            "type": "string",
+            "description": "Date of the time entry (YYYY-MM-DD)",
+            "required": true,
+          },
+          "hours": {
+            "type": "number",
+            "description": "Hours to log (e.g. 1.5). Use instead of started_time and ended_time.",
+          },
+          "started_time": {
+            "type": "string",
+            "description": "Start time (HH:mm, 24-hour). Use with ended_time instead of hours.",
+          },
+          "ended_time": {
+            "type": "string",
+            "description": "End time (HH:mm, 24-hour). Use with started_time instead of hours.",
+          },
+          "notes": { "type": "string", "description": "Notes about the work" },
+          "billable": {
+            "type": "boolean",
+            "description": "Whether the time is billable. Defaults to the task setting.",
+          },
+          "user_id": {
+            "type": "string",
+            "description":
+              "Keito user ID to log time for. Defaults to the key's user; only managers can log time for others.",
+          },
+        },
+      },
+    }, {
+      "id": "keito__update_time_entry",
+      "name": "Update Time Entry",
+      "description": "Update unlocked, unbilled time entry",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://app.keito.ai/api/v2/time_entries/{timeEntryId}",
+        "params": {
+          "timeEntryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Keito time entry ID (from keito__list_time_entries)",
+            "required": true,
+          },
+        },
+        "body": {
+          "project_id": { "type": "string", "description": "Updated Keito project ID" },
+          "task_id": { "type": "string", "description": "Updated Keito task ID" },
+          "spent_date": { "type": "string", "description": "Updated date (YYYY-MM-DD)" },
+          "hours": { "type": "number", "description": "Updated hours" },
+          "started_time": {
+            "type": "string",
+            "description": "Updated start time (HH:mm, 24-hour)",
+          },
+          "ended_time": { "type": "string", "description": "Updated end time (HH:mm, 24-hour)" },
+          "notes": { "type": "string", "description": "Updated notes" },
+          "billable": { "type": "boolean", "description": "Updated billable flag" },
+        },
+      },
+    }, {
+      "id": "keito__list_expenses",
+      "name": "List Expenses",
+      "description": "List expenses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/expenses",
+        "params": {
+          "from": { "type": "string", "in": "query", "description": "Start date (YYYY-MM-DD)" },
+          "to": { "type": "string", "in": "query", "description": "End date (YYYY-MM-DD)" },
+          "user_id": { "type": "string", "in": "query", "description": "Filter by Keito user ID" },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito project ID",
+          },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by billed status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return expenses updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["expenses"],
+            "collectionName": "expenses",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "total_cost" },
+              { "name": "currency" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "project", "kind": "object" },
+              { "name": "expense_category", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "notes, receipts, metadata and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_project",
+      "name": "Time Report by Project",
+      "description": "Get time report by project",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/projects",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive start date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive end date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "user_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit to one person's time. Use me for the caller; other users need owner or administrator access.",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Price time on fixed-fee projects at billable rates",
+          },
+          "active_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only include time on active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "projectTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rate breakdowns and summary totals",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_client",
+      "name": "Time Report by Client",
+      "description": "Get time report by client",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/clients",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive start date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive end date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "user_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit to one person's time. Use me for the caller; other users need owner or administrator access.",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Price time on fixed-fee projects at billable rates",
+          },
+          "active_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only include time on active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "clientTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rate breakdowns and summary totals",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_task",
+      "name": "Time Report by Task",
+      "description": "Get time report by task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/tasks",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive start date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive end date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "user_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit to one person's time. Use me for the caller; other users need owner or administrator access.",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Price time on fixed-fee projects at billable rates",
+          },
+          "active_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only include time on active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "taskTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rate breakdowns and summary totals",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_team",
+      "name": "Time Report by Team",
+      "description": "Get time report by team member",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/team",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Start date (YYYYMMDD, no dashes)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "End date (YYYYMMDD, no dashes)",
+            "required": true,
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "teamTimeReports",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "capacity, avatar and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_invoices",
+      "name": "List Invoices",
+      "description": "List invoices",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/invoices",
+        "params": {
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "state": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated invoice states: draft, open, paid, closed or voided",
+          },
+          "overdue": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only open invoices with a balance due past their due date",
+          },
+          "include_line_items": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Set false to omit line items from every row",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Issue date start (YYYY-MM-DD)",
+          },
+          "to": { "type": "string", "in": "query", "description": "Issue date end (YYYY-MM-DD)" },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return invoices updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["invoices"],
+            "collectionName": "invoices",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "number" },
+              { "name": "state" },
+              { "name": "client", "kind": "object" },
+              { "name": "amount" },
+              { "name": "due_amount" },
+              { "name": "currency" },
+              { "name": "issue_date" },
+              { "name": "due_date" },
+              { "name": "is_overdue" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "line items, notes, tax details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__get_invoice",
+      "name": "Get Invoice",
+      "description": "Get invoice",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Keito invoice ID (from keito__list_invoices)",
+            "required": true,
+          },
+        },
+      },
+    }],
+    "prompts": [{
+      "id": "log_time",
+      "title": "Log time for today",
+      "prompt":
+        "Log time entries for today in Keito. Show me my projects and tasks, then create time entries for the work I describe.",
+      "category": "productivity",
+      "icon": "clock",
+    }, {
+      "id": "weekly_timesheet",
+      "title": "Show weekly timesheet",
+      "prompt":
+        "Show me my Keito time entries for this week grouped by project, with total hours per project and overall.",
+      "category": "productivity",
+      "icon": "calendar",
+    }, {
+      "id": "open_invoices",
+      "title": "Check open invoices",
+      "prompt":
+        "List my open Keito invoices with their amounts and due dates. Flag any overdue invoices.",
+      "category": "finance",
+      "icon": "alert-circle",
+    }],
+    "suggestedWith": ["github", "calendar", "jira"],
+    "category": "productivity",
+    "setupGuide": {
+      "title": "Keito setup",
+      "steps": [{
+        "step": 1,
+        "title": "Create an API key",
+        "description":
+          "In Keito, open Settings > API & Developers and create a key: a personal API key for members and managers, or an integration key for owners and administrators. Choose All permitted operations to log time, or a read-only key to only read. Keito shows the key once. Set it as KEITO_API_KEY.",
+        "url": "https://app.keito.ai",
+      }, {
+        "step": 2,
+        "title": "Copy your Company ID",
+        "description":
+          "On the same page, copy the Company ID and set it as KEITO_ACCOUNT_ID. Veryfront sends it as the Keito-Account-Id header on every request.",
+      }, {
+        "step": 3,
+        "title": "Verify access",
+        "description":
+          "Run Get Current User (read-only). It returns the key's user and what the key may do, without changing anything.",
+      }],
+      "notes": [
+        "Every request sends Authorization: Bearer <API_KEY> and Keito-Account-Id: <COMPANY_ID>.",
+        "Keito refuses changes to approved, invoiced or locked time entries. Check is_locked and is_billed before you update an entry.",
+        "Personal read-only sync keys cannot read tasks or write time. Use a full-access key to log time.",
+        "Create Time Entry and Update Time Entry are writes and need write authority; the other tools are read-only.",
+      ],
+      "documentation": "https://keito.ai/docs/api-reference/overview",
+    },
+  },
+  {
     "name": "klarna",
     "displayName": "Klarna",
     "icon": "klarna.svg",
@@ -61566,6 +62433,8 @@ export const icons: Record<string, string> = {
     '<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">\n<g clip-path="url(#clip0_0_328)">\n<path d="M44.5144 60.3244C43.0588 58.7232 40.8756 58.8688 39.8565 60.7612L16.275 107.924C15.4016 109.816 16.7117 112 18.7496 112H51.5016C52.5208 112 53.5396 111.418 53.9764 110.399C61.1088 95.8424 56.8876 73.5708 44.5144 60.3244Z" fill="url(#paint0_linear_0_328)"/>\n<path d="M61.6932 17.5284C48.5924 38.3442 49.466 61.4892 58.054 78.8112C66.788 96.1336 73.3384 109.525 73.9208 110.399C74.3576 111.418 75.3764 112 76.3952 112H109.148C111.185 112 112.641 109.816 111.622 107.924C111.622 107.924 67.516 19.7119 66.3512 17.5284C65.478 15.4905 63.0032 15.4905 61.6932 17.5284Z" fill="#2684FF"/>\n</g>\n<defs>\n<linearGradient id="paint0_linear_0_328" x1="57.3824" y1="67.62" x2="32.53" y2="110.666" gradientUnits="userSpaceOnUse">\n<stop stop-color="#0052CC"/>\n<stop offset="0.9228" stop-color="#2684FF"/>\n</linearGradient>\n<clipPath id="clip0_0_328">\n<rect width="128" height="128" fill="white"/>\n</clipPath>\n</defs>\n</svg>\n',
   "jotform":
     '<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">\n<rect width="128" height="128" rx="24" fill="#FF6100"/>\n<g fill="#FFFFFF">\n<rect x="32" y="34" width="64" height="12" rx="6"/>\n<rect x="32" y="58" width="48" height="12" rx="6"/>\n<rect x="32" y="82" width="56" height="12" rx="6"/>\n</g>\n</svg>\n',
+  "keito":
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">\n  <rect width="128" height="128" rx="24" fill="#111827"/>\n  <path d="M44 34 V94 M84 34 L48 66 L86 94" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>\n</svg>\n',
   "klarna":
     '<svg fill="#FFB3C7" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Klarna</title><path d="M4.592 2v20H0V2h4.592zm11.46 0c0 4.194-1.583 8.105-4.415 11.068l-.278.283L17.702 22h-5.668l-6.893-9.4 1.779-1.332c2.858-2.14 4.535-5.378 4.637-8.924L11.562 2h4.49zM21.5 17a2.5 2.5 0 110 5 2.5 2.5 0 010-5z"/></svg>',
   "klaviyo":
