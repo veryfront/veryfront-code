@@ -110,12 +110,12 @@ export function redisWorkflowRetentionStores(
  * and database plus the prefix. Credentials are left out, so a rotated password keeps the key.
  */
 export function workflowRetentionSweepKey(url: string, scope: string): string {
-  let destination = url;
+  let destination: string;
   try {
     const parsed = new URL(url);
     destination = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
   } catch {
-    // Not a URL; fall through without the credentials we cannot locate.
+    // Not a URL: drop everything up to the last "@", where credentials would be.
     destination = url.replace(/^[^@]*@/, "");
   }
   return `${destination}\n${scope}`;

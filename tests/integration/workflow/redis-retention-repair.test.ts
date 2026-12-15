@@ -243,7 +243,7 @@ describe("Redis terminal-run retention repair beside live workers", () => {
 
       assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
       const info = await raw.sendCommand(["INFO", "server"]) as string;
-      const serverRunId = info.match(/run_id:(\w+)/)?.[1];
+      const serverRunId = /run_id:(\w+)/.exec(info)?.[1];
       assertExists(serverRunId);
       assertEquals(
         await raw.sendCommand([
