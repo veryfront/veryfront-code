@@ -1634,6 +1634,23 @@ printf '%064d  %s\n' 0 "$1"
     );
   });
 
+  it("stamps release SBOMs with the commit time so a rerun reproduces the published assets", async () => {
+    const jobs = await readJobs();
+    for (const jobName of ["github-prerelease", "release"]) {
+      const run = String(namedStep(asRecord(jobs[jobName], `${jobName} job`), "Generate SBOM").run);
+      const lines = run.trim().split("\n");
+      assertEquals(lines[0], 'source_date_epoch="$(git log -1 --format=%ct)"', jobName);
+      const generators = lines.slice(1);
+      assertEquals(generators.length, 2, jobName);
+      for (const line of generators) {
+        assert(
+          line.includes(' --source-date-epoch "$source_date_epoch" '),
+          `${jobName}: every SBOM must carry the commit time: ${line}`,
+        );
+      }
+    }
+  });
+
   it("fails closed when checking whether a stable public release already exists", async () => {
     for (
       const [status, expectedCode] of [

@@ -1993,9 +1993,12 @@ jobs:
       - name: Generate SBOM
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
+        # The commit time stamps the SBOMs, so a rerun reproduces the bytes of
+        # the release this commit already published.
         run: |
-          deno task sbom:all --output-dir "dist/sbom-${VERSION}"
-          deno task sbom --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
+          source_date_epoch="$(git log -1 --format=%ct)"
+          deno task sbom:all --source-date-epoch "$source_date_epoch" --output-dir "dist/sbom-${VERSION}"
+          deno task sbom --source-date-epoch "$source_date_epoch" --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
 
       - name: Prepare public release assets
         env:
@@ -2207,9 +2210,12 @@ jobs:
       - name: Generate SBOM
         env:
           VERSION: ${{ steps.version.outputs.version }}
+        # The commit time stamps the SBOMs, so a rerun reproduces the bytes of
+        # the release this commit already published.
         run: |
-          deno task sbom:all --output-dir "dist/sbom-${VERSION}"
-          deno task sbom --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
+          source_date_epoch="$(git log -1 --format=%ct)"
+          deno task sbom:all --source-date-epoch "$source_date_epoch" --output-dir "dist/sbom-${VERSION}"
+          deno task sbom --source-date-epoch "$source_date_epoch" --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
 
       - name: Create git tag
         env:
