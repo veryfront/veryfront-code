@@ -17482,7 +17482,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "figma__get_images",
       "name": "Get Images",
-      "description": "Render file nodes as images",
+      "description": "Get temporary node image URLs",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -17498,7 +17498,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Comma-separated node IDs to render, for example frame IDs from Get File",
+              "Comma-separated node IDs to render, for example frame IDs from Get File. Returns { images: { nodeId: url } }; the URLs are temporary and expire",
             "required": true,
           },
           "format": {
@@ -17544,6 +17544,30 @@ export const connectors: IntegrationConfig[] = [
           "client_meta": {
             "type": "object",
             "description": "Optional Figma comment position metadata",
+          },
+        },
+      },
+    }, {
+      "id": "figma__delete_comment",
+      "name": "Delete Comment",
+      "description": "Delete own comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.figma.com/v1/files/{fileKey}/comments/{commentId}",
+        "params": {
+          "fileKey": {
+            "type": "string",
+            "in": "path",
+            "description": "Figma file key",
+            "required": true,
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ID of a comment posted by the connected user. Figma rejects deleting other users' comments",
+            "required": true,
           },
         },
       },
@@ -17608,7 +17632,7 @@ export const connectors: IntegrationConfig[] = [
           "Run Get Me (read-only). It returns the connected Figma user without changing anything.",
       }],
       "notes": [
-        "The connection requests current_user:read, file_content:read, file_comments:read and file_comments:write. file_comments:write is only needed by the tool that posts comments.",
+        "The connection requests current_user:read, file_content:read, file_comments:read and file_comments:write. file_comments:write is only needed by the tools that post and delete comments.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://developers.figma.com/docs/rest-api/oauth-apps/",

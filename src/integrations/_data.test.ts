@@ -1332,7 +1332,7 @@ describe("integration endpoint specs", () => {
   it("adds endpoint specs for the newly configured integration providers", () => {
     const expectedEndpointCounts = new Map([
       ["airtable", 11],
-      ["figma", 5],
+      ["figma", 6],
       ["notion", 10],
     ]);
 
@@ -1502,6 +1502,8 @@ describe("integration endpoint specs", () => {
     assertEquals(tool.requiresWrite, false);
     assertEquals(tool.endpoint?.method, "GET");
     assertEquals(tool.endpoint?.url, "https://api.figma.com/v1/images/{fileKey}");
+    // Figma returns temporary image URLs keyed by node ID, not image bytes.
+    assertEquals(tool.description, "Get temporary node image URLs");
     assertEquals(tool.endpoint?.params?.fileKey?.in, "path");
     assertEquals(tool.endpoint?.params?.fileKey?.required, true);
     assertEquals(tool.endpoint?.params?.ids?.in, "query");
@@ -1522,6 +1524,24 @@ describe("integration endpoint specs", () => {
     assertEquals(body.comment_id?.type, "string");
     assertEquals(body.comment_id?.required ?? false, false);
     assertEquals(body.client_meta?.type, "object");
+  });
+
+  it("deletes a Figma comment through a write tool with the existing comment write scope", () => {
+    const figma = getConnector("figma");
+    const tool = getTool("figma", "delete_comment");
+
+    assertEquals(tool.requiresWrite, true);
+    assertEquals(tool.endpoint?.method, "DELETE");
+    assertEquals(
+      tool.endpoint?.url,
+      "https://api.figma.com/v1/files/{fileKey}/comments/{commentId}",
+    );
+    assertEquals(tool.endpoint?.params?.fileKey?.in, "path");
+    assertEquals(tool.endpoint?.params?.fileKey?.required, true);
+    assertEquals(tool.endpoint?.params?.commentId?.in, "path");
+    assertEquals(tool.endpoint?.params?.commentId?.required, true);
+    assertEquals(tool.endpoint?.body, undefined);
+    assertEquals(figma.auth.scopes?.includes("file_comments:write"), true);
   });
 
   it("adds static endpoint specs for the next configured integration providers", () => {
