@@ -8,6 +8,10 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import {
+  buildInputRequestLifecycleDataEvent,
+  parseCanonicalInputRequest,
+} from "#veryfront/agent/input/request-lifecycle.ts";
 import type { ApproverTarget, ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
@@ -61,6 +65,7 @@ interface InputRequestResource {
   status: "open" | "submitted" | "cancelled" | "expired";
   created_at?: string | null;
   expires_at?: string | null;
+  resolved_at?: string | null;
   metadata?: { tool_call_occurrence?: unknown } | null;
   response?: {
     values?: Record<string, unknown>;
@@ -352,10 +357,6 @@ export function createInputRequestApprovalGate(
     ) => {
       if (!publish || !resource) return;
       try {
-        // Deferred: the input request protocol imports the agent runtime, which imports this module.
-        const { buildInputRequestLifecycleDataEvent, parseCanonicalInputRequest } = await import(
-          "#veryfront/agent/input/request-protocol.ts"
-        );
         await publish(buildInputRequestLifecycleDataEvent({
           action,
           inputRequest: parseCanonicalInputRequest(resource),
@@ -464,7 +465,12 @@ export function createInputRequestApprovalGate(
         if (latest) current = latest;
         if (current.status === "open" && dateNow() > deadline) {
           // Past the request's expiry the call does not run, whether the API stopped answering or
-          // still reads the request as open.
+          // still reads the request as open. The chat learns it expired, as the call does.
+          await announce("updated", {
+            ...current,
+            status: "expired",
+            resolved_at: apply(dateToISOString, new IntrinsicDate(dateNow()), []) as string,
+          });
           return { approved: false, outcome: "expired", approvalId: created.input_request_id };
         }
       }
