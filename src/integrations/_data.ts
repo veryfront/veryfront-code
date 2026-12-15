@@ -23269,7 +23269,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "google-bigquery__run_query",
       "name": "Run SQL Query",
-      "description": "Run SQL query (SELECT by default)",
+      "description": "Run SQL (SELECT, DML, DDL)",
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
@@ -36641,8 +36641,8 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "neon__query_database",
       "name": "Query Database",
-      "description": "Query database",
-      "requiresWrite": false,
+      "description": "Run SQL (SELECT, DML, DDL)",
+      "requiresWrite": true,
     }, {
       "id": "neon__list_tables",
       "name": "List Tables",
