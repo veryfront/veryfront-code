@@ -66,6 +66,20 @@ type EvalSummaryArtifact = {
   metadata?: EvalReport["metadata"];
   exports?: EvalReport["exports"];
   baseline?: EvalReportComparison;
+  /** Judge metrics that did not pass, with the judge's explanation. Absent when none failed. */
+  judgeFailures?: EvalJudgeFailure[];
+};
+
+type EvalJudgeFailure = {
+  recordId: string;
+  exampleId: string;
+  repetition: number;
+  name: string;
+  severity: EvalMetricResult["severity"];
+  status: "failed";
+  score?: number;
+  label?: string;
+  explanation?: string;
 };
 
 type EvalRunReportOutputHints = {
@@ -375,10 +389,36 @@ function sortEvals(evals: DiscoveredEval[]): DiscoveredEval[] {
   );
 }
 
+/**
+ * Collect judge metrics that did not pass. `summary.gateFailures` covers gate and budget failures
+ * only, so a soft judge verdict and its explanation would otherwise stay in `results.jsonl`.
+ */
+function collectJudgeFailures(report: EvalReport): EvalJudgeFailure[] {
+  const failures: EvalJudgeFailure[] = [];
+  for (const record of report.records) {
+    for (const result of [...(record.metrics ?? []), ...(record.checks ?? [])]) {
+      if (result.family !== "judge" || result.skipped || result.pass !== false) continue;
+      failures.push({
+        recordId: record.id,
+        exampleId: record.exampleId,
+        repetition: record.repetition,
+        name: result.name,
+        severity: result.severity,
+        status: "failed",
+        ...(result.score !== undefined ? { score: result.score } : {}),
+        ...(result.label !== undefined ? { label: result.label } : {}),
+        ...(result.explanation ? { explanation: result.explanation } : {}),
+      });
+    }
+  }
+  return failures;
+}
+
 function createSummaryArtifact(
   report: EvalReport,
   baseline?: EvalReportComparison,
 ): EvalSummaryArtifact {
+  const judgeFailures = collectJudgeFailures(report);
   return {
     kind: "eval-summary",
     schemaVersion: report.schemaVersion ?? EVAL_REPORT_SCHEMA_VERSION,
@@ -393,6 +433,7 @@ function createSummaryArtifact(
     ...(report.metadata ? { metadata: report.metadata } : {}),
     ...(report.exports ? { exports: report.exports } : {}),
     ...(baseline ? { baseline } : {}),
+    ...(judgeFailures.length > 0 ? { judgeFailures } : {}),
   };
 }
 
@@ -403,6 +444,25 @@ function createResultsJsonl(report: EvalReport): string {
 
 function markdownCell(value: string): string {
   return value.replaceAll("|", "\\|").replaceAll("\n", " ");
+}
+
+/** Longest judge explanation rendered in report.md. The full text stays in summary.json. */
+const MAX_EXPLANATION_LENGTH = 500;
+
+/**
+ * Render model-written text as one inert table cell: a single line of bounded length, with HTML
+ * and Markdown syntax escaped so it cannot add cells, markup, links, or images to the report.
+ */
+function untrustedTextCell(value: string): string {
+  const characters = Array.from(value.replace(/\s+/g, " ").trim());
+  const text = characters.length <= MAX_EXPLANATION_LENGTH
+    ? characters.join("")
+    : `${characters.slice(0, MAX_EXPLANATION_LENGTH - 1).join("")}…`;
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replace(/[\\`*_[\]|~]/g, "\\$&");
 }
 
 function numberCell(value: number | undefined): string {
@@ -505,6 +565,27 @@ function createEvalMarkdownReport(
         durationCell(record.durationMs)
       } | ${numberCell(record.usage.totalTokens)} | ${decimalCell(record.usage.costCredits)} |`,
     );
+  }
+
+  const judgeFailures = collectJudgeFailures(report);
+  if (judgeFailures.length > 0) {
+    lines.push(
+      "",
+      "## Failed judge metrics",
+      "",
+      "| Example | Metric | Severity | Result | Score | Explanation |",
+      "| --- | --- | --- | --- | ---: | --- |",
+    );
+    for (const failure of judgeFailures) {
+      const name = `\`${markdownCell(failure.name)}\``;
+      lines.push(
+        `| \`${markdownCell(failure.recordId)}\` | ${
+          failure.label ? `${untrustedTextCell(failure.label)} (${name})` : name
+        } | ${failure.severity} | ${failure.status} | ${
+          failure.score === undefined ? "-" : failure.score.toFixed(2)
+        } | ${failure.explanation ? untrustedTextCell(failure.explanation) : "-"} |`,
+      );
+    }
   }
 
   if (baseline) {
