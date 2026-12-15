@@ -139,15 +139,64 @@ export const COMMON_BLOCKED_PATTERNS = {
 /**
  * PII patterns with replacement labels
  */
-const PII_REPLACEMENTS: Array<{ pattern: RegExp; label: string }> = [
+const PII_REPLACEMENTS: Array<{
+  pattern: RegExp;
+  label: string;
+  /** Extra check on a match. A rejected match stays as it is. */
+  accept?: (match: string) => boolean;
+}> = [
   { pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, label: "[EMAIL]" },
+  // Cards run before phones: a grouped card can contain a phone-shaped tail.
+  ...cardNumberReplacements(),
   {
     pattern: /\b(\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g,
     label: "[PHONE]",
   },
   { pattern: /\b\d{3}-\d{2}-\d{4}\b/g, label: "[SSN]" },
-  { pattern: /\b\d{4}[-\s]?\d{4}[-\s]?\d{4}[-\s]?\d{4}\b/g, label: "[CREDIT_CARD]" },
 ];
+
+/**
+ * Card number shapes, 13 to 19 digits, longest grouping first so a shorter
+ * shape still gets its turn when a longer candidate fails the checksum.
+ *
+ * A candidate must stand alone: digits inside a longer identifier such as
+ * `r-2800339178380602`, `msg_4242424242424242`, or a decimal fraction are
+ * provider IDs and numbers, not cards. Every candidate must also pass the Luhn
+ * checksum, so an arbitrary 16-digit run stays readable.
+ */
+function cardNumberReplacements(): Array<{
+  pattern: RegExp;
+  label: string;
+  accept: (match: string) => boolean;
+}> {
+  const start = String.raw`(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][-.])`;
+  const end = String.raw`(?![A-Za-z0-9_])(?![-.][A-Za-z0-9_])`;
+  const gap = String.raw`[-\s]?`;
+  const shapes = [
+    String.raw`\d{4}${gap}\d{4}${gap}\d{4}${gap}\d{4}${gap}\d{3}`,
+    String.raw`\d{4}${gap}\d{4}${gap}\d{4}${gap}\d{4}`,
+    String.raw`\d{4}${gap}\d{6}${gap}\d{4,5}`,
+    String.raw`\d{13,19}`,
+  ];
+  return mapPrivateArray(shapes, (shape) => ({
+    pattern: new RegExp(`${start}(?:${shape})${end}`, "g"),
+    label: "[CREDIT_CARD]",
+    accept: passesLuhnChecksum,
+  }));
+}
+
+function passesLuhnChecksum(candidate: string): boolean {
+  let sum = 0;
+  let double = false;
+  for (let index = candidate.length - 1; index >= 0; index--) {
+    const digit = privateTextCharCodeAt(candidate, index) - 48;
+    if (digit < 0 || digit > 9) continue;
+    const value = double ? digit * 2 : digit;
+    sum += value > 9 ? value - 9 : value;
+    double = !double;
+  }
+  return sum % 10 === 0;
+}
 
 const RegExpConstructor = RegExp;
 const TRUSTED_LOOKBEHIND_PREFIX = String.raw`(?<=[\s\S]{`;
@@ -162,7 +211,11 @@ const regexpExec = RegExp.prototype.exec;
 const regexpReplace = RegExp.prototype[Symbol.replace];
 const applyRegExp = Reflect.apply;
 
-function replacePrivatePattern(input: string, pattern: RegExp, replacement: string): string {
+function replacePrivatePattern(
+  input: string,
+  pattern: RegExp,
+  replacement: string | ((match: string) => string),
+): string {
   const matcher = new RegExpConstructor(pattern.source, pattern.flags);
   matcher.lastIndex = pattern.lastIndex;
   defineOwnDataProperty(matcher, "exec", regexpExec);
@@ -388,8 +441,12 @@ export class OutputFilter {
   private filterPII(output: string): string {
     let filtered = output;
     for (let index = 0; index < PII_REPLACEMENTS.length; index++) {
-      const { pattern, label } = PII_REPLACEMENTS[index]!;
-      filtered = replacePrivatePattern(filtered, pattern, label);
+      const { pattern, label, accept } = PII_REPLACEMENTS[index]!;
+      filtered = replacePrivatePattern(
+        filtered,
+        pattern,
+        accept ? (match) => (accept(match) ? label : match) : label,
+      );
     }
     return filtered;
   }
