@@ -23269,8 +23269,8 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "google-bigquery__run_query",
       "name": "Run SQL Query",
-      "description": "Run SQL query (SELECT by default)",
-      "requiresWrite": false,
+      "description": "Run SQL (SELECT, DML, DDL)",
+      "requiresWrite": true,
       "endpoint": {
         "method": "POST",
         "url": "https://bigquery.googleapis.com/bigquery/v2/projects/{projectId}/queries",
@@ -36641,8 +36641,8 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "neon__query_database",
       "name": "Query Database",
-      "description": "Query database",
-      "requiresWrite": false,
+      "description": "Run SQL (SELECT, DML, DDL)",
+      "requiresWrite": true,
     }, {
       "id": "neon__list_tables",
       "name": "List Tables",

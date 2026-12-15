@@ -160,7 +160,7 @@ describe("integration endpoint specs", () => {
       ["unzer", "authorize_payment", "Authorize payment (approximately seven-day hold)"],
       ["power-bi", "execute_dax_query", "Run read-only DAX query"],
       ["salesforce", "run_soql_query", "Run read-only SOQL query"],
-      ["google-bigquery", "run_query", "Run SQL query (SELECT by default)"],
+      ["google-bigquery", "run_query", "Run SQL (SELECT, DML, DDL)"],
       ["gmail", "delete_draft", "Permanently delete draft"],
       ["drive", "delete_file", "Permanently delete file"],
       ["gcp", "start_compute_instance", "Request compute instance start"],
@@ -3165,6 +3165,35 @@ describe("integration endpoint specs", () => {
       "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
     );
     assertEquals(getTool("servicenow", "create_request_item").requiresWrite, true);
+  });
+
+  it("marks every tool that executes caller-supplied SQL as a write tool", () => {
+    // These tools pass the caller's SQL through unchanged, so INSERT, DELETE and
+    // DROP run too. A read-only scope only blocks them at runtime, if at all.
+    const sqlExecutionTools = [
+      ["google-bigquery", "run_query"],
+      ["snowflake", "run_query"],
+      ["neon", "query_database"],
+      ["databricks", "execute_sql_statement"],
+      ["supabase", "run_sql"],
+    ] as const;
+    for (const [connectorName, toolId] of sqlExecutionTools) {
+      assertEquals(
+        getTool(connectorName, toolId).requiresWrite,
+        true,
+        `${connectorName}:${toolId} executes arbitrary SQL`,
+      );
+    }
+
+    // A new tool that says it runs SQL must not ship as read either.
+    const runsSql = /\b(run|execute)\b.*\bsql\b/i;
+    const readLabelledSqlTools = connectors.flatMap((connector) =>
+      connector.tools
+        .filter((tool) => runsSql.test(`${tool.name} ${tool.description}`))
+        .filter((tool) => tool.requiresWrite !== true)
+        .map((tool) => tool.id)
+    );
+    assertEquals(readLabelledSqlTools, []);
   });
 
   it("publishes provider-declared historical summary contracts for email list/search tools", () => {
