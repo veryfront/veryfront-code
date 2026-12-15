@@ -2741,7 +2741,7 @@ describe("release asset build executor", () => {
       entry.message === "Server module import parse failed during release asset build" &&
       entry.context?.path === "app/page.tsx"
     );
-    assertStringIncludes(String(failure?.context?.error), "1 unresolved project import(s)");
+    assertEquals(failure?.context?.error, "cannot find 'app/missing.ts'");
   });
 
   it("drops a server route with a computed dynamic import", async () => {
@@ -3751,6 +3751,32 @@ describe("release asset build executor", () => {
     );
 
     assertCoverageFailure(result, rec, "module-transform-failed:pages/");
+  });
+
+  it("reports the failing file and its cause, with absolute paths redacted", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const client = makeClient([
+      { path: "pages/index.tsx", content: "export default () => null;" },
+    ], rec);
+
+    const result = await runReleaseAssetBuild(
+      baseInput(
+        client,
+        () =>
+          Promise.reject(
+            new Error("Expected ';' in pages/index.tsx at /tmp/vf-release-1/pages/index.tsx:1:5"),
+          ),
+      ),
+      await tmp(),
+    );
+
+    assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
+    assertEquals(
+      result.error,
+      "Release asset coverage is incomplete: " +
+        "pages/index.tsx: Expected ';' in pages/index.tsx at <path>",
+    );
+    assertEquals(rec.states[0]?.error, result.error);
   });
 
   it("still fails closed when every page is unbuildable", async () => {
