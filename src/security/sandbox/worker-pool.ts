@@ -46,6 +46,8 @@
  * terminated. This is a heuristic guard, not a hard boundary: a worker that
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
+ * A worker that runs in a runner process is measured directly instead: the
+ * runner reports its resident memory, which is compared with the same budget.
  *
  * @module security/sandbox/worker-pool
  */
@@ -467,6 +469,13 @@ function canonicalizePath(path: string): string {
     candidate = parent;
   }
 }
+
+/**
+ * Host flag: run each project's worker script in a runner process of its own
+ * instead of a Worker in the host process. It changes where isolated code
+ * runs, not which surfaces are isolated.
+ */
+export const WORKER_ISOLATION_PROCESS_ENV = "WORKER_ISOLATION_PROCESS";
 
 function getHostEnvBoolean(key: string, fallback = false): boolean {
   const value = getHostEnv(key);
@@ -923,6 +932,7 @@ export class WorkerPool {
       requestTimeoutMs: this.config.requestTimeoutMs,
       allowInternalEgress: this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
+      runner: getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker",
     });
 
     worker.start();
@@ -1413,6 +1423,7 @@ export class WorkerPool {
       logger.debug("Process memory statistics unavailable for worker guard", { error });
       return;
     }
+    this.enforceRunnerMemoryBudgets();
     const now = Date.now();
     const previous = this.lastMemorySample;
     const intervalStart = this.lastMemorySampleAt;
@@ -1455,6 +1466,36 @@ export class WorkerPool {
           ),
         );
       }
+    }
+  }
+
+  /**
+   * A worker that runs in a process of its own keeps its allocations out of
+   * this process, so the memory its runner reports is compared with the budget
+   * directly. A runner that has stopped reporting is replaced as well: an
+   * unmeasured runner would have no budget at all.
+   */
+  private enforceRunnerMemoryBudgets(): void {
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
+      let bytes: number | undefined;
+      try {
+        bytes = entry.worker.readRunnerMemoryBytes?.();
+      } catch (error) {
+        logger.debug("Runner memory statistics unavailable for worker guard", { error });
+        bytes = Number.POSITIVE_INFINITY;
+      }
+      if (bytes === undefined || bytes <= this.config.workerMemoryBudgetBytes) continue;
+      this.breachWorker(
+        projectId,
+        entry,
+        new WorkerPoolLimitError(
+          "memory_budget",
+          `Worker exceeded its ${
+            Math.round(this.config.workerMemoryBudgetBytes / MIB)
+          } MiB memory budget; the worker was replaced`,
+        ),
+      );
     }
   }
 
