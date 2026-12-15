@@ -350,10 +350,10 @@ export async function prepareHostedKnowledgeLookup(
       }
       // The API restores paging from its sealed cursor even when repeated input differs.
       // An unknown/evicted opaque cursor cannot provide a locally trusted paging tuple.
+      // The API resumes an unknown cursor with the query it was issued for; a
+      // different query from the caller is checked after the response.
       const expected = {
-        query: parsed.data.query === undefined
-          ? known?.query ?? (parsed.data.cursor ? undefined : "")
-          : privateTextTrim(parsed.data.query),
+        query: parsed.data.cursor ? known?.query : privateTextTrim(parsed.data.query ?? ""),
         limit: parsed.data.cursor ? known?.limit : parsed.data.limit ?? 8,
         shard_count: parsed.data.cursor ? known?.shard_count : parsed.data.shard_count ?? 1,
         shard_index: parsed.data.cursor ? known?.shard_index : parsed.data.shard_index ?? 0,
@@ -447,6 +447,11 @@ export async function prepareHostedKnowledgeLookup(
           result.shard.shard_index >= result.shard.shard_count ||
           result.shard.total_items < result.returned
         ) throw new Error("Invalid hosted knowledge pagination");
+        if (request.query !== undefined && result.query !== request.query) {
+          // The caller's mistake: dropping the query or a new search corrects it.
+          phase = "cursor query";
+          throw new Error("Hosted knowledge cursor belongs to another query");
+        }
         if (result.page_info.next) {
           // Opaque cursors are not decoded as authority. Retain only validated native echoes.
           if (cursors.size >= 128) {
@@ -468,7 +473,8 @@ export async function prepareHostedKnowledgeLookup(
         // that match nothing may still pass, but only because there is nothing
         // to validate: the search could then only say "no results", which is
         // the false answer this prevents. A transport or HTTP failure may pass
-        // on retry and stays a plain error.
+        // on retry, and a cursor sent with another query is the caller's to
+        // correct: both stay plain errors.
         throw phase === "schema" || phase === "pagination"
           ? new PermanentToolError(message)
           : new Error(message);

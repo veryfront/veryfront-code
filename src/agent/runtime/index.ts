@@ -472,11 +472,9 @@ import {
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
 import {
-  exportPermanentToolFailures,
-  recordPermanentToolFailure,
-  refuseCallAfterPermanentToolFailure,
-  restorePermanentToolFailures,
-  type RunHasTool,
+  type PermanentToolFailureRecord,
+  permanentToolFailureRecordFor,
+  type RunToolBindings,
   runWithPermanentToolFailureRecord,
 } from "./permanent-tool-failures.ts";
 import { createModelToolResultContextMessages } from "./tool-result-context-messages.ts";
@@ -3198,17 +3196,28 @@ async function executeStartupSkill(input: {
   if (input.recoveryResult) await input.recoveryResult(toolCall);
 }
 
-/** Whether the run's tool catalog has its own tool of this exact name. */
-function configuredCatalogHasTool(input: {
+/** What the run's tool catalog binds to an exact tool name. */
+function configuredToolBindings(input: {
+  agentId: string;
   toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined;
   frameworkLocalTools?: Record<string, Tool>;
   context: ToolExecutionContext;
-}): RunHasTool {
+}): RunToolBindings {
   return (name) => {
     const config = input.toolsConfig;
-    if (typeof config === "object" && Object.hasOwn(config, name)) return config[name] !== false;
-    if (input.frameworkLocalTools && Object.hasOwn(input.frameworkLocalTools, name)) return true;
-    return config === true && resolveConfiguredTool(config, name, input.context) !== null;
+    const entry = typeof config === "object" && Object.hasOwn(config, name)
+      ? config[name]
+      : undefined;
+    if (entry === false) return undefined;
+    if (typeof entry === "object") return { agentId: input.agentId, implementation: entry };
+    const framework = input.frameworkLocalTools && Object.hasOwn(input.frameworkLocalTools, name)
+      ? input.frameworkLocalTools[name]
+      : undefined;
+    if (framework !== undefined) return { agentId: input.agentId, implementation: framework };
+    if (entry === true) return { registry: true };
+    return config === true && resolveConfiguredTool(config, name, input.context) !== null
+      ? { registry: true }
+      : undefined;
   };
 }
 
@@ -3220,6 +3229,8 @@ async function traceConfiguredToolExecution(input: {
   args: Record<string, unknown>;
   admittedTurn: AdmittedToolTurn;
   owner: Message[];
+  /** The run's permanent tool failure record. */
+  failures: PermanentToolFailureRecord;
   prepareTerminalDispatch: () => Promise<void>;
   toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined;
   context: ToolExecutionContext;
@@ -3253,13 +3264,8 @@ async function traceConfiguredToolExecution(input: {
         }),
       );
       // A tool that already failed for good in this run is not called again.
-      const hasTool = configuredCatalogHasTool(input);
-      const refusal = refuseCallAfterPermanentToolFailure(
-        input.owner,
-        input.toolName,
-        input.args,
-        hasTool,
-      );
+      const bindings = configuredToolBindings(input);
+      const refusal = input.failures.refuse(input.toolName, input.args, bindings);
       try {
         if (refusal !== undefined) throw refusal;
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
@@ -3273,7 +3279,7 @@ async function traceConfiguredToolExecution(input: {
           inheritedRemoteToolSources,
           () =>
             // Agent runs this tool starts in-process share the failure record.
-            runWithPermanentToolFailureRecord(input.owner, () =>
+            runWithPermanentToolFailureRecord(input.failures, () =>
               executeConfiguredTool(
                 input.toolName,
                 input.args,
@@ -3324,9 +3330,7 @@ async function traceConfiguredToolExecution(input: {
             errorType: telemetryErrorType(error),
           }),
         });
-        throw error === refusal
-          ? error
-          : recordPermanentToolFailure(input.owner, input.toolName, error, hasTool);
+        throw error === refusal ? error : input.failures.record(input.toolName, error, bindings);
       }
     },
     buildRuntimeToolTraceAttributes({
@@ -3490,6 +3494,12 @@ export type AgentRuntimeInternalOptions = {
    * configuration.
    */
   shouldEndTurn?: () => boolean;
+  /**
+   * The permanent tool failure record of the run this runtime executes part
+   * of, such as the steps of one fork. Absent: the record of the run whose
+   * tool call started this one, else a new record.
+   */
+  permanentToolFailures?: PermanentToolFailureRecord;
 };
 
 type AgentRuntimeGenerateArgs = [
@@ -3599,6 +3609,7 @@ export class AgentRuntime {
   #runStepsFinished: number;
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
   #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
+  #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
   private id: string;
   private config: AgentConfig;
   private memory: Memory<Message>;
@@ -3633,6 +3644,7 @@ export class AgentRuntime {
     this.#runStepsFinished = normalizeRunStepCount(internalOptions.runStepsFinished);
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
     this.#shouldEndTurn = internalOptions.shouldEndTurn;
+    this.#permanentToolFailures = internalOptions.permanentToolFailures;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
       : { status: "absent" };
@@ -4204,6 +4216,11 @@ export class AgentRuntime {
       abortSignal,
       options,
     );
+  }
+
+  /** The permanent tool failure record of the run whose history is `run`. */
+  #permanentToolFailuresFor(run: Message[]): PermanentToolFailureRecord {
+    return permanentToolFailureRecordFor(run, this.#permanentToolFailures);
   }
 
   #generate(...args: AgentRuntimeGenerateArgs): Promise<AgentResponse> {
@@ -4992,6 +5009,7 @@ export class AgentRuntime {
                 args,
                 admittedTurn,
                 owner: currentMessages,
+                failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: runtimeToolsConfig,
                 context,
@@ -5714,6 +5732,7 @@ export class AgentRuntime {
                   args: toolCall.args,
                   admittedTurn,
                   owner: currentMessages,
+                  failures: this.#permanentToolFailuresFor(currentMessages),
                   prepareTerminalDispatch,
                   toolsConfig: runtimeToolsConfig,
                   context: executionContext,
@@ -5925,7 +5944,7 @@ export class AgentRuntime {
       return message;
     });
     // A tool that failed for good before the pause stays refused after it.
-    restorePermanentToolFailures(currentMessages, checkpoint?.permanentToolFailures);
+    this.#permanentToolFailuresFor(currentMessages).restore(checkpoint?.permanentToolFailures);
     // JSON checkpoints drop in-memory trust markers; restore only the runtime-recorded results.
     restoreTrustedSkillLoadResultsFromPauseCheckpoint(
       currentMessages,
@@ -6048,7 +6067,7 @@ export class AgentRuntime {
           (message) => message.id,
         ),
         ...(() => {
-          const permanentToolFailures = exportPermanentToolFailures(currentMessages);
+          const permanentToolFailures = this.#permanentToolFailuresFor(currentMessages).export();
           return permanentToolFailures ? { permanentToolFailures } : {};
         })(),
         toolExposureCheckpoint: pauseToolExposureAuthorized
@@ -6258,6 +6277,7 @@ export class AgentRuntime {
               args,
               admittedTurn,
               owner: currentMessages,
+              failures: this.#permanentToolFailuresFor(currentMessages),
               prepareTerminalDispatch,
               toolsConfig: this.config.tools,
               context,
@@ -6445,6 +6465,7 @@ export class AgentRuntime {
                 args: toolCall.args,
                 admittedTurn,
                 owner: currentMessages,
+                failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
                 context: executionContext,
@@ -7719,6 +7740,7 @@ export class AgentRuntime {
                 args: toolCall.args,
                 admittedTurn,
                 owner: currentMessages,
+                failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
                 context: executionContext,

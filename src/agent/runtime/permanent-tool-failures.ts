@@ -7,23 +7,30 @@
  * report the failure, so the user hears that the tool failed instead of an
  * answer that reads as if the tool ran and found nothing.
  *
- * The run is identified by its message history array, the same owner the
- * runtime already uses for terminal dispatch admission. A run resumed from a
- * pause or recovery checkpoint gets a new array, so the record is saved in the
- * checkpoint and restored with it.
+ * One {@link PermanentToolFailureRecord} belongs to one run. A runtime gets it
+ * from {@link permanentToolFailureRecordFor} and nowhere else: the record its
+ * host passed in (the steps of one fork share the fork's record), else the
+ * record of the run whose tool call started it (an in-process child agent),
+ * else a new one. A run resumed from a pause or recovery checkpoint gets the
+ * saved failures back.
  *
- * Child agents that run in-process during a tool call share the parent's
- * record through an async context: the child refuses tools that already
- * failed in the parent, and a failure in the child stops the parent too. A
- * child that runs elsewhere (a durable child run) cannot see the record, so
+ * A failure belongs to the tool binding that failed, not to its name:
+ *
+ * - A tool the agent binds itself (an object in its `tools` config, or a
+ *   framework tool built for it) is the same binding wherever the same
+ *   implementation is used, and in any run of the same agent. A child agent
+ *   with its own tool of the same name is a different binding.
+ * - A registry tool is one implementation for every agent that names it.
+ * - Any other name reaches the platform tool, which answers to its bare and
+ *   `veryfront__` forms alike.
+ *
+ * A bare name and its `veryfront__` form reach the same binding only when the
+ * catalog binds just one of them, the rule `invoke_agent` uses to resolve its
+ * `tools` selectors.
+ *
+ * A child that runs elsewhere (a durable child run) cannot see the record, so
  * `invoke_agent` is refused unless its `tools` list leaves every failed tool
  * out.
- *
- * A tool is identified by the name it has in the run's catalog. A bare name
- * and its `veryfront__` form are the same tool only when the catalog has just
- * one of them, the rule `invoke_agent` uses to resolve its `tools` selectors:
- * an authored `search_knowledge` and the framework's
- * `veryfront__search_knowledge` are separate tools.
  */
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { isPermanentToolError, PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
@@ -31,54 +38,41 @@ import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 
 const INVOKE_AGENT_TOOL_NAME = "invoke_agent";
 
-/** The run's message history array. */
-type RunOwner = readonly unknown[];
+/**
+ * What a name in the run's catalog is bound to: a tool the agent bound itself
+ * (`agentId` and its `implementation`), or a registry tool shared by every
+ * agent. `undefined` when the catalog binds nothing to the name.
+ */
+export type ToolBinding = { agentId: string; implementation: object } | { registry: true };
 
-/** Whether the run's catalog has its own tool of this exact name. */
-export type RunHasTool = (toolName: string) => boolean;
+/** The run's catalog: what it binds to an exact tool name. */
+export type RunToolBindings = (toolName: string) => ToolBinding | undefined;
 
 type PermanentToolFailure = { toolName: string; message: string };
-type FailureRecord = Map<string, PermanentToolFailure>;
 
 /** The record as saved in a pause or recovery checkpoint. */
 export type SavedPermanentToolFailure = PermanentToolFailure & { key: string };
 
-const failuresByRun = new WeakMap<RunOwner, FailureRecord>();
-const sharedRecord = createPrivateAsyncLocalStorage<FailureRecord>();
-
 /**
- * The identity of the tool a name reaches: the catalog's own tool of that name,
- * else its own tool under the other form of the name, else the platform tool,
- * which answers to both forms.
+ * The keys of the binding a name reaches: the catalog's own binding of that
+ * name, else its own binding under the other form of the name, else the
+ * platform tool. A tool the agent bound itself has two keys: its
+ * implementation, shared with every run that uses it, and its agent and name,
+ * which survive a checkpoint.
  */
-function toolKey(toolName: string, hasTool: RunHasTool): string {
-  if (hasTool(toolName)) return toolName;
+function bindingKeys(toolName: string, bindings: RunToolBindings): unknown[] {
   const bare = platformMcpLegacyName(toolName);
   const other = bare === toolName ? `veryfront__${toolName}` : bare;
-  return hasTool(other) ? other : bare;
+  const name = bindings(toolName) === undefined ? other : toolName;
+  const binding = bindings(name);
+  if (binding === undefined) return [`platform:${bare}`];
+  if ("registry" in binding) return [`registry:${name}`];
+  return [binding.implementation, `agent:${binding.agentId}:${name}`];
 }
 
 function reportInstruction(toolName: string): string {
   return `Tell the user that ${toolName} failed. ` +
     "Do not answer as if it ran and found nothing.";
-}
-
-function recordFor(run: RunOwner): FailureRecord {
-  let failures = failuresByRun.get(run);
-  if (failures === undefined) {
-    // A run that starts inside another run's tool call shares its record.
-    failures = sharedRecord.getStore() ?? new Map();
-    failuresByRun.set(run, failures);
-  }
-  return failures;
-}
-
-/**
- * Run a tool call of `run` so that agent runs it starts in-process share the
- * run's permanent failure record.
- */
-export function runWithPermanentToolFailureRecord<T>(run: RunOwner, fn: () => T): T {
-  return sharedRecord.run(recordFor(run), fn);
 }
 
 function requestedChildToolNames(args: Record<string, unknown>): string[] | undefined {
@@ -87,100 +81,138 @@ function requestedChildToolNames(args: Record<string, unknown>): string[] | unde
   return tools.filter((name): name is string => typeof name === "string");
 }
 
-function refuseDelegation(
-  failures: FailureRecord,
-  args: Record<string, unknown>,
-  hasTool: RunHasTool,
-): PermanentToolError | undefined {
-  const requested = requestedChildToolNames(args);
-  if (requested === undefined) {
-    // Without a tools list the child gets the inherited catalog, failed tools included.
-    const failed = [...failures.values()];
-    const names = failed.map((failure) => `"${failure.toolName}"`).join(", ");
+/** The permanent tool failures of one run. */
+export class PermanentToolFailureRecord {
+  readonly #failures = new Map<unknown, PermanentToolFailure>();
+
+  #find(toolName: string, bindings: RunToolBindings): PermanentToolFailure | undefined {
+    for (const key of bindingKeys(toolName, bindings)) {
+      const failure = this.#failures.get(key);
+      if (failure !== undefined) return failure;
+    }
+    return undefined;
+  }
+
+  #refuseDelegation(
+    args: Record<string, unknown>,
+    bindings: RunToolBindings,
+  ): PermanentToolError | undefined {
+    const requested = requestedChildToolNames(args);
+    if (requested === undefined) {
+      // Without a tools list the child gets this run's catalog, failed tools included.
+      const failed = [...new Set(this.#failures.values())].filter((failure) =>
+        this.#find(failure.toolName, bindings) === failure
+      );
+      if (failed.length === 0) return undefined;
+      const names = failed.map((failure) => `"${failure.toolName}"`).join(", ");
+      return new PermanentToolError(
+        `The agent was not invoked: tool ${names} already failed in this run and a retry ` +
+          `cannot fix it (${failed[0]!.message}). A child agent without a "tools" list could ` +
+          `call it again; pass a "tools" list that leaves it out. ` +
+          reportInstruction(failed[0]!.toolName),
+      );
+    }
+    for (const name of requested) {
+      const failure = this.#find(name, bindings);
+      if (failure === undefined) continue;
+      return new PermanentToolError(
+        `The agent was not invoked: it was asked to use tool "${name}", ` +
+          `which already failed in this run and a retry cannot fix it (${failure.message}). ` +
+          reportInstruction(name),
+      );
+    }
+    return undefined;
+  }
+
+  /**
+   * Refuse a call to a tool binding that already failed permanently in this
+   * run, or a delegation that could reach one. Returns the error to report in
+   * place of executing the call, or `undefined` to run it.
+   */
+  refuse(
+    toolName: string,
+    args: Record<string, unknown>,
+    bindings: RunToolBindings,
+  ): PermanentToolError | undefined {
+    if (this.#failures.size === 0) return undefined;
+    const own = this.#find(toolName, bindings);
+    if (own !== undefined) {
+      return new PermanentToolError(
+        `Tool "${toolName}" was not called: it already failed in this run ` +
+          `and a retry cannot fix it (${own.message}). ${reportInstruction(toolName)}`,
+      );
+    }
+    return platformMcpLegacyName(toolName) === INVOKE_AGENT_TOOL_NAME
+      ? this.#refuseDelegation(args, bindings)
+      : undefined;
+  }
+
+  /**
+   * Record a permanent failure of the binding and return the error to report
+   * to the model. Any other error is returned unchanged.
+   */
+  record(toolName: string, error: unknown, bindings: RunToolBindings): unknown {
+    if (!isPermanentToolError(error)) return error;
+    if (this.#find(toolName, bindings) === undefined) {
+      const failure = { toolName, message: error.message };
+      for (const key of bindingKeys(toolName, bindings)) this.#failures.set(key, failure);
+    }
     return new PermanentToolError(
-      `The agent was not invoked: tool ${names} already failed in this run and a retry ` +
-        `cannot fix it (${failed[0]!.message}). A child agent without a "tools" list could ` +
-        `call it again; pass a "tools" list that leaves it out. ` +
-        reportInstruction(failed[0]!.toolName),
+      `Tool "${toolName}" failed and a retry cannot fix it: ${error.message}. ` +
+        "Do not call it again in this run or ask another agent to call it. " +
+        reportInstruction(toolName),
+      { cause: error },
     );
   }
-  for (const name of requested) {
-    const failure = failures.get(toolKey(name, hasTool));
-    if (failure === undefined) continue;
-    return new PermanentToolError(
-      `The agent was not invoked: it was asked to use tool "${name}", ` +
-        `which already failed in this run and a retry cannot fix it (${failure.message}). ` +
-        reportInstruction(name),
-    );
+
+  /** The failures for a pause or recovery checkpoint; `undefined` when none. */
+  export(): SavedPermanentToolFailure[] | undefined {
+    const saved: SavedPermanentToolFailure[] = [];
+    for (const [key, failure] of this.#failures) {
+      if (typeof key === "string") saved.push({ key, ...failure });
+    }
+    return saved.length === 0 ? undefined : saved;
   }
-  return undefined;
+
+  /** Restore a checkpoint's failures into the resumed run. */
+  restore(saved: readonly SavedPermanentToolFailure[] | undefined): void {
+    for (const { key, toolName, message } of saved ?? []) {
+      if (!this.#failures.has(key)) this.#failures.set(key, { toolName, message });
+    }
+  }
 }
+
+/** A run is identified by its message history array. */
+type RunOwner = readonly unknown[];
+
+const recordsByRun = new WeakMap<RunOwner, PermanentToolFailureRecord>();
+const toolCallRecord = createPrivateAsyncLocalStorage<PermanentToolFailureRecord>();
 
 /**
- * Refuse a call to a tool that already failed permanently in this run, or a
- * delegation that could reach such a tool. Returns the error to report in
- * place of executing the call, or `undefined` to run it.
+ * The record of `run`, chosen on first use: `given` by its host, else the
+ * record of the run whose tool call started it, else a new one.
  */
-export function refuseCallAfterPermanentToolFailure(
+export function permanentToolFailureRecordFor(
   run: RunOwner,
-  toolName: string,
-  args: Record<string, unknown>,
-  hasTool: RunHasTool,
-): PermanentToolError | undefined {
-  const failures = recordFor(run);
-  if (failures.size === 0) return undefined;
-  const key = toolKey(toolName, hasTool);
-  const own = failures.get(key);
-  if (own !== undefined) {
-    return new PermanentToolError(
-      `Tool "${toolName}" was not called: it already failed in this run ` +
-        `and a retry cannot fix it (${own.message}). ${reportInstruction(toolName)}`,
-    );
+  given?: PermanentToolFailureRecord,
+): PermanentToolFailureRecord {
+  let record = recordsByRun.get(run);
+  if (record === undefined) {
+    record = given ?? toolCallRecord.getStore() ?? new PermanentToolFailureRecord();
+    recordsByRun.set(run, record);
   }
-  return platformMcpLegacyName(toolName) === INVOKE_AGENT_TOOL_NAME
-    ? refuseDelegation(failures, args, hasTool)
-    : undefined;
+  return record;
 }
 
-/**
- * Record a permanent failure for the run and return the error to report to the
- * model. Any other error is returned unchanged.
- */
-export function recordPermanentToolFailure(
-  run: RunOwner,
-  toolName: string,
-  error: unknown,
-  hasTool: RunHasTool,
-): unknown {
-  if (!isPermanentToolError(error)) return error;
-  const failures = recordFor(run);
-  const key = toolKey(toolName, hasTool);
-  if (!failures.has(key)) failures.set(key, { toolName, message: error.message });
-  return new PermanentToolError(
-    `Tool "${toolName}" failed and a retry cannot fix it: ${error.message}. ` +
-      "Do not call it again in this run or ask another agent to call it. " +
-      reportInstruction(toolName),
-    { cause: error },
-  );
+/** The record of the run whose tool call is executing, if any. */
+export function currentPermanentToolFailureRecord(): PermanentToolFailureRecord | undefined {
+  return toolCallRecord.getStore();
 }
 
-/** The run's record for its pause or recovery checkpoint; `undefined` when empty. */
-export function exportPermanentToolFailures(
-  run: RunOwner,
-): SavedPermanentToolFailure[] | undefined {
-  const failures = failuresByRun.get(run);
-  if (failures === undefined || failures.size === 0) return undefined;
-  return [...failures].map(([key, failure]) => ({ key, ...failure }));
-}
-
-/** Restore a checkpoint's record into the resumed run. */
-export function restorePermanentToolFailures(
-  run: RunOwner,
-  saved: readonly SavedPermanentToolFailure[] | undefined,
-): void {
-  if (saved === undefined || saved.length === 0) return;
-  const failures = recordFor(run);
-  for (const { key, toolName, message } of saved) {
-    if (!failures.has(key)) failures.set(key, { toolName, message });
-  }
+/** Run a tool call so that agent runs it starts in-process share `record`. */
+export function runWithPermanentToolFailureRecord<T>(
+  record: PermanentToolFailureRecord,
+  fn: () => T,
+): T {
+  return toolCallRecord.run(record, fn);
 }

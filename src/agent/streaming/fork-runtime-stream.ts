@@ -65,6 +65,10 @@ import {
   snapshotTrustedSkillLoadResults,
 } from "../runtime/skill-policy-enforcement.ts";
 import { validateRuntimeSkillBootstrapResult } from "../runtime/skill-bootstrap.ts";
+import {
+  currentPermanentToolFailureRecord,
+  PermanentToolFailureRecord,
+} from "../runtime/permanent-tool-failures.ts";
 
 const IntrinsicReadableStream = ReadableStream;
 
@@ -170,6 +174,11 @@ export type StartAgentRuntimeForkInput = {
   logger?: ForkRuntimeStreamLogger;
   prepareStep?: ForkRuntimeStepPreparer;
   runStep?: AgentRuntimeForkStepRunner;
+  /**
+   * @internal The run's permanent tool failure record. Absent: the record of the run
+   * whose tool call starts the fork, else a new record for the fork.
+   */
+  permanentToolFailures?: PermanentToolFailureRecord;
 };
 
 /** Input payload for start agent runtime fork with host tools. */
@@ -333,6 +342,8 @@ export type RunAgentRuntimeForkStepInput = {
   sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
   providerOptions?: Record<string, unknown>;
   reasoning?: RuntimeReasoningOption;
+  /** @internal The fork's permanent tool failure record, shared by all of its steps. */
+  permanentToolFailures?: PermanentToolFailureRecord;
 };
 
 /** Input payload for run framework fork step. */
@@ -460,10 +471,13 @@ export async function runAgentRuntimeForkStep(input: RunAgentRuntimeForkStepInpu
     const runtime = new AgentRuntime(
       dependencyContext?.agentId ?? "invoke-agent-child-runtime",
       runtimeConfig,
-      resolveModelRuntime || modelStreamTimeouts
+      resolveModelRuntime || modelStreamTimeouts || input.permanentToolFailures
         ? {
           ...(resolveModelRuntime ? { resolveModelRuntime } : {}),
           ...(modelStreamTimeouts ? { modelStreamTimeouts } : {}),
+          ...(input.permanentToolFailures
+            ? { permanentToolFailures: input.permanentToolFailures }
+            : {}),
         }
         : undefined,
     );
@@ -530,6 +544,7 @@ export function runFrameworkForkStep(input: RunFrameworkForkStepInput): Promise<
       : {}),
     ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+    ...(input.permanentToolFailures ? { permanentToolFailures: input.permanentToolFailures } : {}),
   }, input));
 }
 
@@ -661,6 +676,7 @@ function createForkRuntimeStepInput(
   prepared: ForkRuntimeStepPreparation,
   stepCount: number,
   effectiveForkToolNames: string[],
+  permanentToolFailures: PermanentToolFailureRecord,
 ): RunAgentRuntimeForkStepInput {
   return inheritForkExecutionAuthority({
     apiUrl: input.apiUrl,
@@ -687,6 +703,7 @@ function createForkRuntimeStepInput(
       : {}),
     ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(input.reasoning ? { reasoning: input.reasoning } : {}),
+    permanentToolFailures,
   }, input);
 }
 
@@ -724,6 +741,9 @@ export function startAgentRuntimeFork(input: StartAgentRuntimeForkInput): ForkRu
     | undefined
   >();
   const runStep = input.runStep ?? runAgentRuntimeForkStep;
+  // Every step runs in a new runtime; they share the fork's failure record.
+  const permanentToolFailures = input.permanentToolFailures ??
+    currentPermanentToolFailureRecord() ?? new PermanentToolFailureRecord();
 
   return {
     fullStream: (async function* (): AsyncGenerator<ForkPart> {
@@ -765,6 +785,7 @@ export function startAgentRuntimeFork(input: StartAgentRuntimeForkInput): ForkRu
               prepared,
               progress.steps.length,
               effectiveForkToolNames,
+              permanentToolFailures,
             ),
           );
 

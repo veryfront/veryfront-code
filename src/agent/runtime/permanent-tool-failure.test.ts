@@ -2,10 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas";
-import { tool } from "#veryfront/tool";
+import { type Tool, tool } from "#veryfront/tool";
 import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import { AgentRuntime, type AgentRuntimeInternalOptions } from "./index.ts";
 import { scriptedModel, type ScriptedTurnScript } from "./model-runtime.test-helpers.ts";
+import { startAgentRuntimeFork } from "../streaming/fork-runtime-stream.ts";
 
 /**
  * A tool failure that a retry cannot fix must not be retried, by the agent or
@@ -290,4 +291,219 @@ describe("permanent tool failures", () => {
     assertEquals(searches, 1, "the resumed run refuses the failed tool");
     assert(prompts(model).includes("Tell the user that search_knowledge failed"), prompts(model));
   });
+});
+
+/**
+ * Every path a run takes to a tool shares one failure record for the run, and
+ * the record keeps a failure with the binding that failed, not its name.
+ */
+describe("permanent tool failure record across run paths", () => {
+  const FAILURE = "Bounded hosted knowledge request failed (schema)";
+  const searchInput = { query: "Father Mapple pulpit" };
+  const inputSchema = defineSchema((v) => v.object({ query: v.string() }))();
+  const delegateSchema = defineSchema((v) => v.object({ prompt: v.string() }))();
+
+  /** A search_knowledge binding that counts its executions. */
+  function searchBinding(fails: boolean) {
+    const counter = { calls: 0 };
+    const binding: Tool = tool({
+      id: "search_knowledge",
+      description: "Search the book",
+      inputSchema,
+      execute: () => {
+        counter.calls++;
+        if (fails) throw new PermanentToolError(FAILURE);
+        return { results: ["He climbs a rope ladder."] };
+      },
+    });
+    return { binding, counter };
+  }
+
+  const searchCall = (id: string) => ({ id, name: "search_knowledge", input: searchInput });
+  const delegateCall = (id: string) => ({
+    id,
+    name: "invoke_agent",
+    input: { prompt: "Search the book" },
+  });
+
+  function runtime(
+    id: string,
+    tools: Record<string, Tool>,
+    model: ReturnType<typeof scriptedModel>,
+    internalOptions?: AgentRuntimeInternalOptions,
+  ): AgentRuntime {
+    return new AgentRuntime(id, {
+      model: model.modelId,
+      system: "Answer from the book.",
+      maxSteps: 4,
+      skills: false,
+      tools,
+      resolveModelTransport: () => ({ model }),
+    }, internalOptions);
+  }
+
+  /** A parent that delegates once, then searches with its own binding. */
+  async function parentAfterChild(
+    parentSearch: ReturnType<typeof searchBinding>,
+    child: () => AgentRuntime,
+  ): Promise<void> {
+    const model = scriptedModel([
+      { toolCalls: [delegateCall("delegate-1")] },
+      { toolCalls: [searchCall("search-1")] },
+      { text: "Done." },
+    ] as never, { only: "generate" });
+    await runtime("parent-agent", {
+      search_knowledge: parentSearch.binding,
+      invoke_agent: tool({
+        id: "invoke_agent",
+        description: "Delegate to an agent",
+        inputSchema: delegateSchema,
+        execute: async ({ prompt }: { prompt: string }) => ({
+          text: (await child().generate(prompt)).text,
+        }),
+      }) as Tool,
+    }, model).generate("How does Father Mapple get into his pulpit?");
+  }
+
+  const childSearches = () =>
+    scriptedModel([{ toolCalls: [searchCall("child-search")] }, { text: "Failed." }] as never, {
+      only: "generate",
+    });
+
+  const cases: {
+    path: string;
+    /** Executions of each binding, by name. */
+    expected: Record<string, number>;
+    run: () => Promise<Record<string, number>>;
+  }[] = [
+    {
+      path: "direct call: the run does not call the failed binding again",
+      expected: { failing: 1 },
+      run: async () => {
+        const failing = searchBinding(true);
+        const model = scriptedModel([{ toolCalls: [searchCall("search")] }] as never, {
+          only: "generate",
+          repeatLastTurn: true,
+        });
+        await runtime("agent", { search_knowledge: failing.binding }, model).generate("Find it");
+        return { failing: failing.counter.calls };
+      },
+    },
+    {
+      path: "delegated child inheriting the binding: its failure stops the parent",
+      expected: { failing: 1 },
+      run: async () => {
+        const failing = searchBinding(true);
+        await parentAfterChild(
+          failing,
+          () => runtime("child-agent", { search_knowledge: failing.binding }, childSearches()),
+        );
+        return { failing: failing.counter.calls };
+      },
+    },
+    {
+      path: "child with its own same-named tool: its failure leaves the parent's binding alone",
+      expected: { child: 1, parent: 1 },
+      run: async () => {
+        const childOwn = searchBinding(true);
+        const parentOwn = searchBinding(false);
+        await parentAfterChild(
+          parentOwn,
+          () => runtime("child-agent", { search_knowledge: childOwn.binding }, childSearches()),
+        );
+        return { child: childOwn.counter.calls, parent: parentOwn.counter.calls };
+      },
+    },
+    {
+      path: "checkpoint resume: the resumed run refuses the failed binding",
+      expected: { failing: 1 },
+      run: async () => {
+        const failing = searchBinding(true);
+        const searches = () =>
+          scriptedModel([{ toolCalls: [searchCall("search")] }] as never, {
+            only: "stream",
+            repeatLastTurn: true,
+          });
+        let continuation: unknown;
+        const drain = async (agent: AgentRuntime) =>
+          await new Response(
+            await agent.stream([{
+              id: "u",
+              role: "user",
+              parts: [{ type: "text", text: "Find" }],
+            }]),
+          ).text();
+        await drain(runtime("agent", { search_knowledge: failing.binding }, searches(), {
+          persistRecoveryBoundary: (boundary) => {
+            if (
+              continuation === undefined && JSON.stringify(boundary.messages).includes(FAILURE)
+            ) continuation = JSON.parse(JSON.stringify(boundary.runtimeContinuation));
+            return Promise.resolve();
+          },
+        }));
+        assert(continuation !== undefined, "the run saved a continuation after the failure");
+        // A resumed process builds its tools again: a new implementation object.
+        const rebuilt: Tool = { ...failing.binding };
+        await drain(runtime("agent", { search_knowledge: rebuilt }, searches(), {
+          recoveryContinuation: continuation,
+        }));
+        return { failing: failing.counter.calls };
+      },
+    },
+    {
+      path: "standalone fork: a later step refuses a binding an earlier step saw fail",
+      expected: { failing: 1, healthy: 1 },
+      run: async () => {
+        const failing = searchBinding(true);
+        let reads = 0;
+        const readChapter: Tool = tool({
+          id: "read_chapter",
+          description: "Read a chapter",
+          inputSchema,
+          execute: () => {
+            reads++;
+            return { text: "Chapter 8" };
+          },
+        });
+        const model = scriptedModel([
+          // A failed and a successful call: the fork takes another step.
+          {
+            toolCalls: [searchCall("search-1"), {
+              id: "read-1",
+              name: "read_chapter",
+              input: searchInput,
+            }],
+          },
+          // Only a refused call: the fork stops after this step.
+          { toolCalls: [searchCall("search-2")] },
+        ] as never, { only: "stream" });
+        const fork = startAgentRuntimeFork({
+          createModelRuntimeResolver: () => () => model,
+          apiUrl: "http://localhost",
+          authToken: "<TOKEN>",
+          projectId: null,
+          model: model.modelId!,
+          maxSteps: 3,
+          prompt: "How does Father Mapple get into his pulpit?",
+          forkToolNames: ["search_knowledge", "read_chapter"],
+          runtimeTools: {
+            search_knowledge: failing.binding,
+            read_chapter: readChapter,
+          },
+          buildInstructions: () => "Answer from the book.",
+        });
+        for await (const _part of fork.fullStream) {
+          // Drain the fork so every step runs.
+        }
+        assertEquals(model.callCount, 2, "the fork ran a second step");
+        return { failing: failing.counter.calls, healthy: reads };
+      },
+    },
+  ];
+
+  for (const { path, expected, run } of cases) {
+    it(path, async () => {
+      assertEquals(await run(), expected);
+    });
+  }
 });
