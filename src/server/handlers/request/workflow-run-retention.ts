@@ -17,8 +17,9 @@ const MAX_CALLS_PER_STORE = 1000;
 /**
  * Delete finished runs older than the retention window from one store.
  *
- * Safe beside live workers and other sweepers: repair never requeues a delivery a worker still
- * holds, and a per-store lock keeps concurrent sweepers from repeating a repair page.
+ * Safe beside live workers and other sweepers: repair requeues a delivery only when it has been
+ * idle past the threshold, its run has no lock or stalled-run claim, and the run is not running
+ * or waiting. A per-store lock keeps concurrent sweepers from repeating a repair page.
  *
  * @returns Number of runs deleted.
  */

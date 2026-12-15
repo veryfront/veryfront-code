@@ -89,6 +89,8 @@ class MockRedisAdapter implements RedisAdapter {
   queueConsumerGroupMissing = false;
   queueConsumerGroupMissingAckAttempts = 0;
   scanPageSize?: number;
+  // INFO server run_id; a new value models a failover or restart to another process.
+  serverRunId = "mock-server";
   scanGate?: Promise<void>;
   onScan?: () => void;
   scanCalls: Array<{
@@ -520,8 +522,10 @@ class MockRedisAdapter implements RedisAdapter {
         const minIdleMs = Number(args[8]);
         const runBusy = this.store.has(`${args[9]}${entry.data.runId}`) ||
           this.store.has(`${args[10]}${entry.data.runId}`);
+        const runStatus = this.hashes.get(`${args[4]}${entry.data.runId}`)?.get("status");
         const abandoned = !localPending.has(entry.id) &&
-          (this.pendingIdleMs.get(entry.id) ?? 0) >= minIdleMs && !runBusy;
+          (this.pendingIdleMs.get(entry.id) ?? 0) >= minIdleMs && !runBusy &&
+          runStatus !== "running" && runStatus !== "waiting";
         if (pending && abandoned) {
           liveId = `${this.nextStreamSequence++}-0`;
           const stream = this.streams.get(key) ?? [];
@@ -606,10 +610,11 @@ class MockRedisAdapter implements RedisAdapter {
     }
 
     if (script.includes("scan-terminal-retention-run-keys")) {
-      return this.scan(Number(args[0]), {
+      const cursor = args[3] === this.serverRunId ? Number(args[0]) : 0;
+      return this.scan(cursor, {
         MATCH: args[1],
         COUNT: Number(args[2]),
-      }).then((page) => [String(page.cursor), page.keys]);
+      }).then((page) => [String(page.cursor), page.keys, this.serverRunId]);
     }
 
     if (script.includes("read-terminal-retention-fields")) {
@@ -5285,6 +5290,105 @@ describe("RedisBackend", () => {
         ),
         false,
       );
+    });
+
+    it("does not requeue an idle delivery whose run is waiting", async () => {
+      const runId = "run-retention-waiting-holder";
+      await backend.initialize();
+      await backend.createRun({ ...createTestRun(runId), status: "waiting" });
+      await backend.enqueue({ runId, workflowId: "wf-1", input: {}, createdAt: new Date(3) });
+      const held = await backend.dequeue();
+      assertExists(held);
+      mockRedis.pendingIdleMs.set(held.deliveryId!, 60 * 60 * 1000);
+
+      const sweeper = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+        streamKey: "test:stream",
+        groupName: "test:group",
+        consumerName: "retention-sweeper",
+      });
+      let batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      }
+
+      assertEquals(
+        mockRedis.streams.get("test:stream:schema-v1")?.map(({ id }) => id),
+        [held.deliveryId],
+      );
+      assertEquals(mockRedis.pendingStreamIds.has(held.deliveryId!), true);
+    });
+
+    it("restarts the run-key scan when the saved cursor came from another server", async () => {
+      const runId = "run-retention-after-failover";
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "completed",
+        completedAt: new Date(2),
+      });
+      mockRedis.sortedSets.delete("test:schema-v1:index:terminal-completed-at");
+      mockRedis.hashes.delete("test:schema-v1:index:terminal-completed-at-members");
+      // A cursor saved by the old primary points past every key on the new one.
+      mockRedis.hashes.set(
+        "test:schema-v1:index:terminal-retention-repair",
+        new Map([
+          ["runCursor", "1000"],
+          ["runCursorServer", "old-primary"],
+          ["runDone", "0"],
+        ]),
+      );
+      mockRedis.serverRunId = "new-primary";
+
+      let batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+      }
+
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+      assertEquals(mockRedis.scanCalls[0]?.cursor, 0);
+      assertEquals(
+        mockRedis.hashes.get("test:schema-v1:index:terminal-retention-repair")?.get(
+          "runCursorServer",
+        ),
+        "new-primary",
+      );
+    });
+
+    it("re-reads repair progress after taking the repair lock", async () => {
+      const progressKey = "test:schema-v1:index:terminal-retention-repair";
+      const lockKey = "test:schema-v1:index:terminal-retention-repair-lock";
+      const set = mockRedis.set.bind(mockRedis);
+      // Another process finishes the repair between this sweep's first read and its lock.
+      mockRedis.set = (key, value, options) => {
+        if (key === lockKey) {
+          mockRedis.hashes.set(
+            progressKey,
+            new Map([
+              ["runCursor", "0"],
+              ["runCursorServer", "mock-server"],
+              ["runDone", "1"],
+              ["queueHighWater", "0-0"],
+              ["queueCursor", "-"],
+              ["queueDone", "1"],
+            ]),
+          );
+        }
+        return set(key, value, options);
+      };
+
+      await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+
+      assertEquals(mockRedis.hashes.get(progressKey)?.get("runDone"), "1");
+      assertEquals(mockRedis.hashes.get(progressKey)?.get("queueDone"), "1");
+      assertEquals(
+        mockRedis.scriptCalls.some(({ script }) =>
+          script.includes("backfill-workflow-queue-message-index") ||
+          script.includes("scan-terminal-retention-run-keys")
+        ),
+        false,
+      );
+      assertEquals(mockRedis.store.has(lockKey), false);
     });
 
     it("excludes orphan retention metadata while new work is live", async () => {

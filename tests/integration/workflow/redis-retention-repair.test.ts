@@ -75,12 +75,16 @@ async function withStore(
   }
 }
 
-async function createFailedRun(backend: RedisBackend, runId: string): Promise<void> {
+async function createFailedRun(
+  backend: RedisBackend,
+  runId: string,
+  status: "failed" | "waiting" = "failed",
+): Promise<void> {
   const createdAt = new Date(Date.now() - 2 * HOUR_MS);
   await backend.createRun({
     id: runId,
     workflowId: "retention-proof",
-    status: "failed",
+    status,
     input: {},
     nodeStates: {},
     currentNodes: [],
@@ -88,7 +92,7 @@ async function createFailedRun(backend: RedisBackend, runId: string): Promise<vo
     checkpoints: [],
     pendingApprovals: [],
     createdAt,
-    completedAt: new Date(createdAt.getTime() + 1),
+    completedAt: status === "failed" ? new Date(createdAt.getTime() + 1) : undefined,
     sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
   });
 }
@@ -182,6 +186,73 @@ describe("Redis terminal-run retention repair beside live workers", () => {
       assertEquals(await pendingOwners(raw, stream, group), [
         { id: delivery.deliveryId!, consumer: "worker-long-run" },
       ]);
+    });
+  });
+
+  it({
+    name: "does not reclaim an old delivery whose run is paused in waiting",
+    ignore: !redisUrl,
+  }, async () => {
+    await withStore(async ({ open, raw, stream, group }) => {
+      // The executor releases the run lock while a run waits, but the consumer still holds it.
+      const worker = await open("worker-waiting");
+      const runId = crypto.randomUUID();
+      await createFailedRun(worker, runId, "waiting");
+      await worker.enqueue({
+        runId,
+        workflowId: "retention-proof",
+        input: {},
+        createdAt: new Date(),
+      });
+      const delivery = await worker.dequeue();
+      assertExists(delivery);
+      await ageDelivery(raw, stream, group, "worker-waiting", delivery.deliveryId!);
+
+      const maintenance = await open("retention-sweeper");
+      await drainRepair(maintenance);
+
+      assertEquals(await pendingOwners(raw, stream, group), [
+        { id: delivery.deliveryId!, consumer: "worker-waiting" },
+      ]);
+    });
+  });
+
+  it({
+    name: "restarts the run-key scan when the saved cursor came from another server",
+    ignore: !redisUrl,
+  }, async () => {
+    await withStore(async ({ open, raw, prefix }) => {
+      const sweeper = await open("retention-sweeper");
+      const runId = crypto.randomUUID();
+      await createFailedRun(sweeper, runId);
+      await raw.sendCommand(["DEL", `${prefix}schema-v1:index:terminal-completed-at`]);
+      await raw.sendCommand(["DEL", `${prefix}schema-v1:index:terminal-completed-at-members`]);
+      // A cursor from the old primary: on this server it resumes at the last bucket only.
+      await raw.sendCommand([
+        "HSET",
+        `${prefix}schema-v1:index:terminal-retention-repair`,
+        "runCursor",
+        String(2n ** 62n - 1n),
+        "runCursorServer",
+        "old-primary",
+        "runDone",
+        "0",
+      ]);
+
+      const batch = await drainRepair(sweeper);
+
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+      const info = await raw.sendCommand(["INFO", "server"]) as string;
+      const serverRunId = info.match(/run_id:(\w+)/)?.[1];
+      assertExists(serverRunId);
+      assertEquals(
+        await raw.sendCommand([
+          "HGET",
+          `${prefix}schema-v1:index:terminal-retention-repair`,
+          "runCursorServer",
+        ]),
+        serverRunId,
+      );
     });
   });
 

@@ -80,7 +80,10 @@ returning candidates. The queue cycle uses a fixed stream high-water mark, so
 current queue traffic does not keep the one-time repair open forever.
 
 Redis records repair progress in the store, so the repair runs once per store,
-not once per process, and resumes where it stopped after a restart. During
+not once per process, and resumes where it stopped after a restart. A run-key
+`SCAN` cursor is only valid on the Redis server process that issued it, so the
+run-key cycle starts again from the beginning after a failover or Redis
+restart. A process reads the progress again after it takes the repair lock. During
 repair, `hasMore` can be `true` even when one sweep examines no eligible runs.
 A per-store lock lets one process advance the repair at a time. A sweep that
 finds the lock held returns no candidates with `hasMore` set to `false`, and
@@ -92,13 +95,15 @@ when all of these hold:
 - Redis reports the delivery idle for at least 2 minutes, twice the default
   stalled-run threshold.
 - No process holds the run's lock or stalled-run claim.
+- The run is not `running` or `waiting`.
 
-A worker that executes the run through the workflow executor keeps its lock
-renewed, so the repair never requeues its delivery. A custom consumer that
-holds a delivery for more than 2 minutes without taking the run lock can have
-it requeued. A pending delivery that does not meet both conditions
-stays pending and keeps its run out of retention until the worker acknowledges
-it.
+The workflow executor holds the run lock only while it executes the run, and
+only when locking is enabled. It releases the lock while a run waits, so the
+run status, not the lock, protects a waiting run. A consumer that holds a
+delivery for more than 2 minutes, without the run lock, for a run that is
+`pending` or finished can have it requeued. A pending delivery that does not
+meet all three conditions stays pending and keeps its run out of retention
+until the worker acknowledges it.
 
 ## Verify the sweep
 

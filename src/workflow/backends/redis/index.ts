@@ -98,8 +98,8 @@ const TERMINAL_RETENTION_QUEUE_CLEANUP_LIMIT = 100;
 // Bound migration repair independently of the caller's candidate batch size.
 const TERMINAL_RETENTION_REPAIR_PAGE_LIMIT = 100;
 // Repair requeues a delivery pending on another consumer only after it has been idle for twice
-// the stalled-run threshold and its run holds no lock or stalled-run claim. A live executor
-// renews its run lock long before the stalled threshold, so live work is never requeued.
+// the stalled-run threshold, its run holds no lock or stalled-run claim, and the run is not
+// running or waiting. A run that is running or waiting may be held without its lock.
 const TERMINAL_RETENTION_REPAIR_MIN_IDLE_MS = 2 * DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS;
 // One repair page is bounded (TERMINAL_RETENTION_REPAIR_PAGE_LIMIT); the lock only has to
 // outlive one page so concurrent sweepers do not repeat it.
@@ -545,8 +545,15 @@ return redis.call(
   '${RUN_RETENTION_REVISION_FIELD}'
 )`;
 
+// A SCAN cursor only means something on the server process that issued it: each process
+// seeds its own key hash order. After a failover or restart the saved cursor would skip keys,
+// so the scan restarts from 0 whenever the server's run_id differs from the saved one.
 const SCAN_TERMINAL_RUN_KEYS_SCRIPT = `-- scan-terminal-retention-run-keys
-return redis.call('scan', ARGV[1], 'MATCH', ARGV[2], 'COUNT', ARGV[3])`;
+local server = string.match(redis.call('info', 'server'), 'run_id:(%w+)') or ''
+local cursor = ARGV[1]
+if ARGV[4] ~= server then cursor = '0' end
+local page = redis.call('scan', cursor, 'MATCH', ARGV[2], 'COUNT', ARGV[3])
+return { page[1], page[2], server }`;
 
 const LIST_TERMINAL_RETENTION_CANDIDATES_SCRIPT = `-- list-terminal-retention-candidates
 local members = redis.call('zrangebyscore', KEYS[1], '-inf', '(' .. ARGV[1], 'LIMIT', 0, ARGV[2])
@@ -655,10 +662,14 @@ end
 local localPending = {}
 for _, pendingId in ipairs(cjson.decode(ARGV[8])) do localPending[pendingId] = true end
 -- Only a delivery idle past the threshold whose run nobody locks or claims is abandoned.
+-- A running or waiting run may be held without its lock (the executor releases it while a
+-- run waits, and enableLocking: false never takes it), so its delivery is never requeued.
 local function abandoned(id, runId, idle)
-  return not localPending[id] and idle >= tonumber(ARGV[9]) and
-    redis.call('exists', ARGV[10] .. runId) == 0 and
-    redis.call('exists', ARGV[11] .. runId) == 0
+  if localPending[id] or idle < tonumber(ARGV[9]) then return false end
+  if redis.call('exists', ARGV[10] .. runId) == 1 then return false end
+  if redis.call('exists', ARGV[11] .. runId) == 1 then return false end
+  local status = redis.call('hget', ARGV[5] .. runId, 'status')
+  return status ~= 'running' and status ~= 'waiting'
 end
 if ARGV[4] == '0-0' then return { '1', '' } end
 local entries = redis.call('xrange', KEYS[1], ARGV[1], ARGV[4], 'COUNT', ARGV[2])
@@ -2825,26 +2836,28 @@ export class RedisBackend implements WorkflowBackend {
     return deleted;
   }
 
+  /** @returns The next SCAN cursor and the run_id of the server that issued it. */
   private async backfillTerminalRunIndexPage(
     client: RedisAdapter,
     cursor: string,
+    cursorServer: string,
     limit: number,
-  ): Promise<string> {
+  ): Promise<{ cursor: string; server: string }> {
     const runPrefix = `${this.storagePrefix()}run:`;
     const page = await client.eval(
       SCAN_TERMINAL_RUN_KEYS_SCRIPT,
       [],
-      [cursor, `${escapeRedisGlobLiteral(runPrefix)}*`, String(limit)],
+      [cursor, `${escapeRedisGlobLiteral(runPrefix)}*`, String(limit), cursorServer],
     );
     if (
-      !arrayIsArray(page) || page.length !== 2 || typeof page[0] !== "string" ||
-      !arrayIsArray(page[1])
+      !arrayIsArray(page) || page.length !== 3 || typeof page[0] !== "string" ||
+      !arrayIsArray(page[1]) || typeof page[2] !== "string"
     ) {
       throw ORCHESTRATION_ERROR.create({
         detail: "Redis returned an invalid terminal-run backfill page",
       });
     }
-    const [nextCursor, keys] = page;
+    const [nextCursor, keys, server] = page;
     let keyIndex = 0;
     while (keyIndex < keys.length) {
       const key = keys[keyIndex++];
@@ -2858,7 +2871,7 @@ export class RedisBackend implements WorkflowBackend {
       if (repair === null) continue;
       await this.refreshTerminalRetentionIndex(client, repair);
     }
-    return nextCursor;
+    return { cursor: nextCursor, server };
   }
 
   /** @returns The next exclusive stream cursor, or `null` once the high-water mark is reached. */
@@ -2927,32 +2940,35 @@ export class RedisBackend implements WorkflowBackend {
    * Progress lives in Redis, so the repair runs once per store across processes and restarts.
    * A per-store lock keeps concurrent sweepers from repeating the same page.
    */
-  private async performTerminalRetentionIndexRepair(
-    client: RedisAdapter,
-    limit: number,
-  ): Promise<TerminalRetentionRepairState> {
-    const progressKey = this.terminalRetentionRepairKey();
+  private async readTerminalRetentionRepairProgress(client: RedisAdapter) {
     const values = await client.eval(
       READ_TERMINAL_RETENTION_REPAIR_SCRIPT,
-      [progressKey],
-      ["runCursor", "runDone", "queueHighWater", "queueCursor", "queueDone"],
+      [this.terminalRetentionRepairKey()],
+      ["runCursor", "runCursorServer", "runDone", "queueHighWater", "queueCursor", "queueDone"],
     );
-    if (!arrayIsArray(values) || values.length !== 5) {
+    if (!arrayIsArray(values) || values.length !== 6) {
       throw ORCHESTRATION_ERROR.create({
         detail: "Redis returned invalid terminal-retention repair progress",
       });
     }
     const field = (index: number) => typeof values[index] === "string" ? values[index] : "";
-    const progress = {
+    return {
       runCursor: field(0),
-      runDone: field(1),
-      queueHighWater: field(2),
-      queueCursor: field(3),
-      queueDone: field(4),
+      runCursorServer: field(1),
+      runDone: field(2) === "1",
+      queueHighWater: field(3),
+      queueCursor: field(4),
+      queueDone: field(5) === "1",
     };
-    let runDone = progress.runDone === "1";
-    let queueDone = progress.queueDone === "1";
-    if (runDone && queueDone) return "complete";
+  }
+
+  private async performTerminalRetentionIndexRepair(
+    client: RedisAdapter,
+    limit: number,
+  ): Promise<TerminalRetentionRepairState> {
+    const progressKey = this.terminalRetentionRepairKey();
+    const unlocked = await this.readTerminalRetentionRepairProgress(client);
+    if (unlocked.runDone && unlocked.queueDone) return "complete";
 
     const lockKey = this.terminalRetentionRepairLockKey();
     const token = crypto.randomUUID();
@@ -2963,9 +2979,25 @@ export class RedisBackend implements WorkflowBackend {
     if (locked !== "OK") return "busy";
 
     try {
+      // Another process may have advanced or finished the repair before this lock was taken.
+      const progress = await this.readTerminalRetentionRepairProgress(client);
+      let runDone = progress.runDone;
+      let queueDone = progress.queueDone;
+      if (runDone && queueDone) {
+        await client.eval(RELEASE_LOCK_SCRIPT, [lockKey], [token]);
+        return "complete";
+      }
       let runCursor = progress.runCursor || "0";
+      let runCursorServer = progress.runCursorServer;
       if (!runDone) {
-        runCursor = await this.backfillTerminalRunIndexPage(client, runCursor, limit);
+        const page = await this.backfillTerminalRunIndexPage(
+          client,
+          runCursor,
+          runCursorServer,
+          limit,
+        );
+        runCursor = page.cursor;
+        runCursorServer = page.server;
         runDone = runCursor === "0";
       }
       let queueHighWater = progress.queueHighWater;
@@ -3000,6 +3032,8 @@ export class RedisBackend implements WorkflowBackend {
           token,
           "runCursor",
           runCursor,
+          "runCursorServer",
+          runCursorServer,
           "runDone",
           runDone ? "1" : "0",
           "queueHighWater",
