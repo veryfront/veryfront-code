@@ -208,6 +208,15 @@ describe("OutputFilter", () => {
       "942424242424242424242",
       // A decimal fraction.
       "0.4242424242424242",
+      // Luhn-valid numbers that are not card-shaped: an epoch-millisecond
+      // timestamp, 18 and 19 digit IDs, and a 13 digit run.
+      "1765800000009",
+      '{"createdAt":1765800000009}',
+      "131835000300000001",
+      "1318350003000000005",
+      "4222222222222",
+      // 15 digits that pass Luhn but do not start with 34 or 37.
+      "512345678901232",
     ];
 
     for (const text of intact) {
@@ -222,12 +231,10 @@ describe("OutputFilter", () => {
       ["4242 4242 4242 4242", "[CREDIT_CARD]"],
       ["4111-1111-1111-1111", "[CREDIT_CARD]"],
       ["4111 1111-11111111", "[CREDIT_CARD]"],
-      // 15 digits (4-6-5), 14 digits (4-6-4), 13 and 19 digits.
+      // 15 digits starting with 34 or 37, bare and grouped 4-6-5.
       ["378282246310005", "[CREDIT_CARD]"],
       ["3782 822463 10005", "[CREDIT_CARD]"],
-      ["3056 930902 5904", "[CREDIT_CARD]"],
-      ["4222222222222", "[CREDIT_CARD]"],
-      ["6304 0000 0000 0000 000", "[CREDIT_CARD]"],
+      ["3714-496353-98431", "[CREDIT_CARD]"],
       ["Charge 4242 4242 4242 4242, then confirm.", "Charge [CREDIT_CARD], then confirm."],
       ['{"card":"5555555555554444"}', '{"card":"[CREDIT_CARD]"}'],
       ["card: 4111-1111-1111-1111 cvc 123", "card: [CREDIT_CARD] cvc 123"],
