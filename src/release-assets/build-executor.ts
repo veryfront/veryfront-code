@@ -540,17 +540,19 @@ function matchPublishedRuntimeHelper(
 }
 
 /**
- * An absolute path or URL path: a `/` that does not continue a relative path.
- * `app/page.tsx` and `./components/Hero` are the member's own project paths
- * and stay readable; `/tmp/build-1/app/page.tsx` and `file:///srv/x` do not.
+ * A path that can leave the project: one that starts at `/`, `~/` or `../`,
+ * or follows a `host:port`. `app/page.tsx` and `./components/Hero` are the
+ * member's own project paths and stay readable; `/tmp/build-1/app/page.tsx`,
+ * `../../tmp/build-1/app/page.tsx` (compilers report paths relative to their
+ * working directory) and `file:///srv/x` do not.
  */
-const ABSOLUTE_PATH_PATTERN = /(?<![\w.@~-])\/[^\s'"`]+/g;
+const OUTSIDE_PROJECT_PATH_PATTERN = /(?:(?:\.\.\/)+|~\/|(?<=:\d+)\/|(?<![\w.@-])\/)[^\s'"`]+/g;
 
 /** Sanitize an error for state reporting (no internal paths / stack traces). */
 function sanitizeError(error: unknown): string {
   try {
     const message = error instanceof Error ? error.message : String(error);
-    return String(message).replace(ABSOLUTE_PATH_PATTERN, "<path>").slice(0, 300);
+    return String(message).replace(OUTSIDE_PROJECT_PATH_PATTERN, "<path>").slice(0, 300);
   } catch {
     return "Unknown release asset build error";
   }
@@ -903,7 +905,9 @@ function releaseLogicalPathFromMaterializedPath(
 
 /** @internal Test seams for portable release materialization rules. */
 export const releaseAssetBuildInternals = Object.freeze({
+  describeCoverageFailures,
   releaseLogicalPathFromMaterializedPath,
+  sanitizeError,
 });
 
 /**
@@ -1103,22 +1107,17 @@ async function collectServerModuleImports(
     resolveRuntimeImportAlias,
     addResolved,
   );
-  let missingProjectImports = missingSpecifiers.length;
   // Cross-project imports are resolved by the runtime's project boundary, not
   // by a single release asset. They cannot be represented in this closure, so
   // fail the route closed instead of publishing an incomplete server module.
-  missingProjectImports += parsed.crossProjectImports.length;
-  const missing = (specifier: string) => {
-    missingProjectImports++;
-    missingSpecifiers.push(specifier);
-  };
+  for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
   const resolveUnresolvedImport = (
     specifier: string,
     hasJsonTypeAttribute?: boolean,
     fromCommonJs = false,
   ) => {
     if (unusableServerImportSpecifier(specifier, hasJsonTypeAttribute)) {
-      missing(specifier);
+      missingSpecifiers.push(specifier);
       return;
     }
     const aliasResolution = resolveRuntimeImportAlias(specifier);
@@ -1126,26 +1125,26 @@ async function collectServerModuleImports(
       if (
         unresolvedServerAliasImportIsMissing(aliasResolution, hasJsonTypeAttribute, addResolved)
       ) {
-        missing(specifier);
+        missingSpecifiers.push(specifier);
       }
       return;
     }
     if (specifier.startsWith("#")) {
-      missing(specifier);
+      missingSpecifiers.push(specifier);
       return;
     }
     const normalized = normalizeProjectSpecifier(specifier, logicalPath);
     if (normalized === null) return;
     const importedPath = resolveKnownServerModulePath(normalized, knownPaths);
     if (importedPath === null) {
-      missing(specifier);
+      missingSpecifiers.push(specifier);
       return;
     }
     if (importedPath.endsWith(".json") && hasJsonTypeAttribute === false) {
-      missing(specifier);
+      missingSpecifiers.push(specifier);
       return;
     }
-    if (!addResolved(importedPath, !fromCommonJs)) missing(specifier);
+    if (!addResolved(importedPath, !fromCommonJs)) missingSpecifiers.push(specifier);
   };
 
   const unresolvedImports = new Map<string, boolean | undefined>();
@@ -1179,13 +1178,7 @@ async function collectServerModuleImports(
   for (const [specifier, hasJsonTypeAttribute] of unresolvedImports) {
     resolveUnresolvedImport(specifier, hasJsonTypeAttribute, commonJsSpecifiers.has(specifier));
   }
-  if (missingProjectImports > 0) {
-    throw new Error(
-      missingSpecifiers.length === missingProjectImports
-        ? describeMissingImports(missingSpecifiers)
-        : `Server module has ${missingProjectImports} unresolved project import(s)`,
-    );
-  }
+  if (missingSpecifiers.length > 0) throw new Error(describeMissingImports(missingSpecifiers));
   return [...imports];
 }
 
@@ -2083,6 +2076,17 @@ function summarizeCoverageFailures(
   return lines;
 }
 
+/** The failure message: at most 3 summarized lines, then how many more. */
+function describeCoverageFailures(
+  failures: readonly string[],
+  reasons: ReadonlyMap<string, string>,
+): string {
+  const lines = summarizeCoverageFailures(failures, reasons);
+  const summary = lines.slice(0, 3).map((line) => line.slice(0, 200)).join(", ");
+  const remaining = lines.length > 3 ? ` (+${lines.length - 3} more)` : "";
+  return `Release asset coverage is incomplete: ${summary}${remaining}`;
+}
+
 class IncompleteReleaseAssetBuildError extends Error {
   readonly coverageFailures: readonly string[];
 
@@ -2091,10 +2095,7 @@ class IncompleteReleaseAssetBuildError extends Error {
     reasons: ReadonlyMap<string, string> = new Map(),
   ) {
     const snapshot = Object.freeze([...coverageFailures]);
-    const lines = summarizeCoverageFailures(snapshot, reasons);
-    const summary = lines.slice(0, 3).map((line) => line.slice(0, 200)).join(", ");
-    const remaining = lines.length > 3 ? ` (+${lines.length - 3} more)` : "";
-    super(`Release asset coverage is incomplete: ${summary}${remaining}`);
+    super(describeCoverageFailures(snapshot, reasons));
     this.name = "IncompleteReleaseAssetBuildError";
     this.coverageFailures = snapshot;
   }
