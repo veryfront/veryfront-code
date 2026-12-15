@@ -50,6 +50,10 @@ You are a support assistant. Answer clearly and ask for missing details before
 acting.
 ```
 
+The YAML frontmatter configures the agent. The Markdown body after it holds the
+agent's instructions, which become its system prompt unless the frontmatter sets
+`system`.
+
 The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
 surfaces as `agents/support.ts`.
