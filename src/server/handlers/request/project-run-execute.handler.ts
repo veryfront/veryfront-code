@@ -30,7 +30,7 @@ import {
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
-import { isOptionalSchema, schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
+import { isOptionalSchema, schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import {
   captureRunSchemaValidation,
@@ -1869,7 +1869,10 @@ async function describeApprovalResponseSchemas(
       // The runtime accepts a decision without data for an optional schema;
       // a JSON Schema cannot say so, so the runtime alone checks it.
       if (isOptionalSchema(schema)) continue;
-      const jsonSchema = schemaToJsonSchema(schema);
+      // What the runtime accepts, not what it returns: the control plane must not refuse
+      // an answer the runtime would coerce, such as "12" for a coerced number.
+      const jsonSchema = schemaToInputJsonSchema(schema);
+      if (!jsonSchema) continue;
       const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
       if (bytes > MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) {
         serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {

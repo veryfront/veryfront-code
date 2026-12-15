@@ -2,7 +2,7 @@ import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { z } from "zod";
 import { createZodAdapter } from "./adapter.ts";
-import { zodToJsonSchema } from "./json-schema.ts";
+import { zodToInputJsonSchema, zodToJsonSchema } from "./json-schema.ts";
 
 describe("zodToJsonSchema", () => {
   it("converts null and unconstrained values accurately", () => {
@@ -338,5 +338,57 @@ describe("zodToJsonSchema", () => {
       RangeError,
       "maximum conversion node count",
     );
+  });
+});
+
+// veryfront-issue-inbox#5586: a schema another service checks an answer against before the runtime parses it must
+// accept every value the runtime accepts; it may be looser, never stricter.
+describe("zodToInputJsonSchema", () => {
+  it("marks a coercing value as accepting anything, with the type it coerces to", () => {
+    const schema = z.object({
+      count: z.coerce.number(),
+      name: z.coerce.string(),
+      flag: z.coerce.boolean(),
+      plain: z.number(),
+    });
+    assertEquals(zodToInputJsonSchema(schema), {
+      type: "object",
+      properties: {
+        count: { "x-veryfront-coerce": "number" },
+        name: { "x-veryfront-coerce": "string" },
+        flag: { "x-veryfront-coerce": "boolean" },
+        plain: { type: "number" },
+      },
+      required: ["count", "name", "flag", "plain"],
+    });
+    // The output schema stays as it was.
+    assertEquals(zodToJsonSchema(z.coerce.number()), { type: "number" });
+  });
+
+  it("states no constraint the runtime checks after changing the input", () => {
+    assertEquals(zodToInputJsonSchema(z.string().trim().max(3)), { type: "string" });
+    assertEquals(zodToInputJsonSchema(z.preprocess((value) => value, z.number())), {});
+    assertEquals(zodToInputJsonSchema(z.number().catch(0)), {});
+    assertEquals(zodToInputJsonSchema(z.date()), {});
+    assertEquals(zodToJsonSchema(z.date()), { type: "object" });
+  });
+
+  it("leaves out formats another validator may read differently, and an input that may be omitted", () => {
+    assertEquals(
+      zodToInputJsonSchema(z.object({ email: z.string().email(), late: z.number().catch(0) })),
+      {
+        type: "object",
+        properties: { email: { type: "string" }, late: {} },
+        required: ["email"],
+      },
+    );
+  });
+
+  it("does not cap a tuple that takes rest items", () => {
+    assertEquals(zodToInputJsonSchema(z.tuple([z.string()]).rest(z.number())), {
+      type: "array",
+      prefixItems: [{ type: "string" }],
+      minItems: 1,
+    });
   });
 });

@@ -9762,8 +9762,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     const amount = defineSchema((v) => v.object({ amount: v.number() }))();
     const optional = defineSchema((v) => v.object({ amount: v.number() }).optional())();
     const huge = defineSchema((v) => v.object({ [`k${"x".repeat(20_000)}`]: v.number() }))();
+    // The runtime accepts "12" for a coerced number; the report must not say it takes numbers only.
+    const coerced = defineSchema((v) => v.object({ units: v.coerce.number() }))();
     const schemas: Record<string, unknown> = {
       "approval-amount": amount,
+      "approval-coerced": coerced,
       "approval-optional": optional,
       "approval-huge": huge,
     };
@@ -9779,6 +9782,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             status: "waiting",
             pendingApprovals: [
               { id: "approval-amount", nodeId: "manager-approval" },
+              { id: "approval-coerced", nodeId: "coerced-approval" },
               { id: "approval-plain", nodeId: "legal-approval" },
               { id: "approval-optional", nodeId: "optional-approval" },
               { id: "approval-huge", nodeId: "huge-approval" },
@@ -9806,6 +9810,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     const payload = await result.response.json();
     assertEquals(payload.waiting.pending_approvals, [
       "manager-approval",
+      "coerced-approval",
       "legal-approval",
       "optional-approval",
       "huge-approval",
@@ -9814,6 +9819,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     const reported = payload.waiting.approval_response_schemas;
     // legal-approval declares none, so it has no entry.
     assertEquals(Object.keys(reported).sort(), [
+      "coerced-approval",
       "failing-approval",
       "huge-approval",
       "manager-approval",
@@ -9822,6 +9828,9 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(reported["manager-approval"].type, "object");
     assertEquals(reported["manager-approval"].properties.amount.type, "number");
     assertEquals(reported["manager-approval"].required, ["amount"]);
+    // The input the runtime accepts: any value, marked with the type it coerces to.
+    assertEquals(reported["coerced-approval"].properties.units, { "x-veryfront-coerce": "number" });
+    assertEquals(reported["coerced-approval"].required, ["units"]);
     // The runtime accepts no data for an optional schema; the JSON Schema cannot say so.
     assertEquals(reported["optional-approval"], null);
     assertEquals(reported["huge-approval"], null);
