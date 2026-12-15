@@ -197,8 +197,12 @@ export default function CustomLayout() {
           onSuggestionSelect={(suggestion) => chat.setInput(suggestion.prompt)}
         />
       </Chat.If>
-      <Chat.MessageList messages={chat.messages} isLoading={chat.isLoading} />
-      {chat.error && <Chat.ErrorBanner error={chat.error} onRetry={chat.reload} />}
+      <Chat.MessageList
+        messages={chat.messages}
+        isLoading={chat.isLoading}
+        error={chat.error}
+        onRetry={chat.reload}
+      />
       <Chat.Input.Root>
         <Chat.Input.Field placeholder="Ask me anything..." />
         <Chat.Input.Toolbar>

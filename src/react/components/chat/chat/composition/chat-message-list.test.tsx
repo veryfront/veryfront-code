@@ -56,6 +56,33 @@ describe("ChatMessageList", () => {
     assertStringIncludes(html, "Compose the transcript.");
   });
 
+  it("ends the transcript with a failed turn's notice, inside the column, as Studio does", () => {
+    const html = renderToString(
+      <ChatMessageList
+        messages={[message]}
+        error={new Error("The agent stopped answering.")}
+        onRetry={() => {}}
+      />,
+    );
+
+    const column = html.indexOf("max-w-[850px] mx-auto px-9 py-6");
+    const lastMessage = html.indexOf("Compose the transcript.");
+    const notice = html.indexOf("The agent stopped answering.");
+    assert(column >= 0 && lastMessage > column, "the transcript column renders the message");
+    assert(notice > lastMessage, "the notice follows the last message");
+    assert(
+      !html.slice(column, notice).includes("max-w-[850px] mx-auto px-9 pb-6"),
+      "no second column wrapper",
+    );
+    assertStringIncludes(html, 'data-alert-tone="text"');
+    assertStringIncludes(html, "Try again");
+  });
+
+  it("draws no notice without an error", () => {
+    const html = renderToString(<ChatMessageList messages={[message]} error={null} />);
+    assert(!html.includes('role="alert"'));
+  });
+
   it("lets Content children replace the default transcript anatomy", () => {
     const html = renderToString(
       <ChatMessageList messages={[message]}>

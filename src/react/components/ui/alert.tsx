@@ -28,6 +28,8 @@ const alertVariants = {
 export interface AlertProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Colour scheme. @default "default" */
   variant?: keyof typeof alertVariants;
+  /** React 19: ref is a regular prop. */
+  ref?: React.Ref<HTMLDivElement>;
 }
 
 export function Alert({

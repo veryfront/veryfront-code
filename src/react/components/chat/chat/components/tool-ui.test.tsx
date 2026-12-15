@@ -1034,6 +1034,17 @@ describe("ToolCall", () => {
 // the card, inject a slot, and restyle a part. If these fail, `ToolCall` is not
 // composable — these tests ARE the definition.
 describe("ToolCall — composability contract", () => {
+  it("draws a failed tool's badge icon in the text colour, not red, as Studio does", () => {
+    const tool: ChatDynamicToolPart = {
+      ...cardTool,
+      state: "output-error",
+      output: undefined,
+      errorText: "Missing deploy token",
+    };
+    const html = renderToString(<ToolCall tool={tool} defaultExpanded />);
+    assertStringIncludes(html, "Error");
+    assertEquals(html.includes("text-red-600"), false);
+  });
   it("replaces invoke_agent anatomy with custom children", () => {
     const html = renderToString(
       <ToolCall tool={invokeAgentTool}>

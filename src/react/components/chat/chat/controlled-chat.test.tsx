@@ -81,6 +81,36 @@ describe("ControlledChat — direct render characterization", () => {
     assertStringIncludes(html, "session blew up");
   });
 
+  it("ends the transcript with the failed turn's notice, once, as Studio does", () => {
+    const html = renderToString(
+      <ControlledChat
+        chat={fakeSession({
+          messages: [userMsg("hi")],
+          error: new Error("session blew up"),
+        })}
+      />,
+    );
+    const column = html.indexOf("max-w-[850px] mx-auto px-9 py-6");
+    const notice = html.indexOf("session blew up");
+    assert(
+      column >= 0 && notice > html.indexOf("hi", column),
+      "the notice follows the last message",
+    );
+    assert(html.indexOf("session blew up", notice + 1) === -1, "the notice renders once");
+    assert(!html.includes("px-9 pb-6"), "no second notice above the composer");
+  });
+
+  it("keeps the notice above the composer when the idle hero replaces the transcript", () => {
+    const html = renderToString(
+      <ControlledChat
+        chat={fakeSession({ messages: [], error: new Error("could not load") })}
+        emptyState={{ title: "What can I help with?" }}
+      />,
+    );
+    assertStringIncludes(html, "could not load");
+    assertStringIncludes(html, "px-9 pb-6");
+  });
+
   it("passes the model prop through to the composer", () => {
     const html = renderToString(
       <ControlledChat

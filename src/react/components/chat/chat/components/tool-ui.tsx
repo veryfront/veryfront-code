@@ -76,7 +76,7 @@ const TOOL_STATUS_CONFIG: Record<
   },
   "output-error": {
     label: "Error",
-    icon: <XCircleIcon className="size-3.5 text-red-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
   "output-denied": {
     label: "Denied",
@@ -102,7 +102,7 @@ const TOOL_STATUS_CONFIG: Record<
   },
   error: {
     label: "Error",
-    icon: <XCircleIcon className="size-3.5 text-red-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
 };
 

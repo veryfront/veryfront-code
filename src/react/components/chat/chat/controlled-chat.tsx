@@ -140,6 +140,8 @@ export function ControlledChat(
   ]);
 
   const isEmpty = messages.length === 0;
+  // The message list renders unless an empty thread shows the skeleton or the idle hero.
+  const showsTranscript = !isEmpty || (!isLoading && !initializing && !emptyState);
 
   return (
     <ChatRoot
@@ -191,6 +193,8 @@ export function ControlledChat(
           <ChatMessageList
             messages={messages}
             isLoading={isLoading}
+            error={error}
+            onRetry={reload}
             theme={theme}
             renderMessage={renderMessage}
             model={activeModel || model}
@@ -206,7 +210,14 @@ export function ControlledChat(
           />
         )}
 
-      {error && <ErrorBanner error={error} onRetry={reload} />}
+      {
+        // With no transcript to end, the notice sits above the composer instead.
+        error && !showsTranscript && (
+          <div className="w-full max-w-[850px] mx-auto px-9 pb-6">
+            <ErrorBanner error={error} onRetry={reload} />
+          </div>
+        )
+      }
 
       <ChatInput
         input={input}

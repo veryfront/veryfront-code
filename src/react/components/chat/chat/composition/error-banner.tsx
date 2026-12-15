@@ -5,7 +5,6 @@
  */
 
 import * as React from "react";
-import { cn } from "../../theme.ts";
 import { AlertTriangleIcon } from "../../../ui/icons/index.ts";
 import { Alert, AlertContent, AlertIcon } from "../../../ui/alert.tsx";
 import { Button } from "../../../ui/button.tsx";
@@ -33,32 +32,31 @@ export interface ErrorBannerProps {
 /**
  * Render error banner. Mirrors Studio's failed-turn notice: no box, a line of
  * soft text with a leading triangle, and the retry inline at the end of the
- * message as a medium-weight text button.
+ * message as a medium-weight text button. It brings no layout of its own:
+ * `ChatMessageList` draws it after the last message when given `error`.
  */
 export function ErrorBanner(
   { error, onRetry, className, icon, retryLabel = "Try again", ref }: ErrorBannerProps,
 ): React.ReactElement {
   return (
-    <div ref={ref} className={cn("w-full max-w-[850px] mx-auto px-9 pb-6", className)}>
-      <Alert variant="text" role="alert">
-        <AlertIcon>{icon ?? <AlertTriangleIcon className="size-4" />}</AlertIcon>
-        <AlertContent>
-          {error.message}
-          {onRetry && (
-            <>
-              {" "}
-              <Button
-                variant="text"
-                className="align-baseline font-medium !text-[length:inherit]"
-                onClick={onRetry}
-              >
-                {retryLabel}
-              </Button>
-            </>
-          )}
-        </AlertContent>
-      </Alert>
-    </div>
+    <Alert ref={ref} variant="text" role="alert" className={className}>
+      <AlertIcon>{icon ?? <AlertTriangleIcon className="size-4" />}</AlertIcon>
+      <AlertContent>
+        {error.message}
+        {onRetry && (
+          <>
+            {" "}
+            <Button
+              variant="text"
+              className="align-baseline font-medium !text-[length:inherit]"
+              onClick={onRetry}
+            >
+              {retryLabel}
+            </Button>
+          </>
+        )}
+      </AlertContent>
+    </Alert>
   );
 }
 ErrorBanner.displayName = "ErrorBanner";
