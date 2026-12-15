@@ -51,7 +51,7 @@ export const ESM_SH_BUILDER_VERSION = "esm-sh.2";
 /** A string as source text that is also inert inside markup or a line-based reader. */
 function sourceStringLiteral(value: string): string {
   return JSON.stringify(value).replace(
-    /[<>\/\u2028\u2029]/g,
+    /[<>/\u2028\u2029]/g,
     (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 }

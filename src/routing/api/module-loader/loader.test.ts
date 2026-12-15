@@ -1379,13 +1379,12 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         fs: {
           ...counted.fs,
           readFile(path: string) {
-            const read = counted.fs.readFile(path);
             if (refuse && basename(path) === basename(modulePath)) {
               // What reaches the caller once a bundler has rewrapped a refusal.
               const refusal = new ProjectBuildLimitError("Source analysis exceeded its budget");
               throw new Error(refusal.message);
             }
-            return read;
+            return counted.fs.readFile(path);
           },
         },
       } as RuntimeAdapter;
