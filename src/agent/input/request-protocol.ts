@@ -309,6 +309,22 @@ export const getCreateInputRequestResponseSchema = getInputRequestRestSchema;
 /** Zod schema for get get input request response. */
 export const getGetInputRequestResponseSchema = getInputRequestRestSchema;
 
+/** A recorded response in the camelCase shape `InputRequestOutput.latestResponse` carries. */
+const getInputResponseOutputSchema = defineSchema((v) =>
+  v.object({
+    id: v.string().uuid(),
+    inputRequestId: v.string().uuid(),
+    conversationId: v.string().uuid(),
+    runId: v.string().min(1),
+    actorType: v.string(),
+    actorId: v.string().nullable(),
+    unavailableActor: getUnavailableInputResponseActorSchema().optional(),
+    values: getInputResponseValuesSchema(),
+    redactedFields: v.array(v.string()).optional(),
+    createdAt: v.string(),
+  })
+);
+
 /** Zod schema for get input request output. */
 export const getInputRequestOutputSchema = defineSchema((v) =>
   v.object({
@@ -329,7 +345,7 @@ export const getInputRequestOutputSchema = defineSchema((v) =>
     submittedAt: v.string().nullable(),
     cancelledAt: v.string().nullable(),
     expiredAt: v.string().nullable(),
-    latestResponse: getInputResponseRestSchema().nullable(),
+    latestResponse: getInputResponseOutputSchema().nullable(),
   })
 );
 
@@ -508,7 +524,14 @@ export function buildInputRequestLifecycleDataEvent(input: {
   });
 }
 
-function parseCanonicalInputRequest(value: unknown, conversationId: string): InputRequestOutput {
+/**
+ * A Runs API input request row in the shape the lifecycle event carries. Without `conversationId`,
+ * the row must name its own conversation.
+ */
+export function parseCanonicalInputRequest(
+  value: unknown,
+  conversationId?: string,
+): InputRequestOutput {
   const row = value as Record<string, unknown>;
   const response = row.response as Record<string, unknown> | null;
   const actor = response?.actor as Record<string, unknown> | undefined;

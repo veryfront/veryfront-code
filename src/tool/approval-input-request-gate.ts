@@ -207,16 +207,23 @@ export function createInputRequestApprovalGate(
     }
     return undefined;
   };
-  /** Withdraws a dead call's pending approval. Best effort: finalizing the run also cancels it. */
+  /**
+   * Withdraws a dead call's pending approval and returns the cancelled request. Best effort:
+   * finalizing the run also cancels it.
+   */
   const withdraw = (inputRequestId: string) =>
     call(`/input-requests/${encodeSegment(inputRequestId)}/cancel`, {
       method: "POST",
       headers: { "Idempotency-Key": randomUUID() },
-    }).catch((cancelError) =>
-      agentLogger.warn("Could not withdraw the pending tool approval", {
-        inputRequestId,
-        error: cancelError instanceof Error ? cancelError.message : String(cancelError),
-      })
+    }).then(
+      (body) => body as InputRequestResource,
+      (cancelError) => {
+        agentLogger.warn("Could not withdraw the pending tool approval", {
+          inputRequestId,
+          error: cancelError instanceof Error ? cancelError.message : String(cancelError),
+        });
+        return undefined;
+      },
     );
   /**
    * The request an earlier attempt at this call opened, in whatever state it is now (its response
@@ -333,6 +340,34 @@ export function createInputRequestApprovalGate(
       );
     }
     const title = summary ?? `Approve ${request.toolName}`;
+    const publish = request.publishDataEvent;
+    /**
+     * Tells the asking call's stream about the request, as the form tool does for its forms, so the
+     * chat shows the call waiting for approval and then its outcome. Best effort: a stream that
+     * cannot take the event never changes the decision.
+     */
+    const announce = async (
+      action: "created" | "updated",
+      resource: InputRequestResource | undefined,
+    ) => {
+      if (!publish || !resource) return;
+      try {
+        // Deferred: the input request protocol imports the agent runtime, which imports this module.
+        const { buildInputRequestLifecycleDataEvent, parseCanonicalInputRequest } = await import(
+          "#veryfront/agent/input/request-protocol.ts"
+        );
+        await publish(buildInputRequestLifecycleDataEvent({
+          action,
+          inputRequest: parseCanonicalInputRequest(resource),
+        }));
+      } catch (error) {
+        agentLogger.warn("Could not announce the tool approval request on the call's stream", {
+          toolName: request.toolName,
+          action,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
     const open = async (): Promise<InputRequestResource> => {
       const { response, body } = await send(runRequests, {
         method: "POST",
@@ -410,6 +445,7 @@ export function createInputRequestApprovalGate(
         });
       }
     }
+    await announce("created", created);
     const id = encodeSegment(created.input_request_id);
     const expiry = created.expires_at ? dateParse(created.expires_at) : expiresAt;
     const deadline = expiry + EXPIRY_GRACE_MS;
@@ -434,9 +470,10 @@ export function createInputRequestApprovalGate(
       }
     } catch (error) {
       // A cancelled run withdraws its pending approval so no checker can approve a dead call.
-      if (signal?.aborted) await withdraw(created.input_request_id);
+      if (signal?.aborted) await announce("updated", await withdraw(created.input_request_id));
       throw error;
     }
+    await announce("updated", current);
     return toDecision(current);
   };
 }
