@@ -73,17 +73,17 @@ Redis stores a completion-time index and reads at most `limit + 1` candidate
 records per sweep without hydrating run input, output, or context. Completion
 times use numeric Redis scores, so ordering stays chronological for every valid
 JavaScript `Date`. One deletion script cleans at most 100 indexed stream
-messages for a run, then defers final deletion if more remain. Each call
-requests one run-key `SCAN` page with `COUNT 100` and reads at most 100 queue
-entries during repair. Redis completes both repair cycles before
+messages for a run, then defers final deletion if more remain. During repair,
+each call reads one page of about 100 run ids from the store's own run set with
+`SSCAN`, so repair cost follows the store's run count rather than the size of
+the database, and reads at most 100 queue entries. Redis completes both repair cycles before
 returning candidates. The queue cycle uses a fixed stream high-water mark, so
 current queue traffic does not keep the one-time repair open forever.
 
 Redis records repair progress in the store, so the repair runs once per store,
-not once per process, and resumes where it stopped after a restart. A run-key
-`SCAN` cursor is only valid on the Redis server process that issued it, so the
-run-key cycle starts again from the beginning after a failover or Redis
-restart. A process reads the progress again after it takes the repair lock. During
+not once per process, and resumes where it stopped after a restart. An `SSCAN`
+cursor is only valid on the Redis server process that issued it, so the run
+cycle starts again from the beginning after a failover or Redis restart. A process reads the progress again after it takes the repair lock. During
 repair, `hasMore` can be `true` even when one sweep examines no eligible runs.
 A per-store lock lets one process advance the repair at a time. A sweep that
 finds the lock held returns no candidates with `hasMore` set to `false`, and
@@ -91,7 +91,7 @@ the next scheduled sweep continues.
 
 After the repair, every sweep also checks one page of pending Redis deliveries,
 so a delivery that was still fresh during the repair is freed once its consumer
-stops for good. The repair and these checks requeue a pending Redis delivery
+stops for good. This check uses only commands available since Redis 5. The repair and these checks requeue a pending Redis delivery
 owned by another consumer only when all of these hold:
 
 - Redis reports the delivery idle for at least 2 minutes, twice the default

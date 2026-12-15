@@ -5,10 +5,11 @@ import { MemoryBackend } from "#veryfront/workflow";
 import type { WorkflowRun, WorkflowStatus } from "#veryfront/workflow/types.ts";
 import {
   reapExpiredWorkflowRuns,
-  startWorkflowRetentionSweeper,
-  stopWorkflowRetentionSweepers,
   sweepExpiredWorkflowRuns,
+  sweepExpiredWorkflowRunsWhenDue,
+  WORKFLOW_RETENTION_SWEEP_INTERVAL_MS,
   WORKFLOW_RUN_RETENTION_MS,
+  type WorkflowRetentionStores,
 } from "./workflow-run-retention.ts";
 
 const NOW = Date.UTC(2026, 11, 15);
@@ -126,27 +127,71 @@ describe("sweepExpiredWorkflowRuns", () => {
   });
 });
 
-describe("startWorkflowRetentionSweeper", () => {
-  it("starts one sweeper per Redis URL and store prefix", () => {
-    try {
-      assertEquals(
-        startWorkflowRetentionSweeper("redis://host.invalid", "vf:workflow:project:"),
-        true,
-      );
-      assertEquals(
-        startWorkflowRetentionSweeper("redis://host.invalid", "vf:workflow:project:"),
-        false,
-      );
-      assertEquals(
-        startWorkflowRetentionSweeper("redis://project.invalid", "vf:workflow:project:p:"),
-        true,
-      );
-      assertEquals(
-        startWorkflowRetentionSweeper("redis://project.invalid", "vf:workflow:project:p:"),
-        false,
-      );
-    } finally {
-      stopWorkflowRetentionSweepers();
-    }
+describe("sweepExpiredWorkflowRunsWhenDue", () => {
+  function countingStores(): WorkflowRetentionStores & { sweeps: number } {
+    const stores = {
+      sweeps: 0,
+      listPrefixes: () => {
+        stores.sweeps++;
+        return Promise.resolve([]);
+      },
+      open: () => new MemoryBackend(),
+    };
+    return stores;
+  }
+
+  it("sweeps a scope at most once per interval and keeps no timer", async () => {
+    const scope = `vf:workflow:project:${crypto.randomUUID()}:`;
+    const stores = countingStores();
+
+    assertEquals(await sweepExpiredWorkflowRunsWhenDue(scope, stores, NOW), {
+      stores: 0,
+      deleted: 0,
+    });
+    assertEquals(sweepExpiredWorkflowRunsWhenDue(scope, stores, NOW + 1), null);
+    assertEquals(
+      sweepExpiredWorkflowRunsWhenDue(
+        scope,
+        stores,
+        NOW + WORKFLOW_RETENTION_SWEEP_INTERVAL_MS - 1,
+      ),
+      null,
+    );
+    await sweepExpiredWorkflowRunsWhenDue(
+      scope,
+      stores,
+      NOW + WORKFLOW_RETENTION_SWEEP_INTERVAL_MS,
+    );
+
+    assertEquals(stores.sweeps, 2);
+  });
+
+  it("sweeps each scope on its own schedule", async () => {
+    const first = countingStores();
+    const second = countingStores();
+
+    await sweepExpiredWorkflowRunsWhenDue(`a:${crypto.randomUUID()}:`, first, NOW);
+    await sweepExpiredWorkflowRunsWhenDue(`b:${crypto.randomUUID()}:`, second, NOW);
+
+    assertEquals([first.sweeps, second.sweeps], [1, 1]);
+  });
+
+  it("does not start a second sweep while one is still running", async () => {
+    const scope = `vf:workflow:project:${crypto.randomUUID()}:`;
+    let finish!: (prefixes: string[]) => void;
+    const slow: WorkflowRetentionStores = {
+      listPrefixes: () => new Promise((resolve) => finish = resolve),
+      open: () => new MemoryBackend(),
+    };
+
+    const running = sweepExpiredWorkflowRunsWhenDue(scope, slow, NOW);
+    const later = NOW + 2 * WORKFLOW_RETENTION_SWEEP_INTERVAL_MS;
+    assertEquals(sweepExpiredWorkflowRunsWhenDue(scope, countingStores(), later), null);
+    finish([]);
+    await running;
+
+    const stores = countingStores();
+    await sweepExpiredWorkflowRunsWhenDue(scope, stores, later);
+    assertEquals(stores.sweeps, 1);
   });
 });

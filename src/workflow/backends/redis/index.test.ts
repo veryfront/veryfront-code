@@ -96,6 +96,8 @@ class MockRedisAdapter implements RedisAdapter {
   scanCalls: Array<{
     cursor: number;
     options?: { MATCH?: string; COUNT?: number };
+    /** Set key of an SSCAN; absent for a keyspace SCAN. */
+    key?: string;
   }> = [];
 
   private applyRunPatchField(
@@ -609,12 +611,10 @@ class MockRedisAdapter implements RedisAdapter {
       );
     }
 
-    if (script.includes("scan-terminal-retention-run-keys")) {
-      const cursor = args[3] === this.serverRunId ? Number(args[0]) : 0;
-      return this.scan(cursor, {
-        MATCH: args[1],
-        COUNT: Number(args[2]),
-      }).then((page) => [String(page.cursor), page.keys, this.serverRunId]);
+    if (script.includes("scan-terminal-retention-run-ids")) {
+      const cursor = args[2] === this.serverRunId ? Number(args[0]) : 0;
+      return this.sscan(key, cursor, Number(args[1]))
+        .then((page) => [String(page.cursor), page.members, this.serverRunId]);
     }
 
     if (script.includes("read-terminal-retention-fields")) {
@@ -1563,6 +1563,20 @@ class MockRedisAdapter implements RedisAdapter {
     const pageSize = Math.max(1, this.scanPageSize ?? options?.COUNT ?? keys.length);
     const nextCursor = cursor + pageSize < keys.length ? cursor + pageSize : 0;
     return { cursor: nextCursor, keys: keys.slice(cursor, cursor + pageSize) };
+  }
+
+  async sscan(
+    key: string,
+    cursor: number,
+    count: number,
+  ): Promise<{ cursor: number; members: string[] }> {
+    this.scanCalls.push({ cursor, options: { COUNT: count }, key });
+    this.onScan?.();
+    await this.scanGate;
+    const members = [...(this.sets.get(key) ?? [])].sort();
+    const pageSize = Math.max(1, this.scanPageSize ?? count);
+    const nextCursor = cursor + pageSize < members.length ? cursor + pageSize : 0;
+    return { cursor: nextCursor, members: members.slice(cursor, cursor + pageSize) };
   }
 
   quit(): Promise<void> {
@@ -6169,29 +6183,34 @@ describe("RedisBackend", () => {
       assertEquals(mockRedis.scanCalls.length, scanCount);
     });
 
-    it("escapes configured Redis glob characters during run repair", async () => {
-      const prefix = "tenant[1]?*\\:";
+    it("repairs from the store's run index without scanning the keyspace", async () => {
       const writer = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
-        prefix,
+        prefix: "other-store:",
       });
-      await writer.createRun({
-        ...createTestRun("retention-glob-prefix"),
+      await writer.createRun(createTestRun("retention-other-store"));
+      await backend.createRun({
+        ...createTestRun("retention-own-store"),
         status: "completed",
         completedAt: new Date(2),
       });
       mockRedis.sortedSets.clear();
-      mockRedis.hashes.delete(`${prefix}schema-v1:index:terminal-completed-at-members`);
+      mockRedis.hashes.delete("test:schema-v1:index:terminal-completed-at-members");
       const reader = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
-        prefix,
+        prefix: "test:",
       });
 
-      await reader.listTerminalRunRetentionCandidates(new Date(10), 1);
+      let batch = await reader.listTerminalRunRetentionCandidates(new Date(10), 1);
+      for (let page = 0; page < 10 && batch.candidates.length === 0; page++) {
+        batch = await reader.listTerminalRunRetentionCandidates(new Date(10), 1);
+      }
 
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), ["retention-own-store"]);
+      assertEquals(mockRedis.scanCalls.length > 0, true);
       assertEquals(
-        mockRedis.scanCalls.at(-1)?.options?.MATCH,
-        String.raw`tenant\[1\]\?\*\\:schema-v1:run:*`,
+        mockRedis.scanCalls.every((call) => call.key === "test:schema-v1:index:runs"),
+        true,
       );
     });
 

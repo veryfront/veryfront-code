@@ -545,14 +545,17 @@ return redis.call(
   '${RUN_RETENTION_REVISION_FIELD}'
 )`;
 
-// A SCAN cursor only means something on the server process that issued it: each process
-// seeds its own key hash order. After a failover or restart the saved cursor would skip keys,
+// Repair walks the store's own set of run ids, so its cost follows the store's run count,
+// not the size of the whole database. A SSCAN cursor only means something on the server
+// process that issued it: after a failover or restart the saved cursor could skip members,
 // so the scan restarts from 0 whenever the server's run_id differs from the saved one.
-const SCAN_TERMINAL_RUN_KEYS_SCRIPT = `-- scan-terminal-retention-run-keys
+//
+// KEYS[1] = run id set; ARGV[1] = cursor, ARGV[2] = count, ARGV[3] = server of the cursor
+const SCAN_TERMINAL_RUN_IDS_SCRIPT = `-- scan-terminal-retention-run-ids
 local server = string.match(redis.call('info', 'server'), 'run_id:(%w+)') or ''
 local cursor = ARGV[1]
-if ARGV[4] ~= server then cursor = '0' end
-local page = redis.call('scan', cursor, 'MATCH', ARGV[2], 'COUNT', ARGV[3])
+if ARGV[3] ~= server then cursor = '0' end
+local page = redis.call('sscan', KEYS[1], cursor, 'COUNT', ARGV[2])
 return { page[1], page[2], server }`;
 
 const LIST_TERMINAL_RETENTION_CANDIDATES_SCRIPT = `-- list-terminal-retention-candidates
@@ -730,6 +733,8 @@ return { complete, lastId }`;
  * Requeue one page of abandoned pending deliveries. Runs on every sweep after repair, so a
  * delivery that was still fresh during repair is freed once its consumer stops for good.
  * The page cursor is kept in the repair progress hash and wraps to the start after the end.
+ * Uses only the Redis 5 form of XPENDING (no IDLE filter, no exclusive range start), so the
+ * check also runs on servers older than 6.2; the idle threshold is applied per entry.
  *
  * KEYS[1] = stream, KEYS[2] = repair progress hash
  * ARGV[1] = group, ARGV[2] = min idle ms, ARGV[3] = page size,
@@ -739,8 +744,13 @@ return { complete, lastId }`;
 const REQUEUE_ABANDONED_DELIVERIES_SCRIPT = `-- requeue-abandoned-workflow-deliveries
 ${ABANDONED_DELIVERY_LUA}
 local cursor = redis.call('hget', KEYS[2], 'pendingCursor') or '-'
-local pending = redis.pcall('xpending', KEYS[1], ARGV[1], 'IDLE', ARGV[2], cursor, '+', ARGV[3])
-if type(pending) ~= 'table' or pending.err then return 0 end
+local pending = redis.pcall('xpending', KEYS[1], ARGV[1], cursor, '+', ARGV[3])
+if type(pending) ~= 'table' then return 0 end
+if pending.err then
+  -- No stream or group yet means nothing is pending; any other error must surface.
+  if string.find(pending.err, 'NOGROUP', 1, true) then return 0 end
+  return redis.error_reply(pending.err)
+end
 local localPending = {}
 for _, pendingId in ipairs(cjson.decode(ARGV[9])) do localPending[pendingId] = true end
 local requeued = 0
@@ -764,7 +774,8 @@ end
 if #pending < tonumber(ARGV[3]) then
   redis.call('hdel', KEYS[2], 'pendingCursor')
 else
-  redis.call('hset', KEYS[2], 'pendingCursor', '(' .. pending[#pending][1])
+  local lastTime, lastSequence = string.match(pending[#pending][1], '^(%d+)%-(%d+)$')
+  redis.call('hset', KEYS[2], 'pendingCursor', lastTime .. '-' .. (tonumber(lastSequence) + 1))
 end
 return requeued`;
 
@@ -969,19 +980,6 @@ function parseTerminalRunRetentionIndexRepair(
     canonicalCompletedAt: serializeDateInstant(parsedCompletedAt),
     completedAtMs: String(completedTimestamp),
   };
-}
-
-function escapeRedisGlobLiteral(value: string): string {
-  let escaped = "";
-  for (let index = 0; index < value.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
-    const character = value[index]!;
-    if (
-      character === "\\" || character === "*" || character === "?" ||
-      character === "[" || character === "]"
-    ) escaped += "\\";
-    escaped += character;
-  }
-  return escaped;
 }
 
 function findPendingMessageIndex(
@@ -2893,18 +2891,17 @@ export class RedisBackend implements WorkflowBackend {
     return deleted;
   }
 
-  /** @returns The next SCAN cursor and the run_id of the server that issued it. */
+  /** @returns The next SSCAN cursor and the run_id of the server that issued it. */
   private async backfillTerminalRunIndexPage(
     client: RedisAdapter,
     cursor: string,
     cursorServer: string,
     limit: number,
   ): Promise<{ cursor: string; server: string }> {
-    const runPrefix = `${this.storagePrefix()}run:`;
     const page = await client.eval(
-      SCAN_TERMINAL_RUN_KEYS_SCRIPT,
-      [],
-      [cursor, `${escapeRedisGlobLiteral(runPrefix)}*`, String(limit), cursorServer],
+      SCAN_TERMINAL_RUN_IDS_SCRIPT,
+      [this.allRunsIndexKey()],
+      [cursor, String(limit), cursorServer],
     );
     if (
       !arrayIsArray(page) || page.length !== 3 || typeof page[0] !== "string" ||
@@ -2914,14 +2911,14 @@ export class RedisBackend implements WorkflowBackend {
         detail: "Redis returned an invalid terminal-run backfill page",
       });
     }
-    const [nextCursor, keys, server] = page;
-    let keyIndex = 0;
-    while (keyIndex < keys.length) {
-      const key = keys[keyIndex++];
-      if (typeof key !== "string") continue;
+    const [nextCursor, runIds, server] = page;
+    let runIndex = 0;
+    while (runIndex < runIds.length) {
+      const runId = runIds[runIndex++];
+      if (typeof runId !== "string") continue;
       const values = await client.eval(
         READ_TERMINAL_RETENTION_FIELDS_SCRIPT,
-        [key],
+        [this.runKey(runId)],
         [],
       );
       const repair = parseTerminalRunRetentionIndexRepair(values);

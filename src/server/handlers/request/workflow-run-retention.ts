@@ -1,4 +1,3 @@
-import { unrefTimer } from "#veryfront/compat/process.ts";
 import { serverLogger } from "#veryfront/utils";
 import { reapTerminalRuns, RedisBackend, type WorkflowBackend } from "#veryfront/workflow";
 
@@ -106,45 +105,35 @@ export function redisWorkflowRetentionStores(
   };
 }
 
-const sweeperTimers = new Map<string, ReturnType<typeof setInterval>[]>();
+const sweepStartedAt = new Map<string, number>();
+const sweepsInFlight = new Set<string>();
 
 /**
- * Start the hourly sweep once per Redis URL and store prefix; the first sweep runs right away.
+ * Sweep the stores under `scope` unless this process started a sweep of it in the last interval.
  *
- * Each workflow Redis URL gets its own sweeper, so stores on a project's own Redis are swept
- * with that project's credential and only within `within`.
+ * Called whenever a workflow client opens a store, so only Redis servers in current use are
+ * swept. Nothing outlives a sweep but its start time, so a project's credential is not kept
+ * and a rotated credential is never retried. Start times older than the interval are dropped.
  *
- * @returns Whether a new sweeper was started.
+ * @returns The sweep, or `null` when the scope is not due.
  */
-export function startWorkflowRetentionSweeper(url: string, within: string): boolean {
-  const key = `${within}\n${url}`;
-  if (sweeperTimers.has(key)) return false;
-  const stores = redisWorkflowRetentionStores(url, within);
-  let running = false;
-  const sweep = async () => {
-    if (running) return;
-    running = true;
-    try {
-      const result = await sweepExpiredWorkflowRuns(stores, Date.now());
-      if (result.deleted > 0) {
-        serverLogger.info("[workflow-run-retention] Deleted expired workflow runs", result);
-      }
-    } finally {
-      running = false;
+export function sweepExpiredWorkflowRunsWhenDue(
+  scope: string,
+  stores: WorkflowRetentionStores,
+  nowMs: number,
+): Promise<{ stores: number; deleted: number }> | null {
+  for (const [key, startedAt] of sweepStartedAt) {
+    if (nowMs - startedAt >= WORKFLOW_RETENTION_SWEEP_INTERVAL_MS && !sweepsInFlight.has(key)) {
+      sweepStartedAt.delete(key);
     }
-  };
-  const first = setTimeout(sweep, 0);
-  const hourly = setInterval(sweep, WORKFLOW_RETENTION_SWEEP_INTERVAL_MS);
-  unrefTimer(first);
-  unrefTimer(hourly);
-  sweeperTimers.set(key, [first, hourly]);
-  return true;
-}
-
-/** Stop every sweeper this process started. */
-export function stopWorkflowRetentionSweepers(): void {
-  for (const timers of sweeperTimers.values()) {
-    for (const timer of timers) clearInterval(timer);
   }
-  sweeperTimers.clear();
+  if (sweepStartedAt.has(scope)) return null;
+  sweepStartedAt.set(scope, nowMs);
+  sweepsInFlight.add(scope);
+  return sweepExpiredWorkflowRuns(stores, nowMs).then((result) => {
+    if (result.deleted > 0) {
+      serverLogger.info("[workflow-run-retention] Deleted expired workflow runs", result);
+    }
+    return result;
+  }).finally(() => sweepsInFlight.delete(scope));
 }
