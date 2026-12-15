@@ -68,6 +68,14 @@ function permissionList(flag: string, scope: readonly string[] | boolean): strin
   return scope.length === 0 ? [] : [`--allow-${flag}=${scope.join(",")}`];
 }
 
+function widenScope(
+  scope: readonly string[] | boolean,
+  extra: readonly string[],
+): readonly string[] | true {
+  if (scope === true) return true;
+  return scope === false ? extra : [...scope, ...extra];
+}
+
 /** The runner's own Deno flags: the worker's scope plus the control socket. */
 function sourceRunnerCommand(
   permissions: Readonly<ProjectRunnerPermissions>,
@@ -75,11 +83,10 @@ function sourceRunnerCommand(
 ): string[] {
   // Run from source, the runner loads the worker script and what it imports
   // from the framework checkout. The worker inside it is not given that scope.
-  const read = permissions.read === true ? true : [
-    ...(permissions.read === false ? [] : permissions.read),
+  const read = widenScope(permissions.read, [
     getFrameworkRootFromMeta(import.meta.url),
     socketPath,
-  ];
+  ]);
   return [
     Deno.execPath(),
     "run",
@@ -87,12 +94,7 @@ function sourceRunnerCommand(
     "--unstable-worker-options",
     ...permissionList("read", read),
     ...permissionList("write", [socketPath]),
-    ...permissionList(
-      "net",
-      permissions.net === true
-        ? true
-        : [...(permissions.net === false ? [] : permissions.net), `unix:${socketPath}`],
-    ),
+    ...permissionList("net", widenScope(permissions.net, [`unix:${socketPath}`])),
     import.meta.resolve("./project-runner-main.ts"),
   ];
 }
@@ -144,6 +146,18 @@ export class ProjectRunnerProcess {
   private writes: Promise<void> = Promise.resolve();
   private started = false;
   private ended = false;
+  private readonly exit = Promise.withResolvers<void>();
+  private spawned = false;
+  private cleanup: Promise<void> = Promise.resolve();
+
+  /**
+   * Settles once the runner process has exited and its socket directory is
+   * gone, or at once if no process was started. Never rejects.
+   */
+  get closed(): Promise<void> {
+    const exited = this.spawned ? this.exit.promise : Promise.resolve();
+    return exited.then(() => this.cleanup);
+  }
 
   constructor(options: ProjectRunnerProcessOptions) {
     this.permissions = options.permissions;
@@ -210,9 +224,11 @@ export class ProjectRunnerProcess {
       env: runnerEnvironment(),
     }).spawn();
     this.child = child;
+    this.spawned = true;
     // A runner must not keep the host alive once the host has nothing else to do.
     child.unref();
     void child.status.then((status) => {
+      this.exit.resolve();
       if (!this.ended) this.fail(`Project runner exited with code ${status.code}`);
     });
 
@@ -300,7 +316,7 @@ export class ProjectRunnerProcess {
     const directory = this.socketDirectory;
     this.socketDirectory = null;
     if (directory) {
-      void Deno.remove(directory, { recursive: true }).catch((error) => {
+      this.cleanup = Deno.remove(directory, { recursive: true }).catch((error) => {
         logger.debug("Project runner socket directory was not removed", { error });
       });
     }
@@ -309,6 +325,9 @@ export class ProjectRunnerProcess {
   private release(): void {
     try {
       this.child?.kill("SIGKILL");
+      // A killed runner exits at once. Holding the host until it has lets
+      // `closed` settle during shutdown.
+      this.child?.ref();
     } catch {
       // The process has already exited.
     }

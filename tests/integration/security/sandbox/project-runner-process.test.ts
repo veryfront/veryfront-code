@@ -12,7 +12,7 @@ import type {
 
 function runnerIt(name: string, fn: () => void | Promise<void>): void {
   // Runner processes are started with the Deno executable.
-  bddIt(name, { ignore: !isDeno, sanitizeOps: false, sanitizeResources: false }, fn);
+  bddIt(name, { ignore: !isDeno }, fn);
 }
 
 async function sha256(source: string): Promise<string> {
@@ -75,7 +75,7 @@ describe("project runner process", () => {
       assertEquals(body.text, "hello runner");
       assert(Number.isInteger(body.pid) && body.pid !== Deno.pid);
     } finally {
-      worker.terminate();
+      await worker.shutdown();
     }
   });
 
@@ -94,7 +94,7 @@ describe("project runner process", () => {
       await assertRejects(() => pending, Error, "Worker crashed");
       assertEquals(worker.status, "crashed");
     } finally {
-      worker.terminate();
+      await worker.shutdown();
     }
   });
 
@@ -116,6 +116,7 @@ describe("project runner process", () => {
       assertEquals(runner.failureReason, "Project runner failed: did not connect in time");
     } finally {
       runner.terminate();
+      await runner.closed;
       channel.port1.close();
     }
   });
@@ -142,6 +143,7 @@ describe("project runner process", () => {
       assertEquals(runner.failureReason, "Project runner failed: did not connect in time");
     } finally {
       runner.terminate();
+      await runner.closed;
       channel.port1.close();
     }
   });
@@ -178,6 +180,7 @@ describe("project runner process", () => {
       assertEquals(delivered, false);
     } finally {
       runner.terminate();
+      await runner.closed;
       channel.port1.close();
     }
   });

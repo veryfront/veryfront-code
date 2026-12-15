@@ -1183,18 +1183,20 @@ export class ProjectWorker {
     }
     if (hadActiveWork) this.notifyIdleListeners();
 
+    // A runner process has ended only once the process itself has exited.
+    const runnerClosed = worker instanceof ProjectRunnerProcess ? worker.closed : Promise.resolve();
     if (!egressBroker) {
-      completion.resolve();
+      void runnerClosed.then(() => completion.resolve());
       return completion.promise;
     }
 
     void egressBroker.closed.then(
-      () => completion.resolve(),
+      () => runnerClosed,
       (error) => {
         logger.debug("Worker egress broker shutdown failed", { error });
-        completion.resolve();
+        return runnerClosed;
       },
-    );
+    ).then(() => completion.resolve());
     return completion.promise;
   }
 
