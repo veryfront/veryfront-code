@@ -6,6 +6,15 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: remote MCP tools whose annotations carry a title
+
+A remote MCP server may send a `title` inside a tool's `annotations`, as the
+MCP specification allows. Veryfront rejected the server's whole tool list for
+it, so an agent run with `veryfront dev` or `veryfront workflow run` could not
+call any Veryfront integration tool. The title is now accepted and annotation
+keys Veryfront does not know are ignored. A tool whose hints have the wrong
+type is left out of the list, and the server's other tools stay available.
+
 ### Fixed: isolated API routes serve agents by id
 
 With `WORKER_ISOLATION_API=1`, a route such as `createAgUiHandler("assistant")`

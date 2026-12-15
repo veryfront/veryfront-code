@@ -297,12 +297,15 @@ export type WorkerEgressStartTls = (
 export type WorkerEgressCreateHttpClient = (
   options: Deno.CreateHttpClientOptions | (Deno.CreateHttpClientOptions & Deno.TlsCertifiedKeyPem),
 ) => Deno.HttpClient;
+/** Reads a process environment variable; undefined when unset or unreadable. */
+export type WorkerEgressReadEnv = (key: string) => string | undefined;
 
 export interface PinnedEgressRuntime {
   connect: WorkerEgressTcpConnect;
   listen: WorkerEgressTcpListen;
   startTls: WorkerEgressStartTls;
   createHttpClient: WorkerEgressCreateHttpClient;
+  readEnv: WorkerEgressReadEnv;
 }
 
 const guardInstalled = Symbol.for("veryfront.workerEgressGuardInstalled");
@@ -639,12 +642,131 @@ function getPinnedEgressRuntime(
   const createHttpClient = override?.createHttpClient ??
     deno?.createHttpClient?.bind(deno) as WorkerEgressCreateHttpClient | undefined;
 
+  const envGet = deno?.env?.get?.bind(deno.env);
+  const readEnv = override?.readEnv ?? ((key: string) => {
+    try {
+      return envGet?.(key);
+    } catch {
+      // Without env permission the value cannot be checked here; the pinned
+      // tunnel's receipt check still rejects a response that skipped it.
+      return undefined;
+    }
+  });
+
   if (!connect || !listen || !startTls || !createHttpClient) {
     throw new WorkerEgressBlockedError(
       "Worker network egress blocked: a DNS-pinned transport is unavailable",
     );
   }
-  return { connect, listen, startTls, createHttpClient };
+  return { connect, listen, startTls, createHttpClient, readEnv };
+}
+
+const NO_PROXY_ENV_KEYS = ["NO_PROXY", "no_proxy"] as const;
+
+function ipPrefixMatches(
+  address: readonly number[],
+  network: readonly number[],
+  prefixLength: number,
+  bitsPerPart: number,
+): boolean {
+  let remaining = prefixLength;
+  for (let index = 0; index < address.length && remaining > 0; index++) {
+    const bits = Math.min(bitsPerPart, remaining);
+    const shift = bitsPerPart - bits;
+    if ((address[index]! >> shift) !== (network[index]! >> shift)) return false;
+    remaining -= bits;
+  }
+  return true;
+}
+
+/**
+ * Whether one NO_PROXY list would send a request for `hostname` around an
+ * HttpClient's own proxy. It follows Deno's rules (exact or dot-suffix domain,
+ * IP address, CIDR, `*`) but matches wider on purpose: it ignores case and
+ * lets `*` cover IP literals, which Deno does not.
+ */
+function noProxyListCovers(hostname: string, noProxy: string): boolean {
+  const host = parseNoProxyHost(hostname);
+  const entries = noProxy.split(",");
+  for (let index = 0; index < entries.length; index++) {
+    if (noProxyEntryCovers(host, privateTextToLowerCase(privateTextTrim(entries[index]!)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface NoProxyHost {
+  name: string;
+  ipv4: number[] | null;
+  ipv6: number[] | null;
+}
+
+function parseNoProxyHost(hostname: string): NoProxyHost {
+  let name = privateTextToLowerCase(stripIpv6Brackets(privateTextTrim(hostname)));
+  if (IntrinsicReflectApply(StringEndsWith, name, ["."])) name = privateTextSlice(name, 0, -1);
+  const ipv4 = parseIpv4(name);
+  return { name, ipv4, ipv6: ipv4 ? null : parseIpv6(name) };
+}
+
+/** Whether one normalized (trimmed, lower-case) NO_PROXY entry covers the host. */
+function noProxyEntryCovers(host: NoProxyHost, entry: string): boolean {
+  if (entry === "") return false;
+  if (entry === "*") return true;
+
+  const slash = entry.indexOf("/");
+  const addressText = stripIpv6Brackets(slash === -1 ? entry : entry.slice(0, slash));
+  const entryIpv4 = parseIpv4(addressText);
+  if (entryIpv4) {
+    return host.ipv4 !== null && ipEntryCovers(host.ipv4, entryIpv4, entry, slash, 32, 8);
+  }
+  const entryIpv6 = parseIpv6(addressText);
+  if (entryIpv6) {
+    return host.ipv6 !== null && ipEntryCovers(host.ipv6, entryIpv6, entry, slash, 128, 16);
+  }
+
+  const domain = IntrinsicReflectApply(StringStartsWith, entry, ["."])
+    ? privateTextSlice(entry, 1)
+    : entry;
+  if (domain === "") return false;
+  return host.name === domain ||
+    IntrinsicReflectApply(StringEndsWith, host.name, [`.${domain}`]);
+}
+
+/** Whether an IP or CIDR entry covers the host address; a malformed prefix covers nothing. */
+function ipEntryCovers(
+  address: readonly number[],
+  network: readonly number[],
+  entry: string,
+  slash: number,
+  maxPrefix: number,
+  bitsPerPart: number,
+): boolean {
+  const prefixText = slash === -1 ? String(maxPrefix) : entry.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return false;
+  const prefixLength = Number(prefixText);
+  if (prefixLength > maxPrefix) return false;
+  return ipPrefixMatches(address, network, prefixLength, bitsPerPart);
+}
+
+/**
+ * Deno applies NO_PROXY to every HttpClient, even one created with its own
+ * proxy. A matching entry would send the request straight to the target, past
+ * the egress proxy's resolver, internal-address block and address pinning.
+ * Refuse before anything is sent. The env is read at send time because it is
+ * process-wide and can change after the guard starts.
+ */
+function assertProxyRoutingNotBypassed(hostname: string, runtime: PinnedEgressRuntime): void {
+  for (let index = 0; index < NO_PROXY_ENV_KEYS.length; index++) {
+    const value = runtime.readEnv(NO_PROXY_ENV_KEYS[index]!);
+    if (value && noProxyListCovers(hostname, value)) {
+      throw new WorkerEgressBlockedError(
+        `Worker network egress blocked: ${
+          NO_PROXY_ENV_KEYS[index]
+        } would route this request around the egress proxy`,
+      );
+    }
+  }
 }
 
 function safeClose(connection: { close(): void }): void {
@@ -987,6 +1109,8 @@ async function connectFirstAddress(
 
 interface PinnedSocksTunnel {
   client: Deno.HttpClient;
+  /** Whether the client's request reached the tunnel and claimed it. */
+  wasClaimed(): boolean;
   abort(): void;
   closeListener(): void;
   closed: Promise<void>;
@@ -1137,7 +1261,7 @@ function startPinnedSocksTunnel(
     throw error;
   }
 
-  return { client, abort, closeListener, closed };
+  return { client, wasClaimed: () => claimed, abort, closeListener, closed };
 }
 
 export interface WorkerEgressSocksProxy {
@@ -1435,6 +1559,12 @@ export interface GuardedEgressFetchDeps {
   runtime?: Partial<PinnedEgressRuntime>;
   /** Resolved addresses admitted by an installed test transport. */
   allowedResolvedAddressesForTests?: readonly string[];
+  /**
+   * Reject a response that did not travel through the DNS-pinned tunnel. On by
+   * default; off by default when `fetchImpl` is supplied, since a substitute
+   * transport may answer without dialing.
+   */
+  verifyPinnedRouting?: boolean;
 }
 
 /** A request body that can be safely replayed across a body-preserving redirect. */
@@ -1462,6 +1592,7 @@ export async function guardedEgressFetch(
   deps: GuardedEgressFetchDeps = {},
 ): Promise<Response> {
   const doFetch = deps.fetchImpl ?? fetch;
+  const verifyPinnedRouting = deps.verifyPinnedRouting ?? deps.fetchImpl === undefined;
   const options = deps.options ?? {};
   let resolvedRuntime: PinnedEgressRuntime | undefined;
   const getRuntime = () => resolvedRuntime ??= getPinnedEgressRuntime(deps.runtime);
@@ -1562,6 +1693,7 @@ export async function guardedEgressFetch(
     } else {
       if (hostname && isNetworkRequest) {
         if (options.socksProxy) {
+          assertProxyRoutingNotBypassed(hostname, getRuntime());
           client = createSocksHttpClient(options.socksProxy, getRuntime().createHttpClient);
         } else {
           const addresses = await resolveWorkerHostEgressAddresses(
@@ -1595,6 +1727,7 @@ export async function guardedEgressFetch(
               },
             );
           } else {
+            assertProxyRoutingNotBypassed(hostname, getRuntime());
             tunnel = startPinnedSocksTunnel(hostname, addresses, port, getRuntime());
             client = tunnel.client;
           }
@@ -1617,6 +1750,14 @@ export async function guardedEgressFetch(
         });
       try {
         response = await waitForOperation(pendingResponse, requestInit.signal ?? undefined);
+        // The SOCKS handshake precedes any response bytes, so a response from
+        // an unclaimed tunnel came from somewhere else. The catch below
+        // cancels its body.
+        if (tunnel && verifyPinnedRouting && !tunnel.wasClaimed()) {
+          throw new WorkerEgressBlockedError(
+            "Worker network egress blocked: the response did not arrive through the egress proxy",
+          );
+        }
       } catch (error) {
         tunnel?.abort();
         // A non-cooperative fetch can resolve after the request has already
@@ -2130,6 +2271,7 @@ export function installWorkerEgressGuard(
       fetchImpl: originalFetch,
       options: baseOptions,
       runtime,
+      verifyPinnedRouting: true,
     });
   };
   Object.defineProperty(fetchWrapper, guardedFetch, { value: true });

@@ -46,7 +46,11 @@ import {
   validateModuleSpecifierHosts,
 } from "./http-validator.ts";
 import { loadSecurityConfig } from "./security-config.ts";
-import { getProjectBuildLimiter, ProjectBuildLimitError } from "./source-analysis-pool.ts";
+import {
+  getProjectBuildLimiter,
+  ProjectBuildLimitError,
+  projectBuildLimitRefusalCount,
+} from "./source-analysis-pool.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
 import { createError, toError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
@@ -87,6 +91,8 @@ import {
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
+import { registerLRUCache } from "#veryfront/cache/registry.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { currentRequestContext } from "#veryfront/platform/request-context-access.ts";
 export {
@@ -1565,6 +1571,7 @@ function createNamespaceOnLoadHandler(options: {
             contents,
             pathHelper.toFileUrl(filePath).href,
             workerImportMap,
+            analyze,
           )
           : contents,
         loader: getLoaderForFile(filePath),
@@ -1585,11 +1592,18 @@ async function rewriteBundledImportMetaUrl(
   source: string,
   moduleUrl: string,
   importMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Promise<string> {
+  // The parse behind this rewrite is synchronous CPU work, so it runs where
+  // the build's analysis runs.
   const rewritten = await rewriteImportMetaLocations(
     source,
     moduleUrl,
     (specifier, referrer) => resolveBundledImportMetaSpecifier(specifier, referrer, importMap),
+    undefined,
+    undefined,
+    undefined,
+    analyze.locateImportMeta,
   );
   if (rewritten !== null) return rewritten;
   throw new TypeError(
@@ -2283,6 +2297,7 @@ function createProjectBoundaryPlugin(
                 source.contents,
                 pathHelper.toFileUrl(source.logicalPath).href,
                 workerImportMap,
+                analyze,
               )
               : source.contents,
             loader: getLoaderForFile(source.logicalPath),
@@ -2385,7 +2400,7 @@ async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRo
   );
 }
 
-function buildTranspiledModuleSource(options: {
+function buildTranspiledModuleSourceUncached(options: {
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
@@ -2617,7 +2632,7 @@ function buildTranspiledModuleSource(options: {
           ...userExternals,
         ],
         stdin: {
-          contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports),
+          contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports, analyze),
           loader,
           resolveDir: pathHelper.dirname(resolvedPath),
           sourcefile: resolvedPath,
@@ -2742,6 +2757,260 @@ function buildTranspiledModuleSource(options: {
       });
     },
     { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
+  );
+}
+
+const TRANSPILED_SOURCE_CACHE_MAX_ENTRIES = 512;
+const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+/**
+ * A build also reads what the snapshot fingerprint does not describe, such as
+ * remote modules and installed packages. The lifetime bounds how long a build
+ * can outlive a change there.
+ */
+const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const transpiledModuleSources = new LRUCache<string, string>({
+  maxEntries: TRANSPILED_SOURCE_CACHE_MAX_ENTRIES,
+  maxSizeBytes: TRANSPILED_SOURCE_CACHE_MAX_BYTES,
+  ttlMs: TRANSPILED_SOURCE_CACHE_TTL_MS,
+  // UTF-16 code units, the upper bound of what the string holds in memory.
+  estimateSizeOf: (source) => source.length * 2,
+});
+registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
+
+const TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES = 256;
+/**
+ * A build can also fail for a reason outside the source snapshot, such as a
+ * package registry that is unreachable, so a failure is remembered far more
+ * briefly than a build.
+ */
+const TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS = 30 * 1000;
+
+/**
+ * Builds that failed. A handler for mutable source is created anew for every
+ * request, so without this a route that cannot build runs its whole failing
+ * build again on each one.
+ */
+const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: unknown }>({
+  maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
+  ttlMs: TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS,
+});
+registerLRUCache("api-transpiled-module-source-failure-cache", transpiledModuleSourceFailures);
+
+/** @internal */
+export function __clearTranspiledModuleSourceCacheForTests(): void {
+  transpiledModuleSources.clear();
+  transpiledModuleSourceFailures.clear();
+  transpiledModuleSourceBuilds.clear();
+  transpiledModuleSourceGeneration += 1;
+}
+
+const REUSE_KEY_SEPARATOR = "\u0000";
+
+/** Length-framed, so no two part lists share an encoding. */
+function frameKeyParts(parts: readonly string[]): string {
+  let framed = "";
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    framed += `${part.length}:${part}`;
+  }
+  return framed;
+}
+
+/**
+ * The key a build may be reused under, or `undefined` when the adapter cannot
+ * prove which source it built from.
+ *
+ * A handler for mutable source is created anew for every request, so without
+ * this each request bundles its route again. The adapter's snapshot identity
+ * names whose source this is and its fingerprint is a digest of that source's
+ * content, so an unchanged pair means every project file the build reads is
+ * unchanged. An adapter that offers either without the other, or neither, as
+ * a local filesystem does, gets a fresh build every time. The module scope
+ * discriminator keeps a build made under one project, environment or
+ * environment overlay from serving another.
+ */
+async function transpiledModuleSourceKey(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+): Promise<string | undefined> {
+  const fs = adapter.fs;
+  if (
+    typeof fs.getSourceSnapshotFingerprint !== "function" ||
+    typeof fs.getSourceSnapshotIdentity !== "function"
+  ) {
+    return undefined;
+  }
+  const identity = await fs.getSourceSnapshotIdentity();
+  const fingerprint = await fs.getSourceSnapshotFingerprint();
+  if (typeof identity !== "string" || identity === "") return undefined;
+  if (typeof fingerprint !== "string" || fingerprint === "") return undefined;
+  const digest = await computeCodeHash({
+    code: frameKeyParts(["transpiled-module-source:v1", ...scope]),
+    css: frameKeyParts([identity, fingerprint]),
+    sourceMap: await bundledModuleScopeDiscriminator(),
+  });
+  // The project stays readable outside the digest so an invalidation can
+  // find a project's builds. `scope[0]` is the project key.
+  return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
+}
+
+/** Builds in progress, so concurrent requests for one module share a build. */
+const transpiledModuleSourceBuilds = new Map<string, { readonly source: Promise<string> }>();
+/** Advanced by every invalidation, so a build that began before one is not kept. */
+let transpiledModuleSourceGeneration = 0;
+
+/**
+ * Drop a project's reusable builds. A build also reads things the snapshot
+ * fingerprint does not describe, and a project invalidation is how a change
+ * to one of those is announced.
+ */
+export function clearTranspiledModuleSourcesForProject(
+  projectIdentities: readonly (string | undefined)[],
+): void {
+  transpiledModuleSourceGeneration += 1;
+  const prefixes: string[] = [];
+  for (const identity of projectIdentities) {
+    if (identity) prefixes.push(`project:${identity}${REUSE_KEY_SEPARATOR}`);
+  }
+  if (prefixes.length === 0) return;
+  const stale: string[] = [];
+  for (const key of transpiledModuleSources.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
+  }
+  for (const key of stale) transpiledModuleSources.delete(key);
+  const staleFailures: string[] = [];
+  for (const key of transpiledModuleSourceFailures.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) staleFailures.push(key);
+  }
+  for (const key of staleFailures) transpiledModuleSourceFailures.delete(key);
+  // Deleting the entry a Map iteration is on is safe.
+  for (const key of transpiledModuleSourceBuilds.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
+  }
+}
+
+async function reuseTranspiledModuleSource(
+  adapter: RuntimeAdapter,
+  scope: readonly string[] | undefined,
+  build: () => Promise<string>,
+): Promise<string> {
+  if (scope === undefined) return await build();
+  const key = await currentTranspiledModuleSourceKey(adapter, scope);
+  if (key === undefined) return await build();
+
+  const reused = transpiledModuleSources.get(key);
+  if (reused !== undefined) return reused;
+
+  const failed = transpiledModuleSourceFailures.get(key);
+  if (failed !== undefined) throw failed.error;
+
+  const building = transpiledModuleSourceBuilds.get(key);
+  if (building) return await building.source;
+
+  const generation = transpiledModuleSourceGeneration;
+  // The source may have moved on while the build read it. Keep the outcome
+  // only if the snapshot it started from is still the current one and no
+  // invalidation arrived meanwhile.
+  const stillCurrent = async () =>
+    await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+    generation === transpiledModuleSourceGeneration;
+  const refusalsBefore = projectBuildLimitRefusalCount();
+  const entry = {
+    source: (async () => {
+      let source: string;
+      try {
+        source = await build();
+      } catch (error) {
+        // A build refused for lack of capacity says nothing about the source.
+        // The bundler reports a refusal inside the build as an ordinary build
+        // error, so any refusal while this build ran rules the failure out.
+        if (
+          !(error instanceof ProjectBuildLimitError) &&
+          projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
+        ) {
+          transpiledModuleSourceFailures.set(key, { error });
+        }
+        throw error;
+      }
+      if (await stillCurrent()) transpiledModuleSources.set(key, source);
+      return source;
+    })(),
+  };
+  transpiledModuleSourceBuilds.set(key, entry);
+  try {
+    return await entry.source;
+  } finally {
+    if (transpiledModuleSourceBuilds.get(key) === entry) {
+      transpiledModuleSourceBuilds.delete(key);
+    }
+  }
+}
+
+/** An adapter that fails to name its snapshot has not proven it: no reuse. */
+async function currentTranspiledModuleSourceKey(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+): Promise<string | undefined> {
+  try {
+    return await transpiledModuleSourceKey(adapter, scope);
+  } catch (error) {
+    logger.debug("Source snapshot could not be named; building without reuse", {
+      reason: redactedErrorMessage(error),
+    });
+    return undefined;
+  }
+}
+
+/**
+ * What a build reads from a supplied config: the remote hosts it may fetch
+ * from and the import mappings that take precedence over the project's own.
+ * A supplied config is the caller's authority and need not come from the
+ * source snapshot, so a build made under one must not serve a request that
+ * carries another.
+ */
+function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
+  if (config === undefined) return "config:none";
+  const remoteHosts = config.security?.remoteHosts;
+  const hosts: string[] = [];
+  if (Array.isArray(remoteHosts)) {
+    for (let index = 0; index < remoteHosts.length; index += 1) {
+      hosts.push(String(remoteHosts[index]));
+    }
+  }
+  return frameKeyParts([
+    Array.isArray(remoteHosts) ? "hosts" : "default-hosts",
+    frameKeyParts(hosts),
+    JSON.stringify(config.resolve?.importMap ?? null),
+  ]);
+}
+
+/**
+ * Build a module, or reuse the build of the same module from the same source.
+ */
+function buildTranspiledModuleSource(
+  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0],
+): Promise<string> {
+  // A render build also reports its stylesheets through `renderStylesheets`,
+  // and resolved decorator options come from outside the source snapshot, so
+  // neither is described by the reuse key.
+  const reusable = !options.workerRender && options.renderLayoutPaths === undefined &&
+    options.resolvedDecoratorOptions === undefined;
+  const scope = reusable
+    ? [
+      buildProjectKey(options.projectDir),
+      pathHelper.resolve(options.projectDir),
+      pathHelper.resolve(options.modulePath),
+      options.frameworkLinkage,
+      options.inertComponentImports ? "data" : "route",
+      options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
+      suppliedConfigKey(options.config),
+    ]
+    : undefined;
+  return reuseTranspiledModuleSource(
+    options.adapter,
+    scope,
+    () => buildTranspiledModuleSourceUncached(options),
   );
 }
 

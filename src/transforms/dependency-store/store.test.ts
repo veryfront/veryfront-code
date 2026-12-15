@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { computeHash } from "#veryfront/utils";
 import { dependencyStorePlacement, storeMaxBytes } from "./index.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
+import { locateImportMetaSites } from "#veryfront/routing/api/module-loader/source-capability-analyzer.ts";
 import {
   type DependencySource,
   DependencyStore,
@@ -501,6 +502,97 @@ describe("esm.sh dependency source", () => {
     assertStringIncludes(code, `from "react"`);
     assertStringIncludes(code, `from "node:path"`);
     assertEquals(/(?:from|import)\s*\(?\s*["']https?:/.test(code), false);
+  });
+
+  it("finds a module's import.meta reads where it is told to, and by default off the build's thread", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export { here } from "./here.mjs";` },
+      "https://esm.sh/here.mjs": { text: `export const here = import.meta.url;` },
+    });
+    const located: string[] = [];
+    const supplied = await createEsmShDependencySource({
+      fetch,
+      locateImportMeta: (source) => {
+        located.push(source);
+        return locateImportMetaSites(source);
+      },
+    }).build(EXACT);
+
+    // Only the module that reads its location is parsed.
+    assertEquals(located, [`export const here = import.meta.url;`]);
+    assertStringIncludes(supplied, `"https://esm.sh/here.mjs"`);
+    assertEquals(supplied.includes("import.meta"), false);
+    // The default locator gives the same module.
+    assertEquals(await createEsmShDependencySource({ fetch }).build(EXACT), supplied);
+  });
+
+  /** Base64, since Bun gives a percent-encoded `data:` module no exports. */
+  async function importBuilt(code: string): Promise<Record<string, unknown>> {
+    const bytes = new TextEncoder().encode(code);
+    return await import(`data:text/javascript;base64,${btoa(String.fromCharCode(...bytes))}`);
+  }
+
+  it("bundles a module that is JavaScript but not TypeScript", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export { here, pick } from "./here.mjs";` },
+      "https://esm.sh/here.mjs": {
+        // An arrow function in a conditional's last branch: the TypeScript
+        // grammar reads `(b) : c =>` as a typed arrow function and fails.
+        text: `const a = 1, b = 2;\nexport const pick = a ? (b) : c => c;\n` +
+          `export const here = import.meta.url;`,
+      },
+    });
+
+    const code = await createEsmShDependencySource({ fetch }).build(EXACT);
+
+    assertStringIncludes(code, `"https://esm.sh/here.mjs"`);
+    assertEquals(code.includes("import.meta"), false);
+    const built = await importBuilt(code);
+    assertEquals(built.pick, 2);
+  });
+
+  it("keeps import.meta.resolve of a package name throwing where the package guards it", async () => {
+    const { fetch } = registry({
+      [ENTRY]: { text: `export { assets, near, none } from "./here.mjs";` },
+      "https://esm.sh/here.mjs": {
+        text: `export function assets() {\n` +
+          `  try { return import.meta.resolve("some-package/package.json"); } catch { return "guarded"; }\n` +
+          `}\n` +
+          `export function none() { return import.meta.resolve("some-package"); }\n` +
+          `export const near = import.meta.resolve("./near.mjs");`,
+      },
+    });
+
+    const code = await createEsmShDependencySource({ fetch }).build(EXACT);
+
+    assertEquals(code.includes("import.meta"), false);
+    const built = await importBuilt(code);
+    assertEquals(built.near, "https://esm.sh/near.mjs");
+    assertEquals((built.assets as () => string)(), "guarded");
+    assertThrows(
+      () => (built.none as () => string)(),
+      TypeError,
+      "A package name cannot be resolved",
+    );
+  });
+
+  it("still refuses import.meta uses it cannot bind to the module", async () => {
+    for (
+      const text of [
+        `export const meta = import.meta;`,
+        `export const resolve = import.meta.resolve;`,
+        `export const found = (name) => import.meta.resolve(name);`,
+        `export const none = () => import.meta.resolve();`,
+        `export const from = (parent) => import.meta.resolve("./near.mjs", parent);`,
+      ]
+    ) {
+      const { fetch } = registry({
+        [ENTRY]: { text: `export * from "./here.mjs";` },
+        "https://esm.sh/here.mjs": { text },
+      });
+      const error = await assertRejects(() => createEsmShDependencySource({ fetch }).build(EXACT));
+      assertStringIncludes(String(error), "uses import.meta in a way that cannot be kept");
+    }
   });
 
   it("reports an unreachable or failing build source by the dependency's name", async () => {

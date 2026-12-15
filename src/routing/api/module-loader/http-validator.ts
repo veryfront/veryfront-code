@@ -13,6 +13,7 @@ import { createError, toError } from "#veryfront/errors";
 import {
   analyzeSourceCapabilities,
   describeSourceParseFailure,
+  type ImportMetaLocator,
   type SourceCapabilityAnalysis,
   type SourceLocation,
   type SourceParseOptions,
@@ -184,10 +185,18 @@ export interface LocalWorkerSpecifier {
 
 /** Options for {@linkcode validateHTTPImports}. */
 /** Runs the capability analysis, possibly off the calling thread. */
-export type SourceAnalyzer = (
-  source: string,
-  options: SourceParseOptions,
-) => Promise<SourceCapabilityAnalysis | null>;
+export type SourceAnalyzer =
+  & ((
+    source: string,
+    options: SourceParseOptions,
+  ) => Promise<SourceCapabilityAnalysis | null>)
+  & {
+    /**
+     * Where the same build finds a module's `import.meta` reads. Absent
+     * parses on the calling thread.
+     */
+    readonly locateImportMeta?: ImportMetaLocator;
+  };
 
 export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */

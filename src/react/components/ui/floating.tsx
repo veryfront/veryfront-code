@@ -5,7 +5,9 @@
  * positioned relative to `anchorRef`, so the surface escapes a primitive's
  * clipping container while retaining scoped design tokens. Anchors below the
  * trigger (flips above when it would overflow), clamps to the viewport, follows
- * scroll/resize, and dismisses on outside-click / `Escape`.
+ * scroll/resize, and dismisses on outside-click / `Escape`. A surface that fits
+ * on neither side goes to the roomier one, and `--floating-available-height`
+ * carries that room so the surface can cap its height and scroll.
  *
  * @module react/components/ui/floating
  */
@@ -21,6 +23,9 @@ const VIEWPORT_PADDING_PX = 8;
 
 export type FloatingDismissReason = "escape" | "pointer";
 
+/** Custom property set on the surface: the room on its side of the anchor, in px. */
+export const FLOATING_AVAILABLE_HEIGHT = "--floating-available-height";
+
 // Warn once per session, not per render, when a surface opens unanchored.
 let warnedMissingAnchor = false;
 
@@ -31,8 +36,10 @@ export interface FloatingProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Current anchor value when the owner tracks callback-ref replacement. */
   anchorElement?: HTMLElement | null;
   open: boolean;
-  /** Horizontal edge to align to. */
-  align?: "start" | "end";
+  /** Horizontal edge to align to, or `center` on the anchor. */
+  align?: "start" | "center" | "end";
+  /** Side of the anchor to open on when the surface fits there. */
+  side?: "top" | "bottom";
   /** Called on outside-click or `Escape`. */
   onDismiss: (reason: FloatingDismissReason) => void;
   /** Give the surface at least the anchor's width (Select). */
@@ -51,6 +58,7 @@ export function Floating({
   anchorElement,
   open,
   align = "start",
+  side = "bottom",
   onDismiss,
   matchTriggerWidth,
   initialFocus,
@@ -77,6 +85,7 @@ export function Floating({
     left: 0,
     visibility: "hidden",
   });
+  const [placedSide, setPlacedSide] = React.useState<"top" | "bottom">(side);
 
   // Stable ref for onDismiss so the layout effect doesn't tear down and
   // re-register all scroll/resize/pointer/key listeners on every parent render
@@ -106,47 +115,92 @@ export function Floating({
     const ownerWindow = ownerDocument?.defaultView;
     if (!ownerWindow) return;
 
-    const update = () => {
+    /**
+     * Place the surface. `natural` measures it without the cap from the last
+     * placement: on open, and when its content changes, so grown content can move
+     * it to the side with room. Lifting the cap resets scroll offsets inside the
+     * surface, so a page scroll or resize keeps it on and measures the capped
+     * height, which never exceeds the room on its side and so keeps that side.
+     */
+    const place = (natural: boolean) => {
       const a = anchor.getBoundingClientRect();
       const c = ref.current;
       if (!c) return;
       const cw = c.offsetWidth;
+      const cap = natural ? c.style.getPropertyValue(FLOATING_AVAILABLE_HEIGHT) : "";
+      if (cap) c.style.removeProperty(FLOATING_AVAILABLE_HEIGHT);
       const ch = c.offsetHeight;
+      if (cap) c.style.setProperty(FLOATING_AVAILABLE_HEIGHT, cap);
       const vw = ownerWindow.innerWidth;
       const vh = ownerWindow.innerHeight;
       const isRtl = ownerWindow.getComputedStyle(anchor).direction === "rtl";
-      const alignRight = (align === "end") !== isRtl;
-      let left = alignRight ? a.right - cw : a.left;
+      let left = align === "center"
+        ? a.left + a.width / 2 - cw / 2
+        : (align === "end") !== isRtl
+        ? a.right - cw
+        : a.left;
       left = Math.max(
         VIEWPORT_PADDING_PX,
         Math.min(left, vw - cw - VIEWPORT_PADDING_PX),
       );
-      let top = a.bottom + VIEWPORT_PADDING_PX;
-      if (
-        top + ch > vh - VIEWPORT_PADDING_PX &&
-        a.top - VIEWPORT_PADDING_PX - ch > VIEWPORT_PADDING_PX
-      ) {
-        top = a.top - VIEWPORT_PADDING_PX - ch;
-      }
+      const roomAbove = a.top - 2 * VIEWPORT_PADDING_PX;
+      const roomBelow = vh - a.bottom - 2 * VIEWPORT_PADDING_PX;
+      const fitsAbove = ch <= roomAbove;
+      const fitsBelow = ch <= roomBelow;
+      const placeAbove = side === "top"
+        ? fitsAbove || (!fitsBelow && roomAbove > roomBelow)
+        : !fitsBelow && (fitsAbove || roomAbove > roomBelow);
+      const room = Math.max(0, placeAbove ? roomAbove : roomBelow);
+      const top = placeAbove
+        ? a.top - VIEWPORT_PADDING_PX - Math.min(ch, room)
+        : a.bottom + VIEWPORT_PADDING_PX;
+      setPlacedSide(placeAbove ? "top" : "bottom");
       setPos({
         position: "fixed",
         top,
         left,
         visibility: "visible",
+        [FLOATING_AVAILABLE_HEIGHT]: `${room}px`,
         ...(matchTriggerWidth ? { minWidth: a.width } : null),
-      });
+      } as React.CSSProperties);
     };
-    update();
+    const placeNatural = () => place(true);
+    const update = () => place(false);
+    // A scroll inside the surface (its own passage) does not move the anchor.
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof ownerWindow.Node && ref.current?.contains(target)) return;
+      update();
+    };
+    placeNatural();
     // Re-measure on the next frame: when a menu mounts already-open
     // (`defaultOpen`), the first synchronous measurement can land before the
     // portalled surface has its final layout, leaving it stuck at the hidden
     // origin. A rAF re-run positions it once layout settles. Guarded because
     // `requestAnimationFrame` is browser-only (absent in test/SSR envs).
     const raf = typeof ownerWindow.requestAnimationFrame === "function"
-      ? ownerWindow.requestAnimationFrame(update)
+      ? ownerWindow.requestAnimationFrame(placeNatural)
       : 0;
-    ownerWindow.addEventListener("scroll", update, true);
+    ownerWindow.addEventListener("scroll", onScroll, true);
     ownerWindow.addEventListener("resize", update);
+    // Content that changes while open re-places the surface: a resize (a late image), or new
+    // content behind an unchanged cap (a pager), which a ResizeObserver would not see.
+    const observers = ownerWindow as Window & {
+      ResizeObserver?: typeof ResizeObserver;
+      MutationObserver?: typeof MutationObserver;
+    };
+    const resizeObserver = observers.ResizeObserver ? new observers.ResizeObserver(update) : null;
+    const mutationObserver = observers.MutationObserver
+      ? new observers.MutationObserver(placeNatural)
+      : null;
+    if (ref.current) {
+      resizeObserver?.observe(ref.current);
+      mutationObserver?.observe(ref.current, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
     const onPointer = (e: MouseEvent) => {
       const t = e.target;
       if (!(t instanceof ownerWindow.Node)) return;
@@ -169,12 +223,14 @@ export function Floating({
     ownerDocument.addEventListener("mousedown", onPointer);
     return () => {
       if (raf) ownerWindow.cancelAnimationFrame(raf);
-      ownerWindow.removeEventListener("scroll", update, true);
+      ownerWindow.removeEventListener("scroll", onScroll, true);
       ownerWindow.removeEventListener("resize", update);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
       ownerDocument.removeEventListener("mousedown", onPointer);
       unregisterDismissableLayer();
     };
-  }, [open, portalReady, align, matchTriggerWidth, resolvedAnchor, returnFocusRef]);
+  }, [open, portalReady, align, side, matchTriggerWidth, resolvedAnchor, returnFocusRef]);
 
   useIsomorphicLayoutEffect(() => {
     if (!open || !portalReady || !initialFocus) return;
@@ -199,7 +255,9 @@ export function Floating({
   const container = anchor.closest<HTMLElement>("[data-vf-modal-content]") ??
     anchor.closest<HTMLElement>(UI_SCOPE_SELECTOR) ?? ownerDocument.body;
   return createPortal(
-    <div ref={surfaceRef} style={{ ...pos, ...style }} {...rest}>{children}</div>,
+    <div ref={surfaceRef} data-side={placedSide} style={{ ...pos, ...style }} {...rest}>
+      {children}
+    </div>,
     container,
   );
 }

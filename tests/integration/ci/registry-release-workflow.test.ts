@@ -989,13 +989,16 @@ printf '%064d  %s\n' 0 "$1"
     });
   }
 
-  it("orders the npm-reading platform component witness after npm publication", async () => {
+  it("witnesses the platform component from release assets without waiting for npm", async () => {
     const jobs = await readJobs();
     const witness = asRecord(jobs["publish-platform-component"], "platform component job");
     assert(Array.isArray(witness.needs));
-    assert(witness.needs.includes("npm-rc-publication"));
-    // It still runs when npm publication fails or is skipped, and fails loudly itself.
-    assertStringIncludes(String(witness.if), "always()");
+    assertEquals(witness.needs.includes("npm-rc-publication"), false);
+    const step = namedStep(witness, "Witness immutable package and compiled release materials");
+    assertEquals(
+      Object.keys(asRecord(step.env, "witness environment")).includes("NPM_CORE_PUBLISH_SUSPENDED"),
+      false,
+    );
   });
 
   it("publishes GitHub RC assets in parallel with npm publication without weakening dispatch", async () => {
@@ -1629,6 +1632,23 @@ printf '%064d  %s\n' 0 "$1"
       false,
       "SBOM generation must not hide version preparation inside the same step",
     );
+  });
+
+  it("stamps release SBOMs with the commit time so a rerun reproduces the published assets", async () => {
+    const jobs = await readJobs();
+    for (const jobName of ["github-prerelease", "release"]) {
+      const run = String(namedStep(asRecord(jobs[jobName], `${jobName} job`), "Generate SBOM").run);
+      const lines = run.trim().split("\n");
+      assertEquals(lines[0], 'source_date_epoch="$(git log -1 --format=%ct)"', jobName);
+      const generators = lines.slice(1);
+      assertEquals(generators.length, 2, jobName);
+      for (const line of generators) {
+        assert(
+          line.includes(' --source-date-epoch "$source_date_epoch" '),
+          `${jobName}: every SBOM must carry the commit time: ${line}`,
+        );
+      }
+    }
   });
 
   it("fails closed when checking whether a stable public release already exists", async () => {
@@ -2402,15 +2422,12 @@ fi
       asRecord(payloadStep.env, "dispatch payload environment"),
       {
         VERSION: "${{ steps.version.outputs.version }}",
-        NPM_CORE_PUBLISH_SUSPENDED: "${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}",
       },
     );
-    for (
-      const [suspended, expected] of [
-        ["false", '{"version":"0.1.2-rc.200"}'],
-        ["true", '{"version":"0.1.2-rc.200","npm_core_available":false}'],
-      ]
-    ) {
+    // Whether or not npm core publication is suspended, receivers take the
+    // core from the GitHub release, never from npm.
+    const expected = '{"version":"0.1.2-rc.200","npm_core_available":false}';
+    for (const suspended of ["false", "true"]) {
       await withTempDir(async (stateDir) => {
         const outputFile = `${stateDir}/github-output`;
         const output = await new Deno.Command("bash", {
@@ -2434,7 +2451,7 @@ fi
     );
     assertStringIncludes(
       String(payloadStep.run),
-      "'{version: $version}'",
+      "'{version: $version, npm_core_available: false}'",
       "dispatch payload must be constructed as JSON by jq",
     );
     assert(

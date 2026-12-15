@@ -323,3 +323,91 @@ export function createChangeHandler(setInput: (value: string) => void) {
     setInput(event.currentTarget.value);
   };
 }
+
+// A book agent answering from an uploaded PDF (staging run, 9 Dec 2026). Each
+// passage the answer quotes is cited once, after its sentences, by passage
+// number (`[1]`, `[1, 2]`); the chat shows that marker as the page (`p. 52`).
+// The runtime emits one `source-document` part per cited passage: the book's
+// title, the page and the passage, trimmed to whole sentences with "…" where
+// the book goes on. No knowledge path, upload id or Studio URL reaches the
+// reader. Passages are the Project Gutenberg text of those pages.
+const BOOK = "Moby-Dick";
+
+export const bookConversation: ChatMessage[] = [
+  {
+    id: "book-user-1",
+    role: "user",
+    createdAt: "2026-12-09T10:02:00.000Z",
+    parts: [{ type: "text", text: "How does Father Mapple get up into his pulpit?" }],
+  },
+  {
+    id: "book-assistant-1",
+    role: "assistant",
+    createdAt: "2026-12-09T10:02:06.000Z",
+    parts: [
+      {
+        type: "text",
+        text:
+          'Father Mapple gets into the pulpit by climbing "a perpendicular side ladder," using "red worsted man-ropes." He climbs it "with a truly sailor-like but still reverential dexterity, hand over hand," as if going up to "the main-top of his vessel." [1, 2]',
+      },
+      {
+        type: "source-document",
+        sourceId: "cite-1",
+        mediaType: "application/pdf",
+        title: BOOK,
+        page: 52,
+        passage:
+          "… Like most old fashioned pulpits, it was a very lofty one, and since a regular stairs to such a height would, by its long angle with the floor, seriously contract the already small area of the chapel, the architect, it seemed, had acted upon the hint of Father Mapple, and finished the pulpit without a stairs, substituting a perpendicular side ladder, like those used in mounting a ship from a boat at sea. The wife of a whaling captain had provided the chapel with a handsome pair of red worsted man-ropes for this ladder, which, being itself nicely headed, and stained with a mahogany colour, the whole contrivance, considering what manner of chapel it was, seemed by no means in bad taste. …",
+      },
+      {
+        type: "source-document",
+        sourceId: "cite-2",
+        mediaType: "application/pdf",
+        title: BOOK,
+        page: 52,
+        passage:
+          "… Halting for an instant at the foot of the ladder, and with both hands grasping the ornamental knobs of the man-ropes, Father Mapple cast a look upwards, and then with a truly sailor-like but still reverential dexterity, hand over hand, mounted the steps as if ascending the main-top of his vessel. …",
+      },
+    ],
+  },
+  {
+    id: "book-user-2",
+    role: "user",
+    createdAt: "2026-12-09T10:04:00.000Z",
+    parts: [{
+      type: "text",
+      text:
+        "What lay does Bildad first propose for Ishmael, and which lay does Peleg put him down for?",
+    }],
+  },
+  {
+    id: "book-assistant-2",
+    role: "assistant",
+    createdAt: "2026-12-09T10:04:07.000Z",
+    parts: [
+      {
+        type: "text",
+        text:
+          'Bildad first proposes "the seven hundred and seventy-seventh" lay: "the seven hundred and seventy-seventh wouldn\'t be too much, would it?" [1] Peleg rejects that and says, "I am going to put him down for the three hundredth" — "The three hundredth lay, I say." [2]',
+      },
+      {
+        type: "source-document",
+        sourceId: "cite-1",
+        mediaType: "application/pdf",
+        title: BOOK,
+        page: 86,
+        passage:
+          "… “Well, Captain Bildad,” interrupted Peleg, “what d’ye say, what lay shall we give this young man?” “Thou knowest best,” was the sepulchral reply, “the seven hundred and seventy-seventh wouldn’t be too much, would it?—‘where moth and rust do corrupt, but lay—’” …",
+      },
+      {
+        type: "source-document",
+        sourceId: "cite-2",
+        mediaType: "application/pdf",
+        title: BOOK,
+        page: 86,
+        passage:
+          "… “Seven hundred and seventy-seventh,” again said Bildad, without lifting his eyes; and then went on mumbling—“for where your treasure is, there will your heart be also.” “I am going to put him down for the three hundredth,” said Peleg, “do ye hear that, Bildad! The three hundredth lay, I say.” …",
+      },
+    ],
+  },
+];

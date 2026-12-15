@@ -2836,7 +2836,10 @@ describe("Proxy Handler", () => {
         const req = new Request(
           "http://protected-project.staging.veryfront.com/page",
           {
-            headers: { host: "protected-project.staging.veryfront.com" },
+            headers: {
+              host: "protected-project.staging.veryfront.com",
+              "x-forwarded-host": "attacker.tld",
+            },
           },
         );
 
@@ -2846,7 +2849,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          "https://veryfront.com/sign-in?from=%2Fpage",
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.staging.veryfront.com%2Fpage",
         );
 
         await handler.close();
@@ -2981,8 +2984,12 @@ describe("Proxy Handler", () => {
       try {
         const handler = createHandler(port);
 
+        // A forwarded host naming a platform domain must not earn a full return address.
         const req = new Request("http://protected.example.com/dashboard?tab=settings", {
-          headers: { host: "protected.example.com" },
+          headers: {
+            host: "protected.example.com",
+            "x-forwarded-host": "protected-project.staging.veryfront.com",
+          },
         });
 
         const ctx = await handler.processRequest(req);
@@ -3131,7 +3138,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          "https://veryfront.com/sign-in?from=%2Fpage",
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.preview.veryfront.com%2Fpage",
         );
 
         await handler.close();
@@ -3176,7 +3183,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          `https://veryfront.com/sign-in?from=${encodeURIComponent(deploymentUrl)}`,
+          `https://veryfront.org/sign-in?from=${encodeURIComponent(deploymentUrl)}`,
         );
 
         await handler.close();

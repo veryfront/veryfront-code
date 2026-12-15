@@ -1018,3 +1018,68 @@ describe("Outlook attachment payloads", () => {
     assertEquals(calls, 0);
   });
 });
+
+describe("Figma review requests", () => {
+  const figmaOrigin = "https://api.figma.com";
+
+  function figmaEndpoint(toolId: string): IntegrationEndpoint {
+    const tool = connectors.find((connector) => connector.name === "figma")?.tools.find(
+      (item) => item.id === `figma__${toolId}`,
+    );
+    assert(tool?.endpoint, `Expected figma__${toolId} to have an endpoint`);
+    return tool.endpoint;
+  }
+
+  async function capture(
+    toolId: string,
+    args: Record<string, unknown>,
+  ): Promise<LocalIntegrationEndpointTransportRequest> {
+    const requests: LocalIntegrationEndpointTransportRequest[] = [];
+    await executeLocalIntegrationEndpoint({
+      connectorName: "figma",
+      toolId: `figma__${toolId}`,
+      endpoint: figmaEndpoint(toolId),
+      args,
+      authHeaders: {},
+      allowedOrigin: figmaOrigin,
+      transport: (request) => {
+        requests.push(request);
+        return Promise.resolve(Response.json({ status: 200, error: false }));
+      },
+    });
+    assertEquals(requests.length, 1);
+    return requests[0]!;
+  }
+
+  it("renders nodes through the images endpoint with ids and scale as query parameters", async () => {
+    const request = await capture("get_images", { fileKey: "FILE", ids: "1:2", scale: 2 });
+
+    assertEquals(request.init.method, "GET");
+    assertEquals(request.url.href, "https://api.figma.com/v1/images/FILE?ids=1%3A2&scale=2");
+  });
+
+  it("sends comment_id in the post_comment body only when replying", async () => {
+    const reply = await capture("post_comment", {
+      fileKey: "FILE",
+      message: "Looks good",
+      comment_id: "123",
+    });
+    assertEquals(reply.init.method, "POST");
+    assertEquals(reply.url.href, "https://api.figma.com/v1/files/FILE/comments");
+    assertEquals(JSON.parse(String(reply.init.body)), {
+      message: "Looks good",
+      comment_id: "123",
+    });
+
+    const thread = await capture("post_comment", { fileKey: "FILE", message: "New thread" });
+    assertEquals(JSON.parse(String(thread.init.body)), { message: "New thread" });
+  });
+
+  it("deletes a comment by file key and comment id without a body", async () => {
+    const request = await capture("delete_comment", { fileKey: "FILE", commentId: "123" });
+
+    assertEquals(request.init.method, "DELETE");
+    assertEquals(request.url.href, "https://api.figma.com/v1/files/FILE/comments/123");
+    assertEquals(request.init.body ?? null, null);
+  });
+});

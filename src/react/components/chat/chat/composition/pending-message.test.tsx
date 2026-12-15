@@ -19,6 +19,13 @@ describe("PendingMessage", () => {
     assertStringIncludes(html, "w-28!");
   });
 
+  it("reserves the message header's geometry: 10px gap, avatar with no top margin", () => {
+    // The header swaps in for this placeholder; a different gap or margin makes the avatar and name jump.
+    const html = renderToString(<PendingMessage />);
+    assertStringIncludes(html, "gap-2.5");
+    assertEquals(/\bmt-1\b/.test(html), false, "the avatar placeholder must not carry mt-1");
+  });
+
   it("merges a custom className onto the outer element", () => {
     const html = renderToString(<PendingMessage className="vf-custom-pending" />);
     assertStringIncludes(html, "vf-custom-pending");
