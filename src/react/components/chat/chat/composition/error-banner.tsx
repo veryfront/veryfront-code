@@ -39,7 +39,7 @@ export function ErrorBanner(
   { error, onRetry, className, icon, retryLabel = "Try again", ref }: ErrorBannerProps,
 ): React.ReactElement {
   return (
-    <div ref={ref} className={cn("w-full max-w-[850px] mx-auto px-9 pb-3", className)}>
+    <div ref={ref} className={cn("w-full max-w-[850px] mx-auto px-9 pb-6", className)}>
       <Alert variant="text" role="alert">
         <AlertIcon>{icon ?? <AlertTriangleIcon className="size-4" />}</AlertIcon>
         <AlertContent>
