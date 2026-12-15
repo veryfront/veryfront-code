@@ -9,14 +9,16 @@ export const WORKFLOW_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 export const PROJECT_WORKFLOW_STORE_PREFIX = "vf:workflow:project:";
 
 const BATCH_LIMIT = 100;
-// Index repair advances one SCAN page per call and returns no candidates until it is done,
-// so one store may need many calls on the same backend before the first deletion.
+// Index repair advances one bounded page per call and returns no candidates until it is done,
+// so one store may need many calls before the first deletion. Progress is kept in Redis, so a
+// sweep cut short here resumes where it stopped on the next sweep, in any pod.
 const MAX_CALLS_PER_STORE = 1000;
 
 /**
  * Delete finished runs older than the retention window from one store.
  *
- * Keep using the same backend: it holds the index-repair cursor between calls.
+ * Safe beside live workers and other sweepers: repair never requeues a delivery a worker still
+ * holds, and a per-store lock keeps concurrent sweepers from repeating a repair page.
  *
  * @returns Number of runs deleted.
  */

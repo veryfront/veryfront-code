@@ -8,7 +8,7 @@ Remove old execution records from a persistent workflow backend after the retent
 
 ## Before you start
 
-Use an existing persistent backend shared with your workflow workers. Plan the initial maintenance window described below before starting the retention process.
+Use an existing persistent backend shared with your workflow workers. Workers can keep running while retention runs.
 
 ## Remove old terminal workflow runs
 
@@ -18,10 +18,8 @@ never eligible. The cutoff is exclusive, and each call deletes at most `limit`
 runs. The sweep does not modify workflow definitions, schedules, tasks,
 webhooks, or prompts.
 
-Run the scheduler as one long-lived maintenance process. Before its first
-start, stop every workflow worker. Restart the workers only after the initial
-repair finishes, and keep this process running so every scheduled sweep reuses
-the same backend.
+Run the sweep on a schedule. It can run beside live workers, and several
+processes can run it against the same store at once.
 
 ```ts
 import { reapTerminalRuns, RedisBackend } from "veryfront/workflow";
@@ -78,19 +76,29 @@ JavaScript `Date`. One deletion script cleans at most 100 indexed stream
 messages for a run, then defers final deletion if more remain. Each call
 requests one run-key `SCAN` page with `COUNT 100` and reads at most 100 queue
 entries during repair. Redis completes both repair cycles before
-returning candidates. Once both finish, that backend instance queries the
-completed index directly and does not restart repair between deletion batches.
-A new backend instance performs its own bounded repair. The queue cycle uses a
-fixed stream high-water mark, so current queue traffic does not keep the
-one-time repair open forever.
+returning candidates. The queue cycle uses a fixed stream high-water mark, so
+current queue traffic does not keep the one-time repair open forever.
 
-Before a new Redis maintenance backend starts its first retention sweep,
-stop every workflow worker. Run the repair until `hasMore` becomes `false`, then
-restart workers on the version that provides retention and keep the maintenance
-backend long-lived. Repeat this drain if you replace the maintenance backend.
-The repair requeues Redis pending deliveries that the maintenance process does
-not own, so running it beside active workers can duplicate their work. During
+Redis records repair progress in the store, so the repair runs once per store,
+not once per process, and resumes where it stopped after a restart. During
 repair, `hasMore` can be `true` even when one sweep examines no eligible runs.
+A per-store lock lets one process advance the repair at a time. A sweep that
+finds the lock held returns no candidates with `hasMore` set to `false`, and
+the next scheduled sweep continues.
+
+The repair requeues a pending Redis delivery owned by another consumer only
+when all of these hold:
+
+- Redis reports the delivery idle for at least 2 minutes, twice the default
+  stalled-run threshold.
+- No process holds the run's lock or stalled-run claim.
+
+A worker that executes the run through the workflow executor keeps its lock
+renewed, so the repair never requeues its delivery. A custom consumer that
+holds a delivery for more than 2 minutes without taking the run lock can have
+it requeued. A pending delivery that does not meet both conditions
+stays pending and keeps its run out of retention until the worker acknowledges
+it.
 
 ## Verify the sweep
 

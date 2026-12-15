@@ -57,6 +57,7 @@ import {
 } from "#veryfront/errors";
 import { requireWorkflowSourceIntegrationPolicy } from "../../source-integration-policy.ts";
 import {
+  DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS,
   MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES,
   MAX_WORKFLOW_PENDING_APPROVAL_ENTRIES,
 } from "../../limits.ts";
@@ -96,6 +97,13 @@ const APPROVAL_RECOVERY_SCAN_COUNT = 100;
 const TERMINAL_RETENTION_QUEUE_CLEANUP_LIMIT = 100;
 // Bound migration repair independently of the caller's candidate batch size.
 const TERMINAL_RETENTION_REPAIR_PAGE_LIMIT = 100;
+// Repair requeues a delivery pending on another consumer only after it has been idle for twice
+// the stalled-run threshold and its run holds no lock or stalled-run claim. A live executor
+// renews its run lock long before the stalled threshold, so live work is never requeued.
+const TERMINAL_RETENTION_REPAIR_MIN_IDLE_MS = 2 * DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS;
+// One repair page is bounded (TERMINAL_RETENTION_REPAIR_PAGE_LIMIT); the lock only has to
+// outlive one page so concurrent sweepers do not repeat it.
+const TERMINAL_RETENTION_REPAIR_LOCK_MS = DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS;
 const CLEAR_LEGACY_RUN_TTL_SCRIPT =
   "-- clear-legacy-run-ttl\nreturn redis.call('persist', KEYS[1])";
 
@@ -638,14 +646,20 @@ if type(groups) == 'table' and not groups.err then
   end
 end
 local function queueEntryState(id)
-  if not groupFound then return 'unread' end
+  if not groupFound then return 'unread', 0 end
   local pending = redis.call('xpending', KEYS[1], ARGV[6], id, id, 1)
-  if #pending > 0 then return 'pending' end
-  if streamIdGreaterThan(id, lastDeliveredId) then return 'unread' end
-  return 'acknowledged'
+  if #pending > 0 then return 'pending', tonumber(pending[1][3]) end
+  if streamIdGreaterThan(id, lastDeliveredId) then return 'unread', 0 end
+  return 'acknowledged', 0
 end
 local localPending = {}
 for _, pendingId in ipairs(cjson.decode(ARGV[8])) do localPending[pendingId] = true end
+-- Only a delivery idle past the threshold whose run nobody locks or claims is abandoned.
+local function abandoned(id, runId, idle)
+  return not localPending[id] and idle >= tonumber(ARGV[9]) and
+    redis.call('exists', ARGV[10] .. runId) == 0 and
+    redis.call('exists', ARGV[11] .. runId) == 0
+end
 if ARGV[4] == '0-0' then return { '1', '' } end
 local entries = redis.call('xrange', KEYS[1], ARGV[1], ARGV[4], 'COUNT', ARGV[2])
 local lastId = ''
@@ -657,11 +671,11 @@ for _, entry in ipairs(entries) do
       local runId = fields[index + 1]
       local cleanupKey = ARGV[3] .. runId
       local liveKey = ARGV[7] .. runId
-      local state = queueEntryState(id)
+      local state, idle = queueEntryState(id)
       redis.call('sadd', cleanupKey, id)
       if state ~= 'acknowledged' then
         local liveId = id
-        if state == 'pending' and not localPending[id] then
+        if state == 'pending' and abandoned(id, runId, idle) then
           liveId = redis.call('xadd', KEYS[1], '*', unpack(fields))
           redis.pcall('xack', KEYS[1], ARGV[6], id)
           redis.call('xdel', KEYS[1], id)
@@ -685,6 +699,24 @@ for _, entry in ipairs(entries) do
 end
 local complete = (#entries < tonumber(ARGV[2]) or lastId == ARGV[4]) and '1' or '0'
 return { complete, lastId }`;
+
+/** Outcome of one call into the one-time terminal-retention index repair. */
+type TerminalRetentionRepairState = "complete" | "incomplete" | "busy";
+
+/**
+ * Persist repair progress and release the repair lock, only while still holding it.
+ *
+ * KEYS[1] = repair progress hash, KEYS[2] = repair lock
+ * ARGV[1] = lock token, ARGV[2..] = field/value pairs
+ */
+const COMMIT_TERMINAL_RETENTION_REPAIR_SCRIPT = `-- commit-terminal-retention-repair
+if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
+redis.call('hset', KEYS[1], unpack(ARGV, 2))
+redis.call('del', KEYS[2])
+return 1`;
+
+const READ_TERMINAL_RETENTION_REPAIR_SCRIPT = `-- read-terminal-retention-repair
+return redis.call('hmget', KEYS[1], unpack(ARGV))`;
 
 const READ_QUEUE_HIGH_WATER_SCRIPT = `-- read-workflow-queue-high-water
 local entries = redis.call('xrevrange', KEYS[1], '+', '-', 'COUNT', 1)
@@ -1807,12 +1839,9 @@ export class RedisBackend implements WorkflowBackend {
    */
   private pendingMessageIds = new Map<string, string[]>();
   private runObservationClosers = new Set<() => void>();
-  private terminalRetentionBackfillCursor = "0";
-  private terminalRetentionRunBackfillComplete = false;
-  private terminalRetentionQueueBackfillCursor = "-";
-  private terminalRetentionQueueBackfillHighWater: string | null = null;
-  private terminalRetentionQueueBackfillComplete = false;
-  private terminalRetentionRepairInFlight: Promise<boolean> | null = null;
+  /** Set once Redis records this store's one-time retention index repair as complete. */
+  private terminalRetentionRepairComplete = false;
+  private terminalRetentionRepairInFlight: Promise<TerminalRetentionRepairState> | null = null;
 
   constructor(config: RedisBackendConfig = {}) {
     const resolvedConfig: RedisBackendInternalConfig = {
@@ -2798,10 +2827,9 @@ export class RedisBackend implements WorkflowBackend {
 
   private async backfillTerminalRunIndexPage(
     client: RedisAdapter,
+    cursor: string,
     limit: number,
-  ): Promise<boolean> {
-    const cursor = this.terminalRetentionBackfillCursor;
-
+  ): Promise<string> {
     const runPrefix = `${this.storagePrefix()}run:`;
     const page = await client.eval(
       SCAN_TERMINAL_RUN_KEYS_SCRIPT,
@@ -2830,28 +2858,16 @@ export class RedisBackend implements WorkflowBackend {
       if (repair === null) continue;
       await this.refreshTerminalRetentionIndex(client, repair);
     }
-
-    this.terminalRetentionBackfillCursor = nextCursor;
-    return nextCursor === "0";
+    return nextCursor;
   }
 
+  /** @returns The next exclusive stream cursor, or `null` once the high-water mark is reached. */
   private async backfillTerminalQueueIndexPage(
     client: RedisAdapter,
+    cursor: string,
+    highWater: string,
     limit: number,
-  ): Promise<boolean> {
-    if (this.terminalRetentionQueueBackfillHighWater === null) {
-      const highWater = await client.eval(
-        READ_QUEUE_HIGH_WATER_SCRIPT,
-        [this.config.streamKey],
-        [],
-      );
-      if (typeof highWater !== "string") {
-        throw ORCHESTRATION_ERROR.create({
-          detail: "Redis returned an invalid workflow queue high-water mark",
-        });
-      }
-      this.terminalRetentionQueueBackfillHighWater = highWater;
-    }
+  ): Promise<string | null> {
     const localPendingIds: string[] = [];
     for (const messageIds of this.pendingMessageIds.values()) {
       for (const messageId of messageIds) {
@@ -2867,14 +2883,17 @@ export class RedisBackend implements WorkflowBackend {
         this.terminalRunRetentionGenerationKey(),
       ],
       [
-        this.terminalRetentionQueueBackfillCursor,
+        cursor,
         String(limit),
         `${this.storagePrefix()}queue-messages:`,
-        this.terminalRetentionQueueBackfillHighWater,
+        highWater,
         `${this.storagePrefix()}run:`,
         this.config.groupName,
         `${this.storagePrefix()}queue-live-messages:`,
         JSON.stringify(localPendingIds),
+        String(TERMINAL_RETENTION_REPAIR_MIN_IDLE_MS),
+        `${this.storagePrefix()}lock:`,
+        `${this.storagePrefix()}claim:`,
       ],
     );
     if (
@@ -2885,47 +2904,128 @@ export class RedisBackend implements WorkflowBackend {
         detail: "Redis returned an invalid workflow queue backfill page",
       });
     }
-    if (raw[0] === "1") {
-      this.terminalRetentionQueueBackfillCursor = "-";
-      return true;
-    }
+    if (raw[0] === "1") return null;
     if (raw[1] === "") {
       throw ORCHESTRATION_ERROR.create({
         detail: "Redis returned an invalid workflow queue backfill cursor",
       });
     }
-    this.terminalRetentionQueueBackfillCursor = `(${raw[1]}`;
-    return false;
+    return `(${raw[1]}`;
   }
 
+  private terminalRetentionRepairKey(): string {
+    return `${this.storagePrefix()}index:terminal-retention-repair`;
+  }
+
+  private terminalRetentionRepairLockKey(): string {
+    return `${this.storagePrefix()}index:terminal-retention-repair-lock`;
+  }
+
+  /**
+   * Advance the one-time index repair by one bounded page.
+   *
+   * Progress lives in Redis, so the repair runs once per store across processes and restarts.
+   * A per-store lock keeps concurrent sweepers from repeating the same page.
+   */
   private async performTerminalRetentionIndexRepair(
     client: RedisAdapter,
     limit: number,
-  ): Promise<boolean> {
-    if (!this.terminalRetentionRunBackfillComplete) {
-      this.terminalRetentionRunBackfillComplete = await this.backfillTerminalRunIndexPage(
-        client,
-        limit,
-      );
+  ): Promise<TerminalRetentionRepairState> {
+    const progressKey = this.terminalRetentionRepairKey();
+    const values = await client.eval(
+      READ_TERMINAL_RETENTION_REPAIR_SCRIPT,
+      [progressKey],
+      ["runCursor", "runDone", "queueHighWater", "queueCursor", "queueDone"],
+    );
+    if (!arrayIsArray(values) || values.length !== 5) {
+      throw ORCHESTRATION_ERROR.create({
+        detail: "Redis returned invalid terminal-retention repair progress",
+      });
     }
-    if (!this.terminalRetentionQueueBackfillComplete) {
-      this.terminalRetentionQueueBackfillComplete = await this.backfillTerminalQueueIndexPage(
-        client,
-        limit,
+    const field = (index: number) => typeof values[index] === "string" ? values[index] : "";
+    const progress = {
+      runCursor: field(0),
+      runDone: field(1),
+      queueHighWater: field(2),
+      queueCursor: field(3),
+      queueDone: field(4),
+    };
+    let runDone = progress.runDone === "1";
+    let queueDone = progress.queueDone === "1";
+    if (runDone && queueDone) return "complete";
+
+    const lockKey = this.terminalRetentionRepairLockKey();
+    const token = crypto.randomUUID();
+    const locked = await client.set(lockKey, token, {
+      nx: true,
+      px: TERMINAL_RETENTION_REPAIR_LOCK_MS,
+    });
+    if (locked !== "OK") return "busy";
+
+    try {
+      let runCursor = progress.runCursor || "0";
+      if (!runDone) {
+        runCursor = await this.backfillTerminalRunIndexPage(client, runCursor, limit);
+        runDone = runCursor === "0";
+      }
+      let queueHighWater = progress.queueHighWater;
+      let queueCursor = progress.queueCursor || "-";
+      if (!queueDone) {
+        if (queueHighWater === "") {
+          const highWater = await client.eval(
+            READ_QUEUE_HIGH_WATER_SCRIPT,
+            [this.config.streamKey],
+            [],
+          );
+          if (typeof highWater !== "string") {
+            throw ORCHESTRATION_ERROR.create({
+              detail: "Redis returned an invalid workflow queue high-water mark",
+            });
+          }
+          queueHighWater = highWater;
+        }
+        const nextCursor = await this.backfillTerminalQueueIndexPage(
+          client,
+          queueCursor,
+          queueHighWater,
+          limit,
+        );
+        queueDone = nextCursor === null;
+        if (nextCursor !== null) queueCursor = nextCursor;
+      }
+      const committed = await client.eval(
+        COMMIT_TERMINAL_RETENTION_REPAIR_SCRIPT,
+        [progressKey, lockKey],
+        [
+          token,
+          "runCursor",
+          runCursor,
+          "runDone",
+          runDone ? "1" : "0",
+          "queueHighWater",
+          queueHighWater,
+          "queueCursor",
+          queueCursor,
+          "queueDone",
+          queueDone ? "1" : "0",
+        ],
       );
+      // The lock expired and another sweeper may have moved on; let it own the next page.
+      if (Number(committed) !== 1) return "busy";
+      return runDone && queueDone ? "complete" : "incomplete";
+    } catch (error) {
+      await client.eval(RELEASE_LOCK_SCRIPT, [lockKey], [token]).catch(() => undefined);
+      throw error;
     }
-    if (
-      !this.terminalRetentionRunBackfillComplete ||
-      !this.terminalRetentionQueueBackfillComplete
-    ) return false;
-    return true;
   }
 
   private async finishTerminalRetentionIndexRepair(
-    repair: Promise<boolean>,
-  ): Promise<boolean> {
+    repair: Promise<TerminalRetentionRepairState>,
+  ): Promise<TerminalRetentionRepairState> {
     try {
-      return await repair;
+      const state = await repair;
+      if (state === "complete") this.terminalRetentionRepairComplete = true;
+      return state;
     } finally {
       if (this.terminalRetentionRepairInFlight === repair) {
         this.terminalRetentionRepairInFlight = null;
@@ -2936,7 +3036,8 @@ export class RedisBackend implements WorkflowBackend {
   private repairTerminalRetentionIndexes(
     client: RedisAdapter,
     limit: number,
-  ): Promise<boolean> {
+  ): Promise<TerminalRetentionRepairState> {
+    if (this.terminalRetentionRepairComplete) return Promise.resolve("complete");
     const inFlight = this.terminalRetentionRepairInFlight;
     if (inFlight !== null) return inFlight;
     const repair = this.performTerminalRetentionIndexRepair(client, limit);
@@ -2960,11 +3061,13 @@ export class RedisBackend implements WorkflowBackend {
       return { candidates: [], hasMore: false };
     }
     const client = await this.ensureClient();
-    const backfillComplete = await this.repairTerminalRetentionIndexes(
+    const repair = await this.repairTerminalRetentionIndexes(
       client,
       TERMINAL_RETENTION_REPAIR_PAGE_LIMIT,
     );
-    if (!backfillComplete) return { candidates: [], hasMore: true };
+    // Another process is repairing this store: stop until the next scheduled sweep.
+    if (repair === "busy") return { candidates: [], hasMore: false };
+    if (repair === "incomplete") return { candidates: [], hasMore: true };
     const raw = await client.eval(
       LIST_TERMINAL_RETENTION_CANDIDATES_SCRIPT,
       [this.terminalRunRetentionIndexKey(), this.terminalRunRetentionMembersKey()],

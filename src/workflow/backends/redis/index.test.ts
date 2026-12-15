@@ -80,6 +80,8 @@ class MockRedisAdapter implements RedisAdapter {
   groups = new Map<string, Set<string>>();
   deliveredStreamIds = new Set<string>();
   pendingStreamIds = new Set<string>();
+  /** Idle time XPENDING reports per pending delivery; unlisted deliveries were just read. */
+  pendingIdleMs = new Map<string, number>();
   nextStreamSequence = 1;
   hgetallCallCount = 0;
   keysCallCount = 0;
@@ -515,7 +517,12 @@ class MockRedisAdapter implements RedisAdapter {
         const live = !this.deliveredStreamIds.has(entry.id) || pending;
         let liveId = entry.id;
         let liveMessageIds = this.sets.get(liveIndexKey);
-        if (pending && !localPending.has(entry.id)) {
+        const minIdleMs = Number(args[8]);
+        const runBusy = this.store.has(`${args[9]}${entry.data.runId}`) ||
+          this.store.has(`${args[10]}${entry.data.runId}`);
+        const abandoned = !localPending.has(entry.id) &&
+          (this.pendingIdleMs.get(entry.id) ?? 0) >= minIdleMs && !runBusy;
+        if (pending && abandoned) {
           liveId = `${this.nextStreamSequence++}-0`;
           const stream = this.streams.get(key) ?? [];
           this.streams.set(
@@ -558,6 +565,22 @@ class MockRedisAdapter implements RedisAdapter {
         entries.length < limit || entries.at(-1)?.id === highWater ? "1" : "0",
         entries.at(-1)?.id ?? "",
       ]);
+    }
+
+    if (script.includes("read-terminal-retention-repair")) {
+      const progress = this.hashes.get(key);
+      return Promise.resolve(args.map((field) => progress?.get(field) ?? null));
+    }
+
+    if (script.includes("commit-terminal-retention-repair")) {
+      if (this.store.get(keys[1]!) !== args[0]) return Promise.resolve(0);
+      const progress = this.hashes.get(key) ?? new Map<string, string>();
+      for (let index = 1; index < args.length; index += 2) {
+        progress.set(args[index]!, args[index + 1]!);
+      }
+      this.hashes.set(key, progress);
+      this.store.delete(keys[1]!);
+      return Promise.resolve(1);
     }
 
     if (script.includes("read-workflow-queue-high-water")) {
@@ -5062,6 +5085,7 @@ describe("RedisBackend", () => {
       });
       mockRedis.deliveredStreamIds.add(pendingId);
       mockRedis.pendingStreamIds.add(pendingId);
+      mockRedis.pendingIdleMs.set(pendingId, 60 * 60 * 1000);
 
       let batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 2);
       for (let page = 0; page < 10 && batch.hasMore; page++) {
@@ -5127,6 +5151,7 @@ describe("RedisBackend", () => {
       });
       const abandoned = await backend.dequeue();
       assertExists(abandoned);
+      mockRedis.pendingIdleMs.set(abandoned.deliveryId!, 60 * 60 * 1000);
 
       const restarted = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
@@ -5149,6 +5174,117 @@ describe("RedisBackend", () => {
       await restarted.acknowledge(runId, replacement.deliveryId);
       batch = await restarted.listTerminalRunRetentionCandidates(new Date(10), 2);
       assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+    });
+
+    it("does not requeue a delivery pending on another live worker", async () => {
+      const runId = "run-retention-live-worker";
+      await backend.initialize();
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "failed",
+        completedAt: new Date(2),
+      });
+      await backend.enqueue({ runId, workflowId: "wf-1", input: {}, createdAt: new Date(3) });
+      const live = await backend.dequeue();
+      assertExists(live);
+
+      const sweeper = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+        streamKey: "test:stream",
+        groupName: "test:group",
+        consumerName: "retention-sweeper",
+      });
+      let batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      }
+
+      assertEquals(batch.candidates, []);
+      assertEquals(
+        mockRedis.streams.get("test:stream:schema-v1")?.map(({ id }) => id),
+        [live.deliveryId],
+      );
+      assertEquals(mockRedis.pendingStreamIds.has(live.deliveryId!), true);
+    });
+
+    it("does not requeue an idle delivery while its run is locked", async () => {
+      const runId = "run-retention-locked-worker";
+      await backend.initialize();
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "failed",
+        completedAt: new Date(2),
+      });
+      await backend.enqueue({ runId, workflowId: "wf-1", input: {}, createdAt: new Date(3) });
+      const live = await backend.dequeue();
+      assertExists(live);
+      assertExists(await backend.acquireLock(runId, 30_000));
+      mockRedis.pendingIdleMs.set(live.deliveryId!, 60 * 60 * 1000);
+
+      const sweeper = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+        streamKey: "test:stream",
+        groupName: "test:group",
+        consumerName: "retention-sweeper",
+      });
+      let batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      }
+
+      assertEquals(
+        mockRedis.streams.get("test:stream:schema-v1")?.map(({ id }) => id),
+        [live.deliveryId],
+      );
+      const repairCall = mockRedis.scriptCalls.find(({ script }) =>
+        script.includes("backfill-workflow-queue-message-index")
+      );
+      assertExists(repairCall);
+      assertEquals(repairCall.args.slice(8), [
+        "120000",
+        "test:schema-v1:lock:",
+        "test:schema-v1:claim:",
+      ]);
+    });
+
+    it("repairs a store once across backend instances", async () => {
+      const runId = "run-retention-repair-shared";
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "completed",
+        completedAt: new Date(2),
+      });
+      await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+      const repairCalls = () =>
+        mockRedis.scriptCalls.filter(({ script }) =>
+          script.includes("backfill-workflow-queue-message-index")
+        ).length;
+      const repairsBefore = repairCalls();
+
+      const second = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+      });
+      const batch = await second.listTerminalRunRetentionCandidates(new Date(10), 1);
+
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+      assertEquals(repairCalls(), repairsBefore);
+    });
+
+    it("stops without repairing while another process holds the repair lock", async () => {
+      mockRedis.store.set("test:schema-v1:index:terminal-retention-repair-lock", "other");
+
+      const batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+
+      assertEquals(batch, { candidates: [], hasMore: false });
+      assertEquals(
+        mockRedis.scriptCalls.some(({ script }) =>
+          script.includes("backfill-workflow-queue-message-index")
+        ),
+        false,
+      );
     });
 
     it("excludes orphan retention metadata while new work is live", async () => {
