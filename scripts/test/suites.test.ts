@@ -71,9 +71,9 @@ describe("leaf test suite registry", () => {
   });
 
   it("scrubs inherited proxy routing in every case variant", () => {
-    // Production break caught: Deno applies NO_PROXY even to a client's own
-    // proxy, so an inherited NO_PROXY=localhost sent the egress broker's SOCKS
-    // hop direct and the SOCKS-resolution abort test waited forever.
+    // Runner hygiene only: test processes start without inherited proxy
+    // routing. The guard's own NO_PROXY behavior is pinned in
+    // src/security/sandbox/worker-egress-guard.test.ts.
     const env = buildTestProcessEnv({
       NO_PROXY: "localhost",
       no_proxy: "127.0.0.1",

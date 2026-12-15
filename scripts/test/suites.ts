@@ -133,9 +133,12 @@ const GIT_REPOSITORY_ENV_KEYS: readonly string[] = Object.freeze([
   "GIT_WORK_TREE",
 ]);
 
-// Deno's fetch applies these to every HTTP client, including one given its own
-// proxy: an inherited NO_PROXY=localhost sends the egress guard's SOCKS hop
-// direct, and HTTP_PROXY routes loopback test servers through an outside proxy.
+// Test hygiene: tests run against loopback servers with no outside proxy. The
+// egress guard refuses requests that a matching NO_PROXY would send around its
+// proxy, so an inherited NO_PROXY=localhost fails its tests; dropping NO_PROXY
+// alone would then send loopback traffic to an inherited HTTP(S)_PROXY.
+// Tradeoff: the test process cannot download modules through a proxy, so in a
+// proxy-only shell cache dependencies first (`deno install`).
 const PROXY_ENV_KEYS: readonly string[] = Object.freeze([
   "ALL_PROXY",
   "HTTP_PROXY",
