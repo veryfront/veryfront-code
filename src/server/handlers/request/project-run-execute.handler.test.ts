@@ -9755,6 +9755,49 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.waiting.pending_approvals, ["review"]);
   });
 
+  // veryfront-issue-inbox#5586: the control plane checks an approval answer before it re-queues the run.
+  it("reports the JSON Schema of each pending approval's responseSchema", async () => {
+    const amount = defineSchema((v) => v.object({ amount: v.number() }))();
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      createWorkflowClient: () => ({
+        statePersistence: "durable",
+        register: () => {},
+        cancel: () => Promise.resolve(),
+        start: (_id, _input, options) =>
+          Promise.resolve({ runId: options!.runId!, settled: () => Promise.resolve() }),
+        getRun: () =>
+          Promise.resolve({
+            status: "waiting",
+            pendingApprovals: [
+              { id: "approval-amount", nodeId: "manager-approval" },
+              { id: "approval-plain", nodeId: "legal-approval" },
+            ],
+          }),
+        getPendingEventWaits: () => Promise.resolve([]),
+        getApprovalManager: () => ({
+          checkExpiredApprovals: () => Promise.resolve(),
+          getResponseSchema: (_runId: string, approvalId: string) =>
+            Promise.resolve(approvalId === "approval-amount" ? amount : undefined),
+        }),
+        destroy: () => Promise.resolve(),
+      }),
+    }));
+    const runId = "run_approval_response_schema";
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    const payload = await result.response.json();
+    assertEquals(payload.waiting.pending_approvals, ["manager-approval", "legal-approval"]);
+    assertEquals(Object.keys(payload.waiting.approval_response_schemas), ["manager-approval"]);
+    const schema = payload.waiting.approval_response_schemas["manager-approval"];
+    assertEquals(schema.type, "object");
+    assertEquals(schema.properties.amount.type, "number");
+    assertEquals(schema.required, ["amount"]);
+  });
+
   it("cancels a run that advances past its pause after the request aborts", async () => {
     const controller = new AbortController();
     let status = "waiting";

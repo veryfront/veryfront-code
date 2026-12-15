@@ -29,6 +29,8 @@ import {
   readRunStopObserverExpiry,
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
+import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import { schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import {
   captureRunSchemaValidation,
@@ -493,6 +495,12 @@ export interface WorkflowWaitingDetails {
   wait_id?: string;
   /** Earliest `delay()` wake-up or approval/event timeout, as an ISO timestamp. */
   resume_at?: string;
+  /**
+   * JSON Schema of each pending approval node declared with a `responseSchema`,
+   * keyed by node id. The control plane checks a resume's `data` against it
+   * before it re-dispatches the run (veryfront-issue-inbox#5586).
+   */
+  approval_response_schemas?: Record<string, JsonSchema>;
 }
 
 export interface ProjectRunExecuteResponse {
@@ -609,7 +617,11 @@ interface WorkflowClientView {
   /** Resolves with the workflow client's `PublishEventOutcome`. */
   publishEvent?(runId: string, eventName: string, payload?: unknown): Promise<string>;
   retryEventDelivery?(runId: string, eventName: string): Promise<boolean>;
-  getApprovalManager?(): { checkExpiredApprovals(runId?: string): Promise<void> };
+  getApprovalManager?(): {
+    checkExpiredApprovals(runId?: string): Promise<void>;
+    /** The `responseSchema` a decision's `data` must satisfy, or undefined when none is declared. */
+    getResponseSchema?(runId: string, approvalId: string): Promise<Schema<unknown> | undefined>;
+  };
   getEventWaitManager?(): { checkExpiredEventWaits(runId?: string): Promise<void> };
   cancel(runId: string): Promise<void>;
   /**
@@ -1801,7 +1813,10 @@ function deadlineMs(value: Date | string | undefined): number | undefined {
  * earliest deadline among them, which the control plane uses to dispatch the
  * run again when nothing else will (#2110), and the id of this boundary.
  */
-async function describeWorkflowWait(parked: PendingWorkflowWaits): Promise<WorkflowWaitingDetails> {
+async function describeWorkflowWait(
+  parked: PendingWorkflowWaits,
+  responseSchemas: Record<string, JsonSchema> = {},
+): Promise<WorkflowWaitingDetails> {
   const { approvals, eventWaits } = parked;
   const deadlines = [...approvals, ...eventWaits]
     .map((entry) => deadlineMs(entry.expiresAt))
@@ -1816,8 +1831,51 @@ async function describeWorkflowWait(parked: PendingWorkflowWaits): Promise<Workf
       : {}),
     ...(events.length ? { event: events[0], events } : {}),
     ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
+    ...(Object.keys(responseSchemas).length ? { approval_response_schemas: responseSchemas } : {}),
     wait_id: await waitBoundaryId(parked),
   };
+}
+
+/** The control plane refuses a larger schema, so one past this bound is left to the runtime's own check. */
+const MAX_APPROVAL_RESPONSE_SCHEMA_BYTES = 16_384;
+
+/**
+ * JSON Schema of each pending approval's `responseSchema`, keyed by node id.
+ * An approval without one, or whose schema cannot be expressed within the
+ * bound, is left out; the runtime still validates the answer it applies.
+ */
+async function describeApprovalResponseSchemas(
+  client: WorkflowClientView,
+  runId: string,
+  approvals: PendingWorkflowWaits["approvals"],
+): Promise<Record<string, JsonSchema>> {
+  const manager = client.getApprovalManager?.();
+  const schemas: Record<string, JsonSchema> = {};
+  if (!manager?.getResponseSchema) return schemas;
+  for (const approval of approvals) {
+    const schema = await manager.getResponseSchema(runId, approval.id);
+    if (!schema) continue;
+    try {
+      const jsonSchema = schemaToJsonSchema(schema);
+      const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
+      if (bytes > MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) {
+        serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {
+          runId,
+          nodeId: approval.nodeId,
+          bytes,
+        });
+        continue;
+      }
+      schemas[approval.nodeId] = jsonSchema;
+    } catch (error) {
+      serverLogger.warn("[project-run-execute] Could not express an approval responseSchema", {
+        runId,
+        nodeId: approval.nodeId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return schemas;
 }
 
 function childRunDependencies(parked: PendingWorkflowWaits): WorkflowWaitingDependency[] {
@@ -2715,7 +2773,10 @@ async function runDiscoveredWorkflow(
           duration_ms: durationMs,
         };
       }
-      const waiting = await describeWorkflowWait(parked);
+      const waiting = await describeWorkflowWait(
+        parked,
+        await describeApprovalResponseSchemas(client, request.runId, parked.approvals),
+      );
       const waitingOn = childRunDependencies(parked);
       if (waitingOn.length > MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES) {
         return {
