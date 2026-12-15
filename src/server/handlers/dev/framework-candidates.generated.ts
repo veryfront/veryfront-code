@@ -21338,7 +21338,6 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "text-left",
   "text-lg",
   "text-only",
-  "text-orange-600",
   "text-orange-700",
   "text-purple-600",
   "text-purple-700",

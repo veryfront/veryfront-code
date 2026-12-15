@@ -7,7 +7,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart } from "#veryfront/agent/react";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
-import { ToolCall, useToolCall } from "./tool-ui.tsx";
+import { ToolCall, ToolStatusBadge, useToolCall } from "./tool-ui.tsx";
 import { Message } from "../composition/message.tsx";
 import { ChatContextProvider, type ChatContextValue } from "../contexts/chat-context.tsx";
 
@@ -1034,6 +1034,12 @@ describe("ToolCall", () => {
 // the card, inject a slot, and restyle a part. If these fail, `ToolCall` is not
 // composable — these tests ARE the definition.
 describe("ToolCall — composability contract", () => {
+  it("draws every status badge icon in the text colour, as Studio does", () => {
+    for (const state of ["output-available", "output-error", "output-denied", "result", "error"]) {
+      const html = renderToString(<ToolStatusBadge state={state} />);
+      assert(!/text-(red|green|orange)-\d/.test(html), `${state} badge icon should not be tinted`);
+    }
+  });
   it("draws a failed tool's badge icon in the text colour, not red, as Studio does", () => {
     const tool: ChatDynamicToolPart = {
       ...cardTool,

@@ -72,7 +72,7 @@ const TOOL_STATUS_CONFIG: Record<
   },
   "output-available": {
     label: "Completed",
-    icon: <CheckCircleIcon className="size-3.5 text-green-600" />,
+    icon: <CheckCircleIcon className="size-3.5" />,
   },
   "output-error": {
     label: "Error",
@@ -80,7 +80,7 @@ const TOOL_STATUS_CONFIG: Record<
   },
   "output-denied": {
     label: "Denied",
-    icon: <XCircleIcon className="size-3.5 text-orange-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
   // Synthetic: a still-running child tool frozen once the turn was stopped.
   [CHILD_TOOL_STOPPED_STATE]: {
@@ -98,7 +98,7 @@ const TOOL_STATUS_CONFIG: Record<
   },
   result: {
     label: "Completed",
-    icon: <CheckCircleIcon className="size-3.5 text-green-600" />,
+    icon: <CheckCircleIcon className="size-3.5" />,
   },
   error: {
     label: "Error",
