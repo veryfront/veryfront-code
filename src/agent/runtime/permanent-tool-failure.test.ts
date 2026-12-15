@@ -4,8 +4,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas";
 import { tool } from "#veryfront/tool";
 import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
-import { AgentRuntime } from "./index.ts";
-import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import { AgentRuntime, type AgentRuntimeInternalOptions } from "./index.ts";
+import { scriptedModel, type ScriptedTurnScript } from "./model-runtime.test-helpers.ts";
 
 /**
  * A tool failure that a retry cannot fix must not be retried, by the agent or
@@ -14,12 +14,16 @@ import { scriptedModel } from "./model-runtime.test-helpers.ts";
  */
 describe("permanent tool failures", () => {
   const SCHEMA_FAILURE = "Bounded hosted knowledge request failed (schema)";
+  const QUESTION = "How does Father Mapple get into his pulpit?";
+
+  type Mode = "stream" | "generate";
 
   function createRuntime(input: {
     model: ReturnType<typeof scriptedModel>;
     failure: () => Error;
     onSearch: () => void;
-    onInvoke?: () => void;
+    onInvoke?: (args: { prompt: string; tools?: string[] }) => unknown;
+    internalOptions?: AgentRuntimeInternalOptions;
   }) {
     return new AgentRuntime("permanent-tool-failure", {
       model: input.model.modelId,
@@ -43,42 +47,55 @@ describe("permanent tool failures", () => {
           inputSchema: defineSchema((v) =>
             v.object({ prompt: v.string(), tools: v.array(v.string()).optional() })
           )(),
-          execute: () => {
-            input.onInvoke?.();
-            return { text: "I could not find it in the book." };
-          },
+          execute: async (args: { prompt: string; tools?: string[] }) =>
+            await input.onInvoke?.(args) ?? { text: "I could not find it in the book." },
         }),
       },
       resolveModelTransport: () => ({ model: input.model }),
+    }, input.internalOptions);
+  }
+
+  function search(id: string): ScriptedTurnScript {
+    return {
+      toolCalls: [{ id, name: "search_knowledge", input: { query: "Father Mapple pulpit" } }],
+    };
+  }
+
+  function delegate(id: string, tools: string[] | undefined): ScriptedTurnScript {
+    return {
+      toolCalls: [{
+        id,
+        name: "invoke_agent",
+        input: tools === undefined
+          ? { prompt: "Search the book" }
+          : { prompt: "Search the book", tools },
+      }],
+    };
+  }
+
+  function alwaysSearches(only: Mode) {
+    let call = 0;
+    return scriptedModel([() => search(`search-${++call}`) as never], {
+      only,
+      repeatLastTurn: true,
     });
   }
 
-  function alwaysSearches(only: "stream" | "generate") {
-    let call = 0;
-    return scriptedModel([() => ({
-      toolCalls: [{
-        id: `search-${++call}`,
-        name: "search_knowledge",
-        input: { query: "Father Mapple pulpit" },
-      }],
-    })], { only, repeatLastTurn: true });
-  }
-
-  async function run(runtime: AgentRuntime, mode: "stream" | "generate"): Promise<void> {
+  async function run(runtime: AgentRuntime, mode: Mode): Promise<void> {
     if (mode === "generate") {
-      await runtime.generate("How does Father Mapple get into his pulpit?");
+      await runtime.generate(QUESTION);
       return;
     }
     await new Response(
       await runtime.stream([{
         id: "user-input",
         role: "user",
-        parts: [{ type: "text", text: "How does Father Mapple get into his pulpit?" }],
+        parts: [{ type: "text", text: QUESTION }],
       }]),
     ).text();
   }
 
-  function lastPrompt(model: ReturnType<typeof scriptedModel>): string {
+  function prompts(model: ReturnType<typeof scriptedModel>): string {
     return JSON.stringify(model.calls.at(-1)?.prompt);
   }
 
@@ -96,7 +113,7 @@ describe("permanent tool failures", () => {
 
       assertEquals(searches, 1);
       assert(model.callCount > 1, "the model keeps asking for the tool");
-      const prompt = lastPrompt(model);
+      const prompt = prompts(model);
       assert(prompt.includes(SCHEMA_FAILURE), prompt);
       assert(prompt.includes("a retry cannot fix it"), prompt);
       assert(prompt.includes("Tell the user that search_knowledge failed"), prompt);
@@ -121,35 +138,120 @@ describe("permanent tool failures", () => {
       let searches = 0;
       let invocations = 0;
       const model = scriptedModel([
-        {
-          toolCalls: [{
-            id: "search-1",
-            name: "search_knowledge",
-            input: { query: "Father Mapple pulpit" },
-          }],
-        },
-        {
-          toolCalls: [{
-            id: "delegate-1",
-            name: "invoke_agent",
-            input: { prompt: "Search the book", tools: ["search_knowledge"] },
-          }],
-        },
+        search("search-1"),
+        delegate("delegate-1", ["search_knowledge"]),
         { text: "I can't search the book right now." },
-      ], { only: mode });
+      ] as never, { only: mode });
       const runtime = createRuntime({
         model,
         failure: () => new PermanentToolError(SCHEMA_FAILURE),
         onSearch: () => searches++,
-        onInvoke: () => invocations++,
+        onInvoke: () => void invocations++,
       });
 
       await run(runtime, mode);
 
       assertEquals(searches, 1);
       assertEquals(invocations, 0);
-      const prompt = lastPrompt(model);
+      assert(prompts(model).includes("The agent was not invoked"), prompts(model));
+    });
+
+    it(`${mode}: does not delegate without a tools list once a tool failed for good`, async () => {
+      // With no `tools`, the child inherits the parent's catalog, failed tool included.
+      let invocations = 0;
+      const model = scriptedModel([
+        search("search-1"),
+        delegate("delegate-1", undefined),
+        { text: "I can't search the book right now." },
+      ] as never, { only: mode });
+      const runtime = createRuntime({
+        model,
+        failure: () => new PermanentToolError(SCHEMA_FAILURE),
+        onSearch: () => {},
+        onInvoke: () => void invocations++,
+      });
+
+      await run(runtime, mode);
+
+      assertEquals(invocations, 0);
+      const prompt = prompts(model);
       assert(prompt.includes("The agent was not invoked"), prompt);
+      assert(prompt.includes("search_knowledge"), prompt);
+    });
+
+    it(`${mode}: still delegates with a tools list that leaves the failed tool out`, async () => {
+      let invocations = 0;
+      const model = scriptedModel([
+        search("search-1"),
+        delegate("delegate-1", ["web_search"]),
+        { text: "Done." },
+      ] as never, { only: mode });
+      const runtime = createRuntime({
+        model,
+        failure: () => new PermanentToolError(SCHEMA_FAILURE),
+        onSearch: () => {},
+        onInvoke: () => void invocations++,
+      });
+
+      await run(runtime, mode);
+
+      assertEquals(invocations, 1);
+    });
+
+    it(`${mode}: a child agent's permanent failure stops the parent too`, async () => {
+      let searches = 0;
+      let invocations = 0;
+      const childModel = alwaysSearches("generate");
+      const model = scriptedModel([
+        delegate("delegate-1", ["search_knowledge"]),
+        search("search-1"),
+        delegate("delegate-2", undefined),
+        { text: "I can't search the book right now." },
+      ] as never, { only: mode });
+      const runtime = createRuntime({
+        model,
+        failure: () => new PermanentToolError(SCHEMA_FAILURE),
+        onSearch: () => searches++,
+        onInvoke: async (args) => {
+          invocations++;
+          // An in-process child run, as a fork of the parent agent.
+          const child = createRuntime({
+            model: childModel,
+            failure: () => new PermanentToolError(SCHEMA_FAILURE),
+            onSearch: () => searches++,
+          });
+          const response = await child.generate(args.prompt);
+          return { text: response.text };
+        },
+      });
+
+      await run(runtime, mode);
+
+      assertEquals(invocations, 1, "the parent does not delegate again");
+      assertEquals(searches, 1, "neither the child nor the parent searches again");
     });
   }
+
+  it("stream: a resumed tool call records its permanent failure for the run", async () => {
+    let searches = 0;
+    const model = alwaysSearches("stream");
+    const runtime = createRuntime({
+      model,
+      failure: () => new PermanentToolError(SCHEMA_FAILURE),
+      onSearch: () => searches++,
+      internalOptions: {
+        resumeToolCall: {
+          id: "resumed-search",
+          name: "search_knowledge",
+          input: { query: "Father Mapple pulpit" },
+        },
+      },
+    });
+
+    await run(runtime, "stream");
+
+    assertEquals(searches, 1);
+    assert(model.callCount >= 1, "the model asks for the tool after the resumed call");
+    assert(prompts(model).includes("Tell the user that search_knowledge failed"), prompts(model));
+  });
 });

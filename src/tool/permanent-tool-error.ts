@@ -1,10 +1,13 @@
 /**
- * A tool failure that a retry cannot fix.
+ * A tool failure that a retry cannot fix, with any arguments.
  *
- * A tool throws this when the same call would fail the same way again, for
- * example when its backend answers with a response that breaks the tool's
- * contract. The agent runtime stops calling that tool for the rest of the run
- * and tells the model to report the failure instead of retrying it.
+ * Throwing this disables the tool for the rest of the agent run: the runtime
+ * refuses every later call to it, whatever the arguments, including calls
+ * through child agents, and tells the model to report the failure. Throw it
+ * only when the tool cannot give a trustworthy answer to other inputs either,
+ * for example when its backend answers in a format the tool does not accept
+ * (a version skew between the tool and its backend). A failure that another
+ * input may avoid, such as invalid model input, must stay a plain error.
  *
  * Classification is by identity, never by message text: only an instance
  * created by this constructor counts.

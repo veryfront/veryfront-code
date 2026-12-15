@@ -474,6 +474,7 @@ import { createToolResultContext, type ToolResultContext } from "./tool-result-c
 import {
   recordPermanentToolFailure,
   refuseCallAfterPermanentToolFailure,
+  runWithPermanentToolFailureRecord,
 } from "./permanent-tool-failures.ts";
 import { createModelToolResultContextMessages } from "./tool-result-context-messages.ts";
 import {
@@ -3248,19 +3249,21 @@ async function traceConfiguredToolExecution(input: {
         const result = await runWithRuntimeRemoteToolSources(
           inheritedRemoteToolSources,
           () =>
-            executeConfiguredTool(
-              input.toolName,
-              input.args,
-              input.toolsConfig,
-              input.context,
-              input.allowedRemoteToolNames,
-              input.remoteToolSources,
-              input.sourceIntegrationPolicy,
-              {
-                strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-                frameworkLocalTools: input.frameworkLocalTools,
-              },
-            ),
+            // Agent runs this tool starts in-process share the failure record.
+            runWithPermanentToolFailureRecord(input.owner, () =>
+              executeConfiguredTool(
+                input.toolName,
+                input.args,
+                input.toolsConfig,
+                input.context,
+                input.allowedRemoteToolNames,
+                input.remoteToolSources,
+                input.sourceIntegrationPolicy,
+                {
+                  strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+                  frameworkLocalTools: input.frameworkLocalTools,
+                },
+              )),
         );
         const resultError = getToolResultError(result);
         if (resultError !== undefined) {

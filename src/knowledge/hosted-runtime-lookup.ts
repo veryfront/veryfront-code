@@ -463,8 +463,12 @@ export async function prepareHostedKnowledgeLookup(
         return result;
       } catch {
         const message = `Bounded hosted knowledge request failed (${phase})`;
-        // A response that breaks the contract breaks it again on retry; a
-        // transport or HTTP failure may not.
+        // A response that breaks the contract means the API and this runtime
+        // disagree on the format, so the tool is disabled for the run. Queries
+        // that match nothing may still pass, but only because there is nothing
+        // to validate: the search could then only say "no results", which is
+        // the false answer this prevents. A transport or HTTP failure may pass
+        // on retry and stays a plain error.
         throw phase === "schema" || phase === "pagination"
           ? new PermanentToolError(message)
           : new Error(message);
