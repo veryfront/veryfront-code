@@ -17480,6 +17480,45 @@ export const connectors: IntegrationConfig[] = [
         "response": { "transform": "comments" },
       },
     }, {
+      "id": "figma__get_images",
+      "name": "Get Images",
+      "description": "Render file nodes as images",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.figma.com/v1/images/{fileKey}",
+        "params": {
+          "fileKey": {
+            "type": "string",
+            "in": "path",
+            "description": "Figma file key",
+            "required": true,
+          },
+          "ids": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated node IDs to render, for example frame IDs from Get File",
+            "required": true,
+          },
+          "format": {
+            "type": "string",
+            "in": "query",
+            "description": "Image format: png, jpg, svg or pdf. Figma uses png when omitted",
+          },
+          "scale": {
+            "type": "number",
+            "in": "query",
+            "description": "Image scale from 0.01 to 4. Figma uses 1 when omitted",
+          },
+          "version": {
+            "type": "string",
+            "in": "query",
+            "description": "File version ID to render instead of the current version",
+          },
+        },
+      },
+    }, {
       "id": "figma__post_comment",
       "name": "Post Comment",
       "description": "Post comment",
@@ -17497,6 +17536,11 @@ export const connectors: IntegrationConfig[] = [
         },
         "body": {
           "message": { "type": "string", "description": "Comment text", "required": true },
+          "comment_id": {
+            "type": "string",
+            "description":
+              "ID of a root comment to reply to. Omit to start a new thread. Replies to a reply are rejected by Figma.",
+          },
           "client_meta": {
             "type": "object",
             "description": "Optional Figma comment position metadata",
