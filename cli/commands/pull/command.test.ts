@@ -3199,6 +3199,26 @@ describe("pull local edit protection", () => {
       const bootstrapped = JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json")));
       // Bootstrap added the resolved API URL after writing the remote copy.
       assertEquals(bootstrapped.apiUrl, "https://control.example.test");
+      // Push conflict detection compares the baseline with the remote, so the
+      // remote digest stays; the bootstrapped copy is recorded beside it.
+      const baseline = (await readSyncTarget(projectDir, {
+        controlPlane: "https://control.example.test",
+        projectId: "proj_alpha",
+        branch: "main",
+      }))?.files["veryfront.json"];
+      assertEquals(baseline?.digest, await computeContentDigest(remoteAssociation));
+      assertEquals(
+        baseline?.localDigest,
+        await computeContentDigest(await Deno.readTextFile(join(projectDir, "veryfront.json"))),
+      );
+      assertEquals(
+        (await readSyncTarget(projectDir, {
+          controlPlane: "https://control.example.test",
+          projectId: "proj_alpha",
+          branch: "main",
+        }))?.files["app.ts"]?.localDigest,
+        undefined,
+      );
 
       // Neither side changed: the second pull must not refuse over the CLI's own change.
       await pullOnce();
