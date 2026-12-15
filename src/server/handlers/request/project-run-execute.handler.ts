@@ -30,6 +30,10 @@ import {
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
+import type {
+  StepExecutorConfig,
+  StepLifecycleInfo,
+} from "#veryfront/workflow/executor/step-executor.ts";
 import {
   captureRunSchemaValidation,
   type RunSchemaPairSnapshot,
@@ -54,7 +58,12 @@ import {
 } from "#veryfront/security/http/outbound-fetch.ts";
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
-import { createWorkflowAgentNodeRunner } from "./workflow-agent-child.ts";
+import {
+  createWorkflowAgentNodeRunner,
+  workflowStepEventId,
+  workflowStepFinishedEvent,
+  type WorkflowStepOutcome,
+} from "./workflow-agent-child.ts";
 import {
   PROJECT_WORKFLOW_STORE_PREFIX,
   redisWorkflowRetentionStores,
@@ -2441,7 +2450,7 @@ async function runDiscoveredWorkflow(
         executor: {
           retainExecutionStopEvidence: true,
           onStart: onExecutionOwned,
-          stepExecutor: { runAgentNode },
+          stepExecutor: { runAgentNode, ...createWorkflowCodeStepEventHooks(request.runId) },
           ...(acknowledgePause ? { shouldPause } : {}),
         },
       }),
@@ -3097,6 +3106,57 @@ function isProjectRunObservationAuthorityRejection(status: number): boolean {
 }
 
 const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
+/** The advisory lane of a run's writer for events that are not agent run events. */
+const projectRunStepEventWriters = createPrivateWeakStore<
+  AgentRunEventSink,
+  (event: Record<string, unknown>) => Promise<void>
+>();
+
+/**
+ * Step lifecycle hooks that put a workflow's code steps on its run as STEP_STARTED
+ * and STEP_FINISHED. Agent nodes are left to their own runner, which must commit the
+ * start before it may admit the child run. The events are evidence, not control: a
+ * write that fails is logged and the step settles exactly as it would have.
+ */
+function createWorkflowCodeStepEventHooks(
+  runId: string,
+): Pick<StepExecutorConfig, "onStepStart" | "onStepComplete" | "onStepError"> {
+  const mandatory = getActiveRunEventSinks().mandatory;
+  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
+  if (!write) return {};
+  const record = async (
+    nodeId: string,
+    step: StepLifecycleInfo,
+    build: (identity: { stepId: string; stepName: string }) => Record<string, unknown>,
+  ) => {
+    try {
+      const stepId = await workflowStepEventId(step.executionPath, nodeId);
+      await write(build({ stepId, stepName: nodeId }));
+    } catch (error) {
+      serverLogger.warn("[project-run-execute] Workflow step event was not recorded", {
+        runId,
+        error: telemetryErrorType(error),
+      });
+    }
+  };
+  const finish = (nodeId: string, step: StepLifecycleInfo, outcome: WorkflowStepOutcome) =>
+    record(nodeId, step, (identity) => workflowStepFinishedEvent(identity, outcome));
+  return {
+    onStepStart: async (nodeId, _input, stepRunId, step) => {
+      // A retried step is one step on the run: only its first attempt starts it.
+      if (stepRunId !== runId || step?.kind !== "tool" || step.attempt !== 1) return;
+      await record(nodeId, step, (identity) => ({ type: "STEP_STARTED", ...identity }));
+    },
+    onStepComplete: async (nodeId, _output, stepRunId, step) => {
+      if (stepRunId !== runId || step?.kind !== "tool") return;
+      await finish(nodeId, step, { status: "completed" });
+    },
+    onStepError: async (nodeId, error, stepRunId, step) => {
+      if (stepRunId !== runId || step?.kind !== "tool") return;
+      await finish(nodeId, step, { status: "failed", errorMessage: error.message });
+    },
+  };
+}
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && NumberIsSafeInteger(value) && value > 0;
@@ -3703,6 +3763,7 @@ async function withProjectRunRuntimeObservations<T>(
     sink,
     createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
   );
+  projectRunStepEventWriters.set(sink, (event) => mirror.appendAdvisoryEvent(event));
   const createObserver = () => {
     const encoder = createAgUiEncoderState();
     return async (event: AgUiRuntimeStreamEvent) => {

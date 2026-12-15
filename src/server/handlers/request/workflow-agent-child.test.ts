@@ -144,6 +144,7 @@ describe("workflow agent child protocol", () => {
   });
   it("binds node start replay to the attempt while retaining one child invocation key", async () => {
     const starts: string[] = [];
+    const finishes: string[] = [];
     const children: string[] = [];
     const encodedClaims = eventToken.split(".")[1];
     assertExists(encodedClaims);
@@ -157,7 +158,7 @@ describe("workflow agent child protocol", () => {
       const send: typeof fetch = (url, init) => {
         const key = requestHeaders(init).get("Idempotency-Key")!;
         if (String(url).endsWith("/events")) {
-          starts.push(key);
+          (key.startsWith("workflow-node-start:") ? starts : finishes).push(key);
           return Promise.resolve(json({}));
         }
         children.push(key);
@@ -179,6 +180,12 @@ describe("workflow agent child protocol", () => {
     }
     assertEquals(starts[0], starts[1]);
     assertEquals(starts[0] === starts[2], false);
+    // The finish replays on the same terms as its start: one key per attempt.
+    assertEquals(finishes.map((key) => key.replace("workflow-node-finish:", "")), [
+      starts[0]!.replace("workflow-node-start:", ""),
+      starts[1]!.replace("workflow-node-start:", ""),
+      starts[2]!.replace("workflow-node-start:", ""),
+    ]);
     assertEquals(children, [children[0], children[0], children[0]]);
   });
 
@@ -300,9 +307,23 @@ describe("workflow agent child protocol", () => {
       const headers = requestHeaders(init);
       const body = requestJsonBody(init);
       if (url.endsWith(`/runs/${parentId}/events`)) {
-        order.push("start");
         assertEquals(headers.get("Authorization"), `Bearer ${eventToken}`);
-        assertEquals(body.events, [{ type: "STEP_STARTED", stepId: "research" }]);
+        if (body.events[0].type === "STEP_STARTED") {
+          order.push("start");
+          assertEquals(body.events, [{
+            type: "STEP_STARTED",
+            stepId: "research",
+            stepName: "research",
+          }]);
+        } else {
+          order.push("finish");
+          assertEquals(body.events, [{
+            type: "STEP_FINISHED",
+            stepId: "research",
+            stepName: "research",
+            status: "completed",
+          }]);
+        }
         return Promise.resolve(json({}));
       }
       if (url.endsWith("/runs")) {
@@ -331,7 +352,7 @@ describe("workflow agent child protocol", () => {
       },
     });
     assertEquals(result.output, { text: "brief" });
-    assertEquals(order, ["start", "admit", "execute", "finalize"]);
+    assertEquals(order, ["start", "admit", "execute", "finalize", "finish"]);
     assertEquals(getActiveHostedRunEventWriterCapability(), undefined);
   });
 
@@ -679,9 +700,14 @@ describe("workflow agent child protocol", () => {
       let stopped = false;
       let status = "running";
       let terminals = 0;
+      const finishes: string[] = [];
       const send: typeof fetch = (url, init) => {
         const path = new URL(String(url)).pathname;
-        if (path === `/runs/${parentId}/events`) return Promise.resolve(json({}));
+        if (path === `/runs/${parentId}/events`) {
+          const event = requestJsonBody(init).events[0];
+          if (event.type === "STEP_FINISHED") finishes.push(event.status);
+          return Promise.resolve(json({}));
+        }
         if (path === "/runs") return Promise.resolve(admission());
         assertEquals(path, `/runs/${childId}/cancel`);
         assertEquals(stopped, true, "terminal write must follow actual local settlement");
@@ -717,6 +743,8 @@ describe("workflow agent child protocol", () => {
         assertEquals(status, "cancelled");
       }
       assertEquals(terminals, 1);
+      // The node's end is recorded after the abort, on a signal of its own.
+      assertEquals(finishes, ["cancelled"]);
     });
   }
 
@@ -1357,6 +1385,88 @@ describe("workflow agent child protocol", () => {
     });
   }
 
+  it("finishes a failed agent node with its error and an unchanged step result", async () => {
+    const finishes: unknown[] = [];
+    const send: typeof fetch = (url, init) => {
+      const body = requestJsonBody(init);
+      if (String(url).endsWith(`/runs/${parentId}/events`)) {
+        if (body.events[0].type === "STEP_FINISHED") finishes.push(...body.events);
+        return Promise.resolve(json({}));
+      }
+      if (String(url).endsWith("/runs")) return Promise.resolve(admission());
+      return Promise.resolve(json({ id: childId, status: body.status }));
+    };
+    const result = await runner(send)({
+      ...invocation,
+      execute: () =>
+        Promise.resolve({ success: false, error: "Model refused the brief", executionTime: 1 }),
+    });
+    assertEquals(result.success, false);
+    assertEquals(finishes, [{
+      type: "STEP_FINISHED",
+      stepId: "research",
+      stepName: "research",
+      status: "failed",
+      errorMessage: result.error,
+    }]);
+    assertExists(result.error);
+  });
+
+  it("finishes an agent node whose child admission is refused", async () => {
+    const finishes: unknown[] = [];
+    const send: typeof fetch = (url, init) => {
+      const body = requestJsonBody(init);
+      if (String(url).endsWith(`/runs/${parentId}/events`)) {
+        if (body.events[0].type === "STEP_FINISHED") finishes.push(...body.events);
+        return Promise.resolve(json({}));
+      }
+      return Promise.resolve(json({ detail: "refused" }, 403));
+    };
+    const error = await assertRejects(() =>
+      runner(send)({
+        ...invocation,
+        execute: () => {
+          throw new Error("must not execute");
+        },
+      })
+    );
+    assertEquals(finishes, [{
+      type: "STEP_FINISHED",
+      stepId: "research",
+      stepName: "research",
+      status: "failed",
+      errorMessage: (error as Error).message,
+    }]);
+  });
+
+  for (
+    const lost of [
+      { name: "is refused", respond: () => Promise.resolve(json({}, 500)) },
+      { name: "never arrives", respond: () => Promise.reject(new TypeError("network down")) },
+    ]
+  ) {
+    it(`keeps the agent node's result when its finish ${lost.name}`, async () => {
+      let finishAttempts = 0;
+      const send: typeof fetch = (url, init) => {
+        const body = requestJsonBody(init);
+        if (String(url).endsWith(`/runs/${parentId}/events`)) {
+          if (body.events[0].type === "STEP_STARTED") return Promise.resolve(json({}));
+          finishAttempts++;
+          return lost.respond();
+        }
+        if (String(url).endsWith("/runs")) return Promise.resolve(admission());
+        return Promise.resolve(json({ id: childId, status: "completed" }));
+      };
+      const result = await runner(send)({
+        ...invocation,
+        execute: () =>
+          Promise.resolve({ success: true, output: { text: "brief" }, executionTime: 1 }),
+      });
+      assertEquals(result.output, { text: "brief" });
+      assertEquals(finishAttempts, 1);
+    });
+  }
+
   it("does not admit or execute when durable node start is refused", async () => {
     let calls = 0;
     await assertRejects(
@@ -1407,7 +1517,8 @@ describe("workflow agent child protocol", () => {
       output,
       executionTime: 0,
     });
-    assertEquals(calls, 2);
+    // Node start, child admission, node finish.
+    assertEquals(calls, 3);
   });
 
   it("replays completed child output without local execution or finalization", async () => {
@@ -1426,7 +1537,8 @@ describe("workflow agent child protocol", () => {
       output,
       executionTime: 0,
     });
-    assertEquals(calls, 2);
+    // Node start, child admission, node finish.
+    assertEquals(calls, 3);
   });
 
   for (const version of [6, 7, 8]) {
@@ -1455,7 +1567,7 @@ describe("workflow agent child protocol", () => {
         },
       });
       assertEquals(result.output, "stored");
-      assertEquals(requests, 2);
+      assertEquals(requests, 3);
     });
   }
 

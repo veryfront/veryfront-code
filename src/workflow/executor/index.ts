@@ -14,6 +14,7 @@ export { StepExecutor } from "./step-executor.ts";
 export type {
   AgentRegistry,
   StepExecutorConfig,
+  StepLifecycleInfo,
   StepResult,
   ToolRegistry,
 } from "./step-executor.ts";
