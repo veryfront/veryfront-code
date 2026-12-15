@@ -205,26 +205,45 @@ function isResolver<T>(
   return typeof value === "function";
 }
 
-function isToolAnnotations(value: unknown): value is ToolAnnotations {
-  if (!isRecord(value)) return false;
+const REMOTE_TOOL_ANNOTATION_HINTS = [
+  "readOnlyHint",
+  "destructiveHint",
+  "idempotentHint",
+  "openWorldHint",
+] as const;
 
-  for (const key of Object.keys(value)) {
-    if (
-      key !== "readOnlyHint" &&
-      key !== "destructiveHint" &&
-      key !== "idempotentHint" &&
-      key !== "openWorldHint"
-    ) {
-      return false;
-    }
+function isRemoteToolTitle(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    isUtf8LengthWithin(value, MAX_REMOTE_MCP_TOOL_TITLE_BYTES);
+}
 
-    const entry = value[key];
-    if (entry !== undefined && typeof entry !== "boolean") {
-      return false;
-    }
+interface RemoteToolAnnotations {
+  hints: ToolAnnotations;
+  title: string | undefined;
+}
+
+/**
+ * Snapshot the annotations a remote server sent for one tool. A server may send keys this
+ * client does not know (the MCP specification adds them over time), so only the behavior
+ * hints and the display title are read and every other key is left out of the snapshot. A
+ * hint or title of the wrong type is malformed: the hints guide approval, so a tool that
+ * sends unusable ones is not offered.
+ */
+function snapshotRemoteToolAnnotations(value: unknown): RemoteToolAnnotations | undefined {
+  const snapshot = snapshotBoundedJsonValue(value);
+  if (!snapshot.success || !isRecord(snapshot.value)) return undefined;
+
+  const hints: ToolAnnotations = {};
+  for (const key of REMOTE_TOOL_ANNOTATION_HINTS) {
+    if (!objectHasOwn(snapshot.value, key)) continue;
+    const hint = snapshot.value[key];
+    if (typeof hint !== "boolean") return undefined;
+    hints[key] = hint;
   }
 
-  return true;
+  if (!objectHasOwn(snapshot.value, "title")) return { hints, title: undefined };
+  const title = snapshot.value.title;
+  return isRemoteToolTitle(title) ? { hints, title } : undefined;
 }
 
 function protocolError(detail: string): Error {
@@ -309,7 +328,8 @@ function normalizeOutputSchema(schema: unknown, toolName: string): JsonSchema | 
   return snapshot;
 }
 
-function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition {
+/** Returns `undefined` for a tool left out of the catalog because its annotations are malformed. */
+function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition | undefined {
   if (!isRecord(entry)) {
     throw protocolError(
       `Remote MCP tools/list returned a malformed tool definition at index ${index}`,
@@ -348,11 +368,7 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
   }
 
   if (entry.title !== undefined) {
-    if (
-      typeof entry.title !== "string" ||
-      entry.title.length === 0 ||
-      !isUtf8LengthWithin(entry.title, MAX_REMOTE_MCP_TOOL_TITLE_BYTES)
-    ) {
+    if (!isRemoteToolTitle(entry.title)) {
       throw protocolError(
         `Remote MCP tools/list returned a malformed title for tool "${entry.name}"`,
       );
@@ -360,16 +376,19 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     definition.title = entry.title;
   }
   if (entry.annotations !== undefined) {
-    const annotationsSnapshot = snapshotBoundedJsonValue(entry.annotations);
-    if (
-      !annotationsSnapshot.success ||
-      !isToolAnnotations(annotationsSnapshot.value)
-    ) {
-      throw protocolError(
-        `Remote MCP tools/list returned malformed annotations for tool "${entry.name}"`,
-      );
+    const annotations = snapshotRemoteToolAnnotations(entry.annotations);
+    // Annotations are per-tool metadata, so malformed ones cost that tool, not the catalog.
+    if (!annotations) {
+      agentLogger.warn("Omitting a remote MCP tool whose annotations are malformed", {
+        toolName: entry.name,
+      });
+      return undefined;
     }
-    definition.annotations = annotationsSnapshot.value;
+    definition.annotations = annotations.hints;
+    // MCP display precedence: the tool's own title, then the annotations title.
+    if (definition.title === undefined && annotations.title !== undefined) {
+      definition.title = annotations.title;
+    }
   }
 
   return definition;
@@ -394,7 +413,11 @@ function normalizeToolListPage(result: unknown): NormalizedToolListPage {
     );
   }
 
-  const definitions = rawTools.map(normalizeToolDefinition);
+  const definitions: ToolDefinition[] = [];
+  for (let index = 0; index < rawTools.length; index++) {
+    const definition = normalizeToolDefinition(rawTools[index], index);
+    if (definition) definitions.push(definition);
+  }
   const rawNextCursor = result.nextCursor;
   let nextCursor: string | undefined;
   if (rawNextCursor !== undefined && rawNextCursor !== null) {

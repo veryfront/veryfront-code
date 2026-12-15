@@ -1671,6 +1671,113 @@ describe("tool/remote-mcp", () => {
     );
   });
 
+  it("accepts the MCP annotations title and ignores annotation keys it does not know", async () => {
+    const source = createRemoteMCPToolSource({
+      id: "docs",
+      endpoint: "https://93.184.216.34",
+    });
+    const calls: string[] = [];
+
+    const { tools, result } = await withMockFetch(
+      async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { id: string; method: string };
+        calls.push(body.method);
+        if (body.method === "tools/call") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: '{"ok":true}' }] },
+          });
+        }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: "list_projects",
+                description: "List projects",
+                inputSchema: {},
+                annotations: { title: "List projects", readOnlyHint: true },
+              },
+              {
+                name: "create_draft",
+                description: "Create a draft",
+                title: "Gmail: Create draft",
+                inputSchema: {},
+                annotations: {
+                  title: "Create draft",
+                  destructiveHint: false,
+                  futureHint: { nested: ["value"] },
+                },
+              },
+            ],
+          },
+        });
+      },
+      async () => {
+        const tools = await source.listTools();
+        return { tools, result: await source.executeTool("list_projects", {}) };
+      },
+    );
+
+    assertEquals(
+      tools.map(({ name, title, annotations }) => ({ name, title, annotations })),
+      [
+        // The annotations title is the display name when the tool has no title of its own.
+        { name: "list_projects", title: "List projects", annotations: { readOnlyHint: true } },
+        {
+          name: "create_draft",
+          title: "Gmail: Create draft",
+          annotations: { destructiveHint: false },
+        },
+      ],
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(calls.includes("tools/call"), true);
+  });
+
+  it("omits only the tool whose annotations are malformed", async () => {
+    const malformed: unknown[] = [
+      { readOnlyHint: "true" },
+      { title: "Search", destructiveHint: 1 },
+      { title: 7 },
+      { title: "" },
+      { title: "💥".repeat(257) },
+      ["readOnlyHint"],
+      "readOnlyHint",
+      null,
+    ];
+
+    for (const annotations of malformed) {
+      const source = createRemoteMCPToolSource({
+        id: "docs",
+        endpoint: "https://93.184.216.34",
+      });
+      const tools = await withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: {
+              tools: [
+                { name: "search_docs", description: "Search", inputSchema: {}, annotations },
+                {
+                  name: "read_doc",
+                  description: "Read",
+                  inputSchema: {},
+                  annotations: { title: "Read", readOnlyHint: true },
+                },
+              ],
+            },
+          }),
+        async () => await source.listTools(),
+      );
+
+      assertEquals(tools.map((tool) => tool.name), ["read_doc"]);
+    }
+  });
+
   it("enforces UTF-8 byte budgets for remote tool identity fields", async () => {
     const cases = [
       { name: "💥".repeat(33), description: "Tool", inputSchema: {} },
