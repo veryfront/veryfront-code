@@ -21,6 +21,7 @@ import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import type {
   ProjectKnowledgeLookupInput,
   ProjectKnowledgeLookupOutput,
@@ -461,7 +462,12 @@ export async function prepareHostedKnowledgeLookup(
         }
         return result;
       } catch {
-        throw new Error(`Bounded hosted knowledge request failed (${phase})`);
+        const message = `Bounded hosted knowledge request failed (${phase})`;
+        // A response that breaks the contract breaks it again on retry; a
+        // transport or HTTP failure may not.
+        throw phase === "schema" || phase === "pagination"
+          ? new PermanentToolError(message)
+          : new Error(message);
       }
     };
   } catch {

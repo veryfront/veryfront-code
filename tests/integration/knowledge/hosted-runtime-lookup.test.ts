@@ -7,6 +7,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
+import { isPermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import { createSearchKnowledgeTool } from "#veryfront/knowledge/index.ts";
 import { prepareHostedKnowledgeLookup } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
@@ -581,6 +582,30 @@ describe("verified hosted framework knowledge", () => {
         assertEquals(String(error).includes("secret-not-for-errors"), false);
       });
     }
+  });
+  it("marks a contract-breaking response permanent and an HTTP failure retryable", async () => {
+    const search = () =>
+      verified().then((claims) =>
+        runWithVerifiedHostedKnowledge(claims, () => tool().execute({ query: "returns" }))
+      );
+    await withMockFetch(
+      () => Promise.resolve(Response.json({ ...response, data: {} })),
+      async () => {
+        const error = await assertRejects(search, Error, "request failed (schema)");
+        assertEquals(isPermanentToolError(error), true);
+      },
+    );
+    await withMockFetch(
+      () => Promise.resolve(Response.json({ ...response, returned: 2 })),
+      async () => {
+        const error = await assertRejects(search, Error, "request failed (pagination)");
+        assertEquals(isPermanentToolError(error), true);
+      },
+    );
+    await withMockFetch(() => Promise.resolve(new Response("busy", { status: 503 })), async () => {
+      const error = await assertRejects(search, Error, "request failed (response)");
+      assertEquals(isPermanentToolError(error), false);
+    });
   });
   it("refuses redirects and aborts rather than following credential-bearing requests", async () => {
     let calls = 0;

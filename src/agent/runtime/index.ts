@@ -471,6 +471,10 @@ import {
 } from "./tool-exposure.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
+import {
+  recordPermanentToolFailure,
+  refuseCallAfterPermanentToolFailure,
+} from "./permanent-tool-failures.ts";
 import { createModelToolResultContextMessages } from "./tool-result-context-messages.ts";
 import {
   enforceProviderRequestBudget,
@@ -3230,7 +3234,10 @@ async function traceConfiguredToolExecution(input: {
           inputSizeBytes,
         }),
       );
+      // A tool that already failed for good in this run is not called again.
+      const refusal = refuseCallAfterPermanentToolFailure(input.owner, input.toolName, input.args);
       try {
+        if (refusal !== undefined) throw refusal;
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
           constrainRuntimeRemoteToolSources(
             input.remoteToolSources,
@@ -3291,7 +3298,9 @@ async function traceConfiguredToolExecution(input: {
             errorType: telemetryErrorType(error),
           }),
         });
-        throw error;
+        throw error === refusal
+          ? error
+          : recordPermanentToolFailure(input.owner, input.toolName, error);
       }
     },
     buildRuntimeToolTraceAttributes({
