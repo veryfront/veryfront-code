@@ -14,6 +14,18 @@ describe("ErrorBanner", () => {
     assertStringIncludes(html, "Something went wrong");
   });
 
+  it("reads as Studio's failed-turn line: soft text, no box, an inline text retry", () => {
+    const html = renderToString(<ErrorBanner error={new Error("boom")} onRetry={() => {}} />);
+    assertStringIncludes(html, 'data-alert-tone="text"');
+    assertStringIncludes(html, "bg-transparent");
+    assert(!html.includes("alert-info-bg"), "the notice has no fill");
+    assert(!html.includes("bg-[var(--primary)]"), "the retry is a text button, not a filled one");
+    assert(
+      /<p[^>]*>boom(<!-- -->)? <button/.test(html),
+      "the retry sits inline at the end of the message",
+    );
+  });
+
   it("omits the retry action when onRetry is absent", () => {
     const html = renderToString(<ErrorBanner error={new Error("boom")} />);
     assert(!html.includes("<button"), "no onRetry means no retry button");

@@ -24,8 +24,18 @@ describe("Alert", () => {
     for (const variant of ["default", "warning", "error", "success"] as const) {
       const html = renderToString(<Alert variant={variant}>hi</Alert>);
       assertStringIncludes(html, "bg-[var(--alert-info-bg)]");
+      assert(!html.includes("bg-transparent"), `${variant} alert keeps its fill`);
       assert(!/\bborder\b|border-\[/.test(html), `${variant} alert should have no border`);
       assert(!/alert-(error|warning|success)-bg/.test(html), `${variant} alert should not tint`);
     }
+  });
+
+  it("draws the text variant as a soft line with no fill or padding", () => {
+    const html = renderToString(<Alert variant="text">hi</Alert>);
+    assertStringIncludes(html, "text-[var(--soft)]");
+    assert(
+      !/alert-info-bg|px-4|py-2\.5|rounded-md|text-\[var\(--foreground\)\]/.test(html),
+      "no box classes leak in",
+    );
   });
 });

@@ -10,11 +10,18 @@
 import * as React from "react";
 import { cx as cn } from "./cva.ts";
 
+// `cx` doesn't merge Tailwind classes, so the surface (fill, padding, radius,
+// colour) lives in the variant, never in the shared base.
+const boxed = "gap-3 rounded-md px-4 py-2.5 bg-[var(--alert-info-bg)] text-[var(--foreground)]";
 const alertVariants = {
-  default: "bg-[var(--alert-info-bg)]",
-  warning: "bg-[var(--alert-info-bg)]",
-  error: "bg-[var(--alert-info-bg)]",
-  success: "bg-[var(--alert-info-bg)]",
+  default: boxed,
+  warning: boxed,
+  error: boxed,
+  success: boxed,
+  // No surface at all: a line of soft text in the flow, for a notice that should
+  // not interrupt (a failed chat turn). Its action goes inline at the end of the
+  // message as a medium-weight `text` button, not in `AlertAction`.
+  text: "gap-2 bg-transparent text-[var(--soft)]",
 } as const;
 
 /** Props accepted by `<Alert>`. */
@@ -34,10 +41,11 @@ export function Alert({
       className={cn(
         // 14px: Inter renders larger than Studio's Söhne, so `vf-type-base`
         // (16px) reads too big here — step down to `text-sm`.
-        "flex items-center gap-3 rounded-md px-4 py-2.5 text-sm text-[var(--foreground)]",
+        "group flex items-center text-sm",
         alertVariants[variant],
         className,
       )}
+      data-alert-tone={variant}
       {...props}
     >
       {children}
@@ -54,7 +62,7 @@ export function AlertIcon({
   return (
     <div
       className={cn(
-        "shrink-0 text-[var(--foreground)]",
+        "shrink-0 text-[var(--foreground)] group-data-[alert-tone=text]:text-[var(--soft)]",
         className,
       )}
       {...props}
@@ -73,7 +81,7 @@ export function AlertContent({
   return (
     <p
       className={cn(
-        "flex-1 text-sm text-[var(--foreground)]",
+        "flex-1 text-sm text-[var(--foreground)] group-data-[alert-tone=text]:text-[var(--soft)]",
         className,
       )}
       {...props}

@@ -40,7 +40,7 @@ function AlertDocsPage() {
 
       <DocsSection
         title="Variants"
-        description="`variant` names the intent: `default` (info), `warning`, `error`, `success`. All four draw the same tan notice."
+        description="`variant` names the intent: `default` (info), `warning`, `error`, `success`. The first four draw the same tan notice; `text` is a soft line with no box, for a failed chat turn."
       >
         <DocsExampleAuto of={Variants} />
       </DocsSection>
@@ -116,7 +116,8 @@ import { InfoIcon } from "veryfront/ui/icons";
 
 <Alert variant="warning">…</Alert>
 <Alert variant="error">…</Alert>
-<Alert variant="success">…</Alert>`,
+<Alert variant="success">…</Alert>
+<Alert variant="text">…</Alert>`,
       },
     },
   },
@@ -149,6 +150,12 @@ import { InfoIcon } from "veryfront/ui/icons";
               <CheckCircleIcon className="size-4" />
             </AlertIcon>
             <AlertContent>Your changes were saved.</AlertContent>
+          </Alert>
+          <Alert variant="text">
+            <AlertIcon>
+              <AlertTriangleIcon className="size-4" />
+            </AlertIcon>
+            <AlertContent>The hosted agent returned a recoverable stream error.</AlertContent>
           </Alert>
         </div>
       </ReviewSurface>
