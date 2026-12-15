@@ -31644,7 +31644,8 @@ export const connectors: IntegrationConfig[] = [
           "state": {
             "type": "string",
             "in": "query",
-            "description": "Comma-separated invoice states: draft, open, paid, closed or voided",
+            "description":
+              "One invoice state per call: draft, open, paid, closed or voided. Make a separate call for each state you need",
           },
           "overdue": {
             "type": "boolean",
