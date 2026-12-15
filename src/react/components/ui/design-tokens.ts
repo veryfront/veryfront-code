@@ -58,6 +58,9 @@ const TOKENS_LIGHT = {
   "--accent": "#E8E6DB",
   "--muted": "#F7F6F4",
   "--destructive": "#D40C1A",
+  // The delete-button fill: stays dark in both modes for its white label, while
+  // `--destructive` turns soft red text in dark mode (Studio `--destructive-solid`).
+  "--destructive-solid": "#D40C1A",
   "--outline-border": "#DCDAD0",
   "--status-neutral": "#ADADAA",
   "--status-info": "#00A3F4",

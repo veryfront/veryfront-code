@@ -141,6 +141,15 @@ describe("design-tokens dual scope", () => {
     }
   });
 
+  it("keeps the destructive fill dark in both modes, so its white label stays legible", () => {
+    const { light, dark } = splitByColorMode();
+    // Studio: --destructive turns soft red text in dark mode; the filled action
+    // uses --destructive-solid, which stays #D40C1A for the white label.
+    assertStringIncludes(light, "--destructive-solid:#D40C1A;");
+    assertStringIncludes(dark, "--destructive-solid:#D40C1A;");
+    assertStringIncludes(dark, "--destructive:var(--status-error);");
+  });
+
   it("keeps light alert fills and provides dark-mode alert surfaces", () => {
     const { light, dark } = splitByColorMode();
 
