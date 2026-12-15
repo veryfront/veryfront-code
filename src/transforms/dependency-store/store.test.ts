@@ -7,9 +7,6 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "node:path";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { pathToFileURL } from "node:url";
 import { computeHash } from "#veryfront/utils";
 import { dependencyStorePlacement, storeMaxBytes } from "./index.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
@@ -529,16 +526,10 @@ describe("esm.sh dependency source", () => {
     assertEquals(await createEsmShDependencySource({ fetch }).build(EXACT), supplied);
   });
 
-  /** Load a built module from a file: Bun gives a `data:` module no exports. */
+  /** Base64, since Bun gives a percent-encoded `data:` module no exports. */
   async function importBuilt(code: string): Promise<Record<string, unknown>> {
-    const directory = await mkdtemp(join(tmpdir(), "vf-dependency-source-"));
-    try {
-      const file = join(directory, "built.mjs");
-      await writeFile(file, code);
-      return await import(pathToFileURL(file).href);
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+    const bytes = new TextEncoder().encode(code);
+    return await import(`data:text/javascript;base64,${btoa(String.fromCharCode(...bytes))}`);
   }
 
   it("bundles a module that is JavaScript but not TypeScript", async () => {
