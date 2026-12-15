@@ -22,6 +22,13 @@ interface ToolStepVerb {
 
 const TOOL_STEP_VERBS: readonly ToolStepVerb[] = [
   {
+    prefix: "load_",
+    running: "Loading",
+    done: "Loaded",
+    failed: "Error loading",
+    stopped: "Loading stopped",
+  },
+  {
     prefix: "list_",
     running: "Listing",
     done: "Listed",
@@ -114,4 +121,80 @@ export function getToolStepLabel(toolName: string, phase: ToolStepPhase): string
 
   const name = capitalize(toWords(action)) || "Tool call";
   return phase === "failed" ? `${name} failed` : name;
+}
+
+/** The tool-call states a phase is read from (wire states, legacy states, and the frozen `stopped`). */
+interface ToolStepState {
+  state: string;
+  errorText?: string;
+}
+
+/**
+ * The phase of a tool call. `stopped` is the presentation-only state a child
+ * card gives a still-running call once its turn was interrupted.
+ */
+export function getToolStepPhase({ state, errorText }: ToolStepState): ToolStepPhase {
+  if (state === "output-available" || state === "result") return "done";
+  if (state === "output-error" || state === "error" || errorText) return "failed";
+  if (state === "output-denied" || state === "stopped") return "stopped";
+  return "running";
+}
+
+/** A tool call as the combined row reads it. */
+export interface ToolStepCall extends ToolStepState {
+  toolName: string;
+}
+
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+
+/**
+ * The one line a run of tool calls collapses into, worded like Studio's
+ * combined rows:
+ *
+ * - running: the call in progress, then how many have landed,
+ *   "Searching knowledge · 1 of 3";
+ * - finished: each tool's done line as a sentence, then the count,
+ *   "Searched knowledge, read file · 3", and any failures, ", 1 failed";
+ * - nothing landed: the failure, "Error searching knowledge · 2", or the stop.
+ */
+export function getToolGroupStep(
+  calls: readonly ToolStepCall[],
+): { label: string; phase: ToolStepPhase } {
+  const phases = calls.map(getToolStepPhase);
+  const count = (phase: ToolStepPhase) => phases.filter((p) => p === phase).length;
+  const done = count("done");
+  const failed = count("failed");
+  const stopped = count("stopped");
+  const failedSuffix = failed > 0 ? `, ${failed} failed` : "";
+
+  const runningIndex = phases.lastIndexOf("running");
+  if (runningIndex !== -1) {
+    const running = getToolStepLabel(calls[runningIndex]!.toolName, "running");
+    return { label: `${running} · ${done} of ${calls.length}${failedSuffix}`, phase: "running" };
+  }
+
+  if (done === 0 && failed > 0) {
+    return {
+      label: `${getToolStepLabel(calls[0]!.toolName, "failed")} · ${failed}`,
+      phase: "failed",
+    };
+  }
+  if (done === 0) {
+    return {
+      label: `${getToolStepLabel(calls[0]!.toolName, "stopped")} · ${stopped}`,
+      phase: "stopped",
+    };
+  }
+
+  const kinds = [...new Set(calls.map((call) => call.toolName))];
+  const sentence = kinds
+    .map((name, position) => {
+      const label = getToolStepLabel(name, "done");
+      return position === 0 ? label : lowerFirst(label);
+    })
+    .join(", ");
+  const stoppedSuffix = stopped > 0 ? ` · ${stopped} stopped` : "";
+  return { label: `${sentence} · ${done}${failedSuffix}${stoppedSuffix}`, phase: "done" };
 }

@@ -49,6 +49,7 @@ import {
   MessageText,
   renderAnswerPart,
 } from "./message-body.tsx";
+import { combineToolRuns, ToolGroup } from "../components/tool-group.tsx";
 export type {
   MessagePartProps,
   MessageReasoningProps,
@@ -345,15 +346,25 @@ function MessageContent({
         className,
       )}
     >
-      {parts.map((group, index) => (
-        <React.Fragment key={groupKey(group, index)}>
-          {compose ? children(group, index) : renderAnswerPart(group, {
-            stepCount,
-            codeBlock,
-            markdownComponents,
-          })}
-        </React.Fragment>
-      ))}
+      {compose
+        ? parts.map((group, index) => (
+          <React.Fragment key={groupKey(group, index)}>
+            {children(group, index)}
+          </React.Fragment>
+        ))
+        : combineToolRuns(parts, stepCount).map((item) =>
+          item.type === "tools"
+            ? <ToolGroup key={`tools-${item.tools[0]!.toolCallId}`} tools={item.tools} />
+            : (
+              <React.Fragment key={groupKey(item.group, item.index)}>
+                {renderAnswerPart(item.group, {
+                  stepCount,
+                  codeBlock,
+                  markdownComponents,
+                })}
+              </React.Fragment>
+            )
+        )}
     </div>
   );
 }

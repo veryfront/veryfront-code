@@ -28,7 +28,11 @@ import { escapeHtml } from "#veryfront/utils/html-escape.ts";
 import { isSkillToolPart } from "../utils/message-parts.ts";
 import { CHILD_TOOL_STOPPED_STATE, getSkillToolProps, SkillTool } from "./skill-tool.tsx";
 import { ToolStep } from "./tool-step.tsx";
-import { getToolStepLabel, type ToolStepPhase } from "../utils/tool-step-label.ts";
+import {
+  getToolStepLabel,
+  getToolStepPhase,
+  type ToolStepPhase,
+} from "../utils/tool-step-label.ts";
 import { isProduction } from "#veryfront/platform/environment.ts";
 import { Reasoning } from "./reasoning.tsx";
 import { useMessageContextOptional } from "../contexts/message-context.tsx";
@@ -295,6 +299,15 @@ function jsonRecord(value: unknown): JsonRecord | undefined {
 function stringValue(record: JsonRecord | undefined, key: string): string | undefined {
   const value = record?.[key];
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Whether a tool call can fold into a combined row with its neighbours: an
+ * ordinary call, not a child-agent card or an app's Connect card, which carry
+ * their own UI.
+ */
+export function isCombinableToolCall(tool: ChatToolPart | ChatDynamicToolPart): boolean {
+  return !isInvokeAgentTool(tool) && !readIntegrationConnectAction(tool.output);
 }
 
 function isInvokeAgentTool(tool: ChatToolPart | ChatDynamicToolPart): boolean {
@@ -778,14 +791,6 @@ function isReaderView(): boolean {
   const isServer = runtime.__VERYFRONT_SSR__ === true || typeof window === "undefined";
   if (isServer) return isProduction();
   return runtime.__VERYFRONT_DEV__ !== true && runtime.__RSC_DEV__ !== true;
-}
-
-function getToolStepPhase(tool: ChatToolPart | ChatDynamicToolPart): ToolStepPhase {
-  const state = tool.state as string;
-  if (state === "output-available" || state === "result") return "done";
-  if (state === "output-error" || state === "error" || tool.errorText) return "failed";
-  if (state === "output-denied" || state === CHILD_TOOL_STOPPED_STATE) return "stopped";
-  return "running";
 }
 
 /** The plain line a reader sees for a tool call on a deployed page. */
