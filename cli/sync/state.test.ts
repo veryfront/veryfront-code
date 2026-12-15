@@ -127,10 +127,11 @@ describe("sync state", () => {
         DIGEST_B,
       );
 
-      const path = join(projectDir, SYNC_STATE_RELATIVE_PATH);
+      const malformed = target("main");
+      malformed.files["app.ts"] = { digest: DIGEST_A, localDigest: "sha256:not-a-digest" };
       await Deno.writeTextFile(
-        path,
-        (await Deno.readTextFile(path)).replace(DIGEST_B, "sha256:not-a-digest"),
+        join(projectDir, SYNC_STATE_RELATIVE_PATH),
+        JSON.stringify({ version: 1, targets: [malformed] }),
       );
       await assertRejects(
         () => readSyncTarget(projectDir, scope),
