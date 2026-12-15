@@ -60,6 +60,13 @@ describe("cli/help/tips", () => {
       }
     });
 
+    it("names the catalog slug that selects docs-agent", () => {
+      // deno-lint-ignore no-control-regex
+      const lines = getInitTemplates().replace(/\x1b\[[0-9;]*m/g, "").split("\n");
+      const docsAgent = lines.findIndex((line) => line.includes("docs-agent"));
+      assertEquals(lines[docsAgent + 1]?.trim(), "also accepted as chat-with-your-docs");
+    });
+
     it("aligns every template description in the same column", () => {
       // The list is a table: ragged padding made `docs-agent` and `minimal`
       // hang their descriptions in different columns from the rest.
