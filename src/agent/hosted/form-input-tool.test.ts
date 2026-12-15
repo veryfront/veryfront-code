@@ -7,6 +7,7 @@ import {
   runWithHostedRunEventWriterCapability,
 } from "./child-run-event-writer-token.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
@@ -603,6 +604,44 @@ describe("agent/hosted-form-input-tool", () => {
       { action: "created", status: "open", latestResponse: null },
       { action: "updated", status: "cancelled", latestResponse: null },
     ]);
+  });
+
+  it("publishes an expired updated lifecycle event when the local poll times out", async () => {
+    using time = new FakeTime(new Date(CREATED_AT));
+    const publishedEvents: Array<Record<string, unknown>> = [];
+    let fetchCalls = 0;
+    globalThis.fetch = () => {
+      fetchCalls++;
+      return Promise.resolve(
+        jsonResponse(createInputRequestRecord(), fetchCalls === 1 ? 201 : 200),
+      );
+    };
+
+    const formInputTool = createHostedFormInputTool(createContext(), API_URL);
+    let settled = false;
+    const execution = Promise.resolve(formInputTool.execute(
+      createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+      {
+        toolCallId: TOOL_CALL_ID,
+        publishDataEvent: (event) => {
+          publishedEvents.push(event as Record<string, unknown>);
+        },
+      },
+    )).finally(() => {
+      settled = true;
+    });
+    const rejection = assertRejects(() => execution, Error, "Run cancelled");
+    while (!settled) {
+      await time.tickAsync(1_000);
+    }
+    await rejection;
+
+    assertEquals(publishedEvents.map(lifecycleSummary), [
+      { action: "created", status: "open", latestResponse: null },
+      { action: "updated", status: "expired", latestResponse: null },
+    ]);
+    const updated = publishedEvents[1]!.value as { inputRequest: { expiredAt: unknown } };
+    assertEquals(typeof updated.inputRequest.expiredAt, "string");
   });
 
   it("marks exact artifact path submissions as conversation-first", async () => {

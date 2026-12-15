@@ -125,13 +125,21 @@ async function executeDurableFormInputFlow(
       ? execContext.toolCallId
       : `form_input-${crypto.randomUUID()}`;
 
+  let lastSnapshot: InputRequestOutput | undefined;
   let finalSnapshot: InputRequestOutput | undefined;
+  let pollFailed = false;
+  // The stream carries request state only; submitted values stay in the tool result.
+  const publishUpdated = (inputRequest: InputRequestOutput) =>
+    execContext?.publishDataEvent?.(buildInputRequestLifecycleDataEvent({
+      action: "updated",
+      inputRequest: { ...inputRequest, latestResponse: null },
+    }));
 
   // Explicitly type the executeDurableHumanInputFlow generics so
   // `created`/`createdRequest`/`current` are correctly typed downstream.
   // (The contract DSL erases callback parameter types through .transform, so
   // we annotate at the boundary to keep inference flowing.)
-  const { result, createdRequest } = await executeDurableHumanInputFlow<
+  const flow = executeDurableHumanInputFlow<
     InputRequestOutput,
     InputRequestOutput
   >({
@@ -159,28 +167,56 @@ async function executeDurableFormInputFlow(
         action: "created",
         inputRequest: created,
       }));
+      lastSnapshot = created;
       return created;
     },
-    getSnapshot: (created) =>
-      getInputRequest({
-        authToken: context.authToken,
-        apiUrl,
-        conversationId,
-        inputRequestId: created.id,
-      }),
+    getSnapshot: async (created) => {
+      try {
+        const current = await getInputRequest({
+          authToken: context.authToken,
+          apiUrl,
+          conversationId,
+          inputRequestId: created.id,
+        });
+        lastSnapshot = current;
+        return current;
+      } catch (error) {
+        pollFailed = true;
+        throw error;
+      }
+    },
     resolveSnapshot: (current) => {
-      const resolved = resolveDurableInputRequestResult(context, current);
+      let resolved: HumanInputResult | undefined;
+      try {
+        resolved = resolveDurableInputRequestResult(context, current);
+      } catch (error) {
+        pollFailed = true;
+        throw error;
+      }
       if (resolved) finalSnapshot = current;
       return resolved;
     },
   });
 
+  let flowResult: Awaited<typeof flow>;
+  try {
+    flowResult = await flow;
+  } catch (error) {
+    // The wait gave up (session TTL or poll deadline) before the server
+    // reported a terminal state: tell the chat the request is no longer open.
+    if (!pollFailed && lastSnapshot) {
+      await publishUpdated(
+        lastSnapshot.status === "open"
+          ? { ...lastSnapshot, status: "expired", expiredAt: new Date().toISOString() }
+          : lastSnapshot,
+      );
+    }
+    throw error;
+  }
+  const { result, createdRequest } = flowResult;
+
   if (finalSnapshot) {
-    // The stream carries request state only; submitted values stay in the tool result.
-    await execContext?.publishDataEvent?.(buildInputRequestLifecycleDataEvent({
-      action: "updated",
-      inputRequest: { ...finalSnapshot, latestResponse: null },
-    }));
+    await publishUpdated(finalSnapshot);
   }
 
   return {
