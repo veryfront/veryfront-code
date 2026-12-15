@@ -70,6 +70,22 @@ describe("leaf test suite registry", () => {
     assertEquals(env.PATH, "/test/bin");
   });
 
+  it("scrubs inherited proxy routing in every case variant", () => {
+    // Production break caught: Deno applies NO_PROXY even to a client's own
+    // proxy, so an inherited NO_PROXY=localhost sent the egress broker's SOCKS
+    // hop direct and the SOCKS-resolution abort test waited forever.
+    const env = buildTestProcessEnv({
+      NO_PROXY: "localhost",
+      no_proxy: "127.0.0.1",
+      HTTP_PROXY: "http://127.0.0.1:9",
+      https_proxy: "http://127.0.0.1:9",
+      All_Proxy: "socks5://127.0.0.1:9",
+      PATH: "/test/bin",
+    });
+
+    assertEquals(env, { PATH: "/test/bin" });
+  });
+
   it("scrubs case variants of hook Git configuration without removing GitHub CI context", () => {
     const env = buildTestProcessEnv({
       Git_Dir: "/checkout/.git",

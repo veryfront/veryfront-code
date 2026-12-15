@@ -634,7 +634,13 @@ describe("worker-egress-guard admission and shutdown", () => {
     );
 
     try {
-      await resolutionStarted.promise;
+      // If the request settles first it never reached the SOCKS proxy (for
+      // example an inherited NO_PROXY sent it direct); fail instead of waiting.
+      const firstSignal = await Promise.race([
+        resolutionStarted.promise.then(() => "resolution started"),
+        pending.then(() => "request settled before SOCKS resolution"),
+      ]);
+      assertEquals(firstSignal, "resolution started");
       broker.close();
       await broker.closed;
       assert(await pending instanceof Error);

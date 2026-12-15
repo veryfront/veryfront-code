@@ -133,6 +133,16 @@ const GIT_REPOSITORY_ENV_KEYS: readonly string[] = Object.freeze([
   "GIT_WORK_TREE",
 ]);
 
+// Deno's fetch applies these to every HTTP client, including one given its own
+// proxy: an inherited NO_PROXY=localhost sends the egress guard's SOCKS hop
+// direct, and HTTP_PROXY routes loopback test servers through an outside proxy.
+const PROXY_ENV_KEYS: readonly string[] = Object.freeze([
+  "ALL_PROXY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+]);
+
 export function buildTestProcessEnv(
   parentEnv: Readonly<Record<string, string>>,
   overrides: Readonly<Record<string, string>> = {},
@@ -143,6 +153,7 @@ export function buildTestProcessEnv(
   const scrubbed = new Set<string>([
     ...PROVIDER_ENV_KEYS,
     ...GIT_REPOSITORY_ENV_KEYS,
+    ...PROXY_ENV_KEYS,
   ]);
   for (const key of Object.keys(env)) {
     const normalizedKey = key.toUpperCase();
