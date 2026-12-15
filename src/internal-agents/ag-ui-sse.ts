@@ -5,6 +5,7 @@ import type {
   AgUiRuntimeStreamEvent,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { parseDataStreamSseEvents } from "#veryfront/agent/streaming/data-stream.ts";
+import { RuntimeStreamPassageCitations } from "#veryfront/chat/knowledge-passage-citations.ts";
 import {
   type AgUiEncoderStateOptions,
   createAgUiEncoderState,
@@ -274,16 +275,42 @@ export function parseSseJsonEvents(chunk: string): {
   };
 }
 
+/**
+ * The passage citations of each run stream, kept beside its encoder state. Every path
+ * that encodes raw runtime events for a client maps them here, so each one cites the
+ * knowledge search passages its answer quotes without wiring the step itself.
+ */
+const passageCitationsByState = new WeakMap<StreamTransformState, RuntimeStreamPassageCitations>();
+
+function passageCitationsOf(state: StreamTransformState): RuntimeStreamPassageCitations {
+  let citations = passageCitationsByState.get(state);
+  if (!citations) {
+    citations = new RuntimeStreamPassageCitations();
+    passageCitationsByState.set(state, citations);
+  }
+  return citations;
+}
+
 export function mapRuntimeEventToAgUi(
   state: StreamTransformState,
   event: RuntimeDataEvent,
 ): MappedAgUiEvent[] {
-  return mapRuntimeStreamEventToAgUiEvents(state, event);
+  return passageCitationsOf(state).apply(event).flatMap((cited) =>
+    mapRuntimeStreamEventToAgUiEvents(state, cited)
+  );
 }
 
 export function finalizeRunEvents(
   state: StreamTransformState,
   response: Parameters<typeof finalizeAgUiEvents>[1],
 ): MappedAgUiEvent[] {
-  return finalizeAgUiEvents(state, response);
+  // A stream can end without `text-end`: its last quoted sentence still gets its marker
+  // and every cited passage its source, before the run closes. A failed or paused run
+  // emits nothing more.
+  const closing = state.sawTerminalError || state.manuallyPaused
+    ? []
+    : passageCitationsOf(state).finish().flatMap((cited) =>
+      mapRuntimeStreamEventToAgUiEvents(state, cited)
+    );
+  return [...closing, ...finalizeAgUiEvents(state, response)];
 }

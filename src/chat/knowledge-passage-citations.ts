@@ -635,3 +635,54 @@ function toSourceDocument(
 function textKey(event: { id: string; contentId?: string }): string {
   return event.contentId ? event.contentId : event.id;
 }
+
+/** A runtime stream event before a client encoding: a record with a type. */
+type RuntimeStreamEvent = Record<string, unknown> & { type: string };
+
+/** Whether a runtime stream event has the fields the citation step reads from its type. */
+function isCitationStepEvent(event: RuntimeStreamEvent): boolean {
+  switch (event.type) {
+    case "tool-output-available":
+      return typeof event.toolCallId === "string";
+    case "source-document":
+    case "source-url":
+      return typeof event.sourceId === "string";
+    case "text-delta":
+      return typeof event.delta === "string";
+    case "text-start":
+    case "text-end":
+    case "error":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Passage citations for a runtime event stream that is encoded straight to a client,
+ * without the chat UI message stream: it reads each tool's name from the stream and
+ * runs the same `KnowledgePassageCitations` step. Feed it every runtime event in
+ * order, then call `finish` when the stream ends.
+ */
+export class RuntimeStreamPassageCitations {
+  readonly #citations = new KnowledgePassageCitations();
+  readonly #toolNames = new Map<string, string>();
+
+  /** Rewrite one runtime event; returns the events to encode in its place. */
+  apply(event: RuntimeStreamEvent): RuntimeStreamEvent[] {
+    if (typeof event.toolCallId === "string" && typeof event.toolName === "string") {
+      this.#toolNames.set(event.toolCallId, event.toolName);
+    }
+    if (!isCitationStepEvent(event)) return [event];
+    // The step reads only the fields checked above and keeps every other field as is.
+    return this.#citations.apply(
+      event as ChatStreamEvent,
+      (toolCallId) => this.#toolNames.get(toolCallId),
+    );
+  }
+
+  /** The closing markers and sources still owed when the stream ends. */
+  finish(): RuntimeStreamEvent[] {
+    return this.#citations.finish();
+  }
+}
