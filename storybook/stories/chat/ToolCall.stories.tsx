@@ -35,19 +35,19 @@ function ToolCallDocsPage() {
     <DocsPage>
       <DocsHero
         title="ToolCall"
-        lead="A single tool invocation. On a deployed page it's one plain line a reader understands; in development it's an expandable card with parameters, result or error, and a status badge."
+        lead="A single tool invocation, shown as one plain line read from the tool's name. In development the line opens to the parameters, result and error; on a deployed page it doesn't."
       />
 
       <DocsSection
         title="On a deployed page"
-        description={'In production each tool call is one line in plain words, read from the tool\'s name: it shimmers while running, then shows a check or a cross. Parameters, results and error text stay out of view. Pass `variant="card"` to show the card anyway.'}
+        description={'Each tool call is one line in plain words, read from the tool\'s name: it shimmers while running, then shows a check or a cross. On a deployed page that is all; in development a chevron opens the parameters, result and error. Pass `variant="card"` for the bordered card instead.'}
       >
         <DocsExampleAuto of={OnADeployedPage} />
       </DocsSection>
 
       <DocsSection
         title="Running"
-        description={'In development (or with `variant="card"`), a running tool shows a \'Running\' status and its parameters.'}
+        description={'With `variant="card"`, a running tool shows a \'Running\' status and its parameters.'}
       >
         <DocsExampleAuto of={Running} />
       </DocsSection>
@@ -111,7 +111,7 @@ function ToolCallDocsPage() {
               name: "variant",
               type: '"card" | "compact"',
               description:
-                "Presentation only. Defaults to compact for skill tools and in production, card in development.",
+                "Presentation only. Defaults to the plain line (the skill row for skill tools); `card` renders the bordered card.",
             },
           ]}
         />

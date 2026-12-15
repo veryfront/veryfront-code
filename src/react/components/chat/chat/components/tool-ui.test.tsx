@@ -149,13 +149,13 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "npx veryfront integration connect google_calendar</");
   });
 
-  it("keeps an incomplete authentication result on the ordinary tool card", () => {
+  it("keeps an incomplete authentication result on the ordinary tool line", () => {
     const tool: ChatDynamicToolPart = {
       ...authRequiredTool,
       output: { error: "authentication_required", integration: "salesforce" },
     };
     const html = renderToString(<ToolCall tool={tool} />);
-    assertStringIncludes(html, "salesforce__list_cases");
+    assertStringIncludes(html, "Listed cases");
     assertEquals(html.includes("npx veryfront integration connect"), false);
   });
 
@@ -341,7 +341,7 @@ describe("ToolCall", () => {
         output: { ...(authRequiredTool.output as Record<string, unknown>), integration },
       };
       const html = renderToString(<ToolCall tool={tool} />);
-      assertStringIncludes(html, "salesforce__list_cases", integration);
+      assertStringIncludes(html, "Listed cases", integration);
       assertEquals(html.includes("npx veryfront integration connect"), false, integration);
     }
   });
@@ -614,7 +614,8 @@ describe("ToolCall", () => {
       ]);
       // Work phase: instructions stay collapsed and the child tool renders.
       assertEquals(shows("Fetch the newest cases."), false);
-      assertEquals(shows("salesforce__list_cases"), true);
+      // The child's Salesforce call shows as its plain line ("Listing cases" / "Listed cases").
+      assertEquals(shows("List"), true);
     } finally {
       await unmountReactRoot(root);
       restore();
@@ -665,7 +666,7 @@ describe("ToolCall", () => {
         )
       );
       const childButton = Array.from(host.querySelectorAll("button")).find((button) =>
-        button.textContent?.includes("salesforce__list_cases")
+        button.textContent?.includes("Listed cases")
       );
       assert(childButton, "expected the child tool row to render");
       flushSync(() => (childButton as HTMLButtonElement).click());
@@ -899,13 +900,14 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Thinking...");
     assertStringIncludes(html, "I should query Salesforce first.");
     assertStringIncludes(html, "Fetching the newest cases now.");
-    assertStringIncludes(html, "salesforce__list_cases");
+    // The child's stopped Salesforce call shows as its plain line.
+    assertStringIncludes(html, "Listing stopped");
     assert(
-      html.indexOf("I will query Salesforce now.") < html.indexOf("salesforce__list_cases"),
+      html.indexOf("I will query Salesforce now.") < html.indexOf("Listing stopped"),
       "expected child text emitted before a tool to render before that tool",
     );
     assert(
-      html.indexOf("salesforce__list_cases") < html.indexOf("Fetching the newest cases now."),
+      html.indexOf("Listing stopped") < html.indexOf("Fetching the newest cases now."),
       "expected child text emitted after a tool to render after that tool",
     );
   });
@@ -977,7 +979,7 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Salesforce credentials expired.");
   });
 
-  it("renders a completed tool with null output as a compact status row", () => {
+  it("renders a completed tool with null output as a line with nothing to show", () => {
     const tool: ChatDynamicToolPart = {
       type: "dynamic-tool",
       toolCallId: "tool-web-search",
@@ -989,10 +991,7 @@ describe("ToolCall", () => {
 
     const html = renderToString(<ToolCall tool={tool} />);
 
-    assertStringIncludes(html, "web_search");
-    assertStringIncludes(html, "Completed");
-    assertStringIncludes(html, "rounded-[var(--radius-md)]");
-    assertStringIncludes(html, "border-[var(--outline-border)]");
+    assertStringIncludes(html, "Web search");
     assertEquals(html.includes("Parameters"), false);
     assertEquals(html.includes("Result"), false);
   });
@@ -1112,11 +1111,14 @@ describe("ToolCall on a deployed page", () => {
     assertEquals(text, "Error searching knowledge");
   });
 
-  it("keeps the full card for a builder in development", async () => {
-    const { text, buttons } = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
-    assertStringIncludes(text, "veryfront__search_knowledge");
-    assertStringIncludes(text, "Completed");
-    assertEquals(buttons, 1);
+  it("shows the same line in development, which opens to the parameters and result", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assertEquals(closed.text, "Searched knowledge");
+    assertEquals(closed.buttons, 1);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertStringIncludes(open.text, "Searched knowledge");
+    assertStringIncludes(open.text, "Parameters");
+    assertStringIncludes(open.text, "Bildad lay offer Ishmael");
   });
 
   it("keeps the full card when the app asks for it", async () => {

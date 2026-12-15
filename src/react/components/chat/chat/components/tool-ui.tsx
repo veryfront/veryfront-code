@@ -769,8 +769,8 @@ interface VeryfrontChatRuntimeGlobal {
 
 /**
  * Whether this chat is in front of the people an app is for, not its builder.
- * A production render shows each tool call as one plain line; development and
- * tests keep the full card with its parameters and result. The server reads
+ * Every tool call is one plain line; in development it opens to the parameters
+ * and result, in production it doesn't. The server reads
  * the environment; the browser reads the dev flag the page handler writes.
  */
 function isReaderView(): boolean {
@@ -876,8 +876,7 @@ function ToolCallRoot(
 
   // Compact row for skill tools (or when forced), a presentation variant.
   const isSkill = isSkillToolPart(tool);
-  const isCompact = variant === "compact" ||
-    (variant !== "card" && (isSkill || isReaderView()));
+  const isCompact = variant === "compact" || (variant !== "card" && isSkill);
   if (isCompact) {
     return (
       <ToolCallContext.Provider value={context}>
@@ -885,6 +884,47 @@ function ToolCallRoot(
           (isSkill
             ? <SkillTool {...getSkillToolProps(tool)} />
             : <ToolStep {...getToolStepProps(tool)} />)}
+      </ToolCallContext.Provider>
+    );
+  }
+
+  // The default: one plain line, everywhere. In development the line opens to
+  // the parameters, result and error; on a deployed page it doesn't, so the
+  // people an app is for never see tool internals.
+  if (variant !== "card" && children === undefined) {
+    const step = <ToolStep {...getToolStepProps(tool)} />;
+    if (isReaderView()) {
+      return (
+        <ToolCallContext.Provider value={context}>
+          <div ref={ref} className={cn("not-prose min-w-0", className)}>{step}</div>
+        </ToolCallContext.Provider>
+      );
+    }
+    return (
+      <ToolCallContext.Provider value={context}>
+        <div ref={ref} className={cn("not-prose flex min-w-0 flex-col gap-2", className)}>
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            onClick={toggle}
+            className="group flex min-w-0 items-center gap-1.5 text-left"
+          >
+            {step}
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 shrink-0 text-[var(--faint)] transition-transform",
+                isExpanded && "rotate-180",
+              )}
+            />
+          </button>
+          {isExpanded && (
+            <div className="ml-5.5 min-w-0">
+              <ToolCallInput />
+              <ToolCallOutput />
+              <ToolCallError />
+            </div>
+          )}
+        </div>
       </ToolCallContext.Provider>
     );
   }
