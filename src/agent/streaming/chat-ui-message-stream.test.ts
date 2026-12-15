@@ -818,28 +818,46 @@ describe("createChatUiMessageStreamFromDataStream", () => {
           { generateMessageId: () => "assistant-message" },
         ),
       );
-      return chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join("");
+      return {
+        text: chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+        // The sources the message lists, in order; a passage source is named by its page.
+        sources: chunks.flatMap((chunk) => {
+          if (chunk.type === "source-url") return [chunk.sourceId];
+          if (chunk.type === "source-document") {
+            return [chunk.sourceId.startsWith("kp_") ? "<passage>" : chunk.sourceId];
+          }
+          return chunk.type.startsWith("data-source-") ? [chunk.type] : [];
+        }),
+      };
     };
     const answer = "He used a perpendicular side ladder, like those used in mounting a ship.[2]";
 
     const url = "https://example.com/first";
     for (
-      const source of [
-        { type: "data-source-url", data: { sourceId: "web-1", url } },
-        { type: "data-source-url", data: { url } },
-        {
+      const [source, sourceId] of [
+        [{ type: "data-source-url", data: { sourceId: "web-1", url } }, "web-1"],
+        [{ type: "data-source-url", data: { url } }, url],
+        [{
           type: "data-source-document",
           data: { sourceId: "doc-1", mediaType: "text/markdown", title: "First document" },
-        },
-        { type: "data-source-document", data: { mediaType: "text/markdown", title: "Doc" } },
-      ]
+        }, "doc-1"],
+        [
+          { type: "data-source-document", data: { mediaType: "text/markdown", title: "Doc" } },
+          "text/markdown",
+        ],
+      ] as const
     ) {
-      assertEquals(await runAfterSource(source), answer, source.type);
+      // The message lists the data source as a source part, so `[2]` names the passage.
+      assertEquals(
+        await runAfterSource(source),
+        { text: answer, sources: [sourceId, "<passage>"] },
+        source.type,
+      );
     }
     // A data event without the field its source needs is no source the client lists.
     assertEquals(
       await runAfterSource({ type: "data-source-url", data: { sourceId: "web-1" } }),
-      answer.replace("[2]", "[1]"),
+      { text: answer.replace("[2]", "[1]"), sources: ["data-source-url", "<passage>"] },
     );
   });
 

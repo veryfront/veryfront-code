@@ -445,8 +445,9 @@ export class KnowledgePassageCitations {
   ): ChatStreamEvent[] {
     switch (event.type) {
       case "tool-output-available": {
-        // Text this output follows is cited from the passages known while it was written.
-        const closed = this.finish();
+        // A final output ends the text before it, which is cited from the passages known
+        // while it was written. A preliminary one ends no text: neither encoder closes it.
+        const closed = event.preliminary === true ? this.#flushSources() : this.finish();
         if (event.preliminary !== true) this.#record(toolNameOf(event.toolCallId), event.output);
         // A source derived from this output follows it; earlier citations come first.
         return [...closed, event];
@@ -469,15 +470,17 @@ export class KnowledgePassageCitations {
         this.noteSource(event.sourceId);
         return [...sources, event];
       }
-      case "text-start":
+      case "text-start": {
+        const closed = this.#closeOtherTexts(textKey(event));
         // A restarted block replays its text from the beginning.
         this.#texts.delete(textKey(event));
-        return [event];
-      case "text-delta":
-        return this.#passages.size === 0 ? [event] : [{
-          ...event,
-          delta: this.#scan(event),
-        }];
+        return [...closed, event];
+      }
+      case "text-delta": {
+        if (this.#passages.size === 0) return [event];
+        const closed = this.#closeOtherTexts(textKey(event));
+        return [...closed, { ...event, delta: this.#scan(event) }];
+      }
       case "text-end":
         return this.#endText(event);
       case "finish":
@@ -485,14 +488,19 @@ export class KnowledgePassageCitations {
       case "abort":
       case "error":
         return [...this.finish(), event];
-      default: {
-        const sourceId = dataEventSourceId(event);
-        if (sourceId === null) return [event];
-        const sources = this.#flushSources();
-        this.noteSource(sourceId);
-        return [...sources, event];
-      }
+      default:
+        return [event];
     }
+  }
+
+  /**
+   * Text of another block ends the open one, as in the AG-UI encoder, which has one
+   * text block open at a time. Returns what `finish` returns for it, or nothing when
+   * the block is already open or no other block is.
+   */
+  #closeOtherTexts(key: string): ChatStreamEvent[] {
+    if (this.#texts.size === 0 || this.#texts.has(key)) return [];
+    return this.finish();
   }
 
   #record(toolName: string | undefined, output: unknown): void {
@@ -650,23 +658,6 @@ function toSourceDocument(
     ...(passage.page === undefined ? {} : { page: passage.page }),
     passage: trimCitedPassage(passage.text, quotedWordIndexes),
   };
-}
-
-/**
- * The source id a `data-source-url` or `data-source-document` event lists, or null when
- * it lists none. Same rule as the AG-UI `UrlCited` and `DocumentCited` frames: the url or
- * media type is required and stands in for a missing source id.
- */
-function dataEventSourceId(event: ChatStreamEvent): string | null {
-  if (event.type !== "data-source-url" && event.type !== "data-source-document") return null;
-  const data = "data" in event ? event.data : undefined;
-  if (typeof data !== "object" || data === null) return null;
-  const record = data as Record<string, unknown>;
-  const required = event.type === "data-source-url" ? record.url : record.mediaType;
-  if (typeof required !== "string" || required.length === 0) return null;
-  return typeof record.sourceId === "string" && record.sourceId.length > 0
-    ? record.sourceId
-    : required;
 }
 
 /** The text block a stream event belongs to: its content id, or the message id when it has none. */

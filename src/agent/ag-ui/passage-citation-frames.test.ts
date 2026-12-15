@@ -276,6 +276,11 @@ describe("agent/ag-ui passage citations", () => {
     return [runMappedRuntimeEvents(run), await runAgUiHandler(run)];
   }
 
+  /** The frames of both raw runtime paths and the hosted path for one run. */
+  async function runAllPaths(run: RuntimeEvent[]): Promise<Frame[][]> {
+    return [...await runRawPaths(run), await runHostedPath(run)];
+  }
+
   /**
    * The quoted span is cited inside itself: one start, its marker and its source
    * before its end, under the message its text went to, and no frame for the span
@@ -396,6 +401,16 @@ describe("agent/ag-ui passage citations", () => {
     ["the end of the run", []],
   ];
 
+  /**
+   * The hosted stream writes one response message, so a message id on a text event of
+   * the open block does not end it there, and it sends a block's sources after its
+   * explicit `text-end`.
+   */
+  const RAW_PATH_ONLY_TRANSITIONS = new Set([
+    "text-delta naming another message",
+    "text-end naming another message",
+  ]);
+
   for (const [transition, events] of TEXT_CLOSING_TRANSITIONS) {
     it(`cites an unended quoted span before it closes on ${transition}`, async () => {
       const run = [
@@ -406,9 +421,35 @@ describe("agent/ag-ui passage citations", () => {
         { type: "text-end", id: "text-3" },
         { type: "message-finish" },
       ];
-      for (const frames of await runRawPaths(run)) assertCitedInsideQuotedSpan(frames, "[1]");
+      const paths = RAW_PATH_ONLY_TRANSITIONS.has(transition)
+        ? await runRawPaths(run)
+        : await runAllPaths(run);
+      for (const frames of paths) assertCitedInsideQuotedSpan(frames, "[1]");
     });
   }
+
+  it("cites a quoted sentence once at its end across a preliminary tool output", async () => {
+    const run = [
+      ...SEARCH_EVENTS,
+      { type: "text-start", id: "text-1" },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "He climbs a perpendicular side ladder, like those used",
+      },
+      { type: "tool-output-available", ...tool, output: { progress: 1 }, preliminary: true },
+      { type: "text-delta", id: "text-1", delta: " in mounting a ship." },
+      { type: "text-end", id: "text-1" },
+      { type: "message-finish" },
+    ];
+    for (const frames of await runAllPaths(run)) {
+      assertEquals(
+        readAnswer(frames).text,
+        "He climbs a perpendicular side ladder, like those used in mounting a ship.[1]",
+      );
+      assertEquals(readAnswer(frames).citations.length, 1);
+    }
+  });
 
   const url = "https://example.com/whaling";
   /** Source events, each with the id the encoder gives its frame, or null for no frame. */
@@ -448,13 +489,16 @@ describe("agent/ag-ui passage citations", () => {
   for (const [shape, source, sourceId] of SOURCE_SHAPES) {
     it(`numbers a quoted passage after an earlier source: ${shape}`, async () => {
       const run = [...SEARCH_EVENTS, source, quoteDelta("text-1"), { type: "message-finish" }];
+      const marker = sourceId === null ? "[1]" : "[2]";
+      const cited = sourceId === null ? ["<passage>"] : [sourceId, "<passage>"];
       for (const frames of await runRawPaths(run)) {
-        assertCitedInsideQuotedSpan(frames, sourceId === null ? "[1]" : "[2]");
-        assertEquals(
-          citedSourceIds(frames),
-          sourceId === null ? ["<passage>"] : [sourceId, "<passage>"],
-        );
+        assertCitedInsideQuotedSpan(frames, marker);
+        assertEquals(citedSourceIds(frames), cited);
       }
+      // The hosted stream leaves an unended block open at the end of the run.
+      const hosted = await runHostedPath(run);
+      assertEquals(readAnswer(hosted).text, UNENDED_QUOTE + marker);
+      assertEquals(citedSourceIds(hosted), cited);
     });
 
     it(`sends a cited passage before a later source: ${shape}`, async () => {
@@ -463,7 +507,7 @@ describe("agent/ag-ui passage citations", () => {
         source,
         { type: "text-end", id: "text-1" },
       ];
-      for (const frames of await runRawPaths(run)) {
+      for (const frames of await runAllPaths(run)) {
         assertEquals(readAnswer(frames).text, QUOTING_ANSWER);
         assertEquals(
           citedSourceIds(frames),
