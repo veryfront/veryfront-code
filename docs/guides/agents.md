@@ -51,8 +51,7 @@ acting.
 ```
 
 The YAML frontmatter configures the agent. The Markdown body after it holds the
-agent's instructions, which become its system prompt unless the frontmatter sets
-`system`.
+agent's instructions, which become its system prompt.
 
 The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
