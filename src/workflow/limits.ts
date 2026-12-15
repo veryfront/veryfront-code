@@ -4,6 +4,12 @@ export const DEFAULT_WORKFLOW_RUN_LIST_LIMIT = 100;
 /** Maximum workflow-run page size accepted by built-in backends and schemas. */
 export const MAX_WORKFLOW_RUN_LIST_LIMIT = 1_000;
 
+/**
+ * Default time without run activity after which workers treat a running run as stalled
+ * and may claim it.
+ */
+export const DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS = 60_000;
+
 /** Maximum durable child-run dependencies one workflow pause may report. */
 export const MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES = 1_000;
 
