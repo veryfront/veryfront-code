@@ -472,8 +472,11 @@ import {
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
 import {
+  exportPermanentToolFailures,
   recordPermanentToolFailure,
   refuseCallAfterPermanentToolFailure,
+  restorePermanentToolFailures,
+  type RunHasTool,
   runWithPermanentToolFailureRecord,
 } from "./permanent-tool-failures.ts";
 import { createModelToolResultContextMessages } from "./tool-result-context-messages.ts";
@@ -3195,6 +3198,20 @@ async function executeStartupSkill(input: {
   if (input.recoveryResult) await input.recoveryResult(toolCall);
 }
 
+/** Whether the run's tool catalog has its own tool of this exact name. */
+function configuredCatalogHasTool(input: {
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined;
+  frameworkLocalTools?: Record<string, Tool>;
+  context: ToolExecutionContext;
+}): RunHasTool {
+  return (name) => {
+    const config = input.toolsConfig;
+    if (typeof config === "object" && Object.hasOwn(config, name)) return config[name] !== false;
+    if (input.frameworkLocalTools && Object.hasOwn(input.frameworkLocalTools, name)) return true;
+    return config === true && resolveConfiguredTool(config, name, input.context) !== null;
+  };
+}
+
 async function traceConfiguredToolExecution(input: {
   mode: "generate" | "stream";
   agentId: string;
@@ -3236,7 +3253,13 @@ async function traceConfiguredToolExecution(input: {
         }),
       );
       // A tool that already failed for good in this run is not called again.
-      const refusal = refuseCallAfterPermanentToolFailure(input.owner, input.toolName, input.args);
+      const hasTool = configuredCatalogHasTool(input);
+      const refusal = refuseCallAfterPermanentToolFailure(
+        input.owner,
+        input.toolName,
+        input.args,
+        hasTool,
+      );
       try {
         if (refusal !== undefined) throw refusal;
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
@@ -3303,7 +3326,7 @@ async function traceConfiguredToolExecution(input: {
         });
         throw error === refusal
           ? error
-          : recordPermanentToolFailure(input.owner, input.toolName, error);
+          : recordPermanentToolFailure(input.owner, input.toolName, error, hasTool);
       }
     },
     buildRuntimeToolTraceAttributes({
@@ -5901,6 +5924,8 @@ export class AgentRuntime {
       if (runtimeGeneratedMessageIds.has(message.id)) markRuntimeGeneratedUserMessage(message);
       return message;
     });
+    // A tool that failed for good before the pause stays refused after it.
+    restorePermanentToolFailures(currentMessages, checkpoint?.permanentToolFailures);
     // JSON checkpoints drop in-memory trust markers; restore only the runtime-recorded results.
     restoreTrustedSkillLoadResultsFromPauseCheckpoint(
       currentMessages,
@@ -6022,6 +6047,10 @@ export class AgentRuntime {
           filterPrivateArray(currentMessages, isRuntimeGeneratedUserMessage),
           (message) => message.id,
         ),
+        ...(() => {
+          const permanentToolFailures = exportPermanentToolFailures(currentMessages);
+          return permanentToolFailures ? { permanentToolFailures } : {};
+        })(),
         toolExposureCheckpoint: pauseToolExposureAuthorized
           ? createToolExposureCheckpoint(pauseToolExposureAuthorized, toolExposureState)
           : initialToolExposureCheckpoint,

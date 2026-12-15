@@ -254,4 +254,40 @@ describe("permanent tool failures", () => {
     assert(model.callCount >= 1, "the model asks for the tool after the resumed call");
     assert(prompts(model).includes("Tell the user that search_knowledge failed"), prompts(model));
   });
+
+  it("stream: a run resumed from its checkpoint does not call the failed tool again", async () => {
+    let searches = 0;
+    let continuation: unknown;
+    const first = createRuntime({
+      model: alwaysSearches("stream"),
+      failure: () => new PermanentToolError(SCHEMA_FAILURE),
+      onSearch: () => searches++,
+      internalOptions: {
+        persistRecoveryBoundary: (boundary) => {
+          // The first boundary after the failure, as a host would persist it.
+          if (
+            continuation === undefined &&
+            JSON.stringify(boundary.messages).includes(SCHEMA_FAILURE)
+          ) continuation = JSON.parse(JSON.stringify(boundary.runtimeContinuation));
+          return Promise.resolve();
+        },
+      },
+    });
+    await run(first, "stream");
+    assertEquals(searches, 1);
+    assert(continuation !== undefined, "the run saved a continuation after the failure");
+
+    const model = alwaysSearches("stream");
+    const resumed = createRuntime({
+      model,
+      failure: () => new PermanentToolError(SCHEMA_FAILURE),
+      onSearch: () => searches++,
+      internalOptions: { recoveryContinuation: continuation },
+    });
+    await run(resumed, "stream");
+
+    assert(model.callCount >= 1, "the resumed model asks for the tool again");
+    assertEquals(searches, 1, "the resumed run refuses the failed tool");
+    assert(prompts(model).includes("Tell the user that search_knowledge failed"), prompts(model));
+  });
 });
