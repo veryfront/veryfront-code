@@ -55,7 +55,7 @@ import {
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
 import { createWorkflowAgentNodeRunner } from "./workflow-agent-child.ts";
-import { reapExpiredWorkflowRuns } from "./workflow-run-retention.ts";
+import { startWorkflowRetentionSweeper } from "./workflow-run-retention.ts";
 import { adaptManagedEvalRunStream } from "./managed-eval-run-stream.ts";
 import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts";
 import { agentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
@@ -1386,7 +1386,9 @@ async function createRuntimeWorkflowClient(
   if (backend.initialize) {
     await backend.initialize();
   }
-  await reapExpiredWorkflowRuns(backend, Date.now());
+  // Run state has no TTL; this hourly sweep deletes finished runs from every project store.
+  const hostRedisUrl = getHostEnv("REDIS_URL")?.trim();
+  if (hostRedisUrl) startWorkflowRetentionSweeper(hostRedisUrl);
 
   return Object.assign(createWorkflowClient({ ...clientConfig, backend, debug: config?.debug }), {
     statePersistence: "durable" as const,

@@ -3,7 +3,11 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { MemoryBackend } from "#veryfront/workflow";
 import type { WorkflowRun, WorkflowStatus } from "#veryfront/workflow/types.ts";
-import { reapExpiredWorkflowRuns, WORKFLOW_RUN_RETENTION_MS } from "./workflow-run-retention.ts";
+import {
+  reapExpiredWorkflowRuns,
+  sweepExpiredWorkflowRuns,
+  WORKFLOW_RUN_RETENTION_MS,
+} from "./workflow-run-retention.ts";
 
 const NOW = Date.UTC(2026, 11, 15);
 const DAY = 24 * 60 * 60 * 1000;
@@ -58,10 +62,64 @@ describe("reapExpiredWorkflowRuns", () => {
     assertEquals(await reapExpiredWorkflowRuns(backend, NOW), 150);
   });
 
-  it("never fails the caller when cleanup fails", async () => {
+  it("keeps calling the same backend until index repair finishes", async () => {
     const backend = new MemoryBackend();
-    backend.listTerminalRunRetentionCandidates = () => Promise.reject(new Error("OOM"));
+    await backend.createRun(run("old", "completed", new Date(NOW - 10 * DAY)));
+    const list = backend.listTerminalRunRetentionCandidates.bind(backend);
+    let repairPages = 8;
+    backend.listTerminalRunRetentionCandidates = (before, limit) =>
+      repairPages-- > 0 ? Promise.resolve({ candidates: [], hasMore: true }) : list(before, limit);
 
-    assertEquals(await reapExpiredWorkflowRuns(backend, NOW), 0);
+    assertEquals(await reapExpiredWorkflowRuns(backend, NOW), 1);
+    assertEquals(await backend.getRun("old"), null);
+  });
+});
+
+describe("sweepExpiredWorkflowRuns", () => {
+  it("reaps every listed store and closes each one", async () => {
+    const stores = new Map([["a:", new MemoryBackend()], ["b:", new MemoryBackend()]]);
+    await stores.get("a:")!.createRun(run("a-old", "failed", new Date(NOW - 9 * DAY)));
+    await stores.get("b:")!.createRun(run("b-old", "completed", new Date(NOW - 9 * DAY)));
+    await stores.get("b:")!.createRun(run("b-new", "completed", new Date(NOW - DAY)));
+    const closed: string[] = [];
+
+    const result = await sweepExpiredWorkflowRuns({
+      listPrefixes: () => Promise.resolve([...stores.keys()]),
+      open: (prefix) => {
+        const backend = stores.get(prefix)!;
+        backend.destroy = () => {
+          closed.push(prefix);
+          return Promise.resolve();
+        };
+        return backend;
+      },
+    }, NOW);
+
+    assertEquals(result, { stores: 2, deleted: 2 });
+    assertEquals(closed, ["a:", "b:"]);
+    assertEquals((await stores.get("b:")!.getRun("b-new"))?.status, "completed");
+  });
+
+  it("skips a failing store and never throws", async () => {
+    const broken = new MemoryBackend();
+    broken.listTerminalRunRetentionCandidates = () => Promise.reject(new Error("OOM"));
+    const healthy = new MemoryBackend();
+    await healthy.createRun(run("old", "completed", new Date(NOW - 9 * DAY)));
+
+    const result = await sweepExpiredWorkflowRuns({
+      listPrefixes: () => Promise.resolve(["broken:", "healthy:"]),
+      open: (prefix) => prefix === "broken:" ? broken : healthy,
+    }, NOW);
+
+    assertEquals(result, { stores: 2, deleted: 1 });
+  });
+
+  it("returns nothing when stores cannot be listed", async () => {
+    const result = await sweepExpiredWorkflowRuns({
+      listPrefixes: () => Promise.reject(new Error("down")),
+      open: () => new MemoryBackend(),
+    }, NOW);
+
+    assertEquals(result, { stores: 0, deleted: 0 });
   });
 });

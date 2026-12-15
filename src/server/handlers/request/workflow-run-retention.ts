@@ -1,17 +1,22 @@
+import { unrefTimer } from "#veryfront/compat/process.ts";
 import { serverLogger } from "#veryfront/utils";
-import { reapTerminalRuns, type WorkflowBackend } from "#veryfront/workflow";
+import { RedisBackend, reapTerminalRuns, type WorkflowBackend } from "#veryfront/workflow";
 
 /** Finished workflow runs are deleted from the runtime store after this long. */
 export const WORKFLOW_RUN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const WORKFLOW_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+/** Every project workflow store lives under this prefix. */
+export const PROJECT_WORKFLOW_STORE_PREFIX = "vf:workflow:project:";
 
 const BATCH_LIMIT = 100;
-const MAX_BATCHES = 5;
+// Index repair advances one SCAN page per call and returns no candidates until it is done,
+// so one store may need many calls on the same backend before the first deletion.
+const MAX_CALLS_PER_STORE = 1000;
 
 /**
- * Delete finished runs older than the retention window from one project's store.
+ * Delete finished runs older than the retention window from one store.
  *
- * Run state has no TTL, so without this the runtime Valkey grows until it
- * refuses writes. Cleanup never fails the run that triggered it.
+ * Keep using the same backend: it holds the index-repair cursor between calls.
  *
  * @returns Number of runs deleted.
  */
@@ -21,18 +26,95 @@ export async function reapExpiredWorkflowRuns(
 ): Promise<number> {
   const completedBefore = new Date(nowMs - WORKFLOW_RUN_RETENTION_MS);
   let deleted = 0;
-  try {
-    for (let batch = 0; batch < MAX_BATCHES; batch++) {
-      const result = await reapTerminalRuns(backend, { completedBefore, limit: BATCH_LIMIT });
-      if (!result.supported) break;
-      deleted += result.deleted;
-      if (!result.hasMore) break;
-    }
-  } catch (error) {
-    serverLogger.warn("[workflow-run-retention] Failed to delete expired workflow runs", {
-      deleted,
-      errorName: error instanceof Error ? error.name : "unknown",
-    });
+  for (let call = 0; call < MAX_CALLS_PER_STORE; call++) {
+    const result = await reapTerminalRuns(backend, { completedBefore, limit: BATCH_LIMIT });
+    if (!result.supported) break;
+    deleted += result.deleted;
+    if (!result.hasMore) break;
   }
   return deleted;
+}
+
+/** Where a sweep finds stores and how it opens one. */
+export interface WorkflowRetentionStores {
+  listPrefixes(): Promise<string[]>;
+  open(prefix: string): WorkflowBackend;
+}
+
+/**
+ * Reap every store, including ones no current request names: finished preview branches
+ * and per-run captured namespaces are never opened again by a run.
+ *
+ * A failing store is logged and skipped; the sweep never throws.
+ */
+export async function sweepExpiredWorkflowRuns(
+  stores: WorkflowRetentionStores,
+  nowMs: number,
+): Promise<{ stores: number; deleted: number }> {
+  let prefixes: string[];
+  try {
+    prefixes = await stores.listPrefixes();
+  } catch (error) {
+    logSweepFailure("list stores", error);
+    return { stores: 0, deleted: 0 };
+  }
+  let deleted = 0;
+  for (const prefix of prefixes) {
+    const backend = stores.open(prefix);
+    try {
+      deleted += await reapExpiredWorkflowRuns(backend, nowMs);
+    } catch (error) {
+      logSweepFailure("reap store", error);
+    } finally {
+      await backend.destroy().catch(() => undefined);
+    }
+  }
+  return { stores: prefixes.length, deleted };
+}
+
+function logSweepFailure(step: string, error: unknown): void {
+  serverLogger.warn("[workflow-run-retention] Sweep step failed", {
+    step,
+    errorName: error instanceof Error ? error.name : "unknown",
+  });
+}
+
+/** Redis-backed stores for the host's runtime Valkey. */
+export function redisWorkflowRetentionStores(url: string): WorkflowRetentionStores {
+  return {
+    async listPrefixes() {
+      const discovery = new RedisBackend({ url });
+      try {
+        return await discovery.listStoragePrefixes(PROJECT_WORKFLOW_STORE_PREFIX);
+      } finally {
+        await discovery.destroy();
+      }
+    },
+    open: (prefix) =>
+      new RedisBackend({ url, prefix, streamKey: `${prefix}stream`, groupName: `${prefix}workers` }),
+  };
+}
+
+let sweeperStarted = false;
+
+/** Start the hourly sweep once per process; the first sweep runs right away. */
+export function startWorkflowRetentionSweeper(url: string): void {
+  if (sweeperStarted) return;
+  sweeperStarted = true;
+  const stores = redisWorkflowRetentionStores(url);
+  let running = false;
+  const sweep = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const result = await sweepExpiredWorkflowRuns(stores, Date.now());
+      if (result.deleted > 0) {
+        serverLogger.info("[workflow-run-retention] Deleted expired workflow runs", result);
+      }
+    } finally {
+      running = false;
+    }
+  };
+  unrefTimer(setTimeout(sweep, 0));
+  unrefTimer(setInterval(sweep, WORKFLOW_RETENTION_SWEEP_INTERVAL_MS));
 }

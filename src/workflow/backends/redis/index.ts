@@ -2405,6 +2405,32 @@ export class RedisBackend implements WorkflowBackend {
    *
    * @returns Number of legacy TTLs removed.
    */
+  /**
+   * List the `prefix` of every store under `within` that holds at least one run.
+   *
+   * One cursor scan over the database, so a maintenance job can visit stores no
+   * current request names.
+   */
+  async listStoragePrefixes(within: string): Promise<string[]> {
+    const client = await this.ensureClient();
+    const marker = `${REDIS_STORAGE_SCHEMA_NAMESPACE}run:`;
+    const prefixes = new Set<string>();
+    let cursor = 0;
+    do {
+      const page = await client.scan(cursor, {
+        MATCH: `${within}*${marker}*`,
+        COUNT: APPROVAL_RECOVERY_SCAN_COUNT,
+      });
+      cursor = page.cursor;
+      for (let index = 0; index < page.keys.length; index++) { // NOSONAR: Avoid mutable iterator hooks.
+        const key = page.keys[index]!;
+        const end = key.lastIndexOf(marker);
+        if (end >= within.length) prefixes.add(key.slice(0, end));
+      }
+    } while (cursor !== 0);
+    return [...prefixes];
+  }
+
   async clearLegacyRunTtlExpirations(): Promise<number> {
     const client = await this.ensureClient();
     const runPrefix = `${this.storagePrefix()}run:`;
