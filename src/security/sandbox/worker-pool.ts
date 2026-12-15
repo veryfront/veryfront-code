@@ -468,6 +468,13 @@ function canonicalizePath(path: string): string {
   }
 }
 
+/**
+ * Host flag: run each project's worker script in a runner process of its own
+ * instead of a Worker in the host process. It changes where isolated code
+ * runs, not which surfaces are isolated.
+ */
+export const WORKER_ISOLATION_PROCESS_ENV = "WORKER_ISOLATION_PROCESS";
+
 function getHostEnvBoolean(key: string, fallback = false): boolean {
   const value = getHostEnv(key);
   if (value === undefined) return fallback;
@@ -923,6 +930,7 @@ export class WorkerPool {
       requestTimeoutMs: this.config.requestTimeoutMs,
       allowInternalEgress: this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
+      runner: getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker",
     });
 
     worker.start();

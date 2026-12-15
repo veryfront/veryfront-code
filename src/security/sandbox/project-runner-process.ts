@@ -1,0 +1,330 @@
+/**
+ * Project runner process
+ *
+ * The host's handle on one runner process. It offers the part of the `Worker`
+ * interface that `ProjectWorker` uses, so a project can run in a process of its
+ * own without a second copy of the request, timeout and stream handling.
+ *
+ * The host listens on a Unix socket in a private directory, starts the runner
+ * with the socket path, and accepts exactly one connection. The runner must
+ * present a one-time token it received on stdin before any message is passed.
+ *
+ * @module security/sandbox/project-runner-process
+ */
+
+import { serverLogger } from "#veryfront/utils";
+import { INVALID_ARGUMENT } from "#veryfront/errors";
+import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { getFrameworkRootFromMeta } from "#veryfront/platform/compat/vfs-paths.ts";
+import { isCompiledBinaryRuntime } from "./worker-permissions.ts";
+import { encodeRunnerFrame, readRunnerFrames } from "./runner-frame-codec.ts";
+
+const logger = serverLogger.component("project-runner-process");
+
+/** Path of a compiled runner binary. Required when the host itself is compiled. */
+export const PROJECT_RUNNER_BIN_ENV = "VERYFRONT_PROJECT_RUNNER_BIN";
+
+/** How long a runner may take to connect and present its token. */
+export const PROJECT_RUNNER_START_TIMEOUT_MS = 10_000;
+
+/** Deno permissions of the worker inside the runner. */
+export interface ProjectRunnerPermissions {
+  read: readonly string[] | boolean;
+  write: boolean;
+  net: readonly string[] | boolean;
+  env: readonly string[] | boolean;
+  run: boolean;
+  ffi: boolean;
+  sys: boolean;
+  import: readonly string[] | boolean;
+}
+
+export interface ProjectRunnerProcessOptions {
+  permissions: Readonly<ProjectRunnerPermissions>;
+  /** Override for tests: the command that starts a runner, without the socket path. */
+  command?: readonly string[];
+  startTimeoutMs?: number;
+}
+
+/**
+ * Whether this runtime can start a runner process: from source with the Deno
+ * executable, or from a compiled host when a runner binary is configured.
+ */
+export function isProjectRunnerProcessSupported(): boolean {
+  if (typeof Deno === "undefined" || typeof Deno.Command !== "function") return false;
+  return !isCompiledBinaryRuntime() || Boolean(getHostEnv(PROJECT_RUNNER_BIN_ENV));
+}
+
+function permissionList(flag: string, scope: readonly string[] | boolean): string[] {
+  if (scope === false) return [];
+  if (scope === true) return [`--allow-${flag}`];
+  for (const entry of scope) {
+    if (entry.includes(",")) {
+      throw INVALID_ARGUMENT.create({
+        detail: `Project runner ${flag} scope entries cannot contain a comma`,
+      });
+    }
+  }
+  return scope.length === 0 ? [] : [`--allow-${flag}=${scope.join(",")}`];
+}
+
+/** The runner's own Deno flags: the worker's scope plus the control socket. */
+function sourceRunnerCommand(
+  permissions: Readonly<ProjectRunnerPermissions>,
+  socketPath: string,
+): string[] {
+  // Run from source, the runner loads the worker script and what it imports
+  // from the framework checkout. The worker inside it is not given that scope.
+  const read = permissions.read === true ? true : [
+    ...(permissions.read === false ? [] : permissions.read),
+    getFrameworkRootFromMeta(import.meta.url),
+    socketPath,
+  ];
+  return [
+    Deno.execPath(),
+    "run",
+    "--no-prompt",
+    "--unstable-worker-options",
+    ...permissionList("read", read),
+    ...permissionList("write", [socketPath]),
+    ...permissionList(
+      "net",
+      permissions.net === true
+        ? true
+        : [...(permissions.net === false ? [] : permissions.net), `unix:${socketPath}`],
+    ),
+    import.meta.resolve("./project-runner-main.ts"),
+  ];
+}
+
+function runnerEnvironment(): Record<string, string> {
+  // The runner starts from an empty environment. These three only tell Deno
+  // where its module cache is and keep its output plain.
+  const env: Record<string, string> = { NO_COLOR: "1", DENO_NO_UPDATE_CHECK: "1" };
+  for (const key of ["DENO_DIR", "HOME"]) {
+    const value = getHostEnv(key);
+    if (value) env[key] = value;
+  }
+  return env;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function writeAll(connection: Deno.Conn, bytes: Uint8Array): Promise<void> {
+  let written = 0;
+  while (written < bytes.byteLength) {
+    written += await connection.write(bytes.subarray(written));
+  }
+}
+
+/** A start-up failure whose message is safe to report as the failure reason. */
+class RunnerStartError extends Error {}
+
+export class ProjectRunnerProcess {
+  /** Called once when the runner fails or ends without being asked to. */
+  onerror: ((event: Event) => void) | null = null;
+
+  private failure: string | null = null;
+
+  /** Why the runner failed, or null while it has not. Never holds project data. */
+  get failureReason(): string | null {
+    return this.failure;
+  }
+
+  private readonly permissions: Readonly<ProjectRunnerPermissions>;
+  private readonly command?: readonly string[];
+  private readonly startTimeoutMs: number;
+  private controlPort: MessagePort | null = null;
+  private child: Deno.ChildProcess | null = null;
+  private connection: Deno.Conn | null = null;
+  private listener: Deno.Listener | null = null;
+  private socketDirectory: string | null = null;
+  private writes: Promise<void> = Promise.resolve();
+  private started = false;
+  private ended = false;
+
+  constructor(options: ProjectRunnerProcessOptions) {
+    this.permissions = options.permissions;
+    this.command = options.command;
+    this.startTimeoutMs = options.startTimeoutMs ?? PROJECT_RUNNER_START_TIMEOUT_MS;
+  }
+
+  /**
+   * Accepts the worker bootstrap message. The control port in it is kept on
+   * the host; everything posted to its other end is sent to the runner, and
+   * every message from the runner is delivered there.
+   */
+  postMessage(message: unknown, _transfer?: readonly Transferable[]): void {
+    if (this.started || this.ended) {
+      throw INVALID_ARGUMENT.create({ detail: "A project runner accepts one bootstrap message" });
+    }
+    if (!isRecord(message) || !(message.controlPort instanceof MessagePort)) {
+      throw INVALID_ARGUMENT.create({ detail: "A project runner needs a control port" });
+    }
+    const { controlPort, ...bootstrap } = message;
+    this.started = true;
+    this.controlPort = controlPort as MessagePort;
+    void this.run(bootstrap).catch((error) =>
+      this.fail(
+        `Project runner failed: ${
+          error instanceof RunnerStartError ? error.message : "start-up or protocol error"
+        }`,
+        error,
+      )
+    );
+  }
+
+  /** Kill the runner and release everything the host holds for it. */
+  terminate(): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.release();
+  }
+
+  private async run(bootstrap: Record<string, unknown>): Promise<void> {
+    if (!this.command && !isProjectRunnerProcessSupported()) {
+      throw new RunnerStartError(`a compiled host needs ${PROJECT_RUNNER_BIN_ENV}`);
+    }
+    const directory = await Deno.makeTempDir({ prefix: "vf-runner-" });
+    if (this.ended) {
+      await Deno.remove(directory, { recursive: true });
+      return;
+    }
+    this.socketDirectory = directory;
+    const socketPath = `${directory}/control.sock`;
+    const listener = Deno.listen({ transport: "unix", path: socketPath });
+    this.listener = listener;
+
+    const configured = getHostEnv(PROJECT_RUNNER_BIN_ENV);
+    const command = this.command ??
+      (configured ? [configured] : sourceRunnerCommand(this.permissions, socketPath));
+    const token = crypto.randomUUID() + crypto.randomUUID();
+    const child = new Deno.Command(command[0]!, {
+      args: [...command.slice(1), socketPath],
+      stdin: "piped",
+      stdout: "inherit",
+      stderr: "inherit",
+      clearEnv: true,
+      env: runnerEnvironment(),
+    }).spawn();
+    this.child = child;
+    // A runner must not keep the host alive once the host has nothing else to do.
+    child.unref();
+    void child.status.then((status) => {
+      if (!this.ended) this.fail(`Project runner exited with code ${status.code}`);
+    });
+
+    const tokenWriter = child.stdin.getWriter();
+    await tokenWriter.write(new TextEncoder().encode(token));
+    await tokenWriter.close();
+
+    // One deadline covers connecting and presenting the token.
+    const deadline = this.startDeadline();
+    let frames: AsyncGenerator<unknown>;
+    try {
+      const connection = await Promise.race([listener.accept(), deadline.expired]);
+      this.connection = connection;
+      this.closeListener();
+
+      frames = readRunnerFrames(connection);
+      const hello = await Promise.race([frames.next(), deadline.expired]);
+      if (
+        hello.done || !isRecord(hello.value) || hello.value.type !== "hello" ||
+        hello.value.token !== token
+      ) {
+        throw new RunnerStartError("did not present its token");
+      }
+    } finally {
+      deadline.cancel();
+    }
+
+    this.send({ type: "start", permissions: this.permissions, bootstrap });
+    const port = this.controlPort;
+    if (!port || this.ended) return;
+    port.onmessage = (event: MessageEvent) => this.send(event.data);
+
+    for await (const message of frames) {
+      if (this.ended) return;
+      port.postMessage(message);
+    }
+    if (!this.ended) this.fail("Project runner closed its connection");
+  }
+
+  private startDeadline(): { expired: Promise<never>; cancel: () => void } {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new RunnerStartError("did not connect in time")),
+        this.startTimeoutMs,
+      );
+    });
+    // The deadline loses every race it is not needed for.
+    expired.catch(() => {});
+    return { expired, cancel: () => clearTimeout(timer) };
+  }
+
+  private send(message: unknown): void {
+    const connection = this.connection;
+    if (!connection || this.ended) return;
+    let frame: Uint8Array;
+    try {
+      frame = encodeRunnerFrame(message);
+    } catch (error) {
+      this.fail("Project runner message could not be encoded", error);
+      return;
+    }
+    this.writes = this.writes
+      .then(() => writeAll(connection, frame))
+      .catch((error) => this.fail("Project runner connection failed", error));
+  }
+
+  private fail(reason: string, error?: unknown): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.failure = reason;
+    logger.warn(reason, error === undefined ? {} : { error });
+    this.release();
+    this.onerror?.(new Event("error", { cancelable: true }));
+  }
+
+  private closeListener(): void {
+    const listener = this.listener;
+    this.listener = null;
+    try {
+      listener?.close();
+    } catch {
+      // Already closed.
+    }
+    const directory = this.socketDirectory;
+    this.socketDirectory = null;
+    if (directory) {
+      void Deno.remove(directory, { recursive: true }).catch((error) => {
+        logger.debug("Project runner socket directory was not removed", { error });
+      });
+    }
+  }
+
+  private release(): void {
+    try {
+      this.child?.kill("SIGKILL");
+    } catch {
+      // The process has already exited.
+    }
+    this.child = null;
+    try {
+      this.connection?.close();
+    } catch {
+      // Already closed.
+    }
+    this.connection = null;
+    this.closeListener();
+    try {
+      this.controlPort?.close();
+    } catch {
+      // Already closed.
+    }
+    this.controlPort = null;
+  }
+}

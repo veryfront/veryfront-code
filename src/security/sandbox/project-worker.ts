@@ -24,6 +24,7 @@ import {
   type WorkerEgressBroker,
 } from "./worker-egress-guard.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
+import { ProjectRunnerProcess } from "./project-runner-process.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";
 import { deserializeWorkerError } from "./worker-error-boundary.ts";
 import type {
@@ -97,10 +98,14 @@ const setBytes = Uint8Array.prototype.set;
 let workerPostMessage: ((...args: never[]) => unknown) | undefined;
 
 function postWorkerMessage(
-  worker: Worker,
+  worker: Worker | ProjectRunnerProcess,
   message: unknown,
   transfer?: readonly Transferable[],
 ): void {
+  if (worker instanceof ProjectRunnerProcess) {
+    worker.postMessage(message, transfer);
+    return;
+  }
   const postMessage = workerPostMessage ??= worker.postMessage as (...args: never[]) => unknown;
   apply(
     postMessage,
@@ -298,6 +303,11 @@ export interface ProjectWorkerOptions {
   egressResolveHost?: ResolveWorkerHost;
   /** Host-owned policy snapshot. Project code must never be able to change it. */
   allowInternalEgress: boolean;
+  /**
+   * Where the worker script runs: a Worker in this process (default) or a
+   * runner process of its own. Custom worker scripts support only "worker".
+   */
+  runner?: "worker" | "process";
 }
 
 interface PendingRequest {
@@ -541,7 +551,7 @@ function expectedResponseTypes(request: WorkerRequest): readonly string[] {
 export class ProjectWorker {
   readonly projectId: string;
 
-  private worker: Worker | null = null;
+  private worker: Worker | ProjectRunnerProcess | null = null;
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
   private readonly pending = new PendingRequests();
@@ -552,6 +562,7 @@ export class ProjectWorker {
   private readonly permissions: Readonly<WorkerPermissions>;
   private readonly assertReadScopeGenerationConfined: () => void;
   private workerScriptUrl?: string;
+  private readonly runner: "worker" | "process";
   private readonly isolatedSsrRendererModuleUrl?: string;
   private egressResolveHost?: ResolveWorkerHost;
   private readonly allowInternalEgress: boolean;
@@ -569,6 +580,7 @@ export class ProjectWorker {
     );
     this.requestTimeoutMs = requireRequestTimeoutMs(options.requestTimeoutMs);
     this.workerScriptUrl = options.workerScriptUrl;
+    this.runner = options.runner === "process" ? "process" : "worker";
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl === undefined
       ? undefined
       : validateIsolatedSsrRendererModuleUrl(options.isolatedSsrRendererModuleUrl);
@@ -621,6 +633,11 @@ export class ProjectWorker {
         message: "Custom project worker scripts cannot use unrestricted network permissions",
       });
     }
+    if (this.workerScriptUrl && this.runner === "process") {
+      throw INVALID_ARGUMENT.create({
+        message: "Custom project worker scripts cannot run in a runner process",
+      });
+    }
 
     this.assertReadScopeGenerationConfined();
 
@@ -645,12 +662,14 @@ export class ProjectWorker {
         deno: { permissions: workerPermissions },
       };
 
-      this.worker = new Worker(workerUrl, workerOptions);
+      this.worker = this.runner === "process"
+        ? new ProjectRunnerProcess({ permissions: workerPermissions })
+        : new Worker(workerUrl, workerOptions);
       this.workerGeneration = crypto.randomUUID();
       const startedWorker = this.worker;
       this._status = "idle";
 
-      if (this.workerScriptUrl) {
+      if (this.workerScriptUrl && startedWorker instanceof Worker) {
         startedWorker.onmessage = (event: MessageEvent) => {
           if (this.worker !== startedWorker) return;
           this.handleMessage(event.data);
@@ -700,7 +719,7 @@ export class ProjectWorker {
         );
       }
 
-      startedWorker.onerror = (event) => {
+      startedWorker.onerror = (event: Event) => {
         apply(eventPreventDefault, event, []);
         if (this.worker !== startedWorker) return;
         logger.error("Worker error");

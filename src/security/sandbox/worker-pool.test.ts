@@ -171,6 +171,7 @@ class ControlledWorker {
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
   readonly requestTimeoutMs: number;
+  readonly runner: ProjectWorkerOptions["runner"];
   readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
   status: "idle" | "busy" | "crashed" | "terminated" = "idle";
   readonly requests: WorkerRequest[] = [];
@@ -196,6 +197,7 @@ class ControlledWorker {
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
     this.requestTimeoutMs = options.requestTimeoutMs;
+    this.runner = options.runner;
     this.behavior = behavior;
   }
 
@@ -2682,5 +2684,25 @@ describe("Feature flag caching", () => {
       Deno.env.delete("WORKER_ISOLATION_API");
     } catch { /* ok */ }
     assertEquals(isWorkerIsolationEnabled(), false);
+  });
+});
+
+describe("WorkerPool runner selection", () => {
+  afterEach(() => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+  });
+
+  it("starts workers in the host process unless the host flag is set", async () => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    const inProcess = createControlledPool();
+    inProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(inProcess.workers, "project-a").runner, "worker");
+    await inProcess.pool.shutdown();
+
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const ownProcess = createControlledPool();
+    ownProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(ownProcess.workers, "project-a").runner, "process");
+    await ownProcess.pool.shutdown();
   });
 });
