@@ -81,8 +81,8 @@ describe("tool approval lifecycle events", () => {
         resolved_at: "2099-01-01T00:01:00.000Z",
         response: {
           response_id: "44444444-4444-4444-a444-444444444444",
-          values: { decision: "approve" },
-          actor: { type: "user", id: "checker" },
+          values: { decision: "approve", comment: "Checked the invoice" },
+          actor: { type: "user", id: "checker-7" },
           created_at: "2099-01-01T00:01:00.000Z",
         },
       }),
@@ -110,6 +110,13 @@ describe("tool approval lifecycle events", () => {
         ["updated", INPUT_REQUEST_ID, "call-1", "submitted", "Transfer 9 EUR to acme"],
       ],
     );
+    // The chat learns the decision only: never who decided or what they wrote.
+    const decided = (events[1]!.value as { inputRequest: Record<string, unknown> }).inputRequest;
+    assertEquals(decided.latestResponse, null);
+    assertEquals(decided.metadata, { decision: "approved" });
+    for (const secret of ["checker-7", "Checked the invoice", "actor"]) {
+      assertEquals(JSON.stringify(events).includes(secret), false, secret);
+    }
     // Who may approve stays in the approval record: the event never carries the responder rules.
     assertEquals(JSON.stringify(events).includes("u-1"), false);
     assertEquals(JSON.stringify(events).includes("responder"), false);

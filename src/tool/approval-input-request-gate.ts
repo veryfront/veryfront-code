@@ -348,8 +348,9 @@ export function createInputRequestApprovalGate(
     const publish = request.publishDataEvent;
     /**
      * Tells the asking call's stream about the request, as the form tool does for its forms, so the
-     * chat shows the call waiting for approval and then its outcome. Best effort: a stream that
-     * cannot take the event never changes the decision.
+     * chat shows the call waiting for approval and then its outcome. The chat learns the decision
+     * only (`metadata.decision`): the response, with who decided and their comment, stays in the
+     * approval record. Best effort: a stream that cannot take the event never changes the decision.
      */
     const announce = async (
       action: "created" | "updated",
@@ -357,9 +358,14 @@ export function createInputRequestApprovalGate(
     ) => {
       if (!publish || !resource) return;
       try {
+        const decision = resource.status === "submitted" ? toDecision(resource).outcome : undefined;
         await publish(buildInputRequestLifecycleDataEvent({
           action,
-          inputRequest: parseCanonicalInputRequest(resource),
+          inputRequest: {
+            ...parseCanonicalInputRequest(resource),
+            latestResponse: null,
+            metadata: decision ? { decision } : null,
+          },
         }));
       } catch (error) {
         agentLogger.warn("Could not announce the tool approval request on the call's stream", {

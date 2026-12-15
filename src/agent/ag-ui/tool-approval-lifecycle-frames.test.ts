@@ -42,8 +42,8 @@ function approvingGate() {
     resolved_at: "2099-01-01T00:01:00.000Z",
     response: {
       response_id: "44444444-4444-4444-a444-444444444444",
-      values: { decision: "approve" },
-      actor: { type: "user", id: "checker" },
+      values: { decision: "approve", comment: "Checked the invoice" },
+      actor: { type: "user", id: "checker-7" },
       created_at: "2099-01-01T00:01:00.000Z",
     },
   }];
@@ -96,7 +96,14 @@ function runCallingGatedTool(context: Record<string, unknown> | undefined) {
 
 type Lifecycle = {
   action: string;
-  inputRequest: { id: string; toolCallId: string; status: string };
+  inputRequest: {
+    id: string;
+    toolCallId: string;
+    status: string;
+    submittedAt: string | null;
+    latestResponse: unknown;
+    metadata: unknown;
+  };
 };
 
 function summarize(lifecycles: Lifecycle[]) {
@@ -105,13 +112,33 @@ function summarize(lifecycles: Lifecycle[]) {
     inputRequest.id,
     inputRequest.toolCallId,
     inputRequest.status,
+    inputRequest.submittedAt,
+    inputRequest.latestResponse,
+    inputRequest.metadata,
   ]);
 }
 
+/** The chat learns the decision only: never who decided or what they wrote. */
 const EXPECTED = [
-  ["created", INPUT_REQUEST_ID, TOOL_CALL_ID, "open"],
-  ["updated", INPUT_REQUEST_ID, TOOL_CALL_ID, "submitted"],
+  ["created", INPUT_REQUEST_ID, TOOL_CALL_ID, "open", null, null, null],
+  [
+    "updated",
+    INPUT_REQUEST_ID,
+    TOOL_CALL_ID,
+    "submitted",
+    "2099-01-01T00:01:00.000Z",
+    null,
+    { decision: "approved" },
+  ],
 ];
+
+function assertDecisionOnly(lifecycles: Lifecycle[]) {
+  assertEquals(summarize(lifecycles), EXPECTED);
+  const wire = JSON.stringify(lifecycles);
+  for (const secret of ["checker-7", "Checked the invoice", "actor"]) {
+    assertEquals(wire.includes(secret), false, secret);
+  }
+}
 
 describe("tool approval lifecycle on the chat streams", () => {
   it("createAgUiHandler streams the approval request created and then decided", async () => {
@@ -161,7 +188,7 @@ describe("tool approval lifecycle on the chat streams", () => {
       const payload = JSON.parse(data) as { inputRequest: Lifecycle["inputRequest"] };
       lifecycles.push({ action: actions[event]!, inputRequest: payload.inputRequest });
     }
-    assertEquals(summarize(lifecycles), EXPECTED);
+    assertDecisionOnly(lifecycles);
   });
 
   it("the hosted chat stream carries the approval request created and then decided", async () => {
@@ -184,6 +211,6 @@ describe("tool approval lifecycle on the chat streams", () => {
         lifecycles.push((chunk as { data: Lifecycle }).data);
       }
     }
-    assertEquals(summarize(lifecycles), EXPECTED);
+    assertDecisionOnly(lifecycles);
   });
 });

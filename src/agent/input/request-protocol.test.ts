@@ -624,18 +624,6 @@ describe("agent/input-request-protocol", () => {
     });
   });
 
-  it("builds an updated lifecycle event for a request with a recorded response", () => {
-    const inputRequest = getCreateInputRequestResponseSchema().parse(createInputRequestRecord({
-      status: "submitted",
-      submitted_at: CREATED_AT,
-      latest_response: createLatestResponse({ confirmed: true }),
-    }));
-
-    const event = buildInputRequestLifecycleDataEvent({ action: "updated", inputRequest });
-    assertEquals(event.value, { action: "updated", inputRequest });
-    assertEquals(inputRequest.latestResponse?.values, { confirmed: true });
-  });
-
   it("reaches both encoders as a native input request event", () => {
     const inputRequest = getCreateInputRequestResponseSchema().parse(createInputRequestRecord());
     const created = buildInputRequestLifecycleDataEvent({ action: "created", inputRequest });

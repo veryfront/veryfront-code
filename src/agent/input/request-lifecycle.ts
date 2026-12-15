@@ -228,22 +228,6 @@ export const getCreateInputRequestResponseSchema = getInputRequestRestSchema;
 /** Zod schema for get get input request response. */
 export const getGetInputRequestResponseSchema = getInputRequestRestSchema;
 
-/** A recorded response in the camelCase shape `InputRequestOutput.latestResponse` carries. */
-const getInputResponseOutputSchema = defineSchema((v) =>
-  v.object({
-    id: v.string().uuid(),
-    inputRequestId: v.string().uuid(),
-    conversationId: v.string().uuid(),
-    runId: v.string().min(1),
-    actorType: v.string(),
-    actorId: v.string().nullable(),
-    unavailableActor: getUnavailableInputResponseActorSchema().optional(),
-    values: getInputResponseValuesSchema(),
-    redactedFields: v.array(v.string()).optional(),
-    createdAt: v.string(),
-  })
-);
-
 /** Zod schema for get input request output. */
 export const getInputRequestOutputSchema = defineSchema((v) =>
   v.object({
@@ -264,7 +248,7 @@ export const getInputRequestOutputSchema = defineSchema((v) =>
     submittedAt: v.string().nullable(),
     cancelledAt: v.string().nullable(),
     expiredAt: v.string().nullable(),
-    latestResponse: getInputResponseOutputSchema().nullable(),
+    latestResponse: getInputResponseRestSchema().nullable(),
   })
 );
 
