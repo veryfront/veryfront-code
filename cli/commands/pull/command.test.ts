@@ -3161,6 +3161,59 @@ describe("pull local edit protection", () => {
     assertEquals(warning.includes("Pull will overwrite"), false);
   });
 
+  it("does not take the bootstrap apiUrl added to a pulled veryfront.json for a local edit", async () => {
+    const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+    const projectDir = await makeTempDir();
+    const remoteAssociation = `${JSON.stringify({ projectSlug: "alpha" }, null, 2)}\n`;
+
+    try {
+      Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+      Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "alpha");
+      _resetEnvironmentConfig();
+
+      const pullOnce = () =>
+        withMockFetch(
+          (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            if (url.pathname === "/projects/alpha") {
+              return Promise.resolve(Response.json({ id: "proj_alpha", slug: "alpha" }));
+            }
+            if (url.pathname === "/projects/alpha/files") {
+              return Promise.resolve(Response.json({
+                data: [
+                  { path: "veryfront.json", content: remoteAssociation },
+                  { path: "app.ts", content: REMOTE_CONTENT },
+                ],
+                page_info: {},
+              }));
+            }
+            throw new Error(`Unexpected request: ${url.pathname}`);
+          },
+          () => pullCommand({ projectDir, force: true, quiet: true }),
+        );
+
+      await pullOnce();
+      const bootstrapped = JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json")));
+      // Bootstrap added the resolved API URL after writing the remote copy.
+      assertEquals(bootstrapped.apiUrl, "https://control.example.test");
+
+      // Neither side changed: the second pull must not refuse over the CLI's own change.
+      await pullOnce();
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json"))),
+        bootstrapped,
+      );
+      assertEquals(await Deno.readTextFile(join(projectDir, "app.ts")), REMOTE_CONTENT);
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("sanitizes remote paths before printing overwrite warnings", async () => {
     const remotePath = "app\x1b[31m.ts";
     const { warnings, content, error } = await runPullWithLocalEdit({

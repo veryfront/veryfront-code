@@ -47,6 +47,7 @@ import {
   isPulledProjectBootstrapPath,
   planPulledProjectBootstrap,
   preflightPulledProjectBootstrap,
+  SHARED_ASSOCIATION_PATH,
 } from "./project-bootstrap.ts";
 import {
   computeContentDigest,
@@ -814,6 +815,23 @@ function syncBranchForPullSource(source: PullSource): string | null {
   }
 }
 
+/**
+ * The content this pull leaves in a synced file. Bootstrap may rewrite a
+ * pulled veryfront.json right after the write (adding the resolved apiUrl), so
+ * its baseline is the file on disk, not the remote copy: otherwise the next
+ * pull would take the CLI's own change for a local edit and refuse. Any other
+ * file, or a veryfront.json that cannot be read, keeps the remote copy, which
+ * at worst makes a later pull refuse rather than discard an edit.
+ */
+async function syncedContentFor(op: WriteOp): Promise<string> {
+  if (op.relativePath !== SHARED_ASSOCIATION_PATH) return op.content;
+  try {
+    return await createFileSystem().readTextFile(op.path);
+  } catch {
+    return op.content;
+  }
+}
+
 async function recordPullSyncTarget(
   projectDir: string,
   config: ResolvedConfig,
@@ -827,7 +845,7 @@ async function recordPullSyncTarget(
   const files: Record<string, SyncFileSnapshot> = {};
   for (const op of writeOps) {
     files[op.relativePath] = {
-      digest: await computeContentDigest(op.content),
+      digest: await computeContentDigest(await syncedContentFor(op)),
       ...(op.versionId ? { versionId: op.versionId } : {}),
     };
   }
