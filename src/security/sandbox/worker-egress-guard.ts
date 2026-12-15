@@ -686,45 +686,67 @@ function ipPrefixMatches(
  * lets `*` cover IP literals, which Deno does not.
  */
 function noProxyListCovers(hostname: string, noProxy: string): boolean {
-  let host = privateTextToLowerCase(stripIpv6Brackets(privateTextTrim(hostname)));
-  if (IntrinsicReflectApply(StringEndsWith, host, ["."])) host = privateTextSlice(host, 0, -1);
-  const hostIpv4 = parseIpv4(host);
-  const hostIpv6 = hostIpv4 ? null : parseIpv6(host);
-
+  const host = parseNoProxyHost(hostname);
   const entries = noProxy.split(",");
   for (let index = 0; index < entries.length; index++) {
-    const entry = privateTextToLowerCase(privateTextTrim(entries[index]!));
-    if (entry === "") continue;
-    if (entry === "*") return true;
-
-    const slash = entry.indexOf("/");
-    const addressText = stripIpv6Brackets(slash === -1 ? entry : entry.slice(0, slash));
-    const entryIpv4 = parseIpv4(addressText);
-    const entryIpv6 = entryIpv4 ? null : parseIpv6(addressText);
-    if (entryIpv4 || entryIpv6) {
-      const maxPrefix = entryIpv4 ? 32 : 128;
-      const prefixText = slash === -1 ? String(maxPrefix) : entry.slice(slash + 1);
-      if (!/^\d{1,3}$/.test(prefixText)) continue;
-      const prefixLength = Number(prefixText);
-      if (prefixLength > maxPrefix) continue;
-      if (entryIpv4 && hostIpv4 && ipPrefixMatches(hostIpv4, entryIpv4, prefixLength, 8)) {
-        return true;
-      }
-      if (entryIpv6 && hostIpv6 && ipPrefixMatches(hostIpv6, entryIpv6, prefixLength, 16)) {
-        return true;
-      }
-      continue;
-    }
-
-    const domain = IntrinsicReflectApply(StringStartsWith, entry, ["."])
-      ? privateTextSlice(entry, 1)
-      : entry;
-    if (domain === "") continue;
-    if (host === domain || IntrinsicReflectApply(StringEndsWith, host, [`.${domain}`])) {
+    if (noProxyEntryCovers(host, privateTextToLowerCase(privateTextTrim(entries[index]!)))) {
       return true;
     }
   }
   return false;
+}
+
+interface NoProxyHost {
+  name: string;
+  ipv4: number[] | null;
+  ipv6: number[] | null;
+}
+
+function parseNoProxyHost(hostname: string): NoProxyHost {
+  let name = privateTextToLowerCase(stripIpv6Brackets(privateTextTrim(hostname)));
+  if (IntrinsicReflectApply(StringEndsWith, name, ["."])) name = privateTextSlice(name, 0, -1);
+  const ipv4 = parseIpv4(name);
+  return { name, ipv4, ipv6: ipv4 ? null : parseIpv6(name) };
+}
+
+/** Whether one normalized (trimmed, lower-case) NO_PROXY entry covers the host. */
+function noProxyEntryCovers(host: NoProxyHost, entry: string): boolean {
+  if (entry === "") return false;
+  if (entry === "*") return true;
+
+  const slash = entry.indexOf("/");
+  const addressText = stripIpv6Brackets(slash === -1 ? entry : entry.slice(0, slash));
+  const entryIpv4 = parseIpv4(addressText);
+  if (entryIpv4) {
+    return host.ipv4 !== null && ipEntryCovers(host.ipv4, entryIpv4, entry, slash, 32, 8);
+  }
+  const entryIpv6 = parseIpv6(addressText);
+  if (entryIpv6) {
+    return host.ipv6 !== null && ipEntryCovers(host.ipv6, entryIpv6, entry, slash, 128, 16);
+  }
+
+  const domain = IntrinsicReflectApply(StringStartsWith, entry, ["."])
+    ? privateTextSlice(entry, 1)
+    : entry;
+  if (domain === "") return false;
+  return host.name === domain ||
+    IntrinsicReflectApply(StringEndsWith, host.name, [`.${domain}`]);
+}
+
+/** Whether an IP or CIDR entry covers the host address; a malformed prefix covers nothing. */
+function ipEntryCovers(
+  address: readonly number[],
+  network: readonly number[],
+  entry: string,
+  slash: number,
+  maxPrefix: number,
+  bitsPerPart: number,
+): boolean {
+  const prefixText = slash === -1 ? String(maxPrefix) : entry.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return false;
+  const prefixLength = Number(prefixText);
+  if (prefixLength > maxPrefix) return false;
+  return ipPrefixMatches(address, network, prefixLength, bitsPerPart);
 }
 
 /**
