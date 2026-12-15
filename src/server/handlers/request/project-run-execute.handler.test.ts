@@ -9756,8 +9756,17 @@ describe("server/handlers/request/project-run-execute.handler", () => {
   });
 
   // veryfront-issue-inbox#5586: the control plane checks an approval answer before it re-queues the run.
-  it("reports the JSON Schema of each pending approval's responseSchema", async () => {
+  // It refuses data only for a node the runtime reports as declaring no responseSchema, so a schema the
+  // runtime declares but cannot report is withheld as null, never left out.
+  it("reports each pending approval's responseSchema, withholding one it cannot express", async () => {
     const amount = defineSchema((v) => v.object({ amount: v.number() }))();
+    const optional = defineSchema((v) => v.object({ amount: v.number() }).optional())();
+    const huge = defineSchema((v) => v.object({ [`k${"x".repeat(20_000)}`]: v.number() }))();
+    const schemas: Record<string, unknown> = {
+      "approval-amount": amount,
+      "approval-optional": optional,
+      "approval-huge": huge,
+    };
     const handler = new ProjectRunExecuteHandler(createDeps({
       createWorkflowClient: () => ({
         statePersistence: "durable",
@@ -9771,13 +9780,18 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             pendingApprovals: [
               { id: "approval-amount", nodeId: "manager-approval" },
               { id: "approval-plain", nodeId: "legal-approval" },
+              { id: "approval-optional", nodeId: "optional-approval" },
+              { id: "approval-huge", nodeId: "huge-approval" },
+              { id: "approval-failing", nodeId: "failing-approval" },
             ],
           }),
         getPendingEventWaits: () => Promise.resolve([]),
         getApprovalManager: () => ({
           checkExpiredApprovals: () => Promise.resolve(),
           getResponseSchema: (_runId: string, approvalId: string) =>
-            Promise.resolve(approvalId === "approval-amount" ? amount : undefined),
+            approvalId === "approval-failing"
+              ? Promise.reject(new Error("resolver unavailable"))
+              : Promise.resolve(schemas[approvalId] as never),
         }),
         destroy: () => Promise.resolve(),
       }),
@@ -9790,12 +9804,61 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     const result = await handler.handle(request, createCtx(publicKeyPem));
     assertExists(result.response);
     const payload = await result.response.json();
-    assertEquals(payload.waiting.pending_approvals, ["manager-approval", "legal-approval"]);
-    assertEquals(Object.keys(payload.waiting.approval_response_schemas), ["manager-approval"]);
-    const schema = payload.waiting.approval_response_schemas["manager-approval"];
-    assertEquals(schema.type, "object");
-    assertEquals(schema.properties.amount.type, "number");
-    assertEquals(schema.required, ["amount"]);
+    assertEquals(payload.waiting.pending_approvals, [
+      "manager-approval",
+      "legal-approval",
+      "optional-approval",
+      "huge-approval",
+      "failing-approval",
+    ]);
+    const reported = payload.waiting.approval_response_schemas;
+    // legal-approval declares none, so it has no entry.
+    assertEquals(Object.keys(reported).sort(), [
+      "failing-approval",
+      "huge-approval",
+      "manager-approval",
+      "optional-approval",
+    ]);
+    assertEquals(reported["manager-approval"].type, "object");
+    assertEquals(reported["manager-approval"].properties.amount.type, "number");
+    assertEquals(reported["manager-approval"].required, ["amount"]);
+    // The runtime accepts no data for an optional schema; the JSON Schema cannot say so.
+    assertEquals(reported["optional-approval"], null);
+    assertEquals(reported["huge-approval"], null);
+    // A failing resolver withholds that node's schema instead of failing the pause.
+    assertEquals(reported["failing-approval"], null);
+  });
+
+  it("reports an empty map when no pending approval declares a responseSchema", async () => {
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      createWorkflowClient: () => ({
+        statePersistence: "durable",
+        register: () => {},
+        cancel: () => Promise.resolve(),
+        start: (_id, _input, options) =>
+          Promise.resolve({ runId: options!.runId!, settled: () => Promise.resolve() }),
+        getRun: () =>
+          Promise.resolve({
+            status: "waiting",
+            pendingApprovals: [{ id: "approval-plain", nodeId: "legal-approval" }],
+          }),
+        getPendingEventWaits: () => Promise.resolve([]),
+        getApprovalManager: () => ({
+          checkExpiredApprovals: () => Promise.resolve(),
+          getResponseSchema: () => Promise.resolve(undefined),
+        }),
+        destroy: () => Promise.resolve(),
+      }),
+    }));
+    const runId = "run_approval_no_response_schema";
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    const payload = await result.response.json();
+    assertEquals(payload.waiting.approval_response_schemas, {});
   });
 
   it("cancels a run that advances past its pause after the request aborts", async () => {

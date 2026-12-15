@@ -30,7 +30,7 @@ import {
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
-import { schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
+import { isOptionalSchema, schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import {
   captureRunSchemaValidation,
@@ -496,11 +496,15 @@ export interface WorkflowWaitingDetails {
   /** Earliest `delay()` wake-up or approval/event timeout, as an ISO timestamp. */
   resume_at?: string;
   /**
-   * JSON Schema of each pending approval node declared with a `responseSchema`,
-   * keyed by node id. The control plane checks a resume's `data` against it
-   * before it re-dispatches the run (veryfront-issue-inbox#5586).
+   * The `responseSchema` of each pending approval node, keyed by node id
+   * (veryfront-issue-inbox#5586). The control plane checks a resume's `data`
+   * against a reported JSON Schema before it re-dispatches the run:
+   * - a JSON Schema: the node's responseSchema;
+   * - `null`: the node declares one this report cannot carry (too large, not
+   *   expressible, optional, or unreadable); the runtime alone checks the answer;
+   * - no entry: the node declares none, so the control plane refuses `data`.
    */
-  approval_response_schemas?: Record<string, JsonSchema>;
+  approval_response_schemas?: Record<string, JsonSchema | null>;
 }
 
 export interface ProjectRunExecuteResponse {
@@ -1815,7 +1819,7 @@ function deadlineMs(value: Date | string | undefined): number | undefined {
  */
 async function describeWorkflowWait(
   parked: PendingWorkflowWaits,
-  responseSchemas: Record<string, JsonSchema> = {},
+  responseSchemas?: Record<string, JsonSchema | null>,
 ): Promise<WorkflowWaitingDetails> {
   const { approvals, eventWaits } = parked;
   const deadlines = [...approvals, ...eventWaits]
@@ -1831,31 +1835,40 @@ async function describeWorkflowWait(
       : {}),
     ...(events.length ? { event: events[0], events } : {}),
     ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
-    ...(Object.keys(responseSchemas).length ? { approval_response_schemas: responseSchemas } : {}),
+    ...(responseSchemas ? { approval_response_schemas: responseSchemas } : {}),
     wait_id: await waitBoundaryId(parked),
   };
 }
 
-/** The control plane refuses a larger schema, so one past this bound is left to the runtime's own check. */
+/**
+ * The control plane stores at most this much JSON per schema; a larger one is
+ * reported as withheld. The control plane withholds one past its own bound too,
+ * so the two bounds drifting never refuses the pause.
+ */
 const MAX_APPROVAL_RESPONSE_SCHEMA_BYTES = 16_384;
 
 /**
- * JSON Schema of each pending approval's `responseSchema`, keyed by node id.
- * An approval without one, or whose schema cannot be expressed within the
- * bound, is left out; the runtime still validates the answer it applies.
+ * The `responseSchema` of each pending approval, keyed by node id, or undefined
+ * when there is no approval or no way to read the schemas. A schema that cannot
+ * be reported is withheld as `null` rather than left out: no entry tells the
+ * control plane the node declares none, and it would refuse the node's answer.
  */
 async function describeApprovalResponseSchemas(
   client: WorkflowClientView,
   runId: string,
   approvals: PendingWorkflowWaits["approvals"],
-): Promise<Record<string, JsonSchema>> {
+): Promise<Record<string, JsonSchema | null> | undefined> {
   const manager = client.getApprovalManager?.();
-  const schemas: Record<string, JsonSchema> = {};
-  if (!manager?.getResponseSchema) return schemas;
+  if (!approvals.length || !manager?.getResponseSchema) return undefined;
+  const schemas: Record<string, JsonSchema | null> = {};
   for (const approval of approvals) {
-    const schema = await manager.getResponseSchema(runId, approval.id);
-    if (!schema) continue;
     try {
+      const schema = await manager.getResponseSchema(runId, approval.id);
+      if (!schema) continue;
+      schemas[approval.nodeId] = null;
+      // The runtime accepts a decision without data for an optional schema;
+      // a JSON Schema cannot say so, so the runtime alone checks it.
+      if (isOptionalSchema(schema)) continue;
       const jsonSchema = schemaToJsonSchema(schema);
       const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
       if (bytes > MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) {
@@ -1868,7 +1881,8 @@ async function describeApprovalResponseSchemas(
       }
       schemas[approval.nodeId] = jsonSchema;
     } catch (error) {
-      serverLogger.warn("[project-run-execute] Could not express an approval responseSchema", {
+      schemas[approval.nodeId] = null;
+      serverLogger.warn("[project-run-execute] Could not report an approval responseSchema", {
         runId,
         nodeId: approval.nodeId,
         error: error instanceof Error ? error.message : String(error),
