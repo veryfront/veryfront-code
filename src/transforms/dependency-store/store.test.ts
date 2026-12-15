@@ -7,6 +7,9 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { computeHash } from "#veryfront/utils";
 import { dependencyStorePlacement, storeMaxBytes } from "./index.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
@@ -526,6 +529,18 @@ describe("esm.sh dependency source", () => {
     assertEquals(await createEsmShDependencySource({ fetch }).build(EXACT), supplied);
   });
 
+  /** Load a built module from a file: Bun gives a `data:` module no exports. */
+  async function importBuilt(code: string): Promise<Record<string, unknown>> {
+    const directory = await mkdtemp(join(tmpdir(), "vf-dependency-source-"));
+    try {
+      const file = join(directory, "built.mjs");
+      await writeFile(file, code);
+      return await import(pathToFileURL(file).href);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   it("bundles a module that is JavaScript but not TypeScript", async () => {
     const { fetch } = registry({
       [ENTRY]: { text: `export { here, pick } from "./here.mjs";` },
@@ -541,7 +556,7 @@ describe("esm.sh dependency source", () => {
 
     assertStringIncludes(code, `"https://esm.sh/here.mjs"`);
     assertEquals(code.includes("import.meta"), false);
-    const built = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    const built = await importBuilt(code);
     assertEquals(built.pick, 2);
   });
 
@@ -560,10 +575,14 @@ describe("esm.sh dependency source", () => {
     const code = await createEsmShDependencySource({ fetch }).build(EXACT);
 
     assertEquals(code.includes("import.meta"), false);
-    const built = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    const built = await importBuilt(code);
     assertEquals(built.near, "https://esm.sh/near.mjs");
-    assertEquals(built.assets(), "guarded");
-    assertThrows(() => built.none(), TypeError, `Cannot resolve "some-package"`);
+    assertEquals((built.assets as () => string)(), "guarded");
+    assertThrows(
+      () => (built.none as () => string)(),
+      TypeError,
+      "A package name cannot be resolved",
+    );
   });
 
   it("still refuses import.meta uses it cannot bind to the module", async () => {
@@ -572,6 +591,8 @@ describe("esm.sh dependency source", () => {
         `export const meta = import.meta;`,
         `export const resolve = import.meta.resolve;`,
         `export const found = (name) => import.meta.resolve(name);`,
+        `export const none = () => import.meta.resolve();`,
+        `export const from = (parent) => import.meta.resolve("./near.mjs", parent);`,
       ]
     ) {
       const { fetch } = registry({

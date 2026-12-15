@@ -1366,6 +1366,40 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertMatch(fixed.source, /GET/);
     });
 
+    it("does not remember a failure while a build was refused for capacity", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "refused-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-l" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      let refuse = true;
+      const refusing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            const read = counted.fs.readFile(path);
+            if (refuse && basename(path) === basename(modulePath)) {
+              // What reaches the caller once a bundler has rewrapped a refusal.
+              const refusal = new ProjectBuildLimitError("Source analysis exceeded its budget");
+              throw new Error(refusal.message);
+            }
+            return read;
+          },
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter: refusing, config: undefined };
+
+      await assertRejects(() => prepareAsProject("reuse-l", options));
+      const readsAfterFirst = reads(modulePath);
+      refuse = false;
+      const built = await prepareAsProject("reuse-l", options);
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+      assertMatch(built.source, /GET/);
+    });
+
     it("builds a failed handler again once its project is invalidated", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

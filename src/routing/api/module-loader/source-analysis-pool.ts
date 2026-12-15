@@ -82,6 +82,17 @@ export interface ProjectBuild {
   readonly signal: AbortSignal;
 }
 
+let projectBuildLimitRefusals = 0;
+
+/**
+ * How many builds this process has refused or stopped for lack of capacity.
+ * Two readings that differ mean one happened in between, which a caller can
+ * tell even when a bundler rewrapped the error on its way out.
+ */
+export function projectBuildLimitRefusalCount(): number {
+  return projectBuildLimitRefusals;
+}
+
 /** A build refused or stopped by its project's limits. Maps to a 503. */
 export class ProjectBuildLimitError extends VeryfrontError {
   constructor(detail: string) {
@@ -94,6 +105,7 @@ export class ProjectBuildLimitError extends VeryfrontError {
       detail,
     });
     this.name = "ProjectBuildLimitError";
+    projectBuildLimitRefusals += 1;
   }
 }
 

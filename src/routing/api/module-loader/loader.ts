@@ -46,7 +46,11 @@ import {
   validateModuleSpecifierHosts,
 } from "./http-validator.ts";
 import { loadSecurityConfig } from "./security-config.ts";
-import { getProjectBuildLimiter, ProjectBuildLimitError } from "./source-analysis-pool.ts";
+import {
+  getProjectBuildLimiter,
+  ProjectBuildLimitError,
+  projectBuildLimitRefusalCount,
+} from "./source-analysis-pool.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
 import { createError, toError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
@@ -2911,6 +2915,7 @@ async function reuseTranspiledModuleSource(
   const stillCurrent = async () =>
     await currentTranspiledModuleSourceKey(adapter, scope) === key &&
     generation === transpiledModuleSourceGeneration;
+  const refusalsBefore = projectBuildLimitRefusalCount();
   const entry = {
     source: (async () => {
       let source: string;
@@ -2918,7 +2923,12 @@ async function reuseTranspiledModuleSource(
         source = await build();
       } catch (error) {
         // A build refused for lack of capacity says nothing about the source.
-        if (!(error instanceof ProjectBuildLimitError) && await stillCurrent()) {
+        // The bundler reports a refusal inside the build as an ordinary build
+        // error, so any refusal while this build ran rules the failure out.
+        if (
+          !(error instanceof ProjectBuildLimitError) &&
+          projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
+        ) {
           transpiledModuleSourceFailures.set(key, { error });
         }
         throw error;
