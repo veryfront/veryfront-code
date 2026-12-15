@@ -1,0 +1,87 @@
+import { renderToString } from "react-dom/server";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
+import { describe, it } from "#veryfront/testing/bdd";
+import type { ChatMessage, ChatToolPart } from "#veryfront/agent/react";
+import { getWorkingStatus, WorkingStatus } from "./working-status.tsx";
+import { ChatMessageList } from "../composition/chat-message-list.tsx";
+
+const question = {
+  id: "u-1",
+  role: "user",
+  metadata: {},
+  parts: [{ type: "text", text: "What lay does Bildad offer?" }],
+} as ChatMessage;
+
+function answer(parts: ChatMessage["parts"]): ChatMessage {
+  return { id: "a-1", role: "assistant", metadata: {}, parts } as ChatMessage;
+}
+
+const searching: ChatToolPart = {
+  type: "tool-search_knowledge",
+  toolName: "search_knowledge",
+  toolCallId: "call-1",
+  state: "input-available",
+  input: { query: "Bildad lay" },
+};
+
+describe("WorkingStatus", () => {
+  it("says it is thinking, and has still working ready for later, with no count", () => {
+    const html = renderToString(<WorkingStatus phase="waiting" />);
+    assertStringIncludes(html, 'role="status"');
+    assertStringIncludes(html, "Thinking...");
+    assertStringIncludes(html, "Still working...");
+    const text = html.replace(/<[^>]+>/g, "");
+    assertEquals(text, "Thinking...Still working...");
+  });
+
+  it("only has still working ready while a step is on screen", () => {
+    const html = renderToString(<WorkingStatus phase="quiet" />);
+    assertEquals(html.includes("Thinking..."), false);
+    assertStringIncludes(html, "Still working...");
+  });
+});
+
+describe("getWorkingStatus", () => {
+  it("waits before the agent shows anything", () => {
+    assertEquals(getWorkingStatus([question])?.phase, "waiting");
+    assertEquals(
+      getWorkingStatus([question, answer([{ type: "step-start" } as ChatMessage["parts"][number]])])
+        ?.phase,
+      "waiting",
+    );
+  });
+
+  it("stays out of the way while words stream", () => {
+    assertEquals(getWorkingStatus([question, answer([{ type: "text", text: "Bildad" }])]), null);
+    assertEquals(
+      getWorkingStatus([question, answer([{ type: "reasoning", text: "Looking" }])]),
+      null,
+    );
+  });
+
+  it("restarts its 15 seconds whenever a step starts or changes", () => {
+    const running = getWorkingStatus([question, answer([searching])]);
+    const done = getWorkingStatus([
+      question,
+      answer([
+        { ...searching, state: "output-available", output: [] },
+      ]),
+    ]);
+    const next = getWorkingStatus([
+      question,
+      answer([searching, { ...searching, toolCallId: "call-2" }]),
+    ]);
+    assertEquals(running?.phase, "quiet");
+    assertEquals(new Set([running?.key, done?.key, next?.key]).size, 3);
+  });
+});
+
+describe("ChatMessageList working status", () => {
+  it("shows at the foot of the transcript while the chat works, and not after", () => {
+    const working = renderToString(<ChatMessageList messages={[question]} isLoading />);
+    assertStringIncludes(working, "Thinking...");
+    const done = renderToString(<ChatMessageList messages={[question]} isLoading={false} />);
+    assertEquals(done.includes("Thinking..."), false);
+    assertEquals(done.includes("Still working..."), false);
+  });
+});

@@ -151,8 +151,8 @@ describe("Message.Content — composability contract", () => {
     );
     assertStringIncludes(html, "Answer body.");
     // The reasoning leaf renders the collapsible `Reasoning` anatomy (its text is
-    // behind the "Thought process" toggle, collapsed by default in SSR).
-    assertStringIncludes(html, "Thought process");
+    // behind the "Thought for a few seconds" toggle, collapsed by default in SSR).
+    assertStringIncludes(html, "Thought for a few seconds");
   });
 
   it("Message.Source renders a citation and inherits the row click handler", () => {

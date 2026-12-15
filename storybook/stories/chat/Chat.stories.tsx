@@ -126,6 +126,13 @@ function ChatDocsPage() {
       </DocsSection>
 
       <DocsSection
+        title="Thinking"
+        description="Before the agent shows anything, the foot of the turn says Thinking..., then Still working... after 15 quiet seconds. Once a step runs, its own line is the status."
+      >
+        <DocsExampleAuto of={Thinking} />
+      </DocsSection>
+
+      <DocsSection
         title="Error"
         description="Passing an `error` renders a recoverable error banner with a reload affordance."
       >
@@ -469,6 +476,12 @@ export const Empty: Story = {
 export const Loading: Story = {
   tags: ["!dev"],
   render: () => <ChatReview initialMessages={loadingMessages} isLoading />,
+  parameters: codeParams(),
+};
+
+export const Thinking: Story = {
+  tags: ["!dev"],
+  render: () => <ChatReview initialMessages={[chatMessages[0]!]} isLoading />,
   parameters: codeParams(),
 };
 

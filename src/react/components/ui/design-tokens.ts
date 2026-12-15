@@ -163,7 +163,15 @@ const ANIMATION_CSS =
   "@keyframes progress-indeterminate{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}" +
   ".animate-bounce-spin{animation:bounce-spin 2.5s cubic-bezier(0.25,1,0.5,1) infinite}" +
   ".animate-button-loading{animation:button-loading 1.4s cubic-bezier(0.4,0,0.2,1) infinite}" +
-  ".animate-progress-indeterminate{animation:progress-indeterminate 1.2s ease-in-out infinite}";
+  ".animate-progress-indeterminate{animation:progress-indeterminate 1.2s ease-in-out infinite}" +
+  // A working turn's status swaps "Thinking..." for "Still working..." after
+  // 15 quiet seconds, in CSS, so the transcript never re-renders to time it.
+  "@keyframes vf-thinking{0%,99.99%{display:inline}100%{display:none}}" +
+  "@keyframes vf-still-working{0%,99.99%{display:none}100%{display:inline}}" +
+  ".vf-thinking{animation:vf-thinking 15s linear forwards}" +
+  ".vf-still-working{animation:vf-still-working 15s linear forwards}" +
+  // The 15 seconds are a delay, not motion: reduced motion keeps them.
+  "@media (prefers-reduced-motion:reduce){.vf-thinking,.vf-still-working{animation-duration:15s!important;animation-iteration-count:1!important}}";
 
 /** Join a selector template across every scope (canonical + alias). */
 function forEachScope(template: (scope: string) => string): string {

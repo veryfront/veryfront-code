@@ -94,7 +94,7 @@ describe("AgentCard — composability contract", () => {
     );
     assertStringIncludes(
       withThinking,
-      "Thought process",
+      "Thought for a few seconds",
       "thinking text renders the Reasoning disclosure",
     );
 
@@ -104,7 +104,7 @@ describe("AgentCard — composability contract", () => {
       </AgentCard.Root>,
     );
     assert(
-      !composed.includes("Thought process") && !composed.includes("vf-reasoning-marker"),
+      !composed.includes("Thought for a few seconds") && !composed.includes("vf-reasoning-marker"),
       "Reasoning renders nothing without thinking text",
     );
   });

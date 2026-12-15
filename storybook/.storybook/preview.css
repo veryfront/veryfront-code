@@ -381,3 +381,45 @@ body {
 .vf-component-label {
   display: none;
 }
+
+/* Working status (src/react/components/ui/design-tokens.ts): "Thinking..." becomes "Still working..." after 15 quiet seconds. */
+@keyframes vf-thinking {
+  0%,
+  99.99% {
+    display: inline;
+  }
+  100% {
+    display: none;
+  }
+}
+
+@keyframes vf-still-working {
+  0%,
+  99.99% {
+    display: none;
+  }
+  100% {
+    display: inline;
+  }
+}
+
+.vf-thinking {
+  animation: vf-thinking 15s linear forwards;
+}
+
+/* No base display: none here. An element that starts hidden never runs its animation, so it would never show. */
+.vf-still-working {
+  animation: vf-still-working 15s linear forwards;
+}
+
+/*
+ * The 15 seconds are a delay, not motion: the global reduced-motion rule (styles/animations.css) would end them at
+ * once and say "Still working..." straight away, so they keep their own duration.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .vf-thinking,
+  .vf-still-working {
+    animation-duration: 15s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
