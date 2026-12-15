@@ -10,6 +10,7 @@ import {
   WORKFLOW_RETENTION_SWEEP_INTERVAL_MS,
   WORKFLOW_RUN_RETENTION_MS,
   type WorkflowRetentionStores,
+  workflowRetentionSweepKey,
 } from "./workflow-run-retention.ts";
 
 const NOW = Date.UTC(2026, 11, 15);
@@ -193,5 +194,28 @@ describe("sweepExpiredWorkflowRunsWhenDue", () => {
     const stores = countingStores();
     await sweepExpiredWorkflowRunsWhenDue(scope, stores, later);
     assertEquals(stores.sweeps, 1);
+  });
+});
+
+describe("workflowRetentionSweepKey", () => {
+  const scope = "vf:workflow:project:p1:";
+
+  it("keeps stores with the same prefix on different Redis servers apart", () => {
+    const first = workflowRetentionSweepKey("rediss://u:a@one.example:6379/0", scope);
+    const second = workflowRetentionSweepKey("rediss://u:a@two.example:6379/0", scope);
+    const otherDb = workflowRetentionSweepKey("rediss://u:a@one.example:6379/1", scope);
+
+    assertEquals(new Set([first, second, otherDb]).size, 3);
+  });
+
+  it("leaves credentials out of the key", () => {
+    const key = workflowRetentionSweepKey("rediss://user:secret@one.example:6379/0", scope);
+
+    assertEquals(key.includes("secret"), false);
+    assertEquals(key.includes("user"), false);
+    assertEquals(
+      key,
+      workflowRetentionSweepKey("rediss://other:rotated@one.example:6379/0", scope),
+    );
   });
 });

@@ -105,35 +105,54 @@ export function redisWorkflowRetentionStores(
   };
 }
 
+/**
+ * The throttle key for sweeping `scope` on the Redis server at `url`: the server's host, port
+ * and database plus the prefix. Credentials are left out, so a rotated password keeps the key.
+ */
+export function workflowRetentionSweepKey(url: string, scope: string): string {
+  let destination = url;
+  try {
+    const parsed = new URL(url);
+    destination = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    // Not a URL; fall through without the credentials we cannot locate.
+    destination = url.replace(/^[^@]*@/, "");
+  }
+  return `${destination}\n${scope}`;
+}
+
 const sweepStartedAt = new Map<string, number>();
 const sweepsInFlight = new Set<string>();
 
 /**
- * Sweep the stores under `scope` unless this process started a sweep of it in the last interval.
+ * Sweep `stores` unless this process started a sweep under `key` in the last interval. Build
+ * the key with `workflowRetentionSweepKey`, so each Redis server and prefix has its own schedule.
  *
  * Called whenever a workflow client opens a store, so only Redis servers in current use are
  * swept. Nothing outlives a sweep but its start time, so a project's credential is not kept
  * and a rotated credential is never retried. Start times older than the interval are dropped.
  *
- * @returns The sweep, or `null` when the scope is not due.
+ * @returns The sweep, or `null` when the key is not due.
  */
 export function sweepExpiredWorkflowRunsWhenDue(
-  scope: string,
+  key: string,
   stores: WorkflowRetentionStores,
   nowMs: number,
 ): Promise<{ stores: number; deleted: number }> | null {
-  for (const [key, startedAt] of sweepStartedAt) {
-    if (nowMs - startedAt >= WORKFLOW_RETENTION_SWEEP_INTERVAL_MS && !sweepsInFlight.has(key)) {
-      sweepStartedAt.delete(key);
+  for (const [startedKey, startedAt] of sweepStartedAt) {
+    if (
+      nowMs - startedAt >= WORKFLOW_RETENTION_SWEEP_INTERVAL_MS && !sweepsInFlight.has(startedKey)
+    ) {
+      sweepStartedAt.delete(startedKey);
     }
   }
-  if (sweepStartedAt.has(scope)) return null;
-  sweepStartedAt.set(scope, nowMs);
-  sweepsInFlight.add(scope);
+  if (sweepStartedAt.has(key)) return null;
+  sweepStartedAt.set(key, nowMs);
+  sweepsInFlight.add(key);
   return sweepExpiredWorkflowRuns(stores, nowMs).then((result) => {
     if (result.deleted > 0) {
       serverLogger.info("[workflow-run-retention] Deleted expired workflow runs", result);
     }
     return result;
-  }).finally(() => sweepsInFlight.delete(scope));
+  }).finally(() => sweepsInFlight.delete(key));
 }

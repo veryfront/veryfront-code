@@ -59,6 +59,7 @@ import {
   PROJECT_WORKFLOW_STORE_PREFIX,
   redisWorkflowRetentionStores,
   sweepExpiredWorkflowRunsWhenDue,
+  workflowRetentionSweepKey,
 } from "./workflow-run-retention.ts";
 import { adaptManagedEvalRunStream } from "./managed-eval-run-stream.ts";
 import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts";
@@ -1404,11 +1405,11 @@ async function createRuntimeWorkflowClient(
   if (backend.initialize) {
     await backend.initialize();
   }
-  // Run state has no TTL; at most one sweep an hour per scope deletes finished runs. The sweep
-  // runs in the background and never throws.
+  // Run state has no TTL; at most one sweep an hour per Redis server and scope deletes finished
+  // runs. The sweep runs in the background and never throws.
   const retentionScope = projectWorkflowRetentionPrefix(options.projectId, options);
   void sweepExpiredWorkflowRunsWhenDue(
-    retentionScope,
+    workflowRetentionSweepKey(redisUrl, retentionScope),
     redisWorkflowRetentionStores(redisUrl, retentionScope),
     Date.now(),
   );
