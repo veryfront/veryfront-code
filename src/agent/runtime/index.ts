@@ -3609,7 +3609,7 @@ export class AgentRuntime {
   #runStepsFinished: number;
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
   #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
-  #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
+  readonly #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
   private id: string;
   private config: AgentConfig;
   private memory: Memory<Message>;
