@@ -185,7 +185,9 @@ function forEachChild(
 }
 
 export interface ParseOnlyParser {
-  parse(options: { code: string; filePath?: string }): Promise<ASTNode>;
+  parse(
+    options: { code: string; filePath?: string; syntax?: "javascript" | "typescript" },
+  ): Promise<ASTNode>;
 }
 
 interface ParseOnlyParserModule {
@@ -240,6 +242,13 @@ export interface SourceParseOptions {
    * Defaults to true for callers that do not know what they are reading.
    */
   readonly commonJS?: boolean;
+  /**
+   * Whether to also read the source as plain JavaScript when the TypeScript
+   * readings refuse it. Some valid JavaScript is not valid TypeScript, such as
+   * `a ? (b) : c => d`, and published packages contain it. For callers that
+   * locate syntax in a source, not for ones that validate it.
+   */
+  readonly javaScript?: boolean;
 }
 
 async function parseSource(
@@ -259,19 +268,29 @@ async function parseSource(
   // a `.cjs`/`.js` path, so try that reading after the two TypeScript ones; it
   // is the same TypeScript-plus-JSX grammar with that single allowance. The
   // caller rejects the module when no reading parses.
-  const readings = options.commonJS === false
+  const typeScriptReadings = options.commonJS === false
     ? ["route.tsx", "route.ts"]
     : ["route.tsx", "route.ts", "dependency.cjs"];
-  for (const filePath of readings) {
+  const readings: Array<{ filePath: string; syntax?: "javascript" }> = [];
+  for (const filePath of typeScriptReadings) readings.push({ filePath });
+  if (options.javaScript === true) {
+    readings.push({ filePath: "dependency.mjs", syntax: "javascript" });
+    if (options.commonJS !== false) {
+      readings.push({ filePath: "dependency.cjs", syntax: "javascript" });
+    }
+  }
+  for (const { filePath, syntax } of readings) {
     try {
-      const ast = await parser.parse({ code: source, filePath });
+      const ast = await parser.parse(
+        syntax === undefined ? { code: source, filePath } : { code: source, filePath, syntax },
+      );
       const program = isNode(ast.program) ? ast.program : ast;
       if (program.type !== "Program") return null;
       // The CommonJS reading exists for a top-level `return`, which is only
-      // legal in a script. A program it parses as a module is ESM the two
-      // TypeScript readings already refused, so it is invalid and must not be
+      // legal in a script. A program it parses as a module is ESM that the
+      // module readings of the same grammar already refused, so it must not be
       // approved here only to fail in the bundler or at runtime.
-      if (filePath === "dependency.cjs" && program.sourceType === "module") return null;
+      if (filePath === "dependency.cjs" && program.sourceType === "module") continue;
       return program;
     } catch {
       // Try the next supported reading.
@@ -602,7 +621,9 @@ export async function locateImportMetaSites(
   source: string,
   parser?: ParseOnlyParser,
 ): Promise<ImportMetaSites | null> {
-  const program = await parseSource(source, {}, parser);
+  // Locating a read does not approve the source, and the modules of a
+  // published package are JavaScript, so the JavaScript readings apply.
+  const program = await parseSource(source, { javaScript: true }, parser);
   if (program === null) return null;
 
   const sites: ImportMetaSite[] = [];

@@ -46,7 +46,51 @@ const FETCH_RETRY_DELAY_MS = 100;
  * bundled into one. Bump it with any change to them, so servers running the
  * old and the new rules during a rolling deploy never share a module.
  */
-export const ESM_SH_BUILDER_VERSION = "esm-sh.1";
+export const ESM_SH_BUILDER_VERSION = "esm-sh.2";
+
+/** A string as source text that is also inert inside markup or a line-based reader. */
+function sourceStringLiteral(value: string): string {
+  return JSON.stringify(value).replace(
+    /[<>/\u2028\u2029]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+/**
+ * What a static `import.meta.resolve(specifier)` becomes in a bundled registry
+ * module. A path or URL resolves against the module's own URL. A package name
+ * has nothing to resolve against: loaded from the registry by URL, the call
+ * throws, and packages guard it for that reason, so it still throws here
+ * instead of failing the whole build.
+ */
+function bundledImportMetaResolveCall(specifier: string, moduleUrl: string): string {
+  if (/^(?:\.\.?\/|\/|[A-Za-z][A-Za-z\d+.-]*:)/.test(specifier)) {
+    try {
+      return sourceStringLiteral(new URL(specifier, moduleUrl).href);
+    } catch {
+      // Not a URL after all: it throws like any other unresolvable specifier.
+    }
+  }
+  return `(() => { throw new TypeError("A package name cannot be resolved from a bundled dependency"); })()`;
+}
+
+/**
+ * A resolve call without exactly one argument is located as one with a missing
+ * argument. Rewriting it would drop the arguments it does have, so a module
+ * with one is refused.
+ */
+function refusingOtherResolveArities(locate: ImportMetaLocator): ImportMetaLocator {
+  return async (source) => {
+    const located = await locate(source);
+    if (located === null || located.unsupported) return located;
+    for (const site of located.sites) {
+      if (site.kind === "resolve-call" && site.argument.kind === "missing") {
+        return { sites: located.sites, unsupported: true };
+      }
+    }
+    return located;
+  };
+}
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 /** The `node:` name of a built-in module, with or without the prefix, or null. */
 function builtinModuleOf(specifier: string): string | null {
@@ -251,10 +295,10 @@ export function createEsmShDependencySource(
               text,
               args.path,
               undefined,
+              bundledImportMetaResolveCall,
               undefined,
               undefined,
-              undefined,
-              locateImportMeta,
+              refusingOtherResolveArities(locateImportMeta),
             );
             if (located === null) {
               throw dependencyUnavailableError(
