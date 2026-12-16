@@ -1,4 +1,7 @@
+import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { defineSchema } from "#veryfront/schemas";
+import { type Tool, tool } from "#veryfront/tool";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isPermanentToolError, PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import {
@@ -15,7 +18,15 @@ const noOwnTools: RunToolBindings = () => undefined;
 
 /** A catalog that binds exactly `names`, each to its own implementation. */
 function ownTools(agentId: string, ...names: string[]): RunToolBindings {
-  const bound = new Map(names.map((name) => [name, { agentId, implementation: { name } }]));
+  const bound = new Map(names.map((name) => [name, {
+    agentId,
+    implementation: tool({
+      id: name,
+      description: name,
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: () => ({}),
+    }) as Tool,
+  }]));
   return (name) => bound.get(name);
 }
 

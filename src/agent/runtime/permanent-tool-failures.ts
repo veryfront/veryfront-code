@@ -40,6 +40,7 @@
  */
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { isPermanentToolError, PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
+import type { Tool } from "#veryfront/tool";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 
 const INVOKE_AGENT_TOOL_NAME = "invoke_agent";
@@ -49,7 +50,7 @@ const INVOKE_AGENT_TOOL_NAME = "invoke_agent";
  * (`agentId` and its `implementation`), or a registry tool shared by every
  * agent. `undefined` when the catalog binds nothing to the name.
  */
-export type ToolBinding = { agentId: string; implementation: object } | { registry: true };
+export type ToolBinding = { agentId: string; implementation: Tool } | { registry: true };
 
 /** The run's catalog: what it binds to an exact tool name. */
 export type RunToolBindings = (toolName: string) => ToolBinding | undefined;
@@ -60,7 +61,7 @@ type PermanentToolFailure = { toolName: string; message: string };
 export type SavedPermanentToolFailure = PermanentToolFailure & { key: string };
 
 /** The key of each implementation, set by the first agent that registers it. */
-const implementationKeys = new WeakMap<object, string>();
+const implementationKeys = new WeakMap<Tool, string>();
 
 /**
  * Register an implementation that `agentId` binds to `toolName`. The first
@@ -68,7 +69,7 @@ const implementationKeys = new WeakMap<object, string>();
  * implementation share its key.
  */
 export function registerToolBinding(
-  implementation: object,
+  implementation: Tool,
   agentId: string,
   toolName: string,
 ): string {
