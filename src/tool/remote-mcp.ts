@@ -119,8 +119,7 @@ const urlPathnameGetter = Object.getOwnPropertyDescriptor(
   "pathname",
 )?.get;
 
-/** A remote MCP request the server answered with a non-2xx HTTP status. */
-export class RemoteMCPHttpError extends Error {
+class RemoteMCPHttpError extends Error {
   constructor(
     readonly status: number,
     readonly modernError = false,
@@ -139,7 +138,7 @@ class RemoteMCPDiscoveryRestart extends Error {
   }
 }
 
-export class RemoteMCPOAuthExpiredHttpError extends RemoteMCPHttpError {
+class RemoteMCPOAuthExpiredHttpError extends RemoteMCPHttpError {
   constructor(status: number) {
     super(status);
     this.name = "RemoteMCPOAuthExpiredHttpError";

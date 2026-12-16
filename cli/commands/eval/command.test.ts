@@ -15,11 +15,8 @@ import {
   createTestEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
 import { scriptedModel } from "../../../src/agent/runtime/model-runtime.test-helpers.ts";
-import { NETWORK_ERROR, TIMEOUT_ERROR, VeryfrontError } from "veryfront/errors";
-import {
-  RemoteMCPHttpError,
-  RemoteMCPOAuthExpiredHttpError,
-} from "../../../src/tool/remote-mcp.ts";
+import { VeryfrontError } from "veryfront/errors";
+import { createRemoteMCPToolSourceFactoryWithTransport } from "../../../src/tool/remote-mcp.ts";
 import { type Agent, agent as createAgent, type AgentResponse } from "veryfront/agent";
 import { defineSchema } from "veryfront/schemas";
 import {
@@ -40,7 +37,7 @@ import {
   getCurrentVeryfrontCloudContext,
   markCurrentVeryfrontCloudBillingGroupUsed,
 } from "#veryfront/provider/veryfront-cloud/context.ts";
-import { type Tool, tool } from "veryfront/tool";
+import { loadRemoteToolsFromSource, type Tool, tool } from "veryfront/tool";
 import type { ProjectAgentRuntimeDiscovery } from "../../../src/agent/project/agent-runtime.ts";
 import { getActiveSourceIntegrationPolicy } from "../../../src/integrations/source-policy-context.ts";
 import {
@@ -1961,31 +1958,57 @@ describe("eval CLI command helpers", () => {
     assertEquals(report.summary.failed, 1);
   });
 
-  it("does not count a thrown transport failure as the error outcome", async () => {
-    const failures: unknown[] = [
-      TIMEOUT_ERROR.create({ detail: "Remote MCP request timed out after 30000ms" }),
-      NETWORK_ERROR.create({ detail: "Remote MCP request was aborted" }),
-      new DOMException("fetch timed out", "TimeoutError"),
-      new DOMException("fetch aborted", "AbortError"),
-      new RemoteMCPHttpError(500),
-      new RemoteMCPHttpError(503),
-      new RemoteMCPOAuthExpiredHttpError(401),
-    ];
-    const remote = {
-      id: "remote",
-      type: "function",
-      description: "Call a remote server.",
-      inputSchema: {} as Tool["inputSchema"],
-      execute: (input: unknown) => {
-        throw failures[(input as { index: number }).index];
+  it("does not count any thrown remote MCP failure as the error outcome", async () => {
+    // Each case is how the remote MCP server or its transport answers tools/call.
+    const answers: Array<(id: string) => Response> = [
+      () => new Response("unavailable", { status: 503 }),
+      () => new Response("internal error", { status: 500 }),
+      () => {
+        throw new TypeError("fetch failed");
       },
-    } as Tool;
+      () => {
+        throw new DOMException("fetch timed out", "TimeoutError");
+      },
+      (id) =>
+        Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: "unknown order" }] },
+        }),
+    ];
+    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+      trustedEndpoints: ["http://mcp.test/mcp"],
+      requestFetch: (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          id: string;
+          method: string;
+          params?: { arguments?: { index?: number } };
+        };
+        if (body.method === "tools/list") {
+          return Promise.resolve(Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [{ name: "lookup", description: "Look up an order.", inputSchema: {} }],
+            },
+          }));
+        }
+        try {
+          return Promise.resolve(answers[body.params?.arguments?.index ?? -1]!(body.id));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      },
+    });
+    const remote = (await loadRemoteToolsFromSource(
+      createSource({ id: "remote", endpoint: "http://mcp.test/mcp" }),
+    )).lookup!;
     const definition = evalTool({
-      id: "eval:remote-transport",
-      target: "tool:remote",
+      id: "eval:remote-failures",
+      target: "tool:lookup",
       dataset: datasets.inline(
-        failures.map((_, index) => ({
-          id: `failure-${index}`,
+        answers.map((_, index) => ({
+          id: `answer-${index}`,
           input: { index },
           expectedOutcome: "error" as const,
         })),
@@ -1996,11 +2019,14 @@ describe("eval CLI command helpers", () => {
       adapters: { tool: createToolAdapter(remote) },
     });
 
-    for (const record of report.records) {
+    const failures = report.records.slice(0, -1);
+    for (const record of failures) {
       assertEquals(record.outcome, undefined);
       assertEquals(typeof record.error, "string");
     }
-    assertEquals(report.summary.passed, 0);
+    // A tool error the server returns as a result is the terminal error outcome.
+    assertEquals(report.records.at(-1)?.outcome, "error");
+    assertEquals(report.summary.passed, 1);
     assertEquals(report.summary.failed, failures.length);
   });
 

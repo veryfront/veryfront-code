@@ -3,7 +3,7 @@
  */
 
 import { dirname, isAbsolute, relative, resolve } from "veryfront/platform/path";
-import { INVALID_ARGUMENT, isVeryfrontError } from "veryfront/errors";
+import { INVALID_ARGUMENT } from "veryfront/errors";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
 import {
@@ -66,7 +66,7 @@ import {
   runWithProjectAgentRuntime,
 } from "../../../src/agent/project/agent-runtime.ts";
 import { runEvalReport } from "../../../src/eval/run-report.ts";
-import { RemoteMCPHttpError } from "../../../src/tool/remote-mcp.ts";
+import { getRemoteToolProvenance } from "../../../src/tool/remote-tool-provenance.ts";
 import {
   classifyEvalModelAccessDenial,
   type EvalModelAccessDenialKind,
@@ -950,20 +950,6 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
     });
 }
 
-const TOOL_TRANSPORT_ERROR_SLUGS: ReadonlySet<string> = new Set([
-  "timeout-error",
-  "network-error",
-]);
-const TOOL_TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set(["TimeoutError", "AbortError"]);
-
-/** A tool's own timeout, abort, network, or HTTP failure says nothing about its terminal result. */
-function isToolTransportFailure(thrown: unknown): boolean {
-  if (isVeryfrontError(thrown)) return TOOL_TRANSPORT_ERROR_SLUGS.has(thrown.slug);
-  // A remote MCP server returns a tool's own error as a result; a non-2xx status is the server's.
-  if (thrown instanceof RemoteMCPHttpError) return true;
-  return thrown instanceof Error && TOOL_TRANSPORT_ERROR_NAMES.has(thrown.name);
-}
-
 export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext = {}) {
   return async (context: EvalToolAdapterContext) => {
     const started = Date.now();
@@ -978,9 +964,10 @@ export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext 
         ...(context.signal ? { abortSignal: context.signal } : {}),
       });
     } catch (thrown) {
-      // A timeout, a cancelled run, a transport failure, or a denied model is not the tool's own error.
+      // A remote tool returns its own error as a result, so whatever it throws is a
+      // transport or server failure. A cancelled run or a denied model is not a tool error either.
       if (
-        context.signal?.aborted || isToolTransportFailure(thrown) ||
+        getRemoteToolProvenance(tool) !== undefined || context.signal?.aborted ||
         isEvalModelAccessDeniedError(thrown) || classifyEvalModelAccessDenial(thrown)
       ) {
         throw thrown;
