@@ -38,6 +38,13 @@
  * ```
  */
 
+import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
+
+// Workflow schemas (e.g. an approval `responseSchema`) are built with
+// `defineSchema`, which needs a SchemaValidator. A plain script that imports
+// this entry never runs the server bootstrap that registers one.
+ensureBuiltinSchemaValidator();
+
 // =============================================================================
 // Core Types
 // =============================================================================
