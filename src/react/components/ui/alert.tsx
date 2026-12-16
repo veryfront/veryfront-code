@@ -3,7 +3,8 @@
  * Studio's `Alert`. Like Studio, every variant is the same tan notice
  * (`--alert-info-bg`, no border): red is too strong for a banner, so a failure
  * reads as a neutral notice and the icon and copy carry the severity. The
- * variant stays so intent is explicit and the look can change in one place.
+ * variant stays so intent is explicit, the look can change in one place, and
+ * the live-region role follows it (`alert` for `error` and `warning`).
  *
  * @module react/components/ui/alert
  */
@@ -23,6 +24,17 @@ const alertVariants = {
   // message as a medium-weight `text` button, not in `AlertAction`.
   text: "gap-2 bg-transparent text-[var(--soft)]",
 } as const;
+
+// Every boxed variant looks the same, so the variant also sets the live-region
+// role: assistive technology hears a failure or warning as an alert and the
+// rest as a status. A `role` prop overrides it.
+const alertRoles: Record<keyof typeof alertVariants, "alert" | "status"> = {
+  default: "status",
+  warning: "alert",
+  error: "alert",
+  success: "status",
+  text: "status",
+};
 
 /** Props accepted by `<Alert>`. */
 export interface AlertProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -48,6 +60,7 @@ export function Alert({
         className,
       )}
       data-alert-tone={variant}
+      role={alertRoles[variant]}
       {...props}
     >
       {children}

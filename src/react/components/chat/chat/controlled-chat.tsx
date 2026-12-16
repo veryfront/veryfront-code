@@ -212,11 +212,7 @@ export function ControlledChat(
 
       {
         // With no transcript to end, the notice sits above the composer instead.
-        error && !showsTranscript && (
-          <div className="w-full max-w-[850px] mx-auto px-9 pb-6">
-            <ErrorBanner error={error} onRetry={reload} />
-          </div>
-        )
+        error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />
       }
 
       <ChatInput

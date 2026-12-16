@@ -30,6 +30,26 @@ describe("Alert", () => {
     }
   });
 
+  it("tells assistive technology the severity the look no longer shows", () => {
+    const roles = {
+      default: "status",
+      success: "status",
+      text: "status",
+      warning: "alert",
+      error: "alert",
+    } as const;
+    for (const [variant, role] of Object.entries(roles)) {
+      const html = renderToString(<Alert variant={variant as keyof typeof roles}>hi</Alert>);
+      assertStringIncludes(html, `role="${role}"`, `${variant} alert`);
+    }
+  });
+
+  it("lets a role prop override the variant's role", () => {
+    const html = renderToString(<Alert variant="error" role="status">hi</Alert>);
+    assertStringIncludes(html, 'role="status"');
+    assert(!html.includes('role="alert"'), "only the given role is rendered");
+  });
+
   it("draws the text variant as a soft line with no fill or padding", () => {
     const html = renderToString(<Alert variant="text">hi</Alert>);
     assertStringIncludes(html, "text-[var(--soft)]");

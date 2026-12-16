@@ -998,7 +998,8 @@ function ToolCallError(
   if (!tool.errorText) return null;
   return (
     <div {...props} ref={ref} className={cn("mt-3 border-t border-[var(--edge)] pt-3", className)}>
-      <Alert variant="error">
+      {/* A failed tool inside a transcript is a status, not an interruption. */}
+      <Alert variant="error" role="status">
         <AlertIcon>
           <XCircleIcon className="size-4" />
         </AlertIcon>

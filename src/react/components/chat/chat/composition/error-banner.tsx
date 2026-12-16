@@ -5,6 +5,7 @@
  */
 
 import * as React from "react";
+import { cn } from "../../theme.ts";
 import { AlertTriangleIcon } from "../../../ui/icons/index.ts";
 import { Alert, AlertContent, AlertIcon } from "../../../ui/alert.tsx";
 import { Button } from "../../../ui/button.tsx";
@@ -24,6 +25,15 @@ export interface ErrorBannerProps {
   icon?: React.ReactNode;
   /** Label for the retry button. Defaults to "Try again" (was "Retry"). */
   retryLabel?: string;
+  /**
+   * Where the notice sits. `"standalone"` (the default) keeps the centred,
+   * padded column for a notice placed between the transcript and the composer.
+   * `"inline"` brings no layout: the notice is one line inside a column that
+   * already has its own width and padding, as `ChatMessageList` draws it.
+   *
+   * @default "standalone"
+   */
+  layout?: "standalone" | "inline";
 
   /** React 19: ref is a regular prop. */
   ref?: React.Ref<HTMLDivElement>;
@@ -32,14 +42,29 @@ export interface ErrorBannerProps {
 /**
  * Render error banner. Mirrors Studio's failed-turn notice: no box, a line of
  * soft text with a leading triangle, and the retry inline at the end of the
- * message as a medium-weight text button. It brings no layout of its own:
- * `ChatMessageList` draws it after the last message when given `error`.
+ * message as a medium-weight text button. Placed on its own it keeps a centred,
+ * padded column; `ChatMessageList` draws it `inline` after the last message
+ * when given `error`.
  */
 export function ErrorBanner(
-  { error, onRetry, className, icon, retryLabel = "Try again", ref }: ErrorBannerProps,
+  {
+    error,
+    onRetry,
+    className,
+    icon,
+    retryLabel = "Try again",
+    layout = "standalone",
+    ref,
+  }: ErrorBannerProps,
 ): React.ReactElement {
-  return (
-    <Alert ref={ref} variant="text" role="alert" className={className}>
+  const inline = layout === "inline";
+  const notice = (
+    <Alert
+      ref={inline ? ref : undefined}
+      variant="text"
+      role="alert"
+      className={inline ? className : undefined}
+    >
       <AlertIcon>{icon ?? <AlertTriangleIcon className="size-4" />}</AlertIcon>
       <AlertContent>
         {error.message}
@@ -57,6 +82,12 @@ export function ErrorBanner(
         )}
       </AlertContent>
     </Alert>
+  );
+  if (inline) return notice;
+  return (
+    <div ref={ref} className={cn("w-full max-w-[850px] mx-auto px-9 pb-6", className)}>
+      {notice}
+    </div>
   );
 }
 ErrorBanner.displayName = "ErrorBanner";

@@ -147,7 +147,7 @@ function ChatMessageListContent({
           })}
 
           {isLoading && lastMessage?.role !== "assistant" && <PendingMessage />}
-          {error && <ErrorBanner error={error} onRetry={onRetry} />}
+          {error && <ErrorBanner layout="inline" error={error} onRetry={onRetry} />}
         </>
       )}
     </div>
@@ -221,6 +221,16 @@ function ChatMessageListBase(
     lastUserIdRef.current = lastMessage.id;
     scrollToBottom("smooth");
   }, [lastMessage, scrollToBottom]);
+
+  // A failed turn ends the transcript, so its notice and retry are below the
+  // fold for a reader who scrolled up. Bring each new failure into view once.
+  const shownErrorRef = React.useRef<Error | null>(null);
+  React.useEffect(() => {
+    const failure = error ?? null;
+    if (failure === shownErrorRef.current) return;
+    shownErrorRef.current = failure;
+    if (failure) scrollToBottom("smooth");
+  }, [error, scrollToBottom]);
 
   const contextValue = React.useMemo<ChatMessageListContextValue>(() => ({
     messages,

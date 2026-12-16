@@ -224,6 +224,12 @@ and Stop. Pass messages and loading state to `Chat.MessageList`; keep the same
 session on the root so message parts receive the current streaming status and
 message ID. Explicit props override the inherited state when needed.
 
+Pass `error` and `onRetry` to `Chat.MessageList` to end the transcript with the
+failed turn's notice; the list scrolls a new failure into view. A
+`<Chat.ErrorBanner>` placed outside the list keeps its own centred, padded
+column. Pass `layout="inline"` when the surrounding column already provides the
+width and padding.
+
 Child transcripts render through the same message parts as parent transcripts.
 The renderer consumes child-stream events and snapshots; it does not fetch
 transcripts from Studio or Cloud. Keep the default `Message.Content` in custom
