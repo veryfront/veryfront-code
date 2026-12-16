@@ -188,6 +188,12 @@ The local agent adapter recognizes an agent's error status. The agent-service ad
 AG-UI `RUN_ERROR` event on a successful HTTP response. Transport failures, incomplete streams,
 timeouts, model-access denials, and grading errors do not satisfy the expected error outcome.
 
+The CLI tool adapter for `evalTool` counts two results as a terminal tool error: an error result
+from the tool, and an error the tool throws. A tool can throw to reject its input instead of
+returning an error result. A thrown timeout, abort, network error (`timeout-error` or
+`network-error`), or model-access denial does not count, and neither does a throw after the record
+timeout or a cancelled run.
+
 Custom agent and tool adapters must return `outcome: "error"` only for a confirmed terminal target
 error. An `error` string alone does not confirm that outcome. Reports preserve `completed`, `error`,
 and trace data for inspection. A completion assertion still fails for an errored target.

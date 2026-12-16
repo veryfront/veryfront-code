@@ -3,7 +3,7 @@
  */
 
 import { dirname, isAbsolute, relative, resolve } from "veryfront/platform/path";
-import { INVALID_ARGUMENT } from "veryfront/errors";
+import { INVALID_ARGUMENT, isVeryfrontError } from "veryfront/errors";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
 import {
@@ -949,6 +949,18 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
     });
 }
 
+const TOOL_TRANSPORT_ERROR_SLUGS: ReadonlySet<string> = new Set([
+  "timeout-error",
+  "network-error",
+]);
+const TOOL_TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set(["TimeoutError", "AbortError"]);
+
+/** A tool's own timeout, abort, or network failure says nothing about its terminal result. */
+function isToolTransportFailure(thrown: unknown): boolean {
+  if (isVeryfrontError(thrown)) return TOOL_TRANSPORT_ERROR_SLUGS.has(thrown.slug);
+  return thrown instanceof Error && TOOL_TRANSPORT_ERROR_NAMES.has(thrown.name);
+}
+
 export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext = {}) {
   return async (context: EvalToolAdapterContext) => {
     const started = Date.now();
@@ -963,10 +975,10 @@ export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext 
         ...(context.signal ? { abortSignal: context.signal } : {}),
       });
     } catch (thrown) {
-      // A timeout, a cancelled run, or a denied model is not the tool's own error.
+      // A timeout, a cancelled run, a transport failure, or a denied model is not the tool's own error.
       if (
-        context.signal?.aborted || isEvalModelAccessDeniedError(thrown) ||
-        classifyEvalModelAccessDenial(thrown)
+        context.signal?.aborted || isToolTransportFailure(thrown) ||
+        isEvalModelAccessDeniedError(thrown) || classifyEvalModelAccessDenial(thrown)
       ) {
         throw thrown;
       }

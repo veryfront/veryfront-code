@@ -15,7 +15,7 @@ import {
   createTestEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
 import { scriptedModel } from "../../../src/agent/runtime/model-runtime.test-helpers.ts";
-import { VeryfrontError } from "veryfront/errors";
+import { NETWORK_ERROR, TIMEOUT_ERROR, VeryfrontError } from "veryfront/errors";
 import { type Agent, agent as createAgent, type AgentResponse } from "veryfront/agent";
 import { defineSchema } from "veryfront/schemas";
 import {
@@ -1955,6 +1955,46 @@ describe("eval CLI command helpers", () => {
     assertEquals(report.records[1]?.outcome, undefined);
     assertEquals(report.summary.passed, 1);
     assertEquals(report.summary.failed, 1);
+  });
+
+  it("does not count a thrown transport failure as the error outcome", async () => {
+    const failures: unknown[] = [
+      TIMEOUT_ERROR.create({ detail: "Remote MCP request timed out after 30000ms" }),
+      NETWORK_ERROR.create({ detail: "Remote MCP request was aborted" }),
+      new DOMException("fetch timed out", "TimeoutError"),
+      new DOMException("fetch aborted", "AbortError"),
+    ];
+    const remote = {
+      id: "remote",
+      type: "function",
+      description: "Call a remote server.",
+      inputSchema: {} as Tool["inputSchema"],
+      execute: (input: unknown) => {
+        throw failures[(input as { index: number }).index];
+      },
+    } as Tool;
+    const definition = evalTool({
+      id: "eval:remote-transport",
+      target: "tool:remote",
+      dataset: datasets.inline(
+        failures.map((_, index) => ({
+          id: `failure-${index}`,
+          input: { index },
+          expectedOutcome: "error" as const,
+        })),
+      ),
+    });
+
+    const report = await runEval(definition, {
+      adapters: { tool: createToolAdapter(remote) },
+    });
+
+    for (const record of report.records) {
+      assertEquals(record.outcome, undefined);
+      assertEquals(typeof record.error, "string");
+    }
+    assertEquals(report.summary.passed, 0);
+    assertEquals(report.summary.failed, failures.length);
   });
 
   it("keeps evalTool execution independent from agent mockTools support", async () => {
