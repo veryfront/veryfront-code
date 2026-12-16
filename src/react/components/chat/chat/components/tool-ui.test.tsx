@@ -1122,7 +1122,7 @@ describe("ToolCall on a deployed page", () => {
       type: "dynamic-tool",
       toolCallId: "tool-delete-records",
       toolName: "crm__delete_records",
-      state: "approval-requested",
+      state: "approval-requested" as ChatDynamicToolPart["state"],
       input: { ids: ["r1"] },
     };
     const { text, html } = await renderInBrowser(<ToolCall tool={tool} />, false);
@@ -1135,7 +1135,7 @@ describe("ToolCall on a deployed page", () => {
       type: "dynamic-tool",
       toolCallId: "tool-delete-records",
       toolName: "crm__delete_records",
-      state: "output-denied",
+      state: "output-denied" as ChatDynamicToolPart["state"],
       input: { ids: ["r1"] },
     };
     const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
