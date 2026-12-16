@@ -428,6 +428,18 @@ describe("zodToInputJsonSchema", () => {
     );
   });
 
+  it("requires a key only when parsing certainly refuses it missing", () => {
+    const schema = zodToInputJsonSchema(z.object({
+      either: z.union([z.string(), z.coerce.boolean()]),
+      both: z.union([z.string(), z.number()]),
+      fixed: z.literal("yes"),
+      lazy: z.lazy(() => z.string()),
+      later: z.preprocess((value) => value ?? "", z.string()),
+    }));
+    // A union with an omittable branch, a lazy or a preprocessed value may accept a missing key.
+    assertEquals(schema.required, ["both", "fixed"]);
+  });
+
   it("requires only the tuple items before the first that may be omitted", () => {
     assertEquals(zodToInputJsonSchema(z.tuple([z.string(), z.number().optional()])), {
       type: "array",

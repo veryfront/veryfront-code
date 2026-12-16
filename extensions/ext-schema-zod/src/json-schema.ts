@@ -507,13 +507,55 @@ export function zodToInputJsonSchema(schema: z.ZodTypeAny): JsonSchema {
 }
 
 /** Whether parsing accepts a missing value, which a default, a catch or an optional input allows. */
+/** Kinds whose parse refuses a missing (undefined) input outright. */
+const REFUSES_MISSING_INPUT_TAGS = new Set([
+  "ZodString",
+  "string",
+  "ZodNumber",
+  "number",
+  "ZodBoolean",
+  "boolean",
+  "ZodBigInt",
+  "bigint",
+  "ZodNull",
+  "null",
+  "ZodObject",
+  "object",
+  "ZodArray",
+  "array",
+  "ZodTuple",
+  "tuple",
+  "ZodRecord",
+  "record",
+  "ZodEnum",
+  "ZodNativeEnum",
+  "enum",
+]);
+const UNION_TAGS = new Set(["ZodUnion", "ZodDiscriminatedUnion", "union"]);
+const LITERAL_TAGS = new Set(["ZodLiteral", "literal"]);
+
+/**
+ * Whether parsing may accept a missing value: anything not known to refuse one. An input schema is
+ * looser than the runtime when unsure (a coercion, a catch, a lazy or preprocessed value), never stricter.
+ */
 function acceptsMissingInput(schema: z.ZodTypeAny): boolean {
   const optin = (schema as { _zod?: { optin?: unknown } })._zod?.optin;
   if (isOptionalSchema(schema) || optin === "optional") return true;
   const inner = unwrapSchema(schema, true).schema;
+  const def = getDef(inner);
+  if (def.coerce === true) return true;
   const tag = getTypeTag(inner);
-  // A coercion may turn a missing value into one it accepts (coerce.string() makes "undefined").
-  return tag === "catch" || tag === "ZodCatch" || getDef(inner).coerce === true;
+  if (typeof tag === "string" && UNION_TAGS.has(tag)) {
+    const options = def.options ?? [];
+    return (options instanceof Map ? Array.from(options.values()) : options).some(
+      acceptsMissingInput,
+    );
+  }
+  if (typeof tag === "string" && LITERAL_TAGS.has(tag)) {
+    const values = Array.isArray(def.values) ? def.values : [def.value];
+    return values.includes(undefined);
+  }
+  return typeof tag !== "string" || !REFUSES_MISSING_INPUT_TAGS.has(tag);
 }
 
 /** How many leading tuple items an input must carry: those before the first that may be omitted. */
