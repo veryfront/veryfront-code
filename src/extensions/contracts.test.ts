@@ -10,6 +10,8 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { register, reset, resolve, tryResolve, unregister } from "./contracts.ts";
 import {
+  currentInstallTarget,
+  formatInstallCommandFor,
   type ProjectInstallTargetDetector,
   runtimeInstallTarget,
   setProjectInstallTargetDetector,
@@ -122,11 +124,21 @@ describe("extensions/contracts", () => {
 
     it("falls back to the runtime's client when no project detector is installed", () => {
       // The browser-safe schemas entry never loads the manifest detector.
+      // The suite runs on Deno, Node and Bun, so the runtime is pinned where a
+      // literal is asserted and computed where the live runtime decides.
       setProjectInstallTargetDetector(undefined);
-      const expected = runtimeInstallTarget() === "deno"
-        ? "deno add npm:@veryfront/ext-schema-zod"
-        : "npm install @veryfront/ext-schema-zod";
-      assertThrows(() => resolve("SchemaValidator"), VeryfrontError, expected);
+      assertEquals(currentInstallTarget(), runtimeInstallTarget());
+      assertEquals(
+        formatInstallCommandFor("@veryfront/ext-schema-zod", runtimeInstallTarget("node")),
+        "npm install @veryfront/ext-schema-zod",
+      );
+      assertThrows(
+        () => resolve("SchemaValidator"),
+        VeryfrontError,
+        `Install it with: ${
+          formatInstallCommandFor("@veryfront/ext-schema-zod", runtimeInstallTarget())
+        }`,
+      );
     });
   });
 
