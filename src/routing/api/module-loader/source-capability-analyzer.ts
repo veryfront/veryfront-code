@@ -1958,7 +1958,10 @@ const activeMemberResolutions = new Map<string, Set<ASTNode>>();
 function enterMemberResolution(resolver: string, query: string, expression: ASTNode): boolean {
   const key = `${resolver}:${query}`;
   let active = activeMemberResolutions.get(key);
-  if (active === undefined) activeMemberResolutions.set(key, active = new Set());
+  if (active === undefined) {
+    active = new Set();
+    activeMemberResolutions.set(key, active);
+  }
   if (active.has(expression)) return false;
   active.add(expression);
   return true;
