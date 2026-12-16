@@ -32,6 +32,8 @@ interface ZodDef {
   schema?: z.ZodTypeAny; // effects/optional/nullable (v3/v4)
   in?: z.ZodTypeAny; // pipe input (v4)
   out?: z.ZodTypeAny; // pipe output (v4)
+  rest?: z.ZodTypeAny | null; // tuple rest items
+  coerce?: boolean; // coercing primitive
   getter?: () => z.ZodTypeAny; // lazy
   checks?: unknown[];
   minLength?: number | { value?: number } | null; // array limits (v3)
@@ -42,7 +44,15 @@ interface ConversionContext {
   seen: WeakSet<object>;
   depth: number;
   nodeCount: number;
+  /**
+   * Describe what parsing accepts rather than what it returns: never stricter than the parser. A
+   * coercing value accepts anything, and a check that runs after the input changed is left out.
+   */
+  input?: boolean;
 }
+
+/** Marks a coercing value in an input schema with the type it coerces to; it accepts any value. */
+export const COERCE_KEYWORD = "x-veryfront-coerce";
 
 const MAX_CONVERSION_DEPTH = 128;
 const MAX_CONVERSION_NODES = 100_000;
@@ -235,11 +245,12 @@ function originatesFromCustomSchema(schema: z.ZodTypeAny): boolean {
   return false;
 }
 
-function representedPipeSchema(def: ZodDef): z.ZodTypeAny | undefined {
+function representedPipeSchema(def: ZodDef, input = false): z.ZodTypeAny | undefined {
   const transparent = getTransparentInputSchema(def);
   if (transparent) return transparent;
-  const input = def.schema ?? def.in;
-  return input && originatesFromCustomSchema(input) && def.out ? def.out : input;
+  const inputSchema = def.schema ?? def.in;
+  if (input) return inputSchema;
+  return inputSchema && originatesFromCustomSchema(inputSchema) && def.out ? def.out : inputSchema;
 }
 
 /** Identity input stages do not change the public schema's metadata. */
@@ -342,6 +353,20 @@ function convertString(def: ZodDef): JsonSchema {
 
   addConjunctiveConstraints(json, "pattern", patterns);
   addConjunctiveConstraints(json, "format", formats);
+  return json;
+}
+
+/** The strings a string schema accepts as input, before zod changes or checks their format. */
+function convertInputString(def: ZodDef): JsonSchema {
+  // A trim or case change runs before the other checks, so they describe the changed value, not the input.
+  if (getCheckDefinitions(def).some((check) => check.check === "overwrite")) {
+    return { type: "string" };
+  }
+  // Another validator may read a format differently than zod does, and matches a pattern by code
+  // point where zod matches by UTF-16 unit; formats and patterns (also those under allOf) are left out.
+  const { format: _format, pattern: _pattern, allOf: _allOf, ...json } = convertString(def);
+  // zod counts UTF-16 units and JSON Schema code points; a code point is at most two units.
+  if (json.minLength !== undefined) json.minLength = Math.ceil(json.minLength / 2);
   return json;
 }
 
@@ -460,12 +485,83 @@ function convertSchema(schema: z.ZodTypeAny, context: ConversionContext): JsonSc
     throw new Error("Invalid Zod schema: missing _def property");
   }
 
-  const { schema: unwrapped, nullable } = unwrapSchema(schema);
+  const { schema: unwrapped, nullable } = unwrapSchema(schema, context.input);
   const json = convert(unwrapped, context);
   const description = getDescription(schema) ?? getDescription(unwrapped);
   if (description && json.description === undefined) json.description = description;
 
   return nullable ? { anyOf: [json, { type: "null" }] } : json;
+}
+
+/**
+ * The JSON Schema of what parsing `schema` accepts (veryfront-issue-inbox#5586): a check made with it
+ * before parsing never refuses a value the parser would take. It may accept more; the parser still decides.
+ */
+export function zodToInputJsonSchema(schema: z.ZodTypeAny): JsonSchema {
+  return convertSchema(schema, {
+    seen: new WeakSet(),
+    depth: 0,
+    nodeCount: 0,
+    input: true,
+  });
+}
+
+/** Whether parsing accepts a missing value, which a default, a catch or an optional input allows. */
+/** Kinds whose parse refuses a missing (undefined) input outright. */
+const REFUSES_MISSING_INPUT_TAGS = new Set([
+  "ZodString",
+  "string",
+  "ZodNumber",
+  "number",
+  "ZodBoolean",
+  "boolean",
+  "ZodBigInt",
+  "bigint",
+  "ZodNull",
+  "null",
+  "ZodObject",
+  "object",
+  "ZodArray",
+  "array",
+  "ZodTuple",
+  "tuple",
+  "ZodRecord",
+  "record",
+  "ZodEnum",
+  "ZodNativeEnum",
+  "enum",
+]);
+const UNION_TAGS = new Set(["ZodUnion", "ZodDiscriminatedUnion", "union"]);
+const LITERAL_TAGS = new Set(["ZodLiteral", "literal"]);
+
+/**
+ * Whether parsing may accept a missing value: anything not known to refuse one. An input schema is
+ * looser than the runtime when unsure (a coercion, a catch, a lazy or preprocessed value), never stricter.
+ */
+function acceptsMissingInput(schema: z.ZodTypeAny): boolean {
+  const optin = (schema as { _zod?: { optin?: unknown } })._zod?.optin;
+  if (isOptionalSchema(schema) || optin === "optional") return true;
+  const inner = unwrapSchema(schema, true).schema;
+  const def = getDef(inner);
+  if (def.coerce === true) return true;
+  const tag = getTypeTag(inner);
+  if (typeof tag === "string" && UNION_TAGS.has(tag)) {
+    const options = def.options ?? [];
+    return (options instanceof Map ? Array.from(options.values()) : options).some(
+      acceptsMissingInput,
+    );
+  }
+  if (typeof tag === "string" && LITERAL_TAGS.has(tag)) {
+    const values = Array.isArray(def.values) ? def.values : [def.value];
+    return values.includes(undefined);
+  }
+  return typeof tag !== "string" || !REFUSES_MISSING_INPUT_TAGS.has(tag);
+}
+
+/** How many leading tuple items an input must carry: those before the first that may be omitted. */
+function requiredTupleItems(items: readonly z.ZodTypeAny[]): number {
+  const omittable = items.findIndex(acceptsMissingInput);
+  return omittable === -1 ? items.length : omittable;
 }
 
 export function isOptionalSchema(schema: z.ZodTypeAny): boolean {
@@ -486,12 +582,32 @@ function convert(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
   context.depth += 1;
 
   try {
-    return convertInner(schema, context);
+    return convertStated(schema, context);
   } finally {
     context.depth -= 1;
     context.seen.delete(schema);
   }
 }
+
+/** Converts one schema: as the input it accepts when the context asks for input. */
+function convertStated(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
+  if (!context.input) {
+    const json = convertInner(schema, context);
+    return json === UNREPRESENTED ? { type: "object" } : json;
+  }
+  const tag = getTypeTag(schema);
+  const def = getDef(schema);
+  if (def.coerce === true && typeof tag === "string") {
+    return { [COERCE_KEYWORD]: tag.replace(/^Zod/, "").toLowerCase() };
+  }
+  if (tag === "ZodString" || tag === "string") return convertInputString(def);
+  const json = convertInner(schema, context);
+  // An input schema never guesses at a kind it cannot state: it accepts anything there.
+  return json === UNREPRESENTED ? {} : json;
+}
+
+/** A kind the converter cannot state; the output schema has always called it an object. */
+const UNREPRESENTED: JsonSchema = Object.freeze({ type: "object" }) as JsonSchema;
 
 function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
   const tag = getTypeTag(schema);
@@ -561,7 +677,9 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
           value: convertSchema(zodSchema, context),
           writable: true,
         });
-        if (!isOptionalSchema(zodSchema)) required.push(key);
+        if (!(context.input ? acceptsMissingInput(zodSchema) : isOptionalSchema(zodSchema))) {
+          required.push(key);
+        }
       }
 
       const json: JsonSchema = { type: "object", properties };
@@ -587,12 +705,16 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
     case "ZodTuple":
     case "tuple": {
       const items = def.items ?? [];
-      return {
+      const json: JsonSchema = {
         type: "array",
         prefixItems: items.map((item: z.ZodTypeAny) => convertSchema(item, context)),
         minItems: items.length,
         maxItems: items.length,
       };
+      if (context.input) json.minItems = requiredTupleItems(items);
+      // Rest items follow the prefix; the output schema has always capped them.
+      if (context.input && def.rest) delete json.maxItems;
+      return json;
     }
 
     case "ZodUnion":
@@ -619,10 +741,12 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
             writable: true,
           });
         }
+        // An input may leave out a key whose value accepts a missing one.
+        const optionalValues = context.input && acceptsMissingInput(valueSchema);
         return {
           type: "object",
           properties,
-          required: finiteKeys,
+          ...(optionalValues ? {} : { required: finiteKeys }),
           additionalProperties: false,
         };
       }
@@ -646,7 +770,7 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
     case "ZodDefault":
     case "default": {
       const innerType = def.innerType ?? def.schema;
-      if (!innerType) return { type: "object" };
+      if (!innerType) return UNREPRESENTED;
       const inner = convertSchema(innerType, context);
       const staticDefault = getStaticJsonSchemaDefault(def);
       if (staticDefault) inner.default = staticDefault.value;
@@ -656,18 +780,18 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
 
     case "ZodLazy":
     case "lazy":
-      return def.getter ? convertSchema(def.getter(), context) : { type: "object" };
+      return def.getter ? convertSchema(def.getter(), context) : UNREPRESENTED;
 
     case "ZodEffects":
     case "pipe": {
       // v3: ZodEffects wraps schema in _def.schema
       // v4: pipe wraps in _def.in (input schema)
-      const innerSchema = representedPipeSchema(def);
-      return innerSchema ? convert(innerSchema, context) : { type: "object" };
+      const innerSchema = representedPipeSchema(def, context.input);
+      return innerSchema ? convert(innerSchema, context) : UNREPRESENTED;
     }
 
     default:
-      return { type: "object" };
+      return UNREPRESENTED;
   }
 }
 
@@ -689,6 +813,7 @@ function getObjectAdditionalProperties(
 
 function unwrapSchema(
   schema: z.ZodTypeAny,
+  input = false,
 ): { schema: z.ZodTypeAny; nullable: boolean; optional: boolean } {
   const seen = new WeakSet<object>();
   let current: z.ZodTypeAny = schema;
@@ -720,7 +845,7 @@ function unwrapSchema(
 
       case "ZodEffects":
       case "pipe":
-        current = representedPipeSchema(def) ?? current;
+        current = representedPipeSchema(def, input) ?? current;
         if (current === schema) return { schema: current, nullable, optional };
         depth++;
         break;

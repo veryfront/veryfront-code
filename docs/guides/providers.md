@@ -300,6 +300,12 @@ export default agent({
 });
 ```
 
+This needs your own `OPENAI_API_KEY`. Without it, the runtime routes
+`openai/*` models through Veryfront Cloud, where the tool is not offered.
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. See
+[Web search and web fetch](./tools.md#web-search-and-web-fetch).
+
 This tool requires an OpenAI endpoint that implements the Responses and hosted
 web-search contracts. See the
 [`ext-llm-openai` reference](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-llm-openai/README.md#hosted-web-search)

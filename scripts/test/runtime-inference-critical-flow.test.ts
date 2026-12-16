@@ -870,7 +870,7 @@ describe("runtime inference critical-flow CI contract", () => {
     assert(
       steps.some((step) =>
         step.uses ===
-          "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1" &&
+          "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" &&
         yamlRecord(step.with, "setup-node with")["node-version"] === "24"
       ),
       "Runtime critical-flow job should install Node 24",

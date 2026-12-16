@@ -207,6 +207,7 @@ const integrationNames = [
   "e2b",
   "polygon",
   "sprites",
+  "keito",
 ] as const;
 
 export const getIntegrationNameSchema = defineSchema((v) => v.enum(integrationNames));

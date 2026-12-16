@@ -897,14 +897,18 @@ export async function createProject(
 /**
  * Slugs other product surfaces use for a template this CLI names differently.
  *
- * Studio's "blank" project is the CLI's `minimal` starter. Mapping the two
- * vocabularies here is what lets a hosted caller materialize the same bytes
- * `veryfront init` writes instead of copying a separately maintained project.
+ * Studio's "blank" project is the CLI's `minimal` starter, and the template
+ * catalog's "chat-with-your-docs" is the CLI's `docs-agent` starter. Mapping
+ * the vocabularies here is what lets a hosted caller materialize the same
+ * bytes `veryfront init` writes instead of copying a separately maintained
+ * project, and what lets `veryfront init --template <catalog slug>` scaffold
+ * the bundled starter without asking the catalog for a repository.
  */
 export const SCAFFOLD_TEMPLATE_ALIASES: Readonly<Record<string, InitTemplate>> = Object.freeze({
   blank: "minimal",
   "pages-router": "ai-agent",
   "app-router": "ai-agent",
+  "chat-with-your-docs": "docs-agent",
 });
 
 /** Canonical starter template for a slug, or `null` when nothing matches. */
