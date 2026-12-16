@@ -173,13 +173,10 @@ export function ControlledChat(
       className={className}
     >
       {isEmpty && (isLoading || initializing)
-        // Thread still loading its history (or agent metadata still
-        // resolving) → skeleton, not an idle placeholder.
+        // History or agent metadata still loading → skeleton, not an idle placeholder.
         ? (skeleton ?? <ChatMessagesSkeleton />)
         : isEmpty && emptyState
-        // Idle hero is opt-in: only rendered when the consumer supplies an
-        // `emptyState`. Otherwise an empty thread is just a blank canvas +
-        // composer — no "What can I help with?" placeholder.
+        // The idle hero is opt-in: without `emptyState` an empty thread is a blank canvas.
         ? (
           <ChatEmpty
             icon={emptyState.icon}
@@ -210,10 +207,8 @@ export function ControlledChat(
           />
         )}
 
-      {
-        // With no transcript to end, the notice sits above the composer instead.
-        error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />
-      }
+      {/* With no transcript to end, the notice sits above the composer instead. */}
+      {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
 
       <ChatInput
         input={input}
