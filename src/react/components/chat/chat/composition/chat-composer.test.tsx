@@ -757,6 +757,26 @@ describe("react/components/chat/chat/composition/chat-composer", () => {
     assert(voice.includes('aria-describedby="voice-help"'));
   });
 
+  it("draws the composer with Studio's subtle shadow and no visible border", () => {
+    const html = renderToString(
+      <ChatInput input="" onChange={() => {}} onSubmit={() => {}} />,
+    );
+    assertStringIncludes(html, "shadow-[var(--shadow-xs)]");
+    assertStringIncludes(html, "border border-transparent");
+    assert(!html.includes("shadow-sm"), "the heavier shadow is gone");
+  });
+
+  it("draws Stop as a filled square on the same sand disc as the + button", () => {
+    const html = renderToString(
+      <ChatInput.Root input="" onChange={() => {}} isLoading stop={() => {}}>
+        <ChatInput.Stop />
+      </ChatInput.Root>,
+    );
+    const button = html.match(/<button[^>]*aria-label="Stop"[^>]*>/)?.[0] ?? "";
+    assertStringIncludes(button, "bg-[var(--accent)]");
+    assertStringIncludes(html, "fill-current");
+  });
+
   it("omits an unavailable Stop action while preserving an explicit custom action", async () => {
     const unavailable = renderToString(
       <ChatInput.Root input="" onChange={() => {}} isLoading>
