@@ -175,20 +175,26 @@ export function getToolGroupStep(
     return { label: `${running} · ${done} of ${calls.length}${failedSuffix}`, phase: "running" };
   }
 
+  // Each line names only calls in the phase it reports, so a failed or
+  // denied call is never announced as done.
+  const namesIn = (phase: ToolStepPhase) => [
+    ...new Set(calls.filter((_, index) => phases[index] === phase).map((call) => call.toolName)),
+  ];
+
   if (done === 0 && failed > 0) {
     return {
-      label: `${getToolStepLabel(calls[0]!.toolName, "failed")} · ${failed}`,
+      label: `${getToolStepLabel(namesIn("failed")[0]!, "failed")} · ${failed}`,
       phase: "failed",
     };
   }
   if (done === 0) {
     return {
-      label: `${getToolStepLabel(calls[0]!.toolName, "stopped")} · ${stopped}`,
+      label: `${getToolStepLabel(namesIn("stopped")[0]!, "stopped")} · ${stopped}`,
       phase: "stopped",
     };
   }
 
-  const kinds = [...new Set(calls.map((call) => call.toolName))];
+  const kinds = namesIn("done");
   const sentence = kinds
     .map((name, position) => {
       const label = getToolStepLabel(name, "done");
