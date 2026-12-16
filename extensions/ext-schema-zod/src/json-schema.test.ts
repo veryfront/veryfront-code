@@ -384,6 +384,17 @@ describe("zodToInputJsonSchema", () => {
     );
   });
 
+  it("counts a minimum length in code points, as JSON Schema does, never more than zod counts", () => {
+    // zod counts UTF-16 units: "😀" is two, so min(2) accepts it; it is one code point.
+    assertEquals(zodToInputJsonSchema(z.string().min(2).max(4)), {
+      type: "string",
+      minLength: 1,
+      maxLength: 4,
+    });
+    assertEquals(zodToInputJsonSchema(z.string().min(3)), { type: "string", minLength: 2 });
+    assertEquals(zodToJsonSchema(z.string().min(2)), { type: "string", minLength: 2 });
+  });
+
   it("does not cap a tuple that takes rest items", () => {
     assertEquals(zodToInputJsonSchema(z.tuple([z.string()]).rest(z.number())), {
       type: "array",

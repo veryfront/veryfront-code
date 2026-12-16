@@ -364,6 +364,8 @@ function convertInputString(def: ZodDef): JsonSchema {
   }
   // Another validator may read a format differently than zod does.
   const { format: _format, allOf, ...json } = convertString(def);
+  // zod counts UTF-16 units and JSON Schema code points; a code point is at most two units.
+  if (json.minLength !== undefined) json.minLength = Math.ceil(json.minLength / 2);
   const patterns = allOf?.filter((entry) => !("format" in entry));
   return patterns?.length ? { ...json, allOf: patterns } : json;
 }

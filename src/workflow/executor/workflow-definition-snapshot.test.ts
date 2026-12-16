@@ -241,6 +241,21 @@ describe("workflow definition snapshot", () => {
     assert(accepted);
   });
 
+  it("registers an approval whose responseSchema cannot be converted to JSON Schema", () => {
+    // The pause reports such a schema as withheld; registration must not refuse the workflow first.
+    const captured = captureWorkflowDefinition(workflowWith({
+      id: "review",
+      config: {
+        type: "wait",
+        waitType: "approval",
+        message: "Approve?",
+        responseSchema: defineSchema((v) => v.object({ [`k${"x".repeat(20_000)}`]: v.number() }))(),
+        checkpoint: true,
+      },
+    }));
+    assert(captured);
+  });
+
   it("rejects an unmarked raw wait on the reserved delay name", () => {
     assertThrows(
       () =>

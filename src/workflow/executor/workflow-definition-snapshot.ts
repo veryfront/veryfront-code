@@ -1057,7 +1057,13 @@ function captureNodeConfig(
       if (responseSchema === undefined) return;
       // The Approval card asks the decision as `decision` and `comment` beside one field per
       // property of the answer (veryfront-issue-inbox#5586), so the answer cannot take either name.
-      const properties = schemaToInputJsonSchema(responseSchema as Schema<unknown>)?.properties;
+      // A schema the converter cannot express is still registered; the pause reports it as withheld.
+      let properties: Record<string, unknown> | undefined;
+      try {
+        properties = schemaToInputJsonSchema(responseSchema as Schema<unknown>)?.properties;
+      } catch {
+        return;
+      }
       for (const name of APPROVAL_DECISION_FIELD_NAMES) {
         if (properties && Object.hasOwn(properties, name)) {
           fail(

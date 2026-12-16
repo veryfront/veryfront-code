@@ -9769,6 +9769,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       "approval-coerced": coerced,
       "approval-optional": optional,
       "approval-huge": huge,
+      "approval-proto": optional,
     };
     const handler = new ProjectRunExecuteHandler(createDeps({
       createWorkflowClient: () => ({
@@ -9787,6 +9788,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               { id: "approval-optional", nodeId: "optional-approval" },
               { id: "approval-huge", nodeId: "huge-approval" },
               { id: "approval-failing", nodeId: "failing-approval" },
+              // A node id the runtime allows that names an inherited setter on an ordinary object.
+              { id: "approval-proto", nodeId: "__proto__" },
             ],
           }),
         getPendingEventWaits: () => Promise.resolve([]),
@@ -9815,10 +9818,12 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       "optional-approval",
       "huge-approval",
       "failing-approval",
+      "__proto__",
     ]);
     const reported = payload.waiting.approval_response_schemas;
     // legal-approval declares none, so it has no entry.
     assertEquals(Object.keys(reported).sort(), [
+      "__proto__",
       "coerced-approval",
       "failing-approval",
       "huge-approval",
@@ -9836,6 +9841,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(reported["huge-approval"], null);
     // A failing resolver withholds that node's schema instead of failing the pause.
     assertEquals(reported["failing-approval"], null);
+    assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, null);
   });
 
   it("reports an empty map when no pending approval declares a responseSchema", async () => {

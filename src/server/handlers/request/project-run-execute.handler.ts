@@ -1861,11 +1861,19 @@ async function describeApprovalResponseSchemas(
   const manager = client.getApprovalManager?.();
   if (!approvals.length || !manager?.getResponseSchema) return undefined;
   const schemas: Record<string, JsonSchema | null> = {};
+  // An own entry for every node id, `__proto__` included: assignment would call Node's inherited setter.
+  const report = (nodeId: string, schema: JsonSchema | null) =>
+    Object.defineProperty(schemas, nodeId, {
+      value: schema,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   for (const approval of approvals) {
     try {
       const schema = await manager.getResponseSchema(runId, approval.id);
       if (!schema) continue;
-      schemas[approval.nodeId] = null;
+      report(approval.nodeId, null);
       // The runtime accepts a decision without data for an optional schema;
       // a JSON Schema cannot say so, so the runtime alone checks it.
       if (isOptionalSchema(schema)) continue;
@@ -1882,9 +1890,9 @@ async function describeApprovalResponseSchemas(
         });
         continue;
       }
-      schemas[approval.nodeId] = jsonSchema;
+      report(approval.nodeId, jsonSchema);
     } catch (error) {
-      schemas[approval.nodeId] = null;
+      report(approval.nodeId, null);
       serverLogger.warn("[project-run-execute] Could not report an approval responseSchema", {
         runId,
         nodeId: approval.nodeId,
