@@ -39,33 +39,34 @@
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", sans-serif;
   --background: #f0efe9;
-  --foreground: #010101;
+  --foreground: #282828;
   --primary: #282828;
   --secondary: #ffffff;
   --tertiary: #f0efe9;
   --accent: #e8e6db;
   --muted: #f7f6f4;
   --destructive: #d40c1a;
+  --destructive-solid: #d40c1a;
   --outline-border: #dcdad0;
-  --status-neutral: #9f9f9f;
-  --status-info: #0071df;
-  --status-success: #098926;
-  --status-warning: #f99100;
-  --status-error: #d40924;
+  --status-neutral: #adadaa;
+  --status-info: #00a3f4;
+  --status-success: #6fb57c;
+  --status-warning: #f5ba67;
+  --status-error: #e06e7b;
   --alert-warning-bg: #f1e3cd;
   --alert-warning-border: #f5ba67;
   --alert-error-bg: #ecd3d1;
   --alert-error-border: #e06e7b;
   --alert-success-bg: #d4e2d2;
   --alert-success-border: #6fb57c;
-  --alert-info-bg: #e6e6e0;
+  --alert-info-bg: var(--accent);
   --alert-info-border: #adadaa;
   --faint: oklch(from var(--foreground) l c h / 0.25);
   --soft: oklch(from var(--foreground) l c h / 0.7);
   --tint: oklch(from var(--foreground) l c h / 0.04);
   --surface-soft: var(--muted);
-  --edge: oklch(from var(--foreground) l c h / 0.06);
-  --edge-medium: oklch(from var(--foreground) l c h / 0.1);
+  --edge: oklch(from var(--foreground) l c h / 0.1);
+  --edge-medium: oklch(from var(--foreground) l c h / 0.14);
   --separator: #eeeeed;
   --shadow-sm: 0 1.5px 3px rgb(0 0 0 / 8%);
   --shadow-xs: 0 1px 2px rgb(0 0 0 / 4%);
@@ -78,7 +79,7 @@
   --card: var(--secondary);
   --card-foreground: var(--foreground);
   --popover-foreground: var(--foreground);
-  --primary-foreground: var(--secondary);
+  --primary-foreground: #ffffff;
   /* Studio leaves --muted-foreground undefined, so `text-muted-foreground` and
      the code-panel line numbers inherit the full foreground and are dimmed only
      by their own `opacity` (line numbers use 0.4). Pointing this at --faint
@@ -103,25 +104,27 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --background: #282828;
-  --foreground: #f0efe9;
-  --primary: #f1f0ea;
-  --secondary: #333333;
-  --tertiary: #262626;
-  --accent: #303030;
+  --background: #242424;
+  --foreground: #ffffff;
+  --primary: #e8e6db;
+  --secondary: #282828;
+  --tertiary: #333333;
+  --accent: #333333;
   --muted: #0d1315;
-  --outline-border: #3a3a3a;
-  --alert-warning-bg: color-mix(in oklch, var(--status-warning) 18%, var(--background));
-  --alert-warning-border: color-mix(in oklch, var(--status-warning) 40%, var(--background));
-  --alert-error-bg: color-mix(in oklch, var(--status-error) 18%, var(--background));
-  --alert-error-border: color-mix(in oklch, var(--status-error) 40%, var(--background));
-  --alert-success-bg: color-mix(in oklch, var(--status-success) 18%, var(--background));
-  --alert-success-border: color-mix(in oklch, var(--status-success) 40%, var(--background));
-  --alert-info-bg: color-mix(in oklch, var(--status-info) 18%, var(--background));
-  --alert-info-border: color-mix(in oklch, var(--status-info) 40%, var(--background));
+  --outline-border: #434343;
+  --status-error: #ff8a92;
+  --destructive: var(--status-error);
+  --edge: oklch(from var(--foreground) l c h / 0.08);
+  --alert-info-bg: #333333;
+  --alert-warning-bg: color-mix(in srgb, var(--alert-warning-border) 16%, var(--secondary));
+  --alert-error-bg: color-mix(in srgb, var(--alert-error-border) 16%, var(--secondary));
+  --alert-success-bg: color-mix(in srgb, var(--alert-success-border) 16%, var(--secondary));
   --separator: oklch(from var(--foreground) l c h / 0.06);
-  --code-bg: oklch(0.08 0.005 280);
-  --input-bg: #40403f;
+  --code-bg: #181818;
+  --input-bg: var(--code-bg);
+  --primary-foreground: #434343;
+  --dialog: var(--secondary);
+  --drawer: var(--secondary);
   --card: var(--secondary);
   --card-foreground: var(--foreground);
   --border: var(--outline-border);
@@ -376,7 +379,7 @@ body {
    distracts from what is actually being shown. */
 .vf-component-surface {
   min-width: 0;
-  color: var(--foreground, #010101);
+  color: var(--foreground, #282828);
 }
 
 .vf-component-label {
