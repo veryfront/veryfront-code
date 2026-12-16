@@ -27,6 +27,9 @@ import { type ChatJsonValue, toChatJsonValue } from "#veryfront/chat/json-value.
 import { escapeHtml } from "#veryfront/utils/html-escape.ts";
 import { isSkillToolPart } from "../utils/message-parts.ts";
 import { CHILD_TOOL_STOPPED_STATE, getSkillToolProps, SkillTool } from "./skill-tool.tsx";
+import { ToolStep } from "./tool-step.tsx";
+import { getToolStepLabel, type ToolStepPhase } from "../utils/tool-step-label.ts";
+import { isProduction } from "#veryfront/platform/environment.ts";
 import { Reasoning } from "./reasoning.tsx";
 import { useMessageContextOptional } from "../contexts/message-context.tsx";
 import { useChatContextOptional } from "../contexts/chat-context.tsx";
@@ -758,6 +761,41 @@ export interface ToolCallProps {
   ref?: React.Ref<HTMLDivElement>;
 }
 
+interface VeryfrontChatRuntimeGlobal {
+  __RSC_DEV__?: boolean;
+  __VERYFRONT_DEV__?: boolean;
+  __VERYFRONT_SSR__?: boolean;
+}
+
+/**
+ * Whether this chat is in front of the people an app is for, not its builder.
+ * Every tool call is one plain line; in development it opens to the parameters
+ * and result, in production it doesn't. The server reads
+ * the environment; the browser reads the dev flag the page handler writes.
+ */
+function isReaderView(): boolean {
+  const runtime = globalThis as VeryfrontChatRuntimeGlobal;
+  const isServer = runtime.__VERYFRONT_SSR__ === true || typeof window === "undefined";
+  if (isServer) return isProduction();
+  return runtime.__VERYFRONT_DEV__ !== true && runtime.__RSC_DEV__ !== true;
+}
+
+function getToolStepPhase(tool: ChatToolPart | ChatDynamicToolPart): ToolStepPhase {
+  const state = tool.state as string;
+  if (state === "output-available" || state === "result") return "done";
+  if (state === "output-error" || state === "error" || tool.errorText) return "failed";
+  if (state === "output-denied" || state === CHILD_TOOL_STOPPED_STATE) return "stopped";
+  return "running";
+}
+
+/** The plain line a reader sees for a tool call on a deployed page. */
+function getToolStepProps(
+  tool: ChatToolPart | ChatDynamicToolPart,
+): { label: string; phase: ToolStepPhase } {
+  const phase = getToolStepPhase(tool);
+  return { label: getToolStepLabel(tool.toolName, phase), phase };
+}
+
 /**
  * `ToolCall.Root` — context provider + the card wrapper. No children renders
  * the default anatomy (`Trigger` + `Body`); pass children to recompose. Skill /
@@ -837,12 +875,56 @@ function ToolCallRoot(
   }
 
   // Compact row for skill tools (or when forced), a presentation variant.
-  const isCompact = variant === "compact" ||
-    (variant !== "card" && isSkillToolPart(tool));
+  const isSkill = isSkillToolPart(tool);
+  const isCompact = variant === "compact" || (variant !== "card" && isSkill);
   if (isCompact) {
     return (
       <ToolCallContext.Provider value={context}>
-        {children ?? <SkillTool {...getSkillToolProps(tool)} />}
+        {children ??
+          (isSkill
+            ? <SkillTool {...getSkillToolProps(tool)} />
+            : <ToolStep {...getToolStepProps(tool)} />)}
+      </ToolCallContext.Provider>
+    );
+  }
+
+  // The default: one plain line, everywhere. In development the line opens to
+  // the parameters, result and error; on a deployed page it doesn't, so the
+  // people an app is for never see tool internals.
+  if (variant !== "card" && children === undefined) {
+    const step = <ToolStep {...getToolStepProps(tool)} />;
+    if (isReaderView()) {
+      return (
+        <ToolCallContext.Provider value={context}>
+          <div ref={ref} className={cn("not-prose min-w-0", className)}>{step}</div>
+        </ToolCallContext.Provider>
+      );
+    }
+    return (
+      <ToolCallContext.Provider value={context}>
+        <div ref={ref} className={cn("not-prose flex min-w-0 flex-col gap-2", className)}>
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            onClick={toggle}
+            className="group flex min-w-0 items-center gap-1.5 text-left"
+          >
+            {step}
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 shrink-0 text-[var(--faint)] transition-transform",
+                isExpanded && "rotate-180",
+              )}
+            />
+          </button>
+          {isExpanded && (
+            <div className="ml-5.5 min-w-0">
+              <ToolCallInput />
+              <ToolCallOutput />
+              <ToolCallError />
+            </div>
+          )}
+        </div>
       </ToolCallContext.Provider>
     );
   }

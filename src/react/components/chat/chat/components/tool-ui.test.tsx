@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
-import { describe, it } from "#veryfront/testing/bdd";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart } from "#veryfront/agent/react";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { ToolCall, ToolStatusBadge, useToolCall } from "./tool-ui.tsx";
@@ -85,7 +85,27 @@ function installDom(): { host: HTMLElement; restore: () => void } {
   };
 }
 
+/**
+ * Unit tests run with NODE_ENV=production, where a tool call shows as one plain
+ * line. The cards below are the builder's view, so render them as development.
+ */
+function useBuilderView(): void {
+  let previousEnv: string | undefined;
+  beforeEach(() => {
+    previousEnv = Deno.env.get("VERYFRONT_ENV");
+    Deno.env.set("VERYFRONT_ENV", "development");
+    (globalThis as { __VERYFRONT_DEV__?: boolean }).__VERYFRONT_DEV__ = true;
+  });
+  afterEach(() => {
+    if (previousEnv === undefined) Deno.env.delete("VERYFRONT_ENV");
+    else Deno.env.set("VERYFRONT_ENV", previousEnv);
+    delete (globalThis as { __VERYFRONT_DEV__?: boolean }).__VERYFRONT_DEV__;
+  });
+}
+
 describe("ToolCall", () => {
+  useBuilderView();
+
   const authRequiredTool: ChatDynamicToolPart = {
     type: "dynamic-tool",
     toolCallId: "tool-salesforce-list-cases",
@@ -129,13 +149,13 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "npx veryfront integration connect google_calendar</");
   });
 
-  it("keeps an incomplete authentication result on the ordinary tool card", () => {
+  it("keeps an incomplete authentication result on the ordinary tool line", () => {
     const tool: ChatDynamicToolPart = {
       ...authRequiredTool,
       output: { error: "authentication_required", integration: "salesforce" },
     };
     const html = renderToString(<ToolCall tool={tool} />);
-    assertStringIncludes(html, "salesforce__list_cases");
+    assertStringIncludes(html, "Listed cases");
     assertEquals(html.includes("npx veryfront integration connect"), false);
   });
 
@@ -321,7 +341,7 @@ describe("ToolCall", () => {
         output: { ...(authRequiredTool.output as Record<string, unknown>), integration },
       };
       const html = renderToString(<ToolCall tool={tool} />);
-      assertStringIncludes(html, "salesforce__list_cases", integration);
+      assertStringIncludes(html, "Listed cases", integration);
       assertEquals(html.includes("npx veryfront integration connect"), false, integration);
     }
   });
@@ -594,7 +614,8 @@ describe("ToolCall", () => {
       ]);
       // Work phase: instructions stay collapsed and the child tool renders.
       assertEquals(shows("Fetch the newest cases."), false);
-      assertEquals(shows("salesforce__list_cases"), true);
+      // The child's Salesforce call shows as its plain line ("Listing cases" / "Listed cases").
+      assertEquals(shows("List"), true);
     } finally {
       await unmountReactRoot(root);
       restore();
@@ -645,7 +666,7 @@ describe("ToolCall", () => {
         )
       );
       const childButton = Array.from(host.querySelectorAll("button")).find((button) =>
-        button.textContent?.includes("salesforce__list_cases")
+        button.textContent?.includes("Listed cases")
       );
       assert(childButton, "expected the child tool row to render");
       flushSync(() => (childButton as HTMLButtonElement).click());
@@ -879,13 +900,14 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Thinking...");
     assertStringIncludes(html, "I should query Salesforce first.");
     assertStringIncludes(html, "Fetching the newest cases now.");
-    assertStringIncludes(html, "salesforce__list_cases");
+    // The child's stopped Salesforce call shows as its plain line.
+    assertStringIncludes(html, "Listing stopped");
     assert(
-      html.indexOf("I will query Salesforce now.") < html.indexOf("salesforce__list_cases"),
+      html.indexOf("I will query Salesforce now.") < html.indexOf("Listing stopped"),
       "expected child text emitted before a tool to render before that tool",
     );
     assert(
-      html.indexOf("salesforce__list_cases") < html.indexOf("Fetching the newest cases now."),
+      html.indexOf("Listing stopped") < html.indexOf("Fetching the newest cases now."),
       "expected child text emitted after a tool to render after that tool",
     );
   });
@@ -957,7 +979,7 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Salesforce credentials expired.");
   });
 
-  it("renders a completed tool with null output as a compact status row", () => {
+  it("renders a completed tool with null output as a line with nothing to show", () => {
     const tool: ChatDynamicToolPart = {
       type: "dynamic-tool",
       toolCallId: "tool-web-search",
@@ -969,10 +991,7 @@ describe("ToolCall", () => {
 
     const html = renderToString(<ToolCall tool={tool} />);
 
-    assertStringIncludes(html, "web_search");
-    assertStringIncludes(html, "Completed");
-    assertStringIncludes(html, "rounded-[var(--radius-md)]");
-    assertStringIncludes(html, "border-[var(--outline-border)]");
+    assertStringIncludes(html, "Web search");
     assertEquals(html.includes("Parameters"), false);
     assertEquals(html.includes("Result"), false);
   });
@@ -1033,6 +1052,84 @@ describe("ToolCall", () => {
 // The composability contract: a consuming developer must be able to recompose
 // the card, inject a slot, and restyle a part. If these fail, `ToolCall` is not
 // composable — these tests ARE the definition.
+describe("ToolCall on a deployed page", () => {
+  const knowledgeSearch: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "tool-search-knowledge",
+    toolName: "veryfront__search_knowledge",
+    state: "output-available",
+    input: { query: "Bildad lay offer Ishmael" },
+    output: {
+      data: [{ path: "knowledge/source-c2b8937d.md", frontmatter: { title: "Moby-Dick" } }],
+      total_matches: 1,
+    },
+  };
+
+  async function renderInBrowser(
+    element: React.ReactElement,
+    dev: boolean,
+  ): Promise<{ text: string; buttons: number }> {
+    const { host, restore } = installDom();
+    const runtime = globalThis as { __VERYFRONT_DEV__?: boolean };
+    const previousDev = runtime.__VERYFRONT_DEV__;
+    runtime.__VERYFRONT_DEV__ = dev;
+    const root = createRoot(host);
+    try {
+      flushSync(() => root.render(element));
+      return { text: host.textContent ?? "", buttons: host.querySelectorAll("button").length };
+    } finally {
+      await unmountReactRoot(root);
+      runtime.__VERYFRONT_DEV__ = previousDev;
+      restore();
+    }
+  }
+
+  it("shows a search as one plain line, with no tool id, JSON or knowledge path", async () => {
+    const { text, buttons } = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, false);
+    assertEquals(text, "Searched knowledge");
+    assertEquals(buttons, 0);
+  });
+
+  it("shows a running search as it runs", async () => {
+    const tool: ChatDynamicToolPart = {
+      ...knowledgeSearch,
+      state: "input-available",
+      output: undefined,
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Searching knowledge");
+  });
+
+  it("names a failed search in words and keeps the error text out", async () => {
+    const tool: ChatDynamicToolPart = {
+      ...knowledgeSearch,
+      state: "output-error",
+      output: undefined,
+      errorText: "upstream 502 from knowledge/source-c2b8937d.md",
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Error searching knowledge");
+  });
+
+  it("shows the same line in development, which opens to the parameters and result", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assertEquals(closed.text, "Searched knowledge");
+    assertEquals(closed.buttons, 1);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertStringIncludes(open.text, "Searched knowledge");
+    assertStringIncludes(open.text, "Parameters");
+    assertStringIncludes(open.text, "Bildad lay offer Ishmael");
+  });
+
+  it("keeps the full card when the app asks for it", async () => {
+    const { text } = await renderInBrowser(
+      <ToolCall tool={knowledgeSearch} variant="card" />,
+      false,
+    );
+    assertStringIncludes(text, "veryfront__search_knowledge");
+  });
+});
+
 describe("ToolCall — composability contract", () => {
   it("draws every status badge icon in the text colour, as Studio does", () => {
     for (const state of ["output-available", "output-error", "output-denied", "result", "error"]) {
