@@ -32,6 +32,27 @@ import {
 
 const logger = baseLogger.component("approval-manager");
 
+const approvalDataMismatches = new WeakSet<object>();
+
+/**
+ * The error a decision gets when its `data` does not match the wait node's
+ * `responseSchema`. Nothing was applied: the approval stays open for another
+ * answer (veryfront-issue-inbox#5586).
+ */
+export function createApprovalDataMismatch(approvalId: string, reason: string): Error {
+  const error = INVALID_ARGUMENT.create({
+    detail:
+      `Approval "${approvalId}" data does not match the wait node's responseSchema: ${reason}`,
+  });
+  approvalDataMismatches.add(error);
+  return error;
+}
+
+/** Whether `error` refused a decision's data, leaving the approval open. */
+export function isApprovalDataMismatch(error: unknown): boolean {
+  return typeof error === "object" && error !== null && approvalDataMismatches.has(error);
+}
+
 /** Default interval for checking expired approvals */
 const DEFAULT_EXPIRATION_CHECK_INTERVAL_MS = 60_000;
 const DEFAULT_DECISION_CLAIM_RECOVERY_DELAY_MS = 30_000;
@@ -565,10 +586,10 @@ export class ApprovalManager {
     try {
       schema.parse(decision.data);
     } catch (error) {
-      throw INVALID_ARGUMENT.create({
-        detail: `Approval "${approval.id}" data does not match the wait node's responseSchema: ` +
-          `${error instanceof Error ? error.message : String(error)}`,
-      });
+      throw createApprovalDataMismatch(
+        approval.id,
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
 
