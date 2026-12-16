@@ -510,8 +510,16 @@ export function zodToInputJsonSchema(schema: z.ZodTypeAny): JsonSchema {
 function acceptsMissingInput(schema: z.ZodTypeAny): boolean {
   const optin = (schema as { _zod?: { optin?: unknown } })._zod?.optin;
   if (isOptionalSchema(schema) || optin === "optional") return true;
-  const tag = getTypeTag(unwrapSchema(schema, true).schema);
-  return tag === "catch" || tag === "ZodCatch";
+  const inner = unwrapSchema(schema, true).schema;
+  const tag = getTypeTag(inner);
+  // A coercion may turn a missing value into one it accepts (coerce.string() makes "undefined").
+  return tag === "catch" || tag === "ZodCatch" || getDef(inner).coerce === true;
+}
+
+/** How many leading tuple items an input must carry: those before the first that may be omitted. */
+function requiredTupleItems(items: readonly z.ZodTypeAny[]): number {
+  const omittable = items.findIndex(acceptsMissingInput);
+  return omittable === -1 ? items.length : omittable;
 }
 
 export function isOptionalSchema(schema: z.ZodTypeAny): boolean {
@@ -661,6 +669,7 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
         minItems: items.length,
         maxItems: items.length,
       };
+      if (context.input) json.minItems = requiredTupleItems(items);
       // Rest items follow the prefix; the output schema has always capped them.
       if (context.input && def.rest) delete json.maxItems;
       return json;

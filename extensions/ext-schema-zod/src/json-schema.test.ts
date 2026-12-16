@@ -359,7 +359,8 @@ describe("zodToInputJsonSchema", () => {
         flag: { "x-veryfront-coerce": "boolean" },
         plain: { type: "number" },
       },
-      required: ["count", "name", "flag", "plain"],
+      // A coercion may accept a missing value, so only the plain number is required.
+      required: ["plain"],
     });
     // The output schema stays as it was.
     assertEquals(zodToJsonSchema(z.coerce.number()), { type: "number" });
@@ -393,6 +394,29 @@ describe("zodToInputJsonSchema", () => {
     });
     assertEquals(zodToInputJsonSchema(z.string().min(3)), { type: "string", minLength: 2 });
     assertEquals(zodToJsonSchema(z.string().min(2)), { type: "string", minLength: 2 });
+  });
+
+  it("does not require a key a coercion may accept missing", () => {
+    // coerce.string() turns a missing value into "undefined", coerce.boolean() into false.
+    assertEquals(
+      zodToInputJsonSchema(z.object({ flag: z.coerce.boolean(), name: z.coerce.string() })),
+      {
+        type: "object",
+        properties: {
+          flag: { "x-veryfront-coerce": "boolean" },
+          name: { "x-veryfront-coerce": "string" },
+        },
+      },
+    );
+  });
+
+  it("requires only the tuple items before the first that may be omitted", () => {
+    assertEquals(zodToInputJsonSchema(z.tuple([z.string(), z.number().optional()])), {
+      type: "array",
+      prefixItems: [{ type: "string" }, { type: "number" }],
+      minItems: 1,
+      maxItems: 2,
+    });
   });
 
   it("does not cap a tuple that takes rest items", () => {

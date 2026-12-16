@@ -9835,7 +9835,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(reported["manager-approval"].required, ["amount"]);
     // The input the runtime accepts: any value, marked with the type it coerces to.
     assertEquals(reported["coerced-approval"].properties.units, { "x-veryfront-coerce": "number" });
-    assertEquals(reported["coerced-approval"].required, ["units"]);
+    // A coercion may accept a missing value, so the report leaves the key to the runtime.
+    assertEquals(reported["coerced-approval"].required, undefined);
     // The runtime accepts no data for an optional schema; the JSON Schema cannot say so.
     assertEquals(reported["optional-approval"], null);
     assertEquals(reported["huge-approval"], null);
