@@ -2827,6 +2827,49 @@ describe("ingestResolvedSources", () => {
     }
   });
 
+  it("names a new source's document after its file and suffixes a taken name", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-readable-name-" });
+    try {
+      const localPath = join(tempDir, "refund-policy.md");
+      await Deno.writeTextFile(localPath, "# Refunds\n\nThirty days.");
+      const otherKey = JSON.stringify(["upload", "uploads/other.md"]);
+      const taken =
+        `---\nresource: "uploads/other.md"\ngenerated: {by: "veryfront/0.1.0",source_key: ${
+          JSON.stringify(otherKey)
+        }}\n---\nOther body.`;
+      for (const remote of [new Map(), new Map([["knowledge/refund-policy.md", taken]])]) {
+        const writes: unknown[] = [];
+        const result = await ingestResolvedSources(
+          [createUploadSource("uploads/refund-policy.md", localPath)],
+          createKnowledgeCommandArgs(),
+          {
+            client: createMockClient(),
+            projectSlug: "my-project",
+            outputDir: join(tempDir, `out-${remote.size}`),
+            runParser: runKnowledgeParser,
+            findRemoteKnowledgeSource: async () => undefined,
+            readRemoteKnowledgeFile: async (path) => {
+              const content = remote.get(path);
+              return content === undefined ? undefined : { content, versionId: "other-version" };
+            },
+            indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+            uploadKnowledgeFile: async (path, _local, _metadata, _kind, expected) => {
+              writes.push({ path, expected });
+              return { path };
+            },
+          },
+        );
+        const expected = remote.size === 0
+          ? "knowledge/refund-policy.md"
+          : "knowledge/refund-policy-2.md";
+        assertEquals(result.failed, []);
+        assertEquals(writes, [{ path: expected, expected: { absent: true } }]);
+      }
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
   it("admits one first publication when the same source arrives with different titles", async () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-source-claim-" });
     const writes: string[] = [];

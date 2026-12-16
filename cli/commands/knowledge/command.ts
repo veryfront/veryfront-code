@@ -27,7 +27,7 @@ import {
   type RemoteFileWriteExpectation,
 } from "../files/command.ts";
 import * as commandHelpers from "./command-helpers.ts";
-import { computeHash, createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
+import { createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
 import { reportKnowledgeIngestRunResult } from "./run-report.ts";
@@ -1059,8 +1059,10 @@ export async function ingestResolvedSources(
       const legacySource = sourceReference;
       const findSource = claimsPath && canonicalRoot ? deps.findRemoteKnowledgeSource : undefined;
       const currentSource = await findSource?.({ rootPath, resource, legacySource, sourceKey });
+      // A new source is named after its file, so every run of that source contends for the
+      // same readable path; a path held by another source gets a numeric suffix.
       const newSourcePath = findSource && !currentSource
-        ? `${rootPath}/source-${await computeHash(sourceKey)}.md`
+        ? `${rootPath}/${await commandHelpers.buildCustomKnowledgeSlug(source)}.md`
         : undefined;
       if (
         currentSource &&
@@ -1076,12 +1078,12 @@ export async function ingestResolvedSources(
       for (let attempt = 1; !uploaded; attempt += 1) {
         const claim = currentSource
           ? { remotePath: currentSource.path, expected: { versionId: currentSource.versionId } }
-          : newSourcePath
+          : newSourcePath && !deps.readRemoteKnowledgeFile
           ? { remotePath: newSourcePath, expected: { absent: true as const } }
           : claimsPath
           ? await commandHelpers.claimGeneratedKnowledgePath({
-            remotePath: derivedRemotePath,
-            preferredRemotePath,
+            remotePath: newSourcePath ?? derivedRemotePath,
+            preferredRemotePath: newSourcePath ? undefined : preferredRemotePath,
             resource,
             legacySource,
             sourceKey,
@@ -1106,7 +1108,8 @@ export async function ingestResolvedSources(
           // Another source took a free path after it was read: choose again. A conflict on
           // this source's own document means a newer write won, so it must not be overwritten.
           if (
-            newSourcePath || !claim.expected || !("absent" in claim.expected) ||
+            (newSourcePath && !deps.readRemoteKnowledgeFile) || !claim.expected ||
+            !("absent" in claim.expected) ||
             attempt >= MAX_PATH_CLAIM_ATTEMPTS || !isConflict(error)
           ) {
             throw error;

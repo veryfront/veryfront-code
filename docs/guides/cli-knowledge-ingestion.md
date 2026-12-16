@@ -193,8 +193,9 @@ veryfront knowledge ingest --path ./contracts --all --recursive --json
 ```
 
 Each source becomes a Markdown document. Its title comes from the first top-level H1 (a `#` heading or Setext underline) outside code and HTML blocks, with the filename as the fallback. An empty authored H1 keeps the filename title without adding another heading. In canonical knowledge
-directories, a new document gets a stable path derived from its source identity.
-Re-ingesting that source updates its existing document after a title change.
+directories, a new document is named after its source file, such as
+`knowledge/refund-policy.md`. A name held by another source gets a `-2`, `-3`
+suffix. Re-ingesting that source updates its existing document after a title change.
 Automatic custom destinations use a bounded source-derived prefix and the full
 source identity hash: `<SOURCE_STEM>-source-<SOURCE_HASH>.md`. This path stays
 stable when other documents are added or removed. Re-ingestion retains an
@@ -261,8 +262,8 @@ With `--json`, the command returns a machine-readable run result with
       "source": "uploads/demo/notes.txt",
       "localSourcePath": "<LOCAL_SOURCE_PATH>",
       "outputPath": "<OUTPUT_PATH>",
-      "remotePath": "knowledge/source-<SOURCE_HASH>.md",
-      "slug": "source-<SOURCE_HASH>",
+      "remotePath": "knowledge/demo-notes.md",
+      "slug": "demo-notes",
       "sourceType": "txt",
       "summary": "Converted document to markdown (87 chars).",
       "stats": {
