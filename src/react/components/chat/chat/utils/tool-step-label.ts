@@ -9,8 +9,11 @@
  * @module react/components/chat/utils/tool-step-label
  */
 
-/** Where a tool call is: running, finished, failed, or frozen by a stopped turn. */
-export type ToolStepPhase = "running" | "done" | "failed" | "stopped";
+/**
+ * Where a tool call is: paused on the user's approval, running, finished,
+ * failed, or frozen by a stopped turn.
+ */
+export type ToolStepPhase = "waiting" | "running" | "done" | "failed" | "stopped";
 
 interface ToolStepVerb {
   prefix: string;
@@ -101,17 +104,31 @@ function capitalize(text: string): string {
 /**
  * The line a tool call shows in a given phase. Known verbs read as a sentence
  * ("Searching knowledge" → "Searched knowledge"); any other tool shows its
- * name in words ("Lookup order"), and "… failed" when it fails.
+ * name in words with the phase spelled out ("Running lookup order" → "Ran
+ * lookup order"), so the words alone say where the call is. A call paused on
+ * the user reads "… needs approval" whatever the tool.
  */
 export function getToolStepLabel(toolName: string, phase: ToolStepPhase): string {
   const action = getActionName(toolName);
   const verb = TOOL_STEP_VERBS.find((candidate) => action.startsWith(candidate.prefix));
   const resource = verb ? toWords(action.slice(verb.prefix.length)) : "";
 
+  const words = toWords(action) || "tool call";
+  const name = capitalize(words);
+  if (phase === "waiting") return `${name} needs approval`;
+
   if (verb && resource) {
     return phase === "stopped" ? verb.stopped : `${verb[phase]} ${resource}`;
   }
 
-  const name = capitalize(toWords(action)) || "Tool call";
-  return phase === "failed" ? `${name} failed` : name;
+  switch (phase) {
+    case "running":
+      return `Running ${words}`;
+    case "done":
+      return `Ran ${words}`;
+    case "failed":
+      return `${name} failed`;
+    case "stopped":
+      return `${name} stopped`;
+  }
 }

@@ -991,7 +991,7 @@ describe("ToolCall", () => {
 
     const html = renderToString(<ToolCall tool={tool} />);
 
-    assertStringIncludes(html, "Web search");
+    assertStringIncludes(html, "Ran web search");
     assertEquals(html.includes("Parameters"), false);
     assertEquals(html.includes("Result"), false);
   });
@@ -1068,7 +1068,7 @@ describe("ToolCall on a deployed page", () => {
   async function renderInBrowser(
     element: React.ReactElement,
     dev: boolean,
-  ): Promise<{ text: string; buttons: number }> {
+  ): Promise<{ text: string; buttons: number; html: string; opensRegion: boolean }> {
     const { host, restore } = installDom();
     const runtime = globalThis as { __VERYFRONT_DEV__?: boolean };
     const previousDev = runtime.__VERYFRONT_DEV__;
@@ -1076,7 +1076,13 @@ describe("ToolCall on a deployed page", () => {
     const root = createRoot(host);
     try {
       flushSync(() => root.render(element));
-      return { text: host.textContent ?? "", buttons: host.querySelectorAll("button").length };
+      const controls = host.querySelector("button")?.getAttribute("aria-controls");
+      return {
+        text: host.textContent ?? "",
+        buttons: host.querySelectorAll("button").length,
+        html: host.innerHTML,
+        opensRegion: Boolean(controls) && host.ownerDocument.getElementById(controls!) !== null,
+      };
     } finally {
       await unmountReactRoot(root);
       runtime.__VERYFRONT_DEV__ = previousDev;
@@ -1109,6 +1115,56 @@ describe("ToolCall on a deployed page", () => {
     };
     const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
     assertEquals(text, "Error searching knowledge");
+  });
+
+  it("says a call waiting for approval needs it, not that it is running", async () => {
+    const tool: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-delete-records",
+      toolName: "crm__delete_records",
+      state: "approval-requested",
+      input: { ids: ["r1"] },
+    };
+    const { text, html } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Delete records needs approval");
+    assert(!html.includes("animate-pulse"), "a paused call must not pulse as if running");
+  });
+
+  it("names a denied call as stopped", async () => {
+    const tool: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-delete-records",
+      toolName: "crm__delete_records",
+      state: "output-denied",
+      input: { ids: ["r1"] },
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Delete stopped");
+  });
+
+  it("tells running from done in words for a tool outside the verb table", async () => {
+    const lookup: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-lookup-order",
+      toolName: "lookup_order",
+      state: "input-available",
+      input: { id: "o1" },
+    };
+    const running = await renderInBrowser(<ToolCall tool={lookup} />, false);
+    assertEquals(running.text, "Running lookup order");
+    const done = await renderInBrowser(
+      <ToolCall tool={{ ...lookup, state: "output-available", output: { ok: true } }} />,
+      false,
+    );
+    assertEquals(done.text, "Ran lookup order");
+  });
+
+  it("keeps the development row's button valid and tied to the region it opens", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assert(!/<button[^>]*>(?:(?!<\/button>).)*<p[\s>]/s.test(closed.html), closed.html);
+    assertEquals(closed.opensRegion, false);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertEquals(open.opensRegion, true);
   });
 
   it("shows the same line in development, which opens to the parameters and result", async () => {
