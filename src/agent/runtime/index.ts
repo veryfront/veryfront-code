@@ -474,9 +474,7 @@ import { createToolResultContext, type ToolResultContext } from "./tool-result-c
 import {
   type PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
-  registerToolBinding,
-  type RunToolBindings,
-  runWithPermanentToolFailureRecord,
+  type RunHasTool,
 } from "./permanent-tool-failures.ts";
 import { createModelToolResultContextMessages } from "./tool-result-context-messages.ts";
 import {
@@ -3197,28 +3195,17 @@ async function executeStartupSkill(input: {
   if (input.recoveryResult) await input.recoveryResult(toolCall);
 }
 
-/** What the run's tool catalog binds to an exact tool name. */
-function configuredToolBindings(input: {
-  agentId: string;
+/** Whether the run's tool catalog has its own tool of this exact name. */
+function configuredCatalogHasTool(input: {
   toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined;
   frameworkLocalTools?: Record<string, Tool>;
   context: ToolExecutionContext;
-}): RunToolBindings {
+}): RunHasTool {
   return (name) => {
     const config = input.toolsConfig;
-    const entry = typeof config === "object" && Object.hasOwn(config, name)
-      ? config[name]
-      : undefined;
-    if (entry === false) return undefined;
-    if (typeof entry === "object") return { agentId: input.agentId, implementation: entry };
-    const framework = input.frameworkLocalTools && Object.hasOwn(input.frameworkLocalTools, name)
-      ? input.frameworkLocalTools[name]
-      : undefined;
-    if (framework !== undefined) return { agentId: input.agentId, implementation: framework };
-    if (entry === true) return { registry: true };
-    return config === true && resolveConfiguredTool(config, name, input.context) !== null
-      ? { registry: true }
-      : undefined;
+    if (typeof config === "object" && Object.hasOwn(config, name)) return config[name] !== false;
+    if (input.frameworkLocalTools && Object.hasOwn(input.frameworkLocalTools, name)) return true;
+    return config === true && resolveConfiguredTool(config, name, input.context) !== null;
   };
 }
 
@@ -3265,8 +3252,8 @@ async function traceConfiguredToolExecution(input: {
         }),
       );
       // A tool that already failed for good in this run is not called again.
-      const bindings = configuredToolBindings(input);
-      const refusal = input.failures.refuse(input.toolName, input.args, bindings);
+      const hasTool = configuredCatalogHasTool(input);
+      const refusal = input.failures.refuse(input.toolName, input.args, hasTool);
       try {
         if (refusal !== undefined) throw refusal;
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
@@ -3279,21 +3266,19 @@ async function traceConfiguredToolExecution(input: {
         const result = await runWithRuntimeRemoteToolSources(
           inheritedRemoteToolSources,
           () =>
-            // Agent runs this tool starts in-process share the failure record.
-            runWithPermanentToolFailureRecord(input.failures, () =>
-              executeConfiguredTool(
-                input.toolName,
-                input.args,
-                input.toolsConfig,
-                input.context,
-                input.allowedRemoteToolNames,
-                input.remoteToolSources,
-                input.sourceIntegrationPolicy,
-                {
-                  strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-                  frameworkLocalTools: input.frameworkLocalTools,
-                },
-              )),
+            executeConfiguredTool(
+              input.toolName,
+              input.args,
+              input.toolsConfig,
+              input.context,
+              input.allowedRemoteToolNames,
+              input.remoteToolSources,
+              input.sourceIntegrationPolicy,
+              {
+                strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+                frameworkLocalTools: input.frameworkLocalTools,
+              },
+            ),
         );
         const resultError = getToolResultError(result);
         if (resultError !== undefined) {
@@ -3331,7 +3316,7 @@ async function traceConfiguredToolExecution(input: {
             errorType: telemetryErrorType(error),
           }),
         });
-        throw error === refusal ? error : input.failures.record(input.toolName, error, bindings);
+        throw error === refusal ? error : input.failures.record(input.toolName, error, hasTool);
       }
     },
     buildRuntimeToolTraceAttributes({
@@ -3497,8 +3482,7 @@ export type AgentRuntimeInternalOptions = {
   shouldEndTurn?: () => boolean;
   /**
    * The permanent tool failure record of the run this runtime executes part
-   * of, such as the steps of one fork. Absent: the record of the run whose
-   * tool call started this one, else a new record.
+   * of, such as the steps of one fork. Absent: a new record for the run.
    */
   permanentToolFailures?: PermanentToolFailureRecord;
 };
@@ -3657,14 +3641,6 @@ export class AgentRuntime {
     // skills, knowledge, delegates, MCP servers and the tool-result reader all
     // run through or expose callable tools.
     if (this.config.tools === false) closeAgentConfigToolSelector(this.config);
-    // The agent's own tools are keyed by the first agent that defines them.
-    if (typeof this.config.tools === "object") {
-      const tools = this.config.tools;
-      for (const name of ObjectKeys(tools)) {
-        const entry = tools[name];
-        if (typeof entry === "object" && entry !== null) registerToolBinding(entry, id, name);
-      }
-    }
 
     // Agents are stateless by default (see docs/guides/memory-and-streaming.md):
     // with no `memory` config, calls never share conversation history, so

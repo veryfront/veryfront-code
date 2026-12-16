@@ -65,10 +65,7 @@ import {
   snapshotTrustedSkillLoadResults,
 } from "../runtime/skill-policy-enforcement.ts";
 import { validateRuntimeSkillBootstrapResult } from "../runtime/skill-bootstrap.ts";
-import {
-  currentPermanentToolFailureRecord,
-  PermanentToolFailureRecord,
-} from "../runtime/permanent-tool-failures.ts";
+import { PermanentToolFailureRecord } from "../runtime/permanent-tool-failures.ts";
 
 const IntrinsicReadableStream = ReadableStream;
 
@@ -175,8 +172,8 @@ export type StartAgentRuntimeForkInput = {
   prepareStep?: ForkRuntimeStepPreparer;
   runStep?: AgentRuntimeForkStepRunner;
   /**
-   * @internal The run's permanent tool failure record. Absent: the record of the run
-   * whose tool call starts the fork, else a new record for the fork.
+   * @internal The fork's permanent tool failure record. Absent: a new record
+   * for the fork.
    */
   permanentToolFailures?: PermanentToolFailureRecord;
 };
@@ -742,8 +739,7 @@ export function startAgentRuntimeFork(input: StartAgentRuntimeForkInput): ForkRu
   >();
   const runStep = input.runStep ?? runAgentRuntimeForkStep;
   // Every step runs in a new runtime; they share the fork's failure record.
-  const permanentToolFailures = input.permanentToolFailures ??
-    currentPermanentToolFailureRecord() ?? new PermanentToolFailureRecord();
+  const permanentToolFailures = input.permanentToolFailures ?? new PermanentToolFailureRecord();
 
   return {
     fullStream: (async function* (): AsyncGenerator<ForkPart> {

@@ -200,39 +200,6 @@ describe("permanent tool failures", () => {
 
       assertEquals(invocations, 1);
     });
-
-    it(`${mode}: a child agent's permanent failure stops the parent too`, async () => {
-      let searches = 0;
-      let invocations = 0;
-      const childModel = alwaysSearches("generate");
-      const model = scriptedModel([
-        delegate("delegate-1", ["search_knowledge"]),
-        search("search-1"),
-        delegate("delegate-2", undefined),
-        { text: "I can't search the book right now." },
-      ] as never, { only: mode });
-      const runtime = createRuntime({
-        model,
-        failure: () => new PermanentToolError(SCHEMA_FAILURE),
-        onSearch: () => searches++,
-        onInvoke: async (args) => {
-          invocations++;
-          // An in-process child run, as a fork of the parent agent.
-          const child = createRuntime({
-            model: childModel,
-            failure: () => new PermanentToolError(SCHEMA_FAILURE),
-            onSearch: () => searches++,
-          });
-          const response = await child.generate(args.prompt);
-          return { text: response.text };
-        },
-      });
-
-      await run(runtime, mode);
-
-      assertEquals(invocations, 1, "the parent does not delegate again");
-      assertEquals(searches, 1, "neither the child nor the parent searches again");
-    });
   }
 
   it("stream: a resumed tool call records its permanent failure for the run", async () => {
@@ -296,14 +263,14 @@ describe("permanent tool failures", () => {
 });
 
 /**
- * Every path a run takes to a tool shares one failure record for the run, and
- * the record keeps a failure with the binding that failed, not its name.
+ * Every path one agent runtime takes to a tool shares the run's failure
+ * record, and the record belongs to that one runtime, not to a child it
+ * delegates to.
  */
 describe("permanent tool failure record across run paths", () => {
   const FAILURE = "Bounded hosted knowledge request failed (schema)";
   const searchInput = { query: "Father Mapple pulpit" };
   const inputSchema = defineSchema((v) => v.object({ query: v.string() }))();
-  const delegateSchema = defineSchema((v) => v.object({ prompt: v.string() }))();
 
   /** A search_knowledge binding that counts its executions. */
   function searchBinding(fails: boolean) {
@@ -322,12 +289,6 @@ describe("permanent tool failure record across run paths", () => {
   }
 
   const searchCall = (id: string) => ({ id, name: "search_knowledge", input: searchInput });
-  const delegateCall = (id: string) => ({
-    id,
-    name: "invoke_agent",
-    input: { prompt: "Search the book" },
-  });
-
   function runtime(
     id: string,
     tools: Record<string, Tool>,
@@ -344,33 +305,6 @@ describe("permanent tool failure record across run paths", () => {
     }, internalOptions);
   }
 
-  /** An invoke_agent tool that runs `child` in-process. */
-  const invokeChild = (child: () => AgentRuntime): Tool =>
-    tool({
-      id: "invoke_agent",
-      description: "Delegate to an agent",
-      inputSchema: delegateSchema,
-      execute: async ({ prompt }: { prompt: string }) => ({
-        text: (await child().generate(prompt)).text,
-      }),
-    }) as Tool;
-
-  /** A parent that delegates once, then searches with its own binding. */
-  async function parentAfterChild(
-    parentSearch: ReturnType<typeof searchBinding>,
-    child: () => AgentRuntime,
-  ): Promise<void> {
-    const model = scriptedModel([
-      { toolCalls: [delegateCall("delegate-1")] },
-      { toolCalls: [searchCall("search-1")] },
-      { text: "Done." },
-    ] as never, { only: "generate" });
-    await runtime("parent-agent", {
-      search_knowledge: parentSearch.binding,
-      invoke_agent: invokeChild(child),
-    }, model).generate("How does Father Mapple get into his pulpit?");
-  }
-
   const searchesForever = () =>
     scriptedModel([{ toolCalls: [searchCall("search")] }] as never, {
       only: "stream",
@@ -382,11 +316,6 @@ describe("permanent tool failure record across run paths", () => {
       await agent.stream([{ id: "u", role: "user", parts: [{ type: "text", text: "Find" }] }]),
     ).text();
 
-  const childSearches = () =>
-    scriptedModel([{ toolCalls: [searchCall("child-search")] }, { text: "Failed." }] as never, {
-      only: "generate",
-    });
-
   const cases: {
     path: string;
     /** Executions of each binding, by name. */
@@ -394,7 +323,7 @@ describe("permanent tool failure record across run paths", () => {
     run: () => Promise<Record<string, number>>;
   }[] = [
     {
-      path: "direct call: the run does not call the failed binding again",
+      path: "direct call: the run does not call the failed tool again",
       expected: { failing: 1 },
       run: async () => {
         const failing = searchBinding(true);
@@ -407,32 +336,7 @@ describe("permanent tool failure record across run paths", () => {
       },
     },
     {
-      path: "delegated child inheriting the binding: its failure stops the parent",
-      expected: { failing: 1 },
-      run: async () => {
-        const failing = searchBinding(true);
-        await parentAfterChild(
-          failing,
-          () => runtime("child-agent", { search_knowledge: failing.binding }, childSearches()),
-        );
-        return { failing: failing.counter.calls };
-      },
-    },
-    {
-      path: "child with its own same-named tool: its failure leaves the parent's binding alone",
-      expected: { child: 1, parent: 1 },
-      run: async () => {
-        const childOwn = searchBinding(true);
-        const parentOwn = searchBinding(false);
-        await parentAfterChild(
-          parentOwn,
-          () => runtime("child-agent", { search_knowledge: childOwn.binding }, childSearches()),
-        );
-        return { child: childOwn.counter.calls, parent: parentOwn.counter.calls };
-      },
-    },
-    {
-      path: "checkpoint resume: the resumed run refuses the failed binding",
+      path: "checkpoint resume: the resumed run refuses the failed tool",
       expected: { failing: 1 },
       run: async () => {
         const failing = searchBinding(true);
@@ -455,118 +359,7 @@ describe("permanent tool failure record across run paths", () => {
       },
     },
     {
-      path: "checkpoint resume after a child failed the inherited binding: the parent refuses it",
-      expected: { failing: 1 },
-      run: async () => {
-        const failing = searchBinding(true);
-        const child = () =>
-          runtime("child-agent", { search_knowledge: failing.binding }, childSearches());
-        let continuation: unknown;
-        await drain(runtime(
-          "parent-agent",
-          {
-            search_knowledge: failing.binding,
-            invoke_agent: invokeChild(child),
-          },
-          scriptedModel([
-            { toolCalls: [delegateCall("delegate-1")] },
-            { text: "The child could not search." },
-          ] as never, { only: "stream" }),
-          {
-            persistRecoveryBoundary: (boundary) => {
-              // The first boundary after the child failed the parent's tool.
-              if (
-                continuation === undefined && JSON.stringify(boundary.messages).includes("Failed.")
-              ) continuation = JSON.parse(JSON.stringify(boundary.runtimeContinuation));
-              return Promise.resolve();
-            },
-          },
-        ));
-        assertEquals(failing.counter.calls, 1, "the child called the tool");
-        assert(continuation !== undefined, "the parent saved a continuation");
-        const rebuilt: Tool = { ...failing.binding };
-        await drain(runtime(
-          "parent-agent",
-          {
-            search_knowledge: rebuilt,
-            invoke_agent: invokeChild(child),
-          },
-          searchesForever(),
-          { recoveryContinuation: continuation },
-        ));
-        return { failing: failing.counter.calls };
-      },
-    },
-    {
-      path: "resume, then a first-time child via agentAsTool: the child refuses the shared binding",
-      expected: { failing: 1, rebuilt: 0 },
-      run: async () => {
-        const failing = searchBinding(true);
-        const child = () =>
-          runtime("child-agent", { search_knowledge: failing.binding }, childSearches());
-        let continuation: unknown;
-        await drain(runtime(
-          "resumed-parent",
-          { search_knowledge: failing.binding, invoke_agent: invokeChild(child) },
-          scriptedModel([
-            { toolCalls: [delegateCall("delegate-1")] },
-            { text: "The child could not search." },
-          ] as never, { only: "stream" }),
-          {
-            persistRecoveryBoundary: (boundary) => {
-              if (
-                continuation === undefined && JSON.stringify(boundary.messages).includes("Failed.")
-              ) continuation = JSON.parse(JSON.stringify(boundary.runtimeContinuation));
-              return Promise.resolve();
-            },
-          },
-        ));
-        assert(continuation !== undefined, "the parent saved a continuation");
-
-        // A new process defines its tools and agents again, parent first.
-        const rebuilt = searchBinding(true);
-        const parentModel = scriptedModel([
-          { toolCalls: [{ id: "delegate-2", name: "delegate", input: { input: "Search" } }] },
-          { text: "Done." },
-        ] as never, { only: "stream" });
-        const childModel = scriptedModel([
-          { toolCalls: [searchCall("first-child-search")] },
-          { text: "Failed." },
-        ] as never);
-        // The child is defined only when the resumed parent first delegates to it.
-        const firstTimeChild = () =>
-          agent({
-            id: "first-time-child",
-            system: "Search the book.",
-            model: childModel.modelId,
-            skills: false,
-            maxSteps: 3,
-            tools: { search_knowledge: rebuilt.binding },
-            resolveModelTransport: () => ({ model: childModel }),
-          });
-        const delegate: Tool = tool({
-          id: "delegate",
-          description: "Search the book with a child agent",
-          inputSchema: defineSchema((v) => v.object({ input: v.string() }))(),
-          execute: (input: { input: string }, context: unknown) =>
-            agentAsTool(firstTimeChild(), "Search the book").execute(input, context as never),
-        }) as Tool;
-        const parent = runtime(
-          "resumed-parent",
-          {
-            search_knowledge: rebuilt.binding,
-            delegate,
-          },
-          parentModel,
-          { recoveryContinuation: continuation },
-        );
-        await drain(parent);
-        assertEquals(childModel.callCount > 0, true, "the child ran");
-        return { failing: failing.counter.calls, rebuilt: rebuilt.counter.calls };
-      },
-    },
-    {
-      path: "standalone fork: a later step refuses a binding an earlier step saw fail",
+      path: "standalone fork: a later step refuses a tool an earlier step saw fail",
       expected: { failing: 1, healthy: 1 },
       run: async () => {
         const failing = searchBinding(true);
@@ -621,4 +414,45 @@ describe("permanent tool failure record across run paths", () => {
       assertEquals(await run(), expected);
     });
   }
+
+  it("a child's permanent failure reaches the parent as the child's result, not as shared state", async () => {
+    const childSearch = searchBinding(true);
+    const parentSearch = searchBinding(false);
+    const childModel = scriptedModel([
+      { toolCalls: [searchCall("child-search-1")] },
+      { toolCalls: [searchCall("child-search-2")] },
+      { text: "search_knowledge failed: I can't search the book right now." },
+    ] as never);
+    const child = agent({
+      id: "search-child",
+      system: "Search the book.",
+      model: childModel.modelId,
+      skills: false,
+      maxSteps: 4,
+      tools: { search_knowledge: childSearch.binding },
+      resolveModelTransport: () => ({ model: childModel }),
+    });
+    const parentModel = scriptedModel([
+      { toolCalls: [{ id: "delegate-1", name: "delegate", input: { input: "Search" } }] },
+      { toolCalls: [searchCall("parent-search")] },
+      { text: "He climbs a rope ladder." },
+    ] as never, { only: "generate" });
+    await runtime("search-parent", {
+      search_knowledge: parentSearch.binding,
+      delegate: agentAsTool(child, "Search the book with a child agent"),
+    }, parentModel).generate("How does Father Mapple get into his pulpit?");
+
+    assertEquals(childSearch.counter.calls, 1, "the child does not retry its failed tool");
+    assert(
+      JSON.stringify(childModel.calls.at(-1)?.prompt).includes(
+        "Tell the user that search_knowledge failed",
+      ),
+      "the child is told to report the failure",
+    );
+    assert(
+      JSON.stringify(parentModel.calls[1]?.prompt).includes("I can't search the book right now"),
+      "the parent sees the child's failure in the delegated result",
+    );
+    assertEquals(parentSearch.counter.calls, 1, "the parent's own tool is not refused");
+  });
 });

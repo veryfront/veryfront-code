@@ -1,46 +1,31 @@
-import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
-import { defineSchema } from "#veryfront/schemas";
-import { type Tool, tool } from "#veryfront/tool";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isPermanentToolError, PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import {
   PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
-  type RunToolBindings,
-  runWithPermanentToolFailureRecord,
+  type RunHasTool,
 } from "./permanent-tool-failures.ts";
 
 const SCHEMA_FAILURE = "Bounded hosted knowledge request failed (schema)";
 
-// A run whose catalog binds neither name itself (a platform tool).
-const noOwnTools: RunToolBindings = () => undefined;
+// A run whose catalog has neither name as its own tool (a platform tool).
+const noOwnTools: RunHasTool = () => false;
 
-/** A catalog that binds exactly `names`, each to its own implementation. */
-function ownTools(agentId: string, ...names: string[]): RunToolBindings {
-  const bound = new Map(names.map((name) => [name, {
-    agentId,
-    implementation: tool({
-      id: name,
-      description: name,
-      inputSchema: defineSchema((v) => v.object({}))(),
-      execute: () => ({}),
-    }) as Tool,
-  }]));
-  return (name) => bound.get(name);
-}
+/** A catalog that has exactly `names` as its own tools. */
+const ownTools = (...names: string[]): RunHasTool => (name) => names.includes(name);
 
-function failRun(run: PermanentToolFailureRecord, toolName: string, bindings = noOwnTools): void {
-  run.record(toolName, new PermanentToolError(SCHEMA_FAILURE), bindings);
+function failRun(run: PermanentToolFailureRecord, toolName: string, hasTool = noOwnTools): void {
+  run.record(toolName, new PermanentToolError(SCHEMA_FAILURE), hasTool);
 }
 
 function refuse(
   run: PermanentToolFailureRecord,
   toolName: string,
   args: Record<string, unknown>,
-  bindings = noOwnTools,
+  hasTool = noOwnTools,
 ): PermanentToolError | undefined {
-  return run.refuse(toolName, args, bindings);
+  return run.refuse(toolName, args, hasTool);
 }
 
 describe("permanent tool failure record", () => {
@@ -114,21 +99,17 @@ describe("permanent tool failure record", () => {
     assertEquals(refuse(run, "web_search", {}), undefined);
   });
 
-  it("shares the record with runs started during a tool call", () => {
-    const parent = permanentToolFailureRecordFor([]);
-    const child = runWithPermanentToolFailureRecord(
-      parent,
-      () => permanentToolFailureRecordFor([]),
-    );
-    failRun(child, "search_knowledge");
+  it("keeps one record per run", () => {
+    const run: unknown[] = [];
+    failRun(permanentToolFailureRecordFor(run), "search_knowledge");
 
-    assert(refuse(parent, "search_knowledge", {}));
+    assert(refuse(permanentToolFailureRecordFor(run), "search_knowledge", {}));
     assertEquals(refuse(permanentToolFailureRecordFor([]), "search_knowledge", {}), undefined);
   });
 
   it("keeps an authored tool apart from the framework tool with the same bare name", () => {
     // The agent has an authored search_knowledge and the framework's canonical one.
-    const both = ownTools("agent", "search_knowledge", "veryfront__search_knowledge");
+    const both = ownTools("search_knowledge", "veryfront__search_knowledge");
     const run = new PermanentToolFailureRecord();
     failRun(run, "veryfront__search_knowledge", both);
 
@@ -144,7 +125,7 @@ describe("permanent tool failure record", () => {
   });
 
   it("resolves a bare name to the run's only canonical tool", () => {
-    const canonicalOnly = ownTools("agent", "veryfront__search_knowledge");
+    const canonicalOnly = ownTools("veryfront__search_knowledge");
     const run = new PermanentToolFailureRecord();
     failRun(run, "veryfront__search_knowledge", canonicalOnly);
 
@@ -152,23 +133,12 @@ describe("permanent tool failure record", () => {
     assert(refuse(run, "invoke_agent", { tools: ["search_knowledge"] }, canonicalOnly));
   });
 
-  it("keeps another agent's binding of the same name apart", () => {
-    const run = new PermanentToolFailureRecord();
-    failRun(run, "search_knowledge", ownTools("child", "search_knowledge"));
-
-    const parent = ownTools("parent", "search_knowledge");
-    assertEquals(refuse(run, "search_knowledge", {}, parent), undefined);
-    assertEquals(refuse(run, "invoke_agent", { prompt: "x" }, parent), undefined);
-  });
-
   it("carries the record into a run resumed from a checkpoint", () => {
     const paused = new PermanentToolFailureRecord();
     assertEquals(paused.export(), undefined);
-    const authored = ownTools("agent", "search_knowledge");
     failRun(paused, "veryfront__search_knowledge");
-    failRun(paused, "search_knowledge", authored);
 
-    // The checkpoint is JSON, and the resumed run binds new implementations.
+    // The checkpoint is JSON: the resumed run gets a new record.
     const saved = JSON.parse(JSON.stringify(paused.export()));
     const resumed = new PermanentToolFailureRecord();
     resumed.restore(saved);
@@ -176,7 +146,7 @@ describe("permanent tool failure record", () => {
     const refusal = refuse(resumed, "veryfront__search_knowledge", {});
     assert(isPermanentToolError(refusal));
     assert(refusal.message.includes(SCHEMA_FAILURE), refusal.message);
-    assert(refuse(resumed, "search_knowledge", {}, ownTools("agent", "search_knowledge")));
+    assert(refuse(resumed, "search_knowledge", {}));
     assert(refuse(resumed, "invoke_agent", { prompt: "x" }));
   });
 });
