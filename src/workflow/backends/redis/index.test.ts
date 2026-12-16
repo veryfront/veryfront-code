@@ -49,6 +49,7 @@ import {
   cloneOwnedCheckpointForPersistence,
 } from "../checkpoint-retention.ts";
 import {
+  MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES,
   MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES,
   MAX_WORKFLOW_PENDING_APPROVAL_ENTRIES,
 } from "../../limits.ts";
@@ -64,6 +65,19 @@ const UNRESTRICTED_SOURCE_INTEGRATION_POLICY = normalizeSourceIntegrationPolicy(
 const jsonRawSupport = JSON as typeof JSON & {
   rawJSON(source: string): unknown;
 };
+
+/** Mirror of the Lua byte trim: drop the oldest entries, always keep the newest. */
+function trimListToNewestBytes(list: string[], maxBytes: number): void {
+  const encoder = new TextEncoder();
+  let total = 0;
+  for (let index = list.length - 1; index >= 0; index--) {
+    total += encoder.encode(list[index]!).byteLength;
+    if (total > maxBytes && index < list.length - 1) {
+      list.splice(0, index + 1);
+      return;
+    }
+  }
+}
 
 class MockRedisAdapter implements RedisAdapter {
   store = new Map<string, string>();
@@ -851,6 +865,7 @@ class MockRedisAdapter implements RedisAdapter {
       list.push(args[0]!);
       const maxEntries = Number(args[1]);
       if (list.length > maxEntries) list.splice(0, list.length - maxEntries);
+      trimListToNewestBytes(list, Number(args[3]));
       this.advanceRunRetentionRevision(keys[1]!, keys[2]!, keys[3]!, args[2]!);
       return Promise.resolve(list.length);
     }
@@ -902,6 +917,8 @@ class MockRedisAdapter implements RedisAdapter {
       if (Number.isSafeInteger(maxEntries) && maxEntries > 0 && list.length > maxEntries) {
         list.splice(0, list.length - maxEntries);
       }
+      const maxBytes = args[expectedCount + 6];
+      if (maxBytes) trimListToNewestBytes(list, Number(maxBytes));
       this.advanceRunRetentionRevision(
         keys[1]!,
         keys[2]!,
@@ -6903,6 +6920,36 @@ describe("RedisBackend", () => {
 
       const all = await backend.getCheckpoints("run-cp2");
       assertEquals(all.length, 2);
+    });
+
+    it("passes the checkpoint byte bound to both append scripts", async () => {
+      await backend.createRun(createTestRun("run-cp-bytes", {
+        status: "running",
+        workerId: "worker-current",
+      }));
+      const transcript = "x".repeat(MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES / 4);
+      for (let index = 0; index < 10; index++) {
+        const checkpoint = {
+          id: `cp-${index}`,
+          nodeId: `step-${index}`,
+          timestamp: new Date(index),
+          context: { input: {}, transcript },
+          nodeStates: {},
+        };
+        if (index % 2 === 0) await backend.saveCheckpoint("run-cp-bytes", checkpoint);
+        else {
+          await backend.saveCheckpointIfStatusAndWorker(
+            "run-cp-bytes",
+            "run-cp-bytes",
+            ["running"],
+            "worker-current",
+            checkpoint,
+          );
+        }
+      }
+
+      const ids = (await backend.getCheckpoints("run-cp-bytes")).map(({ id }) => id);
+      assertEquals(ids, ["cp-7", "cp-8", "cp-9"]);
     });
 
     it("bounds unconditional checkpoint history at the shared limit", async () => {

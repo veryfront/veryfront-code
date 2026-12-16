@@ -50,6 +50,16 @@ export const MAX_WORKFLOW_DEFINITION_STATIC_BYTES = 16 * 1024 * 1024;
 export const MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES = 1_000;
 
 /**
+ * Maximum serialized bytes of one run's checkpoint list in the Redis store.
+ * Every checkpoint carries the whole context, so a long run reached 19.5 MiB
+ * under the entry bound alone, and a few such runs can fill a noeviction
+ * Valkey. Resume reads only the newest entry, so the append drops the oldest
+ * entries past this bound and always keeps the newest, even when it alone is
+ * larger.
+ */
+export const MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES = 1024 * 1024;
+
+/**
  * Maximum per-run approval records retained. The per-run approval list is
  * append-only: decisions rewrite records in place, so decided approvals stay
  * in the list and dominate its growth. Once this bound is reached, built-in
