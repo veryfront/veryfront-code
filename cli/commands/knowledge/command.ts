@@ -1062,7 +1062,7 @@ export async function ingestResolvedSources(
       // A new source is named after its file, so every run of that source contends for the
       // same readable path; a path held by another source gets a numeric suffix.
       const newSourcePath = findSource && !currentSource
-        ? `${rootPath}/${await commandHelpers.buildCustomKnowledgeSlug(source)}.md`
+        ? `${rootPath}/${await commandHelpers.buildKnowledgeSourceFileSlug(source)}.md`
         : undefined;
       if (
         currentSource &&
@@ -1092,6 +1092,7 @@ export async function ingestResolvedSources(
             customSource: canonicalRoot ? undefined : source,
             listSuffixPaths: deps.listRemoteKnowledgeSuffixPaths,
             absenceConflicts,
+            createOnly: newSourcePath !== undefined,
             readRemoteFile: deps.readRemoteKnowledgeFile,
           })
           : { remotePath: derivedRemotePath };
