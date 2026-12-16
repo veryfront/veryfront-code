@@ -65,7 +65,7 @@ export function createProxyErrorResponse(error: ProxyError, request?: Request): 
   }
 
   if (error.slug === "release-not-found" || error.slug === "project-not-found") {
-    return new Response(ErrorPages.notFound(), {
+    return new Response(ErrorPages.notFound(undefined, { branded: true }), {
       status: 404,
       headers: createNonCacheableHeaders("text/html; charset=utf-8"),
     });

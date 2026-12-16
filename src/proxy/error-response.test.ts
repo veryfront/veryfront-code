@@ -45,6 +45,9 @@ describe("createProxyErrorResponse", () => {
     const body = await response.text();
     assertStringIncludes(body, "<title>404 Not Found");
     assertStringIncludes(body, "The page you requested could not be found.");
+    assertStringIncludes(body, 'class="logomark"');
+    assertStringIncludes(body, '<html lang="en" class="light">');
+    assertEquals(body.includes("<a "), false, "the 404 page offers no link");
     assertEquals(
       body.includes("Preview project not found"),
       false,
@@ -66,6 +69,9 @@ describe("createProxyErrorResponse", () => {
     const body = await response.text();
     assertStringIncludes(body, "<title>404 Not Found");
     assertStringIncludes(body, "The page you requested could not be found.");
+    assertStringIncludes(body, 'class="logomark"');
+    assertStringIncludes(body, '<html lang="en" class="light">');
+    assertEquals(body.includes("<a "), false, "the 404 page offers no link");
     assertEquals(
       body.includes("Release not found for project"),
       false,

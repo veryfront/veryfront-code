@@ -208,13 +208,14 @@ function generateMinimalErrorHtml(
 }
 
 export const ErrorPages = {
-  notFound(pathname?: string): string {
+  notFound(pathname?: string, options: { branded?: boolean } = {}): string {
     return generateErrorHtml({
       statusCode: 404,
       title: "Not Found",
       message: pathname
         ? `The page "${pathname}" could not be found.`
         : "The page you requested could not be found.",
+      branded: options.branded,
     });
   },
 
