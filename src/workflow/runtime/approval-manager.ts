@@ -32,25 +32,114 @@ import {
 
 const logger = baseLogger.component("approval-manager");
 
-const approvalDataMismatches = new WeakSet<object>();
+/**
+ * One refused field of an approval answer (veryfront-issue-inbox#5601): where it is, as path
+ * segments (`[]` for the answer as a whole), and the validator's message for it.
+ */
+export interface ApprovalAnswerError {
+  path: (string | number)[];
+  message: string;
+}
+
+/** At most this many field errors travel with a refused approval answer. */
+export const MAX_APPROVAL_ANSWER_ERRORS = 20;
+const MAX_APPROVAL_ANSWER_ERROR_MESSAGE_LENGTH = 200;
+const MAX_APPROVAL_ANSWER_ERROR_PATH_DEPTH = 32;
+
+const approvalDataMismatches = new WeakMap<object, ApprovalAnswerError[]>();
 
 /**
  * The error a decision gets when its `data` does not match the wait node's
  * `responseSchema`. Nothing was applied: the approval stays open for another
- * answer (veryfront-issue-inbox#5586).
+ * answer (veryfront-issue-inbox#5586). `errors` names each refused field (#5601).
  */
-export function createApprovalDataMismatch(approvalId: string, reason: string): Error {
+export function createApprovalDataMismatch(
+  approvalId: string,
+  reason: string,
+  errors: ApprovalAnswerError[] = [],
+): Error {
   const error = INVALID_ARGUMENT.create({
     detail:
       `Approval "${approvalId}" data does not match the wait node's responseSchema: ${reason}`,
   });
-  approvalDataMismatches.add(error);
+  approvalDataMismatches.set(error, errors);
   return error;
 }
 
 /** Whether `error` refused a decision's data, leaving the approval open. */
 export function isApprovalDataMismatch(error: unknown): boolean {
   return typeof error === "object" && error !== null && approvalDataMismatches.has(error);
+}
+
+/** The refused fields of an approval data mismatch; `[]` for any other error. */
+export function readApprovalDataMismatchErrors(error: unknown): ApprovalAnswerError[] {
+  if (typeof error !== "object" || error === null) return [];
+  return approvalDataMismatches.get(error) ?? [];
+}
+
+/**
+ * The field errors a validator failure reports, bounded: zod issues (`issues[].path`, segments)
+ * and JSON Schema errors (`errors[].instancePath`, a JSON Pointer whose segments stay strings).
+ * A failure that names no field gives `[]`; the caller still has its message.
+ */
+export function toApprovalAnswerErrors(failure: unknown): ApprovalAnswerError[] {
+  if (typeof failure !== "object" || failure === null) return [];
+  const { issues, errors } = failure as { issues?: unknown; errors?: unknown };
+  const entries = Array.isArray(issues) ? issues : Array.isArray(errors) ? errors : [];
+  const result: ApprovalAnswerError[] = [];
+  for (const entry of entries) {
+    if (result.length === MAX_APPROVAL_ANSWER_ERRORS) break;
+    const error = toApprovalAnswerError(entry);
+    if (error) result.push(error);
+  }
+  return result;
+}
+
+function toApprovalAnswerError(entry: unknown): ApprovalAnswerError | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  const { path, instancePath, keyword, params, message } = entry as {
+    path?: unknown;
+    instancePath?: unknown;
+    keyword?: unknown;
+    params?: { missingProperty?: unknown };
+    message?: unknown;
+  };
+  if (typeof message !== "string" || message === "") return undefined;
+  let segments: (string | number)[];
+  if (Array.isArray(path)) {
+    if (!path.every((segment) => typeof segment === "string" || typeof segment === "number")) {
+      return undefined;
+    }
+    segments = path as (string | number)[];
+  } else if (typeof instancePath === "string") {
+    segments = fromJsonPointer(instancePath);
+    // A JSON Schema `required` error sits on the parent; the missing key is the field it is about.
+    if (keyword === "required" && typeof params?.missingProperty === "string") {
+      segments.push(params.missingProperty);
+    }
+  } else {
+    return undefined;
+  }
+  return {
+    path: segments.slice(0, MAX_APPROVAL_ANSWER_ERROR_PATH_DEPTH).map((segment) =>
+      typeof segment === "string" ? truncate(segment) : segment
+    ),
+    message: truncate(message),
+  };
+}
+
+function fromJsonPointer(pointer: string): string[] {
+  if (pointer === "") return [];
+  return pointer.slice(1).split("/").map((segment) =>
+    segment.replaceAll("~1", "/").replaceAll("~0", "~")
+  );
+}
+
+/** `text` cut to the message bound, never between the two halves of one character. */
+function truncate(text: string): string {
+  if (text.length <= MAX_APPROVAL_ANSWER_ERROR_MESSAGE_LENGTH) return text;
+  const cut = text.slice(0, MAX_APPROVAL_ANSWER_ERROR_MESSAGE_LENGTH);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 /** Default interval for checking expired approvals */
@@ -589,6 +678,7 @@ export class ApprovalManager {
       throw createApprovalDataMismatch(
         approval.id,
         error instanceof Error ? error.message : String(error),
+        toApprovalAnswerErrors(error),
       );
     }
   }

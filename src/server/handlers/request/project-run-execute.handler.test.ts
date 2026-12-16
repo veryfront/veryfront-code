@@ -10156,7 +10156,9 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       if ((data as { amount?: unknown } | undefined)?.amount === "lots") {
         calls.push(["approve-refused"]);
         return Promise.reject(
-          createApprovalDataMismatch(approvalId, "amount: Expected number, received string"),
+          createApprovalDataMismatch(approvalId, "amount: Expected number, received string", [
+            { path: ["amount"], message: "Expected number, received string" },
+          ]),
         );
       }
       return approve(runId, approvalId, approver, comment, data);
@@ -10229,6 +10231,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             node_id: "manager-review",
             reason: 'Approval "apr_1" data does not match the wait node\'s responseSchema: ' +
               "amount: Expected number, received string",
+            // veryfront-issue-inbox#5601: each refused field with its path, for the form to show in place.
+            errors: [{ path: ["amount"], message: "Expected number, received string" }],
           },
         }],
       );

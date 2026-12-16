@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   ApprovalManager,
   isApprovalDataMismatch,
+  MAX_APPROVAL_ANSWER_ERRORS,
+  readApprovalDataMismatchErrors,
   reconcileApprovalDecisionClaimsBeforeRetry,
+  toApprovalAnswerErrors,
 } from "./approval-manager.ts";
 import { MemoryBackend } from "../backends/memory.ts";
 import type { PersistedPendingApproval } from "../backends/types.ts";
@@ -1196,6 +1199,12 @@ describe("ApprovalManager", () => {
       // veryfront-issue-inbox#5586: a caller can tell a bad answer from a failed decision.
       assertEquals(isApprovalDataMismatch(error), true);
       assertEquals(isApprovalDataMismatch(new Error("other")), false);
+      // veryfront-issue-inbox#5601: each refused field names its own path, so a form can show it in place.
+      assertEquals(readApprovalDataMismatchErrors(error), [
+        { path: ["correctedName"], message: "Invalid input: expected string, received number" },
+        { path: ["confirmed"], message: "Invalid input: expected boolean, received undefined" },
+      ]);
+      assertEquals(readApprovalDataMismatchErrors(new Error("other")), []);
 
       const pending = await backend.getPendingApprovals(runId);
       assertEquals(pending.length, 1);
@@ -1209,6 +1218,52 @@ describe("ApprovalManager", () => {
       const stillPending = (await backend.getPendingApprovals(runId))
         .filter((approval) => approval.status === "pending");
       assertEquals(stillPending, []);
+    });
+
+    // veryfront-issue-inbox#5601: zod issues and JSON Schema (ajv) errors both become path segments.
+    it("reads bounded per-field errors from zod issues and JSON Schema errors", () => {
+      assertEquals(
+        toApprovalAnswerErrors({
+          issues: [
+            { path: ["items", 0, "sku"], message: "Required" },
+            { path: [], message: "Unrecognized key(s) in object: 'extra'" },
+            { path: ["skipped"], message: 42 },
+          ],
+        }),
+        [
+          { path: ["items", 0, "sku"], message: "Required" },
+          { path: [], message: "Unrecognized key(s) in object: 'extra'" },
+        ],
+      );
+      assertEquals(
+        toApprovalAnswerErrors({
+          errors: [
+            { instancePath: "/a~1b/0", message: "must be number" },
+            {
+              instancePath: "",
+              keyword: "required",
+              params: { missingProperty: "amount" },
+              message: "must have required property 'amount'",
+            },
+          ],
+        }),
+        [
+          { path: ["a/b", "0"], message: "must be number" },
+          { path: ["amount"], message: "must have required property 'amount'" },
+        ],
+      );
+
+      const many = toApprovalAnswerErrors({
+        issues: Array.from({ length: 50 }, (_, index) => ({
+          path: [`field${index}`],
+          message: "x".repeat(1_000),
+        })),
+      });
+      assertEquals(many.length, MAX_APPROVAL_ANSWER_ERRORS);
+      assertEquals(many[0]!.message.length <= 200, true);
+
+      assertEquals(toApprovalAnswerErrors(new Error("no issues")), []);
+      assertEquals(toApprovalAnswerErrors(undefined), []);
     });
 
     it("rejects omitted structured approval data when the response schema requires it", async () => {

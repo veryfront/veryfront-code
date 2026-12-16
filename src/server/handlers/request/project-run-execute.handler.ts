@@ -220,7 +220,11 @@ import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfr
 import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
-import { isApprovalDataMismatch } from "#veryfront/workflow/runtime/approval-manager.ts";
+import {
+  type ApprovalAnswerError,
+  isApprovalDataMismatch,
+  readApprovalDataMismatchErrors,
+} from "#veryfront/workflow/runtime/approval-manager.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
@@ -2054,17 +2058,26 @@ async function applyResumeSignal(
     if (!isApprovalDataMismatch(error)) throw error;
     // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
     // approval stays open and the run reports the same wait for the approver to answer again.
-    await recordRefusedApprovalAnswer(runId, resume.node_id, (error as Error).message);
+    await recordRefusedApprovalAnswer(
+      runId,
+      resume.node_id,
+      (error as Error).message,
+      readApprovalDataMismatchErrors(error),
+    );
     return { released: false };
   }
   return { released: true };
 }
 
-/** Put a refused approval answer on the run with its reason. Evidence, not control: a lost write is logged. */
+/**
+ * Put a refused approval answer on the run with its reason and, when the validator named them, its
+ * refused fields with their paths (veryfront-issue-inbox#5601). Evidence, not control: a lost write is logged.
+ */
 async function recordRefusedApprovalAnswer(
   runId: string,
   nodeId: string,
   reason: string,
+  errors: ApprovalAnswerError[],
 ): Promise<void> {
   serverLogger.warn("[project-run-execute] Approval answer refused; the approval stays open", {
     runId,
@@ -2079,7 +2092,7 @@ async function recordRefusedApprovalAnswer(
       type: "RUNTIME_EVENT_RECORDED",
       runtime: "veryfront",
       kind: "workflow_approval_answer_refused",
-      value: { node_id: nodeId, reason },
+      value: { node_id: nodeId, reason, ...(errors.length > 0 ? { errors } : {}) },
     });
   } catch (error) {
     serverLogger.warn("[project-run-execute] Refused approval answer was not recorded", {
