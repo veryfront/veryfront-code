@@ -561,6 +561,24 @@ testSuite("ProjectWorker", () => {
     );
   });
 
+  it("refuses to run a custom worker script in a runner process", () => {
+    const worker = new ProjectWorker({
+      projectId: "custom-script-runner",
+      permissions: TEST_PERMISSIONS,
+      requestTimeoutMs: 5_000,
+      allowInternalEgress: false,
+      workerScriptUrl: TEST_WORKER_SCRIPT_URL,
+      runner: "process",
+    });
+
+    assertThrows(
+      () => worker.start(),
+      Error,
+      "Custom project worker scripts cannot run in a runner process",
+    );
+    assertEquals(worker.status, "idle");
+  });
+
   it("rejects invalid request timeouts before starting a worker", () => {
     for (
       const requestTimeoutMs of [

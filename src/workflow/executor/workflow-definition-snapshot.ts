@@ -1,4 +1,6 @@
 import { INVALID_ARGUMENT } from "#veryfront/errors";
+import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import { schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 import type { ScheduleIntegrationRequirementConfig } from "#veryfront/schedule/types.ts";
 import { captureScheduleIntegrationRequirementsConfig } from "#veryfront/schedule/validation.ts";
@@ -25,6 +27,8 @@ import {
 import { INTERNAL_DELAY_EVENT_NAME, INTERNAL_WAIT_KIND_FIELD } from "../timed-wait-state.ts";
 
 const arrayIsArray = Array.isArray;
+/** Field names the Approval card uses for the decision itself. */
+const APPROVAL_DECISION_FIELD_NAMES = ["decision", "comment"] as const;
 const arrayIterator = Array.prototype[Symbol.iterator];
 const dateGetTime = Date.prototype.getTime;
 const MapConstructor = Map;
@@ -1049,6 +1053,23 @@ function captureNodeConfig(
           typeof (responseSchema as { parse?: unknown }).parse !== "function")
       ) {
         fail(`${label} responseSchema must be a schema`);
+      }
+      if (responseSchema === undefined) return;
+      // The Approval card asks the decision as `decision` and `comment` beside one field per
+      // property of the answer (veryfront-issue-inbox#5586), so the answer cannot take either name.
+      // A schema the converter cannot express is still registered; the pause reports it as withheld.
+      let properties: Record<string, unknown> | undefined;
+      try {
+        properties = schemaToInputJsonSchema(responseSchema as Schema<unknown>)?.properties;
+      } catch {
+        return;
+      }
+      for (const name of APPROVAL_DECISION_FIELD_NAMES) {
+        if (properties && Object.hasOwn(properties, name)) {
+          fail(
+            `${label} responseSchema cannot name a property "${name}": the approval asks its decision under that name`,
+          );
+        }
       }
     };
     assertResponseSchema();

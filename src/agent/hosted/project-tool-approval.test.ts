@@ -465,3 +465,42 @@ it("project approval asks again when a wrapper's inner gate names other approver
   }
   await assertRejects(() => call.gate(request), TypeError, "has ended");
 });
+
+it("project approval asks the host gate with the host call's stream, so the host announces the request", async () => {
+  const f = fixture();
+  const hostEvents: ToolExecutionDataEvent[] = [];
+  const hostPublisher = (event: ToolExecutionDataEvent) => {
+    hostEvents.push(event);
+  };
+  const call = f.receiver.forCall("project-transfer", {
+    toolCallId: "call-1",
+    publishDataEvent: async (event) => {
+      await handleProjectToolApproval(event, {
+        toolName: "project-transfer",
+        toolCallId: "call-1",
+        publishDataEvent: hostPublisher,
+        channel: {
+          request: async (operation, value, options) => {
+            const context = {
+              ...operationContext(),
+              ...(options?.signal ? { signal: options.signal } : {}),
+            };
+            if (operation === PROJECT_TOOL_APPROVAL_REQUEST) return await f.read(value, context);
+            return await f.reply(value);
+          },
+        },
+        gate: async (input) => {
+          assertEquals(input.publishDataEvent, hostPublisher);
+          await input.publishDataEvent?.({ type: "host-announced" });
+          return approved;
+        },
+      });
+    },
+  });
+  try {
+    assertEquals(await call.gate(request), approved);
+    assertEquals(hostEvents, [{ type: "host-announced" }]);
+  } finally {
+    call.close();
+  }
+});

@@ -419,6 +419,25 @@ describe("repository hardening", () => {
           continue;
         }
 
+        if (path === ".github/workflows/cicd.yml" && jobName === "ci-fork-pull-request") {
+          // The one job that starts on a fork pull request. A skipped matrix
+          // reports under its unexpanded name, so this job posts the required
+          // `ci (<check>)` contexts there. It must never touch repository code.
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}",
+          );
+          assert(/\n {4}permissions: \{\}\n/.test(block), "expected no token permissions");
+          assertEquals(block.includes("uses:"), false, "expected no checkout and no action");
+          assertEquals(block.includes("secrets."), false, "expected no secret");
+          assertEquals(block.match(/^ {8}run:/gm)?.length, 1, "expected a single run step");
+          assert(
+            /\n {8}run: echo "::notice::\$CHECK [^"$`\\]*"\n/.test(`${block}\n`),
+            "expected the only step to print a fixed notice",
+          );
+          continue;
+        }
+
         if (path === ".github/workflows/cicd.yml" && jobName.startsWith("cancel-after-")) {
           assertEquals(jobIf.trim(), "if: ${{ failure() && github.event_name == 'merge_group' }}");
           assertEquals(block.includes("actions/checkout@"), false);

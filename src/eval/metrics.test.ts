@@ -419,7 +419,7 @@ describe("eval/metrics", () => {
       score: 0.95,
       pass: true,
       explanation: "The answer names Paris.",
-      label: "LLM as a judge passed",
+      label: "LLM as a judge",
     });
 
     const belowThreshold = metrics.judge.rubric({

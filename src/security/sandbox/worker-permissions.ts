@@ -45,6 +45,11 @@ const _isCompiledBinary = (() => {
   }
 })();
 
+/** Whether the host runs as a compiled binary rather than from source. */
+export function isCompiledBinaryRuntime(): boolean {
+  return _isCompiledBinary;
+}
+
 function normalizeReadPaths(paths: Array<string | undefined>): string[] {
   const unique = new Set<string>();
   for (const path of paths) {

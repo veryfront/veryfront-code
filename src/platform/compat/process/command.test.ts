@@ -649,6 +649,57 @@ describe("runCommand", () => {
     assertEquals(result.stdout?.length, 60_000);
   });
 
+  it("reads the output an exited command left in its pipes before releasing the capture", async () => {
+    if (getOsType() === "windows" || !isDeno) return;
+
+    // An exited command's capture is released after two checks, 100ms apart,
+    // saw nothing arrive. This test makes both checks run before the event
+    // loop has read the pipes once, which is what a thread held up by
+    // synchronous spawns does under load. Each step below holds the thread
+    // without letting the loop poll for I/O:
+    //
+    // 1. The command writes and exits while the thread is held.
+    // 2. Immediates keep the loop turning without an I/O poll. The exit is
+    //    observed and the release checks start, with the output still unread.
+    // 3. A timer queued behind the release check holds the thread for longer
+    //    than the check interval, so the second check is due in the same
+    //    timer phase as the first, ahead of that iteration's reads.
+    //
+    // If a step does not land (the command is slow to exit, say), the capture
+    // ends at end-of-file as usual and the test still passes.
+    const holdThread = (ms: number) =>
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const immediate = () => new Promise<void>((resolve) => setImmediate(() => resolve()));
+
+    const pending = runCommand("sh", { args: ["-c", "echo captured"], capture: true });
+    holdThread(400);
+
+    let holds = 3;
+    let holder: ReturnType<typeof setInterval> | undefined;
+    try {
+      for (let turn = 0; turn < 10; turn++) {
+        await immediate();
+        // Same interval as the release check, armed after it: the two share
+        // a timer list, and the holder runs right after each check.
+        if (turn === 3) {
+          holder = setInterval(() => {
+            holdThread(130);
+            holds -= 1;
+            if (holds === 0) clearInterval(holder);
+          }, 100);
+        }
+        holdThread(40);
+      }
+
+      const result = await pending;
+
+      assertEquals(result.code, 0, result.stderr);
+      assertEquals(result.stdout, "captured\n");
+    } finally {
+      clearInterval(holder);
+    }
+  });
+
   it("bounds return latency when a detached POSIX descendant retains capture pipes", async () => {
     if (getOsType() === "windows") return;
 

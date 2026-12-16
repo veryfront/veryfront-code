@@ -133,6 +133,19 @@ const GIT_REPOSITORY_ENV_KEYS: readonly string[] = Object.freeze([
   "GIT_WORK_TREE",
 ]);
 
+// Test hygiene: tests run against loopback servers with no outside proxy. The
+// egress guard refuses requests that a matching NO_PROXY would send around its
+// proxy, so an inherited NO_PROXY=localhost fails its tests; dropping NO_PROXY
+// alone would then send loopback traffic to an inherited HTTP(S)_PROXY.
+// Tradeoff: the test process cannot download modules through a proxy, so in a
+// proxy-only shell cache dependencies first (`deno install`).
+const PROXY_ENV_KEYS: readonly string[] = Object.freeze([
+  "ALL_PROXY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+]);
+
 export function buildTestProcessEnv(
   parentEnv: Readonly<Record<string, string>>,
   overrides: Readonly<Record<string, string>> = {},
@@ -143,6 +156,7 @@ export function buildTestProcessEnv(
   const scrubbed = new Set<string>([
     ...PROVIDER_ENV_KEYS,
     ...GIT_REPOSITORY_ENV_KEYS,
+    ...PROXY_ENV_KEYS,
   ]);
   for (const key of Object.keys(env)) {
     const normalizedKey = key.toUpperCase();
