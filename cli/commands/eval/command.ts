@@ -66,6 +66,7 @@ import {
   runWithProjectAgentRuntime,
 } from "../../../src/agent/project/agent-runtime.ts";
 import { runEvalReport } from "../../../src/eval/run-report.ts";
+import { RemoteMCPHttpError } from "../../../src/tool/remote-mcp.ts";
 import {
   classifyEvalModelAccessDenial,
   type EvalModelAccessDenialKind,
@@ -955,9 +956,11 @@ const TOOL_TRANSPORT_ERROR_SLUGS: ReadonlySet<string> = new Set([
 ]);
 const TOOL_TRANSPORT_ERROR_NAMES: ReadonlySet<string> = new Set(["TimeoutError", "AbortError"]);
 
-/** A tool's own timeout, abort, or network failure says nothing about its terminal result. */
+/** A tool's own timeout, abort, network, or HTTP failure says nothing about its terminal result. */
 function isToolTransportFailure(thrown: unknown): boolean {
   if (isVeryfrontError(thrown)) return TOOL_TRANSPORT_ERROR_SLUGS.has(thrown.slug);
+  // A remote MCP server returns a tool's own error as a result; a non-2xx status is the server's.
+  if (thrown instanceof RemoteMCPHttpError) return true;
   return thrown instanceof Error && TOOL_TRANSPORT_ERROR_NAMES.has(thrown.name);
 }
 

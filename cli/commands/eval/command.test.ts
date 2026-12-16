@@ -16,6 +16,10 @@ import {
 } from "#veryfront/config/environment-config.ts";
 import { scriptedModel } from "../../../src/agent/runtime/model-runtime.test-helpers.ts";
 import { NETWORK_ERROR, TIMEOUT_ERROR, VeryfrontError } from "veryfront/errors";
+import {
+  RemoteMCPHttpError,
+  RemoteMCPOAuthExpiredHttpError,
+} from "../../../src/tool/remote-mcp.ts";
 import { type Agent, agent as createAgent, type AgentResponse } from "veryfront/agent";
 import { defineSchema } from "veryfront/schemas";
 import {
@@ -1963,6 +1967,9 @@ describe("eval CLI command helpers", () => {
       NETWORK_ERROR.create({ detail: "Remote MCP request was aborted" }),
       new DOMException("fetch timed out", "TimeoutError"),
       new DOMException("fetch aborted", "AbortError"),
+      new RemoteMCPHttpError(500),
+      new RemoteMCPHttpError(503),
+      new RemoteMCPOAuthExpiredHttpError(401),
     ];
     const remote = {
       id: "remote",
