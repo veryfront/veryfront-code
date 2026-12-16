@@ -7,6 +7,7 @@ import {
   runWithHostedRunEventWriterCapability,
 } from "./child-run-event-writer-token.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
@@ -458,7 +459,8 @@ describe("agent/hosted-form-input-tool", () => {
       execContext,
     );
 
-    assertEquals(publishedEvents, [
+    assertEquals(publishedEvents.length, 2);
+    assertEquals(publishedEvents.slice(0, 1), [
       {
         type: "veryfront.input_request.lifecycle",
         data: {
@@ -530,6 +532,118 @@ describe("agent/hosted-form-input-tool", () => {
         },
       },
     ]);
+  });
+
+  async function executeAndCollectLifecycleEvents(finalRecord: Record<string, unknown>) {
+    const publishedEvents: Array<Record<string, unknown>> = [];
+    stubFetchSequence([
+      jsonResponse(createInputRequestRecord(), 201),
+      jsonResponse(createInputRequestRecord(finalRecord), 200),
+    ]);
+    const formInputTool = createHostedFormInputTool(createContext(), API_URL);
+    await formInputTool.execute(
+      createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+      {
+        toolCallId: TOOL_CALL_ID,
+        publishDataEvent: (event) => {
+          publishedEvents.push(event as Record<string, unknown>);
+        },
+      },
+    );
+    return publishedEvents;
+  }
+
+  function lifecycleSummary(event: Record<string, unknown>) {
+    const value = event.value as { action: string; inputRequest: Record<string, unknown> };
+    return {
+      action: value.action,
+      status: value.inputRequest.status,
+      latestResponse: value.inputRequest.latestResponse,
+    };
+  }
+
+  it("publishes an updated lifecycle event without answer values once the form is submitted", async () => {
+    const events = await executeAndCollectLifecycleEvents({
+      status: "submitted",
+      submitted_at: "2026-04-04T00:00:30.000Z",
+      latest_response: createLatestResponse({ confirmed: true }),
+    });
+
+    assertEquals(events.map(lifecycleSummary), [
+      { action: "created", status: "open", latestResponse: null },
+      { action: "updated", status: "submitted", latestResponse: null },
+    ]);
+    const updated = events[1]!;
+    assertEquals(updated.data, updated.value);
+    assertEquals(
+      (updated.value as { inputRequest: { submittedAt: unknown } }).inputRequest.submittedAt,
+      "2026-04-04T00:00:30.000Z",
+    );
+    assertEquals(JSON.stringify(events).includes('"confirmed":true'), false);
+  });
+
+  it("publishes an updated lifecycle event when the form expires", async () => {
+    const events = await executeAndCollectLifecycleEvents({
+      status: "expired",
+      expired_at: EXPIRES_AT,
+    });
+
+    assertEquals(events.map(lifecycleSummary), [
+      { action: "created", status: "open", latestResponse: null },
+      { action: "updated", status: "expired", latestResponse: null },
+    ]);
+  });
+
+  it("publishes an updated lifecycle event when the form is cancelled", async () => {
+    const events = await executeAndCollectLifecycleEvents({
+      status: "cancelled",
+      cancelled_at: CREATED_AT,
+    });
+
+    assertEquals(events.map(lifecycleSummary), [
+      { action: "created", status: "open", latestResponse: null },
+      { action: "updated", status: "cancelled", latestResponse: null },
+    ]);
+  });
+
+  it("publishes an expired updated lifecycle event when the local poll times out", async () => {
+    using time = new FakeTime(new Date(CREATED_AT));
+    const publishedEvents: Array<Record<string, unknown>> = [];
+    let fetchCalls = 0;
+    const mockFetch = () => {
+      fetchCalls++;
+      return Promise.resolve(
+        jsonResponse(createInputRequestRecord(), fetchCalls === 1 ? 201 : 200),
+      );
+    };
+
+    await withMockFetch(mockFetch, async () => {
+      const formInputTool = createHostedFormInputTool(createContext(), API_URL);
+      let settled = false;
+      const execution = Promise.resolve(formInputTool.execute(
+        createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+        {
+          toolCallId: TOOL_CALL_ID,
+          publishDataEvent: (event) => {
+            publishedEvents.push(event as Record<string, unknown>);
+          },
+        },
+      )).finally(() => {
+        settled = true;
+      });
+      const rejection = assertRejects(() => execution, Error, "Run cancelled");
+      while (!settled) {
+        await time.tickAsync(1_000);
+      }
+      await rejection;
+    });
+
+    assertEquals(publishedEvents.map(lifecycleSummary), [
+      { action: "created", status: "open", latestResponse: null },
+      { action: "updated", status: "expired", latestResponse: null },
+    ]);
+    const updated = publishedEvents[1]!.value as { inputRequest: { expiredAt: unknown } };
+    assertEquals(typeof updated.inputRequest.expiredAt, "string");
   });
 
   it("marks exact artifact path submissions as conversation-first", async () => {

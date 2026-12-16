@@ -78,6 +78,10 @@ register("SchemaValidator", createZodAdapter());
 
 `toJsonSchema(schema)` converts any `Schema<T>` to a JSON Schema object for OpenAPI or tool-call definitions.
 
+`toInputJsonSchema(schema)` converts it to a JSON Schema of what parsing accepts, never stricter than the schema: a
+coercing value accepts any value and is marked with `x-veryfront-coerce`, and formats and checks that run after a
+trim or case change are left out.
+
 `compileJsonSchema(schema)` compiles raw JSON Schema with strict validation,
 standard formats, and no coercion, default insertion, or removal of additional
 properties.

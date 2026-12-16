@@ -15,8 +15,10 @@ import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import {
   createProject,
   type CreateProjectRequest,
+  listScaffoldTemplates,
   materializeScaffold,
   type ProjectCreationEvent,
+  resolveScaffoldTemplate,
 } from "./project-creation.ts";
 
 async function withGitIdentity(action: () => Promise<void>): Promise<void> {
@@ -1088,4 +1090,30 @@ Deno.test("cloud association is included in the first commit", async () => {
   } finally {
     await remove(parentDir, { recursive: true });
   }
+});
+
+describe("cli/project-creation catalog slug alias", () => {
+  // The template catalog and the website call the docs starter
+  // `chat-with-your-docs`; the bundled starter is `docs-agent`. The alias is
+  // what makes the name people copy from the catalog work.
+  it("resolves chat-with-your-docs to the bundled docs-agent starter", () => {
+    assertEquals(resolveScaffoldTemplate("chat-with-your-docs"), "docs-agent");
+    assertEquals(resolveScaffoldTemplate("docs-agent"), "docs-agent");
+  });
+
+  it("lists chat-with-your-docs among the accepted template names", () => {
+    const names = listScaffoldTemplates();
+    assertEquals(names.includes("chat-with-your-docs"), true);
+    assertEquals(names.includes("docs-agent"), true);
+  });
+
+  it("materializes the same project for the alias as for docs-agent", async () => {
+    const [aliased, canonical] = await Promise.all([
+      materializeScaffold({ template: "chat-with-your-docs", projectName: "docs-probe" }),
+      materializeScaffold({ template: "docs-agent", projectName: "docs-probe" }),
+    ]);
+
+    assertEquals(aliased.template, "docs-agent");
+    assertEquals(aliased.files, canonical.files);
+  });
 });

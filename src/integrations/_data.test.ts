@@ -9,7 +9,11 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { airtableConfig } from "../oauth/providers/common.ts";
 import { connectors, icons } from "./_data.ts";
 import { historicalToolSummaries } from "./_tool_summaries.ts";
-import { filterVisibleIntegrations } from "./feature-flags.ts";
+import {
+  filterVisibleIntegrations,
+  isDeclaredIntegration,
+  isSupportedIntegration,
+} from "./feature-flags.ts";
 import { readTextFile } from "#veryfront/platform/compat/fs.ts";
 import { fromFileUrl } from "#veryfront/platform/compat/path/index.ts";
 
@@ -156,7 +160,7 @@ describe("integration endpoint specs", () => {
       ["unzer", "authorize_payment", "Authorize payment (approximately seven-day hold)"],
       ["power-bi", "execute_dax_query", "Run read-only DAX query"],
       ["salesforce", "run_soql_query", "Run read-only SOQL query"],
-      ["google-bigquery", "run_query", "Run SQL query (SELECT by default)"],
+      ["google-bigquery", "run_query", "Run SQL (SELECT, DML, DDL)"],
       ["gmail", "delete_draft", "Permanently delete draft"],
       ["drive", "delete_file", "Permanently delete file"],
       ["gcp", "start_compute_instance", "Request compute instance start"],
@@ -914,6 +918,7 @@ describe("integration endpoint specs", () => {
       "ionos",
       "jira",
       "jotform",
+      "keito",
       "klarna",
       "klaviyo",
       "langfuse",
@@ -1032,6 +1037,57 @@ describe("integration endpoint specs", () => {
         true,
         `Expected every ${connector.name} tool to be endpoint-backed`,
       );
+    }
+  });
+
+  it("registers Keito as an experimental API-key connector with the account header", () => {
+    const keito = getConnector("keito");
+
+    assertEquals(isDeclaredIntegration("keito"), true);
+    assertEquals(isSupportedIntegration("keito"), false);
+    assertStringIncludes(icons.keito ?? "", "<svg");
+
+    assertEquals(keito.auth.type, "api-key");
+    assertEquals(keito.auth.keyName, "KEITO_API_KEY");
+    assertEquals(keito.auth.headerName ?? "Authorization", "Authorization");
+    assertEquals(keito.auth.headerPrefix, "Bearer");
+    assertEquals(keito.auth.additionalHeaders, { "Keito-Account-Id": "KEITO_ACCOUNT_ID" });
+    assertEquals(
+      keito.envVars?.map((envVar) => [envVar.name, envVar.required, envVar.sensitive]),
+      [["KEITO_API_KEY", true, true], ["KEITO_ACCOUNT_ID", true, false]],
+    );
+
+    const tools = Object.fromEntries(
+      keito.tools.map((tool) => [
+        getConnectorLocalToolId("keito", tool.id ?? ""),
+        [tool.endpoint?.method, tool.endpoint?.url, tool.requiresWrite],
+      ]),
+    );
+    const base = "https://app.keito.ai/api/v2";
+    assertEquals(tools, {
+      get_current_user: ["GET", `${base}/users/me`, false],
+      list_clients: ["GET", `${base}/clients`, false],
+      list_projects: ["GET", `${base}/projects`, false],
+      list_tasks: ["GET", `${base}/tasks`, false],
+      list_time_entries: ["GET", `${base}/time_entries`, false],
+      get_time_entry: ["GET", `${base}/time_entries/{timeEntryId}`, false],
+      create_time_entry: ["POST", `${base}/time_entries`, true],
+      update_time_entry: ["PATCH", `${base}/time_entries/{timeEntryId}`, true],
+      list_expenses: ["GET", `${base}/expenses`, false],
+      time_report_by_project: ["GET", `${base}/reports/time/projects`, false],
+      time_report_by_client: ["GET", `${base}/reports/time/clients`, false],
+      time_report_by_task: ["GET", `${base}/reports/time/tasks`, false],
+      time_report_by_team: ["GET", `${base}/reports/time/team`, false],
+      list_invoices: ["GET", `${base}/invoices`, false],
+      get_invoice: ["GET", `${base}/invoices/{invoiceId}`, false],
+    });
+
+    // Account scope comes from the connection's Keito-Account-Id header, never
+    // from a model-supplied argument.
+    for (const tool of keito.tools) {
+      for (const param of Object.values(tool.endpoint?.params ?? {})) {
+        assert(param.in !== "header", `${tool.id} must not take a header from tool input`);
+      }
     }
   });
 
@@ -3109,6 +3165,35 @@ describe("integration endpoint specs", () => {
       "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
     );
     assertEquals(getTool("servicenow", "create_request_item").requiresWrite, true);
+  });
+
+  it("marks every tool that executes caller-supplied SQL as a write tool", () => {
+    // These tools pass the caller's SQL through unchanged, so INSERT, DELETE and
+    // DROP run too. A read-only scope only blocks them at runtime, if at all.
+    const sqlExecutionTools = [
+      ["google-bigquery", "run_query"],
+      ["snowflake", "run_query"],
+      ["neon", "query_database"],
+      ["databricks", "execute_sql_statement"],
+      ["supabase", "run_sql"],
+    ] as const;
+    for (const [connectorName, toolId] of sqlExecutionTools) {
+      assertEquals(
+        getTool(connectorName, toolId).requiresWrite,
+        true,
+        `${connectorName}:${toolId} executes arbitrary SQL`,
+      );
+    }
+
+    // A new tool that says it runs SQL must not ship as read either.
+    const runsSql = /\b(run|execute)\b.*\bsql\b/i;
+    const readLabelledSqlTools = connectors.flatMap((connector) =>
+      connector.tools
+        .filter((tool) => runsSql.test(`${tool.name} ${tool.description}`))
+        .filter((tool) => tool.requiresWrite !== true)
+        .map((tool) => tool.id)
+    );
+    assertEquals(readLabelledSqlTools, []);
   });
 
   it("publishes provider-declared historical summary contracts for email list/search tools", () => {

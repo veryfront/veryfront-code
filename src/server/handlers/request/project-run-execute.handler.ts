@@ -29,7 +29,13 @@ import {
   readRunStopObserverExpiry,
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
+import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
+import { isOptionalSchema, schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
+import type {
+  StepExecutorConfig,
+  StepLifecycleInfo,
+} from "#veryfront/workflow/executor/step-executor.ts";
 import {
   captureRunSchemaValidation,
   type RunSchemaPairSnapshot,
@@ -54,7 +60,12 @@ import {
 } from "#veryfront/security/http/outbound-fetch.ts";
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
-import { createWorkflowAgentNodeRunner } from "./workflow-agent-child.ts";
+import {
+  createWorkflowAgentNodeRunner,
+  workflowStepEventId,
+  workflowStepFinishedEvent,
+  type WorkflowStepOutcome,
+} from "./workflow-agent-child.ts";
 import {
   PROJECT_WORKFLOW_STORE_PREFIX,
   redisWorkflowRetentionStores,
@@ -493,6 +504,16 @@ export interface WorkflowWaitingDetails {
   wait_id?: string;
   /** Earliest `delay()` wake-up or approval/event timeout, as an ISO timestamp. */
   resume_at?: string;
+  /**
+   * The `responseSchema` of each pending approval node, keyed by node id
+   * (veryfront-issue-inbox#5586). The control plane checks a resume's `data`
+   * against a reported JSON Schema before it re-dispatches the run:
+   * - a JSON Schema: the node's responseSchema;
+   * - `null`: the node declares one this report cannot carry (too large, not
+   *   expressible, optional, or unreadable); the runtime alone checks the answer;
+   * - no entry: the node declares none, so the control plane refuses `data`.
+   */
+  approval_response_schemas?: Record<string, JsonSchema | null>;
 }
 
 export interface ProjectRunExecuteResponse {
@@ -609,7 +630,11 @@ interface WorkflowClientView {
   /** Resolves with the workflow client's `PublishEventOutcome`. */
   publishEvent?(runId: string, eventName: string, payload?: unknown): Promise<string>;
   retryEventDelivery?(runId: string, eventName: string): Promise<boolean>;
-  getApprovalManager?(): { checkExpiredApprovals(runId?: string): Promise<void> };
+  getApprovalManager?(): {
+    checkExpiredApprovals(runId?: string): Promise<void>;
+    /** The `responseSchema` a decision's `data` must satisfy, or undefined when none is declared. */
+    getResponseSchema?(runId: string, approvalId: string): Promise<Schema<unknown> | undefined>;
+  };
   getEventWaitManager?(): { checkExpiredEventWaits(runId?: string): Promise<void> };
   cancel(runId: string): Promise<void>;
   /**
@@ -1801,7 +1826,10 @@ function deadlineMs(value: Date | string | undefined): number | undefined {
  * earliest deadline among them, which the control plane uses to dispatch the
  * run again when nothing else will (#2110), and the id of this boundary.
  */
-async function describeWorkflowWait(parked: PendingWorkflowWaits): Promise<WorkflowWaitingDetails> {
+async function describeWorkflowWait(
+  parked: PendingWorkflowWaits,
+  responseSchemas?: Record<string, JsonSchema | null>,
+): Promise<WorkflowWaitingDetails> {
   const { approvals, eventWaits } = parked;
   const deadlines = [...approvals, ...eventWaits]
     .map((entry) => deadlineMs(entry.expiresAt))
@@ -1816,8 +1844,72 @@ async function describeWorkflowWait(parked: PendingWorkflowWaits): Promise<Workf
       : {}),
     ...(events.length ? { event: events[0], events } : {}),
     ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
+    ...(responseSchemas ? { approval_response_schemas: responseSchemas } : {}),
     wait_id: await waitBoundaryId(parked),
   };
+}
+
+/**
+ * The control plane stores at most this much JSON per schema; a larger one is
+ * reported as withheld. The control plane withholds one past its own bound too,
+ * so the two bounds drifting never refuses the pause.
+ */
+const MAX_APPROVAL_RESPONSE_SCHEMA_BYTES = 16_384;
+
+/**
+ * The `responseSchema` of each pending approval, keyed by node id, or undefined
+ * when there is no approval or no way to read the schemas. A schema that cannot
+ * be reported is withheld as `null` rather than left out: no entry tells the
+ * control plane the node declares none, and it would refuse the node's answer.
+ */
+async function describeApprovalResponseSchemas(
+  client: WorkflowClientView,
+  runId: string,
+  approvals: PendingWorkflowWaits["approvals"],
+): Promise<Record<string, JsonSchema | null> | undefined> {
+  const manager = client.getApprovalManager?.();
+  if (!approvals.length || !manager?.getResponseSchema) return undefined;
+  const schemas: Record<string, JsonSchema | null> = {};
+  // An own entry for every node id, `__proto__` included: assignment would call Node's inherited setter.
+  const report = (nodeId: string, schema: JsonSchema | null) =>
+    Object.defineProperty(schemas, nodeId, {
+      value: schema,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  for (const approval of approvals) {
+    try {
+      const schema = await manager.getResponseSchema(runId, approval.id);
+      if (!schema) continue;
+      report(approval.nodeId, null);
+      // The runtime accepts a decision without data for an optional schema;
+      // a JSON Schema cannot say so, so the runtime alone checks it.
+      if (isOptionalSchema(schema)) continue;
+      // What the runtime accepts, not what it returns: the control plane must not refuse
+      // an answer the runtime would coerce, such as "12" for a coerced number.
+      const jsonSchema = schemaToInputJsonSchema(schema);
+      if (!jsonSchema) continue;
+      const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
+      if (bytes > MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) {
+        serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {
+          runId,
+          nodeId: approval.nodeId,
+          bytes,
+        });
+        continue;
+      }
+      report(approval.nodeId, jsonSchema);
+    } catch (error) {
+      report(approval.nodeId, null);
+      serverLogger.warn("[project-run-execute] Could not report an approval responseSchema", {
+        runId,
+        nodeId: approval.nodeId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return schemas;
 }
 
 function childRunDependencies(parked: PendingWorkflowWaits): WorkflowWaitingDependency[] {
@@ -2441,7 +2533,7 @@ async function runDiscoveredWorkflow(
         executor: {
           retainExecutionStopEvidence: true,
           onStart: onExecutionOwned,
-          stepExecutor: { runAgentNode },
+          stepExecutor: { runAgentNode, ...createWorkflowCodeStepEventHooks(request.runId) },
           ...(acknowledgePause ? { shouldPause } : {}),
         },
       }),
@@ -2715,7 +2807,10 @@ async function runDiscoveredWorkflow(
           duration_ms: durationMs,
         };
       }
-      const waiting = await describeWorkflowWait(parked);
+      const waiting = await describeWorkflowWait(
+        parked,
+        await describeApprovalResponseSchemas(client, request.runId, parked.approvals),
+      );
       const waitingOn = childRunDependencies(parked);
       if (waitingOn.length > MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES) {
         return {
@@ -3097,6 +3192,57 @@ function isProjectRunObservationAuthorityRejection(status: number): boolean {
 }
 
 const projectRunAdvisoryEventSinks = createPrivateWeakStore<AgentRunEventSink, AgentRunEventSink>();
+/** The advisory lane of a run's writer for events that are not agent run events. */
+const projectRunStepEventWriters = createPrivateWeakStore<
+  AgentRunEventSink,
+  (event: Record<string, unknown>) => Promise<void>
+>();
+
+/**
+ * Step lifecycle hooks that put a workflow's code steps on its run as STEP_STARTED
+ * and STEP_FINISHED. Agent nodes are left to their own runner, which must commit the
+ * start before it may admit the child run. The events are evidence, not control: a
+ * write that fails is logged and the step settles exactly as it would have.
+ */
+function createWorkflowCodeStepEventHooks(
+  runId: string,
+): Pick<StepExecutorConfig, "onStepStart" | "onStepComplete" | "onStepError"> {
+  const mandatory = getActiveRunEventSinks().mandatory;
+  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
+  if (!write) return {};
+  const record = async (
+    nodeId: string,
+    step: StepLifecycleInfo,
+    build: (identity: { stepId: string; stepName: string }) => Record<string, unknown>,
+  ) => {
+    try {
+      const stepId = await workflowStepEventId(step.executionPath, nodeId);
+      await write(build({ stepId, stepName: nodeId }));
+    } catch (error) {
+      serverLogger.warn("[project-run-execute] Workflow step event was not recorded", {
+        runId,
+        error: telemetryErrorType(error),
+      });
+    }
+  };
+  const finish = (nodeId: string, step: StepLifecycleInfo, outcome: WorkflowStepOutcome) =>
+    record(nodeId, step, (identity) => workflowStepFinishedEvent(identity, outcome));
+  return {
+    onStepStart: async (nodeId, _input, stepRunId, step) => {
+      // A retried step is one step on the run: only its first attempt starts it.
+      if (stepRunId !== runId || step?.kind !== "tool" || step.attempt !== 1) return;
+      await record(nodeId, step, (identity) => ({ type: "STEP_STARTED", ...identity }));
+    },
+    onStepComplete: async (nodeId, _output, stepRunId, step) => {
+      if (stepRunId !== runId || step?.kind !== "tool") return;
+      await finish(nodeId, step, { status: "completed" });
+    },
+    onStepError: async (nodeId, error, stepRunId, step) => {
+      if (stepRunId !== runId || step?.kind !== "tool") return;
+      await finish(nodeId, step, { status: "failed", errorMessage: error.message });
+    },
+  };
+}
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && NumberIsSafeInteger(value) && value > 0;
@@ -3703,6 +3849,7 @@ async function withProjectRunRuntimeObservations<T>(
     sink,
     createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
   );
+  projectRunStepEventWriters.set(sink, (event) => mirror.appendAdvisoryEvent(event));
   const createObserver = () => {
     const encoder = createAgUiEncoderState();
     return async (event: AgUiRuntimeStreamEvent) => {

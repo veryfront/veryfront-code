@@ -276,6 +276,8 @@ import { agent } from "veryfront/agent";
 
 export default agent({
   id: "researcher",
+  // Direct Anthropic model: needs your own ANTHROPIC_API_KEY.
+  model: "anthropic/claude-sonnet-4-6",
   system: "Research current information before answering.",
   providerTools: ["web_search"],
 });
@@ -293,6 +295,26 @@ inference residency alone does not approve web search or fetch.
 Direct provider models, such as `anthropic/*` and `openai/*`, use the runtime's
 implemented provider tools and your own endpoint configuration. Running offline
 or self-hosting does not bypass catalogue checks for a `veryfront-cloud/*` model.
+
+### Web search and web fetch
+
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. The hosted model catalogue
+offers `web_search` and `web_fetch` for no model, so `providerTools` cannot
+enable them there. The agent runs without the tool.
+
+A model is Veryfront-hosted when it is a `veryfront-cloud/*` model. An
+`anthropic/*` or `openai/*` model is hosted too when the environment has no key
+for that provider, because the runtime then routes it through Veryfront Cloud.
+
+What works instead:
+
+- **Your own provider key.** Use a direct model and set the provider's key. With
+  `ANTHROPIC_API_KEY`, an `anthropic/*` model gets `web_search` and
+  `web_fetch`. With `OPENAI_API_KEY`, an `openai/*` model gets `web_search`.
+  The provider runs the search under your own agreement with that provider.
+- **A project tool.** Define a tool in `tools/` that calls a search API of your
+  choice. It runs as an ordinary tool, so it works on any model.
 
 Use `mcpServers` for remote MCP tools. Put remote visibility policy on the MCP
 server. When `tools` is an explicit object, also list the remote tool name in
