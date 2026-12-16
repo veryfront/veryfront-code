@@ -310,19 +310,18 @@ host. Veryfront never sends a credential you supplied yourself to a host the
 repository chose: commands such as `pull`, `merge`, `deploy`, `login`, and
 `whoami` refuse instead of authenticating.
 
-To reach a self-hosted API host, pair the host and the credential from one
-source:
+`veryfront.json` is committed, so it never holds a credential. Keep its
+`projectSlug` and `apiUrl` only. To reach a self-hosted API host:
 
-- Put both `apiUrl` and `apiToken` in `veryfront.json`.
-- Or set both `VERYFRONT_API_URL` and `VERYFRONT_API_KEY` in the same project
-  `.env` file. A key that `$NAME` expansion copied out of your shell does not
-  count as coming from the file, because the secret is still yours.
-- Or confirm the host yourself: set `VERYFRONT_API_URL` in your shell for
+- Confirm the host yourself: set `VERYFRONT_API_URL` in your shell for
   GraphQL commands, or set `VERYFRONT_API_BASE_URL` for REST consumers such as
   `dev`, `start`, `eval`, `styles build-artifact`, and the `vf_remote_*` tools.
   Set the variable in the CI job environment to the API endpoint, including any base path it needs.
   Any credential then applies, including a CI secret and a `veryfront login`
   session.
+- Or set both `VERYFRONT_API_URL` and `VERYFRONT_API_KEY` in the same ignored
+  project `.env` file. A key that `$NAME` expansion copied out of your shell does
+  not count as coming from the file, because the secret is still yours.
 
 Naming the default `https://api.veryfront.com` needs no confirmation, in any
 equivalent spelling.

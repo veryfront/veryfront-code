@@ -1127,7 +1127,8 @@ describe("guide content contracts", () => {
     }
 
     const behaviorGuide = await Deno.readTextFile("docs/guides/deploying.md");
-    assertStringIncludes(behaviorGuide, "It does not write `veryfront.json`");
+    assertStringIncludes(behaviorGuide, "Commit `veryfront.json` so teammates reuse the project");
+    assertEquals(behaviorGuide.includes("does not write `veryfront.json`"), false);
     assertStringIncludes(behaviorGuide, "last verified Push receipt");
   });
 
