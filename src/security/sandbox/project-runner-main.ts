@@ -5,6 +5,10 @@
  * the worker over a socket instead of `postMessage`; this module only moves
  * messages between the two and holds no project state.
  *
+ * It starts two ways: from source as this module, or from a compiled binary
+ * that was started with the internal runner argument and calls
+ * {@link runProjectRunner}.
+ *
  * Start-up: the socket path is the last argument and a one-time token arrives
  * on stdin. The runner connects, presents the token, and waits for the host's
  * `start` message before it creates the worker. From then on it also reports
@@ -107,6 +111,13 @@ async function main(): Promise<void> {
   Deno.exit(0);
 }
 
-if (import.meta.main) {
-  main().catch(() => Deno.exit(EXIT_PROTOCOL));
+/**
+ * Run the project runner in this process. The process exits when the host
+ * closes the connection or the protocol is broken, so the promise never
+ * resolves.
+ */
+export function runProjectRunner(): Promise<void> {
+  return main().catch(() => Deno.exit(EXIT_PROTOCOL));
 }
+
+if (import.meta.main) await runProjectRunner();
