@@ -410,6 +410,24 @@ describe("zodToInputJsonSchema", () => {
     );
   });
 
+  it("states no pattern, which zod matches by UTF-16 unit and JSON Schema by code point", () => {
+    assertEquals(zodToInputJsonSchema(z.string().regex(/^..$/).max(4)), {
+      type: "string",
+      maxLength: 4,
+    });
+  });
+
+  it("does not require a finite record key whose value may be omitted", () => {
+    assertEquals(
+      zodToInputJsonSchema(z.record(z.enum(["first", "second"]), z.number().optional())),
+      {
+        type: "object",
+        properties: { first: { type: "number" }, second: { type: "number" } },
+        additionalProperties: false,
+      },
+    );
+  });
+
   it("requires only the tuple items before the first that may be omitted", () => {
     assertEquals(zodToInputJsonSchema(z.tuple([z.string(), z.number().optional()])), {
       type: "array",

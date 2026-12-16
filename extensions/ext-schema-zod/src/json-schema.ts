@@ -362,12 +362,12 @@ function convertInputString(def: ZodDef): JsonSchema {
   if (getCheckDefinitions(def).some((check) => check.check === "overwrite")) {
     return { type: "string" };
   }
-  // Another validator may read a format differently than zod does.
-  const { format: _format, allOf, ...json } = convertString(def);
+  // Another validator may read a format differently than zod does, and matches a pattern by code
+  // point where zod matches by UTF-16 unit; formats and patterns (also those under allOf) are left out.
+  const { format: _format, pattern: _pattern, allOf: _allOf, ...json } = convertString(def);
   // zod counts UTF-16 units and JSON Schema code points; a code point is at most two units.
   if (json.minLength !== undefined) json.minLength = Math.ceil(json.minLength / 2);
-  const patterns = allOf?.filter((entry) => !("format" in entry));
-  return patterns?.length ? { ...json, allOf: patterns } : json;
+  return json;
 }
 
 function tighterLowerBoundary(
@@ -699,10 +699,12 @@ function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSch
             writable: true,
           });
         }
+        // An input may leave out a key whose value accepts a missing one.
+        const optionalValues = context.input && acceptsMissingInput(valueSchema);
         return {
           type: "object",
           properties,
-          required: finiteKeys,
+          ...(optionalValues ? {} : { required: finiteKeys }),
           additionalProperties: false,
         };
       }
