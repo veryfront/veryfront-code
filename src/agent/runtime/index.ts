@@ -3265,6 +3265,7 @@ async function traceConfiguredToolExecution(input: {
       );
       // A tool that already failed for good in this run is not called again.
       const bindings = configuredToolBindings(input);
+      input.failures.observe(input.agentId, bindings);
       const refusal = input.failures.refuse(input.toolName, input.args, bindings);
       try {
         if (refusal !== undefined) throw refusal;

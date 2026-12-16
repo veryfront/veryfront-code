@@ -84,6 +84,13 @@ function requestedChildToolNames(args: Record<string, unknown>): string[] | unde
 /** The permanent tool failures of one run. */
 export class PermanentToolFailureRecord {
   readonly #failures = new Map<unknown, PermanentToolFailure>();
+  /** The catalog of each agent that runs with this record, by agent id. */
+  readonly #catalogs = new Map<string, RunToolBindings>();
+
+  /** Note the catalog of an agent that runs with this record. */
+  observe(agentId: string, bindings: RunToolBindings): void {
+    this.#catalogs.set(agentId, bindings);
+  }
 
   #find(toolName: string, bindings: RunToolBindings): PermanentToolFailure | undefined {
     for (const key of bindingKeys(toolName, bindings)) {
@@ -165,13 +172,24 @@ export class PermanentToolFailureRecord {
     );
   }
 
-  /** The failures for a pause or recovery checkpoint; `undefined` when none. */
+  /**
+   * The failures for a pause or recovery checkpoint; `undefined` when none.
+   * An implementation cannot be saved, so a failed one is saved under the
+   * agent and name of every agent whose catalog binds it, such as a parent
+   * whose tool failed in a child that inherited it.
+   */
   export(): SavedPermanentToolFailure[] | undefined {
-    const saved: SavedPermanentToolFailure[] = [];
+    const saved = new Map<string, PermanentToolFailure>();
     for (const [key, failure] of this.#failures) {
-      if (typeof key === "string") saved.push({ key, ...failure });
+      if (typeof key === "string") saved.set(key, failure);
+      else {
+        for (const bindings of this.#catalogs.values()) {
+          const [implementation, agentKey] = bindingKeys(failure.toolName, bindings);
+          if (implementation === key) saved.set(agentKey as string, failure);
+        }
+      }
     }
-    return saved.length === 0 ? undefined : saved;
+    return saved.size === 0 ? undefined : [...saved].map(([key, failure]) => ({ key, ...failure }));
   }
 
   /** Restore a checkpoint's failures into the resumed run. */
