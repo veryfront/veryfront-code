@@ -323,10 +323,8 @@ const STRING_FORMAT_MAP: Readonly<Record<string, string>> = {
   datetime: "date-time",
 };
 
-function convertString(def: ZodDef, input = false): JsonSchema {
+function convertString(def: ZodDef): JsonSchema {
   const json: JsonSchema = { type: "string" };
-  // A trim or case change runs before the other checks, so they describe the changed value, not the input.
-  if (input && getCheckDefinitions(def).some((check) => check.check === "overwrite")) return json;
   const patterns: string[] = [];
   const formats: string[] = [];
 
@@ -354,9 +352,20 @@ function convertString(def: ZodDef, input = false): JsonSchema {
   }
 
   addConjunctiveConstraints(json, "pattern", patterns);
-  // Another validator may read a format differently than zod does.
-  if (!input) addConjunctiveConstraints(json, "format", formats);
+  addConjunctiveConstraints(json, "format", formats);
   return json;
+}
+
+/** The strings a string schema accepts as input, before zod changes or checks their format. */
+function convertInputString(def: ZodDef): JsonSchema {
+  // A trim or case change runs before the other checks, so they describe the changed value, not the input.
+  if (getCheckDefinitions(def).some((check) => check.check === "overwrite")) {
+    return { type: "string" };
+  }
+  // Another validator may read a format differently than zod does.
+  const { format: _format, allOf, ...json } = convertString(def);
+  const patterns = allOf?.filter((entry) => !("format" in entry));
+  return patterns?.length ? { ...json, allOf: patterns } : json;
 }
 
 function tighterLowerBoundary(
@@ -521,33 +530,41 @@ function convert(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
   context.depth += 1;
 
   try {
-    return convertInner(schema, context);
+    return convertStated(schema, context);
   } finally {
     context.depth -= 1;
     context.seen.delete(schema);
   }
 }
 
-function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
-  const json = convertKind(schema, context);
+/** Converts one schema: as the input it accepts when the context asks for input. */
+function convertStated(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
+  if (!context.input) {
+    const json = convertInner(schema, context);
+    return json === UNREPRESENTED ? { type: "object" } : json;
+  }
+  const tag = getTypeTag(schema);
+  const def = getDef(schema);
+  if (def.coerce === true && typeof tag === "string") {
+    return { [COERCE_KEYWORD]: tag.replace(/^Zod/, "").toLowerCase() };
+  }
+  if (tag === "ZodString" || tag === "string") return convertInputString(def);
+  const json = convertInner(schema, context);
   // An input schema never guesses at a kind it cannot state: it accepts anything there.
-  return context.input && json === UNREPRESENTED ? {} : json === UNREPRESENTED ? { type: "object" } : json;
+  return json === UNREPRESENTED ? {} : json;
 }
 
 /** A kind the converter cannot state; the output schema has always called it an object. */
 const UNREPRESENTED: JsonSchema = Object.freeze({ type: "object" }) as JsonSchema;
 
-function convertKind(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
+function convertInner(schema: z.ZodTypeAny, context: ConversionContext): JsonSchema {
   const tag = getTypeTag(schema);
   const def = getDef(schema);
-  if (context.input && def.coerce === true && typeof tag === "string") {
-    return { [COERCE_KEYWORD]: tag.replace(/^Zod/, "").toLowerCase() };
-  }
 
   switch (tag) {
     case "ZodString":
     case "string":
-      return convertString(def, context.input);
+      return convertString(def);
 
     case "ZodNumber":
     case "number":
