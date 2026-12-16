@@ -34,6 +34,7 @@ import {
   isOptionalSchema,
   recordStaticJsonSchemaDefault,
   recordTransparentSchemaInput,
+  zodToInputJsonSchema,
   zodToJsonSchema,
 } from "./json-schema.ts";
 import { preserveDeclaredObjectDataProperty } from "./object-data-properties.ts";
@@ -956,6 +957,9 @@ export function createZodAdapter(): SchemaValidator {
     compileJsonSchema,
 
     toJsonSchema: (schema: Schema<unknown>): JsonSchema => zodToJsonSchema(toZod(schema)),
+
+    toInputJsonSchema: (schema: Schema<unknown>): JsonSchema =>
+      zodToInputJsonSchema(toZod(schema)),
 
     isOptional: (schema: Schema<unknown>): boolean => isOptionalSchema(toZod(schema)),
   };
