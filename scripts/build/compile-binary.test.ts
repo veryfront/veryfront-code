@@ -6,6 +6,7 @@ import {
   createCompileArgs,
   DEFAULT_INCLUDES,
   findMissingBakedV8Flags,
+  FULL_PROFILE_V8_FLAGS,
   PROXY_INCLUDES,
 } from "./compile-binary.ts";
 
@@ -370,7 +371,7 @@ it("proxy release verifies lock freshness and publishes an exact SBOM", async ()
     true,
   );
   assertEquals(
-    workflow.includes("deno task sbom --lock scripts/build/proxy-deno.lock"),
+    /deno task sbom .*--lock scripts\/build\/proxy-deno\.lock/.test(workflow),
     true,
   );
   assertEquals(
@@ -624,11 +625,30 @@ it("full binary bakes the production heap limit as compile-time V8 flags", () =>
   });
 
   assertEquals(
-    args.includes("--v8-flags=--max-old-space-size=4096"),
+    args.some((arg) =>
+      arg.startsWith("--v8-flags=") &&
+      arg.slice("--v8-flags=".length).split(",").includes("--max-old-space-size=4096")
+    ),
     true,
     `full profile must bake --max-old-space-size=4096 at compile time, got v8 flag args: ${
       JSON.stringify(args.filter((arg) => arg.startsWith("--v8-flags")))
     }`,
+  );
+});
+
+it("full binary bakes code generation from strings off", () => {
+  // The flag reaches a compiled binary only at compile time, like the heap
+  // limit above, and it must be one --v8-flags argument: a second one replaces
+  // the first.
+  const args = createCompileArgs({
+    entrypoint: "cli/main.ts",
+    extraIncludes: [],
+    output: "veryfront",
+  });
+
+  assertEquals(
+    args.filter((arg) => arg.startsWith("--v8-flags")),
+    ["--v8-flags=--max-old-space-size=4096,--disallow-code-generation-from-strings"],
   );
 });
 
@@ -733,9 +753,9 @@ it("compile-time V8 flags govern the compiled binary's real heap limit", async (
       await Deno.readFile(wiredBinary),
     );
     assertEquals(
-      findMissingBakedV8Flags(content, ["--max-old-space-size=4096"]),
+      findMissingBakedV8Flags(content, FULL_PROFILE_V8_FLAGS),
       [],
-      "the release compile invocation must serialize --max-old-space-size=4096 into the binary trailer; without it production runs at V8's ~2 GiB default",
+      "the release compile invocation must serialize every full-profile V8 flag into the binary trailer; without the heap flag production runs at V8's ~2 GiB default",
     );
   } finally {
     await Deno.remove(dir, { recursive: true });

@@ -1015,6 +1015,33 @@ export default function Home() {
     assertEquals(exportType, "function");
   });
 
+  it("refuses to generate code from a string while rendering a page", async () => {
+    const projectDir = await createTestProject(
+      "code-generation-test",
+      `
+function generate(): string {
+  try {
+    return String(new Function("return 1")());
+  } catch (error) {
+    return (error as Error).name;
+  }
+}
+
+export default function Home() {
+  return <div data-code-generation={generate()}>Home Page</div>;
+}
+`,
+    );
+
+    await withServer(projectDir, async (server) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`);
+      const html = await response.text();
+
+      assertEquals(response.status, 200, `${html}\n${server.logs.join("").slice(-16000)}`);
+      assertStringIncludes(html, 'data-code-generation="EvalError"');
+    }, "production");
+  });
+
   // A project agent is registered in the host realm. A route that serves it
   // by id runs in the project worker, which hands the agent request back to
   // the host. The agent here streams a fixed reply, so no model is called.
