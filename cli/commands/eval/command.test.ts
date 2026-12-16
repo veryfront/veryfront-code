@@ -1960,21 +1960,17 @@ describe("eval CLI command helpers", () => {
 
   it("does not count any thrown remote MCP failure as the error outcome", async () => {
     // Each case is how the remote MCP server or its transport answers tools/call.
-    const answers: Array<(id: string) => Response> = [
-      () => new Response("unavailable", { status: 503 }),
-      () => new Response("internal error", { status: 500 }),
-      () => {
-        throw new TypeError("fetch failed");
-      },
-      () => {
-        throw new DOMException("fetch timed out", "TimeoutError");
-      },
+    const answers: Array<(id: string) => Promise<Response>> = [
+      () => Promise.resolve(new Response("unavailable", { status: 503 })),
+      () => Promise.resolve(new Response("internal error", { status: 500 })),
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => Promise.reject(new DOMException("fetch timed out", "TimeoutError")),
       (id) =>
-        Response.json({
+        Promise.resolve(Response.json({
           jsonrpc: "2.0",
           id,
           result: { isError: true, content: [{ type: "text", text: "unknown order" }] },
-        }),
+        })),
     ];
     const createSource = createRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: ["http://mcp.test/mcp"],
@@ -1993,11 +1989,7 @@ describe("eval CLI command helpers", () => {
             },
           }));
         }
-        try {
-          return Promise.resolve(answers[body.params?.arguments?.index ?? -1]!(body.id));
-        } catch (error) {
-          return Promise.reject(error);
-        }
+        return answers[body.params?.arguments?.index ?? -1]!(body.id);
       },
     });
     const remote = (await loadRemoteToolsFromSource(
