@@ -63,6 +63,10 @@ import {
 } from "./production-shutdown-coordinator.ts";
 import { isServerShuttingDown } from "./shutdown-state.ts";
 import {
+  hostedWorkflowRetentionRedisUrl,
+  startWorkflowRetentionTimer,
+} from "./handlers/request/workflow-run-retention.ts";
+import {
   sealIngressCredentials,
   sealInterceptedRequest,
 } from "#veryfront/security/http/ingress-credentials.ts";
@@ -556,12 +560,21 @@ export function startProductionServerWithDependencies(
           },
         });
 
+        // Idle servers must still delete finished workflow runs from the shared store.
+        const retentionRedisUrl = hostedWorkflowRetentionRedisUrl(
+          bootstrap.config.fs?.veryfront?.proxyMode === true,
+        );
+        const workflowRetention = retentionRedisUrl
+          ? startWorkflowRetentionTimer(retentionRedisUrl)
+          : undefined;
+
         let stopping: Promise<void> | undefined;
         const stop = (): Promise<void> =>
           stopping ??= (async () => {
             setServerInitialized(false);
             if (ownsMemoryMonitoring) stopMemoryMonitoring();
             eventLoopStallDetector.stop();
+            workflowRetention?.stop();
             rejectionGuard?.dispose();
             // Stop managed admission and join detached work as well as HTTP requests.
             const results = await Promise.allSettled([
