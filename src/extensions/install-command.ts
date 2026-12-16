@@ -27,16 +27,21 @@
 
 import { dirname, join } from "#veryfront/platform/compat/path/index.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
-import { type RuntimeKind, runtimeKind } from "#veryfront/platform/compat/runtime.ts";
 import { existsSync } from "#veryfront/platform/compat/std/fs.ts";
 import {
   LOCKFILE_CLIENTS,
   MANIFEST_CLIENTS,
   NPM_FAMILY_CLIENTS,
-  type PackageClient,
 } from "#veryfront/utils/package-client.ts";
+import {
+  currentInstallTarget,
+  formatInstallCommandFor,
+  type InstallTarget,
+  runtimeInstallTarget,
+  setProjectInstallTargetDetector,
+} from "./install-target.ts";
 
-const NPM_SPECIFIER_PREFIX = "npm:";
+export { type InstallTarget, runtimeInstallTarget };
 
 /**
  * How far above a workspace member to look for the lockfile that owns it.
@@ -47,9 +52,6 @@ const NPM_SPECIFIER_PREFIX = "npm:";
  * enough that a bound is cheaper than walking to the filesystem root.
  */
 const WORKSPACE_SEARCH_DEPTH = 4;
-
-/** Package client that owns a project's dependencies. */
-export type InstallTarget = PackageClient;
 
 /** Return the client whose lockfile sits directly in `directory`. */
 function lockfileClient(directory: string): InstallTarget | undefined {
@@ -121,15 +123,6 @@ export function detectProjectInstallTarget(
   }
 }
 
-/** Return the client that ships with `runtime`. */
-export function runtimeInstallTarget(runtime: RuntimeKind = runtimeKind): InstallTarget {
-  if (runtime === "deno") return "deno";
-  if (runtime === "bun") return "bun";
-  // Node, Cloudflare, and unclassified hosts all consume the npm registry;
-  // npm ships with Node, so it is the one client always present.
-  return "npm";
-}
-
 /**
  * Return the command that installs `packageName` with `target`.
  *
@@ -139,22 +132,11 @@ export function runtimeInstallTarget(runtime: RuntimeKind = runtimeKind): Instal
  */
 export function formatInstallCommand(
   packageName: string,
-  target: InstallTarget = detectProjectInstallTarget() ?? runtimeInstallTarget(),
+  target: InstallTarget = currentInstallTarget(),
 ): string {
-  const bareName = packageName.startsWith(NPM_SPECIFIER_PREFIX)
-    ? packageName.slice(NPM_SPECIFIER_PREFIX.length)
-    : packageName;
-  switch (target) {
-    case "deno":
-      // Deno reads an unprefixed specifier as JSR, which hosts no `@veryfront`.
-      return `deno add ${NPM_SPECIFIER_PREFIX}${bareName}`;
-    case "bun":
-      return `bun add ${bareName}`;
-    case "pnpm":
-      return `pnpm add ${bareName}`;
-    case "yarn":
-      return `yarn add ${bareName}`;
-    default:
-      return `npm install ${bareName}`;
-  }
+  return formatInstallCommandFor(packageName, target);
 }
+
+// Loading this module is what lets the browser-safe contract registry print
+// the client that owns the project instead of the runtime's own client.
+setProjectInstallTargetDetector(() => detectProjectInstallTarget());

@@ -71,7 +71,7 @@ describe("image optimization engine boundary", () => {
       assertThrows(
         () => acquireConfiguredImageOptimization(),
         Error,
-        "deno add @veryfront/ext-image-sharp",
+        "Install it with: deno add npm:@veryfront/ext-image-sharp",
       );
     } finally {
       if (previous !== undefined) {

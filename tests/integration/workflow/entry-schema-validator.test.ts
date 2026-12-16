@@ -6,7 +6,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
-const REPOSITORY_ROOT_URL = new URL("../../", import.meta.url);
+const REPOSITORY_ROOT_URL = new URL("../../../", import.meta.url);
 
 const SCRIPT = `
 import { defineSchema } from "veryfront/schemas";
