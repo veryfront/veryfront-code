@@ -158,10 +158,39 @@ export interface StepExecutorConfig {
    * runs interleave with no way to tell them apart. It is optional because a
    * StepExecutor can be driven outside a run (tests, ad-hoc execution).
    * A promise returned by onStepStart is acknowledged before execution begins.
+   * A promise returned by onStepComplete or onStepError is awaited before the
+   * step's result is returned, so what a hook records is ordered before
+   * whatever runs next. The return type is open so a hook written as a bare
+   * expression (`(id) => seen.push(id)`) keeps compiling.
    */
-  onStepStart?: (nodeId: string, input: unknown, runId?: string) => void;
-  onStepComplete?: (nodeId: string, output: unknown, runId?: string) => void;
-  onStepError?: (nodeId: string, error: Error, runId?: string) => void;
+  onStepStart?: (
+    nodeId: string,
+    input: unknown,
+    runId?: string,
+    step?: StepLifecycleInfo,
+  ) => unknown;
+  onStepComplete?: (
+    nodeId: string,
+    output: unknown,
+    runId?: string,
+    step?: StepLifecycleInfo,
+  ) => unknown;
+  onStepError?: (
+    nodeId: string,
+    error: Error,
+    runId?: string,
+    step?: StepLifecycleInfo,
+  ) => unknown;
+}
+
+/** Which step a lifecycle hook is reporting on, beyond its node id. */
+export interface StepLifecycleInfo {
+  /** Whether the step runs an agent or a tool (a code step). */
+  kind: "agent" | "tool";
+  /** Enclosing composite nodes, outermost first; empty for a top-level step. */
+  executionPath: readonly string[];
+  /** 1-based attempt; a retried step starts once per attempt and settles once. */
+  attempt: number;
 }
 
 export interface StepResult {
@@ -265,6 +294,7 @@ export class StepExecutor {
 
     let lastError: Error | undefined;
     const tenant = context._tenant;
+    const stepKind = hasAgent ? "agent" as const : "tool" as const;
 
     for (let attempt = prepared?.attempt ?? 1; attempt <= maxAttempts; attempt++) {
       abortSignal?.throwIfAborted();
@@ -318,7 +348,11 @@ export class StepExecutor {
             });
             return { kind: "wrapped" as const, result };
           }
-          await this.config.onStepStart?.(node.id, resolvedInput, runId);
+          await this.config.onStepStart?.(node.id, resolvedInput, runId, {
+            kind: stepKind,
+            executionPath,
+            attempt,
+          });
 
           const output = await this.executeWithTimeout(
             (attemptSignal) => this.executeStep(config, resolvedInput, context, attemptSignal),
@@ -335,7 +369,11 @@ export class StepExecutor {
         abortSignal?.throwIfAborted();
         operationCompleted = true;
         setActiveSpanAttributes({ "workflow.node.attempts": attempt });
-        this.config.onStepComplete?.(node.id, output, runId);
+        await this.config.onStepComplete?.(node.id, output, runId, {
+          kind: stepKind,
+          executionPath,
+          attempt,
+        });
 
         return {
           success: true,
@@ -361,7 +399,11 @@ export class StepExecutor {
         }
 
         setActiveSpanAttributes({ "workflow.node.attempts": attempt });
-        this.config.onStepError?.(node.id, lastError, runId);
+        await this.config.onStepError?.(node.id, lastError, runId, {
+          kind: stepKind,
+          executionPath,
+          attempt,
+        });
 
         return {
           success: false,

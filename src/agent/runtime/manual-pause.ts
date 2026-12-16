@@ -1,5 +1,6 @@
 import type { TrustedSkillLoadResultRef } from "./skill-policy-enforcement.ts";
 import type { SkillDelegationOverrides } from "./skill-delegation-overrides.ts";
+import type { SavedPermanentToolFailure } from "./permanent-tool-failures.ts";
 import {
   isValidRuntimeSkillModel,
   MAX_RUNTIME_SKILL_MODEL_LENGTH,
@@ -45,6 +46,8 @@ export interface AgentPauseCheckpoint {
   trustedSkillLoadResultIds?: string[];
   trustedSkillLoadResultRefs?: TrustedSkillLoadResultRef[];
   toolExposureCheckpoint?: { version: 1 | 2; loadedToolNames: string[] };
+  /** Tools that failed for good in the run; they stay refused after the resume. */
+  permanentToolFailures?: SavedPermanentToolFailure[];
 }
 
 export interface AgentManualPause {
@@ -138,6 +141,13 @@ export const getAgentPauseCheckpointSchema = defineSchema((v) =>
       version: v.union([v.literal(1), v.literal(2)]),
       loadedToolNames: v.array(v.string().min(1)),
     }).strict().optional(),
+    permanentToolFailures: v.array(
+      v.object({
+        key: v.string().min(1),
+        toolName: v.string().min(1),
+        message: v.string(),
+      }).strict(),
+    ).optional(),
   }).strict()
 );
 

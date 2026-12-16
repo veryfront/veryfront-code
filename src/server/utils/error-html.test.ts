@@ -77,6 +77,17 @@ describe("server/utils/error-html", () => {
       assertIncludes(html, "could not be found");
     });
 
+    it("keeps an app's own error pages free of the logomark unless asked", () => {
+      for (const html of [ErrorPages.notFound("/missing"), ErrorPages.serverError()]) {
+        assertEquals(html.includes('class="logomark"'), false);
+        assertEquals(html.includes('class="light"'), false);
+      }
+
+      const branded = ErrorPages.notFound(undefined, { branded: true });
+      assertIncludes(branded, 'class="logomark"');
+      assertIncludes(branded, '<html lang="en" class="light">');
+    });
+
     it("should generate serverError page", () => {
       const html = ErrorPages.serverError("Render failed");
 

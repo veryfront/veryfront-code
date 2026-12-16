@@ -277,6 +277,8 @@ export async function handleProjectToolApproval(event: ToolExecutionDataEvent, i
   toolName: string;
   toolCallId: string | undefined;
   gate: ToolApprovalGate | undefined;
+  /** The host call's stream, where the host gate announces the request it opens. */
+  publishDataEvent?: ToolExecutionContext["publishDataEvent"];
   signal?: AbortSignal;
   maxArgumentBytes?: number;
 }): Promise<boolean> {
@@ -329,6 +331,7 @@ export async function handleProjectToolApproval(event: ToolExecutionDataEvent, i
       toolCallId: input.toolCallId,
       input: request.input,
       policy: request.policy,
+      ...(input.publishDataEvent ? { publishDataEvent: input.publishDataEvent } : {}),
     }, gateSignal);
     gateSignal.throwIfAborted();
     const safeDecision = parseExecutorToolData(getDecisionSchema(), {

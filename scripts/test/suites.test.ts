@@ -70,6 +70,22 @@ describe("leaf test suite registry", () => {
     assertEquals(env.PATH, "/test/bin");
   });
 
+  it("scrubs inherited proxy routing in every case variant", () => {
+    // Runner hygiene only: test processes start without inherited proxy
+    // routing. The guard's own NO_PROXY behavior is pinned in
+    // src/security/sandbox/worker-egress-guard.test.ts.
+    const env = buildTestProcessEnv({
+      NO_PROXY: "localhost",
+      no_proxy: "127.0.0.1",
+      HTTP_PROXY: "http://127.0.0.1:9",
+      https_proxy: "http://127.0.0.1:9",
+      All_Proxy: "socks5://127.0.0.1:9",
+      PATH: "/test/bin",
+    });
+
+    assertEquals(env, { PATH: "/test/bin" });
+  });
+
   it("scrubs case variants of hook Git configuration without removing GitHub CI context", () => {
     const env = buildTestProcessEnv({
       Git_Dir: "/checkout/.git",

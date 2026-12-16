@@ -150,6 +150,11 @@ export default agent({
 });
 ```
 
+This needs your own `OPENAI_API_KEY`.
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. See
+[Web search and web fetch](../../docs/guides/tools.md#web-search-and-web-fetch).
+
 | Contract                    | Supported value                                                                                     |
 | --------------------------- | --------------------------------------------------------------------------------------------------- |
 | Agent tool name             | `web_search`                                                                                        |

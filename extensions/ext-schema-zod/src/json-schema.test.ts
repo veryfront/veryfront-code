@@ -2,7 +2,7 @@ import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { z } from "zod";
 import { createZodAdapter } from "./adapter.ts";
-import { zodToJsonSchema } from "./json-schema.ts";
+import { zodToInputJsonSchema, zodToJsonSchema } from "./json-schema.ts";
 
 describe("zodToJsonSchema", () => {
   it("converts null and unconstrained values accurately", () => {
@@ -338,5 +338,122 @@ describe("zodToJsonSchema", () => {
       RangeError,
       "maximum conversion node count",
     );
+  });
+});
+
+// veryfront-issue-inbox#5586: a schema another service checks an answer against before the runtime parses it must
+// accept every value the runtime accepts; it may be looser, never stricter.
+describe("zodToInputJsonSchema", () => {
+  it("marks a coercing value as accepting anything, with the type it coerces to", () => {
+    const schema = z.object({
+      count: z.coerce.number(),
+      name: z.coerce.string(),
+      flag: z.coerce.boolean(),
+      plain: z.number(),
+    });
+    assertEquals(zodToInputJsonSchema(schema), {
+      type: "object",
+      properties: {
+        count: { "x-veryfront-coerce": "number" },
+        name: { "x-veryfront-coerce": "string" },
+        flag: { "x-veryfront-coerce": "boolean" },
+        plain: { type: "number" },
+      },
+      // A coercion may accept a missing value, so only the plain number is required.
+      required: ["plain"],
+    });
+    // The output schema stays as it was.
+    assertEquals(zodToJsonSchema(z.coerce.number()), { type: "number" });
+  });
+
+  it("states no constraint the runtime checks after changing the input", () => {
+    assertEquals(zodToInputJsonSchema(z.string().trim().max(3)), { type: "string" });
+    assertEquals(zodToInputJsonSchema(z.preprocess((value) => value, z.number())), {});
+    assertEquals(zodToInputJsonSchema(z.number().catch(0)), {});
+    assertEquals(zodToInputJsonSchema(z.date()), {});
+    assertEquals(zodToJsonSchema(z.date()), { type: "object" });
+  });
+
+  it("leaves out formats another validator may read differently, and an input that may be omitted", () => {
+    assertEquals(
+      zodToInputJsonSchema(z.object({ email: z.string().email(), late: z.number().catch(0) })),
+      {
+        type: "object",
+        properties: { email: { type: "string" }, late: {} },
+        required: ["email"],
+      },
+    );
+  });
+
+  it("counts a minimum length in code points, as JSON Schema does, never more than zod counts", () => {
+    // zod counts UTF-16 units: "😀" is two, so min(2) accepts it; it is one code point.
+    assertEquals(zodToInputJsonSchema(z.string().min(2).max(4)), {
+      type: "string",
+      minLength: 1,
+      maxLength: 4,
+    });
+    assertEquals(zodToInputJsonSchema(z.string().min(3)), { type: "string", minLength: 2 });
+    assertEquals(zodToJsonSchema(z.string().min(2)), { type: "string", minLength: 2 });
+  });
+
+  it("does not require a key a coercion may accept missing", () => {
+    // coerce.string() turns a missing value into "undefined", coerce.boolean() into false.
+    assertEquals(
+      zodToInputJsonSchema(z.object({ flag: z.coerce.boolean(), name: z.coerce.string() })),
+      {
+        type: "object",
+        properties: {
+          flag: { "x-veryfront-coerce": "boolean" },
+          name: { "x-veryfront-coerce": "string" },
+        },
+      },
+    );
+  });
+
+  it("states no pattern, which zod matches by UTF-16 unit and JSON Schema by code point", () => {
+    assertEquals(zodToInputJsonSchema(z.string().regex(/^..$/).max(4)), {
+      type: "string",
+      maxLength: 4,
+    });
+  });
+
+  it("does not require a finite record key whose value may be omitted", () => {
+    assertEquals(
+      zodToInputJsonSchema(z.record(z.enum(["first", "second"]), z.number().optional())),
+      {
+        type: "object",
+        properties: { first: { type: "number" }, second: { type: "number" } },
+        additionalProperties: false,
+      },
+    );
+  });
+
+  it("requires a key only when parsing certainly refuses it missing", () => {
+    const schema = zodToInputJsonSchema(z.object({
+      either: z.union([z.string(), z.coerce.boolean()]),
+      both: z.union([z.string(), z.number()]),
+      fixed: z.literal("yes"),
+      lazy: z.lazy(() => z.string()),
+      later: z.preprocess((value) => value ?? "", z.string()),
+    }));
+    // A union with an omittable branch, a lazy or a preprocessed value may accept a missing key.
+    assertEquals(schema.required, ["both", "fixed"]);
+  });
+
+  it("requires only the tuple items before the first that may be omitted", () => {
+    assertEquals(zodToInputJsonSchema(z.tuple([z.string(), z.number().optional()])), {
+      type: "array",
+      prefixItems: [{ type: "string" }, { type: "number" }],
+      minItems: 1,
+      maxItems: 2,
+    });
+  });
+
+  it("does not cap a tuple that takes rest items", () => {
+    assertEquals(zodToInputJsonSchema(z.tuple([z.string()]).rest(z.number())), {
+      type: "array",
+      prefixItems: [{ type: "string" }],
+      minItems: 1,
+    });
   });
 });

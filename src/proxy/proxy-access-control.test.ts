@@ -24,6 +24,15 @@ function createAuthProvider(userId: string): AuthProvider {
   };
 }
 
+/** The refusal a signed-in visitor gets, with the sign-in link for switching account. */
+function accessDenied(url: URL, requestHost?: string) {
+  return {
+    status: 403,
+    message: "Access denied",
+    switchAccountUrl: buildProxyAuthRedirectUrl(url, requestHost),
+  };
+}
+
 describe("proxy/proxy-access-control", () => {
   it("uses a configured customer sign-in origin and a bound project return URL", () => {
     const previous = Deno.env.get("VERYFRONT_PROXY_SIGN_IN_ORIGIN");
@@ -802,7 +811,7 @@ describe("proxy/proxy-access-control", () => {
         isSignedInternalControlPlaneRequest: false,
         extractPrincipal: () => Promise.resolve({ userId: "user-2" }),
       }),
-      { status: 403, message: "Access denied" },
+      accessDenied(url),
     );
 
     assertEquals(
@@ -890,7 +899,7 @@ describe("environment access tokens at the gate", () => {
         projectId: "project-2",
         extractPrincipal: () => Promise.resolve(bound),
       }),
-      { status: 403, message: "Access denied" },
+      accessDenied(url),
     );
     assertEquals(
       await checkProtectedProxyAccess({
@@ -898,7 +907,7 @@ describe("environment access tokens at the gate", () => {
         matchingEnv: { id: "env-2", name: "preview", protected: true },
         extractPrincipal: () => Promise.resolve(bound),
       }),
-      { status: 403, message: "Access denied" },
+      accessDenied(url),
     );
     // Membership is still the owner's: a bound token for a non-member is refused.
     assertEquals(
@@ -907,7 +916,7 @@ describe("environment access tokens at the gate", () => {
         users: [{ id: "user-2" }],
         extractPrincipal: () => Promise.resolve(bound),
       }),
-      { status: 403, message: "Access denied" },
+      accessDenied(url),
     );
   });
   it("requires both bindings on the token and a known environment at the gate", async () => {
@@ -933,7 +942,64 @@ describe("environment access tokens at the gate", () => {
         isSignedInternalControlPlaneRequest: false,
         extractPrincipal: () => Promise.resolve(bound),
       }),
-      { status: 403, message: "Access denied" },
+      accessDenied(url),
     );
+  });
+  it("gives a refused member of another project a sign-in link back to the address", async () => {
+    const denied = await checkProtectedProxyAccess({
+      url: new URL("https://app.preview.veryfront.com/dashboard?tab=1"),
+      matchingEnv: { id: "env-1", name: "preview", protected: true },
+      userToken: "user-token",
+      users: [{ id: "user-1" }],
+      apiBaseUrl: "https://api.example.com",
+      isSignedInternalControlPlaneRequest: false,
+      extractPrincipal: () => Promise.resolve({ userId: "user-2" }),
+    });
+
+    assertEquals(denied, {
+      status: 403,
+      message: "Access denied",
+      switchAccountUrl:
+        "https://veryfront.com/sign-in?from=https%3A%2F%2Fapp.preview.veryfront.com%2Fdashboard%3Ftab%3D1",
+    });
+    assertEquals(denied?.redirectUrl, undefined, "a refusal is never a redirect");
+  });
+
+  it("never points the switch-account link at a host outside the platform", async () => {
+    const hostile: Array<{ url: string; requestHost?: string }> = [
+      { url: "https://evil.example/dashboard" },
+      { url: "https://app.preview.veryfront.com/dashboard", requestHost: "evil.example" },
+      { url: "https://veryfront.com.evil.example/" },
+      { url: "https://user:pass@evil.example//evil.example/path" },
+      { url: "https://app.preview.veryfront.com//evil.example/%2F%2Fevil.example" },
+      { url: "https://app.preview.veryfront.com/", requestHost: "evil.example;.veryfront.com" },
+    ];
+
+    for (const { url, requestHost } of hostile) {
+      const denied = await checkProtectedProxyAccess({
+        url: new URL(url),
+        requestHost,
+        matchingEnv: { id: "env-1", name: "preview", protected: true },
+        userToken: "user-token",
+        users: [{ id: "user-1" }],
+        apiBaseUrl: "https://api.example.com",
+        isSignedInternalControlPlaneRequest: false,
+        extractPrincipal: () => Promise.resolve({ userId: "user-2" }),
+      });
+
+      const link = new URL(denied!.switchAccountUrl!);
+      assertEquals(link.protocol, "https:", url);
+      assertEquals(link.host, "veryfront.com", url);
+      assertEquals(link.pathname, "/sign-in", url);
+
+      // The return address is a path, or an absolute address on a platform host.
+      const from = link.searchParams.get("from")!;
+      if (!from.startsWith("/") || from.startsWith("//")) {
+        const target = new URL(from);
+        assertEquals(target.protocol, "https:", url);
+        assertEquals(target.hostname.endsWith(".veryfront.com"), true, `${url} -> ${from}`);
+        assertEquals(target.username + target.password, "", url);
+      }
+    }
   });
 });

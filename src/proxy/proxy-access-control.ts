@@ -67,6 +67,11 @@ export interface ProxyAccessError {
   status: number;
   message: string;
   redirectUrl?: string;
+  /**
+   * Sign-in address for a refused, signed-in visitor, so a page can offer to
+   * switch account. Built by the same builder as `redirectUrl`.
+   */
+  switchAccountUrl?: string;
 }
 
 function getAuthProvider(): AuthProvider {
@@ -493,7 +498,11 @@ export async function checkProtectedProxyAccess(input: {
         environmentName: matchingEnv.name,
         userId,
       });
-      return { status: 403, message: "Access denied" };
+      return {
+        status: 403,
+        message: "Access denied",
+        switchAccountUrl: buildProxyAuthRedirectUrl(url, input.requestHost),
+      };
     }
   }
   if (!isProjectMember(users, userId)) {
@@ -502,7 +511,11 @@ export async function checkProtectedProxyAccess(input: {
       environmentName: matchingEnv.name,
       userId,
     });
-    return { status: 403, message: "Access denied" };
+    return {
+      status: 403,
+      message: "Access denied",
+      switchAccountUrl: buildProxyAuthRedirectUrl(url, input.requestHost),
+    };
   }
 
   return null;

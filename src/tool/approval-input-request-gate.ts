@@ -8,6 +8,10 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import {
+  buildInputRequestLifecycleDataEvent,
+  parseCanonicalInputRequest,
+} from "#veryfront/agent/input/request-lifecycle.ts";
 import type { ApproverTarget, ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
@@ -61,6 +65,7 @@ interface InputRequestResource {
   status: "open" | "submitted" | "cancelled" | "expired";
   created_at?: string | null;
   expires_at?: string | null;
+  resolved_at?: string | null;
   metadata?: { tool_call_occurrence?: unknown } | null;
   response?: {
     values?: Record<string, unknown>;
@@ -207,16 +212,23 @@ export function createInputRequestApprovalGate(
     }
     return undefined;
   };
-  /** Withdraws a dead call's pending approval. Best effort: finalizing the run also cancels it. */
+  /**
+   * Withdraws a dead call's pending approval and returns the cancelled request. Best effort:
+   * finalizing the run also cancels it.
+   */
   const withdraw = (inputRequestId: string) =>
     call(`/input-requests/${encodeSegment(inputRequestId)}/cancel`, {
       method: "POST",
       headers: { "Idempotency-Key": randomUUID() },
-    }).catch((cancelError) =>
-      agentLogger.warn("Could not withdraw the pending tool approval", {
-        inputRequestId,
-        error: cancelError instanceof Error ? cancelError.message : String(cancelError),
-      })
+    }).then(
+      (body) => body as InputRequestResource,
+      (cancelError) => {
+        agentLogger.warn("Could not withdraw the pending tool approval", {
+          inputRequestId,
+          error: cancelError instanceof Error ? cancelError.message : String(cancelError),
+        });
+        return undefined;
+      },
     );
   /**
    * The request an earlier attempt at this call opened, in whatever state it is now (its response
@@ -333,6 +345,36 @@ export function createInputRequestApprovalGate(
       );
     }
     const title = summary ?? `Approve ${request.toolName}`;
+    const publish = request.publishDataEvent;
+    /**
+     * Tells the asking call's stream about the request, as the form tool does for its forms, so the
+     * chat shows the call waiting for approval and then its outcome. The chat learns the decision
+     * only (`metadata.decision`): the response, with who decided and their comment, stays in the
+     * approval record. Best effort: a stream that cannot take the event never changes the decision.
+     */
+    const announce = async (
+      action: "created" | "updated",
+      resource: InputRequestResource | undefined,
+    ) => {
+      if (!publish || !resource) return;
+      try {
+        const decision = resource.status === "submitted" ? toDecision(resource).outcome : undefined;
+        await publish(buildInputRequestLifecycleDataEvent({
+          action,
+          inputRequest: {
+            ...parseCanonicalInputRequest(resource),
+            latestResponse: null,
+            metadata: decision ? { decision } : null,
+          },
+        }));
+      } catch (error) {
+        agentLogger.warn("Could not announce the tool approval request on the call's stream", {
+          toolName: request.toolName,
+          action,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
     const open = async (): Promise<InputRequestResource> => {
       const { response, body } = await send(runRequests, {
         method: "POST",
@@ -410,6 +452,7 @@ export function createInputRequestApprovalGate(
         });
       }
     }
+    await announce("created", created);
     const id = encodeSegment(created.input_request_id);
     const expiry = created.expires_at ? dateParse(created.expires_at) : expiresAt;
     const deadline = expiry + EXPIRY_GRACE_MS;
@@ -428,15 +471,21 @@ export function createInputRequestApprovalGate(
         if (latest) current = latest;
         if (current.status === "open" && dateNow() > deadline) {
           // Past the request's expiry the call does not run, whether the API stopped answering or
-          // still reads the request as open.
+          // still reads the request as open. The chat learns it expired, as the call does.
+          await announce("updated", {
+            ...current,
+            status: "expired",
+            resolved_at: apply(dateToISOString, new IntrinsicDate(dateNow()), []) as string,
+          });
           return { approved: false, outcome: "expired", approvalId: created.input_request_id };
         }
       }
     } catch (error) {
       // A cancelled run withdraws its pending approval so no checker can approve a dead call.
-      if (signal?.aborted) await withdraw(created.input_request_id);
+      if (signal?.aborted) await announce("updated", await withdraw(created.input_request_id));
       throw error;
     }
+    await announce("updated", current);
     return toDecision(current);
   };
 }
