@@ -316,7 +316,9 @@ export interface SchemaValidator {
   /**
    * Convert an opaque `Schema<T>` to a JSON Schema document of what parsing
    * accepts: a check made with it before parsing never refuses a value the
-   * schema would parse. It may accept more, never less. A coercing value
+   * schema would parse, except one with an unknown object key the schema
+   * would strip: that key is refused, not silently dropped. It may accept
+   * more, never less. A coercing value
    * accepts any value and names the type it coerces to under
    * `x-veryfront-coerce`.
    *

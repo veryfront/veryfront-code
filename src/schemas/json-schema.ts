@@ -49,7 +49,8 @@ export function schemaToJsonSchema(schema: Schema<unknown>): JsonSchema {
 
 /**
  * Convert an opaque `Schema<T>` to a JSON Schema document of what parsing it
- * accepts, never stricter than the schema itself; `undefined` when the
+ * accepts, never stricter than the schema itself except that an unknown
+ * object key it would strip is refused; `undefined` when the
  * registered `SchemaValidator` cannot say.
  */
 export function schemaToInputJsonSchema(schema: Schema<unknown>): JsonSchema | undefined {

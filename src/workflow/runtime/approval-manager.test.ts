@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { ApprovalManager, reconcileApprovalDecisionClaimsBeforeRetry } from "./approval-manager.ts";
+import {
+  ApprovalManager,
+  isApprovalDataMismatch,
+  reconcileApprovalDecisionClaimsBeforeRetry,
+} from "./approval-manager.ts";
 import { MemoryBackend } from "../backends/memory.ts";
 import type { PersistedPendingApproval } from "../backends/types.ts";
 import type { WorkflowExecutor } from "../executor/workflow-executor.ts";
@@ -1184,15 +1188,27 @@ describe("ApprovalManager", () => {
         createContext(runId),
       );
 
-      await assertRejects(() =>
+      const error = await assertRejects(() =>
         manager.approve(runId, request.approvalId, "reviewer", undefined, {
           correctedName: 42,
         })
       );
+      // veryfront-issue-inbox#5586: a caller can tell a bad answer from a failed decision.
+      assertEquals(isApprovalDataMismatch(error), true);
+      assertEquals(isApprovalDataMismatch(new Error("other")), false);
 
       const pending = await backend.getPendingApprovals(runId);
       assertEquals(pending.length, 1);
       assertEquals(pending[0]?.status, "pending");
+
+      // The approval stays open: a valid answer still decides it.
+      await manager.approve(runId, request.approvalId, "reviewer", undefined, {
+        correctedName: "Ada",
+        confirmed: true,
+      });
+      const stillPending = (await backend.getPendingApprovals(runId))
+        .filter((approval) => approval.status === "pending");
+      assertEquals(stillPending, []);
     });
 
     it("rejects omitted structured approval data when the response schema requires it", async () => {
