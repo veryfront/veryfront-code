@@ -943,6 +943,78 @@ export default function Home() {
     );
   });
 
+  // The route reports the process that ran it. A project worker shares the
+  // server's process; a project runner is a process of its own. The framework
+  // import proves the runner resolves what the route was built against.
+  const PROCESS_PROBE_ROUTE = `
+import { createValidatedHandler } from "veryfront";
+
+export function GET() {
+  return Response.json({ pid: Deno.pid, exportType: typeof createValidatedHandler });
+}
+`;
+
+  async function fetchApiRouteProcess(
+    name: string,
+    env: Record<string, string>,
+  ): Promise<{ routePid: unknown; serverPid: number; exportType: unknown }> {
+    const projectDir = await createTestProject(
+      name,
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      { "pages/api/process.ts": PROCESS_PROBE_ROUTE },
+    );
+    let result: { routePid: unknown; serverPid: number; exportType: unknown } | undefined;
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        const response = await fetch(`http://127.0.0.1:${server.port}/api/process`);
+        const body = await response.text();
+
+        assertEquals(
+          response.status,
+          200,
+          `Should serve the API route\nResponse body: ${body}\n${
+            server.logs.join("").slice(-16000)
+          }`,
+        );
+        const json = JSON.parse(body) as { pid: unknown; exportType: unknown };
+        result = { routePid: json.pid, serverPid: server.process.pid, exportType: json.exportType };
+      },
+      "production",
+      { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_API: "1", ...env },
+    );
+
+    assert(result, "The server did not answer");
+    return result;
+  }
+
+  it("runs an isolated API route in the server's process by default", async () => {
+    // Control: proves the process probe tells a worker from a runner process.
+    const { routePid, serverPid, exportType } = await fetchApiRouteProcess(
+      "isolation-worker-process-test",
+      {},
+    );
+
+    assertEquals(routePid, serverPid);
+    assertEquals(exportType, "function");
+  });
+
+  it("runs an isolated API route in a compiled runner process of its own", async () => {
+    const { routePid, serverPid, exportType } = await fetchApiRouteProcess(
+      "isolation-runner-process-test",
+      { WORKER_ISOLATION_PROCESS: "1" },
+    );
+
+    assert(Number.isInteger(routePid), `Route did not report a pid: ${routePid}`);
+    assert(routePid !== serverPid, "The route ran in the server's process");
+    assertEquals(exportType, "function");
+  });
+
   // A project agent is registered in the host realm. A route that serves it
   // by id runs in the project worker, which hands the agent request back to
   // the host. The agent here streams a fixed reply, so no model is called.

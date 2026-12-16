@@ -285,6 +285,7 @@
     "veryfront/rendering/styles": "./src/rendering/styles.ts",
     "veryfront/cache": "./src/cache/index.ts",
     "veryfront/security": "./src/security/index.ts",
+    "veryfront/security/project-runner-main": "./src/security/sandbox/project-runner-main.ts",
     "veryfront/errors": "./src/errors/index.ts",
     "veryfront/errors/general": "./src/errors/error-registry/general.ts",
     "veryfront/errors/module": "./src/errors/error-registry/module.ts",

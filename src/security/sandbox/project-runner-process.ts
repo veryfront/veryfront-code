@@ -21,9 +21,6 @@ import { encodeRunnerFrame, readRunnerFrames } from "./runner-frame-codec.ts";
 
 const logger = serverLogger.component("project-runner-process");
 
-/** Path of a compiled runner binary. Required when the host itself is compiled. */
-export const PROJECT_RUNNER_BIN_ENV = "VERYFRONT_PROJECT_RUNNER_BIN";
-
 /** How long a runner may take to connect and present its token. */
 export const PROJECT_RUNNER_START_TIMEOUT_MS = 10_000;
 
@@ -52,12 +49,17 @@ export interface ProjectRunnerProcessOptions {
 }
 
 /**
+ * First argument that starts a compiled binary as a project runner instead of
+ * the command line. The binary's entry point checks for the same value.
+ */
+export const PROJECT_RUNNER_ARGUMENT = "__veryfront_internal_project_runner";
+
+/**
  * Whether this runtime can start a runner process: from source with the Deno
- * executable, or from a compiled host when a runner binary is configured.
+ * executable, or from a compiled host by starting its own binary again.
  */
 export function isProjectRunnerProcessSupported(): boolean {
-  if (typeof Deno === "undefined" || typeof Deno.Command !== "function") return false;
-  return !isCompiledBinaryRuntime() || Boolean(getHostEnv(PROJECT_RUNNER_BIN_ENV));
+  return typeof Deno !== "undefined" && typeof Deno.Command === "function";
 }
 
 function permissionList(flag: string, scope: readonly string[] | boolean): string[] {
@@ -102,6 +104,24 @@ function sourceRunnerCommand(
     ...permissionList("net", widenScope(permissions.net, [`unix:${socketPath}`])),
     import.meta.resolve("./project-runner-main.ts"),
   ];
+}
+
+/**
+ * A compiled host starts its own binary as the runner. The runner then reads
+ * the same embedded framework files the host prepared the project's modules
+ * against, which a separate binary could not.
+ */
+function compiledRunnerCommand(): string[] {
+  return [Deno.execPath(), PROJECT_RUNNER_ARGUMENT];
+}
+
+function defaultRunnerCommand(
+  permissions: Readonly<ProjectRunnerPermissions>,
+  socketPath: string,
+): string[] {
+  return isCompiledBinaryRuntime()
+    ? compiledRunnerCommand()
+    : sourceRunnerCommand(permissions, socketPath);
 }
 
 function runnerEnvironment(): Record<string, string> {
@@ -230,8 +250,8 @@ export class ProjectRunnerProcess {
   }
 
   private async run(bootstrap: Record<string, unknown>): Promise<void> {
-    if (!this.command && !isProjectRunnerProcessSupported()) {
-      throw new RunnerStartError(`a compiled host needs ${PROJECT_RUNNER_BIN_ENV}`);
+    if (!isProjectRunnerProcessSupported()) {
+      throw new RunnerStartError("this runtime cannot start processes");
     }
     const directory = await Deno.makeTempDir({ prefix: "vf-runner-" });
     if (this.ended) {
@@ -243,9 +263,7 @@ export class ProjectRunnerProcess {
     const listener = Deno.listen({ transport: "unix", path: socketPath });
     this.listener = listener;
 
-    const configured = getHostEnv(PROJECT_RUNNER_BIN_ENV);
-    const command = this.command ??
-      (configured ? [configured] : sourceRunnerCommand(this.permissions, socketPath));
+    const command = this.command ?? defaultRunnerCommand(this.permissions, socketPath);
     const token = crypto.randomUUID() + crypto.randomUUID();
     const child = new Deno.Command(command[0]!, {
       args: [...command.slice(1), socketPath],
