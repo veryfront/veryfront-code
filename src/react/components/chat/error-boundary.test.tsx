@@ -135,7 +135,7 @@ describe("ChatErrorBoundary retry fill", () => {
           b.textContent === "Try Again"
         );
         assert(button, "the retry button renders");
-        assertStringIncludes(button.className, "bg-[var(--destructive-solid)]");
+        assertStringIncludes(button.className, "bg-[var(--destructive-solid,var(--destructive))]");
       },
     );
   });
