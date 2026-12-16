@@ -35,12 +35,12 @@ function AlertDocsPage() {
     <DocsPage>
       <DocsHero
         title="Alert"
-        lead="A soft-fill status callout — one of the sanctioned bg+border surfaces. The fill is a mode-invariant light pastel, so text stays dark in both themes."
+        lead="A tan notice with no border, as in Studio. Every variant shares the fill; the icon and copy carry the severity."
       />
 
       <DocsSection
         title="Variants"
-        description="`variant` sets the colour scheme: `default` (info), `warning`, `error`, `success`."
+        description="`variant` names the intent: `default` (info), `warning`, `error`, `success`. The first four draw the same tan notice; `text` is a soft line with no box, for a failed chat turn."
       >
         <DocsExampleAuto of={Variants} />
       </DocsSection>
@@ -116,7 +116,8 @@ import { InfoIcon } from "veryfront/ui/icons";
 
 <Alert variant="warning">…</Alert>
 <Alert variant="error">…</Alert>
-<Alert variant="success">…</Alert>`,
+<Alert variant="success">…</Alert>
+<Alert variant="text">…</Alert>`,
       },
     },
   },
@@ -149,6 +150,12 @@ import { InfoIcon } from "veryfront/ui/icons";
               <CheckCircleIcon className="size-4" />
             </AlertIcon>
             <AlertContent>Your changes were saved.</AlertContent>
+          </Alert>
+          <Alert variant="text">
+            <AlertIcon>
+              <AlertTriangleIcon className="size-4" />
+            </AlertIcon>
+            <AlertContent>The hosted agent returned a recoverable stream error.</AlertContent>
           </Alert>
         </div>
       </ReviewSurface>

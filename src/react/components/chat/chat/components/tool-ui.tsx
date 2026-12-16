@@ -72,15 +72,15 @@ const TOOL_STATUS_CONFIG: Record<
   },
   "output-available": {
     label: "Completed",
-    icon: <CheckCircleIcon className="size-3.5 text-green-600" />,
+    icon: <CheckCircleIcon className="size-3.5" />,
   },
   "output-error": {
     label: "Error",
-    icon: <XCircleIcon className="size-3.5 text-red-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
   "output-denied": {
     label: "Denied",
-    icon: <XCircleIcon className="size-3.5 text-orange-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
   // Synthetic: a still-running child tool frozen once the turn was stopped.
   [CHILD_TOOL_STOPPED_STATE]: {
@@ -98,11 +98,11 @@ const TOOL_STATUS_CONFIG: Record<
   },
   result: {
     label: "Completed",
-    icon: <CheckCircleIcon className="size-3.5 text-green-600" />,
+    icon: <CheckCircleIcon className="size-3.5" />,
   },
   error: {
     label: "Error",
-    icon: <XCircleIcon className="size-3.5 text-red-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
 };
 
@@ -998,7 +998,8 @@ function ToolCallError(
   if (!tool.errorText) return null;
   return (
     <div {...props} ref={ref} className={cn("mt-3 border-t border-[var(--edge)] pt-3", className)}>
-      <Alert variant="error">
+      {/* A failed tool inside a transcript is a status, not an interruption. */}
+      <Alert variant="error" role="status">
         <AlertIcon>
           <XCircleIcon className="size-4" />
         </AlertIcon>
