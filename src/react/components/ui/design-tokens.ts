@@ -76,6 +76,7 @@ const TOKENS_LIGHT = {
   "--edge-medium": "oklch(from var(--foreground) l c h / 0.1)",
   "--separator": "#EEEEED",
   "--shadow-sm": "0 1.5px 3px rgba(0, 0, 0, 0.08)",
+  "--shadow-xs": "0 1px 2px rgba(0, 0, 0, 0.04)",
   "--code-bg": "var(--secondary)",
   "--input-bg": "var(--secondary)",
   "--popover": "var(--secondary)",

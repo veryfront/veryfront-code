@@ -188,6 +188,7 @@ export interface ProxyContext {
     message: string;
     slug?: string;
     redirectUrl?: string;
+    switchAccountUrl?: string;
   };
 }
 
@@ -205,6 +206,7 @@ type ResolvedProjectMetadata =
       status: number;
       message: string;
       redirectUrl?: string;
+      switchAccountUrl?: string;
       discardToken?: boolean;
     };
     /** Set when the lookup resolved the project before the request was refused. */
@@ -1325,6 +1327,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             message: resolved.error.message,
             token: resolved.error.discardToken ? undefined : token,
             redirectUrl: resolved.error.redirectUrl,
+            switchAccountUrl: resolved.error.switchAccountUrl,
           });
         }
 
@@ -1368,6 +1371,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             message: resolved.error.message,
             token: resolved.error.discardToken ? undefined : token,
             redirectUrl: resolved.error.redirectUrl,
+            switchAccountUrl: resolved.error.switchAccountUrl,
           });
         }
 
@@ -1411,6 +1415,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             message: resolved.error.message,
             token: resolved.error.discardToken ? undefined : token,
             redirectUrl: resolved.error.redirectUrl,
+            switchAccountUrl: resolved.error.switchAccountUrl,
           });
         }
 

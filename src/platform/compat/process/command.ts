@@ -75,6 +75,13 @@ const DEADLINE_STALL_TOLERANCE_MS = 100;
  * never waits on it.
  */
 const EXITED_CAPTURE_CHECK_MS = 100;
+/**
+ * How many complete event-loop iterations must deliver nothing before an
+ * exited command's capture is taken to be drained. One iteration is enough to
+ * read what the kernel holds; the second covers an iteration that deferred
+ * part of a large batch of completed reads to the next.
+ */
+const EXITED_CAPTURE_DRAIN_ITERATIONS = 2;
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_COMMAND_TIMEOUT_MS = 2_147_483_647;
 const apply = Reflect.apply;
@@ -549,10 +556,18 @@ function processGroupHasMembers(pid: number): boolean {
  *
  * Once the command has exited and its process group is empty, nothing the
  * command owns can write again, so what remains to read is what the kernel
- * already buffered. Those reads are ready and complete on the event-loop turns
- * that follow; the capture is released only after two consecutive checks saw
- * the group empty and no chunk arrive. A descendant still in the group keeps
- * the capture open, as before.
+ * already buffered. Two consecutive checks that saw the group empty and no
+ * chunk arrive make the capture a candidate for release. A descendant still
+ * in the group keeps the capture open, as before.
+ *
+ * The checks alone do not show that the buffered output was read. They run on
+ * a timer, and the runtime runs due timers before it delivers completed reads.
+ * When the thread is held up between the checks (a synchronous spawn under
+ * load is enough), both run before a single read is delivered, and releasing
+ * then would drop output the kernel already holds. So a candidate is released
+ * only once `afterEventLoopIterations` has seen the loop poll for I/O and
+ * deliver its reads with still no chunk and the group still empty. Otherwise
+ * the checks start over.
  *
  * `onGroupEmpty` is called on every check that finds the command exited with
  * its group empty: from then on the command itself has finished, whatever its
@@ -565,15 +580,40 @@ function createExitedCaptureRelease(
   release: () => void,
 ): { start: () => void; clear: () => void } {
   let intervalId: ReturnType<typeof setInterval> | undefined;
+  let cancelDrainConfirmation: (() => void) | undefined;
   let cleared = false;
   let seenChunks = 0;
   let idleChecks = 0;
 
   function clear(): void {
     cleared = true;
+    cancelDrainConfirmation?.();
+    cancelDrainConfirmation = undefined;
     if (intervalId === undefined) return;
     clearInterval(intervalId);
     intervalId = undefined;
+  }
+
+  function restartChecks(): void {
+    seenChunks = budget.chunksReceived;
+    idleChecks = 0;
+  }
+
+  function confirmDrainedThenRelease(): void {
+    const chunksAtCandidate = budget.chunksReceived;
+    cancelDrainConfirmation = afterEventLoopIterations(
+      EXITED_CAPTURE_DRAIN_ITERATIONS,
+      () => {
+        cancelDrainConfirmation = undefined;
+        if (cleared) return;
+        if (budget.chunksReceived !== chunksAtCandidate || processGroupHasMembers(pid)) {
+          restartChecks();
+          return;
+        }
+        clear();
+        release();
+      },
+    );
   }
 
   return {
@@ -583,23 +623,78 @@ function createExitedCaptureRelease(
       if (!processGroupHasMembers(pid)) onGroupEmpty();
       intervalId = setInterval(() => {
         if (processGroupHasMembers(pid)) {
-          seenChunks = budget.chunksReceived;
-          idleChecks = 0;
+          restartChecks();
           return;
         }
         onGroupEmpty();
         if (budget.chunksReceived !== seenChunks) {
-          seenChunks = budget.chunksReceived;
-          idleChecks = 0;
+          restartChecks();
           return;
         }
         idleChecks += 1;
-        if (idleChecks < 2) return;
-        clear();
-        release();
+        if (idleChecks < 2 || cancelDrainConfirmation !== undefined) return;
+        confirmDrainedThenRelease();
       }, EXITED_CAPTURE_CHECK_MS);
     },
     clear,
+  };
+}
+
+type ImmediateScheduler = {
+  setImmediate?: (callback: () => void) => unknown;
+  clearImmediate?: (handle: unknown) => void;
+};
+
+/**
+ * Calls `callback` once the event loop has completed `iterations` further
+ * iterations, each of which polled the operating system for I/O and delivered
+ * the reads that were ready. Returns a function that cancels the call.
+ *
+ * Neither a timer nor an immediate shows that on its own:
+ *
+ * - Timers that fall due while the thread is held up can all run in one
+ *   iteration, ahead of its reads. A repeating timer can run twice in it.
+ * - Immediates run after an iteration delivered its reads, but an iteration
+ *   that only has immediates to run does not poll for I/O first.
+ *
+ * So each counted iteration is a timer armed from an immediate, followed by an
+ * immediate armed from that timer. Armed outside the timer phase, the timer
+ * cannot run in the iteration under way; the loop polls for I/O before the one
+ * in which it runs. The immediate then runs after that iteration delivered its
+ * reads.
+ *
+ * Every Deno version this path supports provides immediates. Without them the
+ * callback runs after as many timer turns, which is the evidence the capture
+ * release relied on before.
+ */
+function afterEventLoopIterations(iterations: number, callback: () => void): () => void {
+  const { setImmediate: scheduleImmediate, clearImmediate: cancelImmediate } =
+    globalThis as ImmediateScheduler;
+  let remaining = iterations;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+
+  if (typeof scheduleImmediate !== "function" || typeof cancelImmediate !== "function") {
+    timerId = setTimeout(function turn(): void {
+      if (remaining === 0) return callback();
+      remaining -= 1;
+      timerId = setTimeout(turn, 0);
+    }, 0);
+    return () => clearTimeout(timerId);
+  }
+
+  let cancelled = false;
+  let immediate = scheduleImmediate(function afterReads(): void {
+    if (cancelled) return;
+    if (remaining === 0) return callback();
+    remaining -= 1;
+    timerId = setTimeout(() => {
+      immediate = scheduleImmediate(afterReads);
+    }, 0);
+  });
+  return () => {
+    cancelled = true;
+    clearTimeout(timerId);
+    cancelImmediate(immediate);
   };
 }
 
