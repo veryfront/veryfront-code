@@ -2799,6 +2799,11 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 403);
         assertEquals(ctx.error?.message, "Access denied");
+        assertEquals(ctx.error?.redirectUrl, undefined);
+        assertEquals(
+          ctx.error?.switchAccountUrl,
+          "https://veryfront.com/sign-in?from=%2Fpage",
+        );
         assertEquals(ctx.projectId, "proj-123");
 
         await handler.close();
@@ -2950,6 +2955,11 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 403);
         assertEquals(ctx.error?.message, "Access denied");
+        assertEquals(ctx.error?.redirectUrl, undefined);
+        assertEquals(
+          ctx.error?.switchAccountUrl,
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.staging.veryfront.com%2Fpage",
+        );
 
         await handler.close();
       } finally {
@@ -3933,6 +3943,11 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 403);
         assertEquals(ctx.error?.message, "Access denied");
+        assertEquals(ctx.error?.redirectUrl, undefined);
+        assertEquals(
+          ctx.error?.switchAccountUrl,
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.preview.veryfront.com%2Fpage",
+        );
 
         await handler.close();
       } finally {

@@ -4,8 +4,11 @@ description: "Add a preset or custom chat interface with the Veryfront chat comp
 order: 270
 ---
 
-Use this guide to add a chat interface to an AG-UI route. Start with the preset
-`Chat` component. Move to composition only when you need layout control.
+Use this guide to add a chat interface to an AG-UI route. Use the `Chat`
+component and the `useChat` hook, both from `veryfront/chat`: `useChat()` talks
+to `/api/ag-ui` by default, and `<Chat chat={chat} />` renders it. Start with
+the preset `Chat` component. Move to composition only when you need layout
+control.
 
 For headless state, see [Chat hooks](./chat-hooks.md).
 
@@ -197,8 +200,12 @@ export default function CustomLayout() {
           onSuggestionSelect={(suggestion) => chat.setInput(suggestion.prompt)}
         />
       </Chat.If>
-      <Chat.MessageList messages={chat.messages} isLoading={chat.isLoading} />
-      {chat.error && <Chat.ErrorBanner error={chat.error} onRetry={chat.reload} />}
+      <Chat.MessageList
+        messages={chat.messages}
+        isLoading={chat.isLoading}
+        error={chat.error}
+        onRetry={chat.reload}
+      />
       <Chat.Input.Root>
         <Chat.Input.Field placeholder="Ask me anything..." />
         <Chat.Input.Toolbar>
@@ -216,6 +223,12 @@ submission and Stop from that context. `Chat.Input.Submit` switches between Send
 and Stop. Pass messages and loading state to `Chat.MessageList`; keep the same
 session on the root so message parts receive the current streaming status and
 message ID. Explicit props override the inherited state when needed.
+
+Pass `error` and `onRetry` to `Chat.MessageList` to end the transcript with the
+failed turn's notice; the list scrolls a new failure into view. A
+`<Chat.ErrorBanner>` placed outside the list keeps its own centred, padded
+column. Pass `layout="inline"` when the surrounding column already provides the
+width and padding.
 
 Child transcripts render through the same message parts as parent transcripts.
 The renderer consumes child-stream events and snapshots; it does not fetch

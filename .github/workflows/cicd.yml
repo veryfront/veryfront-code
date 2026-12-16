@@ -232,7 +232,7 @@ jobs:
         timeout-minutes: 5
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ matrix.check == 'lint' }}
         with:
           node-version: "24"
@@ -273,6 +273,30 @@ jobs:
   # lines this change adds or edits, so findings already on main never block a
   # merge. It is read-only and needs no secrets. The merge queue checks the
   # queued commit against the main it lands on.
+  # The required contexts `ci (format)`, `ci (lint)` and `ci (typecheck)` on a
+  # fork pull request. The `ci` matrix above is skipped there before its matrix
+  # expands, so GitHub reports a single check named `ci` and the three required
+  # contexts never appear: the pull request stays blocked and a maintainer
+  # cannot add it to the merge queue. This job reports those three names
+  # instead. It checks out and runs no code, so it tests nothing; the merge-group
+  # run of an enqueued fork pull request runs the real `ci` matrix and is the
+  # gate. On every other event this job is skipped and the `ci` matrix owns the
+  # names.
+  ci-fork-pull-request:
+    name: "ci (${{ matrix.check }})"
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    strategy:
+      matrix:
+        check: [format, lint, typecheck]
+    steps:
+      - name: Defer to the merge queue
+        env:
+          CHECK: ${{ matrix.check }}
+        run: echo "::notice::$CHECK did not run on this fork pull request. The merge queue runs it before the change can land."
+
   qlty-check:
     name: qlty check
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -319,7 +343,7 @@ jobs:
         with:
           warm-cache: "true"
           warm-redis-cache: ${{ matrix.shard == 1 }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -457,7 +481,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -528,7 +552,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -914,7 +938,12 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: Reused main merged coverage report
-    needs: [tested-run, version-check, source-coverage-context-ownership, source-coverage-connected-local]
+    needs: [
+      tested-run,
+      version-check,
+      source-coverage-context-ownership,
+      source-coverage-connected-local,
+    ]
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.source-coverage-context-ownership.result == 'success' && needs.source-coverage-connected-local.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       actions: read
@@ -1787,7 +1816,6 @@ jobs:
           echo "version=${RC_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Publishing RC: ${RC_VERSION}"
 
-
   npm-rc-publication:
     name: npm RC publication
     # npm stays the public channel, with fail-closed rc ordering. Nothing on
@@ -1819,7 +1847,7 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -2170,7 +2198,7 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -2824,7 +2852,6 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
-
 
   npm-registry-validation-rc:
     name: registry validation (npm RC)
@@ -3495,16 +3522,24 @@ jobs:
     name: Publish platform component
     # The witness reads the core from the release assets, never from npm, so
     # it does not wait for npm publication.
-    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, release]
+    needs: [
+      component-contracts,
+      quality-gate-release,
+      merged-coverage-gate,
+      quality-gate-registry,
+      version-check,
+      prerelease,
+      release,
+    ]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          inputs.maintenance_release_number == '' &&
-          needs.component-contracts.result == 'success' &&
-          needs.quality-gate-release.result == 'success' && needs.merged-coverage-gate.result == 'success' &&
-          needs.version-check.result == 'success' &&
-          ((needs.version-check.outputs.is_stable == 'true' &&
-            needs.version-check.outputs.stable_release_requested == 'false') ||
-           needs.quality-gate-registry.result == 'success') }}
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      inputs.maintenance_release_number == '' &&
+      needs.component-contracts.result == 'success' &&
+      needs.quality-gate-release.result == 'success' && needs.merged-coverage-gate.result == 'success' &&
+      needs.version-check.result == 'success' &&
+      ((needs.version-check.outputs.is_stable == 'true' &&
+      needs.version-check.outputs.stable_release_requested == 'false') ||
+      needs.quality-gate-registry.result == 'success') }}
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:

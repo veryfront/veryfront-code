@@ -245,27 +245,26 @@ describe("guide content contracts", () => {
     );
   });
 
-  it("requires a worker drain and a long-lived Redis retention backend", async () => {
+  it("documents live-safe Redis retention with a long-lived backend", async () => {
     const guide = await Deno.readTextFile(
       new URL("docs/guides/workflow-retention.md", repoRoot),
     );
 
-    assertStringIncludes(guide, "stop every workflow worker");
+    assertStringIncludes(guide, "Workers can keep running while retention runs.");
     assertStringIncludes(
       guide,
-      "Repeat this drain if you replace the maintenance backend",
+      "several\nprocesses can run it against the same store at once",
     );
-    assertStringIncludes(
-      guide,
-      "running it beside active workers can duplicate their work",
-    );
+    assertStringIncludes(guide, "idle for at least 2 minutes");
+    assertStringIncludes(guide, "No process holds the run's lock or stalled-run claim.");
+    assertStringIncludes(guide, "The run is not `running` or `waiting`.");
     assertStringIncludes(
       guide,
       "async function runScheduler(): Promise<never>",
     );
     assertStringIncludes(guide, "await runSweep();");
     assertStringIncludes(guide, "await runScheduler();");
-    assertStringIncludes(guide, "every scheduled sweep reuses");
+    assertEquals(guide.includes("stop every workflow worker"), false);
   });
 
   it("describes the server-bound workflow approval identity", async () => {

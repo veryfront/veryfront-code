@@ -9,7 +9,7 @@ import {
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
 import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
-import type { ToolConfig } from "./types.ts";
+import type { ToolConfig, ToolExecutionDataEvent } from "./types.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
 import { wrapHostToolSetWithMcpPolicy } from "../agent/mcp-tool-policy.ts";
@@ -33,6 +33,28 @@ const ASKED_WINDOW = {
   created_at: "2026-01-01T00:00:00.000Z",
   expires_at: "2026-01-01T00:30:00.000Z",
 };
+
+/** A request row with every field the chat's lifecycle event needs. */
+const ANNOUNCEABLE_ROW = {
+  input_request_id: "11111111-1111-4111-a111-111111111111",
+  conversation_id: "22222222-2222-4222-a222-222222222222",
+  run_id: "run-1",
+  tool_call_id: "call-1",
+  kind: "form",
+  status: "open",
+  requested_responder_type: "human",
+  title: "Approve transfer",
+  fields: [],
+  created_at: "2026-01-01T00:00:00.000Z",
+};
+
+/** The action and status of each lifecycle event the gate published. */
+function lifecycleSteps(events: ToolExecutionDataEvent[]): string[][] {
+  return events.map((event) => {
+    const value = event.value as { action: string; inputRequest: { status: string } };
+    return [value.action, value.inputRequest.status];
+  });
+}
 
 /** What the gate sends: a plain body string and header record. */
 type SentInit = { body?: string; method?: string; headers?: Record<string, string> };
@@ -1199,6 +1221,7 @@ describe("createInputRequestApprovalGate", () => {
 
   it("stops waiting as expired when polls time out past the request's expiry", async () => {
     let created = false;
+    const events: ToolExecutionDataEvent[] = [];
     const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
@@ -1210,7 +1233,7 @@ describe("createInputRequestApprovalGate", () => {
           created = true;
           return Promise.resolve(
             new Response(JSON.stringify({
-              input_request_id: "ir-1",
+              ...ANNOUNCEABLE_ROW,
               status: "open",
               expires_at: new Date(Date.now() - 120_000).toISOString(),
             })),
@@ -1222,11 +1245,26 @@ describe("createInputRequestApprovalGate", () => {
         );
       },
     });
-    const decision = await gate({ toolName: "transfer", input: {}, policy: {} });
-    assertEquals(decision, { approved: false, outcome: "expired", approvalId: "ir-1" });
+    const decision = await gate({
+      toolName: "transfer",
+      toolCallId: "call-1",
+      input: {},
+      policy: {},
+      publishDataEvent: (event) => {
+        events.push(event);
+      },
+    });
+    assertEquals(decision, {
+      approved: false,
+      outcome: "expired",
+      approvalId: ANNOUNCEABLE_ROW.input_request_id,
+    });
+    // The chat never keeps showing a request the gate already gave up on.
+    assertEquals(lifecycleSteps(events), [["created", "open"], ["updated", "expired"]]);
   });
 
   it("stops waiting as expired when the API still reads the request as open past its expiry", async () => {
+    const events: ToolExecutionDataEvent[] = [];
     const gate = createInputRequestApprovalGate({
       apiUrl: "http://api.test",
       authToken: "maker-token",
@@ -1235,14 +1273,27 @@ describe("createInputRequestApprovalGate", () => {
       fetch: () =>
         Promise.resolve(
           new Response(JSON.stringify({
-            input_request_id: "ir-1",
+            ...ANNOUNCEABLE_ROW,
             status: "open",
             expires_at: new Date(Date.now() - 120_000).toISOString(),
           })),
         ),
     });
-    const decision = await gate({ toolName: "transfer", input: {}, policy: {} });
-    assertEquals(decision, { approved: false, outcome: "expired", approvalId: "ir-1" });
+    const decision = await gate({
+      toolName: "transfer",
+      toolCallId: "call-1",
+      input: {},
+      policy: {},
+      publishDataEvent: (event) => {
+        events.push(event);
+      },
+    });
+    assertEquals(decision, {
+      approved: false,
+      outcome: "expired",
+      approvalId: ANNOUNCEABLE_ROW.input_request_id,
+    });
+    assertEquals(lifecycleSteps(events), [["created", "open"], ["updated", "expired"]]);
   });
 
   it("never adopts an earlier request that asked about other arguments", async () => {

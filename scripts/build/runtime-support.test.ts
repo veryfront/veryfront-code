@@ -115,7 +115,7 @@ describe("npm smoke Node support contract", () => {
     const smokeSteps = steps(smokeJob, "npm install smoke job");
     const setupNode = smokeSteps.find((step) =>
       step.uses ===
-        "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
+        "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
     );
     assert(setupNode, "The npm smoke job must install its matrix Node release");
     assertEquals(

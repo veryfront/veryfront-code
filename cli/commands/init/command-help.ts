@@ -9,7 +9,7 @@ export const initHelp: CommandHelp = {
     {
       flag: "-t, --template <name>",
       description:
-        "Project template (minimal | ai-agent | docs-agent | agentic-workflow | multi-agent-system | coding-agent | saas-starter), a Veryfront template slug, or a public GitHub repository as <owner>/<repo>",
+        "Project template (minimal | ai-agent | docs-agent, also chat-with-your-docs | agentic-workflow | multi-agent-system | coding-agent | saas-starter), a Veryfront template slug, or a public GitHub repository as <owner>/<repo>",
     },
     {
       flag: "--runtime <name>",

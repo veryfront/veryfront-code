@@ -558,7 +558,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             const logLevel = getProxyFailureLogLevel(ctx.error.status, req.method, url.pathname);
             proxyLogger[logLevel](`${ctx.error.status} ${req.method} ${url.pathname}`, { ms });
             lifecycle.end(ctx.error.status);
-            return withProxyTiming(createProxyErrorResponse(ctx.error));
+            return withProxyTiming(createProxyErrorResponse(ctx.error, req));
           }
 
           const reqLogger = proxyLogger.child({

@@ -314,6 +314,18 @@ export interface SchemaValidator {
   toJsonSchema(schema: Schema<unknown>): JsonSchema;
 
   /**
+   * Convert an opaque `Schema<T>` to a JSON Schema document of what parsing
+   * accepts: a check made with it before parsing never refuses a value the
+   * schema would parse. It may accept more, never less. A coercing value
+   * accepts any value and names the type it coerces to under
+   * `x-veryfront-coerce`.
+   *
+   * Optional so existing third-party `SchemaValidator` implementations remain
+   * source-compatible; without it, callers report no input schema.
+   */
+  toInputJsonSchema?(schema: Schema<unknown>): JsonSchema;
+
+  /**
    * Returns `true` when the schema permits `undefined` (i.e. was constructed
    * via `.optional()`/`.nullish()`). Used by tool input-schema introspection
    * to mark JSON Schema properties as not required.

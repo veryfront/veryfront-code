@@ -58,6 +58,11 @@ export interface ToolApprovalRequest {
   toolCallId?: string;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
+  /**
+   * The asking call's stream. A gate that opens a request for the call announces it there (an
+   * input request lifecycle event keyed by the call id), so the chat shows that the call waits.
+   */
+  publishDataEvent?: ToolExecutionContext["publishDataEvent"];
 }
 
 /** The checker's decision. */
@@ -409,8 +414,15 @@ export async function requireToolApproval(
       "No approver is named by every gate that guards this call.",
     );
   }
+  const publishDataEvent = context?.publishDataEvent;
   const decision = await gate(
-    { toolName, toolCallId: context?.toolCallId, input, policy },
+    {
+      toolName,
+      toolCallId: context?.toolCallId,
+      input,
+      policy,
+      ...(publishDataEvent ? { publishDataEvent } : {}),
+    },
     context?.abortSignal,
   );
   if (decision.approved === true && decision.outcome === "approved") return undefined;

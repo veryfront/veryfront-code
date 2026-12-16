@@ -90,8 +90,16 @@ export const DEFAULT_INCLUDES = [
  * 1536 MiB memory limit (smoke-proxy-memory.sh pins it), and a 4 GiB
  * old-space ceiling would let the heap grow past the cgroup limit and turn GC
  * back-pressure into OOMKills.
+ *
+ * `--disallow-code-generation-from-strings` makes `eval` and `new Function`
+ * throw `EvalError` in every thread of the binary, including a project runner
+ * the binary starts from itself. Framework code that the binary runs must not
+ * depend on either; `dynamicImport` rejects in a compiled binary.
  */
-export const FULL_PROFILE_V8_FLAGS = ["--max-old-space-size=4096"];
+export const FULL_PROFILE_V8_FLAGS = [
+  "--max-old-space-size=4096",
+  "--disallow-code-generation-from-strings",
+];
 
 export const PROXY_INCLUDES = [
   // Deliberately omits UNTRACEABLE_WORKER_INCLUDES. The standalone proxy

@@ -75,6 +75,33 @@ describe("getToolGroupStep", () => {
     );
   });
 
+  it("names only the calls that landed, never a failed or denied one as done", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("delete_file", "output-error", "boom"),
+      ]).label,
+      "Searched docs · 1, 1 failed",
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("delete_file", "output-denied"),
+      ]).label,
+      "Searched docs · 1 · 1 stopped",
+    );
+  });
+
+  it("names a run where nothing landed by its failed call, not an earlier stopped one", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-denied"),
+        call("delete_file", "output-error", "boom"),
+      ]),
+      { label: `${getToolStepLabel("delete_file", "failed")} · 1`, phase: "failed" },
+    );
+  });
+
   it("says a run Stop ended was stopped", () => {
     assertEquals(
       getToolGroupStep([call("search_docs", "stopped"), call("search_docs", "output-denied")]),
