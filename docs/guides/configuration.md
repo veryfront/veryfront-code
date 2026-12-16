@@ -310,8 +310,8 @@ host. Veryfront never sends a credential you supplied yourself to a host the
 repository chose: commands such as `pull`, `merge`, `deploy`, `login`, and
 `whoami` refuse instead of authenticating.
 
-`veryfront.json` is committed, so it never holds a credential. Keep its
-`projectSlug` and `apiUrl` only. To reach a self-hosted API host:
+`veryfront.json` is committed, so it never holds a credential. Remove any
+`apiToken` from it and keep its other fields. To reach a self-hosted API host:
 
 - Confirm the host yourself: set `VERYFRONT_API_URL` in your shell for
   GraphQL commands, or set `VERYFRONT_API_BASE_URL` for REST consumers such as

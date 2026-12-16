@@ -86,7 +86,8 @@ the preview URL. It stores this machine's link in ignored
 `.veryfront/project.json` and the source digest in
 `.veryfront/push-receipt.json`. It also writes `projectSlug` and `apiUrl` to
 `veryfront.json`. Commit `veryfront.json` so teammates reuse the project after
-cloning. It holds no credential.
+cloning. Push keeps the file's other fields, including a legacy `apiToken`, and
+only warns about it: remove any `apiToken` before you commit.
 
 Push preserves remote-only files by default. Preview an exact mirror before
 removing them:
@@ -145,8 +146,8 @@ Project references use this precedence:
 4. Tenant or project ID environment references.
 5. The ignored `.veryfront/project.json` link.
 
-Commit `veryfront.json`. Keep `.veryfront/project.json` ignored: it is this
-machine's link.
+Commit `veryfront.json` once it holds no `apiToken`. Keep
+`.veryfront/project.json` ignored: it is this machine's link.
 
 ## Check environment access
 
