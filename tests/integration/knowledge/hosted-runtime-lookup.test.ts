@@ -7,6 +7,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
+import { isPermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import { createSearchKnowledgeTool } from "#veryfront/knowledge/index.ts";
 import { prepareHostedKnowledgeLookup } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
@@ -580,6 +581,63 @@ describe("verified hosted framework knowledge", () => {
         );
         assertEquals(String(error).includes("secret-not-for-errors"), false);
       });
+    }
+  });
+  it("marks only a contract-breaking response permanent", async () => {
+    const cases: {
+      failure: string;
+      reply: (request: { cursor?: string }) => Response;
+      input: Record<string, unknown>;
+      message: string;
+      permanent: boolean;
+    }[] = [
+      {
+        failure: "a response that breaks the schema",
+        reply: () => Response.json({ ...response, data: {} }),
+        input: { query: "returns" },
+        message: "request failed (schema)",
+        permanent: true,
+      },
+      {
+        failure: "a response that breaks the paging contract",
+        reply: () => Response.json({ ...response, returned: 2 }),
+        input: { query: "returns" },
+        message: "request failed (pagination)",
+        permanent: true,
+      },
+      {
+        failure: "an HTTP failure",
+        reply: () => new Response("busy", { status: 503 }),
+        input: { query: "returns" },
+        message: "request failed (response)",
+        permanent: false,
+      },
+      {
+        // The API resumes the cursor's own query; the caller can drop the other one.
+        failure: "an uncached cursor sent with another query",
+        reply: (request) =>
+          Response.json({
+            ...response,
+            page_info: { ...response.page_info, self: request.cursor },
+          }),
+        input: { cursor: "unknown-sealed", query: "different" },
+        message: "request failed (cursor query)",
+        permanent: false,
+      },
+    ];
+    for (const { failure, reply, input, message, permanent } of cases) {
+      await withMockFetch(
+        (_input, init) => Promise.resolve(reply(JSON.parse(String(init?.body)))),
+        async () => {
+          const claims = await verified();
+          const error = await assertRejects(
+            () => runWithVerifiedHostedKnowledge(claims, () => tool().execute(input)),
+            Error,
+            message,
+          );
+          assertEquals(isPermanentToolError(error), permanent, failure);
+        },
+      );
     }
   });
   it("refuses redirects and aborts rather than following credential-bearing requests", async () => {
@@ -1223,7 +1281,7 @@ describe("uncached sealed cursor precedence", () => {
         await assertRejects(
           () => actual.execute({ cursor: "unknown-sealed", query: "different" }),
           Error,
-          "pagination",
+          "cursor query",
         );
         await assertRejects(
           () => actual.execute({ cursor: "unknown-sealed", limit: 13 }),
@@ -1275,7 +1333,7 @@ describe("uncached sealed cursor precedence", () => {
         await assertRejects(
           () => actual.execute({ cursor: "first-evicted", query: "different" }),
           Error,
-          "pagination",
+          "cursor query",
         );
       });
     });

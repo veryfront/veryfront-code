@@ -1219,6 +1219,55 @@ describe("ApprovalManager", () => {
       assertEquals(pending[0]?.status, "pending");
     });
 
+    // veryfront-issue-inbox#5586: a denial answers nothing, so it needs no data, whatever the schema asks.
+    it("rejects an approval without data even when the response schema requires it", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-direct-reject-without-data";
+      await backend.createRun(createTestRun(runId));
+
+      const request = await manager.createApproval(
+        await backend.getRun(runId) as WorkflowRun,
+        "review",
+        {
+          type: "wait",
+          waitType: "approval",
+          message: "Please approve",
+          responseSchema: defineSchema((v) => v.object({ confirmed: v.boolean() }))(),
+        },
+        createContext(runId),
+      );
+
+      await manager.reject(runId, request.approvalId, "reviewer", "Not this time");
+
+      const stillPending = (await backend.getPendingApprovals(runId))
+        .filter((approval) => approval.status === "pending");
+      assertEquals(stillPending, []);
+    });
+
+    it("returns the response schema a decision is validated against", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-response-schema-read";
+      await backend.createRun(createTestRun(runId));
+      const responseSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+      const run = await backend.getRun(runId) as WorkflowRun;
+      const withSchema = await manager.createApproval(
+        run,
+        "manager-approval",
+        { type: "wait", waitType: "approval", message: "Amount?", responseSchema },
+        createContext(runId),
+      );
+      const withoutSchema = await manager.createApproval(
+        await backend.getRun(runId) as WorkflowRun,
+        "legal-approval",
+        { type: "wait", waitType: "approval", message: "Approve?" },
+        createContext(runId),
+      );
+
+      assertEquals(await manager.getResponseSchema(runId, withSchema.approvalId), responseSchema);
+      assertEquals(await manager.getResponseSchema(runId, withoutSchema.approvalId), undefined);
+      assertEquals(await manager.getResponseSchema(runId, "missing"), undefined);
+    });
+
     it("projects persisted approvals before invoking the response schema resolver", async () => {
       let resolverSawPrivateSchemaId = false;
       manager = new ApprovalManager({

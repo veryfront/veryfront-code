@@ -496,6 +496,7 @@ export async function createExecutorProjectToolSource(
                 toolName: name,
                 toolCallId: call.toolCallId,
                 gate,
+                ...(publisher ? { publishDataEvent: publisher } : {}),
                 signal: callSignal,
                 maxArgumentBytes: limits.maxArgumentBytes,
               })

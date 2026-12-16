@@ -171,6 +171,9 @@ class ControlledWorker {
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
   readonly requestTimeoutMs: number;
+  readonly runner: ProjectWorkerOptions["runner"];
+  /** What the runner process reports; a function may throw. */
+  runnerMemoryBytes: number | undefined | (() => number) = undefined;
   readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
   status: "idle" | "busy" | "crashed" | "terminated" = "idle";
   readonly requests: WorkerRequest[] = [];
@@ -196,6 +199,7 @@ class ControlledWorker {
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
     this.requestTimeoutMs = options.requestTimeoutMs;
+    this.runner = options.runner;
     this.behavior = behavior;
   }
 
@@ -315,6 +319,11 @@ class ControlledWorker {
     }
     this.streams.clear();
     this.notifyIdle();
+  }
+
+  readRunnerMemoryBytes(): number | undefined {
+    const bytes = this.runnerMemoryBytes;
+    return typeof bytes === "function" ? bytes() : bytes;
   }
 
   async isHealthy(): Promise<boolean> {
@@ -2214,6 +2223,52 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(error.reason, "memory_budget");
   });
 
+  it("replaces a worker whose runner process is over the memory budget", async () => {
+    const memory = { rss: 100 * 1024 * 1024, hostHeapTotal: 50 * 1024 * 1024 };
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      { readMemoryUsage: () => ({ ...memory }) },
+    );
+    pool = controlled.pool;
+
+    const within = pool.execute("project-b", ["/var"], makeRequest("b-1", undefined, "/var/m.ts"));
+    const over = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+    workerA.runnerMemoryBytes = 64 * 1024 * 1024;
+    workerB.runnerMemoryBytes = 10 * 1024 * 1024;
+    // At the budget is within it, and the host's own memory has not grown.
+    sampleMemory(pool);
+    assertEquals(workerA.terminateCalls, 0);
+
+    workerA.runnerMemoryBytes = 64 * 1024 * 1024 + 1;
+    sampleMemory(pool);
+
+    const error = await limitRejection(over);
+    assertEquals(error.reason, "memory_budget");
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    workerB.complete("b-1");
+    assertEquals((await within).type, "result");
+  });
+
+  it("replaces a worker whose runner process memory cannot be read", async () => {
+    const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    pool = controlled.pool;
+
+    const unmeasured = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerMemoryBytes = () => {
+      throw new Error("unreadable");
+    };
+    sampleMemory(pool);
+
+    const error = await limitRejection(unmeasured);
+    assertEquals(error.reason, "memory_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
   it("stops a stalled stream with the pool budget before the worker's own timeout", async () => {
     const controlled = createControlledPool(
       { requestTimeoutMs: 40, requestWallTimeMs: 40 },
@@ -2682,5 +2737,25 @@ describe("Feature flag caching", () => {
       Deno.env.delete("WORKER_ISOLATION_API");
     } catch { /* ok */ }
     assertEquals(isWorkerIsolationEnabled(), false);
+  });
+});
+
+describe("WorkerPool runner selection", () => {
+  afterEach(() => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+  });
+
+  it("starts workers in the host process unless the host flag is set", async () => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    const inProcess = createControlledPool();
+    inProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(inProcess.workers, "project-a").runner, "worker");
+    await inProcess.pool.shutdown();
+
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const ownProcess = createControlledPool();
+    ownProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(ownProcess.workers, "project-a").runner, "process");
+    await ownProcess.pool.shutdown();
   });
 });

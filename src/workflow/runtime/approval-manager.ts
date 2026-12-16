@@ -497,6 +497,18 @@ export class ApprovalManager {
     return approval ? projectPendingApproval(approval) : null;
   }
 
+  /**
+   * The `responseSchema` a decision's `data` must satisfy, or undefined when the
+   * approval declares none. The same schema {@link processDecision} validates against.
+   */
+  async getResponseSchema(
+    runId: string,
+    approvalId: string,
+  ): Promise<Schema<unknown> | undefined> {
+    const approval = await this.getPersistedApproval(runId, approvalId);
+    return approval ? await this.resolveResponseSchema(runId, approval) : undefined;
+  }
+
   private async getPersistedApproval(
     runId: string,
     approvalId: string,
@@ -545,6 +557,8 @@ export class ApprovalManager {
     approval: PersistedPendingApproval,
     decision: ApprovalDecision,
   ): Promise<void> {
+    // A denial answers nothing (veryfront-issue-inbox#5586): only an approval must carry the answer.
+    if (!decision.approved) return;
     const schema = await this.resolveResponseSchema(runId, approval);
     if (!schema) return;
 

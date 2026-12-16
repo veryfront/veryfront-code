@@ -397,6 +397,37 @@ describe("initCommand target directory", () => {
   });
 });
 
+describe("initCommand catalog slug alias", () => {
+  it("scaffolds the bundled docs-agent starter for chat-with-your-docs without a catalog lookup", async () => {
+    const parentDir = await makeTempDir({ prefix: "veryfront-init-alias-" });
+    const name = "docs-alias";
+
+    try {
+      await initCommand(
+        {
+          name,
+          parentDir,
+          template: "chat-with-your-docs",
+          skipInstall: true,
+          skipEnvPrompt: true,
+          quiet: true,
+          initGit: false,
+        },
+        {
+          loadRemoteTemplate: () => {
+            throw new Error("a bundled starter alias must not reach the remote catalog");
+          },
+        },
+      );
+
+      // `agents/rag.ts` is what the docs-agent starter ships and no other does.
+      assertEquals(await exists(join(parentDir, name, "agents", "rag.ts")), true);
+    } finally {
+      await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+});
+
 describe("initCommand into the current directory", () => {
   it("refuses to overwrite files already in the directory without --force", async () => {
     const parentDir = await makeTempDir({ prefix: "veryfront-init-cwd-" });

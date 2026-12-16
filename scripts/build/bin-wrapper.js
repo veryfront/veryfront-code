@@ -124,6 +124,7 @@ function selectedProjectDirectory() {
     "no-tui",
     "okf-bundle",
     "open",
+    "overwrite-local",
     "parallel",
     "prefetch",
     "prune",

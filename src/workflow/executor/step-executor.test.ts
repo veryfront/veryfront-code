@@ -849,6 +849,75 @@ describe("StepExecutor run scoping", () => {
     assertEquals(completed, [["s1", "run-abc"]]);
   });
 
+  it("tells every lifecycle hook which step and attempt it reports", async () => {
+    const seen: unknown[] = [];
+    let calls = 0;
+    const executor = new StepExecutor({
+      toolRegistry: {
+        get: () => ({
+          id: "flaky",
+          execute: () => {
+            if (++calls === 1) {
+              throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+            }
+            return { ok: true };
+          },
+        }),
+      } as never,
+      onStepStart: (nodeId, _input, _runId, info) => seen.push(["start", nodeId, info]),
+      onStepComplete: (nodeId, _output, _runId, info) => seen.push(["complete", nodeId, info]),
+      onStepError: (nodeId, _error, _runId, info) => seen.push(["error", nodeId, info]),
+    });
+    const node = {
+      id: "collect",
+      config: {
+        type: "step",
+        tool: "flaky",
+        retry: { maxAttempts: 2, backoff: "fixed", initialDelay: 1, maxDelay: 1 },
+      },
+    } as never;
+
+    const result = await executor.execute(node, makeContext(), undefined, "run-abc", ["batch"]);
+
+    assertEquals(result.success, true);
+    // A retried step starts once per attempt and settles once.
+    assertEquals(seen, [
+      ["start", "collect", { kind: "tool", executionPath: ["batch"], attempt: 1 }],
+      ["start", "collect", { kind: "tool", executionPath: ["batch"], attempt: 2 }],
+      ["complete", "collect", { kind: "tool", executionPath: ["batch"], attempt: 2 }],
+    ]);
+  });
+
+  it("settles a step only after its completion and error hooks have", async () => {
+    for (const fails of [false, true]) {
+      const order: string[] = [];
+      const hook = async () => {
+        await Promise.resolve();
+        order.push("hook");
+      };
+      const executor = new StepExecutor({
+        toolRegistry: {
+          get: () => ({
+            id: "echo",
+            execute: () => {
+              if (fails) throw new Error("nope");
+              return "done";
+            },
+          }),
+        } as never,
+        onStepComplete: hook,
+        onStepError: hook,
+      });
+      const result = await executor.execute(
+        { id: "post", config: { type: "step", tool: "echo" } } as never,
+        makeContext(),
+      );
+      order.push("settled");
+      assertEquals(result.success, !fails);
+      assertEquals(order, ["hook", "settled"]);
+    }
+  });
+
   it("reports the run id for a failing step", async () => {
     const errors: Array<[string, string | undefined]> = [];
 
