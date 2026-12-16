@@ -1925,6 +1925,38 @@ describe("eval CLI command helpers", () => {
     });
   });
 
+  it("counts a thrown tool error as the error outcome", async () => {
+    const calculator = {
+      id: "calculator",
+      type: "function",
+      description: "Divide two numbers.",
+      inputSchema: {} as Tool["inputSchema"],
+      execute: async (input: unknown) => {
+        const { a, b } = input as { a: number; b: number };
+        if (b === 0) throw new Error("Cannot divide by zero");
+        return { result: a / b };
+      },
+    } as Tool;
+    const definition = evalTool({
+      id: "eval:calculator-errors",
+      target: "tool:calculator",
+      dataset: datasets.inline([
+        { id: "by-zero", input: { a: 1, b: 0 }, expectedOutcome: "error" },
+        { id: "by-one", input: { a: 1, b: 1 }, expectedOutcome: "error" },
+      ]),
+    });
+
+    const report = await runEval(definition, {
+      adapters: { tool: createToolAdapter(calculator) },
+    });
+
+    assertEquals(report.records[0]?.outcome, "error");
+    assertEquals(report.records[0]?.error, "Cannot divide by zero");
+    assertEquals(report.records[1]?.outcome, undefined);
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.summary.failed, 1);
+  });
+
   it("keeps evalTool execution independent from agent mockTools support", async () => {
     const directTool = makeEvalTool("lookup_order");
     const definition = evalTool({

@@ -6,7 +6,10 @@ import { dirname, isAbsolute, relative, resolve } from "veryfront/platform/path"
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
-import { resolveEvalCaseEnvironmentContext } from "../../../src/eval/validation.ts";
+import {
+  resolveEvalCaseEnvironmentContext,
+  stringifyEvalError,
+} from "../../../src/eval/validation.ts";
 import { MAX_TIMER_DELAY_MS, normalizeTimerDurationMs } from "../../../src/utils/timer.ts";
 import type { Agent, AgentResponse } from "veryfront/agent";
 import { getEnvironmentConfig, type VeryfrontConfig } from "veryfront/config";
@@ -64,9 +67,11 @@ import {
 } from "../../../src/agent/project/agent-runtime.ts";
 import { runEvalReport } from "../../../src/eval/run-report.ts";
 import {
+  classifyEvalModelAccessDenial,
   type EvalModelAccessDenialKind,
   explainConfiguredProjectDenial,
   getEvalModelAccessDenialKind,
+  isEvalModelAccessDeniedError,
 } from "../../../src/eval/model-access.ts";
 import {
   createErrorEnvelope,
@@ -948,13 +953,34 @@ export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext 
   return async (context: EvalToolAdapterContext) => {
     const started = Date.now();
     const toolCallId = createEvalToolCallId(tool.id, context);
-    const output = await tool.execute(context.input, {
-      ...baseContext,
-      runId: context.runId,
-      toolCallId,
-      // The runner aborts this when the case passes --record-timeout.
-      ...(context.signal ? { abortSignal: context.signal } : {}),
-    });
+    let output: unknown;
+    try {
+      output = await tool.execute(context.input, {
+        ...baseContext,
+        runId: context.runId,
+        toolCallId,
+        // The runner aborts this when the case passes --record-timeout.
+        ...(context.signal ? { abortSignal: context.signal } : {}),
+      });
+    } catch (thrown) {
+      // A timeout, a cancelled run, or a denied model is not the tool's own error.
+      if (
+        context.signal?.aborted || isEvalModelAccessDeniedError(thrown) ||
+        classifyEvalModelAccessDenial(thrown)
+      ) {
+        throw thrown;
+      }
+      // Throwing is how a tool signals an error, so it counts as the error outcome.
+      const error = stringifyEvalError(thrown);
+      return {
+        output: undefined,
+        toolCallId,
+        durationMs: Date.now() - started,
+        completed: false,
+        outcome: "error" as const,
+        error,
+      };
+    }
     const error = getToolExecutionErrorMessage(output);
     return {
       output,
