@@ -18,6 +18,8 @@
     "@vitejs/plugin-react": "^4.0.4",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
+    "react-markdown": "9.0.3",
+    "remark-gfm": "4.0.1",
     "shiki": "^2.3.2",
     "storybook": "^10.6.3",
     "tailwindcss": "^4.1.18",
