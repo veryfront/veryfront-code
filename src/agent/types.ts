@@ -307,7 +307,9 @@ export interface AgentConfig<TOutput = any> {
   };
   /**
    * Provider-native tools executed by the selected model provider, such as
-   * Anthropic `web_search` and `web_fetch`.
+   * Anthropic `web_search` and `web_fetch`. Web search and web fetch are not
+   * available on Veryfront-hosted models, because Veryfront processes hosted
+   * inference in the EU only. See the Tools guide, "Web search and web fetch".
    */
   providerTools?: string[];
   /** Remote MCP servers available to this agent. */

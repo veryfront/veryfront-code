@@ -117,6 +117,11 @@ Anthropic-native tools are supported via `type: "provider"` tool definitions:
 
 Already-versioned IDs (e.g. `anthropic.code_execution_20250522`) pass through verbatim.
 
+`web_search` and `web_fetch` need your own `ANTHROPIC_API_KEY`.
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. See
+[Web search and web fetch](../../docs/guides/tools.md#web-search-and-web-fetch).
+
 ### MCP Servers
 
 Pass Anthropic-native MCP server connection details via `mcpServers`. The runtime validates

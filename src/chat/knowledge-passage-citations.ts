@@ -444,35 +444,63 @@ export class KnowledgePassageCitations {
     toolNameOf: (toolCallId: string) => string | undefined,
   ): ChatStreamEvent[] {
     switch (event.type) {
-      case "tool-output-available":
+      case "tool-output-available": {
+        // A final output ends the text before it, which is cited from the passages known
+        // while it was written. A preliminary one ends no text: neither encoder closes it.
+        const closed = event.preliminary === true ? this.#flushSources() : this.finish();
         if (event.preliminary !== true) this.#record(toolNameOf(event.toolCallId), event.output);
         // A source derived from this output follows it; earlier citations come first.
-        return [...this.#flushSources(), event];
+        return [...closed, event];
+      }
+      // A non-text part ends the text before it, even without `text-end`.
+      case "reasoning-start":
+      case "reasoning-delta":
+      case "tool-input-start":
+      case "tool-input-delta":
+      case "tool-input-available":
+      case "tool-input-error":
+      case "tool-output-error":
+      case "tool-output-denied":
+      case "start-step":
+      case "finish-step":
+        return [...this.finish(), event];
       case "source-document":
       case "source-url": {
         const sources = this.#flushSources();
         this.noteSource(event.sourceId);
         return [...sources, event];
       }
-      case "text-start":
+      case "text-start": {
+        const closed = this.#closeOtherTexts(textKey(event));
         // A restarted block replays its text from the beginning.
         this.#texts.delete(textKey(event));
-        return [event];
-      case "text-delta":
-        return this.#passages.size === 0 ? [event] : [{
-          ...event,
-          delta: this.#scan(event),
-        }];
+        return [...closed, event];
+      }
+      case "text-delta": {
+        if (this.#passages.size === 0) return [event];
+        const closed = this.#closeOtherTexts(textKey(event));
+        return [...closed, { ...event, delta: this.#scan(event) }];
+      }
       case "text-end":
         return this.#endText(event);
       case "finish":
         return [...this.finish(), event];
       case "abort":
       case "error":
-        return [...this.#flushSources(), event];
+        return [...this.finish(), event];
       default:
         return [event];
     }
+  }
+
+  /**
+   * Text of another block ends the open one, as in the AG-UI encoder, which has one
+   * text block open at a time. Returns what `finish` returns for it, or nothing when
+   * the block is already open or no other block is.
+   */
+  #closeOtherTexts(key: string): ChatStreamEvent[] {
+    if (this.#texts.size === 0 || this.#texts.has(key)) return [];
+    return this.finish();
   }
 
   #record(toolName: string | undefined, output: unknown): void {
@@ -482,7 +510,8 @@ export class KnowledgePassageCitations {
   }
 
   /**
-   * End every text block still open, as when a stream finishes without `text-end`.
+   * End every text block still open, as when a stream finishes or moves on to a
+   * non-text part without `text-end`.
    * Returns the marker each block's last sentence earns and the sources not yet emitted.
    */
   finish(): ChatStreamEvent[] {

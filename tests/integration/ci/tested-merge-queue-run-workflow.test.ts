@@ -60,6 +60,8 @@ const KEPT = [
   "merged-coverage-gate",
   // Runs only on pull requests and merge-group runs, never on main.
   "qlty-check",
+  // Runs only on fork pull requests, never on main.
+  "ci-fork-pull-request",
   "quality-gate-merge",
   "quality-gate-artifact",
   "quality-gate-release",

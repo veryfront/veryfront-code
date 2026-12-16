@@ -9,6 +9,13 @@
  * ```
  */
 
+// A server binary starts itself with this argument to run one project's code
+// in a process of its own. Checked first: a runner loads none of the CLI.
+if (Deno.args[0] === "__veryfront_internal_project_runner") {
+  const { runProjectRunner } = await import("veryfront/security/sandbox/project-runner-main");
+  await runProjectRunner();
+}
+
 if (Deno.args[0] === "__veryfront_internal_scaffold_writer") {
   const { exitSecureScaffoldWriterProcess } = await import("./scaffold/secure-writer.ts");
   await exitSecureScaffoldWriterProcess();

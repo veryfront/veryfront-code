@@ -522,7 +522,18 @@ describe("worker-egress-guard admission and shutdown", () => {
     const settledRequests = Promise.allSettled(requests);
 
     try {
-      await admissionFilled.promise;
+      // Requests that all settle first never reached the target: fail with
+      // their reason instead of waiting for an admission that cannot fill.
+      const firstSignal = await Promise.race([
+        admissionFilled.promise.then(() => "admission filled"),
+        settledRequests.then((results) => {
+          const rejection = results.find((result) => result.status === "rejected");
+          return `requests settled first: ${
+            rejection?.status === "rejected" ? String(rejection.reason) : "all fulfilled"
+          }`;
+        }),
+      ]);
+      assertEquals(firstSignal, "admission filled");
       releaseResponses.resolve();
       const results = await settledRequests;
       const fulfilled = results.filter(
@@ -634,13 +645,49 @@ describe("worker-egress-guard admission and shutdown", () => {
     );
 
     try {
-      await resolutionStarted.promise;
+      // A request that settles first never reached the SOCKS proxy: fail
+      // instead of waiting for a resolution that will not start.
+      const firstSignal = await Promise.race([
+        resolutionStarted.promise.then(() => "resolution started"),
+        pending.then((error) => `request settled before SOCKS resolution: ${String(error)}`),
+      ]);
+      assertEquals(firstSignal, "resolution started");
       broker.close();
       await broker.closed;
       assert(await pending instanceof Error);
     } finally {
       broker.close();
       await broker.closed;
+    }
+  });
+});
+
+describe("worker-egress-guard pinned tunnel receipt", () => {
+  it("rejects a response that did not arrive through the pinned tunnel", async () => {
+    const server = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+      () => new Response("direct"),
+    );
+    const address = server.addr;
+    if (address.transport !== "tcp") throw new Error("expected TCP test server");
+
+    try {
+      // A client that ignores its proxy stands in for any runtime routing
+      // (NO_PROXY or otherwise) that skips the tunnel.
+      await assertRejects(
+        () =>
+          guardedEgressFetch(`http://localhost:${address.port}/`, undefined, {
+            runtime: { createHttpClient: () => Deno.createHttpClient({}) },
+            options: {
+              allowInternalEgress: true,
+              resolveHost: () => Promise.resolve(["127.0.0.1"]),
+            },
+          }),
+        WorkerEgressBlockedError,
+        "egress proxy",
+      );
+    } finally {
+      await server.shutdown();
     }
   });
 });

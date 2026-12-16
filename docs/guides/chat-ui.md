@@ -4,8 +4,11 @@ description: "Add a preset or custom chat interface with the Veryfront chat comp
 order: 270
 ---
 
-Use this guide to add a chat interface to an AG-UI route. Start with the preset
-`Chat` component. Move to composition only when you need layout control.
+Use this guide to add a chat interface to an AG-UI route. Use the `Chat`
+component and the `useChat` hook, both from `veryfront/chat`: `useChat()` talks
+to `/api/ag-ui` by default, and `<Chat chat={chat} />` renders it. Start with
+the preset `Chat` component. Move to composition only when you need layout
+control.
 
 For headless state, see [Chat hooks](./chat-hooks.md).
 

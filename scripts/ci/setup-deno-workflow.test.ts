@@ -1251,7 +1251,7 @@ jobs:
     );
     assertEquals(
       nodeSetup.uses,
-      "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     );
     const nodeOptions = asRecord(nodeSetup.with, "coverage Node setup options");
     assertEquals(nodeOptions["node-version"], "24");
