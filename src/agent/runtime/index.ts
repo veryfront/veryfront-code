@@ -474,6 +474,7 @@ import { createToolResultContext, type ToolResultContext } from "./tool-result-c
 import {
   type PermanentToolFailureRecord,
   permanentToolFailureRecordFor,
+  registerToolBinding,
   type RunToolBindings,
   runWithPermanentToolFailureRecord,
 } from "./permanent-tool-failures.ts";
@@ -3265,7 +3266,6 @@ async function traceConfiguredToolExecution(input: {
       );
       // A tool that already failed for good in this run is not called again.
       const bindings = configuredToolBindings(input);
-      input.failures.observe(input.agentId, bindings);
       const refusal = input.failures.refuse(input.toolName, input.args, bindings);
       try {
         if (refusal !== undefined) throw refusal;
@@ -3657,6 +3657,14 @@ export class AgentRuntime {
     // skills, knowledge, delegates, MCP servers and the tool-result reader all
     // run through or expose callable tools.
     if (this.config.tools === false) closeAgentConfigToolSelector(this.config);
+    // The agent's own tools are keyed by the first agent that defines them.
+    if (typeof this.config.tools === "object") {
+      const tools = this.config.tools;
+      for (const name of ObjectKeys(tools)) {
+        const entry = tools[name];
+        if (typeof entry === "object" && entry !== null) registerToolBinding(entry, id, name);
+      }
+    }
 
     // Agents are stateless by default (see docs/guides/memory-and-streaming.md):
     // with no `memory` config, calls never share conversation history, so

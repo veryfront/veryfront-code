@@ -14,12 +14,18 @@
  * else a new one. A run resumed from a pause or recovery checkpoint gets the
  * saved failures back.
  *
- * A failure belongs to the tool binding that failed, not to its name:
+ * A failure belongs to the tool binding that failed, not to its name. Each
+ * binding has one key, a string, used in memory, in a checkpoint and by every
+ * run that shares the record, so a restored record needs no rebinding:
  *
  * - A tool the agent binds itself (an object in its `tools` config, or a
- *   framework tool built for it) is the same binding wherever the same
- *   implementation is used, and in any run of the same agent. A child agent
- *   with its own tool of the same name is a different binding.
+ *   framework tool built for it) is keyed by the agent that registered the
+ *   implementation first and the name it registered it under. An agent
+ *   registers its configured tools when it is defined, so the key does not
+ *   depend on which run calls the tool first, and a process that defines the
+ *   same agents again derives the same keys. A child that inherits the
+ *   implementation shares its key; a child with its own tool of the same name
+ *   has its own key.
  * - A registry tool is one implementation for every agent that names it.
  * - Any other name reaches the platform tool, which answers to its bare and
  *   `veryfront__` forms alike.
@@ -53,21 +59,40 @@ type PermanentToolFailure = { toolName: string; message: string };
 /** The record as saved in a pause or recovery checkpoint. */
 export type SavedPermanentToolFailure = PermanentToolFailure & { key: string };
 
+/** The key of each implementation, set by the first agent that registers it. */
+const implementationKeys = new WeakMap<object, string>();
+
 /**
- * The keys of the binding a name reaches: the catalog's own binding of that
- * name, else its own binding under the other form of the name, else the
- * platform tool. A tool the agent bound itself has two keys: its
- * implementation, shared with every run that uses it, and its agent and name,
- * which survive a checkpoint.
+ * Register an implementation that `agentId` binds to `toolName`. The first
+ * registration names the binding; later agents that bind the same
+ * implementation share its key.
  */
-function bindingKeys(toolName: string, bindings: RunToolBindings): unknown[] {
+export function registerToolBinding(
+  implementation: object,
+  agentId: string,
+  toolName: string,
+): string {
+  let key = implementationKeys.get(implementation);
+  if (key === undefined) {
+    key = `agent:${agentId}:${toolName}`;
+    implementationKeys.set(implementation, key);
+  }
+  return key;
+}
+
+/**
+ * The key of the binding a name reaches: the catalog's own binding of that
+ * name, else its own binding under the other form of the name, else the
+ * platform tool.
+ */
+function bindingKey(toolName: string, bindings: RunToolBindings): string {
   const bare = platformMcpLegacyName(toolName);
   const other = bare === toolName ? `veryfront__${toolName}` : bare;
   const name = bindings(toolName) === undefined ? other : toolName;
   const binding = bindings(name);
-  if (binding === undefined) return [`platform:${bare}`];
-  if ("registry" in binding) return [`registry:${name}`];
-  return [binding.implementation, `agent:${binding.agentId}:${name}`];
+  if (binding === undefined) return `platform:${bare}`;
+  if ("registry" in binding) return `registry:${name}`;
+  return registerToolBinding(binding.implementation, binding.agentId, name);
 }
 
 function reportInstruction(toolName: string): string {
@@ -83,21 +108,10 @@ function requestedChildToolNames(args: Record<string, unknown>): string[] | unde
 
 /** The permanent tool failures of one run. */
 export class PermanentToolFailureRecord {
-  readonly #failures = new Map<unknown, PermanentToolFailure>();
-  /** The catalog of each agent that runs with this record, by agent id. */
-  readonly #catalogs = new Map<string, RunToolBindings>();
-
-  /** Note the catalog of an agent that runs with this record. */
-  observe(agentId: string, bindings: RunToolBindings): void {
-    this.#catalogs.set(agentId, bindings);
-  }
+  readonly #failures = new Map<string, PermanentToolFailure>();
 
   #find(toolName: string, bindings: RunToolBindings): PermanentToolFailure | undefined {
-    for (const key of bindingKeys(toolName, bindings)) {
-      const failure = this.#failures.get(key);
-      if (failure !== undefined) return failure;
-    }
-    return undefined;
+    return this.#failures.get(bindingKey(toolName, bindings));
   }
 
   #refuseDelegation(
@@ -107,7 +121,7 @@ export class PermanentToolFailureRecord {
     const requested = requestedChildToolNames(args);
     if (requested === undefined) {
       // Without a tools list the child gets this run's catalog, failed tools included.
-      const failed = [...new Set(this.#failures.values())].filter((failure) =>
+      const failed = [...this.#failures.values()].filter((failure) =>
         this.#find(failure.toolName, bindings) === failure
       );
       if (failed.length === 0) return undefined;
@@ -160,10 +174,8 @@ export class PermanentToolFailureRecord {
    */
   record(toolName: string, error: unknown, bindings: RunToolBindings): unknown {
     if (!isPermanentToolError(error)) return error;
-    if (this.#find(toolName, bindings) === undefined) {
-      const failure = { toolName, message: error.message };
-      for (const key of bindingKeys(toolName, bindings)) this.#failures.set(key, failure);
-    }
+    const key = bindingKey(toolName, bindings);
+    if (!this.#failures.has(key)) this.#failures.set(key, { toolName, message: error.message });
     return new PermanentToolError(
       `Tool "${toolName}" failed and a retry cannot fix it: ${error.message}. ` +
         "Do not call it again in this run or ask another agent to call it. " +
@@ -172,24 +184,10 @@ export class PermanentToolFailureRecord {
     );
   }
 
-  /**
-   * The failures for a pause or recovery checkpoint; `undefined` when none.
-   * An implementation cannot be saved, so a failed one is saved under the
-   * agent and name of every agent whose catalog binds it, such as a parent
-   * whose tool failed in a child that inherited it.
-   */
+  /** The failures for a pause or recovery checkpoint; `undefined` when none. */
   export(): SavedPermanentToolFailure[] | undefined {
-    const saved = new Map<string, PermanentToolFailure>();
-    for (const [key, failure] of this.#failures) {
-      if (typeof key === "string") saved.set(key, failure);
-      else {
-        for (const bindings of this.#catalogs.values()) {
-          const [implementation, agentKey] = bindingKeys(failure.toolName, bindings);
-          if (implementation === key) saved.set(agentKey as string, failure);
-        }
-      }
-    }
-    return saved.size === 0 ? undefined : [...saved].map(([key, failure]) => ({ key, ...failure }));
+    if (this.#failures.size === 0) return undefined;
+    return [...this.#failures].map(([key, failure]) => ({ key, ...failure }));
   }
 
   /** Restore a checkpoint's failures into the resumed run. */

@@ -7,6 +7,8 @@ import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import { AgentRuntime, type AgentRuntimeInternalOptions } from "./index.ts";
 import { scriptedModel, type ScriptedTurnScript } from "./model-runtime.test-helpers.ts";
 import { startAgentRuntimeFork } from "../streaming/fork-runtime-stream.ts";
+import { agent } from "#veryfront/agent/factory.ts";
+import { agentAsTool } from "#veryfront/agent/composition/composition.ts";
 
 /**
  * A tool failure that a retry cannot fix must not be retried, by the agent or
@@ -493,6 +495,74 @@ describe("permanent tool failure record across run paths", () => {
           { recoveryContinuation: continuation },
         ));
         return { failing: failing.counter.calls };
+      },
+    },
+    {
+      path: "resume, then a first-time child via agentAsTool: the child refuses the shared binding",
+      expected: { failing: 1, rebuilt: 0 },
+      run: async () => {
+        const failing = searchBinding(true);
+        const child = () =>
+          runtime("child-agent", { search_knowledge: failing.binding }, childSearches());
+        let continuation: unknown;
+        await drain(runtime(
+          "resumed-parent",
+          { search_knowledge: failing.binding, invoke_agent: invokeChild(child) },
+          scriptedModel([
+            { toolCalls: [delegateCall("delegate-1")] },
+            { text: "The child could not search." },
+          ] as never, { only: "stream" }),
+          {
+            persistRecoveryBoundary: (boundary) => {
+              if (
+                continuation === undefined && JSON.stringify(boundary.messages).includes("Failed.")
+              ) continuation = JSON.parse(JSON.stringify(boundary.runtimeContinuation));
+              return Promise.resolve();
+            },
+          },
+        ));
+        assert(continuation !== undefined, "the parent saved a continuation");
+
+        // A new process defines its tools and agents again, parent first.
+        const rebuilt = searchBinding(true);
+        const parentModel = scriptedModel([
+          { toolCalls: [{ id: "delegate-2", name: "delegate", input: { input: "Search" } }] },
+          { text: "Done." },
+        ] as never, { only: "stream" });
+        const childModel = scriptedModel([
+          { toolCalls: [searchCall("first-child-search")] },
+          { text: "Failed." },
+        ] as never);
+        // The child is defined only when the resumed parent first delegates to it.
+        const firstTimeChild = () =>
+          agent({
+            id: "first-time-child",
+            system: "Search the book.",
+            model: childModel.modelId,
+            skills: false,
+            maxSteps: 3,
+            tools: { search_knowledge: rebuilt.binding },
+            resolveModelTransport: () => ({ model: childModel }),
+          });
+        const delegate: Tool = tool({
+          id: "delegate",
+          description: "Search the book with a child agent",
+          inputSchema: defineSchema((v) => v.object({ input: v.string() }))(),
+          execute: (input: { input: string }, context: unknown) =>
+            agentAsTool(firstTimeChild(), "Search the book").execute(input, context as never),
+        }) as Tool;
+        const parent = runtime(
+          "resumed-parent",
+          {
+            search_knowledge: rebuilt.binding,
+            delegate,
+          },
+          parentModel,
+          { recoveryContinuation: continuation },
+        );
+        await drain(parent);
+        assertEquals(childModel.callCount > 0, true, "the child ran");
+        return { failing: failing.counter.calls, rebuilt: rebuilt.counter.calls };
       },
     },
     {
