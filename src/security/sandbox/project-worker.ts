@@ -24,7 +24,7 @@ import {
   type WorkerEgressBroker,
 } from "./worker-egress-guard.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
-import { ProjectRunnerProcess } from "./project-runner-process.ts";
+import { type ProjectRunnerPermissions, ProjectRunnerProcess } from "./project-runner-process.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";
 import { deserializeWorkerError } from "./worker-error-boundary.ts";
 import type {
@@ -309,6 +309,13 @@ export interface ProjectWorkerOptions {
    * runner process of its own. Custom worker scripts support only "worker".
    */
   runner?: "worker" | "process";
+  /**
+   * Runner processes started ahead of time. A worker that runs in a process
+   * takes one when there is one, and starts its own when there is not.
+   */
+  runnerSpares?: {
+    take(permissions: Readonly<ProjectRunnerPermissions>): ProjectRunnerProcess | null;
+  };
 }
 
 interface PendingRequest {
@@ -564,6 +571,7 @@ export class ProjectWorker {
   private readonly assertReadScopeGenerationConfined: () => void;
   private workerScriptUrl?: string;
   private readonly runner: "worker" | "process";
+  private readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   private readonly isolatedSsrRendererModuleUrl?: string;
   private egressResolveHost?: ResolveWorkerHost;
   private readonly allowInternalEgress: boolean;
@@ -582,6 +590,7 @@ export class ProjectWorker {
     this.requestTimeoutMs = requireRequestTimeoutMs(options.requestTimeoutMs);
     this.workerScriptUrl = options.workerScriptUrl;
     this.runner = options.runner === "process" ? "process" : "worker";
+    this.runnerSpares = options.runnerSpares;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl === undefined
       ? undefined
       : validateIsolatedSsrRendererModuleUrl(options.isolatedSsrRendererModuleUrl);
@@ -693,7 +702,8 @@ export class ProjectWorker {
       };
 
       this.worker = this.runner === "process"
-        ? new ProjectRunnerProcess({ permissions: workerPermissions })
+        ? this.runnerSpares?.take(workerPermissions) ??
+          new ProjectRunnerProcess({ permissions: workerPermissions })
         : new Worker(workerUrl, workerOptions);
       this.workerGeneration = crypto.randomUUID();
       const startedWorker = this.worker;
