@@ -1095,10 +1095,14 @@ export async function ingestResolvedSources(
       let uploaded: PublishedFileReceipt | undefined;
       const absenceConflicts = new Map<string, unknown>();
       for (let attempt = 1; !uploaded; attempt += 1) {
-        const claimed = currentSource
-          ? { remotePath: currentSource.path, expected: { versionId: currentSource.versionId } }
-          : claimsPath
-          ? await commandHelpers.claimGeneratedKnowledgePath({
+        let claimed: { remotePath: string; expected?: RemoteFileWriteExpectation };
+        if (currentSource) {
+          claimed = {
+            remotePath: currentSource.path,
+            expected: { versionId: currentSource.versionId },
+          };
+        } else if (claimsPath) {
+          claimed = await commandHelpers.claimGeneratedKnowledgePath({
             remotePath: claimRemotePath,
             preferredRemotePath: createOnly ? undefined : preferredRemotePath,
             resource,
@@ -1110,8 +1114,10 @@ export async function ingestResolvedSources(
             listSuffixPaths: deps.listRemoteKnowledgeSuffixPaths,
             absenceConflicts,
             readRemoteFile: deps.readRemoteKnowledgeFile,
-          })
-          : { remotePath: derivedRemotePath };
+          });
+        } else {
+          claimed = { remotePath: derivedRemotePath };
+        }
         // A document found at the path after an absent lookup was published by a
         // concurrent run of this source; the first write must not overwrite it.
         const claim = createOnly
