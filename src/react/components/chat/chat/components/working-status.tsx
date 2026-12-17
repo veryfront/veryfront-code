@@ -15,6 +15,7 @@ import * as React from "react";
 import type { ChatMessage } from "#veryfront/agent/react";
 import { cn } from "../../theme.ts";
 import { Shimmer } from "../../../ui/shimmer.tsx";
+import { groupPartsInOrder } from "../utils/message-parts.ts";
 
 /**
  * `waiting`: no step yet ("Thinking...", then "Still working...").
@@ -98,6 +99,9 @@ export function getWorkingStatus(messages: readonly ChatMessage[]): WorkingStatu
   if (parts.some((part) => stateOf(part) === "approval-requested")) return null;
 
   const turnId = turn?.id ?? `after-${last?.id ?? "none"}`;
-  if (parts.length === 0) return { phase: "waiting", key: `${turnId}-waiting` };
+  // Thinking until something shows: read what the transcript renders, not the
+  // raw parts (runtime context, empty thoughts and step markers show nothing).
+  const shown = groupPartsInOrder(parts);
+  if (shown.length === 0) return { phase: "waiting", key: `${turnId}-waiting` };
   return { phase: "quiet", key: `${turnId}-${revisionOf(turn!)}` };
 }

@@ -51,6 +51,18 @@ describe("getWorkingStatus", () => {
     );
   });
 
+  it("keeps thinking through parts that show nothing", () => {
+    // The built-in agent sends its runtime context before the model runs, and a
+    // finished reasoning part can be empty: neither puts anything on screen.
+    const runtimeContext = {
+      type: "data-veryfront.runtime_context",
+      data: {},
+    } as unknown as ChatMessage["parts"][number];
+    const emptyThought = { type: "reasoning", text: "", state: "done" } as ChatMessage["parts"][number];
+    assertEquals(getWorkingStatus([question, answer([runtimeContext])])?.phase, "waiting");
+    assertEquals(getWorkingStatus([question, answer([runtimeContext, emptyThought])])?.phase, "waiting");
+  });
+
   it("stays out of the way while words stream", () => {
     assertEquals(getWorkingStatus([question, answer([{ type: "text", text: "Bildad" }])]), null);
     assertEquals(
@@ -129,5 +141,13 @@ describe("ChatMessageList working status", () => {
     const done = renderToString(<ChatMessageList messages={[question]} isLoading={false} />);
     assertEquals(done.includes("Thinking..."), false);
     assertEquals(done.includes("Still working..."), false);
+  });
+
+  it("is the turn's one status row: the streaming message adds no Continuing row", () => {
+    const html = renderToString(
+      <ChatMessageList messages={[question, answer([searching])]} isLoading />,
+    );
+    assertStringIncludes(html, "Still working...");
+    assertEquals(html.includes("Continuing..."), false);
   });
 });
