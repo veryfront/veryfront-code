@@ -13,10 +13,10 @@ their per-minute token limit with a 429, the same status as a rate limit. A
 large attachment is the usual cause, and waiting never clears it. Veryfront
 reported it as `RATE_LIMITED` and kept sending the attachment inline on every
 turn. It is now the non-retryable `REQUEST_TOO_LARGE` error (status 413), whose
-message names the attachment as the likely cause. Attachments in the refused
-request that the agent can read another way (an upload id, or a URL that is not
-inline data) are then sent only as their `<uploaded_files>` reference on later
-turns. Inline `data:` attachments are still sent inline. If you match on
+message names the attachment as the likely cause. Uploaded attachments (those
+with an upload id) in the refused request are then sent only as their
+`<uploaded_files>` reference on later requests. Inline `data:` and URL-only
+attachments are still sent inline. If you match on
 `RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
 separately.
 

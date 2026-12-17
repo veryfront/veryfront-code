@@ -5,17 +5,19 @@
  * larger than the provider's per-minute token limit. The provider then refuses
  * that request, and every later turn that replays the same attachment natively,
  * however long the user waits. Once a request is refused this way, each
- * attachment it carried that the agent can still read another way (an upload
- * id, or a URL that is not inline data) is recorded here, and the message
- * adapter replays it on later turns only as its `<uploaded_files>` reference.
+ * attachment it carried that has an upload id is recorded here, and later
+ * requests send it only as its `<uploaded_files>` reference, which the agent
+ * reads with a tool.
  *
- * An inline `data:` attachment is never recorded: its reference names no
- * location the agent could read, so dropping the native part would lose the
- * file. It keeps being sent natively and fails visibly instead.
+ * Only upload ids are recorded. An upload id names one stored file, so a record
+ * can never match a different file, and the same upload attached again is the
+ * same size. A URL is not: two conversations can attach the same URL, so a
+ * URL-only attachment is never recorded. An inline `data:` attachment is never
+ * recorded either: its reference names no location the agent could read, so
+ * dropping the native part would lose the file. Both keep being sent natively
+ * and fail visibly instead.
  *
- * The record is kept in this process and bounded. Upload ids are unique and
- * URLs name their host, so one conversation's record cannot match another
- * tenant's file.
+ * The record is kept in this process and bounded.
  *
  * @module agent/runtime/oversized-attachments
  */
@@ -24,7 +26,6 @@ import { parseProviderError } from "#veryfront/chat/provider-errors.ts";
 import { REQUEST_TOO_LARGE_ERROR } from "#veryfront/chat/provider-error-registry.ts";
 import { isRecord } from "#veryfront/chat/conversation.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
-import { privateTextStartsWith } from "#veryfront/security/private-text.ts";
 
 const hasOwn = Object.hasOwn;
 const isArray = Array.isArray;
@@ -41,17 +42,12 @@ function readNonEmptyString(part: Record<string, unknown>, key: string): string 
 }
 
 /**
- * The key an attachment is recorded under: its upload id, else its URL when
- * that URL is not inline data. `undefined` when it has neither, so it is never
- * recorded and never replayed as a reference only.
+ * The key an attachment is recorded under: its upload id. `undefined` when it
+ * has none, so it is never recorded and never replayed as a reference only.
  */
 function attachmentKey(part: unknown): string | undefined {
   if (!isRecord(part) || (part.type !== "file" && part.type !== "image")) return undefined;
-  const uploadId = readNonEmptyString(part, "uploadId") ?? readNonEmptyString(part, "upload_id");
-  if (uploadId !== undefined) return `upload:${uploadId}`;
-  const url = readNonEmptyString(part, "url");
-  if (url !== undefined && !privateTextStartsWith(url, "data:")) return `url:${url}`;
-  return undefined;
+  return readNonEmptyString(part, "uploadId") ?? readNonEmptyString(part, "upload_id");
 }
 
 function rememberKey(key: string): void {
@@ -75,7 +71,7 @@ export function isOversizedAttachment(part: unknown): boolean {
 }
 
 /**
- * Record every readable attachment the user sent natively in a request the
+ * Record every uploaded attachment the user sent natively in a request the
  * provider refused as too large. Which one tipped the request over cannot be
  * told, so each is replayed as a reference from then on. Returns how many were
  * recorded.

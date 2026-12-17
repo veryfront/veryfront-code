@@ -3,6 +3,8 @@ import { assertEquals } from "#veryfront/testing/assert";
 import { afterEach, describe, it } from "#veryfront/testing/bdd";
 import { ProviderRequestTooLargeError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import type { ProviderModelMessage } from "../../chat/types.ts";
+import type { Message } from "../types.ts";
+import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
 import {
   convertAgentRuntimeMessagesToProviderMessages,
   convertProviderMessagesToAgentRuntimeMessages,
@@ -120,6 +122,38 @@ describe("an attachment the provider refused as too large", () => {
 
     const after = convertProviderMessagesToAgentRuntimeMessages(userTurn(INLINE_IMAGE));
     assertEquals(partTypes(after).includes("image"), true);
+  });
+
+  it("is sent as its reference when the runtime replays retained history", () => {
+    const retained = [{
+      id: "user-1",
+      role: "user",
+      parts: [{ type: "text", text: "Summarise the attachment" }, UPLOADED_PDF],
+    }] as unknown as Message[];
+    const before = convertToTextGenerationRuntimeRequestMessages(retained, {
+      requireInternetReachableAttachments: false,
+    });
+    assertEquals(JSON.stringify(before).includes('"type":"file"'), true);
+
+    recordOversizedAttachmentsOnRefusal(tooLarge(), retained);
+
+    const after = convertToTextGenerationRuntimeRequestMessages(retained, {
+      requireInternetReachableAttachments: false,
+    });
+    const serialized = JSON.stringify(after);
+    assertEquals(serialized.includes('"type":"file"'), false);
+    assertEquals(serialized.includes('upload_id=\\"upload-report-1\\"'), true);
+  });
+
+  it("is never recorded by URL alone, which another conversation may share", () => {
+    const shared = {
+      type: "file" as const,
+      url: "https://files.example.test/public/handbook.pdf",
+      mediaType: "application/pdf",
+      filename: "handbook.pdf",
+    };
+    assertEquals(recordOversizedAttachments([{ role: "user", parts: [shared] }]), 0);
+    assertEquals(isOversizedAttachment(shared), false);
   });
 
   it("records nothing for a rate limit or any other failure", () => {

@@ -38,6 +38,7 @@ import { assertProviderReachableAttachment } from "./attachment-reachability.ts"
 import { createProviderToolResultOutput, isProviderChildToolResult } from "./message-adapter.ts";
 import { buildDataFileAnnotation } from "#veryfront/chat/types.ts";
 import { getTextFromParts, getToolArguments, type Message, type ToolCallPart } from "../types.ts";
+import { isOversizedAttachment } from "./oversized-attachments.ts";
 import {
   isProviderReplayDelivered,
   markProviderReplayDelivered,
@@ -288,6 +289,9 @@ function getUserFileParts(
   return flatMapPrivateArray(parts, (part) => {
     const type = getStringPartField(part, "type");
     if (type !== "file" && type !== "image") return [];
+    // Refused as too large on an earlier request: only its `<uploaded_files>`
+    // reference, which the attachment context below still carries, is sent.
+    if (isOversizedAttachment(part)) return [];
 
     const mediaType = getStringPartField(part, "mediaType");
     const url = getStringPartField(part, "url");
