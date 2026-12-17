@@ -293,6 +293,22 @@ const UNIX_BROKER_HOST = "egress-broker.invalid";
 // The relay and the handshake use only what TCP and Unix connections share.
 type UnixListen = (options: { transport: "unix"; path: string }) => Deno.TcpListener;
 type UnixConnect = (options: { transport: "unix"; path: string }) => Promise<Deno.TcpConn>;
+interface UnixSocketRuntime {
+  connect: UnixConnect;
+  listen: UnixListen;
+}
+
+function getUnixSocketRuntime(): UnixSocketRuntime {
+  const deno = getDenoRuntime();
+  const connect = deno?.connect?.bind(deno) as UnixConnect | undefined;
+  const listen = deno?.listen?.bind(deno) as UnixListen | undefined;
+  if (!connect || !listen) {
+    throw new WorkerEgressBlockedError(
+      "Worker network egress blocked: socket files are unavailable",
+    );
+  }
+  return { connect, listen };
+}
 
 export interface WorkerEgressGuardOptions {
   allowInternalEgress?: boolean;
@@ -1056,12 +1072,11 @@ async function discardSocksAddress(connection: Deno.Conn, addressType: number): 
  */
 async function connectUnixProxy(
   path: string,
-  connect: WorkerEgressTcpConnect,
   signal?: AbortSignal,
 ): Promise<Deno.TcpConn> {
   // A Unix connect takes no signal, so cancellation is checked on both sides of it.
   signal?.throwIfAborted();
-  const connection = await (connect as unknown as UnixConnect)({ transport: "unix", path });
+  const connection = await getUnixSocketRuntime().connect({ transport: "unix", path });
   if (signal?.aborted) {
     safeClose(connection);
     throw signal.reason;
@@ -1086,7 +1101,7 @@ async function connectThroughWorkerEgressProxy(
       transport: "tcp",
       signal,
     })
-    : await connectUnixProxy(proxy.path, connect, signal);
+    : await connectUnixProxy(proxy.path, signal);
   const abortConnection = () => safeClose(connection);
   signal?.addEventListener("abort", abortConnection, { once: true });
   try {
@@ -1330,7 +1345,7 @@ export function startWorkerEgressSocksProxy(
     }
     port = address.port;
   } else {
-    listener = (runtime.listen as unknown as UnixListen)({ transport: "unix", path: socketPath });
+    listener = getUnixSocketRuntime().listen({ transport: "unix", path: socketPath });
   }
 
   const config: WorkerEgressSocksProxyConfig = {
