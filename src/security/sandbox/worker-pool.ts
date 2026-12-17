@@ -49,7 +49,8 @@
  * A worker that runs in a runner process is measured directly instead: the
  * runner reports its resident memory, which is compared with the same budget.
  * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
- * runners are retired, least recently used first.
+ * runners are retired, least recently used first. `runnerCpuBudgetMs` bounds
+ * the CPU time one runner uses within a window.
  *
  * @module security/sandbox/worker-pool
  */
@@ -122,6 +123,8 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "workerMemoryBudgetBytes",
   "memorySampleIntervalMs",
   "runnerMemoryTotalBudgetBytes",
+  "runnerCpuBudgetMs",
+  "runnerCpuWindowMs",
 ]);
 const MIB = 1024 * 1024;
 
@@ -169,6 +172,14 @@ export interface WorkerPoolLimitConfig {
    * `workerMemoryBudgetBytes` still bounds each runner on its own.
    */
   runnerMemoryTotalBudgetBytes: number;
+  /**
+   * CPU time one runner process may use within `runnerCpuWindowMs`, over all
+   * its threads; a runner that uses more is terminated and replaced. 0 sets
+   * no CPU budget (default: 0).
+   */
+  runnerCpuBudgetMs: number;
+  /** Length of the window `runnerCpuBudgetMs` is counted over (default: 10_000). */
+  runnerCpuWindowMs: number;
 }
 
 /** The per-project limits reported by {@link WorkerPool.getLimits}. */
@@ -193,6 +204,8 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   workerMemoryBudgetBytes: 512 * MIB,
   memorySampleIntervalMs: 250,
   runnerMemoryTotalBudgetBytes: 0,
+  runnerCpuBudgetMs: 0,
+  runnerCpuWindowMs: 10_000,
 });
 
 /** Why the pool refused or stopped a request. */
@@ -207,6 +220,7 @@ export type WorkerPoolLimitReason =
   | "queue_timeout"
   | "wall_time_budget"
   | "memory_budget"
+  | "cpu_budget"
   | "shutting_down";
 
 /** Admission conditions that a queued request may wait out. */
@@ -229,6 +243,7 @@ const RETRY_AFTER_SECONDS: Readonly<Record<WorkerPoolLimitReason, number>> = Obj
   queue_timeout: 1,
   wall_time_budget: 5,
   memory_budget: 5,
+  cpu_budget: 5,
   shutting_down: 5,
 });
 
@@ -302,6 +317,10 @@ interface PoolEntry {
   busyMsInInterval: number;
   /** Process memory growth attributed to this worker so far. */
   attributedMemoryBytes: number;
+  /** When the current CPU window of this worker's runner began, or null before the first reading. */
+  cpuWindowStartedAt: number | null;
+  /** CPU milliseconds the runner had reported when that window began. */
+  cpuMsAtWindowStart: number;
   /** The limit this worker breached; set once, before termination. */
   limitBreach: WorkerPoolLimitError | null;
   /** Rejected on breach so in-flight callers observe the typed error. */
@@ -817,6 +836,15 @@ export class WorkerPool {
           DEFAULT_WORKER_POOL_LIMITS.runnerMemoryTotalBudgetBytes,
         ),
       ),
+      runnerCpuBudgetMs: requireNonNegativePoolInteger(
+        "runnerCpuBudgetMs",
+        valueOrDefault(input.runnerCpuBudgetMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuBudgetMs),
+      ),
+      runnerCpuWindowMs: requirePositivePoolInteger(
+        "runnerCpuWindowMs",
+        valueOrDefault(input.runnerCpuWindowMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuWindowMs),
+        MAX_TIMER_DELAY_MS,
+      ),
       maxPoolSize,
       idleTimeoutMs: requireNonNegativePoolInteger(
         "idleTimeoutMs",
@@ -979,6 +1007,8 @@ export class WorkerPool {
       busySince: null,
       busyMsInInterval: 0,
       attributedMemoryBytes: 0,
+      cpuWindowStartedAt: null,
+      cpuMsAtWindowStart: 0,
       limitBreach: null,
       breached: Promise.withResolvers<never>(),
     };
@@ -1441,6 +1471,7 @@ export class WorkerPool {
       return;
     }
     this.enforceRunnerMemoryBudgets();
+    this.enforceRunnerCpuBudgets();
     const now = Date.now();
     const previous = this.lastMemorySample;
     const intervalStart = this.lastMemorySampleAt;
@@ -1520,6 +1551,49 @@ export class WorkerPool {
       );
     }
     this.enforceRunnerMemoryTotal(measured);
+  }
+
+  /**
+   * A runner reports the CPU time of its whole process, so work on any of its
+   * threads counts, with or without a request in flight. The time is counted
+   * over consecutive windows, and a runner is stopped as soon as it has used
+   * more than the budget within one. A runner whose usage cannot be read is
+   * left to the memory guard, which replaces it.
+   */
+  private enforceRunnerCpuBudgets(): void {
+    const budget = this.config.runnerCpuBudgetMs;
+    if (budget === 0) return;
+    const now = Date.now();
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
+      let cpuMs: number | undefined;
+      try {
+        cpuMs = entry.worker.readRunnerCpuMs?.();
+      } catch {
+        continue;
+      }
+      if (cpuMs === undefined) continue;
+      if (entry.cpuWindowStartedAt === null) {
+        entry.cpuWindowStartedAt = now;
+        entry.cpuMsAtWindowStart = cpuMs;
+        continue;
+      }
+      if (cpuMs - entry.cpuMsAtWindowStart > budget) {
+        this.breachWorker(
+          projectId,
+          entry,
+          new WorkerPoolLimitError(
+            "cpu_budget",
+            `Worker used more than ${budget} ms of CPU time within ${this.config.runnerCpuWindowMs} ms; the worker was replaced`,
+          ),
+        );
+        continue;
+      }
+      if (now - entry.cpuWindowStartedAt >= this.config.runnerCpuWindowMs) {
+        entry.cpuWindowStartedAt = now;
+        entry.cpuMsAtWindowStart = cpuMs;
+      }
+    }
   }
 
   /**
@@ -2594,7 +2668,10 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["requestWallTimeMs", "WORKER_REQUEST_WALL_TIME_MS", MAX_TIMER_DELAY_MS],
     ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
+    ["runnerCpuWindowMs", "WORKER_RUNNER_CPU_WINDOW_MS", MAX_TIMER_DELAY_MS],
   ];
+  const runnerCpu = getHostNonNegativeInteger("WORKER_RUNNER_CPU_BUDGET_MS");
+  if (runnerCpu !== undefined) limits.runnerCpuBudgetMs = runnerCpu;
   const runnerTotal = getHostNonNegativeInteger("WORKER_RUNNER_MEMORY_TOTAL_BYTES");
   if (runnerTotal !== undefined) limits.runnerMemoryTotalBudgetBytes = runnerTotal;
   for (const [option, key, maximum] of positive) {

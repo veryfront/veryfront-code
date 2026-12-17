@@ -605,6 +605,15 @@ export class ProjectWorker {
     return this.worker instanceof ProjectRunnerProcess ? this.worker.readMemoryBytes() : undefined;
   }
 
+  /**
+   * CPU time this worker's runner process has used since it started, in
+   * milliseconds, or undefined when the worker runs in the host process.
+   * Throws when a runner has stopped reporting.
+   */
+  readRunnerCpuMs(): number | undefined {
+    return this.worker instanceof ProjectRunnerProcess ? this.worker.readCpuMs() : undefined;
+  }
+
   get requestCount(): number {
     return this._requestCount;
   }
