@@ -1582,6 +1582,7 @@ export class WorkerPool {
   private enforceRunnerCpuBudgets(): void {
     const budget = this.config.runnerCpuBudgetMs;
     if (budget === 0) return;
+    const window = this.config.runnerCpuWindowMs;
     const now = Date.now();
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
@@ -1597,18 +1598,22 @@ export class WorkerPool {
         entry.cpuMsAtWindowStart = cpuMs;
         continue;
       }
-      if (cpuMs - entry.cpuMsAtWindowStart > budget) {
+      // A sample can come later than the window ends: the pool samples on its
+      // own interval, and a busy host delays timers. The span then covers more
+      // than one window, so the allowance grows with it.
+      const windows = Math.max(1, (now - entry.cpuWindowStartedAt) / window);
+      if (cpuMs - entry.cpuMsAtWindowStart > budget * windows) {
         this.breachWorker(
           projectId,
           entry,
           new WorkerPoolLimitError(
             "cpu_budget",
-            `Worker used more than ${budget} ms of CPU time within ${this.config.runnerCpuWindowMs} ms; the worker was replaced`,
+            `Worker used more than ${budget} ms of CPU time within ${window} ms; the worker was replaced`,
           ),
         );
         continue;
       }
-      if (now - entry.cpuWindowStartedAt >= this.config.runnerCpuWindowMs) {
+      if (now - entry.cpuWindowStartedAt >= window) {
         entry.cpuWindowStartedAt = now;
         entry.cpuMsAtWindowStart = cpuMs;
       }
