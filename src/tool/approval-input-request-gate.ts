@@ -84,6 +84,10 @@ interface InputRequestPage {
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** How long a status check asks the API to hold it while the request stays open (RFC 7240 `Prefer: wait`). */
+const HELD_POLL_SECONDS = 20;
+/** Room a held check leaves under the request timeout for the API's answer to arrive. */
+const HELD_POLL_MARGIN_MS = 5_000;
 /** Polls that keep failing past the request's expiry give up after this long, as expired. */
 const EXPIRY_GRACE_MS = 60_000;
 /** The Runs API's limit on a tool call id and a tool name. */
@@ -107,6 +111,14 @@ function withinWindow(item: InputRequestResource, windowMs: number): boolean {
 const nativeFetch = fetch;
 const encodeSegment = encodeURIComponent;
 const responseText = Response.prototype.text;
+const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get as (
+  this: Response,
+) => Headers;
+const headersGet = Headers.prototype.get;
+const mathFloor = Math.floor;
+const mathCeil = Math.ceil;
+const mathMin = Math.min;
+const mathMax = Math.max;
 const apply = Reflect.apply;
 const isArray = Array.isArray;
 const objectKeys = Object.keys;
@@ -200,11 +212,39 @@ export function createInputRequestApprovalGate(
     if (!response.ok) throw failure(response, body);
     return body;
   };
-  /** The request's latest state, or undefined when this poll failed in a way a later one may not. */
-  const poll = async (path: string, signal?: AbortSignal) => {
+  /**
+   * Longest wait a status check may ask the API to hold it, in whole seconds: under the request timeout,
+   * so a held answer is never cut off, and 0 when the timeout leaves no room.
+   */
+  const heldPollSeconds = mathMax(
+    0,
+    mathMin(HELD_POLL_SECONDS, mathFloor((requestTimeoutMs - HELD_POLL_MARGIN_MS) / 1000)),
+  );
+  /**
+   * The request's latest state, or undefined when this poll failed in a way a later one may not. `held` says the
+   * API honoured `Prefer: wait`, so the check already waited and the next one need not sleep first. An API that
+   * does not know the header answers at once without `Preference-Applied`, and the gate keeps its polling interval.
+   */
+  const poll = async (
+    path: string,
+    signal: AbortSignal | undefined,
+    waitSeconds: number,
+  ): Promise<{ latest: InputRequestResource | undefined; held: boolean }> => {
     try {
-      const { response, body } = await send(path, { signal });
-      if (response.ok) return body as InputRequestResource;
+      const { response, body } = await send(
+        path,
+        waitSeconds > 0 ? { signal, headers: { Prefer: `wait=${waitSeconds}` } } : { signal },
+      );
+      if (response.ok) {
+        const applied = apply(headersGet, apply(responseHeaders, response, []), [
+          "Preference-Applied",
+        ]) as string | null;
+        return {
+          latest: body as InputRequestResource,
+          held: waitSeconds > 0 && applied !== null &&
+            apply(stringStartsWith, applied, ["wait="]) as boolean,
+        };
+      }
       if (response.status !== 429 && response.status < 500) throw failure(response, body);
       agentLogger.warn("Tool approval poll failed; retrying", { status: response.status });
     } catch (error) {
@@ -213,7 +253,27 @@ export function createInputRequestApprovalGate(
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    return undefined;
+    return { latest: undefined, held: false };
+  };
+  /**
+   * One status check of an open request. Unless the last check was held, it first sleeps the polling interval,
+   * never past the request's expiry or the grace after it, so an expiry shorter than the interval, or one
+   * already past, still ends the wait on time. It asks the API to hold it no longer than the request has left.
+   */
+  const checkOnce = async (
+    id: string,
+    expiry: number,
+    deadline: number,
+    held: boolean,
+    signal?: AbortSignal,
+  ) => {
+    if (!held) {
+      const now = dateNow();
+      const untilDue = now < expiry ? expiry - now : deadline - now;
+      await wait(mathMax(0, mathMin(pollIntervalMs, untilDue)), signal);
+    }
+    const left = mathCeil((deadline - dateNow()) / 1000);
+    return await poll(`/input-requests/${id}`, signal, mathMax(0, mathMin(heldPollSeconds, left)));
   };
   /**
    * Withdraws a dead call's pending approval and returns the cancelled request. Best effort:
@@ -527,18 +587,13 @@ export function createInputRequestApprovalGate(
     const expiry = created.expires_at ? dateParse(created.expires_at) : expiresAt;
     const deadline = expiry + EXPIRY_GRACE_MS;
     let current = created;
+    // Whether to check again at once: the first check, and any after one the API held, which already waited.
+    let held = heldPollSeconds > 0;
     try {
       while (current.status === "open") {
-        // A poll never sleeps past the request's expiry, or past the grace after it, so an expiry
-        // shorter than the polling interval, or one already past, still ends the wait on time.
-        const now = dateNow();
-        const untilDue = now < expiry ? expiry - now : deadline - now;
-        await wait(
-          untilDue <= 0 ? 0 : untilDue < pollIntervalMs ? untilDue : pollIntervalMs,
-          signal,
-        );
-        const latest = await poll(`/input-requests/${id}`, signal);
-        if (latest) current = latest;
+        const polled = await checkOnce(id, expiry, deadline, held, signal);
+        held = polled.held;
+        if (polled.latest) current = polled.latest;
         if (current.status === "open" && dateNow() > deadline) {
           // Past the request's expiry the call does not run, whether the API stopped answering or
           // still reads the request as open. The chat learns it expired, as the call does.
