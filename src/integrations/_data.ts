@@ -25288,32 +25288,31 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Greenhouse",
     "icon": "greenhouse.svg",
     "description":
-      "Access Greenhouse recruiting data — jobs, candidates, and applications — via the Harvest API, and add candidate notes",
+      "Access Greenhouse recruiting data — jobs, candidates, and applications — via the Harvest v3 API, and add candidate notes",
     "auth": {
-      "type": "basic",
+      "type": "oauth2",
+      "tokenUrl": "https://auth.greenhouse.io/token",
+      "grantType": "client_credentials",
+      "tokenAuthMethod": "basic",
       "requiredApis": [{
-        "name": "Greenhouse Harvest API Key",
-        "enableUrl": "https://developers.greenhouse.io/harvest.html#authentication",
+        "name": "Greenhouse Harvest V3 (OAuth) API credentials",
+        "enableUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
       }],
-      "usernameKey": "GREENHOUSE_API_KEY",
-      "passwordKey": "GREENHOUSE_API_PASSWORD",
-      "docsUrl": "https://developers.greenhouse.io/harvest.html#authentication",
+      "docsUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
     },
     "envVars": [{
-      "name": "GREENHOUSE_API_KEY",
+      "name": "GREENHOUSE_CLIENT_ID",
       "description":
-        "Greenhouse Harvest API key (used as the HTTP Basic username; the password is blank). Created in the Dev Center under API Credential Management",
+        "Client ID of a Harvest V3 (OAuth) API credential, created in Greenhouse under API Credentials",
+      "required": true,
+      "sensitive": false,
+      "docsUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
+    }, {
+      "name": "GREENHOUSE_CLIENT_SECRET",
+      "description": "Client Secret of the same Harvest V3 (OAuth) API credential",
       "required": true,
       "sensitive": true,
-      "docsUrl": "https://developers.greenhouse.io/harvest.html#authentication",
-    }, {
-      "name": "GREENHOUSE_API_PASSWORD",
-      "description":
-        "Leave empty — Greenhouse Harvest Basic auth uses the API key as username with a blank password",
-      "required": false,
-      "sensitive": false,
-      "docsUrl": "https://developers.greenhouse.io/harvest.html#authentication",
-      "default": "",
+      "docsUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
     }],
     "tools": [{
       "id": "greenhouse__list_jobs",
@@ -25322,7 +25321,7 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/jobs",
+        "url": "https://harvest.greenhouse.io/v3/jobs",
         "params": {
           "status": {
             "type": "string",
@@ -25332,23 +25331,27 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of jobs to return per page (1-500)",
-            "default": 25,
+            "description": "Number of jobs per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "created_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Only jobs created at or after this ISO 8601 timestamp",
+            "description":
+              'Cursor from the rel="next" Link of the previous jobs page. Send it as the only argument; filters and per_page go on the first request.',
           },
-          "updated_after": {
+          "created_at": {
             "type": "string",
             "in": "query",
-            "description": "Only jobs updated at or after this ISO 8601 timestamp",
+            "description":
+              "Only jobs by creation time: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
+          },
+          "updated_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only jobs by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
       },
@@ -25359,13 +25362,8 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/candidates",
+        "url": "https://harvest.greenhouse.io/v3/candidates",
         "params": {
-          "job_id": {
-            "type": "number",
-            "in": "query",
-            "description": "Only return candidates with an application on this job",
-          },
           "email": {
             "type": "string",
             "in": "query",
@@ -25374,23 +25372,27 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of candidates to return per page (1-500)",
-            "default": 25,
+            "description": "Number of candidates per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "created_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Only candidates created at or after this ISO 8601 timestamp",
+            "description":
+              'Cursor from the rel="next" Link of the previous candidates page. Send it as the only argument; filters and per_page go on the first request.',
           },
-          "updated_after": {
+          "created_at": {
             "type": "string",
             "in": "query",
-            "description": "Only candidates updated at or after this ISO 8601 timestamp",
+            "description":
+              "Only candidates by creation time: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
+          },
+          "updated_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only candidates by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
       },
@@ -25401,13 +25403,15 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/candidates/{candidateId}",
+        "url": "https://harvest.greenhouse.io/v3/candidates",
         "params": {
           "candidateId": {
             "type": "string",
-            "in": "path",
+            "in": "query",
             "description": "The candidate's ID",
             "required": true,
+            "pattern": "^[0-9]+$",
+            "queryName": "ids",
           },
         },
       },
@@ -25418,39 +25422,51 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/applications",
+        "url": "https://harvest.greenhouse.io/v3/applications",
         "params": {
-          "job_id": {
-            "type": "number",
+          "job_ids": {
+            "type": "string",
             "in": "query",
-            "description": "Only return applications for this job",
+            "description": "Only return applications on these jobs (comma-separated job IDs)",
+            "pattern": "^[0-9]+(,[0-9]+)*$",
+          },
+          "candidate_ids": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only return applications of these candidates (comma-separated candidate IDs)",
+            "pattern": "^[0-9]+(,[0-9]+)*$",
           },
           "status": {
             "type": "string",
             "in": "query",
-            "description": "Filter by application status: active, converted, hired, or rejected",
+            "description":
+              "Filter by application status: active, in_process, converted, hired, or rejected",
           },
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of applications to return per page (1-500)",
-            "default": 25,
+            "description": "Number of applications per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "created_after": {
-            "type": "string",
-            "in": "query",
-            "description": "Only applications created at or after this ISO 8601 timestamp",
-          },
-          "last_activity_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
             "description":
-              "Only applications whose last activity was at or after this ISO 8601 timestamp",
+              'Cursor from the rel="next" Link of the previous applications page. Send it as the only argument; filters and per_page go on the first request.',
+          },
+          "created_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only applications by creation time: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
+          },
+          "last_activity_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only applications by last activity: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
       },
@@ -25461,28 +25477,30 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/users",
+        "url": "https://harvest.greenhouse.io/v3/users",
         "params": {
-          "email": {
+          "primary_email": {
             "type": "string",
             "in": "query",
-            "description": "Filter users by email address",
+            "description": "Only return the user with this primary email address",
           },
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of users to return per page (1-500)",
-            "default": 25,
+            "description": "Number of users per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "updated_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Only users updated at or after this ISO 8601 timestamp",
+            "description":
+              'Cursor from the rel="next" Link of the previous users page. Send it as the only argument; filters and per_page go on the first request.',
+          },
+          "updated_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only users by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
       },
@@ -25493,24 +25511,20 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/jobs/{jobId}/stages",
+        "url": "https://harvest.greenhouse.io/v3/job_interview_stages",
         "params": {
           "jobId": {
             "type": "string",
-            "in": "path",
+            "in": "query",
             "description": "The job's ID",
             "required": true,
+            "pattern": "^[0-9]+$",
+            "queryName": "job_ids",
           },
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of stages to return per page (1-500)",
-            "default": 25,
-          },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
+            "description": "Number of stages per page (1-500, default 100)",
           },
         },
       },
@@ -25521,31 +25535,27 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://harvest.greenhouse.io/v1/applications/{applicationId}/move",
+        "url": "https://harvest.greenhouse.io/v3/applications/{applicationId}/move",
         "params": {
           "applicationId": {
             "type": "string",
             "in": "path",
             "description": "The application's ID",
             "required": true,
-          },
-          "On-Behalf-Of": {
-            "type": "string",
-            "in": "header",
-            "description":
-              "ID of the Greenhouse user issuing this request — required by Greenhouse for auditing all writes",
-            "required": true,
+            "pattern": "^[0-9]+$",
           },
         },
         "body": {
           "from_stage_id": {
             "type": "number",
-            "description": "ID of the stage the application is currently in",
+            "description":
+              "ID of the job interview stage the application is currently on (see List Job Stages)",
             "required": true,
           },
           "to_stage_id": {
             "type": "number",
-            "description": "ID of the stage to move the application to (see List Job Stages)",
+            "description":
+              "ID of the job interview stage to move the application to (see List Job Stages)",
             "required": true,
           },
         },
@@ -25557,26 +25567,11 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://harvest.greenhouse.io/v1/candidates/{candidateId}/activity_feed/notes",
-        "params": {
-          "candidateId": {
-            "type": "string",
-            "in": "path",
-            "description": "The candidate's ID",
-            "required": true,
-          },
-          "On-Behalf-Of": {
-            "type": "string",
-            "in": "header",
-            "description":
-              "ID of the Greenhouse user issuing this request — required by Greenhouse for auditing all writes",
-            "required": true,
-          },
-        },
+        "url": "https://harvest.greenhouse.io/v3/notes",
         "body": {
-          "user_id": {
+          "candidate_id": {
             "type": "number",
-            "description": "The ID of the Greenhouse user creating the note",
+            "description": "The candidate's ID",
             "required": true,
           },
           "body": { "type": "string", "description": "Note text", "required": true },
@@ -25584,6 +25579,22 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description": "Note visibility: admin_only, private, or public",
             "required": true,
+          },
+          "note_type": {
+            "type": "string",
+            "description": "Candidate note",
+            "default": "NOTE",
+            "fixed": true,
+          },
+          "user_id": {
+            "type": "number",
+            "description":
+              "ID of the Greenhouse user to record as the author; defaults to the credential's user",
+          },
+          "application_id": {
+            "type": "number",
+            "description":
+              "Optional ID of one of the candidate's applications to attach the note to",
           },
         },
       },
@@ -25612,34 +25623,34 @@ export const connectors: IntegrationConfig[] = [
     "suggestedWith": ["slack", "gmail"],
     "category": "hr",
     "setupGuide": {
-      "title": "Greenhouse Harvest API setup",
+      "title": "Greenhouse Harvest v3 API setup",
       "steps": [{
         "step": 1,
         "title": "Get Greenhouse access",
         "description":
-          "You need a Greenhouse Recruiting account; ask your Greenhouse admin for access or request a demo/sandbox at https://www.greenhouse.com. Creating API keys requires the 'Can manage ALL organization's API Credentials' developer permission.",
+          "You need a Greenhouse Recruiting account and permission to manage API credentials; ask your Greenhouse admin if you do not have it.",
       }, {
         "step": 2,
-        "title": "Create a Harvest API key",
+        "title": "Create Harvest v3 OAuth credentials",
         "description":
-          "In Greenhouse, go to Configure (gear icon) → Dev Center → API Credential Management → Create New API Key, choose type 'Harvest', and grant only the endpoints you need (Jobs, Candidates, Applications).",
+          "In Greenhouse, open API Credentials → Create new API credentials, select Harvest V3 (OAuth), and grant the scopes the tools use: harvest:jobs:list, harvest:candidates:list, harvest:applications:list, harvest:users:list, harvest:job_interview_stages:list, harvest:applications:move and harvest:notes:create.",
       }, {
         "step": 3,
-        "title": "Store the key",
+        "title": "Store the credentials",
         "description":
-          "Add GREENHOUSE_API_KEY=<your key> to your .env file and leave GREENHOUSE_API_PASSWORD empty. The Harvest API uses HTTP Basic auth with the key as username and a blank password.",
+          "Add GREENHOUSE_CLIENT_ID and GREENHOUSE_CLIENT_SECRET to your .env file. Access tokens are minted from them with the OAuth 2.0 client credentials flow and sent as Bearer tokens.",
       }, {
         "step": 4,
-        "title": "Find your user ID for writes",
+        "title": "Check the credential's user",
         "description":
-          "Write requests must include an On-Behalf-Of header with the numeric ID of the Greenhouse user performing the action (look it up via the Harvest Users endpoint or the Greenhouse UI).",
+          "Requests run as the integration user created with the credential. Greenhouse returns list results only to Site Admins, so give that user the access your tools need.",
       }],
       "notes": [
-        "Each API key is restricted to the endpoints granted at creation — a 403 usually means the key lacks that endpoint",
-        "All write endpoints (POST/PATCH/DELETE) require the On-Behalf-Of header for auditing",
-        "List endpoints return plain JSON arrays and paginate via per_page/page with RFC 5988 Link response headers",
+        "Harvest v1/v2 API keys and Basic auth do not work with these tools; create a Harvest V3 (OAuth) credential instead",
+        "A 403 usually means the credential lacks the scope for that endpoint",
+        'List endpoints page with a cursor in the rel="next" Link response header; per_page accepts 1-500',
       ],
-      "documentation": "https://developers.greenhouse.io/harvest.html",
+      "documentation": "https://harvestdocs.greenhouse.io/docs/authentication",
     },
   },
   {

@@ -1059,9 +1059,14 @@ export async function ingestResolvedSources(
       const legacySource = sourceReference;
       const findSource = claimsPath && canonicalRoot ? deps.findRemoteKnowledgeSource : undefined;
       const currentSource = await findSource?.({ rootPath, resource, legacySource, sourceKey });
-      // A new canonical source keeps its readable name; the source key in its
-      // metadata, not the path, records ownership. Its first write stays create-only.
+      // A new canonical source is named after its file; the source key in its
+      // metadata, not the path, records ownership. Its first write stays create-only,
+      // and the name does not depend on the parsed title, so concurrent runs of one
+      // source contend for the same path.
       const createOnly = findSource !== undefined && !currentSource;
+      const claimRemotePath = createOnly
+        ? `${rootPath}/${await commandHelpers.buildKnowledgeFileSlug(source)}.md`
+        : derivedRemotePath;
       if (
         currentSource &&
         (normalizeKnowledgeInputPath(currentSource.path) !== currentSource.path ||
@@ -1078,8 +1083,8 @@ export async function ingestResolvedSources(
           ? { remotePath: currentSource.path, expected: { versionId: currentSource.versionId } }
           : claimsPath
           ? await commandHelpers.claimGeneratedKnowledgePath({
-            remotePath: derivedRemotePath,
-            preferredRemotePath,
+            remotePath: claimRemotePath,
+            preferredRemotePath: createOnly ? undefined : preferredRemotePath,
             resource,
             legacySource,
             sourceKey,

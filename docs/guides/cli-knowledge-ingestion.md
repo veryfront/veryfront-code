@@ -193,7 +193,7 @@ veryfront knowledge ingest --path ./contracts --all --recursive --json
 ```
 
 Each source becomes a Markdown document. Its title comes from the first top-level H1 (a `#` heading or Setext underline) outside code and HTML blocks, with the filename as the fallback. An empty authored H1 keeps the filename title without adding another heading. In canonical knowledge
-directories, a new document is named after its title or file name, with a `-2`,
+directories, a new document is named after its source file, with a `-2`,
 `-3`, ... suffix when another source already holds that name. The source identity
 is stored in the document's metadata, so re-ingesting that source updates its
 existing document after a title change.

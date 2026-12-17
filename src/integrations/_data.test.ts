@@ -2066,6 +2066,39 @@ describe("integration endpoint specs", () => {
     }
   });
 
+  it("calls Greenhouse Harvest v3 with client-credentials Bearer tokens", () => {
+    const greenhouse = getConnector("greenhouse");
+    assertEquals(greenhouse.auth.type, "oauth2");
+    assertEquals(greenhouse.auth.grantType, "client_credentials");
+    assertEquals(greenhouse.auth.tokenUrl, "https://auth.greenhouse.io/token");
+    assertEquals(greenhouse.auth.tokenAuthMethod, "basic");
+    assertEquals(
+      greenhouse.envVars?.map(({ name }) => name),
+      ["GREENHOUSE_CLIENT_ID", "GREENHOUSE_CLIENT_SECRET"],
+    );
+    for (const tool of greenhouse.tools) {
+      assert(
+        tool.endpoint?.url.startsWith("https://harvest.greenhouse.io/v3/"),
+        `${tool.id} must call Harvest v3`,
+      );
+      for (const [name, param] of Object.entries(tool.endpoint?.params ?? {})) {
+        assert(name !== "page" && param.in !== "header", `${tool.id} keeps v1 input ${name}`);
+      }
+    }
+    assertEquals(
+      getTool("greenhouse", "get_candidate").endpoint?.params?.candidateId?.queryName,
+      "ids",
+    );
+    assertEquals(
+      getTool("greenhouse", "list_job_stages").endpoint?.url,
+      "https://harvest.greenhouse.io/v3/job_interview_stages",
+    );
+    const note = getTool("greenhouse", "add_candidate_note").endpoint;
+    assertEquals(note?.url, "https://harvest.greenhouse.io/v3/notes");
+    assertEquals(note?.body?.candidate_id?.required, true);
+    assertEquals(note?.body?.note_type?.default, "NOTE");
+  });
+
   it("declares the Twilio send tools' inputs as form fields of the Messages API", () => {
     for (const id of ["send_sms", "send_whatsapp"]) {
       const tool = getTool("twilio", id);

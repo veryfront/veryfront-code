@@ -412,6 +412,16 @@ async function boundedCustomKnowledgeSlug(name: string): Promise<string> {
   return `${prefix}-${(await computeHash(name)).slice(0, CUSTOM_SOURCE_HASH_LENGTH)}`;
 }
 
+/**
+ * Readable file name for a new document in a canonical knowledge directory.
+ *
+ * It depends only on the source's own file name, so concurrent runs of one
+ * source converge on the same create-only path whatever title they parse.
+ */
+export async function buildKnowledgeFileSlug(source: KnowledgeSource): Promise<string> {
+  return await boundedCustomKnowledgeSlug(basename(buildCustomKnowledgeName(source, false)));
+}
+
 /** One automatic custom destination per typed source, independent of occupancy. */
 export async function buildCustomKnowledgePath(
   source: KnowledgeSource,
