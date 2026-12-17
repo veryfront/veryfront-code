@@ -2144,9 +2144,10 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "collectionKeys": ["data"],
     "collectionName": "traces",
     "itemFields": [
-      { "name": "id" },
+      { "name": "traceId" },
+      { "name": "traceName" },
       { "name": "name" },
-      { "name": "timestamp" },
+      { "name": "startTime" },
       { "name": "userId" },
       { "name": "sessionId" },
       { "name": "tags", "kind": "string-array" },

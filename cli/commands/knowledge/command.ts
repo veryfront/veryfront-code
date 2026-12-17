@@ -27,7 +27,7 @@ import {
   type RemoteFileWriteExpectation,
 } from "../files/command.ts";
 import * as commandHelpers from "./command-helpers.ts";
-import { computeHash, createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
+import { createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
 import { reportKnowledgeIngestRunResult } from "./run-report.ts";
@@ -1059,9 +1059,9 @@ export async function ingestResolvedSources(
       const legacySource = sourceReference;
       const findSource = claimsPath && canonicalRoot ? deps.findRemoteKnowledgeSource : undefined;
       const currentSource = await findSource?.({ rootPath, resource, legacySource, sourceKey });
-      const newSourcePath = findSource && !currentSource
-        ? `${rootPath}/source-${await computeHash(sourceKey)}.md`
-        : undefined;
+      // A new canonical source keeps its readable name; the source key in its
+      // metadata, not the path, records ownership. Its first write stays create-only.
+      const createOnly = findSource !== undefined && !currentSource;
       if (
         currentSource &&
         (normalizeKnowledgeInputPath(currentSource.path) !== currentSource.path ||
@@ -1074,10 +1074,8 @@ export async function ingestResolvedSources(
       let uploaded: PublishedFileReceipt | undefined;
       const absenceConflicts = new Map<string, unknown>();
       for (let attempt = 1; !uploaded; attempt += 1) {
-        const claim = currentSource
+        const claimed = currentSource
           ? { remotePath: currentSource.path, expected: { versionId: currentSource.versionId } }
-          : newSourcePath
-          ? { remotePath: newSourcePath, expected: { absent: true as const } }
           : claimsPath
           ? await commandHelpers.claimGeneratedKnowledgePath({
             remotePath: derivedRemotePath,
@@ -1093,6 +1091,9 @@ export async function ingestResolvedSources(
             readRemoteFile: deps.readRemoteKnowledgeFile,
           })
           : { remotePath: derivedRemotePath };
+        const claim = createOnly && !claimed.expected
+          ? { remotePath: claimed.remotePath, expected: { absent: true as const } }
+          : claimed;
         remotePath = claim.remotePath;
         try {
           uploaded = await deps.uploadKnowledgeFile(
@@ -1106,7 +1107,7 @@ export async function ingestResolvedSources(
           // Another source took a free path after it was read: choose again. A conflict on
           // this source's own document means a newer write won, so it must not be overwritten.
           if (
-            newSourcePath || !claim.expected || !("absent" in claim.expected) ||
+            !claim.expected || !("absent" in claim.expected) ||
             attempt >= MAX_PATH_CLAIM_ATTEMPTS || !isConflict(error)
           ) {
             throw error;

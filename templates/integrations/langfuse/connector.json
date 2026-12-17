@@ -46,49 +46,55 @@
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.LANGFUSE_HOST}}/api/public/traces",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations?isRootObservation=true",
         "params": {
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number (1-based)",
-            "default": 1
-          },
           "limit": {
             "type": "number",
             "in": "query",
-            "description": "Traces per page",
+            "description": "Maximum traces per page (up to 1000)",
             "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the previous response's meta.cursor. Keep requesting pages until meta.cursor is absent; a page can be empty while a cursor remains."
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated field groups: core, basic, time, io, metadata, model, usage, prompt, metrics, trace_context",
+            "default": "core,basic,trace_context",
+            "exposeDefault": true
           },
           "userId": {
             "type": "string",
             "in": "query",
             "description": "Only return traces for this user ID"
           },
-          "name": {
-            "type": "string",
-            "in": "query",
-            "description": "Only return traces with this name"
-          },
           "sessionId": {
             "type": "string",
             "in": "query",
             "description": "Only return traces in this session"
           },
-          "fromTimestamp": {
+          "name": {
             "type": "string",
             "in": "query",
-            "description": "Only traces on or after this ISO 8601 timestamp, e.g. 2026-06-01T00:00:00Z"
+            "description": "Only return traces whose root observation has this name"
           },
-          "toTimestamp": {
+          "fromStartTime": {
             "type": "string",
             "in": "query",
-            "description": "Only traces before this ISO 8601 timestamp"
+            "description": "Only return observations that started on or after this ISO 8601 timestamp, e.g. 2026-06-01T00:00:00Z"
           },
-          "tags": {
+          "toStartTime": {
             "type": "string",
             "in": "query",
-            "description": "Only return traces with this tag"
+            "description": "Only return observations that started before this ISO 8601 timestamp"
+          },
+          "filter": {
+            "type": "string",
+            "in": "query",
+            "description": "Advanced JSON array of filter conditions, e.g. [{\"type\":\"arrayOptions\",\"column\":\"tags\",\"operator\":\"any of\",\"value\":[\"prod\"]}] or [{\"type\":\"string\",\"column\":\"traceName\",\"operator\":\"=\",\"value\":\"checkout\"}]"
           }
         },
         "response": {
@@ -99,13 +105,16 @@
             "collectionName": "traces",
             "itemFields": [
               {
-                "name": "id"
+                "name": "traceId"
+              },
+              {
+                "name": "traceName"
               },
               {
                 "name": "name"
               },
               {
-                "name": "timestamp"
+                "name": "startTime"
               },
               {
                 "name": "userId"
@@ -132,17 +141,35 @@
     {
       "id": "langfuse__get_trace",
       "name": "Get Trace",
-      "description": "Get trace",
+      "description": "Get trace observations",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.LANGFUSE_HOST}}/api/public/traces/{traceId}",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations",
         "params": {
           "traceId": {
             "type": "string",
-            "in": "path",
+            "in": "query",
             "description": "Trace ID",
             "required": true
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated field groups: core, basic, time, io, metadata, model, usage, prompt, metrics, trace_context",
+            "default": "core,basic,io,usage,metrics,trace_context",
+            "exposeDefault": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum observations per page (up to 1000)",
+            "default": 100
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the previous response's meta.cursor. Keep requesting pages until meta.cursor is absent; a page can be empty while a cursor remains."
           }
         }
       }
@@ -154,19 +181,23 @@
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.LANGFUSE_HOST}}/api/public/observations",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations",
         "params": {
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number (1-based)",
-            "default": 1
-          },
           "limit": {
             "type": "number",
             "in": "query",
-            "description": "Observations per page",
+            "description": "Maximum observations per page (up to 1000)",
             "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the previous response's meta.cursor. Keep requesting pages until meta.cursor is absent; a page can be empty while a cursor remains."
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated field groups: core, basic, time, io, metadata, model, usage, prompt, metrics, trace_context. Defaults to core and basic."
           },
           "traceId": {
             "type": "string",
@@ -176,7 +207,7 @@
           "type": {
             "type": "string",
             "in": "query",
-            "description": "Observation type: SPAN, GENERATION, or EVENT"
+            "description": "Observation type, e.g. GENERATION, SPAN, EVENT, AGENT, TOOL"
           },
           "name": {
             "type": "string",
@@ -187,6 +218,31 @@
             "type": "string",
             "in": "query",
             "description": "Only return observations for this user ID"
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return observations in this session"
+          },
+          "level": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return observations with this level: DEBUG, DEFAULT, WARNING, or ERROR"
+          },
+          "fromStartTime": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return observations that started on or after this ISO 8601 timestamp, e.g. 2026-06-01T00:00:00Z"
+          },
+          "toStartTime": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return observations that started before this ISO 8601 timestamp"
+          },
+          "filter": {
+            "type": "string",
+            "in": "query",
+            "description": "Advanced JSON array of filter conditions, e.g. [{\"type\":\"arrayOptions\",\"column\":\"tags\",\"operator\":\"any of\",\"value\":[\"prod\"]}] or [{\"type\":\"string\",\"column\":\"traceName\",\"operator\":\"=\",\"value\":\"checkout\"}]"
           }
         }
       }

@@ -725,7 +725,9 @@ describe("createLocalIntegrationToolSource", () => {
     );
 
     await source.executeTool("langfuse__list_traces", {});
-    assertEquals(requests, ["https://cloud.langfuse.com/api/public/traces?page=1&limit=25"]);
+    assertEquals(requests, [
+      "https://cloud.langfuse.com/api/public/v2/observations?isRootObservation=true&limit=25&fields=core%2Cbasic%2Ctrace_context",
+    ]);
   });
 
   it("reports the missing host variable by name before any transport call", async () => {

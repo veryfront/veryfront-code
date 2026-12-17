@@ -2827,28 +2827,86 @@ describe("ingestResolvedSources", () => {
     }
   });
 
-  it("admits one first publication when the same source arrives with different titles", async () => {
+  it("names a new source after its file and suffixes a name another source holds", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-readable-name-" });
+    const writes: unknown[] = [];
+    const remote = new Map<string, string>();
+    try {
+      const ingest = async (uploadPath: string) => {
+        const localPath = join(tempDir, uploadPath.replaceAll("/", "-"));
+        await Deno.writeTextFile(localPath, "# Refund policy\n\nRefunds within 30 days.");
+        return ingestResolvedSources(
+          [createUploadSource(uploadPath, localPath)],
+          createKnowledgeCommandArgs(),
+          {
+            client: createMockClient(),
+            projectSlug: "my-project",
+            outputDir: join(tempDir, `out-${remote.size}`),
+            runParser: runKnowledgeParser,
+            findRemoteKnowledgeSource: async () => undefined,
+            readRemoteKnowledgeFile: async (path) => {
+              const resource = remote.get(path);
+              return resource === undefined
+                ? undefined
+                : { content: `---\nresource: ${resource}\n---\n`, versionId: "v1" };
+            },
+            indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+            uploadKnowledgeFile: async (path, _local, _metadata, _kind, expected) => {
+              writes.push({ path, expected });
+              remote.set(path, uploadPath);
+              return { path };
+            },
+          },
+        );
+      };
+
+      const first = await ingest("uploads/refund-policy.md");
+      assertEquals(first.failed, []);
+      assertEquals(first.ingested.map(({ remotePath }) => remotePath), [
+        "knowledge/refund-policy.md",
+      ]);
+      const second = await ingest("uploads/other/refund-policy.md");
+      assertEquals(second.failed, []);
+      assertEquals(second.ingested.map(({ remotePath }) => remotePath), [
+        "knowledge/refund-policy-2.md",
+      ]);
+      assertEquals(writes, [
+        { path: "knowledge/refund-policy.md", expected: { absent: true } },
+        { path: "knowledge/refund-policy-2.md", expected: { absent: true } },
+      ]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  });
+
+  it("admits one first publication when the same source arrives twice at once", async () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-source-claim-" });
     const writes: string[] = [];
-    const committed = new Set<string>();
+    const committed = new Map<string, string>();
     const bothLookups = Promise.withResolvers<void>();
     let lookupCount = 0;
     try {
-      const ingest = async (title: string) => {
-        const localPath = join(tempDir, `${title}.md`);
-        await Deno.writeTextFile(localPath, `# ${title}\n\nContent.`);
+      const ingest = async (run: string) => {
+        const localPath = join(tempDir, `${run}.md`);
+        await Deno.writeTextFile(localPath, "# Same title\n\nContent.");
         return ingestResolvedSources(
           [createUploadSource("uploads/same-source.md", localPath)],
           createKnowledgeCommandArgs(),
           {
             client: createMockClient(),
             projectSlug: "my-project",
-            outputDir: join(tempDir, title),
+            outputDir: join(tempDir, run),
             runParser: runKnowledgeParser,
             findRemoteKnowledgeSource: async () => {
               if (++lookupCount === 2) bothLookups.resolve();
               await bothLookups.promise;
               return undefined;
+            },
+            readRemoteKnowledgeFile: async (path) => {
+              const resource = committed.get(path);
+              return resource === undefined
+                ? undefined
+                : { content: `---\nresource: ${resource}\n---\n`, versionId: "v1" };
             },
             indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
             uploadKnowledgeFile: async (path, _local, _metadata, _kind, expected) => {
@@ -2857,15 +2915,15 @@ describe("ingestResolvedSources", () => {
               if (committed.has(path)) {
                 throw Object.assign(new Error("Already created"), { status: 409 });
               }
-              committed.add(path);
+              committed.set(path, "uploads/same-source.md");
               return { path };
             },
           },
         );
       };
-      const results = await Promise.all([ingest("First title"), ingest("Second title")]);
-      assertEquals(writes.length, 2);
-      assertEquals(committed.size, 1);
+      const results = await Promise.all([ingest("first"), ingest("second")]);
+      assertEquals(writes, ["knowledge/same-title.md", "knowledge/same-title.md"]);
+      assertEquals([...committed.keys()], ["knowledge/same-title.md"]);
       assertEquals(results.flatMap((result) => result.ingested).length, 1);
       assertEquals(results.flatMap((result) => result.failed).length, 1);
     } finally {
