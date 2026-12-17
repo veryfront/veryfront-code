@@ -69,7 +69,7 @@ describe("AgentCard — composability contract", () => {
     assertStringIncludes(html, "Release Agent");
     assertStringIncludes(html, "All release checks passed.");
     // Production (the unit-test env) shows each tool call as one plain line.
-    assertStringIncludes(html, "Check release");
+    assertStringIncludes(html, "Ran check release");
   });
 
   it("maps status to the header Status label, colour and pulse", () => {

@@ -1947,6 +1947,30 @@ function recordObjectPropertyCopies(
   }
 }
 
+/**
+ * Member expressions being resolved on the current call path, per resolver and
+ * query. A property whose own value reads it again (`o.p = o.p || x`) would
+ * otherwise recurse without end; the inner read adds no value the outer
+ * resolution does not already consider.
+ */
+const activeMemberResolutions = new Map<string, Set<ASTNode>>();
+
+function enterMemberResolution(resolver: string, query: string, expression: ASTNode): boolean {
+  const key = `${resolver}:${query}`;
+  let active = activeMemberResolutions.get(key);
+  if (active === undefined) {
+    active = new Set();
+    activeMemberResolutions.set(key, active);
+  }
+  if (active.has(expression)) return false;
+  active.add(expression);
+  return true;
+}
+
+function leaveMemberResolution(resolver: string, query: string, expression: ASTNode): void {
+  activeMemberResolutions.get(`${resolver}:${query}`)?.delete(expression);
+}
+
 function recordPropertySource(
   target: ASTNode,
   source: ASTNode,
@@ -1972,25 +1996,30 @@ function recordPropertySource(
     return;
   }
   if (isMemberExpressionWithObject(expression)) {
-    const propertyName = memberPropertyName(expression);
-    for (
-      const value of objectPropertyValues(
-        expression.object,
-        propertyName,
-        scope,
-        nodeScopes,
-        new Set(seen),
-      )
-    ) {
-      recordPropertySource(
-        value,
-        source,
-        nodeScopes.get(value) ?? scope,
-        nodeScopes,
-        new Set(seen),
-      );
+    if (!enterMemberResolution("recordPropertySource", "", expression)) return;
+    try {
+      const propertyName = memberPropertyName(expression);
+      for (
+        const value of objectPropertyValues(
+          expression.object,
+          propertyName,
+          scope,
+          nodeScopes,
+          new Set(seen),
+        )
+      ) {
+        recordPropertySource(
+          value,
+          source,
+          nodeScopes.get(value) ?? scope,
+          nodeScopes,
+          new Set(seen),
+        );
+      }
+      return;
+    } finally {
+      leaveMemberResolution("recordPropertySource", "", expression);
     }
-    return;
   }
   if (isAliasAssignmentExpression(expression)) {
     recordPropertySource(expression.right, source, scope, nodeScopes, seen);
@@ -2512,16 +2541,21 @@ function localFunctionValues(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const propertyName = memberPropertyName(expression);
-    return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).flatMap(
-      (value) =>
-        localFunctionValues(
-          value,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+    if (!enterMemberResolution("localFunctionValues", "", expression)) return [];
+    try {
+      const propertyName = memberPropertyName(expression);
+      return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).flatMap(
+        (value) =>
+          localFunctionValues(
+            value,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution("localFunctionValues", "", expression);
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (returned.length > 0) {
@@ -2625,16 +2659,21 @@ function localClassObjects(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const propertyName = memberPropertyName(expression);
-    return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).flatMap(
-      (value) =>
-        localClassObjects(
-          value,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+    if (!enterMemberResolution("localClassObjects", "", expression)) return [];
+    try {
+      const propertyName = memberPropertyName(expression);
+      return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).flatMap(
+        (value) =>
+          localClassObjects(
+            value,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution("localClassObjects", "", expression);
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (returned.length > 0) {
@@ -2697,22 +2736,37 @@ function resolvesToGlobalIntrinsicMember(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const memberName = memberPropertyName(expression);
     if (
-      memberName === propertyName &&
-      resolvesToGlobalIntrinsic(expression.object, objectName, scope, nodeScopes)
-    ) return true;
-    return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).some(
-      (value) =>
-        resolvesToGlobalIntrinsicMember(
-          value,
-          objectName,
-          propertyName,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+      !enterMemberResolution(
+        "resolvesToGlobalIntrinsicMember",
+        `${objectName}.${propertyName}`,
+        expression,
+      )
+    ) return false;
+    try {
+      const memberName = memberPropertyName(expression);
+      if (
+        memberName === propertyName &&
+        resolvesToGlobalIntrinsic(expression.object, objectName, scope, nodeScopes)
+      ) return true;
+      return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).some(
+        (value) =>
+          resolvesToGlobalIntrinsicMember(
+            value,
+            objectName,
+            propertyName,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution(
+        "resolvesToGlobalIntrinsicMember",
+        `${objectName}.${propertyName}`,
+        expression,
+      );
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (
@@ -2806,7 +2860,12 @@ function resolvesToMemberNamed(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    return memberPropertyName(expression) === propertyName;
+    if (!enterMemberResolution("resolvesToMemberNamed", propertyName, expression)) return false;
+    try {
+      return memberPropertyName(expression) === propertyName;
+    } finally {
+      leaveMemberResolution("resolvesToMemberNamed", propertyName, expression);
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (
@@ -2866,17 +2925,22 @@ function resolvesToUnboundIdentifier(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const propertyName = memberPropertyName(expression);
-    return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).some(
-      (value) =>
-        resolvesToUnboundIdentifier(
-          value,
-          name,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+    if (!enterMemberResolution("resolvesToUnboundIdentifier", name, expression)) return false;
+    try {
+      const propertyName = memberPropertyName(expression);
+      return objectPropertyValues(expression.object, propertyName, scope, nodeScopes, seen).some(
+        (value) =>
+          resolvesToUnboundIdentifier(
+            value,
+            name,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution("resolvesToUnboundIdentifier", name, expression);
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (
@@ -2973,17 +3037,22 @@ function objectPropertyValues(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const memberName = memberPropertyName(expression);
-    return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).flatMap(
-      (value) =>
-        objectPropertyValues(
-          value,
-          propertyName,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+    if (!enterMemberResolution("objectPropertyValues", propertyName ?? "*", expression)) return [];
+    try {
+      const memberName = memberPropertyName(expression);
+      return objectPropertyValues(expression.object, memberName, scope, nodeScopes, seen).flatMap(
+        (value) =>
+          objectPropertyValues(
+            value,
+            propertyName,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution("objectPropertyValues", propertyName ?? "*", expression);
+    }
   }
   if (expression.type === "ArrayExpression") {
     return arrayPropertyValues(expression, propertyName, scope, nodeScopes, seen);
@@ -5386,26 +5455,31 @@ function resolvesToProcessExecve(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const property = memberPropertyName(expression);
-    if (
-      property === "execve" &&
-      resolvesToProcessObject(expression.object, scope, nodeScopes, new Set(seen))
-    ) return true;
-    return objectPropertyValues(
-      expression.object,
-      property,
-      scope,
-      nodeScopes,
-      new Set(seen),
-    ).some(
-      (value) =>
-        resolvesToProcessExecve(
-          value,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+    if (!enterMemberResolution("resolvesToProcessExecve", "", expression)) return false;
+    try {
+      const property = memberPropertyName(expression);
+      if (
+        property === "execve" &&
+        resolvesToProcessObject(expression.object, scope, nodeScopes, new Set(seen))
+      ) return true;
+      return objectPropertyValues(
+        expression.object,
+        property,
+        scope,
+        nodeScopes,
+        new Set(seen),
+      ).some(
+        (value) =>
+          resolvesToProcessExecve(
+            value,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution("resolvesToProcessExecve", "", expression);
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (
@@ -5459,26 +5533,31 @@ function resolvesToProcessInternalBinding(
     );
   }
   if (isMemberExpressionWithObject(expression)) {
-    const property = memberPropertyName(expression);
-    if (
-      property !== null && PROCESS_INTERNAL_BINDING_MEMBERS.has(property) &&
-      resolvesToProcessObject(expression.object, scope, nodeScopes, new Set(seen))
-    ) return true;
-    return objectPropertyValues(
-      expression.object,
-      property,
-      scope,
-      nodeScopes,
-      new Set(seen),
-    ).some(
-      (value) =>
-        resolvesToProcessInternalBinding(
-          value,
-          nodeScopes.get(value) ?? scope,
-          nodeScopes,
-          new Set(seen),
-        ),
-    );
+    if (!enterMemberResolution("resolvesToProcessInternalBinding", "", expression)) return false;
+    try {
+      const property = memberPropertyName(expression);
+      if (
+        property !== null && PROCESS_INTERNAL_BINDING_MEMBERS.has(property) &&
+        resolvesToProcessObject(expression.object, scope, nodeScopes, new Set(seen))
+      ) return true;
+      return objectPropertyValues(
+        expression.object,
+        property,
+        scope,
+        nodeScopes,
+        new Set(seen),
+      ).some(
+        (value) =>
+          resolvesToProcessInternalBinding(
+            value,
+            nodeScopes.get(value) ?? scope,
+            nodeScopes,
+            new Set(seen),
+          ),
+      );
+    } finally {
+      leaveMemberResolution("resolvesToProcessInternalBinding", "", expression);
+    }
   }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (

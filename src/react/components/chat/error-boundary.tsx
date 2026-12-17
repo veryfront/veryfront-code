@@ -77,7 +77,7 @@ export class ChatErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.reset}
-              className="mt-4 rounded-full bg-[var(--destructive)] px-5 py-2.5 text-sm font-medium text-[var(--destructive-foreground)] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]"
+              className="mt-4 rounded-full bg-[var(--destructive-solid,var(--destructive))] px-5 py-2.5 text-sm font-medium text-[var(--destructive-foreground)] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]"
             >
               Try Again
             </button>

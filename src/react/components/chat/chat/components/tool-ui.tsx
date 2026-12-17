@@ -245,8 +245,9 @@ function hasVisibleToolOutput(output: unknown): boolean {
 // ---------------------------------------------------------------------------
 // ToolCall — compound, render-or-compose (mirrors `Message`).
 //
-// `<ToolCall tool={part} />` renders the default card (trigger + collapsible
-// params / result / error). Pass children to recompose from `ToolCall.Trigger`,
+// `<ToolCall tool={part} />` renders one plain line by default (in development
+// it opens to the params / result / error); `variant="card"` renders the full
+// card (trigger + collapsible body). Pass children to recompose from `ToolCall.Trigger`,
 // `ToolCall.Body`, `ToolCall.Input`, `ToolCall.Output`, `ToolCall.Error` — each
 // reads `useToolCall()`. `Input`/`Output` take children to swap the rendered
 // value; every part takes `className`. Skill tools (or `variant="compact"`)
@@ -757,8 +758,9 @@ export interface ToolCallProps {
   /** Override the leading tool icon (card variant). */
   icon?: React.ReactNode;
   /**
-   * `card` (full params/result) or `compact` (single-line row). Defaults to
-   * `compact` for skill tools, `card` otherwise. This is a presentation axis —
+   * `card` (full params/result) or `compact` (single-line row). Skill tools
+   * default to `compact`; any other tool defaults to one plain line, which in
+   * development opens to the params and result. This is a presentation axis —
    * NOT a severity/type.
    */
   variant?: "card" | "compact";
@@ -829,6 +831,7 @@ function ToolCallRoot(
   const [isExpanded, setIsExpanded] = React.useState(
     defaultExpanded ?? shouldExpandByDefault,
   );
+  const detailsId = React.useId();
   const previousAutoExpandRef = React.useRef(shouldExpandByDefault);
   if (
     defaultExpanded === undefined &&
@@ -898,11 +901,12 @@ function ToolCallRoot(
   // the parameters, result and error; on a deployed page it doesn't, so the
   // people an app is for never see tool internals.
   if (variant !== "card" && children === undefined) {
-    const step = <ToolStep {...getToolStepProps(tool)} />;
     if (isReaderView()) {
       return (
         <ToolCallContext.Provider value={context}>
-          <div ref={ref} className={cn("not-prose min-w-0", className)}>{step}</div>
+          <div ref={ref} className={cn("not-prose min-w-0", className)}>
+            <ToolStep {...getToolStepProps(tool)} />
+          </div>
         </ToolCallContext.Provider>
       );
     }
@@ -912,10 +916,11 @@ function ToolCallRoot(
           <button
             type="button"
             aria-expanded={isExpanded}
+            aria-controls={isExpanded ? detailsId : undefined}
             onClick={toggle}
             className="group flex min-w-0 items-center gap-1.5 text-left"
           >
-            {step}
+            <ToolStep as="span" {...getToolStepProps(tool)} />
             <ChevronDownIcon
               className={cn(
                 "size-3.5 shrink-0 text-[var(--faint)] transition-transform",
@@ -924,7 +929,7 @@ function ToolCallRoot(
             />
           </button>
           {isExpanded && (
-            <div className="ml-5.5 min-w-0">
+            <div id={detailsId} className="ml-5.5 min-w-0">
               <ToolCallInput />
               <ToolCallOutput />
               <ToolCallError />
@@ -1099,8 +1104,9 @@ function ToolCallError(
 ToolCallError.displayName = "ToolCall.Error";
 
 /**
- * ToolCall — render `<ToolCall tool={part} />` for the default card. `invoke_agent`
- * calls use a child-agent card by default. Pass children to replace the default,
+ * ToolCall — render `<ToolCall tool={part} />` for the default plain line
+ * (`variant="card"` for the full card). `invoke_agent` calls use a child-agent
+ * card by default. Pass children to replace the default,
  * or compose `ToolCall.Trigger` / `Body` / `Input` / `Output` / `Error` for a
  * custom layout. Mirrors the `Message` compound: render it, or compose it.
  */

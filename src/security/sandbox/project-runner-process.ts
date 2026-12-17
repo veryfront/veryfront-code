@@ -30,7 +30,7 @@ export const PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS = 10_000;
 /** Deno permissions of the worker inside the runner. */
 export interface ProjectRunnerPermissions {
   read: readonly string[] | boolean;
-  write: boolean;
+  write: readonly string[] | boolean;
   net: readonly string[] | boolean;
   env: readonly string[] | boolean;
   run: boolean;
@@ -53,6 +53,23 @@ export interface ProjectRunnerProcessOptions {
  * the command line. The binary's entry point checks for the same value.
  */
 export const PROJECT_RUNNER_ARGUMENT = "__veryfront_internal_project_runner";
+
+/**
+ * Environment variable that names an executable to start the runner with. When
+ * it is set, the host runs that executable with the runner's command as its
+ * arguments, and does not start a runner any other way.
+ */
+export const PROJECT_RUNNER_LAUNCHER_ENV = "WORKER_ISOLATION_PROCESS_LAUNCHER";
+
+/** The configured launcher, or null when none is configured. */
+function configuredRunnerLauncher(): string | null {
+  const launcher = getHostEnv(PROJECT_RUNNER_LAUNCHER_ENV);
+  if (launcher === undefined || launcher === "") return null;
+  if (!launcher.startsWith("/")) {
+    throw new RunnerStartError("the configured launcher is not an absolute path");
+  }
+  return launcher;
+}
 
 /**
  * Whether this runtime can start a runner process: from source with the Deno
@@ -100,7 +117,7 @@ function sourceRunnerCommand(
     "--no-prompt",
     "--unstable-worker-options",
     ...permissionList("read", read),
-    ...permissionList("write", [socketPath]),
+    ...permissionList("write", widenScope(permissions.write, [socketPath])),
     ...permissionList("net", widenScope(permissions.net, [`unix:${socketPath}`])),
     import.meta.resolve("./project-runner-main.ts"),
   ];
@@ -253,6 +270,7 @@ export class ProjectRunnerProcess {
     if (!isProjectRunnerProcessSupported()) {
       throw new RunnerStartError("this runtime cannot start processes");
     }
+    const launcher = configuredRunnerLauncher();
     const directory = await Deno.makeTempDir({ prefix: "vf-runner-" });
     if (this.ended) {
       await Deno.remove(directory, { recursive: true });
@@ -263,7 +281,8 @@ export class ProjectRunnerProcess {
     const listener = Deno.listen({ transport: "unix", path: socketPath });
     this.listener = listener;
 
-    const command = this.command ?? defaultRunnerCommand(this.permissions, socketPath);
+    const runnerCommand = this.command ?? defaultRunnerCommand(this.permissions, socketPath);
+    const command = launcher === null ? runnerCommand : [launcher, ...runnerCommand];
     const token = crypto.randomUUID() + crypto.randomUUID();
     const child = new Deno.Command(command[0]!, {
       args: [...command.slice(1), socketPath],

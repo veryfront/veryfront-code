@@ -31,6 +31,15 @@ Primary source areas:
 - Build pipeline prepares production assets and manifests.
 - React public APIs and components are documented in reference and guide pages.
 
+## Snippets and prepared adapters
+
+Prepared adapters retain authority over their admitted module graph. When calling
+`renderSnippet` with an adapter that provides `moduleLoader`, supply `filePath`
+with the original source identifier admitted to that graph. Inline content without
+an admitted identifier is rejected before compilation; prepared adapters do not
+fall back to host evaluation or fetch unknown source. Ordinary local adapters
+continue to support inline snippets without `filePath`.
+
 ## Change checks
 
 - Add tests for page resolution, layout ordering, RSC route behavior, and SSR

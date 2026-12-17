@@ -43,13 +43,13 @@ export type { MessageSourcesProps } from "./message-sources.tsx";
 import { MessageHeader, MessageHeaderCompound } from "./message-header.tsx";
 export type { MessageHeaderNameProps, MessageHeaderTimestampProps } from "./message-header.tsx";
 import {
+  groupKey,
+  MessageAnswerParts,
   MessagePart,
   MessageReasoning,
   MessageSource,
   MessageText,
-  renderAnswerPart,
 } from "./message-body.tsx";
-import { combineToolRuns, ToolGroup } from "../components/tool-group.tsx";
 export type {
   MessagePartProps,
   MessageReasoningProps,
@@ -246,22 +246,6 @@ MessageAvatar.displayName = "Message.Avatar";
 // Message.Content
 // ---------------------------------------------------------------------------
 
-/** A stable React key for a grouped part (preserves streaming reconciliation). */
-function groupKey(group: PartGroup, index: number): string {
-  switch (group.type) {
-    case "text":
-      return `text-${index}`;
-    case "reasoning":
-      return `reasoning-${index}`;
-    case "step":
-      return `step-${group.stepIndex}`;
-    case "file":
-      return `file-${index}`;
-    default:
-      return group.tool.toolCallId;
-  }
-}
-
 export interface MessageContentProps {
   className?: string;
   /** Swap the code block used in the answer markdown (forwarded to `Markdown`). */
@@ -352,18 +336,13 @@ function MessageContent({
             {children(group, index)}
           </React.Fragment>
         ))
-        : combineToolRuns(parts, stepCount).map((item) =>
-          item.type === "tools"
-            ? <ToolGroup key={`tools-${item.tools[0]!.toolCallId}`} tools={item.tools} />
-            : (
-              <React.Fragment key={groupKey(item.group, item.index)}>
-                {renderAnswerPart(item.group, {
-                  stepCount,
-                  codeBlock,
-                  markdownComponents,
-                })}
-              </React.Fragment>
-            )
+        : (
+          <MessageAnswerParts
+            parts={parts}
+            stepCount={stepCount}
+            codeBlock={codeBlock}
+            markdownComponents={markdownComponents}
+          />
         )}
     </div>
   );

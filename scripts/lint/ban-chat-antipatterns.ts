@@ -96,7 +96,7 @@ const FILE_SIZE_CEILINGS: Record<string, number> = {
   // only for the explicit conversation-persistence contracts exported here.
   "src/react/components/chat/chat/index.tsx": 279,
   // Message.Sources extracted to composition/message-sources.tsx.
-  "src/react/components/chat/chat/composition/message.tsx": 793,
+  "src/react/components/chat/chat/composition/message.tsx": 783,
   // Includes the ChatSidebar.Item compound (Item.Title/.Menu/.Rename/.Delete).
   // Split responsibilities before adding more behavior to this file.
   "src/react/components/chat/chat/components/sidebar.tsx": 685,

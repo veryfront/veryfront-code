@@ -19,14 +19,31 @@ describe("getToolStepLabel", () => {
   });
 
   it("shows any other tool's name in words, and that it failed", () => {
-    assertEquals(getToolStepLabel("lookup_order", "done"), "Lookup order");
-    assertEquals(getToolStepLabel("lookupOrder", "running"), "Lookup order");
+    assertEquals(getToolStepLabel("lookup_order", "done"), "Ran lookup order");
+    assertEquals(getToolStepLabel("lookupOrder", "running"), "Running lookup order");
     assertEquals(getToolStepLabel("web-search", "failed"), "Web search failed");
+    assertEquals(getToolStepLabel("web-search", "stopped"), "Web search stopped");
   });
 
   it("keeps a bare verb as a name rather than a sentence with no object", () => {
-    assertEquals(getToolStepLabel("get_", "done"), "Get");
-    assertEquals(getToolStepLabel("", "done"), "Tool call");
+    assertEquals(getToolStepLabel("get_", "done"), "Ran get");
+    assertEquals(getToolStepLabel("", "done"), "Ran tool call");
+  });
+
+  it("says a call paused on the user needs approval, whatever the tool", () => {
+    assertEquals(
+      getToolStepLabel("crm__delete_records", "waiting"),
+      "Delete records needs approval",
+    );
+    assertEquals(getToolStepLabel("lookup_order", "waiting"), "Lookup order needs approval");
+  });
+
+  it("gives every phase of a tool its own words", () => {
+    const phases = ["waiting", "running", "done", "failed", "stopped"] as const;
+    for (const toolName of ["crm__delete_records", "lookup_order", ""]) {
+      const labels = new Set(phases.map((phase) => getToolStepLabel(toolName, phase)));
+      assertEquals(labels.size, phases.length, toolName);
+    }
   });
 });
 
@@ -100,6 +117,35 @@ describe("getToolGroupStep", () => {
       ]),
       { label: `${getToolStepLabel("delete_file", "failed")} · 1`, phase: "failed" },
     );
+  });
+
+  it("says a run with a call waiting on approval needs approval, ahead of a running call", () => {
+    const waiting = getToolStepLabel("delete_file", "waiting");
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("delete_file", "approval-requested"),
+      ]),
+      { label: `${waiting} · 1 of 2`, phase: "waiting" },
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("delete_file", "approval-requested"),
+        call("search_docs", "input-available"),
+      ]),
+      { label: `${waiting} · 0 of 2`, phase: "waiting" },
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("delete_file", "approval-requested"),
+        call("delete_file", "approval-requested"),
+      ]),
+      { label: `${waiting} · 0 of 2`, phase: "waiting" },
+    );
+  });
+
+  it("counts a completed call as landed", () => {
+    assertEquals(getToolGroupStep([call("search_docs", "completed")]).phase, "done");
   });
 
   it("says a run Stop ended was stopped", () => {

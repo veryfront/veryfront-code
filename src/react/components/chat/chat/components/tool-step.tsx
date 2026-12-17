@@ -3,7 +3,8 @@
  *
  * The row a reader sees on a deployed chat page ("Searched knowledge"), and
  * the row the skill tools have always used. Running shimmers the label and
- * pulses the glyph; done shows a check; failed a cross; stopped freezes.
+ * pulses the glyph; done shows a check; failed a cross; waiting and stopped
+ * hold still. The glyph is decoration: the label carries the status in words.
  *
  * @module react/components/chat/components/tool-step
  */
@@ -28,6 +29,11 @@ export interface ToolStepProps {
   phase?: ToolStepPhase;
   /** Glyph while running or stopped. @default a wrench */
   icon?: React.ReactElement<{ className?: string }>;
+  /**
+   * The row's element. Use `span` inside a button or other phrasing-only parent.
+   * @default "p"
+   */
+  as?: "p" | "span";
   className?: string;
 }
 
@@ -36,6 +42,7 @@ export function ToolStep({
   label,
   phase = "done",
   icon,
+  as: Row = "p",
   className,
 }: ToolStepProps): React.JSX.Element {
   const isRunning = phase === "running";
@@ -49,8 +56,8 @@ export function ToolStep({
     });
 
   return (
-    <p className={cn(toolStepRow(), className)}>
-      {glyph}
+    <Row className={cn(toolStepRow(), className)}>
+      <span aria-hidden="true" className="contents">{glyph}</span>
       {isRunning
         ? (
           <Shimmer as="span" duration={1} className="min-w-0 truncate">
@@ -58,6 +65,6 @@ export function ToolStep({
           </Shimmer>
         )
         : <span className="min-w-0 truncate">{label}</span>}
-    </p>
+    </Row>
   );
 }

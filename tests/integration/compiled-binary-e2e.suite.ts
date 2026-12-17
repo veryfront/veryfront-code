@@ -1015,6 +1015,86 @@ export default function Home() {
     assertEquals(exportType, "function");
   });
 
+  it("sends a runner process's outbound calls through the host's socket files", async () => {
+    const target = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen() {} },
+      () => new Response("egress target"),
+    );
+    const projectDir = await createTestProject(
+      "isolation-runner-egress-test",
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      {
+        "pages/api/egress.ts": `
+async function attempt(run: () => Promise<string>): Promise<string> {
+  try {
+    return await run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+export async function GET(request: Request) {
+  const target = new URL(new URL(request.url).searchParams.get("target") ?? "");
+  const port = Number(target.port);
+  return Response.json({
+    fetched: await attempt(async () => await (await fetch(target)).text()),
+    raw: await attempt(async () => {
+      (await Deno.connect({ hostname: target.hostname, port })).close();
+      return "connected";
+    }),
+    tls: await attempt(async () => {
+      (await Deno.connectTls({ hostname: target.hostname, port })).close();
+      return "connected";
+    }),
+  });
+}
+`,
+      },
+    );
+
+    try {
+      await withServer(
+        projectDir,
+        async (server) => {
+          const url = new URL(`http://127.0.0.1:${server.port}/api/egress`);
+          url.searchParams.set("target", `http://127.0.0.1:${target.addr.port}/`);
+          const response = await fetch(url);
+          const body = await response.text();
+
+          assertEquals(
+            response.status,
+            200,
+            `Should serve the API route\nResponse body: ${body}\n${
+              server.logs.join("").slice(-16000)
+            }`,
+          );
+          // Only the socket-file proxy refuses raw TLS, so the third value
+          // proves which transport the runner was given.
+          assertEquals(JSON.parse(body), {
+            fetched: "egress target",
+            raw: "connected",
+            tls:
+              "Worker network egress blocked: raw TLS connections are unavailable in this runner",
+          });
+        },
+        "production",
+        {
+          WORKER_ISOLATION_ENABLED: "1",
+          WORKER_ISOLATION_API: "1",
+          WORKER_ISOLATION_PROCESS: "1",
+          // The target is on loopback, which the broker refuses by default.
+          VERYFRONT_WORKER_ALLOW_INTERNAL_EGRESS: "1",
+        },
+      );
+    } finally {
+      await target.shutdown();
+    }
+  });
+
   it("refuses to generate code from a string while rendering a page", async () => {
     const projectDir = await createTestProject(
       "code-generation-test",
