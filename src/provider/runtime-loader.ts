@@ -46,6 +46,7 @@ export {
   ProviderQuotaError,
   ProviderRateLimitError,
   ProviderRequestError,
+  ProviderRequestTooLargeError,
   ProviderStreamProtocolError,
 } from "./runtime-loader/provider-http.ts";
 export {

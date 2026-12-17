@@ -131,6 +131,7 @@ import {
 } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { setActiveSpanAttributes as setOtelActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
+import { recordOversizedAttachmentsOnRefusal } from "./oversized-attachments.ts";
 import {
   attachProviderMetadata,
   isProviderReplayDelivered,
@@ -5130,27 +5131,34 @@ export class AgentRuntime {
             modelMessages,
             { beforeAcceptance: fittedRequest.commitToolExposure },
           );
-          const result = await generateText({
-            model: languageModel,
-            system: providerSystemPrompt,
-            messages: providerMessages,
-            tools: runtimeTools,
-            experimental_repairToolCall: repairToolCall,
-            maxOutputTokens,
-            ...(temperature === undefined ? {} : { temperature }),
-            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
-              firstCallOfUserTurn: searchFirstTurn && step === 0,
-              hasNextStep: step + 1 < maxSteps,
-            }),
-            ...(this.config.parallelToolCalls === undefined
-              ? {}
-              : { parallelToolCalls: this.config.parallelToolCalls }),
-            ...(headers ? { headers } : {}),
-            ...(providerOptions ? { providerOptions } : {}),
-            ...(reasoning ? { reasoning } : {}),
-            ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
-            abortSignal,
-          });
+          let result: Awaited<ReturnType<typeof generateText>>;
+          try {
+            result = await generateText({
+              model: languageModel,
+              system: providerSystemPrompt,
+              messages: providerMessages,
+              tools: runtimeTools,
+              experimental_repairToolCall: repairToolCall,
+              maxOutputTokens,
+              ...(temperature === undefined ? {} : { temperature }),
+              ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+                firstCallOfUserTurn: searchFirstTurn && step === 0,
+                hasNextStep: step + 1 < maxSteps,
+              }),
+              ...(this.config.parallelToolCalls === undefined
+                ? {}
+                : { parallelToolCalls: this.config.parallelToolCalls }),
+              ...(headers ? { headers } : {}),
+              ...(providerOptions ? { providerOptions } : {}),
+              ...(reasoning ? { reasoning } : {}),
+              ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
+              abortSignal,
+            });
+          } catch (error) {
+            // Later turns replay a refused attachment only as its reference.
+            recordOversizedAttachmentsOnRefusal(error, modelMessages);
+            throw error;
+          }
           setSpanAttributes(span, buildRuntimeUsageTraceAttributes(result.usage));
           return result;
         });
@@ -6932,6 +6940,8 @@ export class AgentRuntime {
               hasEmittedStreamEvent: sawProviderStreamEvent,
             })
           ) {
+            // Later turns replay a refused attachment only as its reference.
+            recordOversizedAttachmentsOnRefusal(error, modelMessages);
             throw error;
           }
 
