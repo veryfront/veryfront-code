@@ -106,8 +106,9 @@ describe("Reasoning — how long it thought", () => {
       flushSync(() => root.render(<Reasoning text="Checking page 87." isStreaming={false} />));
       assertStringIncludes(host.textContent ?? "", "Thought for 12 seconds");
     } finally {
-      await unmountReactRoot(root);
+      // Real timers first: unmounting waits on a timer the fake clock never fires.
       time.restore();
+      await unmountReactRoot(root);
       restore();
     }
   });
