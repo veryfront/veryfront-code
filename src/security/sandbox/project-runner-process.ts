@@ -30,7 +30,7 @@ export const PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS = 10_000;
 /** Deno permissions of the worker inside the runner. */
 export interface ProjectRunnerPermissions {
   read: readonly string[] | boolean;
-  write: boolean;
+  write: readonly string[] | boolean;
   net: readonly string[] | boolean;
   env: readonly string[] | boolean;
   run: boolean;
@@ -117,7 +117,7 @@ function sourceRunnerCommand(
     "--no-prompt",
     "--unstable-worker-options",
     ...permissionList("read", read),
-    ...permissionList("write", [socketPath]),
+    ...permissionList("write", widenScope(permissions.write, [socketPath])),
     ...permissionList("net", widenScope(permissions.net, [`unix:${socketPath}`])),
     import.meta.resolve("./project-runner-main.ts"),
   ];

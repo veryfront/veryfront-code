@@ -1645,3 +1645,114 @@ describe("worker-egress-guard guardedEgressFetch observed array writes", () => {
     });
   }
 });
+
+describe("worker egress broker on socket files", () => {
+  async function withTarget(
+    run: (port: number) => Promise<void>,
+  ): Promise<void> {
+    const target = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen() {} },
+      async (request) => new Response(`${request.method} ${(await request.text()).length}`),
+    );
+    try {
+      await run(target.addr.port);
+    } finally {
+      await target.shutdown();
+    }
+  }
+
+  it("serves fetch through the HTTP socket file and removes its directory", async () => {
+    await withTarget(async (port) => {
+      const broker = startWorkerEgressBroker({ allowInternalEgress: true }, undefined, "unix");
+      const { httpBroker, socksProxy, netAllowlist, socketPaths } = broker.config;
+      try {
+        assertEquals(socketPaths, [httpBroker.path, socksProxy.path]);
+        assertEquals(netAllowlist, [
+          `unix:${socksProxy.path}`,
+          `unix:${httpBroker.path}`,
+          "egress-broker.invalid:80",
+        ]);
+        const response = await guardedEgressFetch(
+          `http://127.0.0.1:${port}/`,
+          { method: "POST", body: "12345" },
+          { options: { httpBroker } },
+        );
+        assertEquals(await response.text(), "POST 5");
+      } finally {
+        broker.close();
+        await broker.closed;
+      }
+      await assertRejects(() => Deno.stat(socketPaths[0]!), Deno.errors.NotFound);
+    });
+  });
+
+  it("refuses a request to the HTTP socket file without the broker token", async () => {
+    await withTarget(async (port) => {
+      const broker = startWorkerEgressBroker({ allowInternalEgress: true }, undefined, "unix");
+      const client = Deno.createHttpClient(
+        {
+          proxy: { transport: "unix", path: broker.config.httpBroker.path },
+        } as Deno.CreateHttpClientOptions,
+      );
+      try {
+        const response = await fetch(broker.config.httpBroker.url, {
+          client,
+          headers: { "x-veryfront-egress-target": `http://127.0.0.1:${port}/` },
+        } as RequestInit);
+        await response.body?.cancel();
+        assertEquals(response.status, 403);
+      } finally {
+        client.close();
+        broker.close();
+        await broker.closed;
+      }
+    });
+  });
+
+  it("relays a raw connection through the SOCKS socket file", async () => {
+    await withTarget(async (port) => {
+      const broker = startWorkerEgressBroker({ allowInternalEgress: true }, undefined, "unix");
+      try {
+        const connection = await guardedWorkerConnect(
+          { hostname: "127.0.0.1", port },
+          { socksProxy: broker.config.socksProxy },
+        );
+        connection.setNoDelay(true);
+        connection.setKeepAlive(true);
+        await connection.write(
+          new TextEncoder().encode("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+        );
+        const buffer = new Uint8Array(64);
+        const read = await connection.read(buffer);
+        connection.close();
+        assertStringIncludes(new TextDecoder().decode(buffer.subarray(0, read ?? 0)), "200 OK");
+      } finally {
+        broker.close();
+        await broker.closed;
+      }
+    });
+  });
+
+  it("refuses a raw TLS connection before it opens anything", async () => {
+    const broker = startWorkerEgressBroker({ allowInternalEgress: true }, undefined, "unix");
+    try {
+      await assertRejects(
+        () =>
+          guardedWorkerConnectTls(
+            { hostname: "example.com", port: 443 },
+            { socksProxy: broker.config.socksProxy },
+            {
+              connect: () => {
+                throw new Error("must not connect");
+              },
+            },
+          ),
+        WorkerEgressBlockedError,
+        "raw TLS connections are unavailable in this runner",
+      );
+    } finally {
+      broker.close();
+      await broker.closed;
+    }
+  });
+});
