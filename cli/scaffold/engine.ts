@@ -749,9 +749,8 @@ async function runWriterProcess(
   writerCommand: SecureWriterCommand,
   cwd: string,
   input: Uint8Array,
-  DenoCommand: typeof Deno.Command | undefined =
-    (Deno as { Command?: typeof Deno.Command }).Command,
 ): Promise<WriterProcessOutput> {
+  const DenoCommand = (Deno as { Command?: typeof Deno.Command }).Command;
   if (typeof DenoCommand === "function") {
     const child = new DenoCommand(writerCommand.command, {
       args: writerCommand.args,
@@ -879,7 +878,7 @@ export function testRunWriterProcessWithoutDenoCommand(
   cwd: string,
   input: Uint8Array,
 ): Promise<WriterProcessOutput> {
-  return runWriterProcess(writerCommand, cwd, input, undefined);
+  return runWriterWithChildProcess(writerCommand, cwd, input);
 }
 
 /** @internal Test seam for npm runtime command construction. */
