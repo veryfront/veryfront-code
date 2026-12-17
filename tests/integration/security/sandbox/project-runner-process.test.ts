@@ -3,7 +3,10 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
-import { ProjectRunnerProcess } from "#veryfront/security/sandbox/project-runner-process.ts";
+import {
+  PROJECT_RUNNER_LAUNCHER_ENV,
+  ProjectRunnerProcess,
+} from "#veryfront/security/sandbox/project-runner-process.ts";
 import { buildWorkerPermissions } from "#veryfront/security/sandbox/worker-permissions.ts";
 import type {
   ExecuteAppRouteRequest,
@@ -225,5 +228,82 @@ describe("project runner process", () => {
       await runner.closed;
       channel.port1.close();
     }
+  });
+  async function withLauncher(launcher: string, fn: () => Promise<void>): Promise<void> {
+    const previous = Deno.env.get(PROJECT_RUNNER_LAUNCHER_ENV);
+    Deno.env.set(PROJECT_RUNNER_LAUNCHER_ENV, launcher);
+    try {
+      await fn();
+    } finally {
+      if (previous === undefined) Deno.env.delete(PROJECT_RUNNER_LAUNCHER_ENV);
+      else Deno.env.set(PROJECT_RUNNER_LAUNCHER_ENV, previous);
+    }
+  }
+
+  async function launcherFailure(launcher: string): Promise<string | null> {
+    const failed = Promise.withResolvers<void>();
+    const runner = new ProjectRunnerProcess({ permissions: buildWorkerPermissions([]) });
+    runner.onerror = () => failed.resolve();
+    const channel = new MessageChannel();
+    try {
+      await withLauncher(launcher, async () => {
+        runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+          channel.port2,
+        ]);
+        await failed.promise;
+      });
+      return runner.failureReason;
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  }
+
+  runnerIt("starts the runner through the configured launcher", async () => {
+    const directory = await Deno.makeTempDir({ prefix: "vf-launcher-test-" });
+    const launcher = `${directory}/launcher.sh`;
+    const record = `${directory}/started`;
+    await Deno.writeTextFile(
+      launcher,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\nexec "$@"\n`,
+      { mode: 0o700 },
+    );
+    try {
+      await withLauncher(launcher, async () => {
+        const worker = startRunnerWorker();
+        try {
+          const response = await worker.execute(await routeRequest("l1", ECHO_ROUTE));
+          assertEquals((response as WorkerResponse).type, "result");
+        } finally {
+          await worker.shutdown();
+        }
+      });
+
+      const started = (await Deno.readTextFile(record)).trim().split("\n");
+      assertEquals(started[0], Deno.execPath());
+      assert(started.at(-1)!.endsWith("/control.sock"));
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
+  runnerIt("starts no runner when the configured launcher is missing", async () => {
+    const directory = await Deno.makeTempDir({ prefix: "vf-launcher-test-" });
+    try {
+      assertEquals(
+        await launcherFailure(`${directory}/absent`),
+        "Project runner failed: start-up or protocol error",
+      );
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
+  runnerIt("starts no runner when the configured launcher is not an absolute path", async () => {
+    assertEquals(
+      await launcherFailure("launcher"),
+      "Project runner failed: the configured launcher is not an absolute path",
+    );
   });
 });
