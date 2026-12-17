@@ -52,6 +52,12 @@
  * runners are retired, least recently used first. `runnerCpuBudgetMs` bounds
  * the CPU time one runner uses within a window.
  *
+ * Start-up: a runner process takes longer to start than a worker.
+ * `runnerSpareCount` keeps that many runners started ahead of time, so a
+ * project's first request does not wait for one. A spare serves one project
+ * and ends with that project's worker. Spares hold no pool slot and report no
+ * memory, so they are outside `maxPoolSize` and the memory total.
+ *
  * @module security/sandbox/worker-pool
  */
 
@@ -73,6 +79,7 @@ import {
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { ProjectWorker, type ProjectWorkerOptions } from "./project-worker.ts";
+import { ProjectRunnerSpares } from "./project-runner-spares.ts";
 import { RUNNER_USAGE_REPORT_INTERVAL_MS } from "./runner-frame-codec.ts";
 import {
   isInternalEgressOverrideEnabled,
@@ -126,7 +133,10 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "runnerMemoryTotalBudgetBytes",
   "runnerCpuBudgetMs",
   "runnerCpuWindowMs",
+  "runnerSpareCount",
 ]);
+/** Most runner processes the pool keeps started ahead of time. */
+export const MAX_RUNNER_SPARE_COUNT = 16;
 const MIB = 1024 * 1024;
 /**
  * Shortest window a runner's CPU time is counted over. A runner reports once
@@ -191,6 +201,12 @@ export interface WorkerPoolLimitConfig {
    * count up to a second of the window before.
    */
   runnerCpuWindowMs: number;
+  /**
+   * Runner processes kept started ahead of time, so a project's first request
+   * does not wait for one to start; 0 keeps none (default: 0, at most 16).
+   * Only a compiled host can start a runner before its project is known.
+   */
+  runnerSpareCount: number;
 }
 
 /** The per-project limits reported by {@link WorkerPool.getLimits}. */
@@ -217,6 +233,7 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   runnerMemoryTotalBudgetBytes: 0,
   runnerCpuBudgetMs: 0,
   runnerCpuWindowMs: 10_000,
+  runnerSpareCount: 0,
 });
 
 /** Why the pool refused or stopped a request. */
@@ -395,6 +412,9 @@ export interface WorkerExecuteOptions {
   hostServices?: WorkerHostServices;
 }
 
+/** The part of {@link ProjectRunnerSpares} the pool uses. */
+export type RunnerSpares = Pick<ProjectRunnerSpares, "take" | "dispose">;
+
 /** @internal Construction seam for deterministic lifecycle tests. */
 export interface WorkerPoolDependencies {
   /**
@@ -402,6 +422,8 @@ export interface WorkerPoolDependencies {
    * ProjectWorker directly.
    */
   createWorker?: (options: ProjectWorkerOptions) => ProjectWorker;
+  /** Test seam for the runners the pool keeps started ahead of time. */
+  createRunnerSpares?: (count: number) => RunnerSpares;
   /** Test seam for deterministic host-memory pressure behavior. */
   getHeapUsedPercent?: () => number;
   /** Test seam for the extension contract resolved only on SSR admission. */
@@ -748,6 +770,9 @@ export class WorkerPool {
   private workerShutdowns = new Set<Promise<void>>();
   private readonly config: ResolvedWorkerPoolConfig;
   private readonly createWorker: (options: ProjectWorkerOptions) => ProjectWorker;
+  private readonly createRunnerSpares: (count: number) => RunnerSpares;
+  /** Started with the first runner process, so an unused pool starts none. */
+  private runnerSpares: RunnerSpares | null = null;
   private readonly getHeapUsedPercent: () => number;
   private readonly resolveIsolatedSsrRendererProvider: () => unknown;
   private readonly readMemoryUsage: () => WorkerPoolMemorySample;
@@ -864,6 +889,11 @@ export class WorkerPool {
       runnerCpuWindowMs: requireRunnerCpuWindow(
         valueOrDefault(input.runnerCpuWindowMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuWindowMs),
       ),
+      runnerSpareCount: requireNonNegativePoolInteger(
+        "runnerSpareCount",
+        valueOrDefault(input.runnerSpareCount, DEFAULT_WORKER_POOL_LIMITS.runnerSpareCount),
+        MAX_RUNNER_SPARE_COUNT,
+      ),
       maxPoolSize,
       idleTimeoutMs: requireNonNegativePoolInteger(
         "idleTimeoutMs",
@@ -906,6 +936,8 @@ export class WorkerPool {
       ),
     };
     this.createWorker = dependencies.createWorker ?? ((options) => new ProjectWorker(options));
+    this.createRunnerSpares = dependencies.createRunnerSpares ??
+      ((count) => new ProjectRunnerSpares(count));
     this.getHeapUsedPercent = dependencies.getHeapUsedPercent ??
       (() => getHeapStats().heapUsedPercent);
     this.resolveIsolatedSsrRendererProvider = dependencies.resolveIsolatedSsrRendererProvider ??
@@ -990,13 +1022,18 @@ export class WorkerPool {
     this.ensureCapacityForAdmission(projectKey);
 
     const permissions = buildWorkerPermissions(normalizedReadPaths);
+    const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
+    if (runner === "process" && this.config.runnerSpareCount > 0) {
+      this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
+    }
     const worker = this.createWorker({
       projectId,
       permissions,
       requestTimeoutMs: this.config.requestTimeoutMs,
       allowInternalEgress: this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
-      runner: getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker",
+      runner,
+      ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
     });
 
     worker.start();
@@ -1440,7 +1477,10 @@ export class WorkerPool {
       void shutdown.then(() => this.settleRetirement(entry));
     }
 
-    void this.drainWorkerShutdowns().then(() => {
+    const spares = this.runnerSpares;
+    this.runnerSpares = null;
+    const sparesStopped = spares ? spares.dispose() : Promise.resolve();
+    void Promise.all([this.drainWorkerShutdowns(), sparesStopped]).then(() => {
       for (const entry of entries) this.settleRetirement(entry);
       logger.debug("Worker pool shut down");
       completion.resolve();
@@ -2694,6 +2734,8 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
     ["runnerCpuWindowMs", "WORKER_RUNNER_CPU_WINDOW_MS", MAX_TIMER_DELAY_MS],
   ];
+  const spares = getHostNonNegativeInteger("WORKER_RUNNER_SPARE_COUNT");
+  if (spares !== undefined) limits.runnerSpareCount = spares;
   const runnerCpu = getHostNonNegativeInteger("WORKER_RUNNER_CPU_BUDGET_MS");
   if (runnerCpu !== undefined) limits.runnerCpuBudgetMs = runnerCpu;
   const runnerTotal = getHostNonNegativeInteger("WORKER_RUNNER_MEMORY_TOTAL_BYTES");

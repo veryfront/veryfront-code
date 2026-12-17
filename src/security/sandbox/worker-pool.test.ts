@@ -172,6 +172,7 @@ class ControlledWorker {
   readonly isolatedSsrRendererModuleUrl: string | undefined;
   readonly requestTimeoutMs: number;
   readonly runner: ProjectWorkerOptions["runner"];
+  readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   /** What the runner process reports; a function may throw. */
   runnerMemoryBytes: number | undefined | (() => number) = undefined;
   /** CPU milliseconds the runner process reports. */
@@ -197,6 +198,7 @@ class ControlledWorker {
     behavior: ControlledWorkerBehavior = {},
   ) {
     this.projectId = options.projectId;
+    this.runnerSpares = options.runnerSpares;
     this.allowInternalEgress = options.allowInternalEgress;
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
@@ -379,6 +381,7 @@ function createControlledPool(
     | "resolveIsolatedSsrRendererProvider"
     | "readMemoryUsage"
     | "resolveCpuBudget"
+    | "createRunnerSpares"
   > = {},
 ): {
   pool: WorkerPool;
@@ -2973,6 +2976,27 @@ describe("Feature flag caching", () => {
     }
   });
 
+  it("reads the spare runner count from the host and refuses a bad value", async () => {
+    const name = "WORKER_RUNNER_SPARE_COUNT";
+    try {
+      await __resetPoolForTests();
+      Deno.env.set(name, "2");
+      const config = (getWorkerPool() as unknown as { config: WorkerPoolLimitConfig }).config;
+      assertEquals(config.runnerSpareCount, 2);
+
+      await __resetPoolForTests();
+      Deno.env.set(name, "two");
+      assertThrows(() => getWorkerPool(), RangeError, `${name} must be`);
+
+      await __resetPoolForTests();
+      Deno.env.set(name, "17");
+      assertThrows(() => getWorkerPool(), TypeError, "runnerSpareCount must be");
+    } finally {
+      Deno.env.delete(name);
+      await __resetPoolForTests();
+    }
+  });
+
   it("fails closed for invalid host isolation flags", async () => {
     await __resetPoolForTests();
     Deno.env.set("WORKER_ISOLATION_ENABLED", "treu");
@@ -3018,5 +3042,78 @@ describe("WorkerPool runner selection", () => {
     ownProcess.pool.getOrCreateWorker("project-a", []);
     assertEquals(latestWorker(ownProcess.workers, "project-a").runner, "process");
     await ownProcess.pool.shutdown();
+  });
+
+  function recordingSpares(): {
+    started: number[];
+    disposed: number;
+    create: (count: number) => { take: () => null; dispose: () => Promise<void> };
+  } {
+    const record = {
+      started: [] as number[],
+      disposed: 0,
+      create: (count: number) => {
+        record.started.push(count);
+        return {
+          take: () => null,
+          dispose: () => {
+            record.disposed++;
+            return Promise.resolve();
+          },
+        };
+      },
+    };
+    return record;
+  }
+
+  it("keeps spare runners from the first runner process until shutdown", async () => {
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const spares = recordingSpares();
+    const controlled = createControlledPool({ runnerSpareCount: 2 }, {}, {
+      createRunnerSpares: spares.create,
+    });
+    // A pool that has started no runner keeps no spares.
+    assertEquals(spares.started, []);
+
+    controlled.pool.getOrCreateWorker("project-a", []);
+    controlled.pool.getOrCreateWorker("project-b", []);
+    assertEquals(spares.started, [2]);
+    assert(latestWorker(controlled.workers, "project-a").runnerSpares !== undefined);
+    assertEquals(
+      latestWorker(controlled.workers, "project-a").runnerSpares,
+      latestWorker(controlled.workers, "project-b").runnerSpares,
+    );
+
+    assertEquals(spares.disposed, 0);
+    await controlled.pool.shutdown();
+    assertEquals(spares.disposed, 1);
+  });
+
+  it("keeps no spare runners unless a count is set and workers run in processes", async () => {
+    const spares = recordingSpares();
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const noCount = createControlledPool({}, {}, { createRunnerSpares: spares.create });
+    noCount.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(noCount.workers, "project-a").runnerSpares, undefined);
+    await noCount.pool.shutdown();
+
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    const inProcess = createControlledPool({ runnerSpareCount: 2 }, {}, {
+      createRunnerSpares: spares.create,
+    });
+    inProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(inProcess.workers, "project-a").runnerSpares, undefined);
+    await inProcess.pool.shutdown();
+
+    assertEquals(spares.started, []);
+    assertEquals(spares.disposed, 0);
+  });
+
+  it("refuses more spare runners than the pool supports", () => {
+    assertThrows(
+      () => new WorkerPool({ runnerSpareCount: 17 }),
+      TypeError,
+      "runnerSpareCount must be a non-negative safe integer no greater than 16",
+    );
   });
 });
