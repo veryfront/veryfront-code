@@ -17,7 +17,7 @@ import { scriptedModel } from "./model-runtime.test-helpers.ts";
 const RUN_ID = "33333333-3333-4333-a333-333333333333";
 const DECIDED_ID = "11111111-1111-4111-a111-111111111111";
 const NEW_ID = "22222222-2222-4222-a222-222222222222";
-const CALL_ID = "call-transfer-5374";
+const CALL_ID = "call-transfer-1";
 const ARGS = { amount: 10, to: "savings" };
 
 /** A request the earlier runtime opened for the call, under its own occurrence. */
