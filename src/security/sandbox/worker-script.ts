@@ -4063,25 +4063,37 @@ function handleControlPortMessage(event: MessageEvent<unknown>): void {
   }
 }
 
+function snapshotOptionalSocketPath(
+  record: Record<PropertyKey, unknown>,
+  label: string,
+): string | undefined {
+  const path = readOptionalDataProperty(record, "path");
+  if (!path.present || path.value === undefined) return undefined;
+  return requireString(path.value, label, MAX_WORKER_URL_CHARS, false);
+}
+
 function snapshotWorkerEgressSocksProxy(
   value: unknown,
 ): WorkerEgressSocksProxyConfig {
   const record = requireRecordShape(
     value,
     ["hostname", "port", "username", "password"],
-    [],
+    ["path"],
     "bootstrap options socksProxy",
   );
+  const path = snapshotOptionalSocketPath(record, "bootstrap options socksProxy path");
   const port = readDataProperty(record, "port");
+  // A proxy on a socket file has no port.
   if (
     typeof port !== "number" ||
     !numberIsSafeInteger(port) ||
-    port < 1 ||
+    port < (path === undefined ? 1 : 0) ||
     port > 65_535
   ) {
     return invalidWorkerRequest("bootstrap options socksProxy");
   }
   return {
+    ...(path === undefined ? {} : { path }),
     hostname: requireString(
       readDataProperty(record, "hostname"),
       "bootstrap options socksProxy hostname",
@@ -4110,10 +4122,12 @@ function snapshotWorkerEgressHttpBroker(
   const record = requireRecordShape(
     value,
     ["url", "token"],
-    [],
+    ["path"],
     "bootstrap options httpBroker",
   );
+  const path = snapshotOptionalSocketPath(record, "bootstrap options httpBroker path");
   return {
+    ...(path === undefined ? {} : { path }),
     url: requireString(
       readDataProperty(record, "url"),
       "bootstrap options httpBroker url",

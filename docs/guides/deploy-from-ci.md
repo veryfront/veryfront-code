@@ -54,7 +54,7 @@ supplied, so it is not sent to a host that only `veryfront.json` or a committed
 CI should use explicit project configuration, such as `VERYFRONT_PROJECT_SLUG`
 or committed config. Project reference precedence is
 `VERYFRONT_PROJECT_SLUG` or environment configuration, then
-`veryfront.config.ts`, then legacy `veryfront.json`, then lower-level tenant or
+`veryfront.config.ts`, then the committed `veryfront.json`, then lower-level tenant or
 project-ID environment references such as `VERYFRONT_PROJECT_ID`, then the
 ignored local link in `.veryfront/project.json`. With none of these, `push` and
 `deploy` stop instead of using the folder or package name as the project. Run

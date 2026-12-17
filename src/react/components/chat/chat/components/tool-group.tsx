@@ -31,16 +31,18 @@ export interface ToolGroupProps {
 export function ToolGroup({ tools, className }: ToolGroupProps): React.JSX.Element {
   const [isOpen, setIsOpen] = React.useState(false);
   const { label, phase } = getToolGroupStep(tools);
+  const callsId = React.useId();
 
   return (
     <div className={cn("flex min-w-0 flex-col gap-2", className)}>
       <button
         type="button"
         aria-expanded={isOpen}
+        aria-controls={isOpen ? callsId : undefined}
         onClick={() => setIsOpen((open) => !open)}
         className="group flex min-w-0 items-center gap-1.5 text-left"
       >
-        <ToolStep label={label} phase={phase} />
+        <ToolStep as="span" label={label} phase={phase} />
         <ChevronDownIcon
           className={cn(
             "size-3.5 shrink-0 text-[var(--faint)] transition-transform",
@@ -49,7 +51,7 @@ export function ToolGroup({ tools, className }: ToolGroupProps): React.JSX.Eleme
         />
       </button>
       {isOpen && (
-        <div className="ml-5.5 flex min-w-0 flex-col gap-2">
+        <div id={callsId} className="ml-5.5 flex min-w-0 flex-col gap-2">
           {tools.map((tool) => <ToolCall key={tool.toolCallId} tool={tool} />)}
         </div>
       )}

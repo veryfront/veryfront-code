@@ -9,8 +9,11 @@
  * @module react/components/chat/utils/tool-step-label
  */
 
-/** Where a tool call is: running, finished, failed, or frozen by a stopped turn. */
-export type ToolStepPhase = "running" | "done" | "failed" | "stopped";
+/**
+ * Where a tool call is: paused on the user's approval, running, finished,
+ * failed, or frozen by a stopped turn.
+ */
+export type ToolStepPhase = "waiting" | "running" | "done" | "failed" | "stopped";
 
 interface ToolStepVerb {
   prefix: string;
@@ -108,19 +111,33 @@ function capitalize(text: string): string {
 /**
  * The line a tool call shows in a given phase. Known verbs read as a sentence
  * ("Searching knowledge" → "Searched knowledge"); any other tool shows its
- * name in words ("Lookup order"), and "… failed" when it fails.
+ * name in words with the phase spelled out ("Running lookup order" → "Ran
+ * lookup order"), so the words alone say where the call is. A call paused on
+ * the user reads "… needs approval" whatever the tool.
  */
 export function getToolStepLabel(toolName: string, phase: ToolStepPhase): string {
   const action = getActionName(toolName);
   const verb = TOOL_STEP_VERBS.find((candidate) => action.startsWith(candidate.prefix));
   const resource = verb ? toWords(action.slice(verb.prefix.length)) : "";
 
+  const words = toWords(action) || "tool call";
+  const name = capitalize(words);
+  if (phase === "waiting") return `${name} needs approval`;
+
   if (verb && resource) {
     return phase === "stopped" ? verb.stopped : `${verb[phase]} ${resource}`;
   }
 
-  const name = capitalize(toWords(action)) || "Tool call";
-  return phase === "failed" ? `${name} failed` : name;
+  switch (phase) {
+    case "running":
+      return `Running ${words}`;
+    case "done":
+      return `Ran ${words}`;
+    case "failed":
+      return `${name} failed`;
+    case "stopped":
+      return `${name} stopped`;
+  }
 }
 
 /** The tool-call states a phase is read from (wire states, legacy states, and the frozen `stopped`). */
@@ -134,9 +151,13 @@ interface ToolStepState {
  * card gives a still-running call once its turn was interrupted.
  */
 export function getToolStepPhase({ state, errorText }: ToolStepState): ToolStepPhase {
-  if (state === "output-available" || state === "result") return "done";
+  if (state === "output-available" || state === "result" || state === "completed") return "done";
   if (state === "output-error" || state === "error" || errorText) return "failed";
   if (state === "output-denied" || state === "stopped") return "stopped";
+  // Paused on the user: nothing runs until they answer. Once they have
+  // (`approval-responded`), an approved call is about to run and a denied one
+  // moves to `output-denied`.
+  if (state === "approval-requested") return "waiting";
   return "running";
 }
 
@@ -153,6 +174,8 @@ function lowerFirst(text: string): string {
  * The one line a run of tool calls collapses into, worded like Studio's
  * combined rows:
  *
+ * - waiting: the call paused on the user's approval, then how many have
+ *   landed, "Delete records needs approval · 1 of 2";
  * - running: the call in progress, then how many have landed,
  *   "Searching knowledge · 1 of 3";
  * - finished: each tool's done line as a sentence, then the count,
@@ -168,6 +191,14 @@ export function getToolGroupStep(
   const failed = count("failed");
   const stopped = count("stopped");
   const failedSuffix = failed > 0 ? `, ${failed} failed` : "";
+
+  // A call paused on the user holds the whole run until they answer, so the
+  // row says so ahead of anything still running.
+  const waitingIndex = phases.indexOf("waiting");
+  if (waitingIndex !== -1) {
+    const waiting = getToolStepLabel(calls[waitingIndex]!.toolName, "waiting");
+    return { label: `${waiting} · ${done} of ${calls.length}${failedSuffix}`, phase: "waiting" };
+  }
 
   const runningIndex = phases.lastIndexOf("running");
   if (runningIndex !== -1) {

@@ -33,13 +33,15 @@ new or existing cloud project by selecting **Create a new cloud project** or
 Answer **No** to continue with the local project. You can link a cloud project
 when you run `npm run dev`.
 
-The cloud project link is saved in `veryfront.json`; linking adds no credentials
-and preserves existing configuration. Never commit credentials: before committing
-that file, remove any existing `apiToken` or other secrets. The CLI warns if a saved
-association still contains a legacy `apiToken`; it preserves existing configuration. Use `veryfront login`
-(the private login store) or environment variables for authentication instead.
-Commit the credential-free file so teammates can reuse the cloud project after
-cloning. Each teammate signs in with their own account.
+Linking writes two files. `veryfront.json` holds `projectSlug` and `apiUrl`.
+Commit it so teammates reuse the cloud project after cloning. The ignored
+`.veryfront/project.json` is this machine's link. Keep it out of Git.
+
+Neither file holds a credential. Never commit credentials. Each teammate signs
+in with `veryfront login`, which keeps the token in the private login store
+outside the project, or sets `VERYFRONT_API_KEY` in the environment. If an older
+`veryfront.json` still has a token, the CLI warns: remove any existing `apiToken`
+before you commit.
 
 A local project pulled from Studio is already linked to its cloud project:
 

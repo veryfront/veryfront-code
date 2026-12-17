@@ -285,8 +285,9 @@ function snapshotWorkerPermissions(value: unknown): Readonly<WorkerPermissions> 
 // Intersection with the DOM `WorkerOptions` so the value is assignable to the
 // `Worker` constructor without suppression — Deno reads the extra `deno` field
 // at runtime even though the DOM lib type doesn't declare it.
-type ScopedWorkerPermissions = Omit<WorkerPermissions, "net"> & {
+type ScopedWorkerPermissions = Omit<WorkerPermissions, "net" | "write"> & {
   net: readonly string[] | boolean;
+  write: readonly string[] | boolean;
 };
 type ExtendedWorkerOptions = WorkerOptions & {
   deno?: { permissions: Readonly<ScopedWorkerPermissions> };
@@ -653,13 +654,24 @@ export class ProjectWorker {
     const allowInternalEgress = this.allowInternalEgress;
     let workerPermissions: Readonly<ScopedWorkerPermissions> = this.permissions;
     if (this.permissions.net === true) {
-      this.egressBroker = startWorkerEgressBroker({
-        allowInternalEgress,
-        resolveHost: this.egressResolveHost,
-      });
+      // A runner process reaches the broker through socket files, so it needs
+      // no internet socket of its own. Deno asks for read and write permission
+      // on a socket file it connects to.
+      this.egressBroker = startWorkerEgressBroker(
+        { allowInternalEgress, resolveHost: this.egressResolveHost },
+        undefined,
+        this.runner === "process" ? "unix" : "tcp",
+      );
+      const { netAllowlist, socketPaths } = this.egressBroker.config;
       workerPermissions = freezeObject({
         ...this.permissions,
-        net: snapshotPermissionScope(this.egressBroker.config.netAllowlist, "net"),
+        net: snapshotPermissionScope(netAllowlist, "net"),
+        ...(socketPaths.length === 0 ? {} : {
+          read: this.permissions.read === true
+            ? true
+            : freezeObject([...(this.permissions.read || []), ...socketPaths]),
+          write: this.permissions.write || freezeObject([...socketPaths]),
+        }),
       });
     }
 
