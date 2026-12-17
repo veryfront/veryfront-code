@@ -102,6 +102,43 @@ describe("worker egress broker on socket files", () => {
     });
   });
 
+  it("relays a raw connection after the guard has replaced Deno.connect", async () => {
+    await withTarget(async (port) => {
+      const broker = startWorkerEgressBroker({ allowInternalEgress: true }, undefined, "unix");
+      const guardUrl = import.meta.resolve("#veryfront/security/sandbox/worker-egress-guard.ts");
+      const source = `
+        import { installWorkerEgressGuard } from ${JSON.stringify(guardUrl)};
+        self.onmessage = async (event) => {
+          try {
+            installWorkerEgressGuard(event.data.options);
+            const connection = await Deno.connect({ hostname: "127.0.0.1", port: event.data.port });
+            connection.close();
+            self.postMessage("connected");
+          } catch (error) {
+            self.postMessage(String(error && error.message));
+          }
+        };
+      `;
+      const url = URL.createObjectURL(new Blob([source], { type: "text/typescript" }));
+      const worker = new Worker(url, { type: "module" });
+      try {
+        const answer = Promise.withResolvers<unknown>();
+        worker.onmessage = (event) => answer.resolve(event.data);
+        worker.onerror = (event) => answer.reject(event.error ?? new Error(event.message));
+        worker.postMessage({
+          port,
+          options: { allowInternalEgress: true, socksProxy: broker.config.socksProxy },
+        });
+        assertEquals(await answer.promise, "connected");
+      } finally {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+        broker.close();
+        await broker.closed;
+      }
+    });
+  });
+
   it("opens no raw connection for a request that was already cancelled", async () => {
     let accepted = 0;
     const target = Deno.listen({ hostname: "127.0.0.1", port: 0 });

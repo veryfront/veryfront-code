@@ -293,22 +293,6 @@ const UNIX_BROKER_HOST = "egress-broker.invalid";
 // The relay and the handshake use only what TCP and Unix connections share.
 type UnixListen = (options: { transport: "unix"; path: string }) => Deno.TcpListener;
 type UnixConnect = (options: { transport: "unix"; path: string }) => Promise<Deno.TcpConn>;
-interface UnixSocketRuntime {
-  connect: UnixConnect;
-  listen: UnixListen;
-}
-
-function getUnixSocketRuntime(): UnixSocketRuntime {
-  const deno = getDenoRuntime();
-  const connect = deno?.connect?.bind(deno) as UnixConnect | undefined;
-  const listen = deno?.listen?.bind(deno) as UnixListen | undefined;
-  if (!connect || !listen) {
-    throw new WorkerEgressBlockedError(
-      "Worker network egress blocked: socket files are unavailable",
-    );
-  }
-  return { connect, listen };
-}
 
 export interface WorkerEgressGuardOptions {
   allowInternalEgress?: boolean;
@@ -340,6 +324,9 @@ export interface PinnedEgressRuntime {
   startTls: WorkerEgressStartTls;
   createHttpClient: WorkerEgressCreateHttpClient;
   readEnv: WorkerEgressReadEnv;
+  /** The same native connect and listen, typed for socket files. */
+  connectUnix: UnixConnect;
+  listenUnix: UnixListen;
 }
 
 const guardInstalled = Symbol.for("veryfront.workerEgressGuardInstalled");
@@ -676,6 +663,10 @@ function getPinnedEgressRuntime(
   const createHttpClient = override?.createHttpClient ??
     deno?.createHttpClient?.bind(deno) as WorkerEgressCreateHttpClient | undefined;
 
+  const connectUnix = override?.connectUnix ??
+    deno?.connect?.bind(deno) as UnixConnect | undefined;
+  const listenUnix = override?.listenUnix ?? deno?.listen?.bind(deno) as UnixListen | undefined;
+
   const envGet = deno?.env?.get?.bind(deno.env);
   const readEnv = override?.readEnv ?? ((key: string) => {
     try {
@@ -687,12 +678,12 @@ function getPinnedEgressRuntime(
     }
   });
 
-  if (!connect || !listen || !startTls || !createHttpClient) {
+  if (!connect || !listen || !startTls || !createHttpClient || !connectUnix || !listenUnix) {
     throw new WorkerEgressBlockedError(
       "Worker network egress blocked: a DNS-pinned transport is unavailable",
     );
   }
-  return { connect, listen, startTls, createHttpClient, readEnv };
+  return { connect, listen, startTls, createHttpClient, readEnv, connectUnix, listenUnix };
 }
 
 const NO_PROXY_ENV_KEYS = ["NO_PROXY", "no_proxy"] as const;
@@ -1072,11 +1063,12 @@ async function discardSocksAddress(connection: Deno.Conn, addressType: number): 
  */
 async function connectUnixProxy(
   path: string,
+  connect: UnixConnect,
   signal?: AbortSignal,
 ): Promise<Deno.TcpConn> {
   // A Unix connect takes no signal, so cancellation is checked on both sides of it.
   signal?.throwIfAborted();
-  const connection = await getUnixSocketRuntime().connect({ transport: "unix", path });
+  const connection = await connect({ transport: "unix", path });
   if (signal?.aborted) {
     safeClose(connection);
     throw signal.reason;
@@ -1091,17 +1083,17 @@ async function connectThroughWorkerEgressProxy(
   hostname: string,
   port: number,
   proxy: WorkerEgressSocksProxyConfig,
-  connect: WorkerEgressTcpConnect,
+  runtime: PinnedEgressRuntime,
   signal?: AbortSignal,
 ): Promise<Deno.TcpConn> {
   const connection = proxy.path === undefined
-    ? await connect({
+    ? await runtime.connect({
       hostname: proxy.hostname,
       port: proxy.port,
       transport: "tcp",
       signal,
     })
-    : await connectUnixProxy(proxy.path, signal);
+    : await connectUnixProxy(proxy.path, runtime.connectUnix, signal);
   const abortConnection = () => safeClose(connection);
   signal?.addEventListener("abort", abortConnection, { once: true });
   try {
@@ -1345,7 +1337,7 @@ export function startWorkerEgressSocksProxy(
     }
     port = address.port;
   } else {
-    listener = getUnixSocketRuntime().listen({ transport: "unix", path: socketPath });
+    listener = runtime.listenUnix({ transport: "unix", path: socketPath });
   }
 
   const config: WorkerEgressSocksProxyConfig = {
@@ -2324,7 +2316,7 @@ export async function guardedWorkerConnect(
       hostname,
       connectOptions.port,
       options.socksProxy,
-      runtime.connect,
+      runtime,
       connectOptions.signal,
     );
   }
@@ -2365,7 +2357,7 @@ export async function guardedWorkerConnectTls(
       hostname,
       connectOptions.port,
       options.socksProxy,
-      runtime.connect,
+      runtime,
     );
   } else {
     const addresses = await resolveWorkerHostEgressAddresses(hostname, options);
