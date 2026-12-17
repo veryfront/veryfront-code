@@ -24,8 +24,6 @@ export interface ReasoningContextValue {
   isOpen: boolean;
   /** Toggle the disclosure open/closed (opts out of stream-driven auto-collapse). */
   toggle: () => void;
-  /** How long it thought, in whole seconds, when it streamed in this session. */
-  thoughtSeconds?: number;
 }
 
 const [ReasoningContext, useReasoningContext] = createStrictContext<ReasoningContextValue>(
@@ -143,20 +141,7 @@ function ReasoningRoot(
     onOpenChange?.(next);
   }, [isControlled, isOpen, onOpenChange]);
 
-  // How long it thought: from the first streaming render to the last. A reloaded
-  // card never streamed here, so it has no duration and says "a few seconds".
-  const [timing, setTiming] = React.useState<{ start?: number; end?: number }>(
-    () => (isStreaming ? { start: Date.now() } : {}),
-  );
-  if (isStreaming && timing.start === undefined) setTiming({ start: Date.now() });
-  if (!isStreaming && timing.start !== undefined && timing.end === undefined) {
-    setTiming({ start: timing.start, end: Date.now() });
-  }
-  const thoughtSeconds = timing.start !== undefined && timing.end !== undefined
-    ? Math.round((timing.end - timing.start) / 1000)
-    : undefined;
-
-  const context: ReasoningContextValue = { text, isStreaming, isOpen, toggle, thoughtSeconds };
+  const context: ReasoningContextValue = { text, isStreaming, isOpen, toggle };
 
   return (
     <ReasoningContext.Provider value={context}>
@@ -185,19 +170,17 @@ export interface ReasoningTriggerProps {
   ref?: React.Ref<HTMLButtonElement>;
 }
 
-/** "Thought for 12 seconds", or "a few seconds" when it was quick or isn't known. */
-function formatThoughtFor(seconds: number | undefined): string {
-  if (!seconds) return "Thought for a few seconds";
-  return `Thought for ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
-}
-
-/** The header row: a "Thinking…" / "Thought for N seconds" label + expand chevron. */
+/**
+ * The header row: a "Thinking…" / "Thought for a few seconds" label + expand
+ * chevron, as Studio words it. No measured time: the stream carries none, and a
+ * duration timed in the browser is lost whenever the block remounts.
+ */
 function ReasoningTrigger(
   { children, labels, className, ref }: ReasoningTriggerProps,
 ): React.JSX.Element {
-  const { isStreaming, isOpen, toggle, thoughtSeconds } = useReasoning();
+  const { isStreaming, isOpen, toggle } = useReasoning();
   const thinkingLabel = labels?.thinking ?? "Thinking...";
-  const thoughtLabel = labels?.thought ?? formatThoughtFor(thoughtSeconds);
+  const thoughtLabel = labels?.thought ?? "Thought for a few seconds";
   const label = isStreaming ? <Shimmer>{thinkingLabel}</Shimmer> : <span>{thoughtLabel}</span>;
 
   return (

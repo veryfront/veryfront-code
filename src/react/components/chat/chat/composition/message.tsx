@@ -687,8 +687,9 @@ function MessageBranchPicker(): React.ReactElement | null {
 MessageBranchPicker.displayName = "Message.BranchPicker";
 
 // ---------------------------------------------------------------------------
-// Message.Continuing — "Continuing…" shimmer while the turn is still streaming
-// (Studio `ChatMessageView` showContinuing). Renders nothing when not streaming.
+// Message.Continuing — "Continuing…" shimmer while the turn is still streaming,
+// for a composed message. Not in the default anatomy: in a chat, the list's
+// working status is the turn's one status row. Renders nothing when not streaming.
 // ---------------------------------------------------------------------------
 
 function MessageContinuing(
@@ -716,7 +717,7 @@ export type { MessageContentProps as MessageCompoundContentProps, MessageContext
 // Message — render-or-compose
 //
 // `<Message message={msg} />` renders the full Studio anatomy (header, content,
-// reasoning, tools, "Continuing…" shimmer, hover action bar). Pass `children`
+// reasoning, tools, hover action bar). Pass `children`
 // (via `Message.Root`/`Message.Header`/…) to recompose the layout yourself.
 // Mirrors the `Chat` preset: render it, or compose it — userland decides.
 // ---------------------------------------------------------------------------
@@ -738,7 +739,6 @@ function MessageDefault(
       <MessageHeader />
       <MessageContent />
       <MessageSources onSourceClick={onSourceClick} />
-      <MessageContinuing />
       <div className="mt-1.5 flex items-center gap-0.5">
         <MessageActionsWrapper />
         <MessageTokens />

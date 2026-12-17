@@ -2,7 +2,6 @@ import { renderToString } from "react-dom/server";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
-import { FakeTime } from "#std/testing/time";
 import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
@@ -89,25 +88,18 @@ describe("Reasoning — composability contract", () => {
   });
 });
 
-describe("Reasoning — how long it thought", () => {
-  it("says how many seconds it thought once streaming ends in this session", async () => {
+describe("Reasoning — once it has thought", () => {
+  it("reads 'Thought for a few seconds' when streaming ends, as Studio does", async () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
     const restore = installComponentDom(dom);
-    const time = new FakeTime(1_000_000);
     const host = dom.window.document.getElementById("root") as unknown as HTMLElement;
     const root = createRoot(host);
     try {
       flushSync(() => root.render(<Reasoning text="Checking page 87." isStreaming />));
       assertStringIncludes(host.textContent ?? "", "Thinking...");
-      time.tick(12_400);
       flushSync(() => root.render(<Reasoning text="Checking page 87." isStreaming={false} />));
-      assertStringIncludes(host.textContent ?? "", "Thought for 12 seconds");
-      time.tick(5_000);
-      flushSync(() => root.render(<Reasoning text="Checking page 87." isStreaming={false} />));
-      assertStringIncludes(host.textContent ?? "", "Thought for 12 seconds");
+      assertStringIncludes(host.textContent ?? "", "Thought for a few seconds");
     } finally {
-      // Real timers first: unmounting waits on a timer the fake clock never fires.
-      time.restore();
       await unmountReactRoot(root);
       restore();
     }
