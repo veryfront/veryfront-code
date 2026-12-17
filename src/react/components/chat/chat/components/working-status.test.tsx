@@ -58,9 +58,16 @@ describe("getWorkingStatus", () => {
       type: "data-veryfront.runtime_context",
       data: {},
     } as unknown as ChatMessage["parts"][number];
-    const emptyThought = { type: "reasoning", text: "", state: "done" } as ChatMessage["parts"][number];
+    const emptyThought = {
+      type: "reasoning",
+      text: "",
+      state: "done",
+    } as ChatMessage["parts"][number];
     assertEquals(getWorkingStatus([question, answer([runtimeContext])])?.phase, "waiting");
-    assertEquals(getWorkingStatus([question, answer([runtimeContext, emptyThought])])?.phase, "waiting");
+    assertEquals(
+      getWorkingStatus([question, answer([runtimeContext, emptyThought])])?.phase,
+      "waiting",
+    );
   });
 
   it("stays out of the way while words stream", () => {
