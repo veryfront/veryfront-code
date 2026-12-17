@@ -2721,6 +2721,23 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
     assertEquals(changes(denied.calls).length, 1);
   });
 
+  it("keeps the plain message when an approved share ends in a 401 or a 429", async () => {
+    for (const httpStatus of [401, 429]) {
+      const { tools } = approvalApi([
+        () =>
+          approvalStatus("failed", {
+            http_status: httpStatus,
+            body: { slug: "rate-limited", detail: "internal-limit-detail" },
+          }),
+      ]);
+      const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+      const message = (error as Error).message;
+      assert(message.includes(`refused it when it ran (${httpStatus})`), message);
+      assertEquals(message.includes("internal-limit-detail"), false, message);
+      assertEquals(message.includes("Veryfront said"), false, message);
+    }
+  });
+
   it("passes the API's reason to the model when an approved share is refused as it runs", async () => {
     const { calls, tools } = approvalApi([
       () =>

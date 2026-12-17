@@ -1,7 +1,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 
-import { problemSummary, statusWriteFailure } from "./delegated-user-http.ts";
+import { problemSummary, refusalSummary, statusWriteFailure } from "./delegated-user-http.ts";
 
 describe("agent/hosted/delegated-user-http problemSummary", () => {
   it("names the API's detail and its code, reason or slug", () => {
@@ -92,5 +92,13 @@ describe("agent/hosted/delegated-user-http statusWriteFailure", () => {
     );
     assertEquals(statusWriteFailure(502, refusal).message.includes("already has this role"), false);
     assertEquals(statusWriteFailure(401, refusal).message.includes("already has this role"), false);
+  });
+  it("names the reason for a refusal, and never for 401, 429 or a status outside 4xx", () => {
+    const refusal = { detail: "Not for you.", code: "auth_hint" };
+    assertEquals(refusalSummary(403, refusal), ' Veryfront said: "Not for you." (auth_hint).');
+    assertEquals(refusalSummary(409, refusal), ' Veryfront said: "Not for you." (auth_hint).');
+    for (const status of [200, 302, 401, 429, 500, 503]) {
+      assertEquals(refusalSummary(status, refusal), "", String(status));
+    }
   });
 });

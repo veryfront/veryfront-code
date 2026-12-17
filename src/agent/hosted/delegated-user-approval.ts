@@ -22,9 +22,9 @@ import {
   getJson,
   type HostedDelegatedUserApi,
   ownValue,
-  problemSummary,
   readAppliedBody,
   readRefusalProblem,
+  refusalSummary,
   sendWrite,
   statusWriteFailure,
   writeFailure,
@@ -306,7 +306,7 @@ function approvalOutcome<Executed>(
       if (known !== undefined) throw new Error(known);
       throw checkFirstFailure(
         `The person approved ${action}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not ${done}.${
-          problemSummary(ownValue(outcome.result, "body"))
+          refusalSummary(httpStatus, ownValue(outcome.result, "body"))
         }`,
       );
     }

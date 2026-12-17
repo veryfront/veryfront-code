@@ -55,8 +55,8 @@ import {
   getJson,
   type HostedDelegatedUserApi,
   ownValue,
-  problemSummary,
   readAppliedBody,
+  refusalSummary,
   sendWrite,
   writeFailure,
 } from "./delegated-user-http.ts";
@@ -235,22 +235,20 @@ function apiFailure(status: number, problem?: unknown): Error {
   if (status === 401 || status === 403) {
     return new Error(
       `The Veryfront API refused this read (${status}).${
-        status === 403 ? problemSummary(problem) : ""
+        refusalSummary(status, problem)
       } The person may not have access, or the read is not available to the agent in this chat.`,
     );
   }
   if (status === 404) {
     return new Error(
-      `The Veryfront API found nothing for this reference (404).${problemSummary(problem)}`,
+      `The Veryfront API found nothing for this reference (404).${refusalSummary(404, problem)}`,
     );
   }
   if (status === 429) {
     return new Error("The Veryfront API rate limit was reached (429). Try again later.");
   }
   return new Error(
-    `The Veryfront API request failed (${status}).${
-      status >= 400 && status <= 499 ? problemSummary(problem) : ""
-    }`,
+    `The Veryfront API request failed (${status}).${refusalSummary(status, problem)}`,
   );
 }
 
@@ -1511,7 +1509,7 @@ async function readSeatStanding(
   if (result.status < 200 || result.status > 299) {
     throw new Error(
       `The account's plan and seats could not be read (${result.status}).${
-        problemSummary(result.problem)
+        refusalSummary(result.status, result.problem)
       } So nothing changed.`,
     );
   }
@@ -1645,7 +1643,7 @@ async function readBudgetLimit(
     if (result.status < 200 || result.status > 299) {
       throw new Error(
         `The account's budgets could not be read (${result.status}).${
-          problemSummary(result.problem)
+          refusalSummary(result.status, result.problem)
         } So nothing changed.`,
       );
     }

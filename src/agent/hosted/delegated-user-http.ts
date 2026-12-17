@@ -154,6 +154,16 @@ export function problemSummary(problem: unknown): string {
   return ` Veryfront said: "${text}"${stop}`;
 }
 
+/**
+ * `problemSummary` for a refusal with this status: a 4xx other than 401 (the
+ * agent lost its grant) and 429 (rate limited), whose plain messages say all
+ * the model needs. Every other status gives "".
+ */
+export function refusalSummary(status: number, problem: unknown): string {
+  if (status < 400 || status > 499 || status === 401 || status === 429) return "";
+  return problemSummary(problem);
+}
+
 /** GET one API path as the person and parse its JSON body. Non-2xx statuses are returned. */
 export async function getJson(
   api: HostedDelegatedUserApi,
@@ -232,7 +242,7 @@ export function forbiddenWriteFailure(problem: unknown): Error {
   return new Error(
     known?.[1] ??
       `The Veryfront API refused this change (403).${
-        problemSummary(problem)
+        refusalSummary(403, problem)
       } The person may not have permission for it. Nothing changed.`,
   );
 }
@@ -262,7 +272,7 @@ export async function writeFailure(
  * problem body when it was read.
  */
 export function statusWriteFailure(status: number, problem?: unknown): Error {
-  const said = status >= 400 && status <= 499 ? problemSummary(problem) : "";
+  const said = refusalSummary(status, problem);
   if (status === 401) {
     return new Error(
       "The agent can no longer act for the person in this chat (401). Nothing changed.",
