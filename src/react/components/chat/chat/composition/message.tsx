@@ -43,11 +43,12 @@ export type { MessageSourcesProps } from "./message-sources.tsx";
 import { MessageHeader, MessageHeaderCompound } from "./message-header.tsx";
 export type { MessageHeaderNameProps, MessageHeaderTimestampProps } from "./message-header.tsx";
 import {
+  groupKey,
+  MessageAnswerParts,
   MessagePart,
   MessageReasoning,
   MessageSource,
   MessageText,
-  renderAnswerPart,
 } from "./message-body.tsx";
 export type {
   MessagePartProps,
@@ -245,22 +246,6 @@ MessageAvatar.displayName = "Message.Avatar";
 // Message.Content
 // ---------------------------------------------------------------------------
 
-/** A stable React key for a grouped part (preserves streaming reconciliation). */
-function groupKey(group: PartGroup, index: number): string {
-  switch (group.type) {
-    case "text":
-      return `text-${index}`;
-    case "reasoning":
-      return `reasoning-${index}`;
-    case "step":
-      return `step-${group.stepIndex}`;
-    case "file":
-      return `file-${index}`;
-    default:
-      return group.tool.toolCallId;
-  }
-}
-
 export interface MessageContentProps {
   className?: string;
   /** Swap the code block used in the answer markdown (forwarded to `Markdown`). */
@@ -345,15 +330,20 @@ function MessageContent({
         className,
       )}
     >
-      {parts.map((group, index) => (
-        <React.Fragment key={groupKey(group, index)}>
-          {compose ? children(group, index) : renderAnswerPart(group, {
-            stepCount,
-            codeBlock,
-            markdownComponents,
-          })}
-        </React.Fragment>
-      ))}
+      {compose
+        ? parts.map((group, index) => (
+          <React.Fragment key={groupKey(group, index)}>
+            {children(group, index)}
+          </React.Fragment>
+        ))
+        : (
+          <MessageAnswerParts
+            parts={parts}
+            stepCount={stepCount}
+            codeBlock={codeBlock}
+            markdownComponents={markdownComponents}
+          />
+        )}
     </div>
   );
 }

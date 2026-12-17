@@ -1,6 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
-import { getToolStepLabel } from "./tool-step-label.ts";
+import { getToolGroupStep, getToolStepLabel } from "./tool-step-label.ts";
 
 describe("getToolStepLabel", () => {
   it("reads a known verb as a sentence in each phase, without the provider prefix", () => {
@@ -44,5 +44,114 @@ describe("getToolStepLabel", () => {
       const labels = new Set(phases.map((phase) => getToolStepLabel(toolName, phase)));
       assertEquals(labels.size, phases.length, toolName);
     }
+  });
+});
+
+describe("getToolGroupStep", () => {
+  const call = (toolName: string, state: string, errorText?: string) => ({
+    toolName,
+    state,
+    errorText,
+  });
+
+  it("reads finished calls as one sentence with the count", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("veryfront__search_knowledge", "output-available"),
+        call("veryfront__get_file", "output-available"),
+        call("veryfront__search_knowledge", "output-available"),
+      ]),
+      { label: "Searched knowledge, read file · 3", phase: "done" },
+    );
+  });
+
+  it("names the call in progress and how many have landed", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("veryfront__search_knowledge", "output-available"),
+        call("veryfront__get_file", "input-available"),
+      ]),
+      { label: "Reading file · 1 of 2", phase: "running" },
+    );
+  });
+
+  it("counts failures after what landed, and names a run where nothing landed by its failure", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("search_docs", "output-error", "boom"),
+      ]).label,
+      "Searched docs · 1, 1 failed",
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-error", "boom"),
+        call("search_docs", "output-error", "boom"),
+      ]),
+      { label: "Error searching docs · 2", phase: "failed" },
+    );
+  });
+
+  it("names only the calls that landed, never a failed or denied one as done", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("delete_file", "output-error", "boom"),
+      ]).label,
+      "Searched docs · 1, 1 failed",
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("delete_file", "output-denied"),
+      ]).label,
+      "Searched docs · 1 · 1 stopped",
+    );
+  });
+
+  it("names a run where nothing landed by its failed call, not an earlier stopped one", () => {
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-denied"),
+        call("delete_file", "output-error", "boom"),
+      ]),
+      { label: `${getToolStepLabel("delete_file", "failed")} · 1`, phase: "failed" },
+    );
+  });
+
+  it("says a run with a call waiting on approval needs approval, ahead of a running call", () => {
+    const waiting = getToolStepLabel("delete_file", "waiting");
+    assertEquals(
+      getToolGroupStep([
+        call("search_docs", "output-available"),
+        call("delete_file", "approval-requested"),
+      ]),
+      { label: `${waiting} · 1 of 2`, phase: "waiting" },
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("delete_file", "approval-requested"),
+        call("search_docs", "input-available"),
+      ]),
+      { label: `${waiting} · 0 of 2`, phase: "waiting" },
+    );
+    assertEquals(
+      getToolGroupStep([
+        call("delete_file", "approval-requested"),
+        call("delete_file", "approval-requested"),
+      ]),
+      { label: `${waiting} · 0 of 2`, phase: "waiting" },
+    );
+  });
+
+  it("counts a completed call as landed", () => {
+    assertEquals(getToolGroupStep([call("search_docs", "completed")]).phase, "done");
+  });
+
+  it("says a run Stop ended was stopped", () => {
+    assertEquals(
+      getToolGroupStep([call("search_docs", "stopped"), call("search_docs", "output-denied")]),
+      { label: "Search stopped · 2", phase: "stopped" },
+    );
   });
 });

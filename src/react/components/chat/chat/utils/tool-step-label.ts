@@ -25,6 +25,13 @@ interface ToolStepVerb {
 
 const TOOL_STEP_VERBS: readonly ToolStepVerb[] = [
   {
+    prefix: "load_",
+    running: "Loading",
+    done: "Loaded",
+    failed: "Error loading",
+    stopped: "Loading stopped",
+  },
+  {
     prefix: "list_",
     running: "Listing",
     done: "Listed",
@@ -131,4 +138,100 @@ export function getToolStepLabel(toolName: string, phase: ToolStepPhase): string
     case "stopped":
       return `${name} stopped`;
   }
+}
+
+/** The tool-call states a phase is read from (wire states, legacy states, and the frozen `stopped`). */
+interface ToolStepState {
+  state: string;
+  errorText?: string;
+}
+
+/**
+ * The phase of a tool call. `stopped` is the presentation-only state a child
+ * card gives a still-running call once its turn was interrupted.
+ */
+export function getToolStepPhase({ state, errorText }: ToolStepState): ToolStepPhase {
+  if (state === "output-available" || state === "result" || state === "completed") return "done";
+  if (state === "output-error" || state === "error" || errorText) return "failed";
+  if (state === "output-denied" || state === "stopped") return "stopped";
+  // Paused on the user: nothing runs until they answer. Once they have
+  // (`approval-responded`), an approved call is about to run and a denied one
+  // moves to `output-denied`.
+  if (state === "approval-requested") return "waiting";
+  return "running";
+}
+
+/** A tool call as the combined row reads it. */
+export interface ToolStepCall extends ToolStepState {
+  toolName: string;
+}
+
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+
+/**
+ * The one line a run of tool calls collapses into, worded like Studio's
+ * combined rows:
+ *
+ * - waiting: the call paused on the user's approval, then how many have
+ *   landed, "Delete records needs approval · 1 of 2";
+ * - running: the call in progress, then how many have landed,
+ *   "Searching knowledge · 1 of 3";
+ * - finished: each tool's done line as a sentence, then the count,
+ *   "Searched knowledge, read file · 3", and any failures, ", 1 failed";
+ * - nothing landed: the failure, "Error searching knowledge · 2", or the stop.
+ */
+export function getToolGroupStep(
+  calls: readonly ToolStepCall[],
+): { label: string; phase: ToolStepPhase } {
+  const phases = calls.map(getToolStepPhase);
+  const count = (phase: ToolStepPhase) => phases.filter((p) => p === phase).length;
+  const done = count("done");
+  const failed = count("failed");
+  const stopped = count("stopped");
+  const failedSuffix = failed > 0 ? `, ${failed} failed` : "";
+
+  // A call paused on the user holds the whole run until they answer, so the
+  // row says so ahead of anything still running.
+  const waitingIndex = phases.indexOf("waiting");
+  if (waitingIndex !== -1) {
+    const waiting = getToolStepLabel(calls[waitingIndex]!.toolName, "waiting");
+    return { label: `${waiting} · ${done} of ${calls.length}${failedSuffix}`, phase: "waiting" };
+  }
+
+  const runningIndex = phases.lastIndexOf("running");
+  if (runningIndex !== -1) {
+    const running = getToolStepLabel(calls[runningIndex]!.toolName, "running");
+    return { label: `${running} · ${done} of ${calls.length}${failedSuffix}`, phase: "running" };
+  }
+
+  // Each line names only calls in the phase it reports, so a failed or
+  // denied call is never announced as done.
+  const namesIn = (phase: ToolStepPhase) => [
+    ...new Set(calls.filter((_, index) => phases[index] === phase).map((call) => call.toolName)),
+  ];
+
+  if (done === 0 && failed > 0) {
+    return {
+      label: `${getToolStepLabel(namesIn("failed")[0]!, "failed")} · ${failed}`,
+      phase: "failed",
+    };
+  }
+  if (done === 0) {
+    return {
+      label: `${getToolStepLabel(namesIn("stopped")[0]!, "stopped")} · ${stopped}`,
+      phase: "stopped",
+    };
+  }
+
+  const kinds = namesIn("done");
+  const sentence = kinds
+    .map((name, position) => {
+      const label = getToolStepLabel(name, "done");
+      return position === 0 ? label : lowerFirst(label);
+    })
+    .join(", ");
+  const stoppedSuffix = stopped > 0 ? ` · ${stopped} stopped` : "";
+  return { label: `${sentence} · ${done}${failedSuffix}${stoppedSuffix}`, phase: "done" };
 }
