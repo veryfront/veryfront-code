@@ -698,7 +698,7 @@ function assembleBody(
 
 const FORM_URLENCODED = "application/x-www-form-urlencoded";
 
-/** Serializes the declared body fields as a URL-encoded form; each value must be a scalar. */
+/** Serializes the declared body fields as a bounded URL-encoded form; each value must be a scalar. */
 function assembleFormBody(
   endpoint: IntegrationEndpoint,
   bodyFields: readonly string[],
@@ -714,7 +714,14 @@ function assembleFormBody(
     const resolved = fieldValue(args, name, field);
     if (resolved.present) apply(urlSearchParamsAppend, form, [name, scalarString(resolved.value)]);
   }
-  return apply(urlSearchParamsToString, form, []);
+  // Percent-encoding can triple the supplied text, and catalog defaults add to
+  // it, so bound the encoded body itself. The encoding is ASCII, so its length
+  // is its byte length.
+  const encoded = apply(urlSearchParamsToString, form, []);
+  if (encoded.length > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+    requestInvalid("Local integration request body must be bounded");
+  }
+  return encoded;
 }
 
 function buildRequest(

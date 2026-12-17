@@ -716,6 +716,29 @@ describe("local integration endpoint executor", () => {
     assertEquals(error.slug, "local-integration-request-invalid");
   });
 
+  it("rejects a form body that only exceeds the request bound once percent-encoded", () => {
+    const formEndpoint = endpoint({
+      method: "POST",
+      url: "https://api.example.test/Messages.json",
+      contentType: "application/x-www-form-urlencoded",
+      body: {
+        a: { type: "string", description: "A", required: true },
+        b: { type: "string", description: "B", required: true },
+      },
+    });
+    // Each "&" encodes as "%26": two fields under the per-string cap fit as
+    // JSON (about 2 MiB) but encode to about 6 MiB, over the 4 MiB bound.
+    const chunk = "&".repeat(1024 * 1024 - 8);
+
+    const error = assertThrows(
+      () => snapshotLocalIntegrationEndpointArguments(formEndpoint, { a: chunk, b: chunk }),
+      VeryfrontError,
+    );
+
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
+  });
+
   it("cancels a response rejected by its declared size", async () => {
     const response = new Response("{}", {
       headers: { "content-length": String(4 * 1024 * 1024 + 1) },
