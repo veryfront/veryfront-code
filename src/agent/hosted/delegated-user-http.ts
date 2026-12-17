@@ -64,32 +64,77 @@ export type DelegatedJson = { status: number; body: unknown; problem?: unknown }
 /** The API's own words for a refusal are cut to this many characters. */
 const MAX_PROBLEM_TEXT_CHARS = 300;
 /** A problem code is a short machine word, never prose. */
-const PROBLEM_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
-/**
- * Runs that look like a credential are replaced before the text reaches the
- * model: an authorization scheme and its value, a JWT, a Veryfront key, and
- * any long unbroken run of token characters with a digit in it. UUIDs stay,
- * since they name the thing the refusal is about.
- */
-const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
-  /\b(?:Bearer|DPoP|Basic)\s+\S+/gi,
-  /\beyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g,
-  /\bvf[a-z]*_[A-Za-z0-9_-]+/gi,
-  /(?<![A-Za-z0-9_+/=-])(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![A-Za-z0-9_+/=-]))(?=[A-Za-z_+/=-]*[0-9])[A-Za-z0-9_+/=-]{32,}/g,
-];
+const PROBLEM_CODE_PATTERN = /^[\w.:-]{1,64}$/;
+/** A word this long with a digit in it reads as a token, unless it is a UUID. */
+const MIN_TOKEN_CHARS = 24;
+const UUID_WORD_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** Authorization schemes whose next word is a credential. */
+const AUTH_SCHEMES: ReadonlySet<string> = new Set(["bearer", "dpop", "basic"]);
 
-/** One line of the API's text: no control characters, no secret-shaped runs, capped. */
+/** A word without the punctuation around it. */
+function wordCore(word: string): string {
+  let start = 0;
+  let end = word.length;
+  while (start < end && !isWordChar(word.charCodeAt(start))) start++;
+  while (end > start && !isWordChar(word.charCodeAt(end - 1))) end--;
+  return word.slice(start, end);
+}
+
+function isWordChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+/**
+ * Whether one word looks like a credential: a JWT, a Veryfront key, or a long
+ * run with a digit in it. UUIDs do not, since they name what a refusal is about.
+ */
+function looksLikeSecret(core: string): boolean {
+  if (core.startsWith("eyJ")) return true;
+  if (/^vf[a-z]*_/i.test(core)) return true;
+  return core.length >= MIN_TOKEN_CHARS && /\d/.test(core) && !UUID_WORD_PATTERN.test(core);
+}
+
+/** The text with control and line-separator characters turned into spaces. */
+function withoutControlCharacters(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const control = code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 ||
+      code === 0x2029;
+    out += control ? " " : value[i];
+  }
+  return out;
+}
+
+/**
+ * One line of the API's text, capped, with each credential-shaped word
+ * replaced: the value after an authorization scheme, a JWT, a Veryfront key,
+ * or a long run with a digit in it.
+ */
 function cleanProblemText(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  // deno-lint-ignore no-control-regex
-  let text = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
-    .replace(/\s+/g, " ").trim();
-  for (const pattern of SECRET_PATTERNS) text = text.replace(pattern, "[redacted]");
+  const words = withoutControlCharacters(value).split(/\s+/).filter((word) => word !== "");
+  let afterScheme = false;
+  const kept = words.map((word) => {
+    const core = wordCore(word);
+    const secret = afterScheme || looksLikeSecret(core);
+    afterScheme = AUTH_SCHEMES.has(core.toLowerCase());
+    return secret ? "[redacted]" : word;
+  });
+  let text = kept.join(" ");
   if (text.length === 0) return undefined;
   if (text.length > MAX_PROBLEM_TEXT_CHARS) {
     text = `${text.slice(0, MAX_PROBLEM_TEXT_CHARS - 1).trimEnd()}…`;
   }
   return text;
+}
+
+/** A problem code, kept only when it is a short machine word that is no credential. */
+function problemCode(value: unknown): string | undefined {
+  return typeof value === "string" && PROBLEM_CODE_PATTERN.test(value) &&
+      !looksLikeSecret(wordCore(value))
+    ? value
+    : undefined;
 }
 
 /**
@@ -101,17 +146,12 @@ function cleanProblemText(value: unknown): string | undefined {
 export function problemSummary(problem: unknown): string {
   const text = cleanProblemText(ownValue(problem, "detail")) ??
     cleanProblemText(ownValue(problem, "title"));
-  let code: string | undefined;
-  for (const key of ["code", "reason", "slug"]) {
-    const value = ownValue(problem, key);
-    if (typeof value === "string" && PROBLEM_CODE_PATTERN.test(value)) {
-      code = value;
-      break;
-    }
-  }
+  const code = problemCode(ownValue(problem, "code")) ??
+    problemCode(ownValue(problem, "reason")) ?? problemCode(ownValue(problem, "slug"));
   if (text === undefined) return code === undefined ? "" : ` Veryfront named the reason: ${code}.`;
   if (code !== undefined) return ` Veryfront said: "${text}" (${code}).`;
-  return ` Veryfront said: "${text}"${/[.!?]$/.test(text) ? "" : "."}`;
+  const stop = text.endsWith(".") || text.endsWith("!") || text.endsWith("?") ? "" : ".";
+  return ` Veryfront said: "${text}"${stop}`;
 }
 
 /** GET one API path as the person and parse its JSON body. Non-2xx statuses are returned. */

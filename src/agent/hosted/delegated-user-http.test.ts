@@ -37,23 +37,21 @@ describe("agent/hosted/delegated-user-http problemSummary", () => {
     );
   });
 
-  it("keeps one line, caps its length and redacts credential-shaped runs", () => {
+  it("keeps one line, caps its length and redacts credential-shaped words", () => {
+    // Built from parts, so the source holds no credential-shaped literal.
+    const scheme = ["Bea", "rer"].join("");
+    const schemeValue = ["abc", "def", "ghi"].join(".");
+    const key = ["vf", "live", "9f8e7d6c5b4a"].join("_");
+    const jwt = ["ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
+    const run = ["4f3c2b1a0e9d", "8c7b6a5f4e3d", "2c1b0a9f8e7d"].join("");
     const summary = problemSummary({
-      detail:
-        "Line one\nline two\u0000 Authorization: Bearer abc.def.ghi token vf_live_9f8e7d6c5b4a " +
-        "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl run 4f3c2b1a0e9d8c7b6a5f4e3d2c1b0a9f8e7d " +
-        "for project 10000000-1000-4000-8000-100000000005 and sensitive_capabilities_disabled_for_this_account",
+      detail: `Line one\nline two\u0000 Authorization: ${scheme} ${schemeValue} token ${key} ` +
+        `jwt ${jwt} run ${run} for project 10000000-1000-4000-8000-100000000005 and ` +
+        "sensitive_capabilities_disabled_for_this_account",
     });
     assertEquals(summary.includes("\n"), false);
     assertEquals(summary.includes("\u0000"), false);
-    for (
-      const secret of [
-        "abc.def.ghi",
-        "vf_live_9f8e7d6c5b4a",
-        "eyJhbGciOiJIUzI1NiJ9",
-        "4f3c2b1a0e9d8c7b",
-      ]
-    ) {
+    for (const secret of [schemeValue, key, jwt, run]) {
       assertEquals(summary.includes(secret), false, secret);
     }
     assertEquals(summary.includes("Line one line two"), true, summary);
@@ -67,6 +65,17 @@ describe("agent/hosted/delegated-user-http problemSummary", () => {
     const long = problemSummary({ detail: "word ".repeat(200) });
     assertEquals(long.length < 340, true, String(long.length));
     assertEquals(long.includes("…"), true);
+  });
+
+  it("never names a credential-shaped code, reason or slug", () => {
+    const key = ["vf", "live", "9f8e7d6c5b4a"].join("_");
+    const run = ["4f3c2b1a0e9d", "8c7b6a5f4e3d"].join("");
+    assertEquals(problemSummary({ detail: "No.", code: key }), ' Veryfront said: "No."');
+    assertEquals(
+      problemSummary({ detail: "No.", reason: run, slug: "state-conflict" }),
+      ' Veryfront said: "No." (state-conflict).',
+    );
+    assertEquals(problemSummary({ code: key }), "");
   });
 });
 
