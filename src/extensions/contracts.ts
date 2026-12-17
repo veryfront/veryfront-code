@@ -5,6 +5,7 @@
  */
 
 import { MISSING_EXTENSION_ERROR } from "./errors.ts";
+import { currentInstallTarget, formatInstallCommandFor } from "./install-target.ts";
 import { getRecommendation } from "./recommendations.ts";
 import { assertCanonicalNonEmptyString } from "./runtime-validation.ts";
 import {
@@ -20,11 +21,16 @@ export function resolve<T>(name: string): T {
   const impl = tryResolveRegisteredContract<T>(name);
   if (impl === undefined) {
     const recommendation = getRecommendation(name);
+    // The command follows the project's client: `deno add` in an npm project
+    // is a command the reader cannot use.
+    const detail = recommendation
+      ? `Install it with: ${formatInstallCommandFor(recommendation, currentInstallTarget())}`
+      : undefined;
     throw MISSING_EXTENSION_ERROR.create({
-      message: recommendation
-        ? `Missing extension for contract "${name}". Install it with: deno add ${recommendation}`
+      message: detail
+        ? `Missing extension for contract "${name}". ${detail}`
         : `Missing extension for contract "${name}"`,
-      detail: recommendation ? `Install it with: deno add ${recommendation}` : undefined,
+      detail,
     });
   }
   return impl;

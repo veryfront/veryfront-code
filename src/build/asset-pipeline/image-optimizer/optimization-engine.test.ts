@@ -6,6 +6,7 @@ import type {
 } from "#veryfront/extensions/image/index.ts";
 import { ImageOptimizationEngineName } from "#veryfront/extensions/image/index.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
+import { setProjectInstallTargetDetector } from "#veryfront/extensions/install-target.ts";
 import {
   assertEquals,
   assertNotStrictEquals,
@@ -67,13 +68,16 @@ describe("image optimization engine boundary", () => {
       ImageOptimizationEngineName,
     );
     unregister(ImageOptimizationEngineName);
+    // Pin the client: the suite runs on Deno, Node and Bun.
+    const previousDetector = setProjectInstallTargetDetector(() => "deno");
     try {
       assertThrows(
         () => acquireConfiguredImageOptimization(),
         Error,
-        "deno add @veryfront/ext-image-sharp",
+        "Install it with: deno add npm:@veryfront/ext-image-sharp",
       );
     } finally {
+      setProjectInstallTargetDetector(previousDetector);
       if (previous !== undefined) {
         register(ImageOptimizationEngineName, previous);
       }
