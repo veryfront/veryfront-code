@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import {
@@ -261,7 +262,7 @@ describe("project runner process", () => {
   }
 
   runnerIt("starts the runner through the configured launcher", async () => {
-    const directory = await Deno.makeTempDir({ prefix: "vf-launcher-test-" });
+    const directory = await makeTempDir({ prefix: "vf-launcher-test-" });
     const launcher = `${directory}/launcher.sh`;
     const record = `${directory}/started`;
     await Deno.writeTextFile(
@@ -289,7 +290,7 @@ describe("project runner process", () => {
   });
 
   runnerIt("starts no runner when the configured launcher is missing", async () => {
-    const directory = await Deno.makeTempDir({ prefix: "vf-launcher-test-" });
+    const directory = await makeTempDir({ prefix: "vf-launcher-test-" });
     try {
       assertEquals(
         await launcherFailure(`${directory}/absent`),
