@@ -53,6 +53,36 @@ export async function buildTextDensePdf(
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+/** The wrapped paragraph lines {@link buildWrappedParagraphPdf} draws, top to bottom. */
+export const WRAPPED_PARAGRAPH_LINES = [
+  "Servers negotiate TLS 1.3 for every",
+  "connection and reject older protocol",
+  "versions before any data is sent.",
+];
+
+/**
+ * One page: a heading, a paragraph wrapped over three lines with a raised
+ * footnote marker "1" after its last word, a 2x2 table, and the footnote.
+ */
+export async function buildWrappedParagraphPdf(): Promise<ArrayBuffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([612, 792]);
+  const draw = (text: string, x: number, y: number, size = 12) =>
+    page.drawText(text, { x, y, size, font });
+  draw("Transport security", 72, 720, 16);
+  WRAPPED_PARAGRAPH_LINES.forEach((line, index) => draw(line, 72, 690 - index * 15));
+  const last = WRAPPED_PARAGRAPH_LINES.at(-1)!;
+  draw("1", 72 + font.widthOfTextAtSize(last, 12) + 1, 665, 7);
+  draw("Protocol", 72, 600);
+  draw("Version", 220, 600);
+  draw("TLS", 72, 580);
+  draw("1.3", 220, 580);
+  draw("1 Earlier versions are disabled.", 72, 100, 9);
+  const bytes = await doc.save({ useObjectStreams: false });
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
 /** `pageCount` pages with no text layer, like a scanned or image-only PDF. */
 export async function buildBlankPdf(pageCount: number): Promise<ArrayBuffer> {
   const doc = await PDFDocument.create();
