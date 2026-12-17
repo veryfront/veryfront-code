@@ -4346,18 +4346,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
   for (const cancel of [false, true]) {
     it(`executes retained-source ingestion through publication and full retry (cancel: ${cancel})`, async () => {
       const sources = ["first", "second", "third"];
-      const paths = new Map(
-        await Promise.all(
-          sources.map(async (name) =>
-            [
-              name,
-              `knowledge/source-${await computeHash(
-                JSON.stringify(["upload", `uploads/${name}.md`]),
-              )}.md`,
-            ] as const
-          ),
-        ),
-      );
+      const paths = new Map(sources.map((name) => [name, `knowledge/${name}.md`] as const));
       const outputs = new Map<string, string>();
       const publishedChecksums = new Map<string, string>();
       const attempts: string[] = [];

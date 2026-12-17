@@ -47,6 +47,7 @@ import {
   buildCustomKnowledgePath,
   buildCustomKnowledgeSlug,
   buildKnowledgeIngestIdentity,
+  buildKnowledgeSourceFileSlug,
   claimGeneratedKnowledgePath,
   findRemoteKnowledgeIngestSource,
   listRemoteKnowledgeSuffixPaths,
@@ -2822,6 +2823,124 @@ describe("ingestResolvedSources", () => {
         assertEquals(document.kind, "concept");
         assertEquals(document.envelopeConforms, true);
       }
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("names a new source's document after its file and suffixes a taken name", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-readable-name-" });
+    try {
+      const localPath = join(tempDir, "refund-policy.md");
+      await Deno.writeTextFile(localPath, "# Refunds\n\nThirty days.");
+      const otherKey = JSON.stringify(["upload", "uploads/other.md"]);
+      const taken =
+        `---\nresource: "uploads/other.md"\ngenerated: {by: "veryfront/0.1.0",source_key: ${
+          JSON.stringify(otherKey)
+        }}\n---\nOther body.`;
+      for (const remote of [new Map(), new Map([["knowledge/refund-policy.md", taken]])]) {
+        const writes: unknown[] = [];
+        const result = await ingestResolvedSources(
+          [createUploadSource("uploads/refund-policy.md", localPath)],
+          createKnowledgeCommandArgs(),
+          {
+            client: createMockClient(),
+            projectSlug: "my-project",
+            outputDir: join(tempDir, `out-${remote.size}`),
+            runParser: runKnowledgeParser,
+            findRemoteKnowledgeSource: async () => undefined,
+            readRemoteKnowledgeFile: async (path) => {
+              const content = remote.get(path);
+              return content === undefined ? undefined : { content, versionId: "other-version" };
+            },
+            indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+            uploadKnowledgeFile: async (path, _local, _metadata, _kind, expected) => {
+              writes.push({ path, expected });
+              return { path };
+            },
+          },
+        );
+        const expected = remote.size === 0
+          ? "knowledge/refund-policy.md"
+          : "knowledge/refund-policy-2.md";
+        assertEquals(result.failed, []);
+        assertEquals(writes, [{ path: expected, expected: { absent: true } }]);
+      }
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("keeps distinct non-Latin and Windows device source names on portable paths", async () => {
+    const contract = await buildKnowledgeSourceFileSlug(createUploadSource("uploads/契約.md"));
+    const estimate = await buildKnowledgeSourceFileSlug(createUploadSource("uploads/見積.md"));
+    assert(contract.startsWith("document-"));
+    assert(estimate.startsWith("document-"));
+    assert(contract !== estimate);
+    assertEquals(
+      await buildKnowledgeSourceFileSlug(createUploadSource("uploads/契約.md")),
+      contract,
+    );
+    assertEquals(
+      await buildKnowledgeSourceFileSlug(createUploadSource("uploads/refund-policy.md")),
+      "refund-policy",
+    );
+    for (const name of ["CON", "prn", "Aux", "nul", "COM1", "lpt9"]) {
+      assertEquals(
+        await buildKnowledgeSourceFileSlug(createUploadSource(`uploads/${name}.txt`)),
+        `${name.toLowerCase()}-document`,
+      );
+    }
+  });
+
+  it("refuses to overwrite a first publication that lands after the source lookup", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-first-publish-race-" });
+    const remote = new Map<string, { content: string; versionId: string }>();
+    const writes: unknown[] = [];
+    try {
+      const ingest = async (title: string) => {
+        const localPath = join(tempDir, `${title}.md`);
+        await Deno.writeTextFile(localPath, `# ${title}\n\nContent.`);
+        return ingestResolvedSources(
+          [createUploadSource("uploads/same-source.md", localPath)],
+          createKnowledgeCommandArgs(),
+          {
+            client: createMockClient(),
+            projectSlug: "my-project",
+            outputDir: join(tempDir, title),
+            runParser: runKnowledgeParser,
+            // Both runs looked up the source before either one published.
+            findRemoteKnowledgeSource: async () => undefined,
+            readRemoteKnowledgeFile: async (path) => remote.get(path),
+            indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+            uploadKnowledgeFile: async (path, local, _metadata, _kind, expected) => {
+              writes.push({ path, expected });
+              const current = remote.get(path);
+              const conflict = expected && "absent" in expected
+                ? current !== undefined
+                : current?.versionId !== expected?.versionId;
+              if (conflict) {
+                throw Object.assign(new Error("Conflict"), { status: 409 });
+              }
+              remote.set(path, {
+                content: await Deno.readTextFile(local),
+                versionId: `v${writes.length}`,
+              });
+              return { path };
+            },
+          },
+        );
+      };
+      const first = await ingest("First title");
+      const second = await ingest("Second title");
+      assertEquals(first.failed, []);
+      assertEquals(second.ingested, []);
+      assertEquals(second.failed.length, 1);
+      assertEquals(writes, [{
+        path: "knowledge/same-source.md",
+        expected: { absent: true },
+      }]);
+      assertStringIncludes(remote.get("knowledge/same-source.md")?.content ?? "", "First title");
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }

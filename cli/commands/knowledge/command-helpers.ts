@@ -404,6 +404,21 @@ export async function buildCustomKnowledgeSlug(source: KnowledgeSource): Promise
   return await boundedCustomKnowledgeSlug(buildCustomKnowledgeName(source, false));
 }
 
+const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
+
+/** The readable filename stem for a new canonical knowledge document. */
+export async function buildKnowledgeSourceFileSlug(source: KnowledgeSource): Promise<string> {
+  const name = buildCustomKnowledgeName(source, false);
+  // The slug drops non-ASCII letters, so distinct names could share one stem
+  // and probe each other's paths. A digest of the name keeps them apart.
+  const slug = await boundedCustomKnowledgeSlug(
+    /[^\p{ASCII}]/u.test(name)
+      ? `${slugifyCustomKnowledgeName(name)}-${(await computeHash(name)).slice(0, 8)}`
+      : name,
+  );
+  return WINDOWS_DEVICE_NAME.test(slug) ? `${slug}-document` : slug;
+}
+
 async function boundedCustomKnowledgeSlug(name: string): Promise<string> {
   const slug = slugifyCustomKnowledgeName(name);
   if (slug.length <= MAX_CUSTOM_SLUG_LENGTH) return escapeReservedKnowledgeSlug(slug);
@@ -635,6 +650,8 @@ export async function claimGeneratedKnowledgePath(input: {
   customSource?: KnowledgeSource;
   listSuffixPaths?: (stem: string) => Promise<ReadonlySet<string> | undefined>;
   absenceConflicts: ReadonlyMap<string, unknown>;
+  /** The source lookup reported no document, so this write must create one. */
+  createOnly?: boolean;
   readRemoteFile?: (
     remotePath: string,
   ) => Promise<{ content: string; versionId?: string } | undefined>;
@@ -660,6 +677,9 @@ export async function claimGeneratedKnowledgePath(input: {
   const reads = new Map<string, Awaited<ReturnType<typeof readRemoteFile>>>();
   let retained: ClaimedKnowledgePath | undefined;
   const retainOwner = (path: string, existing: { versionId?: string }) => {
+    if (input.createOnly) {
+      throw new Error(`Cannot publish ${path}: another run published this source first`);
+    }
     if (!existing.versionId) {
       throw new Error("Cannot update a knowledge path without its current version");
     }
