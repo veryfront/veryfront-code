@@ -61,6 +61,13 @@ export interface ResolveAgentAvatarUrlOptions {
 type CacheEntry = { expiresAt: number; url: Promise<string | undefined> };
 const cache = new Map<string, CacheEntry>();
 
+let fetchForTests: RuntimeUploadUrlFetch | undefined;
+
+/** Replace the signing transport, or restore it with `undefined`. For tests. */
+export function __setAgentAvatarUrlFetchForTests(fetch: RuntimeUploadUrlFetch | undefined): void {
+  fetchForTests = fetch;
+}
+
 /** Forget every cached signed URL. For tests. */
 export function clearAgentAvatarUrlCache(): void {
   cache.clear();
@@ -139,6 +146,39 @@ function isApiOrigin(origin: string, credential: AgentAvatarSigningCredential): 
 }
 
 /**
+ * The credential that may sign this avatar: one of the avatar's own project,
+ * for the API the avatar is served by. None otherwise.
+ */
+function signingCredentialFor(
+  avatar: { projectReference: string; origin: string },
+  explicit: AgentAvatarSigningCredential | null | undefined,
+): AgentAvatarSigningCredential | null {
+  // `null` means "no credential", never "use the ambient one".
+  if (explicit === null) return null;
+  let credential: AgentAvatarSigningCredential | null;
+  try {
+    credential = explicit ?? resolveAmbientCredential();
+  } catch {
+    // No usable credential, for example a host API that is not HTTPS.
+    return null;
+  }
+  if (!credential || !isApiOrigin(avatar.origin, credential)) return null;
+  const reference = avatar.projectReference.toLowerCase();
+  return credential.projectReferences.some((candidate) => candidate.toLowerCase() === reference)
+    ? credential
+    : null;
+}
+
+function rememberSignedUrl(key: string, entry: CacheEntry, now: number): void {
+  if (cache.size >= CACHE_MAX_ENTRIES) {
+    for (const [entryKey, cached] of cache) if (cached.expiresAt <= now) cache.delete(entryKey);
+    // Still full: drop the oldest entry. Map iteration is in insertion order.
+    if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
+  }
+  cache.set(key, entry);
+}
+
+/**
  * The avatar URL to send to a reader who may not be able to read the agent's
  * project. See the module documentation for the rules.
  */
@@ -149,24 +189,18 @@ export async function resolveAgentAvatarUrlForDelivery(
   if (!avatarUrl) return undefined;
   const avatar = parseGeneratedAgentAvatarUrl(avatarUrl);
   if (!avatar) return avatarUrl;
-  let credential: AgentAvatarSigningCredential | null;
-  try {
-    credential = options.credential === undefined ? resolveAmbientCredential() : options.credential;
-  } catch {
-    // No usable credential (for example a host API that is not HTTPS): send the URL as it was.
-    return avatarUrl;
-  }
-  if (!credential || !isApiOrigin(avatar.origin, credential)) return avatarUrl;
-  const reference = avatar.projectReference.toLowerCase();
-  if (!credential.projectReferences.some((candidate) => candidate.toLowerCase() === reference)) {
-    return avatarUrl;
-  }
+  const credential = signingCredentialFor(avatar, options.credential);
+  if (!credential) return avatarUrl;
 
   const now = (options.now ?? Date.now)();
   // Not keyed by credential: the entry is only served to a credential of the
   // project the avatar belongs to, and any such credential may read it. The
   // credential itself is never kept.
-  const key = JSON.stringify([credential.apiUrl, reference, avatar.uploadPath]);
+  const key = JSON.stringify([
+    credential.apiUrl,
+    avatar.projectReference.toLowerCase(),
+    avatar.uploadPath,
+  ]);
   const cached = cache.get(key);
   if (cached && cached.expiresAt > now) return await cached.url;
 
@@ -180,17 +214,13 @@ export async function resolveAgentAvatarUrlForDelivery(
     // The credential can be the host's own login, so it goes through the host
     // transport bound to the API origin, never a global `fetch` project code
     // could replace.
-    fetch: options.fetch ?? createVeryfrontApiOriginBoundOutboundFetch(credential.apiUrl),
+    fetch: options.fetch ?? fetchForTests ??
+      createVeryfrontApiOriginBoundOutboundFetch(credential.apiUrl),
   }).then(
     (signed) => (/^https?:\/\//.test(signed) ? signed : undefined),
     () => undefined,
   );
-  if (cache.size >= CACHE_MAX_ENTRIES) {
-    for (const [entryKey, entry] of cache) if (entry.expiresAt <= now) cache.delete(entryKey);
-    // Still full: drop the oldest entry. Map iteration is in insertion order.
-    if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
-  }
-  cache.set(key, { expiresAt: now + CACHE_TTL_MS, url });
+  rememberSignedUrl(key, { expiresAt: now + CACHE_TTL_MS, url }, now);
   const signed = await url;
   // A failed exchange is not reused: the next event asks again.
   if (signed === undefined && cache.get(key)?.url === url) cache.delete(key);

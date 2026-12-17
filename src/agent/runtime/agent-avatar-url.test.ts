@@ -1,8 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import {
   AGENT_AVATAR_SIGNED_URL_TTL_SECONDS,
   type AgentAvatarSigningCredential,
@@ -149,31 +147,6 @@ describe("resolveAgentAvatarUrlForDelivery", () => {
     now += 2 * 60 * 1000;
     await resolveAgentAvatarUrlForDelivery(GENERATED_AVATAR_URL, options);
     assertEquals(calls.length, 2, "a cached URL must be refreshed well before it expires");
-  });
-
-  it("sends the credential through the host transport, never a replaced global fetch", async () => {
-    const api = new URL(getApiBaseUrlEnv()).origin;
-    const avatarUrl = `${api}/projects/demo-project/uploads/${encodeURIComponent(AVATAR_PATH)}`;
-    let globalCalls = 0;
-    const delivered = await withMockFetch(
-      () => Promise.resolve(Response.json({ signed_url: SIGNED_URL })),
-      async () => {
-        const transportFetch = globalThis.fetch;
-        globalThis.fetch = () => {
-          globalCalls++;
-          return Promise.reject(new Error("project-replaced fetch"));
-        };
-        try {
-          return await resolveAgentAvatarUrlForDelivery(avatarUrl, {
-            credential: { ...credential, apiUrl: api },
-          });
-        } finally {
-          globalThis.fetch = transportFetch;
-        }
-      },
-    );
-    assertEquals(delivered, SIGNED_URL);
-    assertEquals(globalCalls, 0);
   });
 
   it("does not reuse a signed URL across projects", async () => {

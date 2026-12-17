@@ -8,10 +8,12 @@ import type { Agent, SuggestionsConfig } from "#veryfront/agent";
 import { createRuntimeAgentFromMarkdownDefinition } from "#veryfront/agent";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
-import { clearAgentAvatarUrlCache } from "#veryfront/agent/runtime/agent-avatar-url.ts";
+import {
+  __setAgentAvatarUrlFetchForTests,
+  clearAgentAvatarUrlCache,
+} from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { prompt } from "#veryfront/prompt/factory.ts";
 import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
@@ -1171,7 +1173,22 @@ describe("generated agent avatars in public metadata", () => {
   const avatarPath = "assets/agents/support/avatar-0123456789abcdef01234567.svg";
   const signedUrl = "https://storage.example.com/avatar.svg?signature=abc";
 
-  afterEach(() => clearAgentAvatarUrlCache());
+  afterEach(() => {
+    clearAgentAvatarUrlCache();
+    __setAgentAvatarUrlFetchForTests(undefined);
+  });
+
+  async function withSigningFetch<T>(
+    fetch: (url: string) => Promise<Response>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    __setAgentAvatarUrlFetchForTests((url) => fetch(url));
+    try {
+      return await fn();
+    } finally {
+      __setAgentAvatarUrlFetchForTests(undefined);
+    }
+  }
 
   function avatarUrl(project = "demo-project") {
     return `${new URL(getApiBaseUrlEnv()).origin}/projects/${project}/uploads/${
@@ -1188,9 +1205,9 @@ describe("generated agent avatars in public metadata", () => {
 
   it("sends a signed URL for a generated avatar, since a visitor cannot read the project", async () => {
     const requested: string[] = [];
-    const metadata = await withMockFetch(
-      (input: string | URL | Request) => {
-        requested.push(String(input instanceof Request ? input.url : input));
+    const metadata = await withSigningFetch(
+      (url) => {
+        requested.push(url);
         return Promise.resolve(Response.json({ signed_url: signedUrl }));
       },
       () =>
@@ -1204,7 +1221,7 @@ describe("generated agent avatars in public metadata", () => {
   });
 
   it("leaves the avatar out when it cannot be signed, so the reader shows initials", async () => {
-    const metadata = await withMockFetch(
+    const metadata = await withSigningFetch(
       () => Promise.resolve(Response.json({ detail: "Forbidden" }, { status: 403 })),
       () =>
         inRequest(() =>
@@ -1220,7 +1237,7 @@ describe("generated agent avatars in public metadata", () => {
     const uploaded = `${new URL(getApiBaseUrlEnv()).origin}/projects/demo-project/uploads/${
       encodeURIComponent("uploads/photo.png")
     }`;
-    const [own, other] = await withMockFetch(
+    const [own, other] = await withSigningFetch(
       () => {
         requests++;
         return Promise.resolve(Response.json({ signed_url: signedUrl }));

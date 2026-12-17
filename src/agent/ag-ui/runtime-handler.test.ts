@@ -1,10 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
-import { clearAgentAvatarUrlCache } from "../runtime/agent-avatar-url.ts";
+import {
+  __setAgentAvatarUrlFetchForTests,
+  clearAgentAvatarUrlCache,
+} from "../runtime/agent-avatar-url.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { RunResumeSessionManager } from "../index.ts";
 import { createAgUiRuntimeHandler } from "./runtime-handler.ts";
@@ -163,27 +165,31 @@ describe("agent/ag-ui-runtime-handler", () => {
     testAgent.agent.config.avatarUrl = avatarUrl;
     const handler = createAgUiRuntimeHandler({ agent: testAgent.agent });
 
-    const body = await withMockFetch(
-      () => Promise.resolve(Response.json({ signed_url: signedUrl })),
-      () =>
-        runWithRuntimeRequestContext(
-          { projectSlug: "demo-project", token: "project-token", productionMode: true },
-          async () => {
-            const response = await handler(
-              new Request("http://localhost/api/ag-ui", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  threadId: crypto.randomUUID(),
-                  runId: "run_avatar_1",
-                  messages: [{ id: "user-1", role: "user", content: "Hello" }],
-                }),
-              }),
-            );
-            return await response.text();
-          },
-        ),
+    __setAgentAvatarUrlFetchForTests(() =>
+      Promise.resolve(Response.json({ signed_url: signedUrl }))
     );
+    let body: string;
+    try {
+      body = await runWithRuntimeRequestContext(
+        { projectSlug: "demo-project", token: "project-token", productionMode: true },
+        async () => {
+          const response = await handler(
+            new Request("http://localhost/api/ag-ui", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                threadId: crypto.randomUUID(),
+                runId: "run_avatar_1",
+                messages: [{ id: "user-1", role: "user", content: "Hello" }],
+              }),
+            }),
+          );
+          return await response.text();
+        },
+      );
+    } finally {
+      __setAgentAvatarUrlFetchForTests(undefined);
+    }
     clearAgentAvatarUrlCache();
 
     assertStringIncludes(body, '"agentName":"assistant-1"');

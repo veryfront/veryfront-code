@@ -493,6 +493,8 @@ async function createAgUiStreamResponse(
     onCancel,
     onComplete,
   } = options;
+  // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
+  const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
 
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {
@@ -517,7 +519,7 @@ async function createAgUiStreamResponse(
           threadId,
           agentId,
           ...(agentName ? { agentName } : {}),
-          ...(agentAvatarUrl ? { agent_avatar_url: agentAvatarUrl } : {}),
+          ...(deliveredAvatarUrl ? { agent_avatar_url: deliveredAvatarUrl } : {}),
         }, request)
       ) return;
 
@@ -823,9 +825,7 @@ async function createAgUiDirectStreamResponse(
     return await createAgUiStreamResponse({
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: await resolveAgentAvatarUrlForRunEvent(
-        agent.config.avatarUrl ?? agent.config.avatar_url,
-      ),
+      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
       request,
       runId: prepared.effectiveRunId,
       threadId,
@@ -988,9 +988,7 @@ async function createAgUiInjectedToolsStreamResponse(
     return await createAgUiStreamResponse({
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: await resolveAgentAvatarUrlForRunEvent(
-        agent.config.avatarUrl ?? agent.config.avatar_url,
-      ),
+      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
       request,
       runId: effectiveRunId,
       threadId,
