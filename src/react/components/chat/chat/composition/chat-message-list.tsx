@@ -18,6 +18,7 @@ import type { FeedbackValue } from "../components/message-feedback.tsx";
 import { useChatScroll } from "../hooks/use-stick-to-bottom.ts";
 import { createStrictContext } from "../../../create-strict-context.ts";
 import { PendingMessage } from "./pending-message.tsx";
+import { getWorkingStatus, WorkingStatus } from "../components/working-status.tsx";
 import { Message } from "./message.tsx";
 import { ErrorBanner } from "./error-banner.tsx";
 import { useChatContextOptional } from "../contexts/chat-context.tsx";
@@ -110,6 +111,7 @@ function ChatMessageListContent({
     onRetry,
   } = useChatMessageList();
   const chat = useChatContextOptional();
+  const working = isLoading ? getWorkingStatus(messages) : null;
 
   const setContentRef = React.useCallback((node: HTMLDivElement | null) => {
     contentRef.current = node;
@@ -147,6 +149,7 @@ function ChatMessageListContent({
           })}
 
           {isLoading && lastMessage?.role !== "assistant" && <PendingMessage />}
+          {working && <WorkingStatus key={working.key} phase={working.phase} />}
           {error && <ErrorBanner layout="inline" error={error} onRetry={onRetry} />}
         </>
       )}

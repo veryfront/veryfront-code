@@ -633,7 +633,7 @@ function InvokeAgentToolCall(
         <div className="mt-3 space-y-3 border-t border-[var(--edge)] pt-3">
           {instructions && (
             // Reuse the main chat's reasoning disclosure so the child card's
-            // "Instructions" reads identically to a "Thought process" toggle.
+            // "Instructions" reads identically to a "Thought for …" toggle.
             <Reasoning.Root
               text={instructions}
               open={instructionsOpen}
