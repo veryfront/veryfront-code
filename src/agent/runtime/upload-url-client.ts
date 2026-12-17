@@ -33,6 +33,8 @@ export type RuntimeUploadUrlOptions = RuntimeUploadUrlClientOptions & {
   authToken: string;
   uploadId: string;
   projectId?: string | null;
+  /** Lifetime the API is asked to sign the URL for; the API caps it. */
+  ttlSeconds?: number;
 };
 
 /** Return runtime upload URL. */
@@ -48,6 +50,9 @@ export async function getRuntimeUploadUrl(options: RuntimeUploadUrlOptions): Pro
     });
   }
   const url = createRuntimeUploadUrl({ ...options, projectId: options.projectId });
+  if (options.ttlSeconds !== undefined) {
+    url.searchParams.set("ttl_seconds", String(options.ttlSeconds));
+  }
   const response = await (options.fetch ?? fetch)(url.toString(), {
     headers: {
       Authorization: `Bearer ${options.authToken}`,

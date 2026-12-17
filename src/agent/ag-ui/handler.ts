@@ -3,6 +3,7 @@ import {
   type ConnectedLocalRun,
   getConnectedLocalRuntime,
 } from "./connected-local-runtime.ts";
+import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { resolveRuntimeToolLoading } from "../runtime/runtime-tool-config.ts";
@@ -822,7 +823,9 @@ async function createAgUiDirectStreamResponse(
     return await createAgUiStreamResponse({
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+      agentAvatarUrl: await resolveAgentAvatarUrlForRunEvent(
+        agent.config.avatarUrl ?? agent.config.avatar_url,
+      ),
       request,
       runId: prepared.effectiveRunId,
       threadId,
@@ -985,7 +988,9 @@ async function createAgUiInjectedToolsStreamResponse(
     return await createAgUiStreamResponse({
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+      agentAvatarUrl: await resolveAgentAvatarUrlForRunEvent(
+        agent.config.avatarUrl ?? agent.config.avatar_url,
+      ),
       request,
       runId: effectiveRunId,
       threadId,

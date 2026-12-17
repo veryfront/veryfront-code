@@ -1,4 +1,5 @@
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
+import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { isResponseLike } from "../service/response-like.ts";
 import { INITIALIZATION_ERROR, INVALID_ARGUMENT } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils";
@@ -260,7 +261,9 @@ async function createAgUiRuntimeDirectStreamResponse(
   return await createAgUiRuntimeStreamResponse({
     agentId: agent.id,
     agentName: agent.config.name ?? agent.id,
-    agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+    agentAvatarUrl: await resolveAgentAvatarUrlForRunEvent(
+      agent.config.avatarUrl ?? agent.config.avatar_url,
+    ),
     request,
     upstreamBody: upstream.body,
     upstreamStatus: upstream.status,
@@ -327,7 +330,9 @@ async function createAgUiRuntimeInjectedToolsStreamResponse(
   return await createAgUiRuntimeStreamResponse({
     agentId: agent.id,
     agentName: agent.config.name ?? agent.id,
-    agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+    agentAvatarUrl: await resolveAgentAvatarUrlForRunEvent(
+      agent.config.avatarUrl ?? agent.config.avatar_url,
+    ),
     request,
     upstreamBody,
     upstreamStatus: 200,

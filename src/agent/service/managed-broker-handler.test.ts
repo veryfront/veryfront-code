@@ -1,4 +1,5 @@
 import { getHostedToolApprovalCapability } from "../hosted/tool-approval-capability.ts";
+import { clearAgentAvatarUrlCache } from "../runtime/agent-avatar-url.ts";
 import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 import type { ManagedAgentIngressResult } from "./managed-hosted-ingress.ts";
@@ -1321,6 +1322,9 @@ async function handler(
     writeFailure?: boolean;
     cleanupFailure?: boolean;
     startError?: Error;
+    avatarUrl?: string;
+    approvalApiBaseUrl?: string;
+    approvalFetch?: typeof fetch;
   } = {},
 ) {
   const first = await request(options.signal, options.requestPath);
@@ -1331,6 +1335,10 @@ async function handler(
     options.streamOpenFailure,
     options.streamOpenQuota,
   );
+  if (options.avatarUrl) {
+    Object.assign(fixture.runtime.definition, { avatarUrl: options.avatarUrl });
+  }
+  const outputMessageMetadata: unknown[] = [];
   let prepareCalls = 0;
   let brokerStarts = 0;
   let cleanupCalls = 0;
@@ -1354,6 +1362,8 @@ async function handler(
   const managed = createManagedBrokerHandler({
     responseMode: mode,
     maxActiveRuns: options.maxActiveRuns,
+    ...(options.approvalApiBaseUrl ? { approvalApiBaseUrl: options.approvalApiBaseUrl } : {}),
+    ...(options.approvalFetch ? { approvalFetch: options.approvalFetch } : {}),
     signal: options.serviceSignal,
     broker: {
       start: (start, lifecycle) => {
@@ -1396,8 +1406,11 @@ async function handler(
         cancelExecution: () => executionController.abort(),
         ...(options.negotiatedWriter ? { eventPersistence: "runtime-owned-v1" as const } : {}),
         output: options.missingOutput ? undefined : {
-          async write(chunk: { type: string; errorText?: string }) {
+          async write(chunk: { type: string; errorText?: string; messageMetadata?: unknown }) {
             outputChunks.push(chunk.type);
+            if (chunk.messageMetadata !== undefined) {
+              outputMessageMetadata.push(chunk.messageMetadata);
+            }
             if (typeof chunk.errorText === "string") outputErrorTexts.push(chunk.errorText);
             if (options.writeFailure) throw new Error("SSE output write failed");
           },
@@ -1439,6 +1452,7 @@ async function handler(
     outputPauses,
     outputFinishErrors,
     outputFinishMetadata,
+    outputMessageMetadata,
     executionErrors,
     releaseOutput: outputRelease.resolve,
     outputEntered: outputEntered.promise,
@@ -2079,6 +2093,47 @@ describe("managed broker handler", () => {
       usageCaptureStatus: "complete",
     }]);
   });
+  it("sends a signed URL for the agent's generated avatar in message metadata", async () => {
+    clearAgentAvatarUrlCache();
+    const avatarPath = "assets/agents/builder/avatar-0123456789abcdef01234567.svg";
+    const avatarUrl = `https://api.example.test/projects/demo-project/uploads/${
+      encodeURIComponent(avatarPath)
+    }`;
+    const requests: { url: string; authorization: string | null }[] = [];
+    const f = await handler("detached", {
+      finishWithUsage: true,
+      avatarUrl,
+      approvalApiBaseUrl: "https://api.example.test",
+      approvalFetch: ((url, init) => {
+        requests.push({
+          url: String(url),
+          authorization: new Headers(init?.headers).get("authorization"),
+        });
+        return Promise.resolve(
+          Response.json({ signed_url: "https://storage.example.test/avatar.svg?sig=1" }),
+        );
+      }) as typeof fetch,
+    });
+    assertEquals((await f.managed.handle(f.first.request)).status, 202);
+    f.fixture.release();
+    await f.managed.close();
+    clearAgentAvatarUrlCache();
+
+    assertEquals(requests.map((entry) => entry.authorization), ["Bearer api-token"]);
+    assertEquals(
+      requests[0]?.url.startsWith(
+        `https://api.example.test/projects/demo-project/uploads/${
+          encodeURIComponent(avatarPath)
+        }/url`,
+      ),
+      true,
+    );
+    assertEquals(
+      (f.outputMessageMetadata[0] as { agentAvatarUrl?: string } | undefined)?.agentAvatarUrl,
+      "https://storage.example.test/avatar.svg?sig=1",
+    );
+  });
+
   it("transfers detached ownership before 202 and prevents duplicate allocation", async () => {
     const f = await handler("detached");
     const duplicateRequest = f.first.request.clone();
