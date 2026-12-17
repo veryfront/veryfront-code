@@ -69,6 +69,10 @@ export const DEFAULT_INCLUDES = [
   "extensions/ext-sandbox-shell-tools/src/index.ts",
   "src/rendering/rsc",
   "src/utils/clsx.ts",
+  // Project tasks value-import `veryfront/task` (RetryableError) and are loaded
+  // as real modules at discovery. No CLI module imports it, so compile cannot
+  // discover it.
+  "src/task/index.ts",
   "dist/framework-src",
 ];
 
