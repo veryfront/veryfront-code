@@ -709,6 +709,8 @@ export function createGoogleEmbeddingRuntime(
               providerLabel,
               providerKind: "google",
               modelId,
+              // An embedding call is safe to repeat; a transient 503 should not fail the file.
+              retryRetryableFailures: true,
               init: createGoogleRequestInit({
                 apiKey: config.apiKey,
                 body: JSON.stringify({
