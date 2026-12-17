@@ -6,7 +6,10 @@ import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
-import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
+import {
+  getCurrentToolCallOccurrenceIdentity,
+  isResumedToolCallDispatch,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import {
   buildInputRequestLifecycleDataEvent,
@@ -231,21 +234,20 @@ export function createInputRequestApprovalGate(
       },
     );
   /**
-   * The request an earlier attempt at this call opened, in whatever state it is now (its response
-   * was lost, or it asked with another expiry, so the key no longer replays). Only a request about
-   * this exact call counts: an approval never carries over to other arguments.
+   * Every request on the run about this exact call: the same tool call id, tool, arguments and rules, open no
+   * longer than this call's expiry allows. `occurrence` narrows it to one occurrence of the call; null takes
+   * any, as only an explicit resume may. An approval never carries over to other arguments.
    */
-  const recover = async (
+  const matching = async (
     runRequests: string,
     toolCallId: string,
     request: { toolName: string; input: unknown },
     rules: ResponderRules,
     windowMs: number,
-    occurrence: string | undefined,
+    occurrence: string | undefined | null,
     signal?: AbortSignal,
   ) => {
-    let open: InputRequestResource | undefined;
-    let first: InputRequestResource | undefined;
+    const matches: InputRequestResource[] = [];
     const seen = new NativeSet<string>();
     let cursor: string | undefined;
     // The whole run is read: the list has no tool call filter, and an older request still counts.
@@ -257,7 +259,7 @@ export function createInputRequestApprovalGate(
       const items = listed.data ?? [];
       for (let index = 0; index < items.length; index++) {
         const item = items[index]!;
-        const matches = item.tool_call_id === toolCallId &&
+        const matchesCall = item.tool_call_id === toolCallId &&
           item.tool_call?.name === request.toolName &&
           canonicalJson(item.tool_call.arguments) === canonicalJson(request.input) &&
           // A request asked under another policy (a shorter step-up, say) never stands in for this one.
@@ -265,10 +267,8 @@ export function createInputRequestApprovalGate(
           // Nor does one that stayed open longer than this call's expiry allows.
           withinWindow(item, windowMs) &&
           // Nor one another occurrence of a reused provider call id opened.
-          item.metadata?.tool_call_occurrence === occurrence;
-        if (!matches) continue;
-        first ??= item;
-        if (item.status === "open") open ??= item;
+          (occurrence === null || item.metadata?.tool_call_occurrence === occurrence);
+        if (matchesCall) matches[matches.length] = item;
       }
       cursor = listed.page_info?.next ?? undefined;
       if (cursor && apply(setHas, seen, [cursor])) {
@@ -276,7 +276,71 @@ export function createInputRequestApprovalGate(
       }
       if (cursor) apply(setAdd, seen, [cursor]);
     } while (cursor);
-    return open ?? first;
+    return matches;
+  };
+  /**
+   * The request an earlier attempt at this call opened, in whatever state it is now (its response
+   * was lost, or it asked with another expiry, so the key no longer replays).
+   */
+  const recover = async (
+    runRequests: string,
+    toolCallId: string,
+    request: { toolName: string; input: unknown },
+    rules: ResponderRules,
+    windowMs: number,
+    occurrence: string | undefined,
+    signal?: AbortSignal,
+  ) => {
+    const matches = await matching(
+      runRequests,
+      toolCallId,
+      request,
+      rules,
+      windowMs,
+      occurrence,
+      signal,
+    );
+    let open: InputRequestResource | undefined;
+    for (let index = 0; index < matches.length; index++) {
+      if (matches[index]!.status === "open") {
+        open = matches[index];
+        break;
+      }
+    }
+    return open ?? matches[0];
+  };
+  /**
+   * On the runtime's explicit resume of a parked call, the one request an earlier runtime opened for this exact
+   * call, so its decision stands and nobody is asked twice. Its occurrence was the earlier runtime's, so it cannot
+   * be compared; everything else must match. No match, or more than one, adopts nothing and the call asks anew.
+   */
+  const adopt = async (
+    runRequests: string,
+    toolCallId: string,
+    request: { toolName: string; input: unknown },
+    rules: ResponderRules,
+    windowMs: number,
+    signal?: AbortSignal,
+  ): Promise<InputRequestResource | undefined> => {
+    try {
+      const matches = await matching(
+        runRequests,
+        toolCallId,
+        request,
+        rules,
+        windowMs,
+        null,
+        signal,
+      );
+      return matches.length === 1 ? matches[0] : undefined;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // Asking again is safe; running the call on a decision nobody could read is not.
+      agentLogger.warn("Could not read the resumed call's approval; asking again", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
   };
 
   return async (request, signal) => {
@@ -414,7 +478,12 @@ export function createInputRequestApprovalGate(
       if (!existing) throw failure(response, body);
       return existing;
     };
-    let created: InputRequestResource | undefined;
+    // Only the hosted call id names the parked call: an anchor the gate made up is new on every attempt.
+    let created: InputRequestResource | undefined =
+      request.toolCallId !== undefined && isResumedToolCallDispatch(request.toolCallId)
+        ? await adopt(runRequests, toolCallId, request, rules, windowMs, signal)
+        : undefined;
+    const adopted = created !== undefined;
     const createDeadline = expiresAt + EXPIRY_GRACE_MS;
     for (let attempt = 0; !created; attempt++) {
       try {
@@ -452,7 +521,8 @@ export function createInputRequestApprovalGate(
         });
       }
     }
-    await announce("created", created);
+    // An adopted request was announced when it was asked; the chat learns only its outcome now.
+    if (!adopted || created.status === "open") await announce("created", created);
     const id = encodeSegment(created.input_request_id);
     const expiry = created.expires_at ? dateParse(created.expires_at) : expiresAt;
     const deadline = expiry + EXPIRY_GRACE_MS;

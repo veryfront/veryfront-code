@@ -8,6 +8,7 @@ import {
 } from "./run-step-budget.ts";
 import {
   introduceToolCallOccurrence,
+  runWithResumedToolCallDispatch,
   runWithToolCallOccurrenceDispatch,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import {
@@ -6447,7 +6448,8 @@ export class AgentRuntime {
           }
           callbacks?.onToolCall?.(toolCall);
           const startTime = Date.now();
-          const result = await runWithToolCallOccurrenceDispatch(
+          // An explicit resume: an approval already decided for this call is adopted, not asked again.
+          const result = await runWithResumedToolCallDispatch(
             streamedCall,
             () =>
               traceConfiguredToolExecution({
