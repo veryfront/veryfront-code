@@ -1416,32 +1416,22 @@ export async function requestJson(options: RequestJsonOptions): Promise<unknown>
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_JSON_TIMEOUT_MS;
   const requestStartedAt = monotonicMilliseconds();
+  const remainingMs = () => timeoutMs - (monotonicMilliseconds() - requestStartedAt);
   for (let retryCount = 0;; retryCount++) {
-    const remainingMs = timeoutMs - (monotonicMilliseconds() - requestStartedAt);
     try {
-      return await requestJsonOnce({ ...options, timeoutMs: Math.max(1, remainingMs) });
+      return await requestJsonOnce({ ...options, timeoutMs: Math.max(1, remainingMs()) });
     } catch (failure) {
-      // Only a provider HTTP refusal it marked retryable is replayed: the
-      // provider answered before doing the work. A timeout is not, because the
-      // provider may have done (and billed) it.
-      if (
-        !(failure instanceof ProviderError) ||
-        !failure.retryable ||
-        failure.status < 400 ||
-        retryCount >= MAX_PROVIDER_JSON_RETRIES ||
-        options.init.signal?.aborted
-      ) {
-        throw failure;
-      }
-      const retryDelayMs = failure.retryAfterMs ??
-        DEFAULT_PROVIDER_STREAM_RETRY_DELAY_MS * 2 ** retryCount;
-      const leftMs = timeoutMs - (monotonicMilliseconds() - requestStartedAt);
-      // A wait that leaves no time for the replay reports the failure received.
-      if (retryDelayMs >= leftMs) throw failure;
+      const retryDelayMs = jsonRetryDelayMs(
+        failure,
+        retryCount,
+        options.init.signal,
+        remainingMs(),
+      );
+      if (retryDelayMs === undefined) throw failure;
       notifyProviderRequestRetry({
         providerLabel: options.providerLabel,
         ...(options.modelId === undefined ? {} : { modelId: options.modelId }),
-        reason: String(failure.status),
+        reason: String((failure as ProviderError).status),
         attempt: retryCount + 2,
         maxAttempts: MAX_PROVIDER_JSON_RETRIES + 1,
         delayMs: retryDelayMs,
@@ -1454,6 +1444,29 @@ export async function requestJson(options: RequestJsonOptions): Promise<unknown>
       }
     }
   }
+}
+
+/**
+ * The wait before replaying a failed JSON request, or undefined to report the
+ * failure. Only a provider HTTP refusal it marked retryable is replayed: the
+ * provider answered before doing the work. A timeout is not, because the
+ * provider may have done (and billed) it. A wait that leaves no time for the
+ * replay reports the failure received.
+ */
+function jsonRetryDelayMs(
+  failure: unknown,
+  retryCount: number,
+  signal: AbortSignal | null | undefined,
+  remainingMs: number,
+): number | undefined {
+  if (
+    !(failure instanceof ProviderError) || !failure.retryable || failure.status < 400 ||
+    retryCount >= MAX_PROVIDER_JSON_RETRIES || signal?.aborted
+  ) {
+    return undefined;
+  }
+  const delayMs = failure.retryAfterMs ?? DEFAULT_PROVIDER_STREAM_RETRY_DELAY_MS * 2 ** retryCount;
+  return delayMs < remainingMs ? delayMs : undefined;
 }
 
 interface RequestJsonOptions {
