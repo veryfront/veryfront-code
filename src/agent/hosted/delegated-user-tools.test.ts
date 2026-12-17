@@ -306,16 +306,16 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     }
   });
 
-  it("tells the model why a read failed without echoing the API body", async () => {
-    const cases: Array<[number, string]> = [
-      [401, "refused this read (401)"],
-      [403, "refused this read (403)"],
-      [404, "found nothing for this reference (404)"],
-      [429, "rate limit was reached (429)"],
-      [500, "request failed (500)"],
-      [302, "request failed (302)"],
+  it("tells the model why a read failed, with the API's own reason only for a refusal", async () => {
+    const cases: Array<[number, string, boolean]> = [
+      [401, "refused this read (401)", false],
+      [403, "refused this read (403)", true],
+      [404, "found nothing for this reference (404)", true],
+      [429, "rate limit was reached (429)", false],
+      [500, "request failed (500)", false],
+      [302, "request failed (302)", false],
     ];
-    for (const [status, message] of cases) {
+    for (const [status, message, echoed] of cases) {
       const { client } = delegatedApi((call) =>
         // A 401 is retried once after a renewal the API refuses here.
         call.url.pathname.endsWith("/renew")
@@ -333,7 +333,12 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
         Error,
         message,
       );
-      assertEquals(errorText(error).includes("internal detail"), false);
+      assertEquals(
+        errorText(error).includes('Veryfront said: "internal detail".'),
+        echoed,
+        message,
+      );
+      assertEquals(errorText(error).includes("elsewhere.example"), false);
     }
   });
 
@@ -1125,7 +1130,7 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     assertEquals(claimed, 0);
   });
 
-  it("explains a refused change to the model without echoing the API body", async () => {
+  it("explains a refused change to the model with the API's reason, never the rest of its body", async () => {
     const cases: Array<[Response, string]> = [
       [
         problem(403, "This route is not available to a delegated grant"),
@@ -1144,11 +1149,21 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
         "Veryfront refused the request because the agent may not send these fields (403). Nothing changed.",
       ],
       [
-        problem(403, "secret-detail-from-api"),
-        "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
+        problem(403, "Only an account owner can change schedules."),
+        'The Veryfront API refused this change (403). Veryfront said: "Only an account owner can change schedules." The person may not have permission for it. Nothing changed.',
       ],
-      [new Response("secret-detail-from-api", { status: 422 }), "rejected this change (422)"],
-      [new Response("secret-detail-from-api", { status: 500 }), "may or may not have been applied"],
+      [
+        problem(409, "The schedule is already active."),
+        'The Veryfront API rejected this change (409). Veryfront said: "The schedule is already active." Nothing changed.',
+      ],
+      [
+        new Response("secret-detail-from-api", { status: 422 }),
+        "The Veryfront API rejected this change (422). Check the input. Nothing changed.",
+      ],
+      [
+        new Response(JSON.stringify({ detail: "secret-detail-from-api" }), { status: 500 }),
+        "may or may not have been applied",
+      ],
     ];
     for (const [response, expected] of cases) {
       const { client } = grantedApi(
@@ -2628,6 +2643,105 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
     } finally {
       console.restore();
     }
+  });
+  it("passes the API's reason for a refused share to the model, without opening a card", async () => {
+    const { calls, client } = grantedApi(grantWith(ALL), (call) =>
+      isChange(call)
+        ? new Response(
+          JSON.stringify({
+            type: "https://api.veryfront.com/errors/state-conflict",
+            title: "State Conflict",
+            status: 409,
+            slug: "state-conflict",
+            detail: "Turn on Available in account for this agent and deploy it to share it.",
+            suggestion: "internal-suggestion-text",
+          }),
+          {
+            status: 409,
+            headers: {
+              "Content-Type": "application/problem+json",
+              "X-Request-Secret": "header-secret-value",
+            },
+          },
+        )
+        : Response.json({}, { status: 500 }));
+    const tools = createHostedDelegatedUserTools(client, fakeClock());
+    const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+    const message = (error as Error).message;
+    assertEquals(
+      message,
+      'The Veryfront API rejected this change (409). Veryfront said: "Turn on Available in account for this agent and deploy it to share it." (state-conflict). Nothing changed.',
+    );
+    assertEquals(message.includes("internal-suggestion-text"), false);
+    assertEquals(message.includes("header-secret-value"), false);
+    assertEquals(message.includes(TOKEN), false);
+    assertEquals(changes(calls).length, 1);
+    assertEquals(reads(calls).length, 0);
+  });
+
+  it("keeps a refused share's plain message when the answer is not JSON", async () => {
+    const { calls, client } = grantedApi(
+      grantWith(ALL),
+      (call) =>
+        isChange(call)
+          ? new Response("<html>upstream said secret-html-body</html>", {
+            status: 409,
+            headers: { "Content-Type": "text/html" },
+          })
+          : Response.json({}, { status: 500 }),
+    );
+    const tools = createHostedDelegatedUserTools(client, fakeClock());
+    const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+    assertEquals(
+      (error as Error).message,
+      "The Veryfront API rejected this change (409). Check the input. Nothing changed.",
+    );
+    assertEquals(changes(calls).length, 1);
+    assertEquals(reads(calls).length, 0);
+  });
+
+  it("still waits on the card for a 403 approval-required, whose detail the model never sees", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("pending"),
+      () =>
+        approvalStatus("executed", { http_status: 200, body: EXECUTED_BODIES.user_agent_share }),
+    ]);
+    const result = await execute(tools, "user_agent_share", SHARE_INPUT);
+    assertEquals((result as { status: string }).status, "executed");
+    assertEquals(
+      JSON.stringify(result).includes("This action needs the person's approval."),
+      false,
+    );
+    assertEquals(changes(calls).length, 1);
+    assertEquals(reads(calls).length, 2);
+
+    const denied = approvalApi([() => approvalStatus("denied")]);
+    const refusal = await execute(denied.tools, "user_agent_share", SHARE_INPUT);
+    assertEquals(JSON.stringify(refusal).includes("Veryfront said"), false);
+    assertEquals(changes(denied.calls).length, 1);
+  });
+
+  it("passes the API's reason to the model when an approved share is refused as it runs", async () => {
+    const { calls, tools } = approvalApi([
+      () =>
+        approvalStatus("failed", {
+          http_status: 409,
+          body: {
+            slug: "state-conflict",
+            detail: "Turn on Available in account for this agent and deploy it to share it.",
+          },
+        }),
+    ]);
+    const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+    const message = (error as Error).message;
+    assert(message.includes("refused it when it ran (409)"), message);
+    assert(
+      message.includes(
+        'Veryfront said: "Turn on Available in account for this agent and deploy it to share it." (state-conflict).',
+      ),
+      message,
+    );
+    assertEquals(changes(calls).length, 1);
   });
 });
 
