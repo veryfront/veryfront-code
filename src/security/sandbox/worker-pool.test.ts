@@ -2269,6 +2269,76 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(worker.terminateCalls, 1);
   });
 
+  it("retires idle runner processes, least recently used first, over the total budget", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({
+      runnerMemoryTotalBudgetBytes: 100 * mib,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const first = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const workerA = latestWorker(controlled.workers, "project-a");
+    workerA.complete("a-1");
+    await first;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = pool.execute("project-b", ["/var"], makeRequest("b-1", undefined, "/var/m.ts"));
+    const workerB = latestWorker(controlled.workers, "project-b");
+    workerB.complete("b-1");
+    await second;
+    const busy = pool.execute("project-c", ["/opt"], makeRequest("c-1", undefined, "/opt/m.ts"));
+    const workerC = latestWorker(controlled.workers, "project-c");
+
+    workerA.runnerMemoryBytes = 40 * mib;
+    workerB.runnerMemoryBytes = 40 * mib;
+    workerC.runnerMemoryBytes = 20 * mib;
+    // At the total is within it.
+    sampleMemory(pool);
+    assertEquals(workerA.terminateCalls + workerB.terminateCalls + workerC.terminateCalls, 0);
+
+    workerC.runnerMemoryBytes = 30 * mib;
+    sampleMemory(pool);
+    // One retirement is enough, and it is the runner used longest ago.
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    assertEquals(workerC.terminateCalls, 0);
+
+    workerC.complete("c-1");
+    assertEquals((await busy).type, "result");
+  });
+
+  it("never stops a busy runner process for the total budget", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({
+      runnerMemoryTotalBudgetBytes: 10 * mib,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerMemoryBytes = 50 * mib;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    worker.complete("a-1");
+    assertEquals((await busy).type, "result");
+  });
+
+  it("sets no total over runner processes unless one is configured", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    pool = controlled.pool;
+
+    const done = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.complete("a-1");
+    await done;
+    worker.runnerMemoryBytes = 400 * mib;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+  });
+
   it("stops a stalled stream with the pool budget before the worker's own timeout", async () => {
     const controlled = createControlledPool(
       { requestTimeoutMs: 40, requestWallTimeMs: 40 },
@@ -2709,6 +2779,27 @@ describe("Feature flag caching", () => {
       } finally {
         Deno.env.delete(name);
       }
+    }
+  });
+
+  it("reads the total runner memory budget from the host and refuses a bad value", async () => {
+    const name = "WORKER_RUNNER_MEMORY_TOTAL_BYTES";
+    try {
+      await __resetPoolForTests();
+      Deno.env.set(name, "2147483648");
+      const config = (getWorkerPool() as unknown as { config: WorkerPoolLimitConfig }).config;
+      assertEquals(config.runnerMemoryTotalBudgetBytes, 2147483648);
+
+      await __resetPoolForTests();
+      Deno.env.set(name, "2GiB");
+      assertThrows(
+        () => getWorkerPool(),
+        RangeError,
+        `${name} must be a non-negative safe integer`,
+      );
+    } finally {
+      Deno.env.delete(name);
+      await __resetPoolForTests();
     }
   });
 

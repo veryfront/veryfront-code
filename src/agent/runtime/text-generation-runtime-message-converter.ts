@@ -38,6 +38,7 @@ import { assertProviderReachableAttachment } from "./attachment-reachability.ts"
 import { createProviderToolResultOutput, isProviderChildToolResult } from "./message-adapter.ts";
 import { buildDataFileAnnotation } from "#veryfront/chat/types.ts";
 import { getTextFromParts, getToolArguments, type Message, type ToolCallPart } from "../types.ts";
+import { annotationNamesUpload, isOversizedAttachment } from "./oversized-attachments.ts";
 import {
   isProviderReplayDelivered,
   markProviderReplayDelivered,
@@ -288,6 +289,9 @@ function getUserFileParts(
   return flatMapPrivateArray(parts, (part) => {
     const type = getStringPartField(part, "type");
     if (type !== "file" && type !== "image") return [];
+    // Refused as too large on an earlier request: only its `<uploaded_files>`
+    // reference, which the attachment context below still carries, is sent.
+    if (isOversizedAttachment(part)) return [];
 
     const mediaType = getStringPartField(part, "mediaType");
     const url = getStringPartField(part, "url");
@@ -331,6 +335,34 @@ export interface TextGenerationRuntimeConversionOptions {
   requireInternetReachableAttachments?: boolean;
 }
 
+/**
+ * References for attachments refused as too large that the message's own
+ * `<uploaded_files>` annotation does not name. A message without an
+ * annotation gets every reference from `buildAttachmentContextFromParts`, so
+ * this is empty for it.
+ */
+function buildRefusedAttachmentContext(parts: Message["parts"], text: string): string {
+  if (!privateTextIncludes(text, "<uploaded_files>")) return "";
+  const refs = flatMapPrivateArray(parts, (part) => {
+    const type = getStringPartField(part, "type");
+    if ((type !== "file" && type !== "image") || !isOversizedAttachment(part)) return [];
+    const mediaType = getStringPartField(part, "mediaType");
+    const uploadId = getStringPartField(part, "uploadId") ?? getStringPartField(part, "upload_id");
+    if (!mediaType || annotationNamesUpload(text, uploadId)) return [];
+    const uploadPath = getStringPartField(part, "uploadPath");
+    const url = getStringPartField(part, "url");
+    return [{
+      __proto__: null,
+      name: getStringPartField(part, "filename") ?? (type === "image" ? "image" : "file"),
+      mediaType,
+      ...(uploadId ? { uploadId } : {}),
+      ...(uploadPath ? { path: uploadPath } : {}),
+      ...(url && !privateTextStartsWith(url, "data:") ? { url } : {}),
+    }];
+  });
+  return refs.length > 0 ? buildDataFileAnnotation(refs) : "";
+}
+
 function convertUserRuntimeMessage(
   msg: Message,
   requireInternetReachableAttachments: boolean,
@@ -338,12 +370,15 @@ function convertUserRuntimeMessage(
   const fileParts = getUserFileParts(msg.parts, requireInternetReachableAttachments);
   if (fileParts.length === 0) {
     const text = getUserTextWithAttachmentContext(msg.parts);
-    return { role: "user", content: text };
+    return {
+      role: "user",
+      content: text + buildRefusedAttachmentContext(msg.parts, getTextFromParts(msg.parts)),
+    };
   }
 
   const text = getTextFromParts(msg.parts);
   const attachmentContext = privateTextIncludes(text, "<uploaded_files>")
-    ? ""
+    ? buildRefusedAttachmentContext(msg.parts, text)
     : buildAttachmentContextFromParts(msg.parts);
   const content: Array<TextGenerationRuntimeTextPart | TextGenerationRuntimeFilePart> = [];
   if (text.length > 0) pushPrivateArray(content, { type: "text", text });

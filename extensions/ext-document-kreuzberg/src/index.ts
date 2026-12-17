@@ -19,6 +19,7 @@ import type {
 } from "veryfront/extensions/compat";
 import { loadKreuzberg } from "./kreuzberg.ts";
 import { extractionPlanForMimeType } from "./extraction-config.ts";
+import { unwrapPdfSoftLineBreaks } from "./pdf-line-unwrap.ts";
 import { isDeno } from "./runtime.ts";
 
 export const NATIVE_PROGRESS_IDLE_TIMEOUT_MS = 120_000;
@@ -444,10 +445,24 @@ export class KreuzbergDocumentExtractor implements DocumentExtractor {
     return extractWithNativeProcessDeno(buffer, mimeType, options, mode);
   }
 
+  /**
+   * Extracts a document's text. Every extraction path ends here, so PDF text
+   * from native Kreuzberg and from PDFium gets the same soft-wrap unwrap.
+   */
   async extractInWorker(
     buffer: ArrayBuffer,
     mimeType: string,
     options: DocumentExtractionOptions = {},
+  ): Promise<string> {
+    const content = await this.extractRawText(buffer, mimeType, options);
+    return isPdfMimeType(mimeType) ? unwrapPdfSoftLineBreaks(content) : content;
+  }
+
+  /** Runs the extraction path for this runtime and MIME type, without formatting. */
+  private async extractRawText(
+    buffer: ArrayBuffer,
+    mimeType: string,
+    options: DocumentExtractionOptions,
   ): Promise<string> {
     options.signal?.throwIfAborted();
     const isDenoRuntime = this.deps.isDenoRuntime ?? isDeno;

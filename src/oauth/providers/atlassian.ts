@@ -46,6 +46,7 @@ export const confluenceConfig: OAuthServiceConfig = {
     "search:confluence",
     "read:page:confluence",
     "write:page:confluence",
+    "write:comment:confluence",
     "offline_access",
   ],
 };

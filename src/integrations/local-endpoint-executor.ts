@@ -91,6 +91,7 @@ const URLSearchParamsConstructor = URLSearchParams;
 const urlOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
 const urlSearchParams = Object.getOwnPropertyDescriptor(URL.prototype, "searchParams")?.get;
 const urlSearchParamsAppend = URLSearchParams.prototype.append;
+const urlSearchParamsToString = URLSearchParams.prototype.toString;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(
   typedArrayPrototype,
@@ -676,6 +677,7 @@ function assembleBody(
     return resolved.present ? serializeJson(resolved.value) : undefined;
   }
   if (bodyFields.length === 0) return undefined;
+  if (endpoint.contentType === FORM_URLENCODED) return assembleFormBody(endpoint, bodyFields, args);
 
   const record = objectCreate(null) as Record<string, unknown>;
   for (let index = 0; index < bodyFields.length; index++) {
@@ -692,6 +694,34 @@ function assembleBody(
     }
   }
   return serializeJson(record);
+}
+
+const FORM_URLENCODED = "application/x-www-form-urlencoded";
+
+/** Serializes the declared body fields as a bounded URL-encoded form; each value must be a scalar. */
+function assembleFormBody(
+  endpoint: IntegrationEndpoint,
+  bodyFields: readonly string[],
+  args: Record<string, unknown>,
+): string {
+  const form = new URLSearchParamsConstructor();
+  let index = 0;
+  while (index < bodyFields.length) {
+    const name = bodyFields[index];
+    index++;
+    const field = name === undefined ? undefined : endpoint.body?.[name];
+    if (name === undefined || !field) continue;
+    const resolved = fieldValue(args, name, field);
+    if (resolved.present) apply(urlSearchParamsAppend, form, [name, scalarString(resolved.value)]);
+  }
+  // Percent-encoding can triple the supplied text, and catalog defaults add to
+  // it, so bound the encoded body itself. The encoding is ASCII, so its length
+  // is its byte length.
+  const encoded = apply(urlSearchParamsToString, form, []);
+  if (encoded.length > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+    requestInvalid("Local integration request body must be bounded");
+  }
+  return encoded;
 }
 
 function buildRequest(

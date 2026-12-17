@@ -48,6 +48,8 @@
  * Hard limits require a separate process or container with an enforced limit.
  * A worker that runs in a runner process is measured directly instead: the
  * runner reports its resident memory, which is compared with the same budget.
+ * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
+ * runners are retired, least recently used first.
  *
  * @module security/sandbox/worker-pool
  */
@@ -119,6 +121,7 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "requestWallTimeMs",
   "workerMemoryBudgetBytes",
   "memorySampleIntervalMs",
+  "runnerMemoryTotalBudgetBytes",
 ]);
 const MIB = 1024 * 1024;
 
@@ -160,6 +163,12 @@ export interface WorkerPoolLimitConfig {
   workerMemoryBudgetBytes: number;
   /** Interval between process memory samples (default: 250). */
   memorySampleIntervalMs: number;
+  /**
+   * Memory all runner processes together may report before the pool retires
+   * idle runners, least recently used first; 0 sets no total (default: 0).
+   * `workerMemoryBudgetBytes` still bounds each runner on its own.
+   */
+  runnerMemoryTotalBudgetBytes: number;
 }
 
 /** The per-project limits reported by {@link WorkerPool.getLimits}. */
@@ -183,6 +192,7 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   queueTimeoutMs: 10_000,
   workerMemoryBudgetBytes: 512 * MIB,
   memorySampleIntervalMs: 250,
+  runnerMemoryTotalBudgetBytes: 0,
 });
 
 /** Why the pool refused or stopped a request. */
@@ -799,6 +809,13 @@ export class WorkerPool {
           DEFAULT_WORKER_POOL_LIMITS.memorySampleIntervalMs,
         ),
         MAX_TIMER_DELAY_MS,
+      ),
+      runnerMemoryTotalBudgetBytes: requireNonNegativePoolInteger(
+        "runnerMemoryTotalBudgetBytes",
+        valueOrDefault(
+          input.runnerMemoryTotalBudgetBytes,
+          DEFAULT_WORKER_POOL_LIMITS.runnerMemoryTotalBudgetBytes,
+        ),
       ),
       maxPoolSize,
       idleTimeoutMs: requireNonNegativePoolInteger(
@@ -1476,6 +1493,7 @@ export class WorkerPool {
    * unmeasured runner would have no budget at all.
    */
   private enforceRunnerMemoryBudgets(): void {
+    const measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }> = [];
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
       let bytes: number | undefined;
@@ -1485,7 +1503,11 @@ export class WorkerPool {
         logger.debug("Runner memory statistics unavailable for worker guard", { error });
         bytes = Number.POSITIVE_INFINITY;
       }
-      if (bytes === undefined || bytes <= this.config.workerMemoryBudgetBytes) continue;
+      if (bytes === undefined) continue;
+      if (bytes <= this.config.workerMemoryBudgetBytes) {
+        measured.push({ projectId, entry, bytes });
+        continue;
+      }
       this.breachWorker(
         projectId,
         entry,
@@ -1496,6 +1518,47 @@ export class WorkerPool {
           } MiB memory budget; the worker was replaced`,
         ),
       );
+    }
+    this.enforceRunnerMemoryTotal(measured);
+  }
+
+  /**
+   * Each runner may be within its own budget while all of them together are
+   * more than the host has. Past the configured total, idle runners are
+   * retired, least recently used first, until the rest fit. A busy runner is
+   * never stopped for the total: its own budget is the limit on it.
+   */
+  private enforceRunnerMemoryTotal(
+    measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }>,
+  ): void {
+    const budget = this.config.runnerMemoryTotalBudgetBytes;
+    if (budget === 0) return;
+    let total = 0;
+    for (const { bytes } of measured) total += bytes;
+    if (total <= budget) return;
+
+    const idle = measured
+      .filter(({ projectId, entry }) =>
+        this.pool.get(projectId) === entry && !entry.retirementRequested && !this.isBusy(entry)
+      )
+      .sort((a, b) => a.entry.lastAccessedAt - b.entry.lastAccessedAt);
+    let retired = 0;
+    for (const { projectId, entry, bytes } of idle) {
+      if (total <= budget) break;
+      this.requestRetirement(projectId, entry, "runner_memory_total");
+      total -= bytes;
+      retired++;
+    }
+    const detail = {
+      retired,
+      runners: measured.length,
+      budgetMiB: Math.round(budget / MIB),
+      remainingMiB: Math.round(total / MIB),
+    };
+    if (total > budget) {
+      logger.warn("Runner processes exceed their total memory budget with none idle", detail);
+    } else {
+      logger.debug("Retired idle runners over the total memory budget", detail);
     }
   }
 
@@ -2532,6 +2595,8 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
   ];
+  const runnerTotal = getHostNonNegativeInteger("WORKER_RUNNER_MEMORY_TOTAL_BYTES");
+  if (runnerTotal !== undefined) limits.runnerMemoryTotalBudgetBytes = runnerTotal;
   for (const [option, key, maximum] of positive) {
     if (getHostEnv(key) === undefined) continue;
     limits[option] = getHostEnvInteger(key, 0, maximum);
