@@ -1096,7 +1096,9 @@ export async function ingestResolvedSources(
             readRemoteFile: deps.readRemoteKnowledgeFile,
           })
           : { remotePath: derivedRemotePath };
-        const claim = createOnly && !claimed.expected
+        // A document found at the path after an absent lookup was published by a
+        // concurrent run of this source; the first write must not overwrite it.
+        const claim = createOnly
           ? { remotePath: claimed.remotePath, expected: { absent: true as const } }
           : claimed;
         remotePath = claim.remotePath;

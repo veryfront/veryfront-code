@@ -2879,6 +2879,41 @@ describe("ingestResolvedSources", () => {
     }
   });
 
+  it("keeps a first publication create-only when the source appears after its lookup", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-late-owner-" });
+    const writes: unknown[] = [];
+    try {
+      const localPath = join(tempDir, "guide.md");
+      await Deno.writeTextFile(localPath, "# Guide\n\nContent.");
+      const result = await ingestResolvedSources(
+        [createUploadSource("uploads/guide.md", localPath)],
+        createKnowledgeCommandArgs(),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir: join(tempDir, "out"),
+          runParser: runKnowledgeParser,
+          findRemoteKnowledgeSource: async () => undefined,
+          // Another run of this source published between the lookup and this read.
+          readRemoteKnowledgeFile: async (path) =>
+            path === "knowledge/guide.md"
+              ? { content: "---\nresource: uploads/guide.md\n---\n", versionId: "winner" }
+              : undefined,
+          indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+          uploadKnowledgeFile: async (path, _local, _metadata, _kind, expected) => {
+            writes.push({ path, expected });
+            throw Object.assign(new Error("Already created"), { status: 409 });
+          },
+        },
+      );
+      assertEquals(result.ingested, []);
+      assertEquals(result.failed.length, 1);
+      assertEquals(writes, [{ path: "knowledge/guide.md", expected: { absent: true } }]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true }).catch(() => undefined);
+    }
+  });
+
   it("admits one first publication when the same source arrives with different titles", async () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-source-claim-" });
     const writes: string[] = [];
