@@ -184,6 +184,10 @@ it("compiled CLI embeds the permissionless parser entry", () => {
   );
 });
 
+it("compiled CLI embeds the veryfront/task entry project tasks import", () => {
+  assertEquals(DEFAULT_INCLUDES.includes("src/task/index.ts"), true);
+});
+
 it("compiled CLI embeds the auto-loaded Sentry reporter", () => {
   assertEquals(
     DEFAULT_INCLUDES.includes(

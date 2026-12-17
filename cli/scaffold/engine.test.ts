@@ -12,6 +12,7 @@ import {
   scaffoldAuthFiles,
   scaffoldProjectFile,
   testBuildSecureScaffoldWriterCommand,
+  testRunWriterProcessWithoutDenoCommand,
 } from "./engine.ts";
 
 async function withTempProject(fn: (projectDir: string) => Promise<void>): Promise<void> {
@@ -73,6 +74,30 @@ describe("scaffold engine", () => {
       "/workspace/npm/esm/cli/main.js",
       "__veryfront_internal_scaffold_writer",
     ]);
+  });
+
+  it("spawns the secure writer without Deno.Command, as the npm build must", async () => {
+    const echo = {
+      command: Deno.execPath(),
+      args: [
+        "eval",
+        "const text = await new Response(Deno.stdin.readable).text(); console.log(text.toUpperCase());",
+      ],
+    };
+    const output = await testRunWriterProcessWithoutDenoCommand(
+      echo,
+      Deno.cwd(),
+      new TextEncoder().encode("scaffold request"),
+    );
+    assertEquals(output.success, true);
+    assertEquals(new TextDecoder().decode(output.stdout).trim(), "SCAFFOLD REQUEST");
+
+    const failed = await testRunWriterProcessWithoutDenoCommand(
+      { command: Deno.execPath(), args: ["eval", "Deno.exit(3)"] },
+      Deno.cwd(),
+      new Uint8Array(),
+    );
+    assertEquals(failed.success, false);
   });
 
   it("plans app-router route files", () => {
