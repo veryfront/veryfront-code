@@ -111,10 +111,14 @@ function withinWindow(item: InputRequestResource, windowMs: number): boolean {
 const nativeFetch = fetch;
 const encodeSegment = encodeURIComponent;
 const responseText = Response.prototype.text;
-const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")!.get!;
+const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get as (
+  this: Response,
+) => Headers;
 const headersGet = Headers.prototype.get;
 const mathFloor = Math.floor;
 const mathCeil = Math.ceil;
+const mathMin = Math.min;
+const mathMax = Math.max;
 const apply = Reflect.apply;
 const isArray = Array.isArray;
 const objectKeys = Object.keys;
@@ -212,10 +216,10 @@ export function createInputRequestApprovalGate(
    * Longest wait a status check may ask the API to hold it, in whole seconds: under the request timeout,
    * so a held answer is never cut off, and 0 when the timeout leaves no room.
    */
-  const heldPollSeconds = (() => {
-    const room = mathFloor((requestTimeoutMs - HELD_POLL_MARGIN_MS) / 1000);
-    return room < 1 ? 0 : room < HELD_POLL_SECONDS ? room : HELD_POLL_SECONDS;
-  })();
+  const heldPollSeconds = mathMax(
+    0,
+    mathMin(HELD_POLL_SECONDS, mathFloor((requestTimeoutMs - HELD_POLL_MARGIN_MS) / 1000)),
+  );
   /**
    * The request's latest state, or undefined when this poll failed in a way a later one may not. `held` says the
    * API honoured `Prefer: wait`, so the check already waited and the next one need not sleep first. An API that
@@ -579,7 +583,7 @@ export function createInputRequestApprovalGate(
         }
         // A held check asks for no longer than the request has left, so the wait still ends on time.
         const left = mathCeil((deadline - dateNow()) / 1000);
-        const waitSeconds = left <= 0 ? 0 : left < heldPollSeconds ? left : heldPollSeconds;
+        const waitSeconds = mathMax(0, mathMin(heldPollSeconds, left));
         const polled = await poll(`/input-requests/${id}`, signal, waitSeconds);
         held = polled.held;
         const latest = polled.latest;
