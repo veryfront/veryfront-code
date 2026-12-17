@@ -93,6 +93,34 @@ describe("unwrapPdfSoftLineBreaks", () => {
     assertEquals(unwrapPdfSoftLineBreaks(input), input);
   });
 
+  it("keeps plain-text table rows that start with lowercase text", () => {
+    const input = [
+      "Servers negotiate TLS 1.3 for every connection and",
+      "reject older protocol versions before any data is sent.",
+      "Protocol Version",
+      "http 1.1",
+      "https 1.3",
+    ].join("\n");
+    assertEquals(
+      unwrapPdfSoftLineBreaks(input),
+      [
+        "Servers negotiate TLS 1.3 for every connection and reject older protocol versions before any data is sent.",
+        "Protocol Version",
+        "http 1.1",
+        "https 1.3",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps long roman-numeral list markers on their own lines", () => {
+    const input = [
+      "xvii. Seventeenth requirement of the long numbered list",
+      "xviii. Eighteenth requirement of the long numbered list",
+      "xix. Nineteenth requirement of the long numbered list",
+    ].join("\n");
+    assertEquals(unwrapPdfSoftLineBreaks(input), input);
+  });
+
   it("collapses only the spaces around a joined line break", () => {
     assertEquals(unwrapPdfSoftLineBreaks("one two  \n\t three"), "one two three");
   });
