@@ -18,14 +18,15 @@
  */
 
 import { cpuUsage } from "node:process";
-import { encodeRunnerFrame, readRunnerFrames } from "./runner-frame-codec.ts";
+import {
+  encodeRunnerFrame,
+  readRunnerFrames,
+  RUNNER_USAGE_REPORT_INTERVAL_MS,
+} from "./runner-frame-codec.ts";
 
 /** Exit codes the host reports when a runner ends on its own. */
 const EXIT_PROTOCOL = 64;
 const EXIT_WORKER_FAILED = 70;
-
-/** How often the runner tells the host its memory and CPU time. */
-const MEMORY_REPORT_INTERVAL_MS = 1_000;
 
 /** Longest start-up token the runner reads from stdin. */
 const MAX_TOKEN_BYTES = 256;
@@ -90,7 +91,7 @@ async function main(): Promise<void> {
     send([Deno.memoryUsage().rss, cpu.user + cpu.system]);
   };
   reportUsage();
-  setInterval(reportUsage, MEMORY_REPORT_INTERVAL_MS);
+  setInterval(reportUsage, RUNNER_USAGE_REPORT_INTERVAL_MS);
 
   const workerOptions = {
     type: "module",

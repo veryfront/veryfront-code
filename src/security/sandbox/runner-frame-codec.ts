@@ -15,6 +15,9 @@
 /** Largest frame payload either end accepts (64 MiB). */
 export const MAX_RUNNER_FRAME_BYTES = 64 * 1024 * 1024;
 
+/** How often a runner reports its memory and CPU time to the host. */
+export const RUNNER_USAGE_REPORT_INTERVAL_MS = 1_000;
+
 /** Deepest value nesting either end accepts. */
 export const MAX_RUNNER_FRAME_DEPTH = 128;
 

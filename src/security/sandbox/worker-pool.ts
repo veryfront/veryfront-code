@@ -73,6 +73,7 @@ import {
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { ProjectWorker, type ProjectWorkerOptions } from "./project-worker.ts";
+import { RUNNER_USAGE_REPORT_INTERVAL_MS } from "./runner-frame-codec.ts";
 import {
   isInternalEgressOverrideEnabled,
   WORKER_INTERNAL_EGRESS_OVERRIDE_ENV,
@@ -127,6 +128,12 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "runnerCpuWindowMs",
 ]);
 const MIB = 1024 * 1024;
+/**
+ * Shortest window a runner's CPU time is counted over. A runner reports once
+ * per interval, so the reading at a window's edge may hold up to one interval
+ * of the neighbouring window's work; five intervals keep that share small.
+ */
+export const MIN_RUNNER_CPU_WINDOW_MS = 5 * RUNNER_USAGE_REPORT_INTERVAL_MS;
 
 /**
  * Per-project fairness and runaway limits. Kept beside the pool because they
@@ -178,7 +185,11 @@ export interface WorkerPoolLimitConfig {
    * no CPU budget (default: 0).
    */
   runnerCpuBudgetMs: number;
-  /** Length of the window `runnerCpuBudgetMs` is counted over (default: 10_000). */
+  /**
+   * Length of the window `runnerCpuBudgetMs` is counted over (default:
+   * 10_000, at least 5_000). A runner reports once a second, so a reading may
+   * count up to a second of the window before.
+   */
   runnerCpuWindowMs: number;
 }
 
@@ -585,6 +596,16 @@ function requireNonNegativePoolInteger(
   return value;
 }
 
+function requireRunnerCpuWindow(value: unknown): number {
+  const window = requirePositivePoolInteger("runnerCpuWindowMs", value, MAX_TIMER_DELAY_MS);
+  if (window < MIN_RUNNER_CPU_WINDOW_MS) {
+    throw new TypeError(
+      `Worker pool runnerCpuWindowMs must be at least ${MIN_RUNNER_CPU_WINDOW_MS}`,
+    );
+  }
+  return window;
+}
+
 function valueOrDefault<T>(value: T | undefined, fallback: T): T {
   return value === undefined ? fallback : value;
 }
@@ -840,10 +861,8 @@ export class WorkerPool {
         "runnerCpuBudgetMs",
         valueOrDefault(input.runnerCpuBudgetMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuBudgetMs),
       ),
-      runnerCpuWindowMs: requirePositivePoolInteger(
-        "runnerCpuWindowMs",
+      runnerCpuWindowMs: requireRunnerCpuWindow(
         valueOrDefault(input.runnerCpuWindowMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuWindowMs),
-        MAX_TIMER_DELAY_MS,
       ),
       maxPoolSize,
       idleTimeoutMs: requireNonNegativePoolInteger(

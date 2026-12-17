@@ -2331,24 +2331,41 @@ testSuite("WorkerPool - per-project limits", () => {
   it("counts runner CPU time per window, not since the runner started", async () => {
     const controlled = createControlledPool({
       runnerCpuBudgetMs: 100,
-      runnerCpuWindowMs: 10,
+      runnerCpuWindowMs: 5_000,
       memorySampleIntervalMs: 60_000,
     });
     pool = controlled.pool;
 
     const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
     const worker = latestWorker(controlled.workers, "project-a");
+    const entries = (pool as unknown as {
+      pool: Map<string, { cpuWindowStartedAt: number | null }>;
+    }).pool;
     worker.runnerCpuMs = 0;
     sampleMemory(pool);
     for (const cpuMs of [80, 160, 240]) {
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      // The window that was open has run its length.
+      for (const entry of entries.values()) {
+        if (entry.cpuWindowStartedAt !== null) entry.cpuWindowStartedAt -= 5_000;
+      }
       worker.runnerCpuMs = cpuMs;
       sampleMemory(pool);
     }
     assertEquals(worker.terminateCalls, 0);
 
-    worker.complete("a-1");
-    assertEquals((await busy).type, "result");
+    // Within one window the same total is over the budget.
+    worker.runnerCpuMs = 240 + 101;
+    sampleMemory(pool);
+    assertEquals((await limitRejection(busy)).reason, "cpu_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("refuses a CPU window too short for the runner's reports to measure", () => {
+    assertThrows(
+      () => new WorkerPool({ runnerCpuBudgetMs: 100, runnerCpuWindowMs: 4_999 }),
+      TypeError,
+      "runnerCpuWindowMs must be at least 5000",
+    );
   });
 
   it("sets no CPU budget on runner processes unless one is configured", async () => {
