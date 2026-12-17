@@ -766,27 +766,39 @@ async function runWriterProcess(
     const output = await child.output();
     return { success: output.success, stdout: output.stdout };
   }
+  return await runWriterWithChildProcess(writerCommand, cwd, input);
+}
+
+function concatChunks(chunks: Uint8Array[]): Uint8Array {
+  const joined = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return joined;
+}
+
+async function runWriterWithChildProcess(
+  writerCommand: SecureWriterCommand,
+  cwd: string,
+  input: Uint8Array,
+): Promise<WriterProcessOutput> {
   const { spawn } = await import("node:child_process");
-  return await new Promise<WriterProcessOutput>((resolve, reject) => {
-    const child = spawn(writerCommand.command, writerCommand.args, {
-      cwd,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    const chunks: Uint8Array[] = [];
-    child.stdout.on("data", (chunk: Uint8Array) => chunks.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code: number | null) => {
-      const stdout = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-      let offset = 0;
-      for (const chunk of chunks) {
-        stdout.set(chunk, offset);
-        offset += chunk.length;
-      }
-      resolve({ success: code === 0, stdout });
-    });
-    child.stdin.on("error", reject);
-    child.stdin.end(input);
+  const child = spawn(writerCommand.command, writerCommand.args, {
+    cwd,
+    stdio: ["pipe", "pipe", "ignore"],
   });
+  const chunks: Uint8Array[] = [];
+  child.stdout.on("data", (chunk: Uint8Array) => chunks.push(chunk));
+  const exitCode = new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.stdin.on("error", reject);
+    child.on("close", resolve);
+  });
+  child.stdin.end(input);
+  const code = await exitCode;
+  return { success: code === 0, stdout: concatChunks(chunks) };
 }
 
 async function runSecureScaffoldWriter(request: SecureWriterRequest): Promise<SecureWriterResult> {
