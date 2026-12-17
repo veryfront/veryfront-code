@@ -1057,8 +1057,15 @@ async function discardSocksAddress(connection: Deno.Conn, addressType: number): 
 async function connectUnixProxy(
   path: string,
   connect: WorkerEgressTcpConnect,
+  signal?: AbortSignal,
 ): Promise<Deno.TcpConn> {
+  // A Unix connect takes no signal, so cancellation is checked on both sides of it.
+  signal?.throwIfAborted();
   const connection = await (connect as unknown as UnixConnect)({ transport: "unix", path });
+  if (signal?.aborted) {
+    safeClose(connection);
+    throw signal.reason;
+  }
   const noop = () => {};
   ObjectDefineProperty(connection, "setNoDelay", { value: noop, configurable: true });
   ObjectDefineProperty(connection, "setKeepAlive", { value: noop, configurable: true });
@@ -1079,7 +1086,7 @@ async function connectThroughWorkerEgressProxy(
       transport: "tcp",
       signal,
     })
-    : await connectUnixProxy(proxy.path, connect);
+    : await connectUnixProxy(proxy.path, connect, signal);
   const abortConnection = () => safeClose(connection);
   signal?.addEventListener("abort", abortConnection, { once: true });
   try {
