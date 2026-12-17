@@ -48,9 +48,9 @@ function alphaComposite(foreground: RgbColor, background: RgbColor, alpha: numbe
 }
 
 const TEMPLATE_LIGHT_INPUT = { red: 255, green: 255, blue: 255 };
-const TEMPLATE_LIGHT_FOREGROUND = { red: 1, green: 1, blue: 1 };
-const TEMPLATE_DARK_INPUT = { red: 51, green: 51, blue: 51 };
-const TEMPLATE_DARK_FOREGROUND = { red: 240, green: 239, blue: 233 };
+const TEMPLATE_LIGHT_FOREGROUND = { red: 40, green: 40, blue: 40 };
+const TEMPLATE_DARK_INPUT = { red: 24, green: 24, blue: 24 };
+const TEMPLATE_DARK_FOREGROUND = { red: 255, green: 255, blue: 255 };
 
 function splitByColorMode(): { light: string; dark: string } {
   const css = generateTokenCSS();
@@ -97,15 +97,71 @@ describe("design-tokens dual scope", () => {
     assertStringIncludes(css, '[data-theme="dark"][data-vf-ui]:not([data-vf-theme])');
   });
 
+  it("uses Studio's colour values (styles/styles.css), matched by meaning", () => {
+    const { light, dark } = splitByColorMode();
+    // Framework name → Studio name: --secondary is Studio's white --surface,
+    // --accent its tan --secondary / --raised, --tertiary its --raised-oncard,
+    // --outline-border its --border.
+    const studioLight = {
+      "--foreground": "#282828",
+      "--status-neutral": "#ADADAA",
+      "--status-info": "#00A3F4",
+      "--status-success": "#6FB57C",
+      "--status-warning": "#F5BA67",
+      "--status-error": "#E06E7B",
+      "--alert-info-bg": "var(--accent)",
+      "--edge": "oklch(from var(--foreground) l c h / 0.1)",
+      "--edge-medium": "oklch(from var(--foreground) l c h / 0.14)",
+      "--primary-foreground": "#FFFFFF",
+    };
+    const studioDark = {
+      "--background": "#242424",
+      "--foreground": "#FFFFFF",
+      "--primary": "#E8E6DB",
+      "--secondary": "#282828",
+      "--tertiary": "#333333",
+      "--accent": "#333333",
+      "--outline-border": "#434343",
+      "--status-error": "#FF8A92",
+      "--destructive": "var(--status-error)",
+      "--edge": "oklch(from var(--foreground) l c h / 0.08)",
+      "--alert-info-bg": "#333333",
+      "--alert-error-bg": "color-mix(in srgb,var(--alert-error-border) 16%,var(--secondary))",
+      "--code-bg": "#181818",
+      "--input-bg": "var(--code-bg)",
+      "--primary-foreground": "#434343",
+      "--dialog": "var(--secondary)",
+      "--drawer": "var(--secondary)",
+    };
+    for (const [name, value] of Object.entries(studioLight)) {
+      assertStringIncludes(light, `${name}:${value};`, `light ${name} is Studio's ${value}`);
+    }
+    for (const [name, value] of Object.entries(studioDark)) {
+      assertStringIncludes(dark, `${name}:${value};`, `dark ${name} is Studio's ${value}`);
+    }
+  });
+
+  it("keeps the destructive fill dark in both modes, so its white label stays legible", () => {
+    const { light, dark } = splitByColorMode();
+    // Studio: --destructive turns soft red text in dark mode; the filled action
+    // uses --destructive-solid, which stays #D40C1A for the white label.
+    assertStringIncludes(light, "--destructive-solid:#D40C1A;");
+    assertStringIncludes(dark, "--destructive-solid:#D40C1A;");
+    assertStringIncludes(dark, "--destructive:var(--status-error);");
+  });
+
   it("keeps light alert fills and provides dark-mode alert surfaces", () => {
     const { light, dark } = splitByColorMode();
 
+    // Studio: the info alert is the tan in both modes; the others mix their
+    // border colour into the dark surface.
+    assertStringIncludes(light, "--alert-info-bg:var(--accent)");
+    assertStringIncludes(dark, "--alert-info-bg:#333333");
     for (
       const [variant, hex] of Object.entries({
         warning: "#F1E3CD",
         error: "#ECD3D1",
         success: "#D4E2D2",
-        info: "#E6E6E0",
       })
     ) {
       assertStringIncludes(
@@ -119,7 +175,7 @@ describe("design-tokens dual scope", () => {
       );
       assertStringIncludes(
         dark,
-        `--alert-${variant}-bg:color-mix(in oklch,var(--status-${variant}) 18%,var(--background))`,
+        `--alert-${variant}-bg:color-mix(in srgb,var(--alert-${variant}-border) 16%,var(--secondary))`,
         `the color-mix ${variant} alert fill belongs to the dark rules`,
       );
     }
@@ -198,14 +254,11 @@ describe("design-tokens dual scope", () => {
         `--alert-${variant}-border:${hex}`,
         `the hex ${variant} alert border belongs to the light rule`,
       );
-      assert(
-        !light.includes(`--alert-${variant}-border:color-mix`),
-        `the light rule must not carry the dark-mode ${variant} alert border`,
-      );
+      // Studio keeps the same border colours in dark mode.
       assertStringIncludes(
         dark,
-        `--alert-${variant}-border:color-mix(in oklch,var(--status-${variant}) 40%,var(--background))`,
-        `the color-mix ${variant} alert border belongs to the dark rules`,
+        `--alert-${variant}-border:${hex}`,
+        `the ${variant} alert border keeps Studio's colour in the dark rules`,
       );
     }
   });

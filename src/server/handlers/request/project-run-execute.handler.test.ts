@@ -12017,10 +12017,14 @@ describe("project run inference credential header", () => {
       "start404",
       "start409",
       "end500",
+      "end520retried",
+      "endNetworkRetried",
+      "end520exhausted",
       "disabled",
     ] as const
   ) {
-    const fails = outcome === "failure" || outcome === "end500";
+    const fails = outcome === "failure" || outcome === "end500" || outcome === "end520exhausted";
+    const finishKeys: (string | null)[] = [];
     it(`persists actual task lifecycle for ${outcome}`, async () => {
       const runId = `run_task_durable_lifecycle_${outcome}`;
       const canonicalRunId = "11111111-1111-4111-8111-111111111111";
@@ -12111,8 +12115,20 @@ describe("project run inference credential header", () => {
             ) {
               return Promise.resolve(new Response(null, { status: Number(outcome.slice(5)) }));
             }
+            if (finish) finishKeys.push(new Headers(init?.headers).get("idempotency-key"));
             if (finish && outcome === "end500") {
               return Promise.resolve(new Response(null, { status: 500 }));
+            }
+            if (
+              finish && (outcome === "end520exhausted" ||
+                (outcome === "end520retried" && finishKeys.length === 1))
+            ) {
+              events.length -= batch.events.length; // a refused batch was not recorded
+              return Promise.resolve(new Response(null, { status: 520 }));
+            }
+            if (finish && outcome === "endNetworkRetried" && finishKeys.length === 1) {
+              events.length -= batch.events.length;
+              return Promise.reject(new TypeError("fetch failed"));
             }
             return Promise.resolve(Response.json({
               run_id: canonicalRunId,
@@ -12123,7 +12139,10 @@ describe("project run inference credential header", () => {
       );
       assertExists(result.response);
       const responseBody = await result.response.json();
-      assertEquals(responseBody.success, outcome === "success");
+      assertEquals(
+        responseBody.success,
+        outcome === "success" || outcome === "end520retried" || outcome === "endNetworkRetried",
+      );
       if (
         outcome === "disabled" || outcome === "start401" || outcome === "start404" ||
         outcome === "start409"
@@ -12138,7 +12157,22 @@ describe("project run inference credential header", () => {
         // Mandatory evidence failure takes precedence over the business error it could not persist.
         assertStringIncludes(responseBody.error, "Project run observation append failed (500)");
         assertEquals(String(responseBody.error).includes("Failed after 2 lines"), false);
+        assertEquals(finishKeys.length, 1); // not a transient status: never retried
         return;
+      }
+      if (outcome === "end520exhausted") {
+        assertEquals(entered, true);
+        // Bounded retries of a transient origin error, then the same failure as before.
+        assertStringIncludes(responseBody.error, "Project run observation append failed (520)");
+        assertEquals(finishKeys.length, 3);
+        assertEquals(new Set(finishKeys).size, 1);
+        return;
+      }
+      if (outcome === "end520retried" || outcome === "endNetworkRetried") {
+        // The retry reuses the same Idempotency-Key, so the API records the batch once.
+        assertEquals(finishKeys.length, 2);
+        assertExists(finishKeys[0]);
+        assertEquals(finishKeys[0], finishKeys[1]);
       }
       const steps = events.filter((event) =>
         event.type === "STEP_STARTED" || event.type === "STEP_FINISHED"
@@ -12169,8 +12203,10 @@ describe("project run inference credential header", () => {
     const recorded = new Map<string, string>();
     const requests: { key: string; body: string }[] = [];
     let executions = 0;
+    let dispatches = 0;
     const originalNow = Date.now;
     const dispatch = async (attemptId: string, elapsedMs: number) => {
+      dispatches++;
       const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
         ...taskBody,
         runId,
@@ -12217,7 +12253,8 @@ describe("project run inference credential header", () => {
             return Response.json({ error: "Idempotency conflict" }, { status: 409 });
           }
           if (existing === undefined) recorded.set(key, body);
-          if (requests.length === 1) throw new Error("Accepted entry receipt was lost");
+          // Every bounded retry of the first dispatch loses its receipt too.
+          if (dispatches === 1) throw new Error("Accepted entry receipt was lost");
           return Response.json({
             run_id: canonicalRunId,
             latest_event_id: recorded.size,
@@ -12227,6 +12264,8 @@ describe("project run inference credential header", () => {
           const randomnessBefore = crypto.randomUUID();
           assertEquals((await dispatch("45454545-4545-4545-8545-454545454545", 0)).success, false);
           assertEquals(executions, 0);
+          assertEquals(requests.length, 3);
+          assertEquals(requests[2], requests[0]);
           const randomnessAfter = crypto.randomUUID();
           assertEquals(randomnessBefore === randomnessAfter, false);
           assertEquals(
@@ -12234,15 +12273,15 @@ describe("project run inference credential header", () => {
             true,
           );
           assertEquals(executions, 1);
-          assertEquals(requests[1], requests[0]);
+          assertEquals(requests[3], requests[0]);
           assertEquals(recorded.size, 1);
           assertEquals(
             (await dispatch("56565656-5656-4656-8656-565656565656", 2_000)).success,
             true,
           );
           assertEquals(executions, 2);
-          assertEquals(requests[2]?.key === requests[0]?.key, false);
-          assertEquals(requests[2]?.body === requests[0]?.body, false);
+          assertEquals(requests[4]?.key === requests[0]?.key, false);
+          assertEquals(requests[4]?.body === requests[0]?.body, false);
           assertEquals(recorded.size, 2);
         }),
     );
@@ -12255,8 +12294,11 @@ describe("project run inference credential header", () => {
     const recorded = new Map<string, string>();
     const requests: { key: string; body: string }[] = [];
     let executions = 0;
+    let dispatches = 0;
+    let lostKey: string | undefined;
     const originalNow = Date.now;
     const dispatch = async (attemptId: string, elapsedMs: number) => {
+      dispatches++;
       const signed = await signedRequest(`/api/control-plane/runs/${runId}/execute`, {
         ...taskBody,
         runId,
@@ -12312,7 +12354,11 @@ describe("project run inference credential header", () => {
             return Response.json({ error: "Idempotency conflict" }, { status: 409 });
           }
           if (existing === undefined) recorded.set(key, body);
-          if (requests.length === 2) throw new Error("Accepted model receipt was lost");
+          if (requests.length === 2) lostKey = key;
+          // Every bounded retry of the first dispatch loses the model receipt too.
+          if (dispatches === 1 && key === lostKey) {
+            throw new Error("Accepted model receipt was lost");
+          }
           const payload = JSON.parse(body);
           const model = payload.events.find((event: { type: string }) =>
             event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED"
@@ -12343,9 +12389,10 @@ describe("project run inference credential header", () => {
             true,
           );
           assertEquals(executions, 2);
-          assertEquals(requests[2], requests[0]);
-          assertEquals(requests[3]?.body === requests[1]?.body, false);
-          assertEquals(requests[3]?.key === requests[1]?.key, false);
+          assertEquals(requests[3], requests[1]);
+          assertEquals(requests[4], requests[0]);
+          assertEquals(requests[5]?.body === requests[1]?.body, false);
+          assertEquals(requests[5]?.key === requests[1]?.key, false);
           assertEquals(recorded.size, 3);
           for (const request of requests) assertEquals(request.key.length <= 128, true);
         }),
@@ -13810,9 +13857,10 @@ describe("project run inference credential header", () => {
     const payload = await result.response.json();
     assertEquals(payload.success, false);
     assertStringIncludes(payload.error, "delayed observation append unavailable");
-    assertEquals(runtimeAppendCalls, 1);
+    // A network error is retried a bounded number of times, then fails closed.
+    assertEquals(runtimeAppendCalls, 3);
     await delay(75);
-    assertEquals(runtimeAppendCalls, 1);
+    assertEquals(runtimeAppendCalls, 3);
   });
 
   it("flushes queued runtime observations when task execution throws", async () => {
@@ -13932,7 +13980,7 @@ describe("project run inference credential header", () => {
     const payload = await result.response.json();
     assertEquals(payload.success, false);
     assertStringIncludes(payload.error, "queued observation append unavailable");
-    assertEquals(runtimeAppendCalls, 1);
+    assertEquals(runtimeAppendCalls, 3); // bounded retries of the network error
   });
 
   it("keeps model-call capture receipts private when project code patches Map methods", async () => {
@@ -15466,7 +15514,13 @@ describe("project run inference credential header", () => {
       } else {
         assertStringIncludes(payload.error, "Project run observation sink is disabled");
       }
-      if (failure !== "pre-append") assertEquals(appendCalls, 2);
+      if (failure !== "pre-append") {
+        // A transport error is retried a bounded number of times; a bad receipt is not.
+        assertEquals(
+          appendCalls,
+          failure === "transport" || failure === "schema-transport" ? 4 : 2,
+        );
+      }
     });
   }
 
@@ -21522,8 +21576,9 @@ describe("knowledge ingest progress persistence", () => {
         assertExists(result.response);
         const payload = await result.response.json();
         assertEquals(payload.success, keepsResult, JSON.stringify(payload));
-        // A rejected progress write is not retried for the rest of the run.
-        assertEquals(progressAttempts, 1);
+        // A rejected progress write is not retried for the rest of the run; a network error
+        // gets only the append's own bounded retries.
+        assertEquals(progressAttempts, rejection === "network" ? 3 : 1);
         if (keepsResult) {
           // Success also proves the mandatory lane survived: a disabled lane fails the run.
           assertEquals(payload.result, { kind: "knowledge_ingest" });

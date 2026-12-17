@@ -59,6 +59,11 @@ describe("getWorkingStatus", () => {
     );
   });
 
+  it("stays quiet while a call waits on the user's approval", () => {
+    const waiting = { ...searching, state: "approval-requested" } as unknown as ChatToolPart;
+    assertEquals(getWorkingStatus([question, answer([waiting])]), null);
+  });
+
   it("restarts its 15 seconds whenever a step starts or changes", () => {
     const running = getWorkingStatus([question, answer([searching])]);
     const done = getWorkingStatus([

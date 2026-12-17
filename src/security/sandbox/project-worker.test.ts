@@ -349,6 +349,7 @@ testSuite("ProjectWorker", () => {
         },
         httpBroker: { url: "http://127.0.0.1:1/fetch", token: "test" },
         netAllowlist: ["127.0.0.1:1"],
+        socketPaths: [],
       },
       close() {
         closeCalls++;

@@ -72,10 +72,14 @@ describe("combined tool calls", () => {
       assert(toggle, "the combined row is a button");
       assertEquals(toggle.textContent, "Searched knowledge, read file · 2");
       assertEquals(toggle.getAttribute("aria-expanded"), "false");
+      assertEquals(toggle.querySelector("div, p"), null, "the row's line is phrasing content");
       assertEquals(host.textContent?.includes("knowledge/source"), false);
 
       flushSync(() => (toggle as unknown as { click: () => void }).click());
       assertEquals(toggle.getAttribute("aria-expanded"), "true");
+      const regionId = toggle.getAttribute("aria-controls");
+      assert(regionId, "the open row points at the calls it shows");
+      assert(host.querySelector(`[id="${regionId}"]`), "the controlled region exists");
       assertStringIncludes(host.textContent ?? "", "Searched knowledge");
       assertStringIncludes(host.textContent ?? "", "Read file");
       assertEquals(host.textContent?.includes("knowledge/source"), false);

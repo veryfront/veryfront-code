@@ -269,12 +269,30 @@ export interface WorkerEgressSocksProxyConfig {
   port: number;
   username: string;
   password: string;
+  /** Socket file the proxy listens on instead of `hostname:port`. */
+  path?: string;
 }
 
 export interface WorkerEgressHttpBrokerConfig {
   url: string;
   token: string;
+  /** Socket file the broker listens on; `url` then names no reachable host. */
+  path?: string;
 }
+
+/** Where the host's egress broker listens for its worker. */
+export type WorkerEgressBrokerTransport = "tcp" | "unix";
+
+/**
+ * Host in the broker URL when the broker listens on a socket file. Deno asks
+ * for net permission on the URL's host even though the request never leaves
+ * the socket; `.invalid` never resolves.
+ */
+const UNIX_BROKER_HOST = "egress-broker.invalid";
+
+// The relay and the handshake use only what TCP and Unix connections share.
+type UnixListen = (options: { transport: "unix"; path: string }) => Deno.TcpListener;
+type UnixConnect = (options: { transport: "unix"; path: string }) => Promise<Deno.TcpConn>;
 
 export interface WorkerEgressGuardOptions {
   allowInternalEgress?: boolean;
@@ -306,6 +324,9 @@ export interface PinnedEgressRuntime {
   startTls: WorkerEgressStartTls;
   createHttpClient: WorkerEgressCreateHttpClient;
   readEnv: WorkerEgressReadEnv;
+  /** The same native connect and listen, typed for socket files. */
+  connectUnix: UnixConnect;
+  listenUnix: UnixListen;
 }
 
 const guardInstalled = Symbol.for("veryfront.workerEgressGuardInstalled");
@@ -642,6 +663,10 @@ function getPinnedEgressRuntime(
   const createHttpClient = override?.createHttpClient ??
     deno?.createHttpClient?.bind(deno) as WorkerEgressCreateHttpClient | undefined;
 
+  const connectUnix = override?.connectUnix ??
+    deno?.connect?.bind(deno) as UnixConnect | undefined;
+  const listenUnix = override?.listenUnix ?? deno?.listen?.bind(deno) as UnixListen | undefined;
+
   const envGet = deno?.env?.get?.bind(deno.env);
   const readEnv = override?.readEnv ?? ((key: string) => {
     try {
@@ -653,12 +678,12 @@ function getPinnedEgressRuntime(
     }
   });
 
-  if (!connect || !listen || !startTls || !createHttpClient) {
+  if (!connect || !listen || !startTls || !createHttpClient || !connectUnix || !listenUnix) {
     throw new WorkerEgressBlockedError(
       "Worker network egress blocked: a DNS-pinned transport is unavailable",
     );
   }
-  return { connect, listen, startTls, createHttpClient, readEnv };
+  return { connect, listen, startTls, createHttpClient, readEnv, connectUnix, listenUnix };
 }
 
 const NO_PROXY_ENV_KEYS = ["NO_PROXY", "no_proxy"] as const;
@@ -1032,19 +1057,43 @@ async function discardSocksAddress(connection: Deno.Conn, addressType: number): 
   }
 }
 
+/**
+ * Open the proxy's socket file. Callers were written for TCP, so the two TCP
+ * tuning methods exist and do nothing.
+ */
+async function connectUnixProxy(
+  path: string,
+  connect: UnixConnect,
+  signal?: AbortSignal,
+): Promise<Deno.TcpConn> {
+  // A Unix connect takes no signal, so cancellation is checked on both sides of it.
+  signal?.throwIfAborted();
+  const connection = await connect({ transport: "unix", path });
+  if (signal?.aborted) {
+    safeClose(connection);
+    throw signal.reason;
+  }
+  const noop = () => {};
+  ObjectDefineProperty(connection, "setNoDelay", { value: noop, configurable: true });
+  ObjectDefineProperty(connection, "setKeepAlive", { value: noop, configurable: true });
+  return connection;
+}
+
 async function connectThroughWorkerEgressProxy(
   hostname: string,
   port: number,
   proxy: WorkerEgressSocksProxyConfig,
-  connect: WorkerEgressTcpConnect,
+  runtime: PinnedEgressRuntime,
   signal?: AbortSignal,
 ): Promise<Deno.TcpConn> {
-  const connection = await connect({
-    hostname: proxy.hostname,
-    port: proxy.port,
-    transport: "tcp",
-    signal,
-  });
+  const connection = proxy.path === undefined
+    ? await runtime.connect({
+      hostname: proxy.hostname,
+      port: proxy.port,
+      transport: "tcp",
+      signal,
+    })
+    : await connectUnixProxy(proxy.path, runtime.connectUnix, signal);
   const abortConnection = () => safeClose(connection);
   signal?.addEventListener("abort", abortConnection, { once: true });
   try {
@@ -1274,20 +1323,29 @@ export interface WorkerEgressSocksProxy {
 export function startWorkerEgressSocksProxy(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
+  socketPath?: string,
 ): WorkerEgressSocksProxy {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
-  const listener = runtime.listen({ hostname: "127.0.0.1", port: 0 });
-  const address = listener.addr;
-  if (address.transport !== "tcp") {
-    safeClose(listener);
-    throw new Error("Worker egress proxy requires a TCP listener");
+  let listener: Deno.TcpListener;
+  let port = 0;
+  if (socketPath === undefined) {
+    listener = runtime.listen({ hostname: "127.0.0.1", port: 0 });
+    const address = listener.addr;
+    if (address.transport !== "tcp") {
+      safeClose(listener);
+      throw new Error("Worker egress proxy requires a TCP listener");
+    }
+    port = address.port;
+  } else {
+    listener = runtime.listenUnix({ transport: "unix", path: socketPath });
   }
 
   const config: WorkerEgressSocksProxyConfig = {
     hostname: "127.0.0.1",
-    port: address.port,
+    port,
     username: `vf-${randomCredential()}`,
     password: randomCredential(),
+    ...(socketPath === undefined ? {} : { path: socketPath }),
   };
   const encoder = new TextEncoder();
   const username = encoder.encode(config.username);
@@ -1450,11 +1508,26 @@ function createSocksHttpClient(
   });
 }
 
+let unixBrokerClientCache: { path: string; client: Deno.HttpClient } | undefined;
+
+/** One HTTP client per broker socket file; a worker has one broker. */
+function unixBrokerClient(
+  path: string,
+  createHttpClient: WorkerEgressCreateHttpClient,
+): Deno.HttpClient {
+  if (unixBrokerClientCache?.path !== path) {
+    const options = { proxy: { transport: "unix", path } } as Deno.CreateHttpClientOptions;
+    unixBrokerClientCache = { path, client: createHttpClient(options) };
+  }
+  return unixBrokerClientCache.client;
+}
+
 async function fetchThroughHttpBroker(
   fetchImpl: WorkerEgressFetch,
   broker: WorkerEgressHttpBrokerConfig,
   targetUrl: string,
   init: RequestInit,
+  createHttpClient: WorkerEgressCreateHttpClient,
 ): Promise<Response> {
   // Everything up to the send below runs in this turn, so one check covers the
   // copy, the header edits and the native call that see the broker token.
@@ -1468,7 +1541,7 @@ async function fetchThroughHttpBroker(
   const brokerInit = createNativeRequestInit(init, {
     headers,
     redirect: "manual",
-    client: undefined,
+    client: broker.path === undefined ? undefined : unixBrokerClient(broker.path, createHttpClient),
   });
   // Indexed, not destructured: see the per-hop send in guardedEgressFetch.
   const brokerArguments = nativeFetchArguments(broker.url, brokerInit);
@@ -1689,7 +1762,13 @@ export async function guardedEgressFetch(
     });
 
     if (options.httpBroker && isNetworkRequest) {
-      response = await fetchThroughHttpBroker(doFetch, options.httpBroker, url, requestInit);
+      response = await fetchThroughHttpBroker(
+        doFetch,
+        options.httpBroker,
+        url,
+        requestInit,
+        getRuntime().createHttpClient,
+      );
     } else {
       if (hostname && isNetworkRequest) {
         if (options.socksProxy) {
@@ -1869,6 +1948,8 @@ export interface WorkerEgressBrokerConfig {
   socksProxy: WorkerEgressSocksProxyConfig;
   httpBroker: WorkerEgressHttpBrokerConfig;
   netAllowlist: string[];
+  /** Socket files the worker must be able to read and write; empty for TCP. */
+  socketPaths: string[];
 }
 
 export interface WorkerEgressBroker {
@@ -1973,6 +2054,7 @@ function brokerErrorResponse(message: string, status: number): Response {
 export function startWorkerEgressBroker(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
+  transport: WorkerEgressBrokerTransport = "tcp",
 ): WorkerEgressBroker {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const deno = getDenoRuntime();
@@ -1980,7 +2062,48 @@ export function startWorkerEgressBroker(
     throw new Error("Worker egress broker requires the Deno HTTP server");
   }
 
-  const socks = startWorkerEgressSocksProxy(options, runtime);
+  // Socket files live in a directory only this process's user can enter. It
+  // is removed once both listeners have stopped.
+  const socketDirectory = transport === "unix"
+    ? deno.makeTempDirSync({ prefix: "vf-egress-" })
+    : undefined;
+  const removeSocketDirectory = () => {
+    if (socketDirectory === undefined) return;
+    try {
+      deno.removeSync(socketDirectory, { recursive: true });
+    } catch {
+      // Already gone.
+    }
+  };
+  const httpSocketPath = socketDirectory === undefined ? undefined : `${socketDirectory}/http.sock`;
+  const socksSocketPath = socketDirectory === undefined
+    ? undefined
+    : `${socketDirectory}/socks.sock`;
+
+  // The broker's own fetches leave through `socks` on loopback, because
+  // Deno's HTTP client reaches a SOCKS proxy only over TCP. A worker on socket
+  // files gets a second listener and never learns the loopback credentials.
+  let socks: WorkerEgressSocksProxy;
+  let workerSocks: WorkerEgressSocksProxy;
+  try {
+    socks = startWorkerEgressSocksProxy(options, runtime);
+    try {
+      workerSocks = socksSocketPath === undefined
+        ? socks
+        : startWorkerEgressSocksProxy(options, runtime, socksSocketPath);
+    } catch (error) {
+      socks.close();
+      throw error;
+    }
+  } catch (error) {
+    removeSocketDirectory();
+    throw error;
+  }
+  const closeSocks = () => {
+    socks.close();
+    workerSocks.close();
+  };
+  const socksClosed = Promise.all([socks.closed, workerSocks.closed]);
   const token = randomCredential();
   const tokenBytes = new TextEncoder().encode(token);
   const controller = new AbortController();
@@ -2111,39 +2234,45 @@ export function startWorkerEgressBroker(
     return runAdmittedRequest(request, lease);
   };
 
-  let server: Deno.HttpServer<Deno.NetAddr>;
+  let server: Deno.HttpServer<Deno.NetAddr> | Deno.HttpServer<Deno.UnixAddr>;
+  let httpBroker: WorkerEgressHttpBrokerConfig;
+  let netAllowlist: string[];
   try {
-    server = deno.serve(
-      {
-        hostname: "127.0.0.1",
-        port: 0,
-        signal: controller.signal,
-        onListen() {},
-      },
-      handler,
-    );
+    if (httpSocketPath === undefined || socksSocketPath === undefined) {
+      const tcpServer = deno.serve(
+        { hostname: "127.0.0.1", port: 0, signal: controller.signal, onListen() {} },
+        handler,
+      );
+      server = tcpServer;
+      httpBroker = { url: `http://127.0.0.1:${tcpServer.addr.port}/fetch`, token };
+      netAllowlist = [
+        `${socks.config.hostname}:${socks.config.port}`,
+        `127.0.0.1:${tcpServer.addr.port}`,
+      ];
+    } else {
+      server = deno.serve(
+        { path: httpSocketPath, signal: controller.signal, onListen() {} },
+        handler,
+      );
+      httpBroker = { url: `http://${UNIX_BROKER_HOST}/fetch`, token, path: httpSocketPath };
+      netAllowlist = [
+        `unix:${socksSocketPath}`,
+        `unix:${httpSocketPath}`,
+        `${UNIX_BROKER_HOST}:80`,
+      ];
+    }
   } catch (error) {
-    socks.close();
+    closeSocks();
+    void socksClosed.then(removeSocketDirectory, removeSocketDirectory);
     throw error;
   }
-  const address = server.addr;
-  if (address.transport !== "tcp") {
-    controller.abort();
-    socks.close();
-    throw new Error("Worker egress broker requires a TCP HTTP listener");
-  }
-
-  const httpBroker: WorkerEgressHttpBrokerConfig = {
-    url: `http://127.0.0.1:${address.port}/fetch`,
-    token,
-  };
   const close = () => {
     if (!open) return;
     open = false;
     const reason = new Error("Worker egress broker closed");
     controller.abort(reason);
     for (const request of activeRequests) request.abort(reason);
-    socks.close();
+    closeSocks();
   };
   const serverFinished = server.finished;
   const closed = (async () => {
@@ -2157,17 +2286,18 @@ export function startWorkerEgressBroker(
     }
     close();
     await Promise.all([...activeRequests].map((request) => request.completion));
-    await socks.closed;
+    await socksClosed;
+    removeSocketDirectory();
     if (serverFailed) throw serverError;
   })();
   return {
     config: {
-      socksProxy: socks.config,
+      socksProxy: workerSocks.config,
       httpBroker,
-      netAllowlist: [
-        `${socks.config.hostname}:${socks.config.port}`,
-        `127.0.0.1:${address.port}`,
-      ],
+      netAllowlist,
+      socketPaths: httpSocketPath === undefined || socksSocketPath === undefined
+        ? []
+        : [httpSocketPath, socksSocketPath],
     },
     close,
     closed,
@@ -2186,7 +2316,7 @@ export async function guardedWorkerConnect(
       hostname,
       connectOptions.port,
       options.socksProxy,
-      runtime.connect,
+      runtime,
       connectOptions.signal,
     );
   }
@@ -2212,6 +2342,13 @@ export async function guardedWorkerConnectTls(
     );
   }
 
+  if (options.socksProxy?.path !== undefined) {
+    // Deno upgrades only a TCP connection to TLS, and this proxy is a socket file.
+    throw new WorkerEgressBlockedError(
+      "Worker network egress blocked: raw TLS connections are unavailable in this runner",
+    );
+  }
+
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const hostname = connectOptions.hostname ?? "127.0.0.1";
   let connection: Deno.TcpConn;
@@ -2220,7 +2357,7 @@ export async function guardedWorkerConnectTls(
       hostname,
       connectOptions.port,
       options.socksProxy,
-      runtime.connect,
+      runtime,
     );
   } else {
     const addresses = await resolveWorkerHostEgressAddresses(hostname, options);

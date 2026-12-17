@@ -82,9 +82,12 @@ npx veryfront@latest push
 ```
 
 Push creates or links the Cloud project, uploads the current source, and prints
-the preview URL. It stores project identity in ignored
+the preview URL. It stores this machine's link in ignored
 `.veryfront/project.json` and the source digest in
-`.veryfront/push-receipt.json`. It does not write `veryfront.json`.
+`.veryfront/push-receipt.json`. It also writes `projectSlug` and `apiUrl` to
+`veryfront.json`. Commit `veryfront.json` so teammates reuse the project after
+cloning. Push keeps the file's other fields, including a legacy `apiToken`, and
+only warns about it: remove any `apiToken` before you commit.
 
 Push preserves remote-only files by default. Preview an exact mirror before
 removing them:
@@ -139,12 +142,12 @@ Project references use this precedence:
 
 1. `VERYFRONT_PROJECT_SLUG` or environment configuration.
 2. `veryfront.config.ts`.
-3. Legacy `veryfront.json`.
+3. `veryfront.json`.
 4. Tenant or project ID environment references.
 5. The ignored `.veryfront/project.json` link.
 
-Keep `.veryfront/project.json` ignored unless the project intentionally uses
-committed configuration.
+Commit `veryfront.json` once it holds no `apiToken`. Keep
+`.veryfront/project.json` ignored: it is this machine's link.
 
 ## Check environment access
 

@@ -54,8 +54,9 @@ export interface WorkingStatusState {
 }
 
 /**
- * Read the working status off the transcript. `null` while words stream: the
- * answer or the thinking block is the status then.
+ * Read the working status off the transcript. `null` while words stream (the
+ * answer or the thinking block is the status then) and while a call waits on
+ * the user's approval.
  */
 export function getWorkingStatus(messages: readonly ChatMessage[]): WorkingStatusState | null {
   const last = messages[messages.length - 1];
@@ -67,5 +68,8 @@ export function getWorkingStatus(messages: readonly ChatMessage[]): WorkingStatu
   const turnId = turn?.id ?? `after-${last?.id ?? "none"}`;
   if (!lastPart) return { phase: "waiting", key: `${turnId}-waiting` };
   const state = "state" in lastPart ? String(lastPart.state) : "";
+  // A call paused on the user's approval says "… needs approval" and holds
+  // still: nothing works until they answer.
+  if (state === "approval-requested") return null;
   return { phase: "quiet", key: `${turnId}-${parts.length}-${state}` };
 }

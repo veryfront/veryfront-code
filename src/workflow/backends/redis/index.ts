@@ -58,6 +58,7 @@ import {
 import { requireWorkflowSourceIntegrationPolicy } from "../../source-integration-policy.ts";
 import {
   DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS,
+  MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES,
   MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES,
   MAX_WORKFLOW_PENDING_APPROVAL_ENTRIES,
 } from "../../limits.ts";
@@ -1376,11 +1377,29 @@ function waitForObservationPoll(signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Atomically append and retain only the newest bounded list entries. */
+/**
+ * Drop the oldest list entries until the rest fit in maxBytes. The newest entry
+ * is always kept, even when it alone is larger, because resume reads it.
+ */
+const TRIM_LIST_TO_NEWEST_BYTES_LUA = `local function trimListToNewestBytes(key, maxBytes)
+  local entries = redis.call('lrange', key, 0, -1)
+  local total = 0
+  for i = #entries, 1, -1 do
+    total = total + #entries[i]
+    if total > maxBytes and i < #entries then
+      redis.call('ltrim', key, i, -1)
+      return
+    end
+  end
+end`;
+
+/** Atomically append and retain only the newest list entries within the entry and byte bounds. */
 const APPEND_RETAINED_LIST_SCRIPT = `-- retained-list-append
 ${ADVANCE_RUN_RETENTION_REVISION_LUA}
+${TRIM_LIST_TO_NEWEST_BYTES_LUA}
 redis.call('rpush', KEYS[1], ARGV[1])
 redis.call('ltrim', KEYS[1], -tonumber(ARGV[2]), -1)
+trimListToNewestBytes(KEYS[1], tonumber(ARGV[4]))
 advanceRunRetentionRevision(KEYS[2], KEYS[3], KEYS[4], ARGV[3])
 return redis.call('llen', KEYS[1])`;
 
@@ -1406,6 +1425,7 @@ return 1`;
 /** Atomically verify canonical run ownership before appending auxiliary run state. */
 const APPEND_IF_STATUS_AND_WORKER_SCRIPT = `-- conditional-owned-append
 ${ADVANCE_RUN_RETENTION_REVISION_LUA}
+${TRIM_LIST_TO_NEWEST_BYTES_LUA}
 local status = redis.call('hget', KEYS[1], 'status')
 local expectedCount = tonumber(ARGV[1])
 local allowed = false
@@ -1422,6 +1442,8 @@ local storageKey = ARGV[expectedCount + 3]
 redis.call('rpush', storageKey, ARGV[expectedCount + 4])
 local maxEntries = tonumber(ARGV[expectedCount + 5])
 if maxEntries then redis.call('ltrim', storageKey, -maxEntries, -1) end
+local maxBytes = tonumber(ARGV[expectedCount + 7])
+if maxBytes then trimListToNewestBytes(storageKey, maxBytes) end
 advanceRunRetentionRevision(KEYS[2], KEYS[3], KEYS[4], ARGV[expectedCount + 6])
 return 1`;
 
@@ -2243,6 +2265,7 @@ export class RedisBackend implements WorkflowBackend {
     storageKey: string,
     value: string,
     maxEntries?: number,
+    maxBytes?: number,
   ): Promise<boolean> {
     const client = await this.ensureClient();
     const result = await client.eval(
@@ -2261,6 +2284,7 @@ export class RedisBackend implements WorkflowBackend {
         value,
         maxEntries === undefined ? "" : String(maxEntries),
         storageRunId,
+        maxBytes === undefined ? "" : String(maxBytes),
       ],
     );
     return Number(result) === 1;
@@ -3422,6 +3446,7 @@ export class RedisBackend implements WorkflowBackend {
         this.serializeCheckpoint(runId, checkpoint),
         String(MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES),
         runId,
+        String(MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES),
       ],
     );
   }
@@ -3458,6 +3483,7 @@ export class RedisBackend implements WorkflowBackend {
       this.checkpointsKey(storageRunId),
       serializedCheckpoint,
       MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES,
+      MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES,
     );
   }
 
