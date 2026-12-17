@@ -832,6 +832,21 @@ export async function collectKnowledgeSources(
 
 const MAX_PATH_CLAIM_ATTEMPTS = 3;
 
+/**
+ * The path a source's write is claimed from. A new canonical source is named
+ * after its file, not its parsed title, so concurrent runs of one source contend
+ * for the same create-only path.
+ */
+async function claimRemotePathFor(
+  createOnly: boolean,
+  rootPath: string,
+  source: KnowledgeSource,
+  derivedRemotePath: string,
+): Promise<string> {
+  if (!createOnly) return derivedRemotePath;
+  return `${rootPath}/${await commandHelpers.buildKnowledgeFileSlug(source)}.md`;
+}
+
 function isConflict(error: unknown): boolean {
   return !!error && typeof error === "object" && "status" in error && error.status === 409;
 }
@@ -1059,14 +1074,15 @@ export async function ingestResolvedSources(
       const legacySource = sourceReference;
       const findSource = claimsPath && canonicalRoot ? deps.findRemoteKnowledgeSource : undefined;
       const currentSource = await findSource?.({ rootPath, resource, legacySource, sourceKey });
-      // A new canonical source is named after its file; the source key in its
-      // metadata, not the path, records ownership. Its first write stays create-only,
-      // and the name does not depend on the parsed title, so concurrent runs of one
-      // source contend for the same path.
+      // A new canonical source's ownership is the source key in its metadata, not
+      // its path, and its first write stays create-only.
       const createOnly = findSource !== undefined && !currentSource;
-      const claimRemotePath = createOnly
-        ? `${rootPath}/${await commandHelpers.buildKnowledgeFileSlug(source)}.md`
-        : derivedRemotePath;
+      const claimRemotePath = await claimRemotePathFor(
+        createOnly,
+        rootPath,
+        source,
+        derivedRemotePath,
+      );
       if (
         currentSource &&
         (normalizeKnowledgeInputPath(currentSource.path) !== currentSource.path ||
