@@ -156,6 +156,74 @@ describe("an attachment the provider refused as too large", () => {
     assertEquals(isOversizedAttachment(shared), false);
   });
 
+  it("never records an inline data URL that also carries an upload id", () => {
+    const inlineUploaded = {
+      ...INLINE_IMAGE,
+      uploadId: "upload-inline-1",
+      upload_id: "upload-inline-1",
+    };
+    const runtimeMessages = convertProviderMessagesToAgentRuntimeMessages(
+      userTurn(inlineUploaded as typeof INLINE_IMAGE),
+    );
+    recordOversizedAttachmentsOnRefusal(tooLarge(), runtimeMessages);
+    assertEquals(isOversizedAttachment(inlineUploaded), false);
+    // Recorded once under its upload id, the inline copy still keeps its bytes.
+    recordOversizedAttachments([{ role: "user", parts: [UPLOADED_PDF] }]);
+    assertEquals(
+      isOversizedAttachment({ ...UPLOADED_PDF, url: "data:application/pdf;base64,JVBERi0=" }),
+      false,
+    );
+    const after = convertProviderMessagesToAgentRuntimeMessages(
+      userTurn(inlineUploaded as typeof INLINE_IMAGE),
+    );
+    assertEquals(partTypes(after).includes("image"), true);
+  });
+
+  it("adds the refused file's reference beside an annotation that names only other files", () => {
+    const csvAnnotation =
+      '<uploaded_files>\n<file name="data.csv" upload_id="upload-data-csv" type="text/csv" />\n</uploaded_files>';
+    const turn = [{
+      role: "user",
+      content: [
+        { type: "text", text: `Compare these\n\n${csvAnnotation}` },
+        UPLOADED_PDF,
+      ],
+    } as ProviderModelMessage];
+    recordOversizedAttachments([{ role: "user", parts: [UPLOADED_PDF] }]);
+
+    const runtimeMessages = convertProviderMessagesToAgentRuntimeMessages(turn);
+    assertEquals(partTypes(runtimeMessages).includes("file"), false);
+    assertEquals(runtimeText(runtimeMessages).includes('upload_id="upload-report-1"'), true);
+
+    const [replayed] = convertAgentRuntimeMessagesToProviderMessages([{
+      role: "user",
+      parts: [{ type: "text", text: `Compare these\n\n${csvAnnotation}` }, UPLOADED_PDF],
+    }]);
+    assertEquals(String(replayed!.content).includes('upload_id="upload-report-1"'), true);
+
+    const requested = JSON.stringify(convertToTextGenerationRuntimeRequestMessages(
+      [{
+        id: "user-1",
+        role: "user",
+        parts: [{ type: "text", text: `Compare these\n\n${csvAnnotation}` }, UPLOADED_PDF],
+      }] as unknown as Message[],
+      { requireInternetReachableAttachments: false },
+    ));
+    assertEquals(requested.includes('"type":"file"'), false);
+    assertEquals(requested.includes('upload_id=\\"upload-report-1\\"'), true);
+  });
+
+  it("does not repeat a reference the annotation already names", () => {
+    const pdfAnnotation =
+      '<uploaded_files>\n<file name="report.pdf" upload_id="upload-report-1" type="application/pdf" />\n</uploaded_files>';
+    recordOversizedAttachments([{ role: "user", parts: [UPLOADED_PDF] }]);
+    const runtimeMessages = convertProviderMessagesToAgentRuntimeMessages([{
+      role: "user",
+      content: [{ type: "text", text: `Read it\n\n${pdfAnnotation}` }, UPLOADED_PDF],
+    } as ProviderModelMessage]);
+    assertEquals(runtimeText(runtimeMessages).split('upload_id="upload-report-1"').length - 1, 1);
+  });
+
   it("records nothing for a rate limit or any other failure", () => {
     const runtimeMessages = convertProviderMessagesToAgentRuntimeMessages(userTurn(UPLOADED_PDF));
     recordOversizedAttachmentsOnRefusal(

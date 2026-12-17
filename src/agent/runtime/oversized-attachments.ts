@@ -26,6 +26,12 @@ import { parseProviderError } from "#veryfront/chat/provider-errors.ts";
 import { REQUEST_TOO_LARGE_ERROR } from "#veryfront/chat/provider-error-registry.ts";
 import { isRecord } from "#veryfront/chat/conversation.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import {
+  privateTextIncludes,
+  privateTextStartsWith,
+  privateTextToLowerCase,
+  privateTextTrimStart,
+} from "#veryfront/security/private-text.ts";
 
 const hasOwn = Object.hasOwn;
 const isArray = Array.isArray;
@@ -43,11 +49,45 @@ function readNonEmptyString(part: Record<string, unknown>, key: string): string 
 
 /**
  * The key an attachment is recorded under: its upload id. `undefined` when it
- * has none, so it is never recorded and never replayed as a reference only.
+ * has none, or when its bytes ride inline in a `data:` URL: those bytes may be
+ * the only copy the model gets, so such a part is never recorded and never
+ * replayed as a reference only, whatever upload id it also carries.
  */
 function attachmentKey(part: unknown): string | undefined {
   if (!isRecord(part) || (part.type !== "file" && part.type !== "image")) return undefined;
+  const url = readNonEmptyString(part, "url");
+  if (
+    url !== undefined &&
+    privateTextStartsWith(privateTextToLowerCase(privateTextTrimStart(url)), "data:")
+  ) {
+    return undefined;
+  }
   return readNonEmptyString(part, "uploadId") ?? readNonEmptyString(part, "upload_id");
+}
+
+/** The attribute escaping `buildDataFileAnnotation` applies, so a lookup matches what it wrote. */
+function escapeXmlAttribute(value: string): string {
+  let escaped = "";
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index]!;
+    if (character === "&") escaped += "&amp;";
+    else if (character === '"') escaped += "&quot;";
+    else if (character === "<") escaped += "&lt;";
+    else if (character === ">") escaped += "&gt;";
+    else escaped += character;
+  }
+  return escaped;
+}
+
+/**
+ * Whether text already names an upload in an `<uploaded_files>` annotation. A
+ * reference replacing a refused attachment is added beside an existing
+ * annotation unless that annotation already names the same upload.
+ */
+export function annotationNamesUpload(text: string, uploadId: string | undefined): boolean {
+  return uploadId !== undefined &&
+    privateTextIncludes(text, "<uploaded_files>") &&
+    privateTextIncludes(text, `upload_id="${escapeXmlAttribute(uploadId)}"`);
 }
 
 function rememberKey(key: string): void {
