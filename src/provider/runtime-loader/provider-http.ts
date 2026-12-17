@@ -302,6 +302,17 @@ export class ProviderRequestError extends ProviderError {}
 export class ProviderStreamProtocolError extends ProviderRequestError {}
 
 /**
+ * Provider refused one request because it alone is over a per-minute token
+ * limit, for example OpenAI's 429 "Request too large for <model> ... on tokens
+ * per min (TPM)", which the Veryfront Cloud gateway relays with the code
+ * `request_too_large_tokens`. A large attachment is the usual cause.
+ *
+ * Non-retryable: unlike a used-up per-minute budget, waiting does not help.
+ * The same request is refused again until it is made smaller.
+ */
+export class ProviderRequestTooLargeError extends ProviderRequestError {}
+
+/**
  * Provider stopped generating at the output token limit, leaving the response
  * incomplete (for example a `tool_use` block whose input JSON never closed).
  *
@@ -716,6 +727,38 @@ function classifyAnthropicStatus(
   return undefined;
 }
 
+/** The code the Veryfront Cloud gateway gives a request too large for the per-minute token limit. */
+const REQUEST_TOO_LARGE_TOKENS_CODE = "request_too_large_tokens";
+
+/**
+ * How OpenAI and OpenAI-compatible hosts word that refusal when called
+ * directly. It arrives as a 429 with the same `type` and `code` as a used-up
+ * budget, so only the wording tells the two apart. It is read, never forwarded.
+ */
+const REQUEST_TOO_LARGE_TOKENS_TEXT = /^request too large for\b[\s\S]{0,400}?\bon tokens per min/i;
+
+/**
+ * Classify a 429 that refuses one request as too large for the per-minute
+ * token limit. It must be told apart from a rate limit: a rate limit clears by
+ * waiting, this refusal does not, so retrying it unchanged only repeats it.
+ */
+function classifyRequestTooLarge(
+  context: ProviderErrorBodyContext,
+): ProviderError | undefined {
+  if (context.truncated || context.status !== 429) return undefined;
+  const message = readOwnBodyField(context.errorRecord, "message");
+  const signalled = context.errorCode === REQUEST_TOO_LARGE_TOKENS_CODE ||
+    (isOpenAICompatibleProvider(context.provider) && typeof message === "string" &&
+      REQUEST_TOO_LARGE_TOKENS_TEXT.test(message.trimStart()));
+  if (!signalled) return undefined;
+  return new ProviderRequestTooLargeError({
+    provider: context.provider,
+    status: context.status,
+    message: context.message,
+    retryable: false,
+  });
+}
+
 /**
  * Classify overload statuses shared by Google and OpenAI-compatible providers.
  */
@@ -924,6 +967,11 @@ function buildProviderErrorFromBody(
 
   const policyRefusal = classifyInferencePolicyRefusal(context, response);
   if (policyRefusal !== undefined) return policyRefusal;
+
+  // Before the rate-limit splits: a request that alone is over the per-minute
+  // token limit arrives as a 429 too, but retrying it is refused every time.
+  const requestTooLarge = classifyRequestTooLarge(context);
+  if (requestTooLarge !== undefined) return requestTooLarge;
 
   // Anthropic 529 = overloaded. Anthropic surfaces this with
   // { error: { type: "overloaded_error" } } in the body.

@@ -6,6 +6,7 @@ import {
   ProviderOverloadedError,
   ProviderQuotaError,
   ProviderRateLimitError,
+  ProviderRequestTooLargeError,
   ProviderStreamProtocolError,
 } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import {
@@ -31,6 +32,7 @@ import {
   PROVIDER_OUTPUT_TRUNCATED_ERROR,
   PROVIDER_STREAM_PROTOCOL_ERROR,
   registeredProviderFailure,
+  REQUEST_TOO_LARGE_ERROR,
 } from "./provider-error-registry.ts";
 export { safeJsonParse };
 export type { SafeJsonParseResult } from "#veryfront/utils/json.ts";
@@ -442,6 +444,9 @@ function classifyInvalidRequestBody(
   return null;
 }
 
+/** The code the Veryfront Cloud gateway gives a request too large for the per-minute token limit. */
+const REQUEST_TOO_LARGE_TOKENS_CODE = "request_too_large_tokens";
+
 function parseKnownProviderBody(
   body: unknown,
   seen: WeakSet<object> = new WeakSet(),
@@ -478,6 +483,12 @@ function parseKnownProviderBody(
       code: "OVERLOADED_ERROR",
       message: "The LLM provider is currently overloaded",
     };
+  }
+
+  // Before the rate-limit type: the gateway keeps a refusal of one request too
+  // large for the per-minute token limit inside a rate-limit envelope.
+  if (body.code === REQUEST_TOO_LARGE_TOKENS_CODE) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
   }
 
   if (body.type === "rate_limit_error") {
@@ -539,6 +550,9 @@ export function parseProviderError(error: unknown): ParsedProviderError {
 }
 
 function classifyTypedProviderFailure(error: unknown): ParsedProviderError | null {
+  if (error instanceof ProviderRequestTooLargeError) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
+  }
   if (error instanceof ProviderRateLimitError) {
     return {
       code: "RATE_LIMITED",
@@ -588,6 +602,15 @@ function classifyProviderMessage(message: string): ParsedProviderError | null {
   }
   if (normalizedMessage.includes("overload") || normalizedMessage.includes("capacity")) {
     return { code: "OVERLOADED_ERROR", message: "The LLM provider is currently overloaded" };
+  }
+  // Before the rate-limit wording: a refusal of one request too large for the
+  // per-minute token limit mentions that limit too, yet waiting never clears it.
+  if (
+    normalizedMessage.includes(REQUEST_TOO_LARGE_TOKENS_CODE) ||
+    (normalizedMessage.includes("request too large") &&
+      normalizedMessage.includes("tokens per min"))
+  ) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
   }
   if (
     normalizedMessage.includes("rate limit") ||

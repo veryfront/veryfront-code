@@ -38,6 +38,7 @@ import {
   type UploadedFileReference,
 } from "../../chat/types.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
+import { isOversizedAttachment } from "./oversized-attachments.ts";
 
 const hasOwn = Object.hasOwn;
 
@@ -331,7 +332,11 @@ function convertContentToAgentRuntimeParts(
   for (let index = 0; index < message.content.length; index++) {
     if (!hasOwn(message.content, index)) continue;
     const part = message.content[index]!;
-    const convertedPart = convertStructuredPart(part);
+    // A provider refused this attachment as too large on an earlier turn:
+    // replay it only as its `<uploaded_files>` reference, never natively again.
+    const replayAsReference = (part.type === "image" || part.type === "file") &&
+      isOversizedAttachment(part);
+    const convertedPart = replayAsReference ? null : convertStructuredPart(part);
     if (convertedPart) {
       pushPrivateArray(parts, convertedPart);
     }
@@ -344,6 +349,8 @@ function convertContentToAgentRuntimeParts(
     }
   }
 
+  // A message's own `<uploaded_files>` annotation already names its files,
+  // including one replayed only as a reference.
   const attachmentContextPart = hasUploadedFilesAnnotation(message.content)
     ? null
     : buildAttachmentContextPart(attachmentReferences);
@@ -616,6 +623,7 @@ function collectAgentRuntimeProviderContentParts(
   const toolCallParts: ProviderToolCallPart[] = [];
   const toolResultParts: ChatToolResultPart[] = [];
   const fileParts: ChatModelFilePart[] = [];
+  const oversizedReferences: UploadedFileReference[] = [];
   const toolNamesById = createPrivateMap<string, string>();
 
   function collectPart(part: AgentRuntimeMessageLikePart): void {
@@ -636,6 +644,12 @@ function collectAgentRuntimeProviderContentParts(
     }
 
     if (part.type === "image" || part.type === "file") {
+      // Refused as too large before: its reference text replaces the native part.
+      if (isOversizedAttachment(part)) {
+        const reference = createAttachmentReference(part as StructuredProviderPart);
+        if (reference) pushPrivateArray(oversizedReferences, reference);
+        return;
+      }
       const nativePart = toNativeFilePart(part.type, part);
       if (nativePart) {
         pushPrivateArray(fileParts, nativePart);
@@ -667,6 +681,15 @@ function collectAgentRuntimeProviderContentParts(
   for (let index = 0; index < parts.length; index++) {
     if (!hasOwn(parts, index)) continue;
     collectPart(parts[index]!);
+  }
+  // The adapter's own conversion already carries the reference text. Parts
+  // built elsewhere may not, so it is added here when no text names the files.
+  if (
+    oversizedReferences.length > 0 &&
+    !somePrivateArray(textParts, (part) => privateTextIncludes(part.text, "<uploaded_files>"))
+  ) {
+    const contextPart = buildAttachmentContextPart(oversizedReferences);
+    if (contextPart?.type === "text") pushPrivateArray(textParts, contextPart);
   }
 
   return { textParts, reasoningParts, toolCallParts, toolResultParts, fileParts };

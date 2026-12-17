@@ -712,6 +712,7 @@ const LOGGABLE_PROVIDER_ERROR_NAMES = new NativeSet<string>([
   "ProviderRateLimitError",
   "ProviderQuotaError",
   "ProviderRequestError",
+  "ProviderRequestTooLargeError",
   "ProviderOutputTruncatedError",
   "ProviderStreamProtocolError",
 ]);

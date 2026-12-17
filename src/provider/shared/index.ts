@@ -91,6 +91,7 @@ export {
   ProviderQuotaError,
   ProviderRateLimitError,
   ProviderRequestError,
+  ProviderRequestTooLargeError,
   ProviderStreamProtocolError,
   readGatewayBillingMode,
   readGatewayUsageCosts,
