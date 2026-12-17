@@ -105,6 +105,11 @@ describe("Reasoning — how long it thought", () => {
       time.tick(5_000);
       flushSync(() => root.render(<Reasoning text="Checking page 87." isStreaming={false} />));
       assertStringIncludes(host.textContent ?? "", "Thought for 12 seconds");
+      // A child agent's card reuses one block across thinking spans: it adds up.
+      flushSync(() => root.render(<Reasoning text="Checking page 88." isStreaming />));
+      time.tick(20_000);
+      flushSync(() => root.render(<Reasoning text="Checking page 88." isStreaming={false} />));
+      assertStringIncludes(host.textContent ?? "", "Thought for 32 seconds");
     } finally {
       // Real timers first: unmounting waits on a timer the fake clock never fires.
       time.restore();

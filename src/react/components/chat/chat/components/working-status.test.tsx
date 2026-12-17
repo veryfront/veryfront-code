@@ -1,5 +1,5 @@
 import { renderToString } from "react-dom/server";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import type { ChatMessage, ChatToolPart } from "#veryfront/agent/react";
 import { getWorkingStatus, WorkingStatus } from "./working-status.tsx";
@@ -56,6 +56,47 @@ describe("getWorkingStatus", () => {
     assertEquals(
       getWorkingStatus([question, answer([{ type: "reasoning", text: "Looking" }])]),
       null,
+    );
+  });
+
+  it("reads streaming from the words, not from which part came last", () => {
+    const emptyThought = {
+      type: "reasoning",
+      text: "",
+      state: "done",
+    } as ChatMessage["parts"][number];
+    assertEquals(getWorkingStatus([question, answer([searching, emptyThought])])?.phase, "quiet");
+    const streamingText = {
+      type: "text",
+      text: "Bildad",
+      state: "streaming",
+    } as ChatMessage["parts"][number];
+    const source = {
+      type: "source-url",
+      sourceId: "s-1",
+      url: "https://example.com/moby-dick",
+    } as ChatMessage["parts"][number];
+    assertEquals(getWorkingStatus([question, answer([streamingText, source])]), null);
+  });
+
+  it("restarts its 15 seconds on any progress in the turn, not only the last part", () => {
+    const other = { ...searching, toolCallId: "call-2" };
+    const bothRunning = getWorkingStatus([question, answer([searching, other])]);
+    const firstDone = getWorkingStatus([
+      question,
+      answer([{ ...searching, state: "output-available", output: [] }, other]),
+    ]);
+    assert(bothRunning && firstDone);
+    assert(
+      bothRunning.key !== firstDone.key,
+      "an earlier call finishing restarts the quiet period",
+    );
+
+    const turn = answer([searching]);
+    assertEquals(
+      getWorkingStatus([question, turn])?.key,
+      getWorkingStatus([question, turn])?.key,
+      "re-reading the same turn keeps its quiet period",
     );
   });
 

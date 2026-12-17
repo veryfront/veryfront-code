@@ -53,23 +53,51 @@ export interface WorkingStatusState {
   key: string;
 }
 
+/** A number per message object: the stream hands over a new one on every update. */
+const revisions = new WeakMap<ChatMessage, number>();
+let lastRevision = 0;
+function revisionOf(message: ChatMessage): number {
+  let revision = revisions.get(message);
+  if (revision === undefined) {
+    revision = ++lastRevision;
+    revisions.set(message, revision);
+  }
+  return revision;
+}
+
+/** Whether answer or thinking words are streaming: they are the status then. */
+function isStreamingWords(parts: readonly ChatMessage["parts"][number][]): boolean {
+  const last = parts[parts.length - 1];
+  return parts.some((part) => {
+    if (part.type !== "text" && part.type !== "reasoning") return false;
+    const state = "state" in part ? part.state : undefined;
+    // A part without a state predates streaming states: trust it when it's last.
+    return state === undefined ? part === last : state === "streaming";
+  });
+}
+
+/** The streamed state, widened: AI SDK parts carry states the protocol type does not list. */
+function stateOf(part: ChatMessage["parts"][number]): string | undefined {
+  const state: unknown = "state" in part ? part.state : undefined;
+  return typeof state === "string" ? state : undefined;
+}
+
 /**
  * Read the working status off the transcript. `null` while words stream (the
  * answer or the thinking block is the status then) and while a call waits on
- * the user's approval.
+ * the user's approval. The key changes with every update to the turn, so the
+ * 15 quiet seconds restart on any progress, a child agent's included.
  */
 export function getWorkingStatus(messages: readonly ChatMessage[]): WorkingStatusState | null {
   const last = messages[messages.length - 1];
   const turn = last?.role === "assistant" ? last : undefined;
   const parts = (turn?.parts ?? []).filter((part) => !STEP_MARKERS.has(part.type));
-  const lastPart = parts[parts.length - 1];
-  if (lastPart?.type === "text" || lastPart?.type === "reasoning") return null;
-
-  const turnId = turn?.id ?? `after-${last?.id ?? "none"}`;
-  if (!lastPart) return { phase: "waiting", key: `${turnId}-waiting` };
-  const state = "state" in lastPart ? String(lastPart.state) : "";
+  if (isStreamingWords(parts)) return null;
   // A call paused on the user's approval says "… needs approval" and holds
   // still: nothing works until they answer.
-  if (state === "approval-requested") return null;
-  return { phase: "quiet", key: `${turnId}-${parts.length}-${state}` };
+  if (parts.some((part) => stateOf(part) === "approval-requested")) return null;
+
+  const turnId = turn?.id ?? `after-${last?.id ?? "none"}`;
+  if (parts.length === 0) return { phase: "waiting", key: `${turnId}-waiting` };
+  return { phase: "quiet", key: `${turnId}-${revisionOf(turn!)}` };
 }

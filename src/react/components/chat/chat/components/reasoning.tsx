@@ -143,17 +143,20 @@ function ReasoningRoot(
     onOpenChange?.(next);
   }, [isControlled, isOpen, onOpenChange]);
 
-  // How long it thought: from the first streaming render to the last. A reloaded
-  // card never streamed here, so it has no duration and says "a few seconds".
-  const [timing, setTiming] = React.useState<{ start?: number; end?: number }>(
-    () => (isStreaming ? { start: Date.now() } : {}),
+  // How long it thought: the streaming spans seen here, added up (a child
+  // agent's card reuses one block across several spans). A reloaded card never
+  // streamed here, so it has no duration and says "a few seconds".
+  const [timing, setTiming] = React.useState<{ spentMs: number; since?: number }>(
+    () => ({ spentMs: 0, since: isStreaming ? Date.now() : undefined }),
   );
-  if (isStreaming && timing.start === undefined) setTiming({ start: Date.now() });
-  if (!isStreaming && timing.start !== undefined && timing.end === undefined) {
-    setTiming({ start: timing.start, end: Date.now() });
+  if (isStreaming && timing.since === undefined) {
+    setTiming({ spentMs: timing.spentMs, since: Date.now() });
   }
-  const thoughtSeconds = timing.start !== undefined && timing.end !== undefined
-    ? Math.round((timing.end - timing.start) / 1000)
+  if (!isStreaming && timing.since !== undefined) {
+    setTiming({ spentMs: timing.spentMs + Date.now() - timing.since });
+  }
+  const thoughtSeconds = !isStreaming && timing.spentMs > 0
+    ? Math.round(timing.spentMs / 1000)
     : undefined;
 
   const context: ReasoningContextValue = { text, isStreaming, isOpen, toggle, thoughtSeconds };
