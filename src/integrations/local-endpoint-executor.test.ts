@@ -234,6 +234,35 @@ describe("local integration endpoint executor", () => {
     assertEquals(result, { ok: true });
   });
 
+  it("sends URL-encoded form bodies for form endpoints, such as Twilio Messages", async () => {
+    let requestBody: BodyInit | null | undefined;
+    let contentType: string | null = null;
+    await executeLocalIntegrationEndpoint({
+      endpoint: endpoint({
+        method: "POST",
+        url: "https://api.example.test/Messages.json",
+        contentType: "application/x-www-form-urlencoded",
+        body: {
+          To: { type: "string", description: "Recipient", required: true },
+          From: { type: "string", description: "Sender", required: true },
+          Body: { type: "string", description: "Text", required: true },
+          MediaUrl: { type: "string", description: "Media" },
+        },
+      }),
+      args: { To: "+14155550123", From: "+14155550100", Body: "Hi & bye" },
+      authHeaders: {},
+      allowedOrigin: "https://api.example.test",
+      transport: (request) => {
+        requestBody = request.init.body;
+        contentType = new Headers(request.init.headers).get("content-type");
+        return Promise.resolve(Response.json({ ok: true }));
+      },
+    });
+
+    assertEquals(requestBody, "To=%2B14155550123&From=%2B14155550100&Body=Hi+%26+bye");
+    assertEquals(contentType, "application/x-www-form-urlencoded");
+  });
+
   it("sends a fixed body field as its catalog default even when the caller supplies another value", async () => {
     let requestBody: BodyInit | null | undefined;
     await executeLocalIntegrationEndpoint({

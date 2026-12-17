@@ -91,6 +91,7 @@ const URLSearchParamsConstructor = URLSearchParams;
 const urlOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
 const urlSearchParams = Object.getOwnPropertyDescriptor(URL.prototype, "searchParams")?.get;
 const urlSearchParamsAppend = URLSearchParams.prototype.append;
+const urlSearchParamsToString = URLSearchParams.prototype.toString;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(
   typedArrayPrototype,
@@ -676,6 +677,7 @@ function assembleBody(
     return resolved.present ? serializeJson(resolved.value) : undefined;
   }
   if (bodyFields.length === 0) return undefined;
+  if (endpoint.contentType === FORM_URLENCODED) return assembleFormBody(endpoint, bodyFields, args);
 
   const record = objectCreate(null) as Record<string, unknown>;
   for (let index = 0; index < bodyFields.length; index++) {
@@ -692,6 +694,23 @@ function assembleBody(
     }
   }
   return serializeJson(record);
+}
+
+const FORM_URLENCODED = "application/x-www-form-urlencoded";
+
+/** Serializes the declared body fields as a URL-encoded form; each value must be a scalar. */
+function assembleFormBody(
+  endpoint: IntegrationEndpoint,
+  bodyFields: readonly string[],
+  args: Record<string, unknown>,
+): string {
+  const form = new URLSearchParamsConstructor();
+  for (let index = 0; index < bodyFields.length; index++) {
+    const name = bodyFields[index]!;
+    const resolved = fieldValue(args, name, endpoint.body?.[name]!);
+    if (resolved.present) apply(urlSearchParamsAppend, form, [name, scalarString(resolved.value)]);
+  }
+  return apply(urlSearchParamsToString, form, []) as string;
 }
 
 function buildRequest(
