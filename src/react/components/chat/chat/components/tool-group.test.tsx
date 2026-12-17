@@ -5,6 +5,7 @@ import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart, ChatMessage } from "#veryfront/agent/react";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { Message } from "../composition/message.tsx";
 import { combineToolRuns } from "./tool-group.tsx";
@@ -27,32 +28,11 @@ function assistant(parts: ChatMessage["parts"]): ChatMessage {
   return { id: "m-1", role: "assistant", metadata: {}, parts } as ChatMessage;
 }
 
-function installDom(): { host: HTMLElement; restore: () => void } {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
-  const window = dom.window;
-  const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
-  const previous: Record<string, unknown> = {};
-  for (const key of keys) previous[key] = (globalThis as Record<string, unknown>)[key];
-  Object.assign(globalThis, {
-    window,
-    document: window.document,
-    navigator: window.navigator,
-    Node: window.Node,
-    Element: window.Element,
-    HTMLElement: window.HTMLElement,
-  });
-  return {
-    host: window.document.getElementById("root") as unknown as HTMLElement,
-    restore: () => {
-      Object.assign(globalThis, previous);
-      dom.window.close();
-    },
-  };
-}
-
 describe("combined tool calls", () => {
   it("folds consecutive calls into one row and opens to each call", async () => {
-    const { host, restore } = installDom();
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const restore = installComponentDom(dom);
+    const host = dom.window.document.getElementById("root") as unknown as HTMLElement;
     const root = createRoot(host);
     try {
       flushSync(() =>
