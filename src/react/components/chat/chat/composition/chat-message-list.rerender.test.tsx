@@ -3,30 +3,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import type { ChatMessage } from "#veryfront/agent/react";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type MarkdownRendererProps, MarkdownRendererProvider } from "../../markdown.tsx";
 import { ChatRoot } from "./chat-root.tsx";
 import { ChatMessageList } from "./chat-message-list.tsx";
 
-function installDomGlobals(dom: JSDOM): () => void {
-  const window = dom.window;
-  // jsdom has no scrolling; the list scrolls to the newest message.
-  window.HTMLElement.prototype.scrollTo = () => {};
-  const keys = ["window", "document", "navigator", "self", "Node", "Element", "HTMLElement"];
-  const previous = Object.fromEntries(
-    keys.map((key) => [key, (globalThis as Record<string, unknown>)[key]]),
-  );
-  Object.assign(globalThis, {
-    window,
-    document: window.document,
-    navigator: window.navigator,
-    self: window,
-    Node: window.Node,
-    Element: window.Element,
-    HTMLElement: window.HTMLElement,
-  });
-  return () => Object.assign(globalThis, previous);
+/** Install the browser globals the list needs; jsdom has no scrolling. */
+function installListDom(dom: JSDOM): () => void {
+  dom.window.HTMLElement.prototype.scrollTo = () => {};
+  return installComponentDom(dom, { windowGlobals: ["self"] });
 }
 
 /** Counts how often each answer's markdown renders, keyed by its first word. */
@@ -48,7 +35,7 @@ describe("ChatMessageList while a message streams", () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
       url: "https://example.com/",
     });
-    const restore = installDomGlobals(dom);
+    const restore = installListDom(dom);
     const renders = new Map<string, number>();
     const Renderer = countingRenderer(renders);
     let root: Root | undefined;
@@ -94,7 +81,7 @@ describe("ChatMessageList while a message streams", () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
       url: "https://example.com/",
     });
-    const restore = installDomGlobals(dom);
+    const restore = installListDom(dom);
     const renders = new Map<string, number>();
     const Renderer = countingRenderer(renders);
     let root: Root | undefined;
