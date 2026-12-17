@@ -47,6 +47,30 @@ export function runWithToolCallOccurrenceDispatch<T>(
     : operation();
 }
 
+const resumedDispatch = createPrivateAsyncLocalStorage<
+  Readonly<{ toolCallId: string; occurrenceId: string | undefined }>
+>();
+
+/**
+ * The runtime's explicit resume of a call the platform parked. Its new occurrence cannot match the one an earlier
+ * runtime asked approval under, so only this dispatch lets the approval gate adopt that call's decided request.
+ */
+export function runWithResumedToolCallDispatch<T>(call: { id: string }, operation: () => T): T {
+  return resumedDispatch.run(
+    Object.freeze({ toolCallId: call.id, occurrenceId: getToolCallOccurrence(call) }),
+    () => runWithToolCallOccurrenceDispatch(call, operation),
+  );
+}
+
+/** Whether the current dispatch is the explicit resume of this call, not a call nested inside it. */
+export function isResumedToolCallDispatch(toolCallId: string): boolean {
+  const resumed = resumedDispatch.getStore();
+  if (!resumed || resumed.toolCallId !== toolCallId) return false;
+  const current = dispatch.getStore();
+  if (resumed.occurrenceId !== undefined) return current?.occurrenceId === resumed.occurrenceId;
+  return current === undefined || current.toolCallId === toolCallId;
+}
+
 export function getCurrentToolCallOccurrence(): string | undefined {
   return dispatch.getStore()?.occurrenceId;
 }
