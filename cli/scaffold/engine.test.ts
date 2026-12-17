@@ -77,27 +77,29 @@ describe("scaffold engine", () => {
   });
 
   it("spawns the secure writer without Deno.Command, as the npm build must", async () => {
-    const echo = {
-      command: Deno.execPath(),
-      args: [
-        "eval",
-        "const text = await new Response(Deno.stdin.readable).text(); console.log(text.toUpperCase());",
-      ],
-    };
-    const output = await testRunWriterProcessWithoutDenoCommand(
-      echo,
-      Deno.cwd(),
-      new TextEncoder().encode("scaffold request"),
-    );
-    assertEquals(output.success, true);
-    assertEquals(new TextDecoder().decode(output.stdout).trim(), "SCAFFOLD REQUEST");
+    await withTempProject(async (projectDir) => {
+      const echo = {
+        command: Deno.execPath(),
+        args: [
+          "eval",
+          "const text = await new Response(Deno.stdin.readable).text(); console.log(text.toUpperCase());",
+        ],
+      };
+      const output = await testRunWriterProcessWithoutDenoCommand(
+        echo,
+        projectDir,
+        new TextEncoder().encode("scaffold request"),
+      );
+      assertEquals(output.success, true);
+      assertEquals(new TextDecoder().decode(output.stdout).trim(), "SCAFFOLD REQUEST");
 
-    const failed = await testRunWriterProcessWithoutDenoCommand(
-      { command: Deno.execPath(), args: ["eval", "Deno.exit(3)"] },
-      Deno.cwd(),
-      new Uint8Array(),
-    );
-    assertEquals(failed.success, false);
+      const failed = await testRunWriterProcessWithoutDenoCommand(
+        { command: Deno.execPath(), args: ["eval", "Deno.exit(3)"] },
+        projectDir,
+        new Uint8Array(),
+      );
+      assertEquals(failed.success, false);
+    });
   });
 
   it("plans app-router route files", () => {
