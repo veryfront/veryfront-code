@@ -1,7 +1,10 @@
 /**
  * Requests the delegated tools make as the person, over the run's delegated
  * API client: JSON reads, JSON changes and the plain failures the model sees.
- * Nothing here echoes an API body, a header or a credential.
+ * A 4xx failure carries the API's own short reason (its problem `detail` or
+ * `title`, and its `code`, `reason` or `slug`), cleaned and capped by
+ * `problemSummary`. Nothing here echoes the rest of an API body, a header or a
+ * credential.
  *
  * @module agent/hosted/delegated-user-http
  */
@@ -52,7 +55,114 @@ function cancelWithoutWaiting(response: Response): void {
   void cancellation?.catch(() => undefined);
 }
 
-export type DelegatedJson = { status: number; body: unknown };
+/**
+ * The answer to a delegated read. `problem` is the parsed problem body of a 4xx
+ * answer, read only for `problemSummary`.
+ */
+export type DelegatedJson = { status: number; body: unknown; problem?: unknown };
+
+/** The API's own words for a refusal are cut to this many characters. */
+const MAX_PROBLEM_TEXT_CHARS = 300;
+/** A problem code is a short machine word, never prose. */
+const PROBLEM_CODE_PATTERN = /^[\w.:-]{1,64}$/;
+/** A word this long with a digit in it reads as a token, unless it is a UUID. */
+const MIN_TOKEN_CHARS = 24;
+const UUID_WORD_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** Authorization schemes whose next word is a credential. */
+const AUTH_SCHEMES: ReadonlySet<string> = new Set(["bearer", "dpop", "basic"]);
+
+/** A word without the punctuation around it. */
+function wordCore(word: string): string {
+  let start = 0;
+  let end = word.length;
+  while (start < end && !isWordChar(word.charCodeAt(start))) start++;
+  while (end > start && !isWordChar(word.charCodeAt(end - 1))) end--;
+  return word.slice(start, end);
+}
+
+function isWordChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+/**
+ * Whether one word looks like a credential: a JWT, a Veryfront key, or a long
+ * run with a digit in it. UUIDs do not, since they name what a refusal is about.
+ */
+function looksLikeSecret(core: string): boolean {
+  if (core.startsWith("eyJ")) return true;
+  if (/^vf[a-z]*_/i.test(core)) return true;
+  return core.length >= MIN_TOKEN_CHARS && /\d/.test(core) && !UUID_WORD_PATTERN.test(core);
+}
+
+/** The text with control and line-separator characters turned into spaces. */
+function withoutControlCharacters(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const control = code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 ||
+      code === 0x2029;
+    out += control ? " " : value[i];
+  }
+  return out;
+}
+
+/**
+ * One line of the API's text, capped, with each credential-shaped word
+ * replaced: the value after an authorization scheme, a JWT, a Veryfront key,
+ * or a long run with a digit in it.
+ */
+function cleanProblemText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const words = withoutControlCharacters(value).split(/\s+/).filter((word) => word !== "");
+  let afterScheme = false;
+  const kept = words.map((word) => {
+    const core = wordCore(word);
+    const secret = afterScheme || looksLikeSecret(core);
+    afterScheme = AUTH_SCHEMES.has(core.toLowerCase());
+    return secret ? "[redacted]" : word;
+  });
+  let text = kept.join(" ");
+  if (text.length === 0) return undefined;
+  if (text.length > MAX_PROBLEM_TEXT_CHARS) {
+    text = `${text.slice(0, MAX_PROBLEM_TEXT_CHARS - 1).trimEnd()}…`;
+  }
+  return text;
+}
+
+/** A problem code, kept only when it is a short machine word that is no credential. */
+function problemCode(value: unknown): string | undefined {
+  return typeof value === "string" && PROBLEM_CODE_PATTERN.test(value) &&
+      !looksLikeSecret(wordCore(value))
+    ? value
+    : undefined;
+}
+
+/**
+ * The API's own short reason for a refusal, for the model: its problem
+ * `detail` (or `title`) and its `code`, `reason` or `slug`, as one sentence
+ * that starts with a space, or "" when the body names neither. Only those
+ * fields are read; each is cleaned and capped.
+ */
+export function problemSummary(problem: unknown): string {
+  const text = cleanProblemText(ownValue(problem, "detail")) ??
+    cleanProblemText(ownValue(problem, "title"));
+  const code = problemCode(ownValue(problem, "code")) ??
+    problemCode(ownValue(problem, "reason")) ?? problemCode(ownValue(problem, "slug"));
+  if (text === undefined) return code === undefined ? "" : ` Veryfront named the reason: ${code}.`;
+  if (code !== undefined) return ` Veryfront said: "${text}" (${code}).`;
+  const stop = text.endsWith(".") || text.endsWith("!") || text.endsWith("?") ? "" : ".";
+  return ` Veryfront said: "${text}"${stop}`;
+}
+
+/**
+ * `problemSummary` for a refusal with this status: a 4xx other than 401 (the
+ * agent lost its grant) and 429 (rate limited), whose plain messages say all
+ * the model needs. Every other status gives "".
+ */
+export function refusalSummary(status: number, problem: unknown): string {
+  if (status < 400 || status > 499 || status === 401 || status === 429) return "";
+  return problemSummary(problem);
+}
 
 /** GET one API path as the person and parse its JSON body. Non-2xx statuses are returned. */
 export async function getJson(
@@ -66,6 +176,9 @@ export async function getJson(
     ...(abortSignal ? { signal: abortSignal } : {}),
   });
   const status = delegatedResponseStatus(response);
+  if (status >= 400 && status <= 499) {
+    return { status, body: undefined, problem: await readRefusalProblem(response, abortSignal) };
+  }
   if (status < 200 || status > 299) {
     cancelWithoutWaiting(response);
     return { status, body: undefined };
@@ -128,13 +241,16 @@ export function forbiddenWriteFailure(problem: unknown): Error {
     : undefined;
   return new Error(
     known?.[1] ??
-      "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
+      `The Veryfront API refused this change (403).${
+        refusalSummary(403, problem)
+      } The person may not have permission for it. Nothing changed.`,
   );
 }
 
 /**
- * A failed change, for the model. It says whether anything changed and never
- * echoes the API body, a header or a credential.
+ * A failed change, for the model. It says whether anything changed and, for a
+ * 4xx, carries the API's short reason (`problemSummary`), never the rest of
+ * the API body, a header or a credential.
  */
 export async function writeFailure(
   response: Response,
@@ -144,23 +260,34 @@ export async function writeFailure(
   if (status === 403) {
     return forbiddenWriteFailure(await readRefusalProblem(response, abortSignal));
   }
+  if (status >= 400 && status <= 499) {
+    return statusWriteFailure(status, await readRefusalProblem(response, abortSignal));
+  }
   cancelWithoutWaiting(response);
   return statusWriteFailure(status);
 }
 
-/** A failed change other than a 403, from its status alone. */
-export function statusWriteFailure(status: number): Error {
+/**
+ * A failed change other than a 403, from its status and, for a 4xx, the API's
+ * problem body when it was read.
+ */
+export function statusWriteFailure(status: number, problem?: unknown): Error {
+  const said = refusalSummary(status, problem);
   if (status === 401) {
     return new Error(
       "The agent can no longer act for the person in this chat (401). Nothing changed.",
     );
   }
   if (status === 404) {
-    return new Error("The Veryfront API found nothing for this reference (404). Nothing changed.");
+    return new Error(
+      `The Veryfront API found nothing for this reference (404).${said} Nothing changed.`,
+    );
   }
   if (status === 400 || status === 409 || status === 422) {
     return new Error(
-      `The Veryfront API rejected this change (${status}). Check the input. Nothing changed.`,
+      said === ""
+        ? `The Veryfront API rejected this change (${status}). Check the input. Nothing changed.`
+        : `The Veryfront API rejected this change (${status}).${said} Nothing changed.`,
     );
   }
   if (status === 429) {
@@ -169,7 +296,7 @@ export function statusWriteFailure(status: number): Error {
     );
   }
   return new Error(
-    `The Veryfront API request failed (${status}). The change may or may not have been applied: read it back before you try again.`,
+    `The Veryfront API request failed (${status}).${said} The change may or may not have been applied: read it back before you try again.`,
   );
 }
 

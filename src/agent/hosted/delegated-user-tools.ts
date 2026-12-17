@@ -56,6 +56,7 @@ import {
   type HostedDelegatedUserApi,
   ownValue,
   readAppliedBody,
+  refusalSummary,
   sendWrite,
   writeFailure,
 } from "./delegated-user-http.ts";
@@ -230,19 +231,25 @@ function buildPath(path: string, query: Record<string, QueryValue> = {}): string
 }
 
 /** A failure the model can act on. It names the status, never a header or a credential. */
-function apiFailure(status: number): Error {
+function apiFailure(status: number, problem?: unknown): Error {
   if (status === 401 || status === 403) {
     return new Error(
-      `The Veryfront API refused this read (${status}). The person may not have access, or the read is not available to the agent in this chat.`,
+      `The Veryfront API refused this read (${status}).${
+        refusalSummary(status, problem)
+      } The person may not have access, or the read is not available to the agent in this chat.`,
     );
   }
   if (status === 404) {
-    return new Error("The Veryfront API found nothing for this reference (404).");
+    return new Error(
+      `The Veryfront API found nothing for this reference (404).${refusalSummary(404, problem)}`,
+    );
   }
   if (status === 429) {
     return new Error("The Veryfront API rate limit was reached (429). Try again later.");
   }
-  return new Error(`The Veryfront API request failed (${status}).`);
+  return new Error(
+    `The Veryfront API request failed (${status}).${refusalSummary(status, problem)}`,
+  );
 }
 
 async function readJson(
@@ -251,7 +258,7 @@ async function readJson(
   context: ToolExecutionContext | undefined,
 ): Promise<unknown> {
   const result = await getJson(api, path, context?.abortSignal);
-  if (result.status < 200 || result.status > 299) throw apiFailure(result.status);
+  if (result.status < 200 || result.status > 299) throw apiFailure(result.status, result.problem);
   return result.body;
 }
 
@@ -1501,7 +1508,9 @@ async function readSeatStanding(
   }
   if (result.status < 200 || result.status > 299) {
     throw new Error(
-      `The account's plan and seats could not be read (${result.status}), so nothing changed.`,
+      `The account's plan and seats could not be read (${result.status}).${
+        refusalSummary(result.status, result.problem)
+      } So nothing changed.`,
     );
   }
   const subscription = result.body;
@@ -1633,7 +1642,9 @@ async function readBudgetLimit(
     }
     if (result.status < 200 || result.status > 299) {
       throw new Error(
-        `The account's budgets could not be read (${result.status}), so nothing changed.`,
+        `The account's budgets could not be read (${result.status}).${
+          refusalSummary(result.status, result.problem)
+        } So nothing changed.`,
       );
     }
     const data = ownValue(result.body, "data");
@@ -2382,7 +2393,7 @@ async function searchProjectsByName(
       buildPath("/projects", { search: name, limit: MAX_PAGE_SIZE, cursor }),
       abortSignal,
     );
-    if (result.status < 200 || result.status > 299) throw apiFailure(result.status);
+    if (result.status < 200 || result.status > 299) throw apiFailure(result.status, result.problem);
     const data = ownValue(result.body, "data");
     const next = ownValue(ownValue(result.body, "page_info"), "next");
     // A name is judged unique, or missing, only on the whole result.
@@ -2431,7 +2442,7 @@ export function createHostedDelegatedProjectReferenceResolver(
       }
       return identity;
     }
-    if (direct.status !== 404) throw apiFailure(direct.status);
+    if (direct.status !== 404) throw apiFailure(direct.status, direct.problem);
 
     const matches = await searchProjectsByName(api, reference, abortSignal);
     if (matches.length === 0) {

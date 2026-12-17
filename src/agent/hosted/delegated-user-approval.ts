@@ -24,6 +24,7 @@ import {
   ownValue,
   readAppliedBody,
   readRefusalProblem,
+  refusalSummary,
   sendWrite,
   statusWriteFailure,
   writeFailure,
@@ -248,7 +249,8 @@ export type DelegatedApprovalDescription<Executed> = {
    * What the model is told when the API refuses the request (a 4xx other than
    * the approval itself) before a card opens or when the approved action
    * runs, from the refusal's status and problem `slug`. Undefined keeps the
-   * plain refusal. Never echo the API body.
+   * plain refusal, which carries the API's short reason (`problemSummary`).
+   * Never echo the API body.
    */
   refused?: (refusal: { status: number; slug: string | undefined; approved: boolean }) =>
     | string
@@ -303,7 +305,9 @@ function approvalOutcome<Executed>(
       });
       if (known !== undefined) throw new Error(known);
       throw checkFirstFailure(
-        `The person approved ${action}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not ${done}.`,
+        `The person approved ${action}, but Veryfront refused it when it ran (${httpStatus}), so it was most likely not ${done}.${
+          refusalSummary(httpStatus, ownValue(outcome.result, "body"))
+        }`,
       );
     }
     throw checkFirstFailure(
@@ -334,7 +338,8 @@ function approvalOutcome<Executed>(
  * action's result on the run's approval status route. A denial or an expiry
  * returns a `ToolApprovalRefusal`; an outcome that is not known throws an
  * error that tells the model to check before trying again. Any other refusal
- * is told plainly, without echoing the API body.
+ * is told plainly with the API's short reason (`problemSummary`), never the
+ * rest of the API body.
  */
 export async function callWithApproval<Executed>(
   api: HostedDelegatedUserApi,
@@ -365,14 +370,15 @@ export async function callWithApproval<Executed>(
     if (describe.refused === undefined || status < 400 || status > 499) {
       throw await writeFailure(response, abortSignal);
     }
-    const slug = ownValue(await readRefusalProblem(response, abortSignal), "slug");
+    const refusal = await readRefusalProblem(response, abortSignal);
+    const slug = ownValue(refusal, "slug");
     const known = describe.refused({
       status,
       slug: typeof slug === "string" ? slug : undefined,
       approved: false,
     });
     if (known !== undefined) throw new Error(known);
-    throw statusWriteFailure(status);
+    throw statusWriteFailure(status, refusal);
   }
   const problem = await readRefusalProblem(response, abortSignal);
   const approvalId = ownValue(problem, "approval_id");
