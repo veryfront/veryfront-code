@@ -309,6 +309,13 @@ const WORKFLOW_PAUSE_CHECK_BACKOFF_MS = 30_000;
 /** Overall decision deadline; unknown authority leaves a resumable hold. */
 const DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS = 60_000;
 const PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS = 30_000;
+/**
+ * A transient origin error (a rolling restart or node drain dropping the connection) used to fail
+ * the whole run. The append carries an Idempotency-Key, so the same request is retried a bounded
+ * number of times inside the append deadline before it fails as before.
+ */
+const PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS = 3;
+const PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS = 250;
 const RELEASE_ASSET_FAILURE_REPORT_TIMEOUT_MS = 5_000;
 const PROJECT_RUN_OBSERVATION_APPEND_BATCH_EVENT_COUNT = 100;
 const PROJECT_RUN_OBSERVATION_FLUSH_DELAY_MS = 50;
@@ -3187,6 +3194,24 @@ function projectRunObservationBatchRequiresCursor(
  * Rejections that say the writer may no longer append to this run. They stay
  * fatal even for advisory events; any other failed advisory append is dropped.
  */
+function isProjectRunObservationTransientStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504 || status === 520;
+}
+
+/** Waits before the next append attempt; an abort ends the wait at once and is thrown. */
+async function waitForProjectRunObservationRetry(
+  attempt: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const ms = PROJECT_RUN_OBSERVATION_APPEND_RETRY_BASE_MS * 2 ** (attempt - 1);
+  await sleepUntilAborted(
+    (delay) => new IntrinsicPromise<void>((resolve) => void TaskSetTimeout(resolve, delay)),
+    ms,
+    [signal],
+  );
+  if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
+}
+
 function isProjectRunObservationAuthorityRejection(status: number): boolean {
   return status === 401 || status === 403 || status === 404 || status === 409;
 }
@@ -3388,19 +3413,41 @@ function createProjectRunObservationMirror(input: {
           : input.abortSignal,
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
         operation: async (signal) => {
-          const response = await input.fetch(
-            `${input.apiUrl}/runs/${input.canonicalRunId}/${endpoint}`,
-            {
-              method: "POST",
-              headers: {
-                "Authorization": `Bearer ${input.eventToken}`,
-                "Content-Type": "application/json",
-                "Idempotency-Key": idempotencyKey,
-              },
-              signal,
-              body: encodedBody,
-            },
-          );
+          let response: Response | undefined;
+          for (let attempt = 1;; attempt++) {
+            const last = attempt >= PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS;
+            try {
+              // Every attempt sends the same body under the same Idempotency-Key.
+              response = await input.fetch(
+                `${input.apiUrl}/runs/${input.canonicalRunId}/${endpoint}`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Authorization": `Bearer ${input.eventToken}`,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": idempotencyKey,
+                  },
+                  signal,
+                  body: encodedBody,
+                },
+              );
+            } catch (error) {
+              // A network error may be retried; an abort or the deadline never is.
+              if (last || isAbortSignalAborted(signal)) throw error;
+              await waitForProjectRunObservationRetry(attempt, signal);
+              continue;
+            }
+            if (
+              last || IntrinsicReflectApply(ResponseOkGetter, response, []) ||
+              !isProjectRunObservationTransientStatus(
+                IntrinsicReflectApply(ResponseStatusGetter, response, []) as number,
+              )
+            ) break;
+            await waitForProjectRunObservationRetry(attempt, signal);
+          }
+          if (response === undefined) {
+            throw new DurableRunEventPersistenceError("Project run observation append failed");
+          }
           if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
             const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
             if (advisory) advisory.rejectedStatus = status;
