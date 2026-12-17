@@ -212,6 +212,20 @@ const TRANSIENT_PROVIDER_STATUSES = new Set([
   599,
 ]);
 
+// Errors this module constructed, checked with intrinsics captured at load:
+// project code that runs during a request can replace `Error`, its
+// `Symbol.hasInstance` or `WeakSet.prototype.has`, which would break an
+// `instanceof` check made after the provider answered.
+const constructedProviderErrors = new WeakSet<object>();
+const weakSetAdd = WeakSet.prototype.add;
+const weakSetHas = WeakSet.prototype.has;
+const reflectApply = Reflect.apply;
+
+function isConstructedProviderError(value: unknown): value is ProviderError {
+  return typeof value === "object" && value !== null &&
+    reflectApply(weakSetHas, constructedProviderErrors, [value]) === true;
+}
+
 /**
  * Base class for typed provider errors. The `retryable` flag is the
  * primary signal for callers (or a retry wrapper) to decide whether to
@@ -263,6 +277,7 @@ export class ProviderError extends Error {
     if (options.retryAfterMs !== undefined) {
       this.retryAfterMs = options.retryAfterMs;
     }
+    reflectApply(weakSetAdd, constructedProviderErrors, [this]);
   }
 }
 
@@ -1103,15 +1118,18 @@ export async function waitForProviderStreamRetry(
   if (delayMs === 0) return;
 
   await new Promise<void>((resolve, reject) => {
-    const timeoutId = setTimeout(() => {
-      abortSignal.removeEventListener("abort", onAbort);
-      resolve();
-    }, delayMs);
+    // Declared before the timer, so a timer that fires is never left reading
+    // an uninitialized listener when a later line of this executor throws.
+    const timer: { id?: ReturnType<typeof setTimeout> } = {};
     const onAbort = () => {
-      clearTimeout(timeoutId);
+      clearTimeout(timer.id);
       abortSignal.removeEventListener("abort", onAbort);
       reject(abortSignal.reason);
     };
+    timer.id = setTimeout(() => {
+      abortSignal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
     abortSignal.addEventListener("abort", onAbort, { once: true });
     if (abortSignal.aborted) onAbort();
   });
@@ -1417,10 +1435,17 @@ export async function requestJson(options: RequestJsonOptions): Promise<unknown>
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROVIDER_JSON_TIMEOUT_MS;
   const requestStartedAt = monotonicMilliseconds();
   const remainingMs = () => timeoutMs - (monotonicMilliseconds() - requestStartedAt);
+  let refusal: ProviderError | undefined;
   for (let retryCount = 0;; retryCount++) {
     try {
       return await requestJsonOnce({ ...options, timeoutMs: Math.max(1, remainingMs()) });
     } catch (failure) {
+      // A replay that fails before the provider answers (a network error, or
+      // project code that broke a global the request needs) reports the
+      // provider refusal that started the retries. Cancellation still wins.
+      if (refusal && !isConstructedProviderError(failure) && !options.init.signal?.aborted) {
+        throw refusal;
+      }
       const retryDelayMs = jsonRetryDelayMs(
         failure,
         retryCount,
@@ -1428,21 +1453,41 @@ export async function requestJson(options: RequestJsonOptions): Promise<unknown>
         remainingMs(),
       );
       if (retryDelayMs === undefined) throw failure;
-      notifyProviderRequestRetry({
-        providerLabel: options.providerLabel,
-        ...(options.modelId === undefined ? {} : { modelId: options.modelId }),
-        reason: String((failure as ProviderError).status),
-        attempt: retryCount + 2,
-        maxAttempts: MAX_PROVIDER_JSON_RETRIES + 1,
-        delayMs: retryDelayMs,
-      });
-      if (retryDelayMs > 0) {
-        await waitForProviderStreamRetry(
-          retryDelayMs,
-          options.init.signal ?? new AbortController().signal,
-        );
-      }
+      refusal = failure as ProviderError;
+      await prepareJsonReplay(options, refusal, retryCount, retryDelayMs);
     }
+  }
+}
+
+/**
+ * Report the replay and wait out its delay. Anything but cancellation that
+ * breaks here (project code can replace globals the logger or timers use)
+ * reports the provider refusal instead.
+ */
+async function prepareJsonReplay(
+  options: RequestJsonOptions,
+  refusal: ProviderError,
+  retryCount: number,
+  retryDelayMs: number,
+): Promise<void> {
+  try {
+    notifyProviderRequestRetry({
+      providerLabel: options.providerLabel,
+      ...(options.modelId === undefined ? {} : { modelId: options.modelId }),
+      reason: String(refusal.status),
+      attempt: retryCount + 2,
+      maxAttempts: MAX_PROVIDER_JSON_RETRIES + 1,
+      delayMs: retryDelayMs,
+    });
+    if (retryDelayMs > 0) {
+      await waitForProviderStreamRetry(
+        retryDelayMs,
+        options.init.signal ?? new AbortController().signal,
+      );
+    }
+  } catch (failure) {
+    if (options.init.signal?.aborted) throw failure;
+    throw refusal;
   }
 }
 
@@ -1460,7 +1505,7 @@ function jsonRetryDelayMs(
   remainingMs: number,
 ): number | undefined {
   if (
-    !(failure instanceof ProviderError) || !failure.retryable || failure.status < 400 ||
+    !isConstructedProviderError(failure) || !failure.retryable || failure.status < 400 ||
     retryCount >= MAX_PROVIDER_JSON_RETRIES || signal?.aborted
   ) {
     return undefined;
