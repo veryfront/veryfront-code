@@ -599,6 +599,112 @@ describe("createInputRequestApprovalGate", () => {
     ]);
   });
 
+  describe("a held status check (Prefer: wait)", () => {
+    const settled = {
+      input_request_id: "ir-1",
+      status: "submitted",
+      response: { values: { decision: "approve" }, actor: { type: "user", id: "carol" } },
+    };
+    const gateWith = (
+      answers: Array<{ body: unknown; applied?: string }>,
+      seen: Array<{ url: string; prefer: string | null }>,
+      options: { pollIntervalMs?: number; requestTimeoutMs?: number } = {},
+    ) =>
+      createInputRequestApprovalGate({
+        apiUrl: "http://api.test",
+        authToken: "maker-token",
+        runId: "run-1",
+        ...options,
+        fetch: (input, init) => {
+          seen.push({ url: String(input), prefer: new Headers(init?.headers).get("Prefer") });
+          const answer = answers.shift()!;
+          return Promise.resolve(
+            new Response(JSON.stringify(answer.body), {
+              headers: answer.applied ? { "Preference-Applied": answer.applied } : {},
+            }),
+          );
+        },
+      });
+
+    it("asks the API to hold each check and does not sleep between checks it held", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: { input_request_id: "ir-1", status: "open" }, applied: "wait=20" },
+          { body: settled, applied: "wait=20" },
+        ],
+        seen,
+        // A sleep between checks would outlast the test.
+        { pollIntervalMs: 600_000 },
+      );
+      const decision = await gate({
+        toolName: "transfer",
+        toolCallId: "call-1",
+        input: {},
+        policy: {},
+      });
+      assertEquals(decision.approved, true);
+      assertEquals(seen.slice(1), [
+        { url: "http://api.test/input-requests/ir-1", prefer: "wait=20" },
+        { url: "http://api.test/input-requests/ir-1", prefer: "wait=20" },
+      ]);
+    });
+
+    it("keeps its polling interval against an API that does not hold the check", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: settled },
+        ],
+        seen,
+        { pollIntervalMs: 40 },
+      );
+      const started = Date.now();
+      const decision = await gate({
+        toolName: "transfer",
+        toolCallId: "call-1",
+        input: {},
+        policy: {},
+      });
+      assertEquals(decision.approved, true);
+      assertEquals(seen.length, 4);
+      // The first check goes at once; the two after an unheld check each wait the interval.
+      assertEquals(Date.now() - started >= 80, true);
+    });
+
+    it("asks for no hold its request timeout could cut off", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: settled },
+        ],
+        seen,
+        { pollIntervalMs: 1, requestTimeoutMs: 5_500 },
+      );
+      await gate({ toolName: "transfer", toolCallId: "call-1", input: {}, policy: {} });
+      assertEquals(seen[1]!.prefer, null);
+    });
+
+    it("asks for a shorter hold when the request timeout leaves less room", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: settled, applied: "wait=7" },
+        ],
+        seen,
+        { pollIntervalMs: 1, requestTimeoutMs: 12_000 },
+      );
+      await gate({ toolName: "transfer", toolCallId: "call-1", input: {}, policy: {} });
+      assertEquals(seen[1]!.prefer, "wait=7");
+    });
+  });
+
   it("withdraws the pending approval with an idempotency key when the run is cancelled", async () => {
     const calls: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
     const controller = new AbortController();
