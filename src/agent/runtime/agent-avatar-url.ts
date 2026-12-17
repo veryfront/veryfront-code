@@ -28,6 +28,7 @@ import {
 import { getHostSecret } from "#veryfront/platform/compat/process/env.ts";
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { isValidIntegrationApiToken } from "#veryfront/integrations/integration-transport.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { getRuntimeUploadUrl, type RuntimeUploadUrlFetch } from "./upload-url-client.ts";
 
 /** Lifetime asked of the API for a signed avatar URL. */
@@ -59,12 +60,6 @@ export interface ResolveAgentAvatarUrlOptions {
 
 type CacheEntry = { expiresAt: number; url: Promise<string | undefined> };
 const cache = new Map<string, CacheEntry>();
-
-/** Keys the cache by a digest so no credential is held in it. */
-async function credentialDigest(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 
 /** Forget every cached signed URL. For tests. */
 export function clearAgentAvatarUrlCache(): void {
@@ -168,12 +163,10 @@ export async function resolveAgentAvatarUrlForDelivery(
   }
 
   const now = (options.now ?? Date.now)();
-  const key = JSON.stringify([
-    credential.apiUrl,
-    await credentialDigest(credential.authToken),
-    avatar.projectReference,
-    avatar.uploadPath,
-  ]);
+  // Not keyed by credential: the entry is only served to a credential of the
+  // project the avatar belongs to, and any such credential may read it. The
+  // credential itself is never kept.
+  const key = JSON.stringify([credential.apiUrl, reference, avatar.uploadPath]);
   const cached = cache.get(key);
   if (cached && cached.expiresAt > now) return await cached.url;
 
@@ -184,7 +177,10 @@ export async function resolveAgentAvatarUrlForDelivery(
     uploadId: avatar.uploadPath,
     ttlSeconds: AGENT_AVATAR_SIGNED_URL_TTL_SECONDS,
     timeoutMs: SIGN_TIMEOUT_MS,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    // The credential can be the host's own login, so it goes through the host
+    // transport bound to the API origin, never a global `fetch` project code
+    // could replace.
+    fetch: options.fetch ?? createVeryfrontApiOriginBoundOutboundFetch(credential.apiUrl),
   }).then(
     (signed) => (/^https?:\/\//.test(signed) ? signed : undefined),
     () => undefined,
