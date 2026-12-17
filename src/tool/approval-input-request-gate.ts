@@ -256,6 +256,26 @@ export function createInputRequestApprovalGate(
     return { latest: undefined, held: false };
   };
   /**
+   * One status check of an open request. Unless the last check was held, it first sleeps the polling interval,
+   * never past the request's expiry or the grace after it, so an expiry shorter than the interval, or one
+   * already past, still ends the wait on time. It asks the API to hold it no longer than the request has left.
+   */
+  const checkOnce = async (
+    id: string,
+    expiry: number,
+    deadline: number,
+    held: boolean,
+    signal?: AbortSignal,
+  ) => {
+    if (!held) {
+      const now = dateNow();
+      const untilDue = now < expiry ? expiry - now : deadline - now;
+      await wait(mathMax(0, mathMin(pollIntervalMs, untilDue)), signal);
+    }
+    const left = mathCeil((deadline - dateNow()) / 1000);
+    return await poll(`/input-requests/${id}`, signal, mathMax(0, mathMin(heldPollSeconds, left)));
+  };
+  /**
    * Withdraws a dead call's pending approval and returns the cancelled request. Best effort:
    * finalizing the run also cancels it.
    */
@@ -571,23 +591,9 @@ export function createInputRequestApprovalGate(
     let held = heldPollSeconds > 0;
     try {
       while (current.status === "open") {
-        // A poll never sleeps past the request's expiry, or past the grace after it, so an expiry
-        // shorter than the polling interval, or one already past, still ends the wait on time.
-        const now = dateNow();
-        const untilDue = now < expiry ? expiry - now : deadline - now;
-        if (!held) {
-          await wait(
-            untilDue <= 0 ? 0 : untilDue < pollIntervalMs ? untilDue : pollIntervalMs,
-            signal,
-          );
-        }
-        // A held check asks for no longer than the request has left, so the wait still ends on time.
-        const left = mathCeil((deadline - dateNow()) / 1000);
-        const waitSeconds = mathMax(0, mathMin(heldPollSeconds, left));
-        const polled = await poll(`/input-requests/${id}`, signal, waitSeconds);
+        const polled = await checkOnce(id, expiry, deadline, held, signal);
         held = polled.held;
-        const latest = polled.latest;
-        if (latest) current = latest;
+        if (polled.latest) current = polled.latest;
         if (current.status === "open" && dateNow() > deadline) {
           // Past the request's expiry the call does not run, whether the API stopped answering or
           // still reads the request as open. The chat learns it expired, as the call does.
