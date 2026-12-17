@@ -12149,6 +12149,7 @@ export const connectors: IntegrationConfig[] = [
         "search:confluence",
         "read:page:confluence",
         "write:page:confluence",
+        "write:comment:confluence",
         "offline_access",
       ],
       "tokenAuthMethod": "body",
@@ -12421,7 +12422,7 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/rest/api/content",
+        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
         "params": {
           "cloudId": {
             "type": "string",
@@ -12431,20 +12432,15 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "body": {
-          "type": {
+          "pageId": {
             "type": "string",
-            "description": "Content type; must be 'comment'",
-            "default": "comment",
-          },
-          "container": {
-            "type": "object",
-            "description": "Parent content, e.g. {id: '<pageId>', type: 'page'}",
+            "description": "ID of the page to comment on",
             "required": true,
           },
           "body": {
             "type": "object",
             "description":
-              "Comment body, e.g. {storage: {value: '<p>comment</p>', representation: 'storage'}}",
+              "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
             "required": true,
           },
         },
@@ -12494,7 +12490,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Add the Confluence API permissions",
         "description":
-          "Under Permissions, add the Confluence API and select these scopes: read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence. offline_access is requested at authorization time so the connection can refresh its token.",
+          "Under Permissions, add the Confluence API and select these scopes: read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence, write:comment:confluence. offline_access is requested at authorization time so the connection can refresh its token.",
       }, {
         "step": 4,
         "title": "Add the callback URLs",
@@ -12512,7 +12508,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Atlassian Sites (read-only) to find the site's cloud ID, then run Search Confluence (read-only) against that site. Neither call changes anything.",
       }],
       "notes": [
-        "The connection requests read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence and offline_access.",
+        "The connection requests read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence, write:comment:confluence and offline_access.",
         "If the user can reach more than one Atlassian site, set CONFLUENCE_CLOUD_ID to the target site's cloud ID from List Atlassian Sites.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
@@ -57428,11 +57424,78 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send SMS",
       "description": "Send SMS",
       "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+        "params": {
+          "accountSid": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Twilio Account SID (starts with AC; the same value as TWILIO_ACCOUNT_SID)",
+            "required": true,
+          },
+        },
+        "body": {
+          "To": {
+            "type": "string",
+            "description": "Recipient phone number in E.164 format, e.g. +14155550123",
+            "required": true,
+          },
+          "From": {
+            "type": "string",
+            "description": "Twilio sender phone number in E.164 format, e.g. +14155550100",
+            "required": true,
+          },
+          "Body": {
+            "type": "string",
+            "description": "Message text (up to 1600 characters)",
+            "required": true,
+          },
+        },
+        "contentType": "application/x-www-form-urlencoded",
+      },
     }, {
       "id": "twilio__send_whatsapp",
       "name": "Send WhatsApp Message",
       "description": "Send WhatsApp message",
       "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+        "params": {
+          "accountSid": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Twilio Account SID (starts with AC; the same value as TWILIO_ACCOUNT_SID)",
+            "required": true,
+          },
+        },
+        "body": {
+          "To": {
+            "type": "string",
+            "description": "Recipient as whatsapp:+E.164, e.g. whatsapp:+14155550123",
+            "required": true,
+          },
+          "From": {
+            "type": "string",
+            "description":
+              "WhatsApp-enabled Twilio sender as whatsapp:+E.164, e.g. whatsapp:+14155550100",
+            "required": true,
+          },
+          "Body": {
+            "type": "string",
+            "description": "Message text (up to 1600 characters)",
+            "required": true,
+          },
+          "MediaUrl": {
+            "type": "string",
+            "description": "Optional public URL of an image or document to attach",
+          },
+        },
+        "contentType": "application/x-www-form-urlencoded",
+      },
     }, {
       "id": "twilio__list_messages",
       "name": "List Messages",

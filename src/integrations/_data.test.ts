@@ -2034,6 +2034,36 @@ describe("integration endpoint specs", () => {
       confluence.auth.scopes?.includes("write:page:confluence"),
       true,
     );
+    assertEquals(
+      confluence.auth.scopes?.includes("write:comment:confluence"),
+      true,
+    );
+  });
+
+  it("adds Confluence comments through the v2 footer-comments endpoint", () => {
+    const addComment = getTool("confluence", "add_comment");
+    assertEquals(
+      addComment.endpoint?.url,
+      "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
+    );
+    assertEquals(addComment.endpoint?.body?.pageId?.required, true);
+    assertEquals(addComment.endpoint?.body?.body?.required, true);
+  });
+
+  it("declares the Twilio send tools' inputs as form fields of the Messages API", () => {
+    for (const id of ["send_sms", "send_whatsapp"]) {
+      const tool = getTool("twilio", id);
+      assertEquals(tool.endpoint?.method, "POST");
+      assertEquals(
+        tool.endpoint?.url,
+        "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+      );
+      assertEquals(tool.endpoint?.contentType, "application/x-www-form-urlencoded");
+      assertEquals(tool.endpoint?.body?.To?.required, true);
+      assertEquals(tool.endpoint?.body?.From?.required, true);
+      assertEquals(tool.endpoint?.body?.Body?.required, true);
+    }
+    assertEquals(getTool("twilio", "send_whatsapp").endpoint?.body?.MediaUrl?.type, "string");
   });
 
   it("keeps newly added static endpoints executor-compatible", () => {

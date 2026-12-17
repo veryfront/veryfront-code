@@ -50,6 +50,7 @@ confluence/
      - `search:confluence`
      - `read:page:confluence`
      - `write:page:confluence`
+     - `write:comment:confluence`
      - `offline_access` (for refresh tokens)
 
 ### 2. Configure Environment Variables
