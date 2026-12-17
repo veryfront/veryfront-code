@@ -268,7 +268,8 @@ export class ProjectRunnerProcess {
    * true when it is, false when it failed or was stopped first.
    */
   get ready(): Promise<boolean> {
-    return (this.launched ?? Promise.reject()).then(() => !this.ended, () => false);
+    if (this.launched === null) return Promise.resolve(false);
+    return this.launched.then(() => !this.ended, () => false);
   }
 
   /** Give a runner started ahead of time the permissions of its project's worker. */
