@@ -174,6 +174,8 @@ class ControlledWorker {
   readonly runner: ProjectWorkerOptions["runner"];
   /** What the runner process reports; a function may throw. */
   runnerMemoryBytes: number | undefined | (() => number) = undefined;
+  /** CPU milliseconds the runner process reports. */
+  runnerCpuMs: number | undefined = undefined;
   readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
   status: "idle" | "busy" | "crashed" | "terminated" = "idle";
   readonly requests: WorkerRequest[] = [];
@@ -324,6 +326,10 @@ class ControlledWorker {
   readRunnerMemoryBytes(): number | undefined {
     const bytes = this.runnerMemoryBytes;
     return typeof bytes === "function" ? bytes() : bytes;
+  }
+
+  readRunnerCpuMs(): number | undefined {
+    return this.runnerCpuMs;
   }
 
   async isHealthy(): Promise<boolean> {
@@ -2269,6 +2275,151 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(worker.terminateCalls, 1);
   });
 
+  it("replaces a runner process that uses more CPU time than its budget in one window", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 60_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const within = pool.execute("project-b", ["/var"], makeRequest("b-1", undefined, "/var/m.ts"));
+    const over = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+    // A runner is charged from its first reading, not for what it used before.
+    workerA.runnerCpuMs = 5_000;
+    workerB.runnerCpuMs = 0;
+    sampleMemory(pool);
+    workerA.runnerCpuMs = 5_100;
+    workerB.runnerCpuMs = 100;
+    // At the budget is within it.
+    sampleMemory(pool);
+    assertEquals(workerA.terminateCalls, 0);
+
+    workerA.runnerCpuMs = 5_101;
+    sampleMemory(pool);
+
+    const error = await limitRejection(over);
+    assertEquals(error.reason, "cpu_budget");
+    assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    workerB.complete("b-1");
+    assertEquals((await within).type, "result");
+  });
+
+  it("stops an idle runner process over its CPU budget", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 60_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const done = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerCpuMs = 0;
+    worker.complete("a-1");
+    await done;
+    sampleMemory(pool);
+    worker.runnerCpuMs = 500;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("counts runner CPU time per window, not since the runner started", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 5_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    const entries = (pool as unknown as {
+      pool: Map<string, { cpuWindowStartedAt: number | null }>;
+    }).pool;
+    worker.runnerCpuMs = 0;
+    sampleMemory(pool);
+    for (const cpuMs of [80, 160, 240]) {
+      // The window that was open has run its length.
+      for (const entry of entries.values()) {
+        if (entry.cpuWindowStartedAt !== null) entry.cpuWindowStartedAt -= 5_000;
+      }
+      worker.runnerCpuMs = cpuMs;
+      sampleMemory(pool);
+    }
+    assertEquals(worker.terminateCalls, 0);
+
+    // Within one window the same total is over the budget.
+    worker.runnerCpuMs = 240 + 101;
+    sampleMemory(pool);
+    assertEquals((await limitRejection(busy)).reason, "cpu_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("allows a late sample the budget of every window it covers", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 5_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    const entries = (pool as unknown as {
+      pool: Map<string, { cpuWindowStartedAt: number | null }>;
+    }).pool;
+    const elapse = (ms: number): void => {
+      for (const entry of entries.values()) {
+        if (entry.cpuWindowStartedAt !== null) entry.cpuWindowStartedAt -= ms;
+      }
+    };
+    worker.runnerCpuMs = 0;
+    sampleMemory(pool);
+
+    // Twelve windows passed before the next sample: 50 ms in each is within
+    // the budget, though the total is six times one window's budget.
+    elapse(60_000);
+    worker.runnerCpuMs = 600;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    // More than the budget of every window the sample covers is not.
+    elapse(60_000);
+    worker.runnerCpuMs = 600 + 1_300;
+    sampleMemory(pool);
+    assertEquals((await limitRejection(busy)).reason, "cpu_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("refuses a CPU window too short for the runner's reports to measure", () => {
+    assertThrows(
+      () => new WorkerPool({ runnerCpuBudgetMs: 100, runnerCpuWindowMs: 4_999 }),
+      TypeError,
+      "runnerCpuWindowMs must be at least 5000",
+    );
+  });
+
+  it("sets no CPU budget on runner processes unless one is configured", async () => {
+    const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerCpuMs = 0;
+    sampleMemory(pool);
+    worker.runnerCpuMs = 3_600_000;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    worker.complete("a-1");
+    assertEquals((await busy).type, "result");
+  });
+
   it("retires idle runner processes, least recently used first, over the total budget", async () => {
     const mib = 1024 * 1024;
     const controlled = createControlledPool({
@@ -2799,6 +2950,25 @@ describe("Feature flag caching", () => {
       );
     } finally {
       Deno.env.delete(name);
+      await __resetPoolForTests();
+    }
+  });
+
+  it("reads the runner CPU budget and its window from the host", async () => {
+    try {
+      await __resetPoolForTests();
+      Deno.env.set("WORKER_RUNNER_CPU_BUDGET_MS", "8000");
+      Deno.env.set("WORKER_RUNNER_CPU_WINDOW_MS", "5000");
+      const config = (getWorkerPool() as unknown as { config: WorkerPoolLimitConfig }).config;
+      assertEquals(config.runnerCpuBudgetMs, 8000);
+      assertEquals(config.runnerCpuWindowMs, 5000);
+
+      await __resetPoolForTests();
+      Deno.env.set("WORKER_RUNNER_CPU_BUDGET_MS", "-1");
+      assertThrows(() => getWorkerPool(), RangeError, "WORKER_RUNNER_CPU_BUDGET_MS must be");
+    } finally {
+      Deno.env.delete("WORKER_RUNNER_CPU_BUDGET_MS");
+      Deno.env.delete("WORKER_RUNNER_CPU_WINDOW_MS");
       await __resetPoolForTests();
     }
   });

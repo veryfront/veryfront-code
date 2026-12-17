@@ -12,19 +12,21 @@
  * Start-up: the socket path is the last argument and a one-time token arrives
  * on stdin. The runner connects, presents the token, and waits for the host's
  * `start` message before it creates the worker. From then on it also reports
- * its resident memory to the host once a second.
+ * its resident memory and its CPU time to the host once a second.
  *
  * @module security/sandbox/project-runner-main
  */
 
-import { encodeRunnerFrame, readRunnerFrames } from "./runner-frame-codec.ts";
+import { cpuUsage } from "node:process";
+import {
+  encodeRunnerFrame,
+  readRunnerFrames,
+  RUNNER_USAGE_REPORT_INTERVAL_MS,
+} from "./runner-frame-codec.ts";
 
 /** Exit codes the host reports when a runner ends on its own. */
 const EXIT_PROTOCOL = 64;
 const EXIT_WORKER_FAILED = 70;
-
-/** How often the runner tells the host how much memory it holds. */
-const MEMORY_REPORT_INTERVAL_MS = 1_000;
 
 /** Longest start-up token the runner reads from stdin. */
 const MAX_TOKEN_BYTES = 256;
@@ -81,11 +83,15 @@ async function main(): Promise<void> {
     Deno.exit(EXIT_PROTOCOL);
   }
 
-  // A bare number is a memory report. Worker messages are always records, and
-  // nothing else is forwarded, so the worker cannot send one.
-  const reportMemory = (): void => send(Deno.memoryUsage().rss);
-  reportMemory();
-  setInterval(reportMemory, MEMORY_REPORT_INTERVAL_MS);
+  // An array is a usage report: resident memory in bytes, then the CPU time
+  // of the whole process in microseconds. Worker messages are always records,
+  // and nothing else is forwarded, so the worker cannot send one.
+  const reportUsage = (): void => {
+    const cpu = cpuUsage();
+    send([Deno.memoryUsage().rss, cpu.user + cpu.system]);
+  };
+  reportUsage();
+  setInterval(reportUsage, RUNNER_USAGE_REPORT_INTERVAL_MS);
 
   const workerOptions = {
     type: "module",

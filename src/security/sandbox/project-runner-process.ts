@@ -189,6 +189,7 @@ export class ProjectRunnerProcess {
   private started = false;
   private ended = false;
   private memoryBytes: number | undefined = undefined;
+  private cpuMicros: number | undefined = undefined;
   private memoryReportDueAt: number | null = null;
   private readonly memoryReportTimeoutMs: number;
   private readonly exit = Promise.withResolvers<void>();
@@ -250,12 +251,33 @@ export class ProjectRunnerProcess {
     return this.memoryBytes;
   }
 
-  private recordMemoryReport(bytes: number): void {
-    if (!Number.isSafeInteger(bytes) || bytes < 0) {
-      this.fail("Project runner sent an invalid memory report");
+  /**
+   * CPU time the runner process has used since it started, in milliseconds,
+   * as the runner last reported it. Returns undefined while there is no
+   * connected runner. Throws when a connected runner has stopped reporting.
+   */
+  readCpuMs(): number | undefined {
+    if (this.ended || this.memoryReportDueAt === null) return undefined;
+    if (Date.now() > this.memoryReportDueAt) {
+      throw new Error("Project runner stopped reporting its CPU time");
+    }
+    return this.cpuMicros === undefined ? undefined : this.cpuMicros / 1_000;
+  }
+
+  private recordUsageReport(report: unknown[]): void {
+    const [bytes, cpuMicros] = report;
+    if (
+      report.length !== 2 ||
+      typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0 ||
+      typeof cpuMicros !== "number" || !Number.isSafeInteger(cpuMicros) ||
+      // CPU time only grows; a smaller value would hide what was used.
+      cpuMicros < (this.cpuMicros ?? 0)
+    ) {
+      this.fail("Project runner sent an invalid usage report");
       return;
     }
     this.memoryBytes = bytes;
+    this.cpuMicros = cpuMicros;
     this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
   }
 
@@ -333,9 +355,10 @@ export class ProjectRunnerProcess {
     this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
     for await (const message of frames) {
       if (this.ended) return;
-      // A bare number is the runner's own memory report, never a worker message.
-      if (typeof message === "number") this.recordMemoryReport(message);
-      else port.postMessage(message);
+      // An array is the runner's own usage report, never a worker message.
+      if (Array.isArray(message)) this.recordUsageReport(message);
+      else if (typeof message === "object" && message !== null) port.postMessage(message);
+      else this.fail("Project runner sent a message that is not a record");
     }
     if (!this.ended) this.fail("Project runner closed its connection");
   }

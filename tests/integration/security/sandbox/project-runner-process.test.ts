@@ -95,6 +95,8 @@ describe("project runner process", () => {
 
       const memory = worker.readRunnerMemoryBytes();
       assert(memory !== undefined && memory > 1024 * 1024);
+      const cpuMs = worker.readRunnerCpuMs();
+      assert(cpuMs !== undefined && cpuMs > 0);
 
       Deno.kill(pid, "SIGKILL");
 
@@ -193,6 +195,49 @@ describe("project runner process", () => {
       channel.port1.close();
     }
   });
+
+  for (
+    const [name, reports, reason] of [
+      [
+        "a usage report whose CPU time goes down",
+        "[1048576, 5000], [1048576, 4000]",
+        "usage report",
+      ],
+      ["a usage report with a missing value", "[1048576]", "usage report"],
+      ["a message that is not a record", "1048576", "not a record"],
+    ] as const
+  ) {
+    runnerIt(`stops a runner that sends ${name}`, async () => {
+      const codecUrl = import.meta.resolve("#veryfront/security/sandbox/runner-frame-codec.ts");
+      const source = `
+        import { encodeRunnerFrame } from ${JSON.stringify(codecUrl)};
+        const token = await new Response(Deno.stdin.readable).text();
+        const connection = await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+        await connection.write(encodeRunnerFrame({ type: "hello", token }));
+        for (const report of [${reports}]) await connection.write(encodeRunnerFrame(report));
+        await new Promise((r) => setTimeout(r, 60000));
+      `;
+      const failed = Promise.withResolvers<void>();
+      const runner = new ProjectRunnerProcess({
+        permissions: buildWorkerPermissions([]),
+        command: [Deno.execPath(), "eval", "--allow-all", source],
+      });
+      runner.onerror = () => failed.resolve();
+      const channel = new MessageChannel();
+      try {
+        runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+          channel.port2,
+        ]);
+        await failed.promise;
+        assert(runner.failureReason?.includes(reason));
+        assertEquals(runner.readCpuMs(), undefined);
+      } finally {
+        runner.terminate();
+        await runner.closed;
+        channel.port1.close();
+      }
+    });
+  }
 
   runnerIt("refuses a runner that presents the wrong token", async () => {
     const failed = Promise.withResolvers<void>();
