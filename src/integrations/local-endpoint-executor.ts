@@ -705,12 +705,16 @@ function assembleFormBody(
   args: Record<string, unknown>,
 ): string {
   const form = new URLSearchParamsConstructor();
-  for (let index = 0; index < bodyFields.length; index++) {
-    const name = bodyFields[index]!;
-    const resolved = fieldValue(args, name, endpoint.body?.[name]!);
+  let index = 0;
+  while (index < bodyFields.length) {
+    const name = bodyFields[index];
+    index++;
+    const field = name === undefined ? undefined : endpoint.body?.[name];
+    if (name === undefined || !field) continue;
+    const resolved = fieldValue(args, name, field);
     if (resolved.present) apply(urlSearchParamsAppend, form, [name, scalarString(resolved.value)]);
   }
-  return apply(urlSearchParamsToString, form, []) as string;
+  return apply(urlSearchParamsToString, form, []);
 }
 
 function buildRequest(
