@@ -255,7 +255,7 @@ export const CompoundAssistant: Story = {
         : <Message.Part part={part} />}          // default for text / reasoning
   </Message.Content>
   <Message.Sources />
-  <div className="mt-1.5 flex items-center gap-0.5">
+  <div className="mt-1 flex h-6 items-center gap-0.5">
     <Message.Actions />
     <Message.Tokens />
   </div>
@@ -278,7 +278,7 @@ export const CompoundAssistant: Story = {
               : <Message.Part part={part} />}
         </Message.Content>
         <Message.Sources />
-        <div className="mt-1.5 flex items-center gap-0.5">
+        <div className="mt-1 flex h-6 items-center gap-0.5">
           <Message.Actions />
           <Message.Tokens />
         </div>

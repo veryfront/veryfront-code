@@ -74,6 +74,13 @@ describe("MessageActionBar", () => {
     assertStringIncludes(html, "Edit message");
   });
 
+  it("draws the actions in the text colour, as Studio does, not the faint grey", () => {
+    const html = renderToString(<MessageActionBar content="Answer" onRegenerate={() => {}} />);
+
+    assertStringIncludes(html, "text-[var(--foreground)]");
+    assert(!html.includes("text-[var(--faint)]"), "actions must not use the 25% grey");
+  });
+
   it("composes per-action icons and classes", () => {
     const html = renderToString(
       <MessageActionBar

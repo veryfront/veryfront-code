@@ -301,7 +301,7 @@ function CitedAnswer({ message }: { message: ChatMessage }): React.ReactElement 
             ? <CitedText text={part.content} sources={sources} />
             : <Message.Part part={part} />}
       </Message.Content>
-      <div className="mt-1.5 flex items-center gap-0.5">
+      <div className="mt-1 flex h-6 items-center gap-0.5">
         <Message.Actions />
       </div>
     </Message.Root>

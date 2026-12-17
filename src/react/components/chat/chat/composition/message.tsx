@@ -201,7 +201,7 @@ function MessageRoot(
           // turns are left-aligned with a header (avatar + name + timestamp) on
           // top; user turns are right-aligned and capped at `max-w-[80%]`.
           className={cn(
-            "group/msg flex w-full flex-col gap-1.5 text-[var(--foreground)]",
+            "group/msg flex w-full flex-col gap-2 text-[var(--foreground)]",
             isUser ? "ml-auto max-w-[80%] items-end" : "items-start",
             className,
           )}
@@ -362,7 +362,7 @@ MessageContent.displayName = "Message.Content";
 // ---------------------------------------------------------------------------
 
 const ACTION_BUTTON =
-  "inline-flex items-center justify-center size-7 rounded-full text-[var(--faint)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
+  "inline-flex items-center justify-center size-7 rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
 
 /** Shared props for the individual `Message.*Action` sub-parts. */
 export interface MessageActionProps
@@ -739,7 +739,7 @@ function MessageDefault(
       <MessageHeader />
       <MessageContent />
       <MessageSources onSourceClick={onSourceClick} />
-      <div className="mt-1.5 flex items-center gap-0.5">
+      <div className="mt-1 flex h-6 items-center gap-0.5">
         <MessageActionsWrapper />
         <MessageTokens />
       </div>
