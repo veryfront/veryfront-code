@@ -1472,6 +1472,8 @@ export function createOpenAIEmbeddingRuntime(
         providerLabel,
         providerKind,
         modelId,
+        // An embedding call is safe to repeat; a transient 503 should not fail the file.
+        retryRetryableFailures: true,
         init: createOpenAIRequestInit({
           apiKey: config.apiKey,
           body: JSON.stringify({

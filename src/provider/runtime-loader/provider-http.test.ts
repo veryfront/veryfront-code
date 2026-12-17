@@ -28,6 +28,7 @@ import {
   DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS,
   markVeryfrontGatewayResponse,
   parseRetryAfterMs,
+  ProviderError,
   ProviderOverloadedError,
   ProviderQuotaError,
   ProviderRateLimitError,
@@ -683,6 +684,69 @@ describe("provider-http", () => {
   });
 
   describe("requestJson", () => {
+    const unavailable = () =>
+      new Response(JSON.stringify({ error: { message: "overloaded" } }), {
+        status: 503,
+        headers: { "content-type": "application/json", "retry-after": "0" },
+      });
+
+    it("replays a retryable refusal when the caller opts in", async () => {
+      let attempts = 0;
+      const result = await requestJson({
+        url: "https://provider.test/embeddings",
+        fetchImpl: () => {
+          attempts++;
+          return Promise.resolve(attempts === 1 ? unavailable() : new Response('{"ok":true}'));
+        },
+        init: { method: "POST", body: "{}" },
+        providerLabel: "Test provider",
+        providerKind: "openai",
+        retryRetryableFailures: true,
+      });
+
+      assertEquals(result, { ok: true });
+      assertEquals(attempts, 2);
+    });
+
+    it("surfaces the refusal after two replays", async () => {
+      let attempts = 0;
+      const error = await assertRejects(() =>
+        requestJson({
+          url: "https://provider.test/embeddings",
+          fetchImpl: () => {
+            attempts++;
+            return Promise.resolve(unavailable());
+          },
+          init: { method: "POST", body: "{}" },
+          providerLabel: "Test provider",
+          providerKind: "openai",
+          retryRetryableFailures: true,
+        })
+      ) as ProviderError;
+
+      assertEquals(error.status, 503);
+      assertEquals(attempts, 3);
+    });
+
+    it("sends a retryable refusal once without the opt-in", async () => {
+      let attempts = 0;
+      const error = await assertRejects(() =>
+        requestJson({
+          url: "https://provider.test/runs",
+          fetchImpl: () => {
+            attempts++;
+            return Promise.resolve(unavailable());
+          },
+          init: { method: "POST", body: "{}" },
+          providerLabel: "Test provider",
+          providerKind: "openai",
+        })
+      ) as ProviderError;
+
+      assertEquals(error.status, 503);
+      assertEquals(attempts, 1);
+    });
+
     it("returns a valid JSON response at the configured byte boundary", async () => {
       const body = JSON.stringify({ ok: true });
       const result = await requestJson({
