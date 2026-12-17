@@ -7,7 +7,13 @@ import { schemaIdentitySha256 } from "#veryfront/schemas/schema-identity.ts";
 import type { Agent, SuggestionsConfig } from "#veryfront/agent";
 import { createRuntimeAgentFromMarkdownDefinition } from "#veryfront/agent";
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
+import {
+  __setAgentAvatarUrlFetchForTests,
+  clearAgentAvatarUrlCache,
+} from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { prompt } from "#veryfront/prompt/factory.ts";
 import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
@@ -1160,5 +1166,96 @@ describe("prompt-reference suggestions", () => {
     } finally {
       promptRegistryInternal.clearAll();
     }
+  });
+});
+
+describe("generated agent avatars in public metadata", () => {
+  const avatarPath = "assets/agents/support/avatar-0123456789abcdef01234567.svg";
+  const signedUrl = "https://storage.example.com/avatar.svg?signature=abc";
+
+  afterEach(() => {
+    clearAgentAvatarUrlCache();
+    __setAgentAvatarUrlFetchForTests(undefined);
+  });
+
+  async function withSigningFetch<T>(
+    fetch: (url: string) => Promise<Response>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    __setAgentAvatarUrlFetchForTests((url) => fetch(url));
+    try {
+      return await fn();
+    } finally {
+      __setAgentAvatarUrlFetchForTests(undefined);
+    }
+  }
+
+  function avatarUrl(project = "demo-project") {
+    return `${new URL(getApiBaseUrlEnv()).origin}/projects/${project}/uploads/${
+      encodeURIComponent(avatarPath)
+    }`;
+  }
+
+  function inRequest<T>(fn: () => Promise<T>): Promise<T> {
+    return runWithRuntimeRequestContext(
+      { projectSlug: "demo-project", token: "project-token", productionMode: true },
+      fn,
+    );
+  }
+
+  it("sends a signed URL for a generated avatar, since a visitor cannot read the project", async () => {
+    const requested: string[] = [];
+    const metadata = await withSigningFetch(
+      (url) => {
+        requested.push(url);
+        return Promise.resolve(Response.json({ signed_url: signedUrl }));
+      },
+      () =>
+        inRequest(() =>
+          getRuntimeAgentPublicMetadata("support", createAgent({ avatarUrl: avatarUrl() }))
+        ),
+    );
+
+    assertEquals(metadata.avatar_url, signedUrl);
+    assertEquals(requested.length, 1);
+  });
+
+  it("leaves the avatar out when it cannot be signed, so the reader shows initials", async () => {
+    const metadata = await withSigningFetch(
+      () => Promise.resolve(Response.json({ detail: "Forbidden" }, { status: 403 })),
+      () =>
+        inRequest(() =>
+          getRuntimeAgentPublicMetadata("support", createAgent({ avatarUrl: avatarUrl() }))
+        ),
+    );
+
+    assertEquals(metadata.avatar_url, undefined);
+  });
+
+  it("sends an uploaded picture or another project's avatar unchanged without a request", async () => {
+    let requests = 0;
+    const uploaded = `${new URL(getApiBaseUrlEnv()).origin}/projects/demo-project/uploads/${
+      encodeURIComponent("uploads/photo.png")
+    }`;
+    const [own, other] = await withSigningFetch(
+      () => {
+        requests++;
+        return Promise.resolve(Response.json({ signed_url: signedUrl }));
+      },
+      () =>
+        inRequest(() =>
+          Promise.all([
+            getRuntimeAgentPublicMetadata("support", createAgent({ avatarUrl: uploaded })),
+            getRuntimeAgentPublicMetadata(
+              "support",
+              createAgent({ avatarUrl: avatarUrl("other-project") }),
+            ),
+          ])
+        ),
+    );
+
+    assertEquals(own.avatar_url, uploaded);
+    assertEquals(other.avatar_url, avatarUrl("other-project"));
+    assertEquals(requests, 0);
   });
 });

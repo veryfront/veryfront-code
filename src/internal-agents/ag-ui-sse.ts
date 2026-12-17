@@ -52,6 +52,9 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       runId: v.string().min(1),
       threadId: v.string().min(1),
       agentId: v.string().min(1),
+      // The agent's identity, as the chat wire contract reads it.
+      agentName: v.string().optional(),
+      agent_avatar_url: v.string().url().optional(),
     }),
     StateSnapshot: withTiming({ snapshot: v.record(v.string(), v.unknown()) }),
     MessagesSnapshot: withTiming({

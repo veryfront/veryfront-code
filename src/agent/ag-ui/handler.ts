@@ -3,6 +3,7 @@ import {
   type ConnectedLocalRun,
   getConnectedLocalRuntime,
 } from "./connected-local-runtime.ts";
+import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { resolveRuntimeToolLoading } from "../runtime/runtime-tool-config.ts";
@@ -492,6 +493,8 @@ async function createAgUiStreamResponse(
     onCancel,
     onComplete,
   } = options;
+  // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
+  const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
 
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {
@@ -516,7 +519,7 @@ async function createAgUiStreamResponse(
           threadId,
           agentId,
           ...(agentName ? { agentName } : {}),
-          ...(agentAvatarUrl ? { agent_avatar_url: agentAvatarUrl } : {}),
+          ...(deliveredAvatarUrl ? { agent_avatar_url: deliveredAvatarUrl } : {}),
         }, request)
       ) return;
 

@@ -1,5 +1,9 @@
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import {
+  type AgentAvatarSigningCredential,
+  resolveAgentAvatarUrlForDelivery,
+} from "../runtime/agent-avatar-url.ts";
+import {
   inheritHostedToolApprovalCapability,
   registerHostedToolApprovalCapability,
 } from "../hosted/tool-approval-capability.ts";
@@ -233,6 +237,42 @@ function bindBrokerOwnedHostedKnowledgeCredential(
       hostedKnowledgeAuthToken,
       hostedKnowledgeApiUrl: apiBaseUrl ?? resolveHostOwnedSourceApiBaseUrl(),
     },
+  };
+}
+
+function readOwnValue(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object") return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
+}
+
+/**
+ * The broker-owned credential that may sign the agent's generated avatar. It
+ * signs only for the project that owns the agent's source, and names that
+ * project by slug only when the run belongs to the same project.
+ */
+function brokerOwnedAgentAvatarCredential(
+  ingress: unknown,
+  apiBaseUrl: string,
+): AgentAvatarSigningCredential | null {
+  const authToken = brokerOwnedKnowledgeAuthToken(ingress);
+  if (authToken === undefined) return null;
+  const executor = readOwnValue(ingress, "executor");
+  const owner = readOwnValue(executor, "owner");
+  if (readOwnValue(owner, "scopeKind") !== "project") return null;
+  const ownerProjectId = readOwnValue(owner, "projectId");
+  if (typeof ownerProjectId !== "string" || ownerProjectId === "") return null;
+  const project = readOwnValue(readOwnValue(executor, "run"), "project");
+  const runProjectId = readOwnValue(project, "projectId");
+  const runProjectSlug = readOwnValue(project, "projectSlug");
+  const sameProject = typeof runProjectId === "string" &&
+    runProjectId.toLowerCase() === ownerProjectId.toLowerCase();
+  return {
+    apiUrl: apiBaseUrl,
+    authToken,
+    projectReferences: sameProject && typeof runProjectSlug === "string" && runProjectSlug !== ""
+      ? [ownerProjectId, runProjectSlug]
+      : [ownerProjectId],
   };
 }
 
@@ -562,6 +602,8 @@ function createManagedBrokerIngressHandler<TIngress extends ApprovalBrokerIngres
           },
         });
         admissionSettled = runtime.settled;
+        // Started now, awaited when the first chunk is sent; never rejects.
+        const agentAvatarUrl = resolveBrokerAgentAvatarUrl(runtime, ingress, options);
         const sseFinalization = options.responseMode === "sse" && prepared.output
           ? retainManagedBrokerOutputFinalization(runtime, prepared.output)
           : undefined;
@@ -608,6 +650,7 @@ function createManagedBrokerIngressHandler<TIngress extends ApprovalBrokerIngres
               output: prepared.output,
               onExecutionError: (error) => options.onExecutionError?.(error, runId),
               finishOutput: sseFinalization?.finish,
+              agentAvatarUrl,
               runId,
               ...parsed.stream,
               onSettled: async () => {
@@ -637,6 +680,7 @@ function createManagedBrokerIngressHandler<TIngress extends ApprovalBrokerIngres
           prepared.messages,
           prepared.executionSignal,
           prepared.output!,
+          agentAvatarUrl,
         )
           .then(async () => {
             await retire(runtime.settled);
@@ -762,14 +806,37 @@ function managedRunKey<TAuthorization>(ingress: BrokerRuntimeAgentIngress<TAutho
   return `${ownerKey}:${ingress.executor.run.project.projectId}:${ingress.executor.run.runId}`;
 }
 
+function resolveBrokerAgentAvatarUrl(
+  runtime: ManagedExecutorRuntime,
+  ingress: unknown,
+  options: { approvalApiBaseUrl?: string; approvalFetch?: typeof fetch },
+): Promise<string | undefined> {
+  const avatarUrl = runtime.definition.avatarUrl;
+  if (!avatarUrl) return Promise.resolve(undefined);
+  let credential: AgentAvatarSigningCredential | null;
+  try {
+    credential = brokerOwnedAgentAvatarCredential(
+      ingress,
+      options.approvalApiBaseUrl ?? resolveHostOwnedSourceApiBaseUrl(),
+    );
+  } catch {
+    credential = null;
+  }
+  return resolveAgentAvatarUrlForDelivery(avatarUrl, {
+    credential,
+    ...(options.approvalFetch ? { fetch: options.approvalFetch } : {}),
+  }).catch(() => undefined);
+}
+
 function buildManagedBrokerMessageMetadata(
   runtime: ManagedExecutorRuntime,
   part: HostedChatRuntimeFinishPart,
+  agentAvatarUrl: string | undefined,
 ) {
   return buildChatStreamChunkMessageMetadata({
     agentId: runtime.definition.id,
     agentName: runtime.definition.name,
-    agentAvatarUrl: runtime.definition.avatarUrl,
+    agentAvatarUrl,
     modelId: runtime.modelId,
     part: { type: part.type, totalUsage: part.totalUsage },
   });
@@ -823,6 +890,7 @@ async function createSseResponse(input: {
   output?: ManagedBrokerOutput;
   finishOutput?: (outcome: ManagedOutputOutcome) => Promise<void>;
   onExecutionError?: (error: unknown) => void;
+  agentAvatarUrl?: Promise<string | undefined>;
   runId: string;
   threadId: string;
   agentId: string;
@@ -959,6 +1027,7 @@ async function createSseResponse(input: {
   };
   const agentUIStream = (async function* () {
     try {
+      const agentAvatarUrl = await input.agentAvatarUrl;
       const result = await input.runtime.agent.stream({
         messages: input.messages,
         abortSignal: input.requestSignal,
@@ -968,7 +1037,7 @@ async function createSseResponse(input: {
           terminalOutput = responseMessage;
         },
         messageMetadata: ({ part }) => {
-          const metadata = buildManagedBrokerMessageMetadata(input.runtime, part);
+          const metadata = buildManagedBrokerMessageMetadata(input.runtime, part, agentAvatarUrl);
           terminalMetadata = {
             modelId: metadata.modelId,
             ...(metadata.usage ? { usage: metadata.usage } : {}),
@@ -1081,6 +1150,7 @@ async function runDetached(
   messages: HostedChatRuntimeStreamInput["messages"],
   signal: AbortSignal,
   output: ManagedBrokerOutput,
+  agentAvatarUrlPromise?: Promise<string | undefined>,
 ): Promise<void> {
   let completed = false;
   try {
@@ -1090,6 +1160,7 @@ async function runDetached(
       let terminalMetadata: HostedLifecycleTerminalState["metadata"];
       let terminalOutput: unknown;
       try {
+        const agentAvatarUrl = await agentAvatarUrlPromise;
         const result = await runtime.agent.stream({ messages, abortSignal: signal });
         for await (
           const chunk of result.toUIMessageStream({
@@ -1097,7 +1168,7 @@ async function runDetached(
               terminalOutput = responseMessage;
             },
             messageMetadata({ part }) {
-              const metadata = buildManagedBrokerMessageMetadata(runtime, part);
+              const metadata = buildManagedBrokerMessageMetadata(runtime, part, agentAvatarUrl);
               terminalMetadata = {
                 modelId: metadata.modelId,
                 ...(metadata.usage ? { usage: metadata.usage } : {}),
