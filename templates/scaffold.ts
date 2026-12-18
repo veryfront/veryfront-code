@@ -11,6 +11,8 @@
  * `agentic-workflow`, `multi-agent-system`, `coding-agent`, `saas-starter`).
  * `listScaffoldTemplates()` enumerates every accepted name and
  * `resolveScaffoldTemplate()` reports which starter a name selects.
+ * `generateRandomSlug()` names a project as `veryfront init` does
+ * (`amber-canyon`).
  *
  * @module templates/scaffold
  *
@@ -35,6 +37,7 @@ export {
   resolveScaffoldTemplate,
   SCAFFOLD_TEMPLATE_ALIASES,
 } from "../cli/shared/project-creation.ts";
+export { generateRandomSlug } from "../cli/shared/random-project-slug.ts";
 export type {
   MaterializedScaffold,
   MaterializeScaffoldRequest,

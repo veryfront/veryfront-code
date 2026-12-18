@@ -454,6 +454,7 @@ describe("templates", () => {
       true,
     );
     assertEquals(agent.includes("tools: { calculator: true }"), true);
+    assertEquals(agent.includes('avatarUrl: "/avatar.svg"'), true);
     assertEquals(
       agent.includes("Use the calculator tool for arithmetic instead of calculating mentally"),
       true,

@@ -41,7 +41,7 @@ import {
   renderTemplatesView,
 } from "./views/index.ts";
 import { createLauncher, createPlatformHost, type Launcher } from "./actions.ts";
-import { generateRandomSlug } from "./utils.ts";
+import { generateRandomSlug } from "../shared/random-project-slug.ts";
 import { isApiKeyIdentity, login, logout } from "../auth/login.ts";
 import { readToken } from "../auth/token-store.ts";
 import { fetchRemoteProjects } from "../sync/index.ts";
