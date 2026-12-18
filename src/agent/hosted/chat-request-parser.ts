@@ -194,6 +194,12 @@ export type ParsedHostedChatRequest = {
   serverResolvedTaskInput?: HostedTaskInput;
   serverResolvedRootRunId?: string;
   /**
+   * The project a request with no current project (an account chat) runs in, set
+   * only after its writer token verified for that project and run. Run
+   * credentials bind to it; it never becomes the request's project.
+   */
+  serverResolvedRunProjectId?: string;
+  /**
    * Provider-native replay state resolved by the server outside forwardedProps
    * so large opaque provider blocks do not consume the public forwardedProps budget.
    * Ignored unless `serverEnvelopeVerified` is true.
@@ -552,6 +558,7 @@ async function withVerifiedRunEventAppendToken(
         : stripUnverifiedServerResolvedRequestState(parsedRequest)),
       ...(trustServerEnvelope ? { serverEnvelopeVerified: true as const } : {}),
       ...(rootRunId !== undefined ? { serverResolvedRootRunId: rootRunId } : {}),
+      ...(parsedRequest.projectId ? {} : { serverResolvedRunProjectId: projectId }),
       ...(verifiedContext
         ? { validatedContext: { ...parsedRequest.validatedContext, ...verifiedContext } }
         : {}),
@@ -620,6 +627,7 @@ function stripUnverifiedServerResolvedRequestState(
   const {
     serverResolvedTaskInput: _serverResolvedTaskInput,
     serverResolvedRootRunId: _serverResolvedRootRunId,
+    serverResolvedRunProjectId: _serverResolvedRunProjectId,
     serverResolvedProviderReplayCheckpoints: _serverResolvedProviderReplayCheckpoints,
     serverResolvedTrustedHostedHistoryMessageIds: _serverResolvedTrustedHostedHistoryMessageIds,
     serverResolvedResumeToolCall: _serverResolvedResumeToolCall,

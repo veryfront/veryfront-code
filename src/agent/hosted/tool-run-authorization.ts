@@ -2,7 +2,10 @@ import { inheritHostedToolApprovalCapability } from "./tool-approval-capability.
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 
 type ToolRunCarrier = { projectId?: string | null; runId?: string };
-type ToolRunBinding = Readonly<{ projectId: string; runId: string; approvalRunId?: string }>;
+// A run with no current project (an account chat) binds with no project.
+type ToolRunBinding = Readonly<
+  { projectId: string | undefined; runId: string; approvalRunId?: string }
+>;
 const bindings = createPrivateWeakStore<ToolRunCarrier, ToolRunBinding>();
 const freeze = Object.freeze;
 
@@ -35,17 +38,18 @@ export function inheritHostedToolRunAuthorization<T extends ToolRunCarrier>(
 /** Public identifiers and copied JSON fields cannot grant tool authorization. */
 export function hasHostedToolRunAuthorization(
   target: ToolRunCarrier,
-  context: { projectId?: string; runId?: string },
+  context: { projectId?: string | null; runId?: string },
 ): boolean {
   const binding = bindings.get(target);
-  return binding !== undefined && binding.projectId === context.projectId &&
+  // A binding with no project matches only a context with none, null or absent.
+  return binding !== undefined && (binding.projectId ?? null) === (context.projectId ?? null) &&
     binding.runId === context.runId;
 }
 
 /** Resolve a verified legacy-to-canonical API route without trusting a public alias field. */
 export function getHostedToolApprovalRunId(
   target: ToolRunCarrier,
-  context: { projectId?: string; runId?: string },
+  context: { projectId?: string | null; runId?: string },
 ): string | undefined {
   if (!hasHostedToolRunAuthorization(target, context)) return undefined;
   const binding = bindings.get(target)!;

@@ -143,14 +143,15 @@ export function registerHostedTerminalCredential(
   verifyRunEventAppendToken?: ParseHostedChatRequestOptions["verifyRunEventAppendToken"],
   verifyRunTerminalToken?: ParseHostedChatRequestOptions["verifyRunTerminalToken"],
 ): void {
-  if (!token || token.length > 16384 || !request.projectId || !request.durableRootRun?.runId) {
+  const projectId = hostedRunProjectId(request);
+  if (!token || token.length > 16384 || !projectId || !request.durableRootRun?.runId) {
     return;
   }
   credentials.set(request, {
     verifyRunEventAppendToken,
     verifyRunTerminalToken,
     token,
-    projectId: request.projectId,
+    projectId,
     agentId: request.agentId,
     runId: request.durableRootRun.runId,
     authToken: request.authToken,
@@ -169,6 +170,15 @@ export function hostedTerminalCanonicalRunId(request: ParsedHostedChatRequest): 
   }
 }
 
+/**
+ * The project a run's credentials bind to: the request's current project, or,
+ * for a request with none (an account chat), the run's own project that its
+ * writer token verified for.
+ */
+export function hostedRunProjectId(request: ParsedHostedChatRequest): string | null {
+  return request.projectId ?? request.serverResolvedRunProjectId ?? null;
+}
+
 /** Bind tool context only to the privately admitted project and current run. */
 export function bindHostedToolRunAuthorization(
   target: { projectId?: string | null; runId?: string },
@@ -176,12 +186,20 @@ export function bindHostedToolRunAuthorization(
 ): void {
   const authority = credentials.get(request);
   const approvalRunId = hostedTerminalCanonicalRunId(request);
+  // A run with no current project binds its tools with no project: its tool
+  // context names none, and its credential is bound to the run's own project.
+  const noCurrentProject = !request.projectId && !target.projectId &&
+    !!request.serverResolvedRunProjectId &&
+    authority?.projectId === request.serverResolvedRunProjectId;
   if (
-    !authority?.projectId || authority.projectId !== target.projectId ||
+    !authority?.projectId ||
+    // Without a current project only a tool context with none binds, never one
+    // that names the run's own project.
+    (request.projectId ? authority.projectId !== target.projectId : !noCurrentProject) ||
     authority.runId !== target.runId || !approvalRunId
   ) return;
   registerHostedToolRunAuthorization(target, {
-    projectId: authority.projectId,
+    projectId: noCurrentProject ? undefined : authority.projectId,
     runId: authority.runId,
     approvalRunId,
   });
