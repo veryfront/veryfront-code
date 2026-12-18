@@ -151,6 +151,7 @@ import {
 } from "#veryfront/runtime/model-call-context.ts";
 import { stampAgUiEventTiming } from "#veryfront/agent/ag-ui/encoder.ts";
 import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import { bindRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import {
   AgentRunCancelledError,
   type AgentRunSessionManager,
@@ -313,6 +314,8 @@ export interface RuntimeAgentStreamExecutionDeps {
   runIdBindsToolAuthorization?: boolean;
   /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
   verifiedRunId?: string;
+  /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
+  canonicalRunId?: string;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
   createAgentServiceSandboxTools?: (
     input: AgentServiceSandboxToolsOptions,
@@ -1511,6 +1514,7 @@ export async function createRuntimeAgentStreamResponse(
     timing,
     managedRecovery?.writer?.persistRunEvent ?? projectWriter?.persistRunEvent,
   );
+  if (deps.canonicalRunId) bindRunIdentity(modelCallContextRelay.sink, deps.canonicalRunId);
   const providerReplayCheckpointRelay = createProviderReplayCheckpointRelay();
   let sourceObservationFrames: readonly string[] = [];
   let shouldEmitProviderReplayCheckpoints = false;
