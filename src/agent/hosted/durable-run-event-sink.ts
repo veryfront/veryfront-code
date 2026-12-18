@@ -36,6 +36,7 @@ import {
   createTimedAgentRunEventSink,
 } from "../../runtime/model-call-context.ts";
 import { agentLogger } from "#veryfront/utils";
+import { aliasRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import {
   bindToolResultMirrorBarrier,
   waitForQueuedToolResults,
@@ -543,5 +544,6 @@ export function createDurableRunEventSink(input: {
     return captureReceipt;
   }, input.timing ?? input.mirror.timing);
   bindToolResultMirrorBarrier(sink, input.mirror);
+  aliasRunIdentity(input.mirror, sink);
   return sink;
 }

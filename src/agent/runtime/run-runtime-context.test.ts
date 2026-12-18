@@ -8,6 +8,11 @@ import {
   runWithMandatoryRunEventSink,
   runWithRunEventSink,
 } from "#veryfront/runtime/run-event-sink-context.ts";
+import {
+  createHostedConversationRunChunkMirrorFromCapability,
+  createHostedRunEventWriterCapability,
+} from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
+import { createDurableRunEventSink } from "#veryfront/agent/hosted/durable-run-event-sink.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -41,6 +46,39 @@ describe("agent run runtime context", () => {
       );
     });
     assertEquals(captureAgentRunRuntimeContext().runId, undefined);
+  });
+
+  it("uses the hosted run's canonical id when no capture writer is bound", () => {
+    // Hosted runs bind an exact-run writer capability for every durable run, but
+    // bind a model-call capture writer only when the deployment opts into capture.
+    const runId = "run_hosted_public";
+    const canonicalRunId = "77777777-7777-4777-8777-777777777777";
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl: "https://api.veryfront.test",
+      runId,
+      canonicalRunId,
+      runEventAppendToken: "trusted-writer-token",
+      fetch: () => Promise.reject(new Error("no network in this test")),
+    });
+    const mirror = createHostedConversationRunChunkMirrorFromCapability(capability, {
+      expectedRunId: runId,
+      conversationId: "88888888-8888-4888-8888-888888888888",
+      latestEventId: 0,
+      latestExternalEventSequence: 0,
+    });
+    if (!mirror) throw new Error("Expected a capability-backed mirror");
+    try {
+      const sink = createDurableRunEventSink({ mirror });
+      const rendered = runWithMandatoryRunEventSink(
+        sink,
+        () => withAgentRunRuntimeContext("Read run", captureAgentRunRuntimeContext()),
+      );
+      assertEquals(rendered.includes(`run_id: ${canonicalRunId}`), true);
+      // A public observer sink never carries the run identity.
+      assertEquals(runWithRunEventSink(sink, () => captureAgentRunRuntimeContext().runId), undefined);
+    } finally {
+      mirror.dispose();
+    }
   });
 
   it("keeps the mandatory canonical writer when a public observer is also active", () => {

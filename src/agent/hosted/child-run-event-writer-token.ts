@@ -17,6 +17,7 @@ import {
 import { getApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import { getToolCallAdmissionReceiptSchema } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import { aliasToolResultMirrorBarrier } from "#veryfront/runtime/tool-result-mirror-barrier.ts";
+import { aliasRunIdentity, bindRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import { PERMISSION_DENIED } from "#veryfront/errors";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "../conversation/run-event-limits.ts";
 import {
@@ -682,6 +683,8 @@ export function createHostedConversationRunChunkMirrorFromCapability(
       }
       : {}),
   });
+  // The run's canonical id comes from the same exact-run authority as the mirror.
+  if (isRunUuid(state.canonicalRunId)) bindRunIdentity(mirror, state.canonicalRunId);
   if (!barrier) return mirror;
   const confirm = async (toolCallId: string) => {
     try {
@@ -720,6 +723,7 @@ export function createHostedConversationRunChunkMirrorFromCapability(
     },
   };
   if (mirrorInput.runtimeObservations) aliasToolResultMirrorBarrier(mirror, wrapper);
+  aliasRunIdentity(mirror, wrapper);
   return wrapper;
 }
 
