@@ -311,8 +311,8 @@ describe("templates", () => {
       },
       {
         type: "prompt",
-        title: "Explain something",
-        prompt: "Explain how compound interest works, in plain words.",
+        title: "Plan a weekend",
+        prompt: "Plan a relaxed weekend in Lisbon with one thing to do each morning and afternoon.",
       },
       {
         type: "prompt",
