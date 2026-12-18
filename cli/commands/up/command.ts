@@ -28,9 +28,9 @@ import {
 } from "#cli/shared/project-resolution";
 import {
   describeAccount,
-  findAccount,
   listReachableAccounts,
   lookupProjectAccount,
+  namesAccount,
   ownAccount,
   type ProjectAccount,
 } from "../../shared/project-account.ts";
@@ -300,10 +300,8 @@ async function checkProjectAccount(
   if (!options.jsonOutput) logInfo(`Project ${project.slug} in account ${named}`);
   if (!guarded) return account;
 
-  const accounts = await listReachableAccounts(client).catch(() => []);
   if (options.account) {
-    const chosen = findAccount(accounts, options.account);
-    if (chosen?.id !== account.id) {
+    if (!await namesAccount(client, options.account, account).catch(() => false)) {
       throw INVALID_ARGUMENT.create({
         detail: `Project "${project.slug}" belongs to account ${named}, not to --account ` +
           `${options.account}. Nothing was pushed.`,
@@ -312,6 +310,7 @@ async function checkProjectAccount(
     }
     return account;
   }
+  const accounts = await listReachableAccounts(client).catch(() => []);
   if (ownAccount(accounts)?.id === account.id) return account;
 
   const refusal = `Project "${project.slug}" (from ${source.name}) belongs to account ${named}, ` +

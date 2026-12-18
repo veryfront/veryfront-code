@@ -81,15 +81,23 @@ export function ownAccount(accounts: ReachableAccount[]): ReachableAccount | nul
   return owned.length === 1 ? owned[0]! : null;
 }
 
-/** The reachable account `value` (an id or a slug) names, or null. */
-export function findAccount(
-  accounts: ReachableAccount[],
+/**
+ * Whether `value` (an account id or slug, as given to --account) names
+ * `account`. An id is compared as is; a slug is looked up with the API's exact
+ * slug filter, so an account on any page of the caller's accounts is found.
+ */
+export async function namesAccount(
+  client: ApiClient,
   value: string,
-): ReachableAccount | null {
-  const wanted = value.trim().toLowerCase();
-  return accounts.find((account) =>
-    account.id.toLowerCase() === wanted || account.slug.toLowerCase() === wanted
-  ) ?? null;
+  account: ProjectAccount,
+): Promise<boolean> {
+  const wanted = value.trim();
+  if (wanted.toLowerCase() === account.id.toLowerCase()) return true;
+  const page = await client.get<{ data?: ReachableAccount[] }>("/accounts", {
+    slug: wanted,
+    limit: "1",
+  });
+  return Array.isArray(page.data) && page.data[0]?.id === account.id;
 }
 
 /** How an account is named to a person: its name, else its id. */

@@ -96,7 +96,11 @@ function twoAccountApi(projectAccount = OTHER_ACCOUNT): typeof fetch {
       return Promise.resolve(Response.json({ id: "user-1", email: "dev@example.com" }));
     }
     if (url.pathname === "/accounts") {
-      return Promise.resolve(Response.json({ data: [OWN_ACCOUNT, OTHER_ACCOUNT] }));
+      const slug = url.searchParams.get("slug");
+      const accounts = [OWN_ACCOUNT, OTHER_ACCOUNT];
+      return Promise.resolve(Response.json({
+        data: slug ? accounts.filter((account) => account.slug === slug) : accounts,
+      }));
     }
     if (url.pathname === `/projects/${SHARED_SLUG}`) {
       return Promise.resolve(Response.json({
@@ -251,6 +255,30 @@ describe("up: the account of the project it pushes to", () => {
         true,
         lines.join("\n"),
       );
+    });
+  });
+
+  it("accepts the project's account id as --account without listing accounts", async () => {
+    await withProjectDir(async (projectDir) => {
+      const { deployProject, requests } = recordingDeployProject(LIVE_OUTCOME);
+      const base = twoAccountApi();
+      const accountReads: string[] = [];
+      setNonInteractive(true);
+      await captureConsole(() =>
+        withMockFetch(
+          ((input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            if (new URL(request.url).pathname === "/accounts") accountReads.push(request.url);
+            return base(request);
+          }) as typeof fetch,
+          () =>
+            upCommand({ projectDir, account: OTHER_ACCOUNT.id }, slugEnv(projectDir), {
+              deployProject,
+            }),
+        )
+      );
+      assertEquals(requests.length, 1);
+      assertEquals(accountReads, []);
     });
   });
 
