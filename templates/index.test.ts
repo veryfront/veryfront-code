@@ -304,7 +304,7 @@ describe("templates", () => {
     );
 
     assertEquals(assistant.config.suggestions, [
-      { type: "prompt", title: "Brainstorm ideas", prompt: "Give me five ideas for " },
+      { type: "prompt", title: "Get ideas", prompt: "Give me five ideas for " },
       { type: "prompt", title: "Explain something", prompt: "Explain this in plain words: " },
       {
         type: "prompt",
@@ -465,7 +465,7 @@ describe("templates", () => {
       ),
       true,
     );
-    assertEquals(agent.includes('title: "Brainstorm ideas"'), true);
+    assertEquals(agent.includes('title: "Get ideas"'), true);
     assertEquals(agent.includes('title: "Shape an idea"'), false);
     assertEquals(agent.includes('title: "Run the numbers"'), false);
     assertEquals(assistantEval.includes('target: "agent:assistant"'), true);

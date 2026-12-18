@@ -12,7 +12,7 @@ export default agent({
   suggestions: [
     {
       type: "prompt",
-      title: "Brainstorm ideas",
+      title: "Get ideas",
       prompt: "Give me five ideas for ",
     },
     {
