@@ -15,7 +15,7 @@ const StringSplit = String.prototype.split;
 const ReflectApply = Reflect.apply;
 const ObjectFreeze = Object.freeze;
 
-export const TOKEN_BINDING_REQUIRED = false;
+export const TOKEN_BINDING_REQUIRED = true;
 
 export const API_AUDIENCE = "veryfront-api";
 export const RUN_EVENTS_AUDIENCE = "veryfront-api/run-events";
