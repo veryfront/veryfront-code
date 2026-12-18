@@ -456,6 +456,23 @@ function isValidVerifiedRootRunId(rootRunId: unknown): rootRunId is string | und
       IntrinsicReflectApply(RegExpExec, /^[a-zA-Z0-9_-]{1,128}$/, [rootRunId]) !== null);
 }
 
+/**
+ * The project a presented writer token must be bound to. A request with a
+ * current project verifies against it, and a run project that names another
+ * one refuses. A request with no current project (an account chat) verifies
+ * against the run's own project, which the token itself binds, so a forged run
+ * project never verifies. The request keeps no current project either way.
+ */
+function resolveWriterTokenProjectId(parsedRequest: ParsedHostedChatRequest): string | null {
+  const runProjectId = parsedRequest.durableRootRun?.projectId;
+  if (parsedRequest.projectId) {
+    return runProjectId === undefined || runProjectId === parsedRequest.projectId
+      ? parsedRequest.projectId
+      : null;
+  }
+  return runProjectId ?? null;
+}
+
 async function withVerifiedRunEventAppendToken(
   request: Request,
   parsedRequest: ParsedHostedChatRequest,
@@ -471,7 +488,7 @@ async function withVerifiedRunEventAppendToken(
   const token = readRequestHeader(request, RUN_EVENT_APPEND_TOKEN_HEADER);
   if (!token) return withoutVerifiedWriterToken(parsedRequest, trustServerEnvelope);
 
-  const projectId = parsedRequest.projectId;
+  const projectId = resolveWriterTokenProjectId(parsedRequest);
   const runId = parsedRequest.durableRootRun?.runId;
   const verification = await verifyPresentedWriterToken(
     token,

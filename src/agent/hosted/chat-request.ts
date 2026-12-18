@@ -23,6 +23,10 @@ export const getHostedDurableRootRunDescriptorSchema = defineSchema((v) =>
   v.object({
     runId: getDurableRootRunIdSchema(),
     messageId: v.string().uuid(),
+    // The project the run itself belongs to, for verifying the run's writer
+    // credentials when the request has no current project (an account chat).
+    // It never becomes the request's project.
+    projectId: v.string().uuid().optional(),
     latestEventId: v.number().int().nonnegative().optional(),
     latestExternalEventSequence: v.number().int().nonnegative().optional(),
     parentConversationId: v.string().uuid().optional(),
