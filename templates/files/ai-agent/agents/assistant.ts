@@ -12,13 +12,13 @@ export default agent({
   suggestions: [
     {
       type: "prompt",
-      title: "Get ideas",
-      prompt: "Give me five ideas for ",
+      title: "Write an email",
+      prompt: "Write a short, friendly email asking my team to move Friday's meeting to Monday.",
     },
     {
       type: "prompt",
       title: "Explain something",
-      prompt: "Explain this in plain words: ",
+      prompt: "Explain how compound interest works, in plain words.",
     },
     {
       type: "prompt",
