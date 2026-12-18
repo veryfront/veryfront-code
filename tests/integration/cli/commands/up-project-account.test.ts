@@ -8,6 +8,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { createTestEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { join } from "veryfront/platform/path";
 import { parseUpArgs, upCommand } from "../../../../cli/commands/up/index.ts";
@@ -124,15 +125,15 @@ function slugEnv(homeDir: string) {
   });
 }
 
-async function withProjectDir(run: (projectDir: string) => Promise<void>): Promise<void> {
-  const projectDir = await Deno.makeTempDir();
-  await Deno.writeTextFile(join(projectDir, "package.json"), "{}");
-  try {
-    await run(projectDir);
-  } finally {
-    resetInteractiveMode();
-    await Deno.remove(projectDir, { recursive: true });
-  }
+function withProjectDir(run: (projectDir: string) => Promise<void>): Promise<void> {
+  return withTempDir(async (projectDir) => {
+    await Deno.writeTextFile(join(projectDir, "package.json"), "{}");
+    try {
+      await run(projectDir);
+    } finally {
+      resetInteractiveMode();
+    }
+  });
 }
 
 async function captureConsole<T>(run: () => Promise<T>): Promise<{ result: T; lines: string[] }> {
