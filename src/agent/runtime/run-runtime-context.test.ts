@@ -75,7 +75,10 @@ describe("agent run runtime context", () => {
       );
       assertEquals(rendered.includes(`run_id: ${canonicalRunId}`), true);
       // A public observer sink never carries the run identity.
-      assertEquals(runWithRunEventSink(sink, () => captureAgentRunRuntimeContext().runId), undefined);
+      assertEquals(
+        runWithRunEventSink(sink, () => captureAgentRunRuntimeContext().runId),
+        undefined,
+      );
     } finally {
       mirror.dispose();
     }
