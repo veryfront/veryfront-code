@@ -670,9 +670,8 @@ async function inheritedAdmissionRefusal(response: Response, agentId?: string): 
   }
   const target = agentId ? ` for agent ${JSON.stringify(agentId)}` : "";
   const status = code ? `${response.status} ${code}` : `${response.status}`;
-  return new Error(
-    `Inherited child admission${target} failed (${status})${detail ? `: ${detail}` : ""}`,
-  );
+  const cause = detail ? ": " + detail : "";
+  return new Error(`Inherited child admission${target} failed (${status})${cause}`);
 }
 
 /** Bind an inherited admission response to private exact-child authority for trusted runtime adapters. */
