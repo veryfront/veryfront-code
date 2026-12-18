@@ -6,6 +6,7 @@ import {
 } from "../../base.ts";
 import type { NodeHttpServer, WSWebSocket, WSWebSocketServer } from "./types.ts";
 import { DEFAULT_PORT } from "../../../compat/constants.ts";
+import { scopeTransportListener } from "../../../compat/http/request-async-scope.ts";
 import { isErrorAcrossRealms } from "../../../compat/error-introspection.ts";
 import { TIMEOUT_ERROR } from "#veryfront/errors/error-registry/general.ts";
 import {
@@ -789,12 +790,15 @@ async function createNodeServerInternal(
     return attempt;
   };
 
-  const listener = createNodeRequestListener(handler, hostname, dualProtocol);
+  const requestListener = createNodeRequestListener(handler, hostname, dualProtocol);
+  // Under Deno the listener is dispatched in the server loop's async context,
+  // which can hold stores left by an earlier request.
+  const listener = dualProtocol ? scopeTransportListener(requestListener) : requestListener;
   const server = dualProtocol
     ? new (await import("./dual-protocol-server.ts")).DualProtocolServer(listener)
     : createServer(listener);
 
-  const upgradeListener = (
+  const handleUpgrade = (
     request: import("node:http").IncomingMessage,
     socket: import("node:stream").Duplex,
     head: Uint8Array,
@@ -1007,6 +1011,7 @@ async function createNodeServerInternal(
     })();
   };
 
+  const upgradeListener = dualProtocol ? scopeTransportListener(handleUpgrade) : handleUpgrade;
   server.on("upgrade", upgradeListener);
 
   const disposeUpgrades = async (): Promise<void> => {

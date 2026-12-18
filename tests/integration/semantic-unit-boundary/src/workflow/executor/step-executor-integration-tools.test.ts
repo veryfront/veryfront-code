@@ -141,7 +141,9 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(result.success, false);
     assertEquals(
       result.error,
-      "Salesforce refused list_cases for this workflow run: the API answered 403",
+      "The Veryfront API refused this workflow run's token for list_cases (Salesforce); " +
+        "Salesforce was not called: the token lacks a permission this call needs " +
+        "(the API answered 403)",
     );
   });
 
@@ -422,7 +424,9 @@ describe("StepExecutor integration tool calls", () => {
     assertEquals(refused.success, false);
     assertEquals(
       refused.error,
-      "Salesforce refused list_cases for this workflow run: the API answered 403",
+      "The Veryfront API refused this workflow run's token for list_cases (Salesforce); " +
+        "Salesforce was not called: the token lacks a permission this call needs " +
+        "(the API answered 403)",
     );
   });
 });

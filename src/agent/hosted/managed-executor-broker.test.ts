@@ -609,7 +609,7 @@ function readReferenceResult(value: unknown): { error?: string; content?: string
   return { ...(error ? { error } : {}), ...(content ? { content } : {}) };
 }
 
-function observationPersistence(projectId = owner.projectId) {
+function observationPersistence(projectId = owner.projectId, observe = true) {
   const bodies: Record<string, unknown>[] = [];
   let cursor = 0;
   const persistence = createManagedBrokerPersistence({
@@ -630,7 +630,7 @@ function observationPersistence(projectId = owner.projectId) {
     },
     modelId,
     resolveProvider: () => "provider",
-    runtimeObservations: { projectId: projectId },
+    ...(observe ? { runtimeObservations: { projectId: projectId } } : {}),
     fetch: async (_input, init) => {
       const body = await new Request(_input, init).json();
       bodies.push(body);
@@ -802,6 +802,47 @@ describe("managed executor broker", () => {
       await persistence.cleanup();
     }
   });
+
+  for (const observe of [true, false]) {
+    it(`sends the persisted run's canonical id to the executor (runtime observations: ${observe})`, async () => {
+      // Without exact capture no model call is persisted; only the stream request matters.
+      const f = fixture({ completeStream: true, skipModelRequest: !observe });
+      const { persistence } = observationPersistence(owner.projectId, observe);
+      configureCanonical(f.input, persistence.modelRunEventSink, persistence.bindSessionOwnedWork);
+      f.input.installation.grant.execution = {
+        kind: "canonical",
+        projectId: owner.projectId,
+        conversationId: "00000000-0000-4000-8000-000000000001",
+        runId: "run-1",
+        messageId: "00000000-0000-4000-8000-000000000002",
+        providerReplay: "disabled",
+      };
+      if (observe) f.input.model.modelCallCaptureReceipts = true;
+      f.input.installation.capabilities.projectSteering = "steering";
+      f.input.state.prepareProjectSteering = ({ definition }) =>
+        Promise.resolve({ agent: definition });
+      f.input.state.refreshProjectSteering = () => "Work";
+      const broker = createManagedExecutorBroker({ maxActive: 1 });
+      let runtime: Awaited<ReturnType<typeof broker.start>> | undefined;
+      try {
+        runtime = await broker.start(f.input);
+        runtime.accept({ kind: "execution" });
+        const stream = await runtime.agent.stream({
+          messages: [],
+          abortSignal: new AbortController().signal,
+        });
+        await Array.fromAsync(stream.toUIMessageStream());
+        const request = f.streamInputs.at(-1);
+        assert(request && typeof request === "object" && !Array.isArray(request));
+        assertEquals(request.canonicalRunId, canonicalTestRunId);
+      } finally {
+        await runtime?.close("completed");
+        await broker.shutdown();
+        await broker.settled;
+        await persistence.cleanup();
+      }
+    });
+  }
 
   it("enables the producer from an exact runtime-observation persistence sink", async () => {
     const stepId = "22222222-2222-4222-8222-222222222222";
@@ -2462,7 +2503,7 @@ describe("broker-local trusted runtime", () => {
 
   it("shares one call allowance across host and project tools", async () => {
     const f = trustedFixture(undefined, true);
-    f.input.tools.maxCalls = 6;
+    f.input.tools.maxCalls = 5;
     await drainTrustedFixture(f);
     assertEquals(f.hostCalls, 1);
     assertEquals(f.executions, 0);

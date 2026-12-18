@@ -2006,14 +2006,6 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     const cases: Array<{ response: () => Response; reason: string; status: number }> = [
       {
         response: () =>
-          Response.json({ error: "authorization-denied", message: "Insufficient permissions" }, {
-            status: 403,
-          }),
-        reason: "the API answered 403",
-        status: 403,
-      },
-      {
-        response: () =>
           Response.json(
             { slug: "integration-connection-stale", status: 409, detail: "SECRET_DETAIL" },
             { status: 409 },
@@ -2321,6 +2313,68 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     assertEquals(error.status, 422);
   });
 
+  it("says the API refused the run's token and names the missing capability", async () => {
+    useApiToken();
+    const lead = "The Veryfront API refused this workflow run's token for list_repos (GitHub); " +
+      "GitHub was not called";
+    const cases: Array<{ response: () => Response; message: string; status: number }> = [
+      {
+        response: () =>
+          Response.json({
+            slug: "authorization-denied",
+            status: 403,
+            detail: "Access denied: requires project.integrations.read",
+          }, { status: 403 }),
+        message: `${lead}: the token lacks project.integrations.read. The person or key that ` +
+          "started the run, or the schedule's writer, needs project.integrations.read in this project.",
+        status: 403,
+      },
+      {
+        // Only the capability name is taken from the detail, never the text around it.
+        response: () =>
+          Response.json({
+            slug: "authorization-denied",
+            status: 403,
+            detail: "SECRET_DETAIL requires project.integrations.connect;SECRET_DETAIL",
+          }, { status: 403 }),
+        message: `${lead}: the token lacks project.integrations.connect. The person or key that ` +
+          "started the run, or the schedule's writer, needs project.integrations.connect in this " +
+          "project.",
+        status: 403,
+      },
+      {
+        response: () =>
+          Response.json({ slug: "authorization-denied", status: 403, detail: "SECRET_DETAIL" }, {
+            status: 403,
+          }),
+        message: `${lead}: the token lacks a permission this call needs (the API answered ` +
+          "authorization-denied)",
+        status: 403,
+      },
+      {
+        response: () =>
+          Response.json({ error: "authorization-denied", message: "Insufficient permissions" }, {
+            status: 403,
+          }),
+        message: `${lead}: the token lacks a permission this call needs (the API answered 403)`,
+        status: 403,
+      },
+      {
+        response: () => new Response("SECRET_DETAIL", { status: 401 }),
+        message: `${lead}: the API answered 401`,
+        status: 401,
+      },
+    ];
+
+    for (const { response, message, status } of cases) {
+      const error = await refusalFor(response);
+      assertEquals(error.message, message);
+      assertEquals(error.message.includes("SECRET_DETAIL"), false);
+      assertEquals(error.message.startsWith("GitHub refused"), false);
+      assertEquals(error.status, status);
+    }
+  });
+
   it("uses the integration id when the catalog does not list the integration", async () => {
     useApiToken();
 
@@ -2332,7 +2386,9 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
 
     assertEquals(
       error.message,
-      "unlisted-integration refused sync for this workflow run: the API answered 403",
+      "The Veryfront API refused this workflow run's token for sync (unlisted-integration); " +
+        "unlisted-integration was not called: the token lacks a permission this call needs " +
+        "(the API answered 403)",
     );
   });
 

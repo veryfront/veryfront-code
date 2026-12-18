@@ -1,7 +1,8 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { ToolDefinition } from "#veryfront/tool";
+import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import {
+  createCachedVeryfrontApiToolAccessFilter,
   filterVeryfrontApiToolDefinitionsByAccessProfile,
   filterVeryfrontApiToolDefinitionsWithAccessProfile,
   parseVeryfrontApiToolAccessProfile,
@@ -304,4 +305,82 @@ Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's 
     resolveVeryfrontApiToolAccessProfileToolName([remoteTool("update_file")]),
     "get_tool_access_profile",
   );
+});
+
+describe("createCachedVeryfrontApiToolAccessFilter", () => {
+  function profileSource(input: {
+    onFetch?: (context: ToolExecutionContext | undefined) => Promise<void>;
+    fail?: () => boolean;
+  } = {}) {
+    let fetches = 0;
+    const source: RemoteToolSource = {
+      id: "veryfront-mcp",
+      listTools: async () => [],
+      async executeTool(_name, _args, context) {
+        fetches++;
+        await input.onFetch?.(context);
+        if (input.fail?.()) throw new Error("profile unavailable");
+        return profile({
+          createServerVisibility: "visible",
+          deleteServerVisibility: "hidden",
+          resolvedAt: new Date().toISOString(),
+        });
+      },
+    };
+    return { source, fetches: () => fetches };
+  }
+
+  const tools = [remoteTool("create_server"), remoteTool("delete_server"), remoteTool("get_file")];
+  const names = (definitions: ToolDefinition[]) => definitions.map(({ name }) => name);
+
+  it("reuses a fresh profile for the same scope and refetches for another project", async () => {
+    const { source, fetches } = profileSource();
+    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const list = (projectId: string) =>
+      filter({ source, toolDefinitions: tools, projectId, context: { authToken: "a" } });
+
+    assertEquals(names(await list("project-1")), ["create_server", "get_file"]);
+    assertEquals(names(await list("project-1")), ["create_server", "get_file"]);
+    assertEquals(fetches(), 1);
+    await list("project-2");
+    assertEquals(fetches(), 2);
+  });
+
+  it("fails closed on a failed fetch and fetches again next time", async () => {
+    let failing = true;
+    const { source, fetches } = profileSource({ fail: () => failing });
+    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const list = () => filter({ source, toolDefinitions: tools, projectId: "project-1" });
+
+    assertEquals(names(await list()), ["get_file"]);
+    failing = false;
+    assertEquals(names(await list()), ["create_server", "get_file"]);
+    assertEquals(fetches(), 2);
+  });
+
+  it("fetches again for a waiting caller when the caller that started the fetch is cancelled", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    const { source, fetches } = profileSource({
+      onFetch: async (context) => {
+        if (fetches() === 1) await gate;
+        context?.abortSignal?.throwIfAborted();
+      },
+    });
+    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const controller = new AbortController();
+    const cancelled = filter({
+      source,
+      toolDefinitions: tools,
+      projectId: "project-1",
+      context: { abortSignal: controller.signal },
+    });
+    const waiting = filter({ source, toolDefinitions: tools, projectId: "project-1" });
+    controller.abort(new Error("step cancelled"));
+    release();
+
+    await cancelled;
+    assertEquals(names(await waiting), ["create_server", "get_file"]);
+    assertEquals(fetches(), 2);
+  });
 });
