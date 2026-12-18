@@ -30,7 +30,7 @@ const ELLIPSIS = "…";
 
 const SENTENCE_TERMINATORS: ReadonlySet<string> = new Set([".", "!", "?", ELLIPSIS]);
 /** A reference abbreviation whose period does not end the sentence: "(p. 52)", "pp.", "ch.". */
-const REFERENCE_ABBREVIATION = /(?:^|[\s(\[])(?:p|pp|ch|chap|vol|fig|cf)\.$/i;
+const REFERENCE_ABBREVIATION = /(?:^|[\s([])(?:p|pp|ch|chap|vol|fig|cf)\.$/i;
 const SENTENCE_CLOSERS: ReadonlySet<string> = new Set([
   '"',
   "'",
