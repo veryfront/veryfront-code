@@ -351,6 +351,7 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
   let inFlight:
     | {
       scope: VeryfrontApiToolAccessProfileScope;
+      signal: AbortSignal | undefined;
       promise?: Promise<VeryfrontApiToolAccessProfile | null>;
     }
     | undefined;
@@ -358,8 +359,8 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
   function fetchProfile(
     input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
     scope: VeryfrontApiToolAccessProfileScope,
-  ): Promise<VeryfrontApiToolAccessProfile | null> {
-    const entry: NonNullable<typeof inFlight> = { scope };
+  ): NonNullable<typeof inFlight> {
+    const entry: NonNullable<typeof inFlight> = { scope, signal: input.context?.abortSignal };
     inFlight = entry;
     entry.promise = (async () => {
       try {
@@ -377,7 +378,32 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
         if (inFlight === entry) inFlight = undefined;
       }
     })();
-    return entry.promise;
+    return entry;
+  }
+
+  /** Load a profile, or `null` so the listing fails closed. */
+  async function loadProfile(
+    input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
+    scope: VeryfrontApiToolAccessProfileScope,
+  ): Promise<VeryfrontApiToolAccessProfile | null> {
+    const signal = input.context?.abortSignal;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const entry = inFlight && isSameVeryfrontApiToolAccessProfileScope(inFlight.scope, scope)
+        ? inFlight
+        : fetchProfile(input, scope);
+      try {
+        const profile = await entry.promise!;
+        signal?.throwIfAborted();
+        return profile;
+      } catch {
+        // A shared fetch ended because the caller that started it was
+        // cancelled. This caller was not, so it fetches for itself once.
+        const initiatorCancelled = !signal?.aborted && entry.signal !== signal &&
+          entry.signal?.aborted === true;
+        if (!initiatorCancelled) return null;
+      }
+    }
+    return null;
   }
 
   return async (input) => {
@@ -392,23 +418,10 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
       branch: input.context?.branch,
       runId: input.context?.runId,
     };
-    let profile: VeryfrontApiToolAccessProfile | null = null;
-    try {
-      if (
-        cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
+    const profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
         isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
-      ) {
-        profile = cached.profile;
-      } else {
-        const shared = inFlight && isSameVeryfrontApiToolAccessProfileScope(inFlight.scope, scope)
-          ? inFlight.promise!
-          : fetchProfile(input, scope);
-        profile = await shared;
-        input.context?.abortSignal?.throwIfAborted();
-      }
-    } catch {
-      // Fall through to fail-closed visibility for mapped API-owned tools.
-    }
+      ? cached.profile
+      : await loadProfile(input, scope);
 
     return profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
       ? filterVeryfrontApiToolDefinitionsByAccessProfile({

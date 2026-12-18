@@ -211,7 +211,7 @@ describe("hosted remote tool catalog per-run cache", () => {
     ]);
   });
 
-  it("refreshes once on an unknown-tool answer, then fails as not advertised", async () => {
+  it("returns an unknown-tool answer as is and refetches the catalog for the next call", async () => {
     const server = createFakeServer();
     const scope = { projectId: "project-1", branchId: null };
     const sources = createRun(scope);
@@ -221,14 +221,37 @@ describe("hosted remote tool catalog per-run cache", () => {
       await prepareStep(sources, context);
       server.unknownRunToolCalls = 1;
       server.tools = [PROFILE_TOOL];
-      await assertRejects(() => callRunTool(sources, context), Error, "not advertised");
+      const answer = await callRunTool(sources, context);
+      assertEquals((answer as { json_rpc_code?: number }).json_rpc_code, -32602);
+      assertEquals(server.count("tools/list"), 1);
+
+      await assertRejects(() => callRunTool(sources, context), Error);
+    });
+
+    // The unknown-tool answer is never replayed; the next call refetches once.
+    assertEquals(server.count("tools/list"), 2);
+    assertEquals(server.count(`tools/call ${RUN_TOOL}`), 1);
+  });
+
+  it("finds a tool the server adds during the run with one refetch", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = runContext(scope);
+    server.tools = [PROFILE_TOOL];
+
+    await withMockFetch(fakeFetch(server), async () => {
+      assertEquals(await prepareStep(sources, context), []);
+      server.tools = [RUN_TOOL, PROFILE_TOOL];
+      assertEquals(await callRunTool(sources, context), { status: "completed" });
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
     });
 
     assertEquals(server.count("tools/list"), 2);
     assertEquals(server.count(`tools/call ${RUN_TOOL}`), 1);
   });
 
-  it("retries once on an unknown-tool answer when the refreshed catalog still has the tool", async () => {
+  it("refetches once, then refuses a tool no catalog lists", async () => {
     const server = createFakeServer();
     const scope = { projectId: "project-1", branchId: null };
     const sources = createRun(scope);
@@ -236,17 +259,20 @@ describe("hosted remote tool catalog per-run cache", () => {
 
     await withMockFetch(fakeFetch(server), async () => {
       await prepareStep(sources, context);
-      server.unknownRunToolCalls = 1;
-      assertEquals(await callRunTool(sources, context), { status: "completed" });
-
-      server.unknownRunToolCalls = 5;
-      const answer = await callRunTool(sources, context);
-      assertEquals((answer as { json_rpc_code?: number }).json_rpc_code, -32602);
+      await assertRejects(() =>
+        executeConfiguredTool(
+          "veryfront__not_a_tool",
+          {},
+          {},
+          context,
+          undefined,
+          sources,
+        )
+      );
     });
 
-    // One listing to start, then one refresh for each unknown-tool call.
-    assertEquals(server.count("tools/list"), 3);
-    assertEquals(server.count(`tools/call ${RUN_TOOL}`), 4);
+    assertEquals(server.count("tools/list"), 2);
+    assertEquals(server.count("tools/call veryfront__not_a_tool"), 0);
   });
 
   it("does not cache a failed catalog fetch", async () => {

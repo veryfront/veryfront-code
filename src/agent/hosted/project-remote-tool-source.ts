@@ -53,6 +53,7 @@ import {
   resolveVeryfrontApiToolAccessProfileToolName,
 } from "./veryfront-api-tool-access.ts";
 import { serverLogger } from "#veryfront/utils";
+import { isRemoteToolCatalogRefreshRequested } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 const logger = serverLogger.component("agent");
@@ -204,6 +205,9 @@ function createRunCachedRemoteToolSource(
   async function listTools(context?: ToolExecutionContext): Promise<ToolDefinition[]> {
     context?.abortSignal?.throwIfAborted();
     const scope = resolveRemoteToolCatalogScope(context, options);
+    // A call named a tool no cached catalog lists: refetch once, unless this
+    // catalog was fetched for that call and not served from the cache since.
+    if (isRemoteToolCatalogRefreshRequested()) invalidate({ onlyIfReused: true });
     for (let attempt = 0;; attempt++) {
       if (cached && !cached.stale && isSameRemoteToolCatalogScope(cached.scope, scope)) {
         cached.reused = true;
@@ -230,15 +234,17 @@ function createRunCachedRemoteToolSource(
     }
   }
 
+  function invalidate(invalidateOptions?: { onlyIfReused?: boolean }): boolean {
+    if (invalidateOptions?.onlyIfReused && cached && !cached.stale && !cached.reused) {
+      return false;
+    }
+    if (cached) cached.stale = true;
+    inFlight = undefined;
+    return true;
+  }
+
   return {
-    invalidate(invalidateOptions) {
-      if (invalidateOptions?.onlyIfReused && cached && !cached.stale && !cached.reused) {
-        return false;
-      }
-      if (cached) cached.stale = true;
-      inFlight = undefined;
-      return true;
-    },
+    invalidate,
     source: {
       id: source.id,
       ...(source.dispose
@@ -256,8 +262,10 @@ function createRunCachedRemoteToolSource(
 }
 
 /**
- * Whether a remote tool call was refused because the server does not serve
- * the tool, as a JSON-RPC "Unknown tool" error. The server ran nothing.
+ * Whether a remote tool call answered like a JSON-RPC "Unknown tool" error.
+ * Tool output can carry the same fields, so this only decides whether to
+ * refresh the cached catalog; the answer is returned as it is and the call is
+ * never replayed.
  */
 function isUnknownRemoteToolAnswer(value: unknown): boolean {
   if (value instanceof Error) return /^unknown tool:/i.test(value.message);
@@ -509,18 +517,19 @@ function createRunCachedHostedProjectRemoteToolSource(
         : undefined) ?? toChildRunToolInputRecord(args);
       const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
       const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
-      const executeAdvertisedTool = async () => {
-        const {
-          activeProjectId,
-          toolInput: hydratedToolInput,
-          executeContext,
-        } = await toolCatalog.prepareExecution({
-          toolName,
-          toolInput: trustedToolInput,
-          context,
-        });
-        const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
-        const result = await executeWithRetry({
+      const {
+        activeProjectId,
+        toolInput: hydratedToolInput,
+        executeContext,
+      } = await toolCatalog.prepareExecution({
+        toolName,
+        toolInput: trustedToolInput,
+        context,
+      });
+      const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
+      let result: unknown;
+      try {
+        result = await executeWithRetry({
           toolName,
           toolInput: hydratedToolInput,
           executeContext,
@@ -528,23 +537,13 @@ function createRunCachedHostedProjectRemoteToolSource(
           activeBranchId,
           context,
         });
-        return { activeProjectId, hydratedToolInput, activeBranchId, result };
-      };
-      let execution: Awaited<ReturnType<typeof executeAdvertisedTool>> | undefined;
-      try {
-        execution = await executeAdvertisedTool();
       } catch (error) {
-        if (!isUnknownRemoteToolAnswer(error)) throw error;
+        if (isUnknownRemoteToolAnswer(error)) cachedCatalog.invalidate();
+        throw error;
       }
-      if (execution === undefined || isUnknownRemoteToolAnswer(execution.result)) {
-        // The server ran nothing and no longer serves a tool the cached
-        // catalog advertised. Refresh the catalog once: the call then fails
-        // as not advertised, or runs against the current catalog.
-        cachedCatalog.invalidate();
-        execution = await executeAdvertisedTool();
-      }
-      const { activeProjectId, hydratedToolInput, activeBranchId } = execution;
-      let result = execution.result;
+      // The server no longer serves a tool the cached catalog advertised:
+      // the next listing refetches the catalog.
+      if (isUnknownRemoteToolAnswer(result)) cachedCatalog.invalidate();
 
       if (
         input.shouldRetryWithTool?.({
