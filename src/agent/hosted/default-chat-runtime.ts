@@ -755,7 +755,8 @@ export async function createDefaultHostedChatRuntime(
         : createDefaultTaskContext({ options: input.options, modelId, taskInput });
       inheritHostedChildInferenceAuthority(taskContext, input.options);
       const approvalRunId = getHostedToolApprovalRunId(input.options, {
-        projectId: taskContext.projectId,
+        // The task context names an absent project as "", as an account chat has none.
+        projectId: taskContext.projectId || null,
         runId: input.options.runId,
       });
       if (

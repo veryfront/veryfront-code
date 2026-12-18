@@ -41,8 +41,9 @@ export function hasHostedToolRunAuthorization(
   context: { projectId?: string | null; runId?: string },
 ): boolean {
   const binding = bindings.get(target);
-  // A binding with no project matches only a context with none, null or absent.
-  return binding !== undefined && (binding.projectId ?? null) === (context.projectId ?? null) &&
+  // A binding with no project matches only a context with none: null, absent or
+  // the "" a task context uses for an absent project.
+  return binding !== undefined && (binding.projectId || null) === (context.projectId || null) &&
     binding.runId === context.runId;
 }
 
