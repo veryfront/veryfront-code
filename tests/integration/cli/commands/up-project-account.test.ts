@@ -10,15 +10,15 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createTestEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { join } from "veryfront/platform/path";
-import { parseUpArgs, upCommand } from "./index.ts";
-import { resetInteractiveMode, setNonInteractive } from "../../shared/interactive.ts";
-import { stripAnsi } from "../../ui/ansi.ts";
+import { parseUpArgs, upCommand } from "../../../../cli/commands/up/index.ts";
+import { resetInteractiveMode, setNonInteractive } from "../../../../cli/shared/interactive.ts";
+import { stripAnsi } from "../../../../cli/ui/ansi.ts";
 import { setLoggerPreset } from "#cli/logger-config";
 import type {
   DeployProject,
   DeployProjectOutcome,
   DeployProjectRequest,
-} from "../../shared/deployment/deploy-project.ts";
+} from "../../../../cli/shared/deployment/deploy-project.ts";
 import { INVALID_ARGUMENT, VeryfrontError } from "veryfront/errors";
 
 const OWN_ACCOUNT = {
