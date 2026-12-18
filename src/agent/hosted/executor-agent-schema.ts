@@ -196,6 +196,7 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
     toolCallAdmissions: v.literal(true).optional(),
     runtimeObservations: v.literal(true).optional(),
     privateToolResultSessionId: v.string().uuid().optional(),
+    canonicalRunId: v.string().uuid().optional(),
     messages: v.array(
       v.object({
         id: v.string(),

@@ -8,6 +8,7 @@ import {
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { runWithToolResultSequence } from "#veryfront/runtime/tool-result-sequence.ts";
+import { runWithRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import type { ManagedToolResultFence } from "./managed-tool-result-fence.ts";
 import type { ExecutorChannel, ExecutorOperation } from "../executor/channel.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -121,9 +122,13 @@ export function createExecutorAgentOperations(options: {
               });
             const withAdmissions = () =>
               request.toolCallAdmissions ? runWithToolCallOccurrences(start) : start();
-            return request.privateToolResultSessionId
-              ? runWithToolResultSequence(request.privateToolResultSessionId, withAdmissions)
-              : withAdmissions();
+            const withResultSequence = () =>
+              request.privateToolResultSessionId
+                ? runWithToolResultSequence(request.privateToolResultSessionId, withAdmissions)
+                : withAdmissions();
+            return request.canonicalRunId
+              ? runWithRunIdentity(request.canonicalRunId, withResultSequence)
+              : withResultSequence();
           },
           context.signal,
         );
@@ -183,6 +188,8 @@ export function createExecutorHostedChatRuntimeAgent(options: {
   runtimeObservations?: true;
   /** Broker-owned session; absent for legacy or direct noncanonical use. */
   resultFence?: ManagedToolResultFence;
+  /** Canonical id of the run the broker persists, for the executor's runtime context. */
+  canonicalRunId?: string;
 }): HostedChatRuntimeAgent {
   if (options.resultFence && !options.runtimeObservations) {
     throw new TypeError("Managed result fencing requires runtime observations");
@@ -204,6 +211,7 @@ export function createExecutorHostedChatRuntimeAgent(options: {
           ...(options.toolCallAdmissions ? { toolCallAdmissions: true } : {}),
           ...(options.runtimeObservations ? { runtimeObservations: true } : {}),
           ...(resultSessionId ? { privateToolResultSessionId: resultSessionId } : {}),
+          ...(options.canonicalRunId ? { canonicalRunId: options.canonicalRunId } : {}),
         });
         const payload = executorAgentJson(request, "EXECUTOR_AGENT_INPUT_TOO_LARGE");
         input.abortSignal.throwIfAborted();

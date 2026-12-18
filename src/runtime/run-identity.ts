@@ -1,3 +1,4 @@
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { AgentRunEventSink } from "./model-call-context.ts";
 import type { ConversationRunChunkMirror } from "../agent/conversation/run-chunk-mirror.ts";
@@ -33,4 +34,23 @@ export function aliasRunIdentity(
 /** @internal Read only a host-bound run identity, never agent-authored context. */
 export function getRunIdentity(target: RunIdentityCarrier | undefined): string | undefined {
   return target === undefined ? undefined : runIdentities.get(target);
+}
+
+const scopedRunIdentity = createPrivateAsyncLocalStorage<string | undefined>();
+const storageRun = scopedRunIdentity.run;
+const storageGetStore = scopedRunIdentity.getStore;
+const apply = Reflect.apply;
+
+/**
+ * @internal Scope the canonical run id an executor received from its broker.
+ * An executor runs the agent loop away from the broker's persisting sink, so the
+ * identity crosses the channel as data and is bound here before the loop starts.
+ */
+export function runWithRunIdentity<T>(canonicalRunId: string, operation: () => T): T {
+  return apply(storageRun, scopedRunIdentity, [canonicalRunId, operation]) as T;
+}
+
+/** @internal Read the run id scoped by {@link runWithRunIdentity}, if any. */
+export function getScopedRunIdentity(): string | undefined {
+  return apply(storageGetStore, scopedRunIdentity, []) as string | undefined;
 }

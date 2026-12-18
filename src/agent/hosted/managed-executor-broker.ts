@@ -109,6 +109,7 @@ import { executorInitialCheckpointsOperation } from "#veryfront/agent/hosted/exe
 import { createExecutorStateBroker } from "#veryfront/agent/hosted/executor-state-bridge.ts";
 import { executorStateOperations } from "#veryfront/agent/hosted/executor-state-schema.ts";
 import type { ExecutorOperation } from "../executor/channel.ts";
+import { getRunIdentity } from "#veryfront/runtime/run-identity.ts";
 
 type SessionInput = Omit<HostedExecutorSessionOptions, "createOperations">;
 type InstallInput = Omit<ExecutorRuntimeInstall, "binding">;
@@ -424,6 +425,8 @@ export function createManagedExecutorBroker(
     const runtimeObservationWriter = getRuntimeObservationWriterScope(
       operationInput.model.runEventSink,
     );
+    const canonicalRunId = runtimeObservationWriter?.canonicalRunId ??
+      getRunIdentity(operationInput.model.runEventSink);
     assertExecutorObservationWriter(installation, runtimeObservationWriter);
     assertExecutorToolAdmission(installation, operationInput, trusted !== undefined);
     assertExecutorSessionWorkBinder(installation, operationInput, bindSessionOwnedWork);
@@ -619,6 +622,7 @@ export function createManagedExecutorBroker(
         preparedRuntimeHandle: prepared.value.preparedRuntimeHandle,
         ...(operationInput.tools.admitToolCall ? { toolCallAdmissions: true } : {}),
         ...(runtimeObservationWriter ? { runtimeObservations: true } : {}),
+        ...(canonicalRunId ? { canonicalRunId } : {}),
         ...(operationInput.model.runEventSink &&
             getManagedToolResultFence(operationInput.model.runEventSink)
           ? {
