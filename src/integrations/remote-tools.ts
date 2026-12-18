@@ -783,6 +783,43 @@ function readSafeRefusalReason(
     : "the integration returned an error";
 }
 
+/** A project capability name as the API's own refusal names it, for example `project.integrations.read`. */
+const API_CAPABILITY_PATTERN = /\brequires (project(?:\.[a-z][a-z_]{0,63}){2,3})\b/;
+
+/**
+ * The capability the API's own refusal names, read from its Problem `detail`. Only a
+ * capability name matching {@link API_CAPABILITY_PATTERN} is taken; no other text of
+ * the detail reaches the message.
+ */
+function readRefusedCapability(apiProblem: unknown): string | undefined {
+  if (!isRecord(apiProblem) || typeof apiProblem.detail !== "string") return undefined;
+  return API_CAPABILITY_PATTERN.exec(apiProblem.detail.slice(0, 1024))?.[1];
+}
+
+/**
+ * The message when the API itself refused the run's token (401 or 403 on the call): the
+ * integration was never called, so the provider is not named as the one that refused.
+ */
+function apiTokenRefusalMessage(
+  displayName: string,
+  toolId: string,
+  provenance: { httpStatus: number; apiProblem?: unknown },
+): string {
+  const lead =
+    `The Veryfront API refused this workflow run's token for ${toolId} (${displayName}); ` +
+    `${displayName} was not called`;
+  if (provenance.httpStatus === 401) return `${lead}: the API answered 401`;
+  const capability = readRefusedCapability(provenance.apiProblem);
+  if (capability === undefined) {
+    const slug = readIntegrationHttpProblem(provenance.apiProblem)?.slug;
+    return `${lead}: the token lacks a permission this call needs (the API answered ${
+      slug ?? provenance.httpStatus
+    })`;
+  }
+  return `${lead}: the token lacks ${capability}. The person or key that started the run, ` +
+    `or the schedule's writer, needs ${capability} in this project.`;
+}
+
 type AuthenticationRefusal = "connect" | "reconnect";
 
 /** The connect state one payload reports: its error code, or a connect URL under any code. */
@@ -874,6 +911,16 @@ async function refuseIntegrationToolCall(
     ...(provenance.rawPayloads ?? []),
   ]);
   const reportedStatus = provenance.httpStatus ?? provenance.conditionStatus;
+  const { httpStatus } = provenance;
+  if (
+    authentication === undefined && provenance.conditionSlug === undefined &&
+    (httpStatus === 401 || httpStatus === 403)
+  ) {
+    throw INTEGRATION_TOOL_CALL_REFUSED.create({
+      message: apiTokenRefusalMessage(displayName, toolId, { ...provenance, httpStatus }),
+      status: httpStatus,
+    });
+  }
   let reason: string;
   if (authentication === "reconnect") {
     reason = `${displayName} needs to be reconnected for this project. ` +
@@ -883,7 +930,6 @@ async function refuseIntegrationToolCall(
       "Connect it in Veryfront Studio, then retry the run.";
   } else {
     reason = readSafeRefusalReason(provenance);
-    const { httpStatus } = provenance;
     if (httpStatus !== undefined && isTransientStatus(httpStatus)) {
       const answered = reason === `the API answered ${httpStatus}` ? "" : `HTTP ${httpStatus}; `;
       reason += ` (${answered}the call was sent and may have run, so it is not retried ` +
