@@ -318,7 +318,10 @@ export function registerHostedAgentPauseCredential(
   request: ParsedHostedChatRequest,
   token: string | undefined,
 ): void {
-  if (!token || token.length > 16384 || !request.projectId || !request.durableRootRun?.runId) {
+  if (
+    !token || token.length > 16384 ||
+    !(request.projectId ?? request.serverResolvedRunProjectId) || !request.durableRootRun?.runId
+  ) {
     return;
   }
   credentials.set(request, { token, runId: request.durableRootRun.runId });

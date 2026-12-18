@@ -297,6 +297,8 @@ export type ProviderModelMessage =
 export interface DurableRootRunDescriptor {
   runId: string;
   messageId: string;
+  /** The run's own project, used only to verify its writer credentials when the request has no current project. */
+  projectId?: string;
   latestEventId?: number;
   latestExternalEventSequence?: number;
   parentConversationId?: string;

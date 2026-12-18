@@ -1,4 +1,5 @@
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import { getHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import {
   hasTrustedPlatformPolicyToolDefinition,
@@ -2995,6 +2996,40 @@ for (
     }
   });
 }
+
+it("opens the approval channel for an account chat run with no current project", async () => {
+  for (const bound of [true, false]) {
+    // An account chat names no project; its run binds tools with none once its run project verified.
+    const options = {
+      projectId: null,
+      runId: "run-1",
+      agentId: "veryfront",
+      authToken: "fixture-token",
+      instructions: "Administer the account.",
+      model: "test/account-chat",
+    };
+    if (bound) {
+      registerHostedToolRunAuthorization(options, {
+        projectId: undefined,
+        runId: options.runId,
+        approvalRunId: "canonical-run-1",
+      });
+    }
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options,
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+    try {
+      assertEquals(getHostedToolApprovalCapability(options, options.runId) !== undefined, bound);
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
 
 it("forwards the caller's alias through hosted runtime scoping, so a gated tool asks under it", async () => {
   const gated = tool({

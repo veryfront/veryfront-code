@@ -1169,6 +1169,46 @@ it("tool authorization rejects public identifiers, invalid terminal authority, a
   }
 });
 
+it("binds an account chat run's tools with no project only after its run project verified", () => {
+  const runId = "11111111-1111-4111-8111-111111111111";
+  const homeProject = "22222222-2222-4222-8222-222222222222";
+  const terminalToken = `header.${
+    btoa(JSON.stringify({
+      runId,
+      canonicalRunId: runId,
+      tokenUse: "run_event_writer",
+      writerPurpose: "current_run_terminal",
+      dispatchNonce: "fixture-generation",
+    }))
+  }.signature`;
+  for (
+    const variant of [
+      "account-chat",
+      "unverified-run-project",
+      "target-names-a-project",
+    ] as const
+  ) {
+    const value = {
+      projectId: null,
+      durableRootRun: { runId, messageId: "message-1" },
+      ...(variant === "unverified-run-project" ? {} : { serverResolvedRunProjectId: homeProject }),
+    } as unknown as ParsedHostedChatRequest;
+    registerHostedTerminalCredential(value, terminalToken);
+    const target = {
+      projectId: variant === "target-names-a-project" ? homeProject : null,
+      runId,
+    };
+    bindHostedToolRunAuthorization(target, value);
+    const bound = variant === "account-chat";
+    // The tool context of an account chat names no project, as null or absent.
+    assertEquals(hasHostedToolRunAuthorization(target, { projectId: null, runId }), bound);
+    assertEquals(hasHostedToolRunAuthorization(target, { runId }), bound);
+    assertEquals(getHostedToolApprovalRunId(target, { runId }), bound ? runId : undefined);
+    // The run's own project is never a tool context's project.
+    assertEquals(hasHostedToolRunAuthorization(target, { projectId: homeProject, runId }), false);
+  }
+});
+
 Deno.test("terminal credential variants preserve the configured API server identity", () => {
   const value = request();
   registerHostedTerminalCredential(value, "synthetic-terminal", "synthetic-events");

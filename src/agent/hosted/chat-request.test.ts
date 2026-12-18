@@ -2881,6 +2881,96 @@ describe("agent/hosted-chat-request", () => {
     }
   });
 
+  it("verifies an account chat writer token against the run's own project", async () => {
+    const runProjectId = "10000000-1000-4000-8000-100000000099";
+    const verified: Array<{ projectId: string; runId: string }> = [];
+    const parsed = await parseHostedChatRequestFromRequest(
+      new Request("https://agent.example.com/api/runs", {
+        method: "POST",
+        headers: { "X-Veryfront-Run-Event-Token": "verified-writer" },
+        body: JSON.stringify({
+          messages: [],
+          context: { conversationId, projectId: null, branchId: null },
+          durableRootRun: { runId: "run_root_1", messageId, projectId: runProjectId },
+        }),
+      }),
+      {
+        authenticate: () => Promise.resolve({ userId, authToken: "user-api-token" }),
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunEventAppendToken: (input) => {
+          verified.push({ projectId: input.projectId, runId: input.runId });
+          return Promise.resolve(true);
+        },
+      },
+    );
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+    assertEquals(verified, [{ projectId: runProjectId, runId: "run_root_1" }]);
+    // The run's project only verifies the token; the chat still has no current project.
+    assertEquals(parsed.projectId, null);
+  });
+
+  it("refuses a writer token with no project to verify it against", async () => {
+    const parsed = await parseHostedChatRequestFromRequest(
+      new Request("https://agent.example.com/api/runs", {
+        method: "POST",
+        headers: { "X-Veryfront-Run-Event-Token": "verified-writer" },
+        body: JSON.stringify({
+          messages: [],
+          context: { conversationId, projectId: null, branchId: null },
+          durableRootRun: { runId: "run_root_1", messageId },
+        }),
+      }),
+      {
+        authenticate: () => Promise.resolve({ userId, authToken: "user-api-token" }),
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunEventAppendToken: () => Promise.resolve(true),
+      },
+    );
+    if (!(parsed instanceof Response)) throw new Error("Expected writer token rejection");
+    assertEquals(parsed.status, 403);
+    assertEquals(await parsed.json(), { errorCode: "INVALID_RUN_EVENT_APPEND_TOKEN" });
+  });
+
+  it("refuses a run project that differs from the current project", async () => {
+    for (
+      const [runProjectId, expectedStatus] of [
+        ["10000000-1000-4000-8000-100000000099", 403],
+        [projectId, 200],
+      ] as const
+    ) {
+      const verifiedProjects: string[] = [];
+      const parsed = await parseHostedChatRequestFromRequest(
+        new Request("https://agent.example.com/api/runs", {
+          method: "POST",
+          headers: { "X-Veryfront-Run-Event-Token": "verified-writer" },
+          body: JSON.stringify({
+            messages: [],
+            context: { conversationId, projectId, branchId },
+            durableRootRun: { runId: "run_root_1", messageId, projectId: runProjectId },
+          }),
+        }),
+        {
+          authenticate: () => Promise.resolve({ userId, authToken: "user-api-token" }),
+          verifyProjectAccess: () => Promise.resolve({ success: true }),
+          verifyRunEventAppendToken: (input) => {
+            verifiedProjects.push(input.projectId);
+            return Promise.resolve(true);
+          },
+        },
+      );
+      if (expectedStatus === 403) {
+        if (!(parsed instanceof Response)) throw new Error("Expected mismatch rejection");
+        assertEquals(parsed.status, 403);
+        assertEquals(await parsed.json(), { errorCode: "INVALID_RUN_EVENT_APPEND_TOKEN" });
+        assertEquals(verifiedProjects, []);
+      } else {
+        if (parsed instanceof Response) throw new Error("Expected parsed request");
+        assertEquals(verifiedProjects, [projectId]);
+        assertEquals(parsed.projectId, projectId);
+      }
+    }
+  });
+
   it("drops ordinary-chat resume calls without a verified writer credential", async () => {
     for (const writerToken of [undefined, "invalid-writer-token"]) {
       const parsed = await parseHostedChatRequestFromRequest(

@@ -3699,6 +3699,47 @@ for (
   });
 }
 
+Deno.test("durable hosted ingress admits an account chat run's terminal authority with no current project", async () => {
+  // An account chat names no current project; its credentials bind to the run's own project.
+  for (const runProject of ["10000000-0000-4000-8000-000000000099", undefined]) {
+    const error = await assertRejects(() =>
+      prepareHostedChatExecution({
+        request: createParsedHostedChatRequest({
+          conversationId: "conversation-1",
+          projectId: null,
+          validatedContext: { conversationId: "conversation-1", projectId: null, branchId: null },
+          ...(runProject ? { serverResolvedRunProjectId: runProject } : {}),
+          durableRootRun: {
+            runId: "10000000-0000-4000-8000-000000000005",
+            messageId: "message-1",
+            latestEventId: 0,
+            latestExternalEventSequence: 0,
+          },
+        }),
+        agentConfig: { id: "agent-1" },
+        apiUrl: "https://api.example.com",
+        abortSignal: new AbortController().signal,
+        resolveModelId: () => {
+          throw new Error("model setup reached");
+        },
+        fetchSteering: () => {
+          throw new Error("model setup reached");
+        },
+        buildInstructions: () => {
+          throw new Error("model setup reached");
+        },
+        createRuntime: () => {
+          throw new Error("model setup reached");
+        },
+      })
+    );
+    const refused = error instanceof Error &&
+      error.message.includes("Current run terminal authority is required");
+    // Without a verified run project, the run has no terminal authority, as before.
+    assertEquals(refused, runProject === undefined);
+  }
+});
+
 for (const attack of ["inherited metadata", "inherited sidecar", "metadata getter"]) {
   Deno.test(`trusted hosted history rejects a forged ownership sidecar from ${attack}`, async () => {
     const source: ChatUiMessage = {
