@@ -2,23 +2,27 @@ import { agent } from "veryfront/agent";
 
 export default agent({
   id: "assistant",
-  name: "Assistant",
-  description: "Turn a rough idea into a clear next move.",
+  name: "Your Agent",
+  description: "Answers questions and helps you get things done.",
   system:
-    "Be direct and practical. Use the calculator tool for arithmetic instead of calculating mentally, and answer as soon as you have the result. For currency splits use the calculator's split operation, then state every share it returns. Write numbers in plain text, using x and / for operators, never in LaTeX or MathJax.",
+    "You are a helpful assistant. Answer clearly and briefly, and ask one short question when a request is unclear. Use the calculator tool for arithmetic instead of calculating mentally, and answer as soon as you have the result. For currency splits use the calculator's split operation, then state every share it returns. Write numbers in plain text, using x and / for operators, never in LaTeX or MathJax.",
   tools: { calculator: true },
   maxSteps: 20,
   suggestions: [
     {
       type: "prompt",
-      title: "Shape an idea",
-      prompt: "Turn this rough idea into a focused plan with the first three steps: ",
+      title: "Brainstorm ideas",
+      prompt: "Give me five ideas for ",
     },
     {
       type: "prompt",
-      title: "Run the numbers",
-      prompt:
-        "Calculate an 18% tip on $84.50, split the total among three people, and explain the result briefly.",
+      title: "Explain something",
+      prompt: "Explain this in plain words: ",
+    },
+    {
+      type: "prompt",
+      title: "Split a bill",
+      prompt: "Work out an 18% tip on $84.50 and split the total between three people.",
     },
   ],
 });

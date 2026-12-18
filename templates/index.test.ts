@@ -304,16 +304,12 @@ describe("templates", () => {
     );
 
     assertEquals(assistant.config.suggestions, [
+      { type: "prompt", title: "Brainstorm ideas", prompt: "Give me five ideas for " },
+      { type: "prompt", title: "Explain something", prompt: "Explain this in plain words: " },
       {
         type: "prompt",
-        title: "Shape an idea",
-        prompt: "Turn this rough idea into a focused plan with the first three steps: ",
-      },
-      {
-        type: "prompt",
-        title: "Run the numbers",
-        prompt:
-          "Calculate an 18% tip on $84.50, split the total among three people, and explain the result briefly.",
+        title: "Split a bill",
+        prompt: "Work out an 18% tip on $84.50 and split the total between three people.",
       },
     ]);
   });
@@ -452,8 +448,12 @@ describe("templates", () => {
     const page = await Deno.readTextFile(
       new URL("./files/ai-agent/app/page.tsx", import.meta.url),
     );
-    assertEquals(agent.includes('name: "Assistant"'), true);
-    assertEquals(agent.includes('description: "Turn a rough idea into a clear next move."'), true);
+    assertEquals(agent.includes('name: "Your Agent"'), true);
+    assertEquals(
+      agent.includes('description: "Answers questions and helps you get things done."'),
+      true,
+    );
+    assertEquals(agent.includes("tools: { calculator: true }"), true);
     assertEquals(
       agent.includes("Use the calculator tool for arithmetic instead of calculating mentally"),
       true,
@@ -464,20 +464,9 @@ describe("templates", () => {
       ),
       true,
     );
-    assertEquals(
-      agent.includes(
-        'prompt: "Turn this rough idea into a focused plan with the first three steps: "',
-      ),
-      true,
-    );
-    assertEquals(
-      agent.includes(
-        '"Calculate an 18% tip on $84.50, split the total among three people, and explain the result briefly."',
-      ),
-      true,
-    );
-    assertEquals(agent.includes('title: "Shape an idea"'), true);
-    assertEquals(agent.includes('title: "Run the numbers"'), true);
+    assertEquals(agent.includes('title: "Brainstorm ideas"'), true);
+    assertEquals(agent.includes('title: "Shape an idea"'), false);
+    assertEquals(agent.includes('title: "Run the numbers"'), false);
     assertEquals(assistantEval.includes('target: "agent:assistant"'), true);
     assertEquals(
       assistantEval.includes(
