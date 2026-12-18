@@ -21,6 +21,7 @@ import { ProviderRequestError } from "#veryfront/provider/runtime-loader/provide
 import { getRuntimeObservation } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { createRuntimeProviderStreamFailure } from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { resolveConversationHostedStreamErrorState } from "#veryfront/agent/conversation/hosted-terminal.ts";
+import { captureAgentRunRuntimeContext } from "#veryfront/agent/runtime/run-runtime-context.ts";
 
 const handle = "prepared-synthetic-runtime";
 const sourceIntegrationPolicy = { schemaVersion: 1, mode: "unrestricted" } as const;
@@ -267,6 +268,36 @@ describe("executor hosted agent bridge", () => {
       assertEquals(chunks.at(-1)?.type, "finish");
     } finally {
       persisted.resolve();
+      await channels.close();
+    }
+  });
+
+  it("gives the executor's agent loop the broker's canonical run id", async () => {
+    const canonicalRunId = "44444444-4444-4444-8444-444444444444";
+    const captured: Array<string | undefined> = [];
+    const channels = pair(
+      createExecutorAgentOperations({
+        preparedRuntimeHandle: handle,
+        startStream() {
+          captured.push(captureAgentRunRuntimeContext().runId);
+          return Promise.resolve(sse([
+            { type: "message-start", messageId: "executor-message" },
+            { type: "message-finish" },
+          ]));
+        },
+      }),
+    );
+    try {
+      const runtime = await createExecutorHostedChatRuntimeAgent({
+        channel: channels.broker,
+        preparedRuntimeHandle: handle,
+        canonicalRunId,
+      }).stream({ messages, abortSignal: new AbortController().signal });
+      await collect(runtime.toUIMessageStream({ generateMessageId: () => "broker-message" }));
+
+      assertEquals(captured, [canonicalRunId]);
+      assertEquals(captureAgentRunRuntimeContext().runId, undefined);
+    } finally {
       await channels.close();
     }
   });
