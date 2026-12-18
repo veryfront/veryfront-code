@@ -27,7 +27,7 @@ export interface IndexKnowledgeDocumentInput {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_CHUNKS = 500;
+const MAX_CHUNKS = 750;
 // Mirrors the API's MAX_CANONICAL_INDEX_BYTES for one canonical index request.
 const MAX_INDEX_BYTES = 32 * 1024 * 1024;
 
