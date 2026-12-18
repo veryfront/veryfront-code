@@ -9,6 +9,7 @@ import {
   primordialPromiseCatch,
   primordialPromiseThen,
 } from "#veryfront/platform/compat/primordials/promise.ts";
+import { captureAsyncContext, markResponseBodyContextBound } from "./request-async-scope.ts";
 
 type ResponseBodyOutcome = "completed" | "canceled" | "error";
 
@@ -26,6 +27,11 @@ export function isEventStreamResponse(response: Response): boolean {
  * `strategy` controls wrapper buffering; omitted preserves the stream default.
  * Options restore deferred request context and optionally bound the cancellation wait
  * before resource release, without changing the source cancellation promise.
+ *
+ * The transport reads the returned body after the request handler has
+ * returned, outside the request's async context. The context current at this
+ * call is captured, and the body callbacks, the abort listener and `onComplete`
+ * run in it.
  */
 export function completeOnResponseBodyConsumption(
   response: Response,
@@ -45,6 +51,7 @@ export function completeOnResponseBodyConsumption(
     waitForConsumption?: boolean;
   } = {},
 ): Response {
+  const runInCallerContext = captureAsyncContext();
   const notifyOutcome = (outcome: ResponseBodyOutcome): void => {
     try {
       if (options.onOutcome) void Promise.resolve(options.onOutcome(outcome)).catch(() => {});
@@ -71,8 +78,10 @@ export function completeOnResponseBodyConsumption(
     completed = true;
     clearTimeout(cancellationTimer);
     signal?.removeEventListener("abort", abortBody);
-    notifyOutcome(outcome);
-    onComplete();
+    runInCallerContext(() => {
+      notifyOutcome(outcome);
+      onComplete();
+    });
   };
 
   let reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -101,7 +110,10 @@ export function completeOnResponseBodyConsumption(
   };
   abortBody = (): void => {
     if (errorOnAbort) bodyController?.error(signal?.reason);
-    void primordialPromiseCatch(cancelBody(signal?.reason), () => undefined);
+    void primordialPromiseCatch(
+      runInCallerContext(() => cancelBody(signal?.reason)),
+      () => undefined,
+    );
   };
 
   if (completeOnSourceClose) {
@@ -136,7 +148,7 @@ export function completeOnResponseBodyConsumption(
       },
       async pull(controller) {
         try {
-          const result = await runDeferredOperation(() => reader.read());
+          const result = await runInCallerContext(() => runDeferredOperation(() => reader.read()));
           if (result.done) {
             if (!cancellationPending) complete("completed");
             controller.close();
@@ -149,9 +161,10 @@ export function completeOnResponseBodyConsumption(
         }
       },
       async cancel(reason) {
-        await cancelBody(reason);
+        await runInCallerContext(() => cancelBody(reason));
       },
     }, strategy);
+    markResponseBodyContextBound(body);
 
     return new Response(body, {
       status: response.status,
