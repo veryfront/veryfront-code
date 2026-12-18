@@ -2236,6 +2236,7 @@ export class AgentStreamHandler extends BaseHandler {
             ...this.deps,
             runIdBindsToolAuthorization,
             verifiedRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
+            ...(currentRunId ? { canonicalRunId: currentRunId } : {}),
             localTools,
             providerReplayCheckpoints,
             persistProviderReplayCheckpoint,
