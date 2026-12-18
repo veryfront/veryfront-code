@@ -606,6 +606,44 @@ describe("inherited execution input and receipt authority", () => {
     );
   });
 
+  it("names the agent and the API's cause when child admission is refused (#5672)", async () => {
+    const detail =
+      "Canonical platform selector veryfront__ingest_knowledge has no registered platform identity. Remove it from the agent's tools.";
+    const refused = () =>
+      new Response(
+        JSON.stringify({ type: "about:blank", status: 400, code: "RUN_INVALID_INPUT", detail }),
+        { status: 400, headers: { "Content-Type": "application/problem+json" } },
+      );
+    await assertRejects(
+      () => acceptInheritedRunAdmission(refused(), inheritedBinding()),
+      Error,
+      `Inherited child admission for agent "child" failed (400 RUN_INVALID_INPUT): ${detail}`,
+    );
+    await assertRejects(
+      () =>
+        acceptInheritedRunAdmission(
+          new Response("upstream unavailable", { status: 502 }),
+          inheritedBinding(),
+        ),
+      Error,
+      'Inherited child admission for agent "child" failed (502)',
+    );
+    await assertRejects(
+      () =>
+        acceptWorkflowInheritedRunAdmission(
+          new Response("upstream unavailable", { status: 502 }),
+          inheritedBinding(),
+        ),
+      Error,
+      'Inherited child admission for agent "child" failed (502)',
+    );
+    await assertRejects(
+      () => acceptWorkflowInheritedRunAdmission(refused(), inheritedBinding()),
+      Error,
+      `failed (400 RUN_INVALID_INPUT): ${detail}`,
+    );
+  });
+
   it("rejects inherited envelopes with conflicting identity, generation or resource scope", async () => {
     for (
       const patch of [

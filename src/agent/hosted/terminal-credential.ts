@@ -552,6 +552,7 @@ export async function acceptWorkflowInheritedRunAdmission(
   dependencyParent?: HostedPlatformDependencyOwner,
 ): Promise<ConversationRunProjection | InheritedRunResult> {
   response = await normalizeInheritedExecutionResponse(response, binding);
+  if (!response.ok) return await acceptInheritedRunAdmission(response, binding, dependencyParent);
   const row = await response.clone().json();
   if (row?.status !== "completed" && row?.status !== "failed" && row?.status !== "cancelled") {
     return await acceptInheritedRunAdmission(response, binding, dependencyParent);
@@ -646,6 +647,33 @@ function assertInheritedLeaseReceipt(
   }
 }
 
+/** The longest API refusal detail an admission error repeats; problem details are short sentences. */
+const MAX_ADMISSION_REFUSAL_DETAIL_LENGTH = 1000;
+
+/**
+ * The refused admission with the API's own cause (veryfront-issue-inbox#5672): its code and detail name what to fix,
+ * e.g. a tool the agent lists that hosted agents cannot use. A body that is not a problem keeps the status alone.
+ */
+async function inheritedAdmissionRefusal(response: Response, agentId?: string): Promise<Error> {
+  let code: string | undefined;
+  let detail: string | undefined;
+  try {
+    const problem = await response.json();
+    if (typeof problem?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(problem.code)) {
+      code = problem.code;
+    }
+    if (typeof problem?.detail === "string" && problem.detail.trim()) {
+      detail = problem.detail.trim().slice(0, MAX_ADMISSION_REFUSAL_DETAIL_LENGTH);
+    }
+  } catch {
+    // Not a problem body: the status still says the admission was refused.
+  }
+  const target = agentId ? ` for agent ${JSON.stringify(agentId)}` : "";
+  const status = code ? `${response.status} ${code}` : `${response.status}`;
+  const cause = detail ? ": " + detail : "";
+  return new Error(`Inherited child admission${target} failed (${status})${cause}`);
+}
+
 /** Bind an inherited admission response to private exact-child authority for trusted runtime adapters. */
 export async function acceptInheritedRunAdmission(
   response: Response,
@@ -662,7 +690,7 @@ export async function acceptInheritedRunAdmission(
   dependencyParent?: HostedPlatformDependencyOwner,
 ): Promise<ConversationRunProjection> {
   response = await normalizeInheritedExecutionResponse(response, binding);
-  if (!response.ok) throw new Error(`Inherited child admission failed (${response.status})`);
+  if (!response.ok) throw await inheritedAdmissionRefusal(response, binding.agentId);
   if (!response.headers.get("Cache-Control")?.includes("no-store")) {
     throw new Error("Inherited child credentials require no-store");
   }
