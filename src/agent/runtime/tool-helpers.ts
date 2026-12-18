@@ -39,6 +39,7 @@ import { executeTool, isToolVisibleTo, toolRegistry } from "#veryfront/tool";
 import { assertLocalToolId, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import { refreshFrameworkSkillLoaderAuthority } from "#veryfront/skill/loader-provenance.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
+import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { serverLogger } from "#veryfront/utils";
 import { createError, PERMISSION_DENIED, toError } from "#veryfront/errors";
@@ -118,7 +119,10 @@ async function executeLocalWrapper(
           [...allowed],
           trusted,
           sourcePolicy,
-          { assertAuthority: () => assertInvocationAuthority(name) },
+          {
+            assertAuthority: () => assertInvocationAuthority(name),
+            catalogRefresh: { done: false },
+          },
         );
         if (!result.handled) throw new Error(`Platform operation "${name}" is unavailable`);
         return result.result;
@@ -172,20 +176,45 @@ function isAllowedBySourcePolicy(
   return false;
 }
 
+/**
+ * One call refreshes cached catalogs at most once: a name no catalog lists
+ * makes each eligible source refetch before the call is refused.
+ */
+type CatalogRefreshState = { done: boolean };
+
+async function findSourceWithTool(
+  sources: readonly RemoteToolSource[],
+  isEligible: (source: RemoteToolSource) => boolean,
+  toolName: string,
+  context: ToolExecutionContext | undefined,
+  catalogRefresh: CatalogRefreshState | undefined,
+): Promise<RemoteToolSource | undefined> {
+  const find = () =>
+    findSequential(
+      sources,
+      async (candidate) =>
+        isEligible(candidate) && await sourceHasTool(candidate, toolName, context),
+    );
+  const found = await find();
+  if (found || !catalogRefresh || catalogRefresh.done) return found;
+  catalogRefresh.done = true;
+  return await withRemoteToolCatalogRefresh(find);
+}
+
 async function resolveTrustedPlatformSource(
   name: string,
   sources: RemoteToolSource[] = [],
   context?: ToolExecutionContext,
+  catalogRefresh?: CatalogRefreshState,
 ): Promise<RemoteToolSource | undefined> {
   if (!isReservedPlatformToolName(name)) return undefined;
-  for (let index = 0; index < sources.length; index++) {
-    if (!intrinsicHasOwn(sources, index)) continue;
-    const source = sources[index]!;
-    if (hasTrustedPlatformSource(source) && await sourceHasTool(source, name, context)) {
-      return source;
-    }
-  }
-  return undefined;
+  return await findSourceWithTool(
+    sources,
+    hasTrustedPlatformSource,
+    name,
+    context,
+    catalogRefresh,
+  );
 }
 
 const logger = serverLogger.component("agent");
@@ -489,14 +518,20 @@ async function executeRemoteToolFromSources(
   allowedRemoteToolNames: string[] | undefined,
   remoteToolSources: RemoteToolSource[] | undefined,
   sourceIntegrationPolicy?: SourceIntegrationPolicyManifest,
-  dispatch?: { selectedSource?: RemoteToolSource; assertAuthority?: () => void },
+  dispatch?: {
+    selectedSource?: RemoteToolSource;
+    assertAuthority?: () => void;
+    catalogRefresh?: CatalogRefreshState;
+  },
 ): Promise<{ handled: boolean; result?: unknown }> {
   const selectedSource = dispatch?.selectedSource;
-  const sources = selectedSource ? [selectedSource] : remoteToolSources ?? [];
-  const source = await findSequential(sources, async (candidate) => {
-    if (isReservedPlatformToolName(toolName) && !hasTrustedPlatformSource(candidate)) return false;
-    return candidate === selectedSource || await sourceHasTool(candidate, toolName, context);
-  });
+  const source = selectedSource ?? await findSourceWithTool(
+    remoteToolSources ?? [],
+    (candidate) => !isReservedPlatformToolName(toolName) || hasTrustedPlatformSource(candidate),
+    toolName,
+    context,
+    dispatch?.catalogRefresh,
+  );
   if (source) {
     if (allowedRemoteToolNames && !intrinsicIncludes(allowedRemoteToolNames, toolName)) {
       throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is not allowed for this run` });
@@ -604,6 +639,7 @@ async function executeConfiguredToolImplementation(
   const configuredRemoteToolName = getConfiguredRemoteToolName(configuredEntry);
   const authorizationToolName = getConfiguredToolAuthorizationName(toolName, configuredEntry);
   let selectedSource: RemoteToolSource | undefined;
+  const catalogRefresh: CatalogRefreshState = { done: false };
 
   if (
     sourceIntegrationPolicy &&
@@ -621,6 +657,7 @@ async function executeConfiguredToolImplementation(
         authorizationToolName,
         remoteToolSources,
         context,
+        catalogRefresh,
       )))
   ) {
     throw new Error(
@@ -638,7 +675,7 @@ async function executeConfiguredToolImplementation(
       allowedRemoteToolNames,
       remoteToolSources,
       sourceIntegrationPolicy,
-      { selectedSource },
+      { selectedSource, catalogRefresh },
     );
     if (remoteSourceResult.handled) {
       return remoteSourceResult.result;
@@ -685,7 +722,7 @@ async function executeConfiguredToolImplementation(
     allowedRemoteToolNames,
     remoteToolSources,
     sourceIntegrationPolicy,
-    { selectedSource },
+    { selectedSource, catalogRefresh },
   );
   if (remoteSourceResult.handled) {
     return remoteSourceResult.result;
