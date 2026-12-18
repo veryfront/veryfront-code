@@ -2503,7 +2503,7 @@ describe("broker-local trusted runtime", () => {
 
   it("shares one call allowance across host and project tools", async () => {
     const f = trustedFixture(undefined, true);
-    f.input.tools.maxCalls = 6;
+    f.input.tools.maxCalls = 5;
     await drainTrustedFixture(f);
     assertEquals(f.hostCalls, 1);
     assertEquals(f.executions, 0);

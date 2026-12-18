@@ -20,7 +20,6 @@ import {
   resolveHostedStudioProjectToolInput,
 } from "./project-remote-tool-source.ts";
 import { NETWORK_ERROR, PERMISSION_DENIED, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
-import { FakeTime } from "#std/testing/time";
 import { createUnconfirmedProjectContextSwitchResult } from "../project/context.ts";
 
 it("forwards owner disposal through the hosted project source without changing run scope", async () => {
@@ -186,8 +185,17 @@ Deno.test("createHostedProjectRemoteToolSource scopes tool listings and hydrates
   ]);
 });
 
+/** Make the next listing refetch: a call names a tool the cached catalog lacks. */
+async function refreshCatalog(source: RemoteToolSource): Promise<unknown> {
+  await source.listTools();
+  return await source.executeTool("not_advertised", {}).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
 describe("hosted project remote tool catalog resilience", () => {
-  it("retains file tools after a catalog timeout", async () => {
+  it("serves every listing and call of a run from one catalog fetch", async () => {
     let listCalls = 0;
     const executeCalls: Array<{ toolName: string; args: unknown }> = [];
     const source = createHostedProjectRemoteToolSource({
@@ -195,12 +203,6 @@ describe("hosted project remote tool catalog resilience", () => {
         id: "veryfront-mcp",
         async listTools() {
           listCalls++;
-          if (listCalls > 1) {
-            throw new DOMException(
-              "Chat stream idle timeout after 120000ms during response_pending",
-              "TimeoutError",
-            );
-          }
           return [
             projectFileTool("create_file"),
             projectFileTool("get_file"),
@@ -232,7 +234,7 @@ describe("hosted project remote tool catalog resilience", () => {
       }),
       { success: true, version: 2 },
     );
-    assertEquals(listCalls, 2);
+    assertEquals(listCalls, 1);
     assertEquals(executeCalls, [{
       toolName: "update_file",
       args: {
@@ -243,71 +245,43 @@ describe("hosted project remote tool catalog resilience", () => {
     }]);
   });
 
-  it("treats framework timeout errors as transient", async () => {
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls > 1) {
-            throw TIMEOUT_ERROR.create({ detail: "timed out" });
-          }
-          return [
-            projectFileTool("create_file"),
-            projectFileTool("get_file"),
-            projectFileTool("update_file"),
-          ];
+  for (
+    const [label, transientError] of [
+      ["a timeout", () => new DOMException("Chat stream idle timeout", "TimeoutError")],
+      ["a framework timeout error", () => TIMEOUT_ERROR.create({ detail: "timed out" })],
+    ] as const
+  ) {
+    it(`keeps the previous catalog when a refresh fails with ${label}`, async () => {
+      let listCalls = 0;
+      const source = createHostedProjectRemoteToolSource({
+        source: {
+          id: "veryfront-mcp",
+          async listTools() {
+            listCalls++;
+            if (listCalls === 2) throw transientError();
+            return [projectFileTool("update_file")];
+          },
+          async executeTool() {
+            return { success: true };
+          },
         },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
+        defaultProjectId: "project-1",
+      });
+
+      const refused = await refreshCatalog(source);
+      assertInstanceOf(refused, VeryfrontError);
+      assertEquals(refused.slug, "permission-denied");
+      assertEquals(listCalls, 2, "the refresh must have reached the source once");
+      assertEquals(
+        (await source.listTools()).map((tool) => tool.name),
+        ["update_file"],
+        "a failed refresh must not be cached",
+      );
+      assertEquals(listCalls, 3, "the next listing must retry the refresh");
+      assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
+      assertEquals(listCalls, 3, "a successful refresh must be cached again");
     });
-
-    await source.listTools();
-    assertEquals(
-      (await source.listTools()).map((tool) => tool.name),
-      ["create_file", "get_file", "update_file"],
-      "VeryfrontError timeout must keep the cached catalog",
-    );
-    assertEquals(listCalls, 2, "the framework timeout must have reached the source once");
-  });
-
-  it("honors the backoff window after a transient failure", async () => {
-    using time = new FakeTime();
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls === 2) {
-            throw new DOMException("Chat stream idle timeout", "TimeoutError");
-          }
-          return [projectFileTool("create_file")];
-        },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
-    });
-
-    await source.listTools();
-    await source.listTools();
-    assertEquals(
-      (await source.listTools()).map((tool) => tool.name),
-      ["create_file"],
-      "cached catalog must be served inside the backoff window",
-    );
-    assertEquals(listCalls, 2, "third call inside the backoff window must not hit the source");
-
-    time.tick(1_001);
-    await source.listTools();
-    assertEquals(listCalls, 3, "call after the backoff window must refresh");
-  });
+  }
 
   it("does not reuse a catalog after a project switch", async () => {
     let projectId = "project-1";
@@ -335,6 +309,31 @@ describe("hosted project remote tool catalog resilience", () => {
       DOMException,
       "Timed out",
     );
+  });
+
+  it("does not reuse a catalog after a branch switch", async () => {
+    let branchId = "branch-1";
+    let listCalls = 0;
+    const source = createHostedProjectRemoteToolSource({
+      source: {
+        id: "veryfront-mcp",
+        async listTools() {
+          listCalls++;
+          if (listCalls > 1) throw new DOMException("Timed out", "TimeoutError");
+          return [projectFileTool("update_file")];
+        },
+        async executeTool() {
+          return { success: true };
+        },
+      },
+      defaultProjectId: "project-1",
+      getActiveBranchId: () => branchId,
+    });
+
+    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
+    branchId = "branch-2";
+
+    await assertRejects(() => source.listTools(), DOMException, "Timed out");
   });
 
   it("does not reuse a catalog across authorization contexts", async () => {
@@ -365,17 +364,49 @@ describe("hosted project remote tool catalog resilience", () => {
     );
   });
 
-  it("does not retain a catalog after a permission failure", async () => {
+  for (
+    const [slug, failure] of [
+      ["permission-denied", () => PERMISSION_DENIED.create({ detail: "Catalog access denied" })],
+      ["network-error", () => NETWORK_ERROR.create({ detail: "Malformed remote tool catalog" })],
+    ] as const
+  ) {
+    it(`does not retain a catalog after a ${slug} refresh failure`, async () => {
+      let listCalls = 0;
+      const source = createHostedProjectRemoteToolSource({
+        source: {
+          id: "veryfront-mcp",
+          async listTools() {
+            listCalls++;
+            if (listCalls === 2) throw failure();
+            if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
+            return [projectFileTool("update_file")];
+          },
+          async executeTool() {
+            return { success: true };
+          },
+        },
+        defaultProjectId: "project-1",
+      });
+
+      const error = await refreshCatalog(source);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, slug);
+      await assertRejects(() => source.listTools(), DOMException, "Timed out");
+    });
+  }
+
+  it("fetches again for a waiting caller when the caller that started the shared fetch is cancelled", async () => {
     let listCalls = 0;
+    let releaseFirst!: () => void;
     const source = createHostedProjectRemoteToolSource({
       source: {
         id: "veryfront-mcp",
-        async listTools() {
+        async listTools(context) {
           listCalls++;
-          if (listCalls === 2) {
-            throw PERMISSION_DENIED.create({ detail: "Catalog access denied" });
+          if (listCalls === 1) {
+            await new Promise<void>((resolve) => releaseFirst = resolve);
+            context?.abortSignal?.throwIfAborted();
           }
-          if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
           return [projectFileTool("update_file")];
         },
         async executeTool() {
@@ -385,38 +416,15 @@ describe("hosted project remote tool catalog resilience", () => {
       defaultProjectId: "project-1",
     });
 
-    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
-    const error = await assertRejects(() => source.listTools(), VeryfrontError);
-    assertInstanceOf(error, VeryfrontError);
-    assertEquals(error.slug, "permission-denied");
-    await assertRejects(() => source.listTools(), DOMException, "Timed out");
-  });
+    const controller = new AbortController();
+    const cancelled = source.listTools({ abortSignal: controller.signal });
+    const waiting = source.listTools();
+    controller.abort(new Error("step cancelled"));
+    releaseFirst();
 
-  it("does not retain a catalog after a validation failure", async () => {
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls === 2) {
-            throw NETWORK_ERROR.create({ detail: "Malformed remote tool catalog" });
-          }
-          if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
-          return [projectFileTool("update_file")];
-        },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
-    });
-
-    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
-    const error = await assertRejects(() => source.listTools(), VeryfrontError);
-    assertInstanceOf(error, VeryfrontError);
-    assertEquals(error.slug, "network-error");
-    await assertRejects(() => source.listTools(), DOMException, "Timed out");
+    await assertRejects(() => cancelled, Error, "step cancelled");
+    assertEquals((await waiting).map((tool) => tool.name), ["update_file"]);
+    assertEquals(listCalls, 2);
   });
 });
 

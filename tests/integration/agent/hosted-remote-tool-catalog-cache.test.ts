@@ -1,0 +1,285 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
+import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
+import { createHostedProjectRemoteToolSources } from "#veryfront/agent/hosted/project-remote-tool-source.ts";
+
+const MCP_URL = "https://93.184.216.34/mcp";
+const RUN_TOOL = "veryfront__get_run";
+const PROFILE_TOOL = "veryfront__get_tool_access_profile";
+
+type FakeServer = {
+  /** Every JSON-RPC request, as `method` or `tools/call <name>`. */
+  requests: string[];
+  /** Project path of every catalog listing, in order. */
+  listedProjects: string[];
+  count(request: string): number;
+  /** The tools the next listing advertises. */
+  tools: string[];
+  /** Answer the next `n` listings with HTTP 500. */
+  failListings: number;
+  /** Answer the next `n` calls of the run tool with a JSON-RPC unknown-tool error. */
+  unknownRunToolCalls: number;
+  /** Held open until released, so concurrent listings overlap. */
+  listGate?: Promise<void>;
+};
+
+function createFakeServer(): FakeServer {
+  const server: FakeServer = {
+    requests: [],
+    listedProjects: [],
+    count: (request) => server.requests.filter((entry) => entry === request).length,
+    tools: [RUN_TOOL, PROFILE_TOOL],
+    failListings: 0,
+    unknownRunToolCalls: 0,
+  };
+  return server;
+}
+
+function fakeFetch(server: FakeServer): typeof globalThis.fetch {
+  return async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const body = await request.json();
+    const method = typeof body.method === "string" ? body.method : "";
+    const name = typeof body.params?.name === "string" ? body.params.name : "";
+    server.requests.push(method === "tools/call" ? `tools/call ${name}` : method);
+
+    if (method === "tools/list") {
+      server.listedProjects.push(new URL(request.url).pathname);
+      await server.listGate;
+      if (server.failListings > 0) {
+        server.failListings--;
+        return new Response("upstream unavailable", { status: 500 });
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          tools: server.tools.map((tool) => ({
+            name: tool,
+            description: `${tool} description`,
+            inputSchema: { type: "object", properties: { run_id: { type: "string" } } },
+          })),
+        },
+      });
+    }
+
+    if (name === PROFILE_TOOL) {
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          structuredContent: {
+            version: 1,
+            freshness: {
+              resolved_at: new Date().toISOString(),
+              valid_for_ms: 600_000,
+              fail_closed_on_expiry: true,
+            },
+            families: [],
+          },
+        },
+      });
+    }
+
+    if (name === RUN_TOOL && server.unknownRunToolCalls > 0) {
+      server.unknownRunToolCalls--;
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        error: { code: -32602, message: `Unknown tool: ${RUN_TOOL}` },
+      });
+    }
+
+    return Response.json({
+      jsonrpc: "2.0",
+      id: body.id,
+      result: { structuredContent: { status: "completed" } },
+    });
+  };
+}
+
+/** The tool sources one hosted run builds, with mutable project and branch. */
+function createRun(scope: { projectId: string; branchId: string | null }): RemoteToolSource[] {
+  return createHostedProjectRemoteToolSources({
+    authToken: "test-run-token",
+    apiMcpUrl: MCP_URL,
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => scope.projectId,
+    defaultProjectId: () => scope.projectId,
+    getActiveBranchId: () => scope.branchId,
+  });
+}
+
+function runContext(scope: { projectId: string }): ToolExecutionContext {
+  return { projectId: scope.projectId, runId: "run-1" };
+}
+
+/** Prepare one model step: list every tool the run can call. */
+async function prepareStep(
+  sources: RemoteToolSource[],
+  context: ToolExecutionContext,
+): Promise<string[]> {
+  const definitions = await getAvailableTools(true, {
+    includeIntegrationTools: false,
+    remoteToolSources: sources,
+    remoteToolContext: context,
+  });
+  return definitions.map(({ name }) => name).filter((name) => name === RUN_TOOL);
+}
+
+function callRunTool(
+  sources: RemoteToolSource[],
+  context: ToolExecutionContext,
+): Promise<unknown> {
+  return executeConfiguredTool(
+    RUN_TOOL,
+    { run_id: "run-1" },
+    {},
+    context,
+    undefined,
+    sources,
+  );
+}
+
+describe("hosted remote tool catalog per-run cache", () => {
+  it("lists the catalog once across the steps and tool calls of one run", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: "branch-1" };
+    const sources = createRun(scope);
+    const context = runContext(scope);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      for (let step = 0; step < 3; step++) {
+        assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+        assertEquals(await callRunTool(sources, context), { status: "completed" });
+        assertEquals(await callRunTool(sources, context), { status: "completed" });
+      }
+    });
+
+    assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+    assertEquals(server.count(`tools/call ${RUN_TOOL}`), 6);
+  });
+
+  it("shares one in-flight catalog fetch between parallel tool calls", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = runContext(scope);
+    let release!: () => void;
+    server.listGate = new Promise((resolve) => release = resolve);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      const calls = Promise.all([1, 2, 3, 4].map(() => callRunTool(sources, context)));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      release();
+      assertEquals(await calls, Array(4).fill({ status: "completed" }));
+    });
+
+    assertEquals(server.count("tools/list"), 1);
+    assertEquals(server.count(`tools/call ${RUN_TOOL}`), 4);
+  });
+
+  it("refetches the catalog when the project or branch changes", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: "branch-1" as string | null };
+    const sources = createRun(scope);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      await prepareStep(sources, runContext(scope));
+      await callRunTool(sources, runContext(scope));
+      assertEquals(server.count("tools/list"), 1);
+
+      scope.branchId = "branch-2";
+      await prepareStep(sources, runContext(scope));
+      await callRunTool(sources, runContext(scope));
+      assertEquals(server.count("tools/list"), 2);
+
+      scope.projectId = "project-2";
+      await prepareStep(sources, runContext(scope));
+      await callRunTool(sources, runContext(scope));
+      assertEquals(server.count("tools/list"), 3);
+    });
+
+    assertEquals(server.listedProjects, [
+      "/projects/project-1/mcp",
+      "/projects/project-1/mcp",
+      "/projects/project-2/mcp",
+    ]);
+  });
+
+  it("refreshes once on an unknown-tool answer, then fails as not advertised", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = runContext(scope);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      await prepareStep(sources, context);
+      server.unknownRunToolCalls = 1;
+      server.tools = [PROFILE_TOOL];
+      await assertRejects(() => callRunTool(sources, context), Error, "not advertised");
+    });
+
+    assertEquals(server.count("tools/list"), 2);
+    assertEquals(server.count(`tools/call ${RUN_TOOL}`), 1);
+  });
+
+  it("retries once on an unknown-tool answer when the refreshed catalog still has the tool", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = runContext(scope);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      await prepareStep(sources, context);
+      server.unknownRunToolCalls = 1;
+      assertEquals(await callRunTool(sources, context), { status: "completed" });
+
+      server.unknownRunToolCalls = 5;
+      const answer = await callRunTool(sources, context);
+      assertEquals((answer as { json_rpc_code?: number }).json_rpc_code, -32602);
+    });
+
+    // One listing to start, then one refresh for each unknown-tool call.
+    assertEquals(server.count("tools/list"), 3);
+    assertEquals(server.count(`tools/call ${RUN_TOOL}`), 4);
+  });
+
+  it("does not cache a failed catalog fetch", async () => {
+    const server = createFakeServer();
+    const scope = { projectId: "project-1", branchId: null };
+    const sources = createRun(scope);
+    const context = runContext(scope);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      server.failListings = 1;
+      assertEquals(await prepareStep(sources, context), []);
+      assertEquals(await prepareStep(sources, context), [RUN_TOOL]);
+      assertEquals(await callRunTool(sources, context), { status: "completed" });
+    });
+
+    assertEquals(server.count("tools/list"), 2);
+  });
+
+  it("does not share a cached catalog between runs", async () => {
+    const server = createFakeServer();
+    const firstScope = { projectId: "project-1", branchId: null };
+    const secondScope = { projectId: "project-1", branchId: null };
+    const firstRun = createRun(firstScope);
+    const secondRun = createRun(secondScope);
+
+    await withMockFetch(fakeFetch(server), async () => {
+      await prepareStep(firstRun, runContext(firstScope));
+      await callRunTool(firstRun, runContext(firstScope));
+      await prepareStep(secondRun, runContext(secondScope));
+      await callRunTool(secondRun, runContext(secondScope));
+    });
+
+    assertEquals(server.count("tools/list"), 2);
+    assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 2);
+  });
+});

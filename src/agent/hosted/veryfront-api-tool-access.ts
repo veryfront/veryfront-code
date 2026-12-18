@@ -317,3 +317,108 @@ export async function filterVeryfrontApiToolDefinitionsWithAccessProfile(input: 
     mode: "closed",
   });
 }
+
+type VeryfrontApiToolAccessProfileScope = {
+  readonly projectId: string;
+  readonly toolName: string | undefined;
+  readonly authToken: unknown;
+  readonly branch: unknown;
+  readonly runId: unknown;
+};
+
+function isSameVeryfrontApiToolAccessProfileScope(
+  left: VeryfrontApiToolAccessProfileScope,
+  right: VeryfrontApiToolAccessProfileScope,
+): boolean {
+  return left.projectId === right.projectId && left.toolName === right.toolName &&
+    left.authToken === right.authToken && left.branch === right.branch &&
+    left.runId === right.runId;
+}
+
+/**
+ * Create an access-profile filter that reuses one fetched profile while it
+ * stays fresh, for the same project, credential, branch and run. Concurrent
+ * listings share one fetch. A failed, malformed or expired profile is never
+ * reused: the listing fails closed and the next one fetches again. Create one
+ * per run.
+ */
+export function createCachedVeryfrontApiToolAccessFilter(): (
+  input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
+) => Promise<ToolDefinition[]> {
+  let cached:
+    | { scope: VeryfrontApiToolAccessProfileScope; profile: VeryfrontApiToolAccessProfile }
+    | undefined;
+  let inFlight:
+    | {
+      scope: VeryfrontApiToolAccessProfileScope;
+      promise?: Promise<VeryfrontApiToolAccessProfile | null>;
+    }
+    | undefined;
+
+  function fetchProfile(
+    input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
+    scope: VeryfrontApiToolAccessProfileScope,
+  ): Promise<VeryfrontApiToolAccessProfile | null> {
+    const entry: NonNullable<typeof inFlight> = { scope };
+    inFlight = entry;
+    entry.promise = (async () => {
+      try {
+        const profile = await fetchVeryfrontApiToolAccessProfile({
+          source: input.source,
+          projectId: scope.projectId,
+          context: input.context,
+          toolName: input.profileToolName,
+        });
+        if (inFlight === entry && profile && isVeryfrontApiToolAccessProfileFresh(profile)) {
+          cached = { scope, profile };
+        }
+        return profile;
+      } finally {
+        if (inFlight === entry) inFlight = undefined;
+      }
+    })();
+    return entry.promise;
+  }
+
+  return async (input) => {
+    if (!input.projectId) {
+      return [...input.toolDefinitions];
+    }
+
+    const scope: VeryfrontApiToolAccessProfileScope = {
+      projectId: input.projectId,
+      toolName: input.profileToolName,
+      authToken: input.context?.authToken,
+      branch: input.context?.branch,
+      runId: input.context?.runId,
+    };
+    let profile: VeryfrontApiToolAccessProfile | null = null;
+    try {
+      if (
+        cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
+        isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
+      ) {
+        profile = cached.profile;
+      } else {
+        const shared = inFlight && isSameVeryfrontApiToolAccessProfileScope(inFlight.scope, scope)
+          ? inFlight.promise!
+          : fetchProfile(input, scope);
+        profile = await shared;
+        input.context?.abortSignal?.throwIfAborted();
+      }
+    } catch {
+      // Fall through to fail-closed visibility for mapped API-owned tools.
+    }
+
+    return profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
+      ? filterVeryfrontApiToolDefinitionsByAccessProfile({
+        toolDefinitions: input.toolDefinitions,
+        profile,
+      })
+      : filterVeryfrontApiToolDefinitionsByAccessProfile({
+        toolDefinitions: input.toolDefinitions,
+        profile: null,
+        mode: "closed",
+      });
+  };
+}

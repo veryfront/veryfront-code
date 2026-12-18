@@ -30,6 +30,12 @@ export type ProjectScopedRemoteToolCatalogOptions = {
     activeProjectId: string | null;
     context?: ToolExecutionContext;
   }) => Promise<ToolDefinition[]> | ToolDefinition[];
+  /**
+   * Called once when an execution names a tool the listed catalog does not
+   * advertise, before the call is refused. Return `true` when the next listing
+   * refetches the catalog, so the tool is looked up once more.
+   */
+  refreshToolDefinitions?: () => boolean;
 };
 
 /** Public API contract for project-scoped remote tool definitions. */
@@ -446,12 +452,18 @@ export function createProjectScopedRemoteToolCatalog(
         });
       }
 
-      const { activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
+      let { activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
         executionInput.context,
       );
-      const toolDefinition = toolDefinitions.find((definition) =>
-        definition.name === executionInput.toolName
-      );
+      const findToolDefinition = () =>
+        toolDefinitions.find((definition) => definition.name === executionInput.toolName);
+      let toolDefinition = findToolDefinition();
+      if (!toolDefinition && input.refreshToolDefinitions?.() === true) {
+        ({ activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
+          executionInput.context,
+        ));
+        toolDefinition = findToolDefinition();
+      }
       if (!toolDefinition) {
         throw PERMISSION_DENIED.create({
           detail:
