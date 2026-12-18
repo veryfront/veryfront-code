@@ -13,6 +13,7 @@ import { logInfo, logSuccess, logWarning } from "#cli/utils";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
   createApiClient,
+  type ProjectReferenceSource,
   resolveConfigWithAuthDetails,
   type ResolvedConfig,
 } from "#cli/shared/config";
@@ -20,8 +21,19 @@ import { ProjectSlugConflictError, reserveProjectSlug } from "#cli/shared/reserv
 import { normalizeProjectSlug } from "#cli/shared/slug";
 import {
   inferProjectSlugFromDirectory,
+  isLocalLinkReference,
+  projectApiReference,
   resolveOrCreateProject,
+  slugConflictAction,
 } from "#cli/shared/project-resolution";
+import {
+  describeAccount,
+  findAccount,
+  listReachableAccounts,
+  lookupProjectAccount,
+  ownAccount,
+  type ProjectAccount,
+} from "../../shared/project-account.ts";
 import { offerStaleLinkRecovery } from "../../shared/stale-link-recovery.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
 import {
@@ -39,6 +51,7 @@ import { createStreamErrorResult, isJsonMode, streamJsonLine } from "../../share
 import {
   AUTHENTICATION_REQUIRED,
   DEPLOYMENT_ERROR,
+  INVALID_ARGUMENT,
   PROJECT_SLUG_TAKEN,
   PROJECT_SOURCE_EMPTY,
   VeryfrontError,
@@ -52,6 +65,7 @@ export const getUpArgsSchema = defineSchema((v) =>
       .optional(),
     force: v.boolean().default(false),
     dryRun: v.boolean().default(false),
+    account: v.string().optional(),
   })
 );
 
@@ -64,11 +78,12 @@ export const parseUpArgs = createArgParser(UpArgsSchema, {
   name: { keys: ["name"], type: "string" },
   force: CommonArgs.force,
   dryRun: CommonArgs.dryRun,
+  account: { keys: ["account"], type: "string" },
 });
 
 type ProjectContext =
   | { type: "empty" }
-  | { type: "has-project"; config: ResolvedConfig }
+  | { type: "has-project"; config: ResolvedConfig; source: ProjectReferenceSource }
   | { type: "has-code"; config: ResolvedConfig; suggestedSlug: string };
 
 async function analyzeDirectory(
@@ -82,6 +97,7 @@ async function analyzeDirectory(
     return {
       type: "has-project",
       config: resolved.config,
+      source: resolved.projectReferenceSource,
     };
   }
 
@@ -239,6 +255,87 @@ function describeUpFailure(
   });
 }
 
+/**
+ * Name the account of the project `up` is about to push to, and make sure it
+ * is one `up` may push to (veryfront-issue-inbox#5667).
+ *
+ * A credential can reach projects in several accounts, and a slug from the
+ * environment or a config file names a project in any of them. A project in
+ * the caller's own account (where `up` creates projects) and the project this
+ * directory's own link names are pushed to as before. Any other needs the
+ * account named with --account, or a yes from a person. --force never stands
+ * in for either: it accepts an inferred name, not someone else's project.
+ *
+ * Returns the project's account, or null when the API reports none.
+ */
+async function checkProjectAccount(
+  config: ResolvedConfig,
+  source: ProjectReferenceSource,
+  options: {
+    account?: string;
+    dryRun: boolean;
+    jsonOutput: boolean;
+    canPrompt: () => boolean;
+    prompt: (question: string) => Promise<string>;
+  },
+): Promise<ProjectAccount | null> {
+  const client = createApiClient(config);
+  const guarded = !isLocalLinkReference(source);
+  let found: Awaited<ReturnType<typeof lookupProjectAccount>>;
+  try {
+    found = await lookupProjectAccount(client, projectApiReference(config));
+  } catch (error) {
+    // The account of the directory's own link only adds context.
+    if (!guarded) return null;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Could not check which account project "${config.projectSlug}" belongs to: ${reason}`,
+      { cause: error },
+    );
+  }
+  // An unknown project is Deploy Execution's to report.
+  if (!found?.account) return null;
+  const { project, account } = found;
+  const named = describeAccount(account);
+  if (!options.jsonOutput) logInfo(`Project ${project.slug} in account ${named}`);
+  if (!guarded) return account;
+
+  const accounts = await listReachableAccounts(client).catch(() => []);
+  if (options.account) {
+    const chosen = findAccount(accounts, options.account);
+    if (chosen?.id !== account.id) {
+      throw INVALID_ARGUMENT.create({
+        detail: `Project "${project.slug}" belongs to account ${named}, not to --account ` +
+          `${options.account}. Nothing was pushed.`,
+        context: { projectSlug: project.slug, accountId: account.id, account: options.account },
+      });
+    }
+    return account;
+  }
+  if (ownAccount(accounts)?.id === account.id) return account;
+
+  const refusal = `Project "${project.slug}" (from ${source.name}) belongs to account ${named}, ` +
+    "not to your own account. Run veryfront up --account " +
+    `${account.id} to push to it, or ${
+      slugConflictAction(source).replace(/^./, (c) => c.toLowerCase())
+    } to create a new project instead.`;
+  if (options.dryRun) {
+    if (!options.jsonOutput) logWarning(`${refusal} A real run asks first.`);
+    return account;
+  }
+  if (!options.jsonOutput && options.canPrompt()) {
+    const answer = await options.prompt(
+      `Project "${project.slug}" belongs to account ${named}, not to your own account. ` +
+        "Push this folder to its main branch? [y/N]",
+    );
+    if (/^y(es)?$/i.test(answer.trim())) return account;
+  }
+  throw INVALID_ARGUMENT.create({
+    detail: `${refusal} Nothing was pushed.`,
+    context: { projectSlug: project.slug, accountId: account.id, source: source.kind },
+  });
+}
+
 export async function upCommand(
   options: Partial<UpOptions> = {},
   env: EnvironmentConfig = getEnvironmentConfig(),
@@ -292,9 +389,17 @@ export async function upCommand(
 
   let projectSlug: string;
   let projectCreated = false;
+  let projectAccount: ProjectAccount | null = null;
 
   if (context.type === "has-project") {
     projectSlug = context.config.projectSlug;
+    projectAccount = await checkProjectAccount(context.config, context.source, {
+      account: options.account,
+      dryRun,
+      jsonOutput,
+      canPrompt: dependencies.canPrompt ?? (() => isInteractive() && isTTY()),
+      prompt: dependencies.prompt ?? promptUser,
+    });
   } else {
     if (!jsonOutput) {
       console.log();
@@ -457,6 +562,7 @@ export async function upCommand(
         success: true,
         data: {
           projectSlug,
+          ...(projectAccount ? { account: projectAccount } : {}),
           dryRun: true,
           plannedActions: plannedUpActions(outcome.plan),
         },
@@ -487,6 +593,7 @@ export async function upCommand(
       success: true,
       data: {
         projectSlug: result.projectSlug,
+        ...(projectAccount ? { account: projectAccount } : {}),
         dryRun: false,
         studioUrl,
         previewUrl: result.url,

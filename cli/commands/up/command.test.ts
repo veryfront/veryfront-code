@@ -195,12 +195,16 @@ function identityResponse(): Response {
   return Response.json({ id: "user-1", email: "dev@example.com" });
 }
 
+const OWN_ACCOUNT_ID = "11111111-1111-4111-8111-111111111111";
+
 /**
- * Fetch stub for the cases whose only legitimate call is the auth check.
+ * Fetch stub for the cases whose only legitimate calls are the auth check and
+ * the account check of the linked project.
  *
  * Everything else rejects: with Deploy Execution injected, up should reach the
- * network for nothing but `GET /me`, and a stub that answers anything would
- * hide the day up starts calling the control plane again.
+ * network for nothing but `GET /me` and the project's account, and a stub
+ * that answers anything would hide the day up starts calling the control
+ * plane again.
  */
 function authCheckOnlyFetch(): typeof fetch {
   return ((input: string | URL | Request, init?: RequestInit) => {
@@ -208,6 +212,25 @@ function authCheckOnlyFetch(): typeof fetch {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/me") {
       return Promise.resolve(identityResponse());
+    }
+    if (request.method === "GET" && url.pathname === "/accounts") {
+      return Promise.resolve(Response.json({
+        data: [{
+          id: OWN_ACCOUNT_ID,
+          slug: "dev",
+          name: "Dev",
+          kind: "personal",
+          membership: { role: "owner" },
+        }],
+      }));
+    }
+    if (request.method === "GET" && url.pathname === "/projects/linked-up") {
+      return Promise.resolve(Response.json({
+        id: "project-linked",
+        slug: "linked-up",
+        account_id: OWN_ACCOUNT_ID,
+        account_name: "Dev",
+      }));
     }
     throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
   }) as typeof fetch;
@@ -344,8 +367,10 @@ describe("Up Command", () => {
         await withMockFetch(
           ((input: string | URL | Request, init?: RequestInit) => {
             const request = input instanceof Request ? input : new Request(input, init);
-            requestedUrl = request.url;
-            requestedAuth = request.headers.get("Authorization") ?? "";
+            if (new URL(request.url).pathname.endsWith("/me")) {
+              requestedUrl = request.url;
+              requestedAuth = request.headers.get("Authorization") ?? "";
+            }
             return Promise.resolve(identityResponse());
           }) as typeof fetch,
           () => rejectExit(() => upCommand({ projectDir }, env, { deployProject })),
@@ -497,6 +522,7 @@ describe("Up Command", () => {
           success: true,
           data: {
             projectSlug: "verified-slug",
+            account: { id: OWN_ACCOUNT_ID, name: "Dev" },
             dryRun: false,
             studioUrl: "https://veryfront.com/projects/verified-slug?branch=main",
             previewUrl: VERIFIED_RESULT.url,
@@ -574,6 +600,7 @@ describe("Up Command", () => {
           success: true,
           data: {
             projectSlug: "linked-up",
+            account: { id: OWN_ACCOUNT_ID, name: "Dev" },
             dryRun: true,
             plannedActions: ["push-source", "deploy-preview"],
           },

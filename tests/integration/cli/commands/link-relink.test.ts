@@ -434,7 +434,9 @@ describe("veryfront up with a stale project link", () => {
           prompt: () => Promise.resolve(answers.shift() ?? ""),
         }));
 
-      assertEquals(lookups, ["someone-elses-app", "live-app"]);
+      // up first looks the linked project up to name its account
+      // (veryfront-issue-inbox#5667); the rest are the answers checked.
+      assertEquals(lookups, ["project-gone", "someone-elses-app", "live-app"]);
       assertEquals(answers, []);
       assertEquals(requests.length, 1);
       assertEquals((await readLink(projectDir) as { projectId: string }).projectId, "project-live");
