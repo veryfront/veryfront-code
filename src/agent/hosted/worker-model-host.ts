@@ -21,6 +21,12 @@ import type {
   WorkerHostServices,
 } from "#veryfront/security/sandbox/worker-types.ts";
 import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
+import {
+  type ApplicationInferenceFinalizeStatus,
+  getPrivateApplicationInferenceRuntimeOptions,
+  type PrivateApplicationInferenceRuntime,
+  shouldUseApplicationInferenceRuntime,
+} from "../runtime/application-inference-admission.ts";
 import { resolveRuntimeModel, routesDirectWithoutCatalog } from "../runtime/model-resolution.ts";
 import { createExecutorModelBroker } from "./executor-model-bridge.ts";
 import { parseExecutorModelData } from "./executor-model-schema.ts";
@@ -32,6 +38,8 @@ import {
 
 /** Distinct models one request may route. */
 const MAX_MODELS_PER_REQUEST = 8;
+/** Admitted application inference runs one request may hold. */
+const MAX_ADMISSIONS_PER_REQUEST = 8;
 /** Model streams one request may hold open. */
 const MAX_STREAMS_PER_REQUEST = 8;
 /** Unary model operations one request may have in flight. */
@@ -43,16 +51,36 @@ const getHostAgentModelCallSchema = defineSchema((v) => {
   const id = v.string().min(1).max(64);
   const modelId = v.string().min(1).max(256);
   return v.discriminatedUnion("op", [
-    v.object({ op: v.literal("route"), model: v.string().max(256).optional() }).strict(),
+    v.object({
+      op: v.literal("route"),
+      model: v.string().max(256).optional(),
+      admissionId: id.optional(),
+    }).strict(),
+    v.object({
+      op: v.literal("admit"),
+      agentId: v.string().min(1).max(256),
+      model: v.string().max(256).optional(),
+    }).strict(),
+    v.object({
+      op: v.literal("finish"),
+      admissionId: id,
+      status: v.enum(["completed", "failed", "cancelled"] as const),
+    }).strict(),
     v.object({
       op: v.literal("request"),
       ref: id,
       modelId,
       operation: v.enum(HOST_AGENT_MODEL_UNARY_OPERATIONS),
       input: getJsonValueSchema(),
+      admissionId: id.optional(),
     }).strict(),
     v.object({ op: v.literal("cancel"), ref: id }).strict(),
-    v.object({ op: v.literal("stream-open"), modelId, input: getJsonValueSchema() }).strict(),
+    v.object({
+      op: v.literal("stream-open"),
+      modelId,
+      input: getJsonValueSchema(),
+      admissionId: id.optional(),
+    }).strict(),
     v.object({ op: v.literal("stream-read"), streamId: id }).strict(),
     v.object({ op: v.literal("stream-close"), streamId: id }).strict(),
   ]);
@@ -83,8 +111,18 @@ export function createHostAgentModelService(
   const requests = new Map<string, AbortController>();
   const streams = new Map<string, OpenStream>();
 
-  const operationOf = (modelId: string, name: string): ExecutorOperation => {
-    const operation = brokers.get(modelId)?.get(name);
+  const admissions = new Map<string, PrivateApplicationInferenceRuntime>();
+
+  // A model routed under an admitted run is called with that run's authority
+  // only, so its operations are kept apart from the request's own.
+  const brokerKey = (modelId: string, admissionId: string | undefined): string =>
+    admissionId === undefined ? modelId : `${admissionId} ${modelId}`;
+  const operationOf = (
+    modelId: string,
+    admissionId: string | undefined,
+    name: string,
+  ): ExecutorOperation => {
+    const operation = brokers.get(brokerKey(modelId, admissionId))?.get(name);
     if (!operation) throw new TypeError("Managed model is not routed for this request");
     return operation;
   };
@@ -94,25 +132,45 @@ export function createHostAgentModelService(
     deadline: Date.now() + OPERATION_TIMEOUT_MS,
   });
 
-  async function route(model: string | undefined): Promise<JsonValue> {
-    if (model?.startsWith("local/") || !isVeryfrontCloudEnabled()) return { managed: false };
+  const admissionOf = (admissionId: string): PrivateApplicationInferenceRuntime => {
+    const admission = admissions.get(admissionId);
+    if (!admission) throw new TypeError("Application inference run is not admitted");
+    return admission;
+  };
+
+  async function route(
+    model: string | undefined,
+    admissionId: string | undefined,
+  ): Promise<JsonValue> {
+    const admission = admissionId === undefined ? undefined : admissionOf(admissionId);
+    if (model?.startsWith("local/")) return { managed: false };
+    // An admitted run calls with its own credential, whatever the request holds.
+    if (!admission && !isVeryfrontCloudEnabled()) return { managed: false };
     let modelId: string;
     try {
-      if (!routesDirectWithoutCatalog(model)) await warmVeryfrontCloudCatalog();
-      modelId = resolveRuntimeModel(model);
+      if (admission) {
+        // Routed from the served catalog as the admitted run's credential sees it.
+        modelId = await admission.prepareAgent(() => resolveRuntimeModel(model));
+      } else {
+        if (!routesDirectWithoutCatalog(model)) await warmVeryfrontCloudCatalog();
+        modelId = resolveRuntimeModel(model);
+      }
     } catch {
       // The worker resolves the model itself and reports the configuration error.
       return { managed: false };
     }
     if (!modelId.startsWith(VERYFRONT_CLOUD_MODEL_PREFIX)) return { managed: false };
-    if (!brokers.has(modelId)) {
+    const key = brokerKey(modelId, admissionId);
+    if (!brokers.has(key)) {
       if (brokers.size >= MAX_MODELS_PER_REQUEST) {
         throw new TypeError("Too many managed models for one request");
       }
+      const resolveAdmitted = admission?.runtimeOptions.resolveModelRuntime;
       brokers.set(
-        modelId,
+        key,
         createExecutorModelBroker({
-          resolveModelRuntime: (id) => runInRequestContext(() => resolveModel(id)),
+          resolveModelRuntime: (id) =>
+            runInRequestContext(() => resolveAdmitted ? resolveAdmitted(id) : resolveModel(id)),
           allowedModelIds: new Set([modelId]),
         }),
       );
@@ -120,11 +178,46 @@ export function createHostAgentModelService(
     return { managed: true, modelId };
   }
 
-  async function request(
-    call: { ref: string; modelId: string; operation: string; input: JsonValue },
+  async function admit(
+    call: { agentId: string; model?: string },
     requestSignal: AbortSignal,
   ): Promise<JsonValue> {
-    const operation = operationOf(call.modelId, call.operation);
+    if (!shouldUseApplicationInferenceRuntime(call.model)) return { required: false };
+    if (admissions.size >= MAX_ADMISSIONS_PER_REQUEST) {
+      throw new TypeError("Too many application inference runs for one request");
+    }
+    // The run is cancelled with the request unless the worker finished it first.
+    const admission = await getPrivateApplicationInferenceRuntimeOptions(
+      call.agentId,
+      requestSignal,
+    );
+    if (!admission) return { required: true, admitted: false };
+    const admissionId = randomUUID();
+    admissions.set(admissionId, admission);
+    return { required: true, admitted: true, admissionId, runId: admission.runId };
+  }
+
+  function finish(admissionId: string, status: ApplicationInferenceFinalizeStatus): void {
+    const admission = admissions.get(admissionId);
+    if (!admission) return;
+    admissions.delete(admissionId);
+    for (const key of brokers.keys()) {
+      if (key.startsWith(`${admissionId} `)) brokers.delete(key);
+    }
+    admission.finish(status);
+  }
+
+  async function request(
+    call: {
+      ref: string;
+      modelId: string;
+      operation: string;
+      input: JsonValue;
+      admissionId?: string;
+    },
+    requestSignal: AbortSignal,
+  ): Promise<JsonValue> {
+    const operation = operationOf(call.modelId, call.admissionId, call.operation);
     if (operation.mode !== "unary") throw new TypeError("Managed model operation is not unary");
     if (requests.has(call.ref) || requests.size >= MAX_REQUESTS_IN_FLIGHT) {
       throw new TypeError("Too many managed model operations for one request");
@@ -140,10 +233,14 @@ export function createHostAgentModelService(
   }
 
   function openStream(
-    call: { modelId: string; input: JsonValue },
+    call: { modelId: string; input: JsonValue; admissionId?: string },
     requestSignal: AbortSignal,
   ): JsonValue {
-    const operation = operationOf(call.modelId, HOST_AGENT_MODEL_STREAM_OPERATION);
+    const operation = operationOf(
+      call.modelId,
+      call.admissionId,
+      HOST_AGENT_MODEL_STREAM_OPERATION,
+    );
     if (operation.mode !== "stream") throw new TypeError("Managed model operation is not a stream");
     if (streams.size >= MAX_STREAMS_PER_REQUEST) {
       throw new TypeError("Too many managed model streams for one request");
@@ -194,6 +291,7 @@ export function createHostAgentModelService(
     const end = () => {
       for (const streamId of streams.keys()) void closeStream(streamId);
       brokers.clear();
+      for (const admissionId of admissions.keys()) finish(admissionId, "cancelled");
     };
     if (signal.aborted) end();
     else signal.addEventListener("abort", end, { once: true });
@@ -206,7 +304,12 @@ export function createHostAgentModelService(
       const call = parseExecutorModelData(getHostAgentModelCallSchema(), payload);
       switch (call.op) {
         case "route":
-          return await route(call.model);
+          return await route(call.model, call.admissionId);
+        case "admit":
+          return await admit(call, signal);
+        case "finish":
+          finish(call.admissionId, call.status);
+          return null;
         case "request":
           return await request(call, signal);
         case "cancel":

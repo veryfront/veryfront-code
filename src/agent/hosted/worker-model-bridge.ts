@@ -17,11 +17,19 @@ import {
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
+import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
+import {
+  type ApplicationInferenceFinalizeStatus,
+  createApplicationInferenceRuntimeAdmission,
+  type HostApplicationInferenceAdmitter,
+  type PrivateApplicationInferenceRuntime,
+} from "../runtime/application-inference-admission.ts";
 import type { HostManagedModel, HostModelProvider } from "../runtime/host-model-resolver.ts";
 import {
   type AgentModelRuntimeResolver,
   registerModelRuntimeResolverCatalog,
   registerModelRuntimeResolverRevoker,
+  registerModelRuntimeResolverRoute,
   revokeModelRuntimeResolver,
 } from "../runtime/model-transport.ts";
 import {
@@ -46,10 +54,19 @@ export const HOST_AGENT_MODEL_STREAM_OPERATION = "model.stream";
 
 /** One message from a project worker to the model service of its host. */
 export type HostAgentModelCall =
-  | { op: "route"; model?: string }
-  | { op: "request"; ref: string; modelId: string; operation: string; input: JsonValue }
+  | { op: "route"; model?: string; admissionId?: string }
+  | {
+    op: "request";
+    ref: string;
+    modelId: string;
+    operation: string;
+    input: JsonValue;
+    admissionId?: string;
+  }
   | { op: "cancel"; ref: string }
-  | { op: "stream-open"; modelId: string; input: JsonValue }
+  | { op: "stream-open"; modelId: string; input: JsonValue; admissionId?: string }
+  | { op: "admit"; agentId: string; model?: string }
+  | { op: "finish"; admissionId: string; status: ApplicationInferenceFinalizeStatus }
   | { op: "stream-read"; streamId: string }
   | { op: "stream-close"; streamId: string };
 
@@ -88,7 +105,12 @@ function settleUnlessAborted<T>(pending: Promise<T>, signal: AbortSignal | undef
 }
 
 /** The managed model operations of one routed model, as an executor channel. */
-function createHostCallChannel(callHost: CallHost, modelId: string): ExecutorChannel {
+function createHostCallChannel(
+  callHost: CallHost,
+  modelId: string,
+  admissionId?: string,
+): ExecutorChannel {
+  const admitted = admissionId === undefined ? {} : { admissionId };
   const never = new AbortController().signal;
   const open = new Promise<never>(() => {});
 
@@ -105,7 +127,7 @@ function createHostCallChannel(callHost: CallHost, modelId: string): ExecutorCha
     try {
       const answer = readRecord(
         await settleUnlessAborted(
-          callHost({ op: "request", ref, modelId, operation, input }),
+          callHost({ op: "request", ref, modelId, operation, input, ...admitted }),
           signal,
         ),
       );
@@ -124,7 +146,7 @@ function createHostCallChannel(callHost: CallHost, modelId: string): ExecutorCha
       throw new TypeError("Unknown managed model stream operation");
     }
     signal.throwIfAborted();
-    const opened = readRecord(await callHost({ op: "stream-open", modelId, input }));
+    const opened = readRecord(await callHost({ op: "stream-open", modelId, input, ...admitted }));
     const streamId = readString(opened, "streamId");
     let ended = false;
     try {
@@ -180,6 +202,47 @@ function createHostCallChannel(callHost: CallHost, modelId: string): ExecutorCha
   };
 }
 
+interface RoutedModel {
+  modelId: string;
+  managed: AgentModelRuntimeResolver;
+  catalogKey: VeryfrontCloudCatalogScopeKey | undefined;
+}
+
+/** Ask the host to route `model` and bind its managed operations. */
+async function routeModel(
+  callHost: CallHost,
+  model: string | undefined,
+  admissionId?: string,
+): Promise<RoutedModel | undefined> {
+  const routed = readRecord(
+    await callHost({
+      op: "route",
+      ...(model === undefined ? {} : { model }),
+      ...(admissionId === undefined ? {} : { admissionId }),
+    }),
+  );
+  if (routed.managed !== true) return undefined;
+  const modelId = readString(routed, "modelId");
+  const allowedModelIds = new Set([modelId]);
+  const channel = createHostCallChannel(callHost, modelId, admissionId);
+  const managed = await createExecutorModelRuntimeResolver({ channel, allowedModelIds });
+  // The host loaded the served catalog with the request's credentials and
+  // returns only this model's facts. Without them reads use protocol defaults.
+  let catalogKey: VeryfrontCloudCatalogScopeKey | undefined;
+  try {
+    catalogKey = await loadExecutorModelCatalog({ channel, allowedModelIds });
+  } catch {
+    catalogKey = undefined;
+  }
+  return { modelId, managed, catalogKey };
+}
+
+function releaseRoutedModel(routed: RoutedModel): void {
+  revokeModelRuntimeResolver(routed.managed);
+  if (routed.catalogKey) forgetReceivedVeryfrontCloudCatalog(routed.catalogKey);
+  routed.catalogKey = undefined;
+}
+
 /**
  * Build the provider the worker script enables. `callHost` sends one message
  * to the model service of the running request's host.
@@ -188,37 +251,96 @@ export function createWorkerHostModelProvider(
   callHost: (call: HostAgentModelCall) => Promise<unknown>,
 ): HostModelProvider {
   return async ({ model }): Promise<HostManagedModel | undefined> => {
-    const routed = readRecord(
-      await callHost(
-        model === undefined ? { op: "route" } : {
-          op: "route",
-          model,
-        },
-      ),
-    );
-    if (routed.managed !== true) return undefined;
-    const modelId = readString(routed, "modelId");
-    const allowedModelIds = new Set([modelId]);
-    const channel = createHostCallChannel(callHost, modelId);
-    const managed = await createExecutorModelRuntimeResolver({ channel, allowedModelIds });
-    // The host loaded the served catalog with the request's credentials and
-    // returns only this model's facts. Without them reads use protocol defaults.
-    let catalogKey: VeryfrontCloudCatalogScopeKey | undefined;
-    try {
-      catalogKey = await loadExecutorModelCatalog({ channel, allowedModelIds });
-    } catch {
-      catalogKey = undefined;
-    }
-    const resolver: AgentModelRuntimeResolver = (id) => managed(id);
+    const routed = await routeModel(callHost, model);
+    if (!routed) return undefined;
+    const resolver: AgentModelRuntimeResolver = (id) => routed.managed(id);
     registerModelRuntimeResolverCatalog(resolver, {
       load: () => Promise.resolve(),
-      read: (fn) => catalogKey ? withVeryfrontCloudCatalogScope(catalogKey, fn) : fn(),
+      read: (fn) =>
+        routed.catalogKey ? withVeryfrontCloudCatalogScope(routed.catalogKey, fn) : fn(),
     });
-    registerModelRuntimeResolverRevoker(resolver, () => {
-      revokeModelRuntimeResolver(managed);
-      if (catalogKey) forgetReceivedVeryfrontCloudCatalog(catalogKey);
-      catalogKey = undefined;
+    registerModelRuntimeResolverRevoker(resolver, () => releaseRoutedModel(routed));
+    return { modelId: routed.modelId, resolver };
+  };
+}
+
+/**
+ * Build the admitter the worker script enables. The host decides whether a
+ * run needs an admitted runtime and admits it; the runtime returned here
+ * routes its model through that admission and reports the final status back.
+ */
+export function createWorkerHostApplicationInferenceAdmitter(
+  callHost: (call: HostAgentModelCall) => Promise<unknown>,
+): HostApplicationInferenceAdmitter {
+  return async (agentId, model, signal) => {
+    signal?.throwIfAborted();
+    const answer = readRecord(
+      await callHost({ op: "admit", agentId, ...(model === undefined ? {} : { model }) }),
+    );
+    if (answer.required !== true) return createApplicationInferenceRuntimeAdmission(false);
+    if (answer.admitted !== true) return createApplicationInferenceRuntimeAdmission(true);
+    const admissionId = readString(answer, "admissionId");
+    const runId = readString(answer, "runId");
+
+    const controller = new AbortController();
+    const routedModels = new Map<string, RoutedModel>();
+    let current: RoutedModel | undefined;
+    let finished = false;
+    const finish = (status: ApplicationInferenceFinalizeStatus): void => {
+      if (finished) return;
+      finished = true;
+      signal?.removeEventListener("abort", cancel);
+      controller.abort(new DOMException("Application inference run ended", "AbortError"));
+      for (const routed of routedModels.values()) releaseRoutedModel(routed);
+      routedModels.clear();
+      current = undefined;
+      void callHost({ op: "finish", admissionId, status }).catch(() => {});
+    };
+    const cancel = () => finish("cancelled");
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
+
+    const resolver: AgentModelRuntimeResolver = (id) => routedModels.get(id)?.managed(id);
+    registerModelRuntimeResolverRoute(resolver, async (configured) => {
+      controller.signal.throwIfAborted();
+      const routed = await routeModel(callHost, configured, admissionId);
+      if (!routed) return undefined;
+      if (finished) {
+        releaseRoutedModel(routed);
+        controller.signal.throwIfAborted();
+      }
+      const previous = routedModels.get(routed.modelId);
+      if (previous) releaseRoutedModel(previous);
+      routedModels.set(routed.modelId, routed);
+      current = routed;
+      return routed.modelId;
     });
-    return { modelId, resolver };
+    const readCatalog = <T>(fn: () => T): T =>
+      current?.catalogKey ? withVeryfrontCloudCatalogScope(current.catalogKey, fn) : fn();
+    registerModelRuntimeResolverCatalog(resolver, {
+      load: () => Promise.resolve(),
+      read: readCatalog,
+    });
+
+    const fields: PrivateApplicationInferenceRuntime = {
+      runId,
+      signal: controller.signal,
+      runtimeOptions: {
+        resolveModelRuntime: resolver,
+        onStreamCompletion(completion) {
+          void Promise.resolve(completion).then(() => {}, () => finish("failed"));
+        },
+      },
+      finish,
+      onAbandon: () => finish("failed"),
+      prepareAgent: <T>(fn: () => T) => Promise.resolve().then(() => readCatalog(fn)),
+    };
+    // The same shape the host builds: callers await and return the runtime.
+    const runtime = Object.assign(
+      Object.create(null) as PrivateApplicationInferenceRuntime,
+      fields,
+    );
+    defineOwnDataProperty(runtime, "then", undefined);
+    return createApplicationInferenceRuntimeAdmission(true, runtime);
   };
 }

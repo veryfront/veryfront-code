@@ -442,6 +442,7 @@ import {
   resolveAgentModelTransport,
   type ResolvedModelTransport,
   revokeModelRuntimeResolver,
+  routeModelRuntimeResolver,
 } from "./model-transport.ts";
 import { createProjectRunInferenceModelResolver } from "./project-run-inference-credential.ts";
 import { resolveHostManagedModel } from "./host-model-resolver.ts";
@@ -4081,12 +4082,17 @@ export class AgentRuntime {
       this.#modelResolverState = { status: "consumed" };
     }
     try {
+      // A resolver whose models another process builds names the runtime model.
+      const routedModel = await routeModelRuntimeResolver(
+        resolveModelRuntime,
+        modelOverride === undefined || modelOverride === "" ? this.config.model : modelOverride,
+      );
       return {
         transport: await resolveAgentModelTransport({
           agentId: this.id,
           config: this.config,
           context,
-          modelOverride: hostModel?.modelId ?? modelOverride,
+          modelOverride: routedModel ?? hostModel?.modelId ?? modelOverride,
           mode,
           resolveModelRuntime,
           modelCallThinking: this.#modelCallThinking,

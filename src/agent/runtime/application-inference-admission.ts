@@ -360,6 +360,79 @@ export async function getPrivateApplicationInferenceRuntimeOptions(
   return await admitPrivateApplicationInferenceRuntime(scope, agentId, signal);
 }
 
+/** Whether a run needs an admitted runtime, and the runtime when it was admitted. */
+export interface ApplicationInferenceRuntimeAdmission {
+  required: boolean;
+  runtime?: PrivateApplicationInferenceRuntime;
+}
+
+/** Admits a run on behalf of code that has no admission scope of its own. */
+export type HostApplicationInferenceAdmitter = (
+  agentId: string,
+  model: string | undefined,
+  signal: AbortSignal | undefined,
+) => Promise<ApplicationInferenceRuntimeAdmission>;
+
+/**
+ * @internal Build an admission answer. Like the runtime it carries, it is
+ * never a thenable, so an `await` or an async `return` hands it on unchanged.
+ */
+export function createApplicationInferenceRuntimeAdmission(
+  required: boolean,
+  runtime?: PrivateApplicationInferenceRuntime,
+): ApplicationInferenceRuntimeAdmission {
+  const admission = ObjectCreate(null) as ApplicationInferenceRuntimeAdmission;
+  defineOwnDataProperty(admission, "required", required, { enumerable: true });
+  if (runtime) defineOwnDataProperty(admission, "runtime", runtime, { enumerable: true });
+  defineOwnDataProperty(admission, "then", undefined);
+  return admission;
+}
+
+let hostAdmitter: HostApplicationInferenceAdmitter | null = null;
+
+/** Admit runs through the host from now on. The project worker script calls this once. */
+export function enableHostApplicationInferenceAdmission(
+  admitter: HostApplicationInferenceAdmitter,
+): void {
+  hostAdmitter = admitter;
+}
+
+/** @internal Clear the host admitter between tests. */
+export function __resetHostApplicationInferenceAdmissionForTests(): void {
+  hostAdmitter = null;
+}
+
+/**
+ * Whether {@link admitApplicationInferenceRuntime} can require an admitted
+ * runtime for `model`. Synchronous, so a caller that needs none adds no async
+ * step before it starts the run.
+ */
+export function mayRequireApplicationInferenceRuntime(model: string | undefined): boolean {
+  if (hostAdmitter && !hasApplicationInferenceAdmission()) return true;
+  return shouldUseApplicationInferenceRuntime(model);
+}
+
+/**
+ * Decide whether `model` runs on an admitted runtime and admit it. Inside a
+ * project worker the host decides and admits; elsewhere the scope in the
+ * current async context does. `runtime` is absent when a required admission
+ * was cancelled.
+ */
+export async function admitApplicationInferenceRuntime(
+  agentId: string,
+  model: string | undefined,
+  signal?: AbortSignal,
+): Promise<ApplicationInferenceRuntimeAdmission> {
+  if (hostAdmitter && !hasApplicationInferenceAdmission()) {
+    return await hostAdmitter(agentId, model, signal);
+  }
+  if (!shouldUseApplicationInferenceRuntime(model)) {
+    return createApplicationInferenceRuntimeAdmission(false);
+  }
+  const runtime = await getPrivateApplicationInferenceRuntimeOptions(agentId, signal);
+  return createApplicationInferenceRuntimeAdmission(true, runtime);
+}
+
 export function shouldUseApplicationInferenceRuntime(model: string | undefined): boolean {
   if (!hasApplicationInferenceAdmission()) return false;
   if (model?.startsWith("veryfront-cloud/")) return true;

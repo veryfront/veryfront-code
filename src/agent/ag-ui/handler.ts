@@ -14,10 +14,10 @@ import {
   createEphemeralAgentWithRuntimeOptions,
 } from "#veryfront/agent/factory.ts";
 import {
-  getPrivateApplicationInferenceRuntimeOptions,
+  admitApplicationInferenceRuntime,
+  mayRequireApplicationInferenceRuntime,
   type PrivateApplicationInferenceRuntime,
   runWithRetainedApplicationInferenceAdmission,
-  shouldUseApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
@@ -713,10 +713,10 @@ async function getRequiredPrivateApplicationInferenceRuntime(
     throw signal.reason ??
       new DOMException("Application inference admission was cancelled", "AbortError");
   }
-  if (!shouldUseApplicationInferenceRuntime(model)) return undefined;
-
-  const privateRuntime = await getPrivateApplicationInferenceRuntimeOptions(agentId, signal);
-  if (privateRuntime) return privateRuntime;
+  if (!mayRequireApplicationInferenceRuntime(model)) return undefined;
+  const admission = await admitApplicationInferenceRuntime(agentId, model, signal);
+  if (!admission.required) return undefined;
+  if (admission.runtime) return admission.runtime;
 
   if (signal.aborted) {
     throw signal.reason ??

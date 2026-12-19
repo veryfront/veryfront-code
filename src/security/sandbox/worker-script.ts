@@ -112,7 +112,9 @@ import {
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
 import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
+import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/application-inference-admission.ts";
 import {
+  createWorkerHostApplicationInferenceAdmitter,
   createWorkerHostModelProvider,
   HOST_AGENT_MODEL_SERVICE,
 } from "#veryfront/agent/hosted/worker-model-bridge.ts";
@@ -4388,6 +4390,11 @@ function handleWorkerBootstrapMessage(
   // An agent that runs here has its model routed and called by the host.
   enableHostModelProvider(
     createWorkerHostModelProvider((call) => callWorkerHost(HOST_AGENT_MODEL_SERVICE, call)),
+  );
+  enableHostApplicationInferenceAdmission(
+    createWorkerHostApplicationInferenceAdmitter((call) =>
+      callWorkerHost(HOST_AGENT_MODEL_SERVICE, call)
+    ),
   );
   egressInitialized = true;
 }
