@@ -3298,4 +3298,45 @@ describe("agent/ag-ui-handler onComplete (server-side persistence)", () => {
     // fire. This pins the documented persist-on-clean-delivery semantic.
     assertEquals(completeCalls, 0);
   });
+
+  it("stops reading the agent's stream when the client disconnects", async () => {
+    const upstreamCancelled = deferred();
+    let delta = 0;
+    const agent: Agent = {
+      ...createFinishingAgent(),
+      stream: async () => {
+        // Never finishes on its own: only a cancel stops it.
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encodeDataStreamEvent({ type: "text-start", id: "text-1" }));
+          },
+          async pull(controller) {
+            await new Promise((r) => setTimeout(r, 2));
+            delta += 1;
+            controller.enqueue(
+              encodeDataStreamEvent({ type: "text-delta", id: "text-1", delta: `${delta} ` }),
+            );
+          },
+          cancel() {
+            upstreamCancelled.resolve();
+          },
+        });
+        return {
+          toDataStreamResponse: () =>
+            new Response(stream, { headers: { "Content-Type": "text/event-stream" } }),
+        };
+      },
+    } as Agent;
+
+    const response = await createAgUiHandler({ agent })(agUiRequest());
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+
+    const cancelled = await Promise.race([
+      upstreamCancelled.promise.then(() => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 500)),
+    ]);
+    assert(cancelled, "the agent's stream was still being read after the client left");
+  });
 });

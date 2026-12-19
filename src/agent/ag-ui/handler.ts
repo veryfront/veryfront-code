@@ -318,37 +318,49 @@ async function pumpAgUiChatStreamEvents(
   // upstream `message-finish` (a custom stream's structured result). Read it
   // beside the chat stream so `RunFinished` still reports it.
   const [chatBody, finishBody] = upstreamBody.tee();
+  // The source is cancelled only once both branches are. Stopping early aborts
+  // both pipes, so the agent's stream stops when the page goes away.
+  const stopReading = new AbortController();
+  const abortable = (branch: ReadableStream<Uint8Array>) =>
+    branch.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), {
+      signal: stopReading.signal,
+    });
   let upstreamFinish: Record<string, unknown> | undefined;
   const finishRead = (async () => {
-    for await (const event of streamDataStreamEvents(finishBody)) {
+    for await (const event of streamDataStreamEvents(abortable(finishBody))) {
       if (event.type === "message-finish" || event.type === "finish") {
         upstreamFinish = event as Record<string, unknown>;
       }
     }
   })().catch(() => undefined);
-  const chunks = createChatUiMessageStreamFromDataStream({ stream: chatBody }, {
+  const chunks = createChatUiMessageStreamFromDataStream({ stream: abortable(chatBody) }, {
     generateMessageId: () => responseMessageId,
   });
-  for await (const rawChunk of chunks) {
-    let chunk = rawChunk as ChatUiMessageChunk<ChatMessageMetadata>;
-    // One step identity for the live frames and the recorded events, as hosted chat binds it.
-    if (chunk.type === "start-step" && getStepIdentity(chunk) === undefined) {
-      chunk = createMirroredStepChunk(chunk);
-    }
-    recording.record(chunk);
-    let encoded = chunk;
-    if (chunk.type === "finish") {
-      // The chat stream ends after reading all of the upstream, so its finish is known.
-      await finishRead;
-      if (upstreamFinish) encoded = { ...upstreamFinish, ...chunk } as typeof chunk;
-    }
-    for (const mapped of encoder.encode(encoded)) {
-      recordRunError(mapped.event);
-      prepareToolResultIfNeeded(mapped.event, mapped.payload);
-      if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
-        return false;
+  try {
+    for await (const rawChunk of chunks) {
+      let chunk = rawChunk as ChatUiMessageChunk<ChatMessageMetadata>;
+      // One step identity for the live frames and the recorded events, as hosted chat binds it.
+      if (chunk.type === "start-step" && getStepIdentity(chunk) === undefined) {
+        chunk = createMirroredStepChunk(chunk);
+      }
+      recording.record(chunk);
+      let encoded = chunk;
+      if (chunk.type === "finish") {
+        // The chat stream ends after reading all of the upstream, so its finish is known.
+        await finishRead;
+        if (upstreamFinish) encoded = { ...upstreamFinish, ...chunk } as typeof chunk;
+      }
+      for (const mapped of encoder.encode(encoded)) {
+        recordRunError(mapped.event);
+        prepareToolResultIfNeeded(mapped.event, mapped.payload);
+        if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
+          return false;
+        }
       }
     }
+  } finally {
+    stopReading.abort();
+    await finishRead;
   }
 
   return true;
