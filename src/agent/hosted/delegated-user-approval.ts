@@ -27,6 +27,7 @@ import {
   refusalSummary,
   sendWrite,
   statusWriteFailure,
+  toolCallIdempotencyKey,
   writeFailure,
 } from "./delegated-user-http.ts";
 
@@ -350,14 +351,16 @@ export async function callWithApproval<Executed>(
   const { context, clock, toolName } = call;
   const abortSignal = context?.abortSignal;
   const toolCallId = context?.toolCallId;
-  // One Idempotency-Key per request, kept across the 401 retry.
+  // One Idempotency-Key per tool call and request, kept across the 401 retry and
+  // sent again when the same tool call runs again, so the API replays the card it
+  // opened instead of opening another.
   const response = await sendWrite(
     api,
     request.path,
     request.method,
     request.body,
     context,
-    crypto.randomUUID(),
+    await toolCallIdempotencyKey(api.runId, context, `${request.method} ${request.path}`),
     // The header names the call; an id it cannot carry is left out, not refused.
     isToolCallIdHeaderValue(toolCallId) ? toolCallId : undefined,
   );
