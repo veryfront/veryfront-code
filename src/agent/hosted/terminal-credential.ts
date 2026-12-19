@@ -1,4 +1,5 @@
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import { hostedRunProjectId } from "./hosted-project-id.ts";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "../conversation/run-event-limits.ts";
 import { snapshotOwnDataRecords } from "#veryfront/security/own-data-record.ts";
 import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
@@ -168,15 +169,6 @@ export function hostedTerminalCanonicalRunId(request: ParsedHostedChatRequest): 
   } catch {
     return undefined;
   }
-}
-
-/**
- * The project a run's credentials bind to: the request's current project, or,
- * for a request with none (an account chat), the run's own project that its
- * writer token verified for.
- */
-export function hostedRunProjectId(request: ParsedHostedChatRequest): string | null {
-  return request.projectId ?? request.serverResolvedRunProjectId ?? null;
 }
 
 /** Bind tool context only to the privately admitted project and current run. */

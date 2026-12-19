@@ -1,4 +1,10 @@
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+  getRuntimeObservationWriterBinding,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
 import { getHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import {
@@ -3025,6 +3031,43 @@ it("opens the approval channel for an account chat run with no current project",
     });
     try {
       assertEquals(getHostedToolApprovalCapability(options, options.runId) !== undefined, bound);
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
+
+it("keeps a runtime observation writer live for an account chat with no current project", async () => {
+  const runProjectId = "10000000-1000-4000-8000-100000000001";
+  // An account chat's options say null and its task context says "": both mean no project.
+  for (const projectId of [null, runProjectId]) {
+    const capability = createRuntimeObservationWriterCapability({
+      scope: {
+        runId: "run-1",
+        canonicalRunId: "20000000-2000-4000-8000-200000000001",
+        projectId: runProjectId,
+      },
+    });
+    const sink: AgentRunEventSink = () => {};
+    bindRuntimeObservationWriterCapability(sink, capability);
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options: {
+        projectId,
+        runId: "run-1",
+        agentId: "veryfront",
+        authToken: "fixture-token",
+        instructions: "Administer the account.",
+        model: "test/account-chat",
+        runtimeObservationWriterCapability: capability,
+      },
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+    try {
+      getRuntimeObservationWriterBinding(sink)!.assertActive();
     } finally {
       await runtime.cleanup();
     }

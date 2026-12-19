@@ -26,6 +26,7 @@ import {
   parseAgentPauseCheckpoint,
 } from "../runtime/manual-pause.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
+import { hostedRunProjectId } from "./hosted-project-id.ts";
 
 const getAckSchema = defineSchema((v) => v.object({ stop: v.boolean() }).strict());
 const getLoadSchema = defineSchema((v) =>
@@ -320,7 +321,7 @@ export function registerHostedAgentPauseCredential(
 ): void {
   if (
     !token || token.length > 16384 ||
-    !(request.projectId ?? request.serverResolvedRunProjectId) || !request.durableRootRun?.runId
+    !hostedRunProjectId(request) || !request.durableRootRun?.runId
   ) {
     return;
   }
