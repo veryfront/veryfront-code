@@ -1,4 +1,8 @@
 import {
+  renamedPlatformToolNameCounterpart,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   hostedInheritedInvocationCredentialReader,
   hostedInheritedRootRunId,
   hostedInheritedTaskInput,
@@ -464,9 +468,11 @@ function withoutDeniedForkTools(
         if (!hasTrustedHostToolProvenance(tool)) return true;
         if (selected.has(toolName)) return true;
         const legacyName = platformMcpLegacyName(toolName);
-        const hasProjectCollision = projectToolNames.has(legacyName);
-        return !denied.has(`veryfront__${legacyName}`) &&
-          (hasProjectCollision || !denied.has(legacyName));
+        // A denial of either name of a renamed platform tool denies that tool.
+        const renamedName = renamedPlatformToolNameCounterpart(legacyName);
+        const isDenied = (name: string) =>
+          denied.has(`veryfront__${name}`) || (!projectToolNames.has(name) && denied.has(name));
+        return !isDenied(legacyName) && (renamedName === undefined || !isDenied(renamedName));
       }),
     ),
   };
@@ -845,12 +851,17 @@ function applyChildAgentExecutionConfig(
     : new Set(childConfig.toolNames);
   // Alias candidates survive until the assembled catalog can establish their
   // provenance. Final selection intersects the resolved child and parent lists.
-  const requestedTools = input.tools?.filter((toolName) =>
-    deniedToolNames?.includes(toolName) !== true &&
-    (allowedToolNames === undefined || allowedToolNames.has(toolName) ||
-      allowedToolNames.has(platformMcpLegacyName(toolName)) ||
-      (!toolName.includes("__") && allowedToolNames.has(`veryfront__${toolName}`)))
-  );
+  // Both names of a renamed platform tool name one tool: a denial of either
+  // denies it, and a child selector for either admits a request for it.
+  const requestedTools = input.tools?.filter((requestedName) => {
+    const names = withRenamedPlatformToolNames([requestedName]);
+    return !names.some((toolName) => deniedToolNames?.includes(toolName) === true) &&
+      (allowedToolNames === undefined || names.some((toolName) =>
+        allowedToolNames.has(toolName) ||
+        allowedToolNames.has(platformMcpLegacyName(toolName)) ||
+        (!toolName.includes("__") && allowedToolNames.has(`veryfront__${toolName}`))
+      ));
+  });
 
   return {
     ...input,

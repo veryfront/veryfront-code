@@ -1801,3 +1801,44 @@ it("invoke_agent retains authored child batching controls through actual provide
     unregister();
   }
 });
+
+it("child denials and selectors treat both names of a renamed platform tool as one tool", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  const project = { description: "Project" };
+  for (const denied of ["read_sandbox_file", "veryfront__read_sandbox_file"]) {
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        veryfront__get_sandbox_file: platform,
+        veryfront__get_file: platform,
+        get_sandbox_file: project,
+      },
+    }, [denied]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file", "get_sandbox_file"]);
+  }
+
+  const input = {
+    description: "read a file",
+    prompt: "Read the file.",
+    context: {},
+    agent_id: "reader",
+    tools: ["veryfront__get_sandbox_file", "veryfront__get_file"],
+  };
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      toolNames: ["read_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_sandbox_file"],
+  );
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      deniedToolNames: ["veryfront__read_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_file"],
+  );
+});

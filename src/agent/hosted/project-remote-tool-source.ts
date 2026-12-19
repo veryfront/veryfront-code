@@ -1,4 +1,9 @@
 import {
+  currentPlatformToolName,
+  renamedPlatformToolNameCounterpart,
+  resolveCalledPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   createLivePlatformMcpSource,
   platformMcpLegacyName,
   withPlatformMcpPolicyAliases,
@@ -505,7 +510,14 @@ function createRunCachedHostedProjectRemoteToolSource(
     id: input.source.id,
     ...forwardDispose(catalogSource),
     listTools: (context) => toolCatalog.listTools(context),
-    async executeTool(toolName, args, context) {
+    async executeTool(calledToolName, args, context) {
+      const toolName = currentPlatformToolName(calledToolName) === calledToolName
+        ? calledToolName
+        : await resolveCalledPlatformToolName(
+          calledToolName,
+          hasTrustedPlatformSource(input.source),
+          () => toolCatalog.listTools(context),
+        );
       const normalizedToolInput = (input.prepareToolInput
         ? await input.prepareToolInput({
           toolName: hasTrustedPlatformSource(input.source)
@@ -698,6 +710,12 @@ function createHostedProjectRemoteToolSourceFromConfig(
   const allowedNames = input.activatedRemoteToolNames !== undefined
     ? input.activatedRemoteToolNames
     : input.allowedToolNames;
+  // A selector for either name of a renamed platform tool admits that one tool.
+  const isAllowedName = (name: string): boolean => {
+    if (!allowedNames || allowedNames.has(name)) return true;
+    const renamed = isPlatform ? renamedPlatformToolNameCounterpart(name) : undefined;
+    return renamed !== undefined && allowedNames.has(renamed);
+  };
   const runtimeHookOptions = () => ({
     ...(input.prepareToolInput !== undefined ? { prepareToolInput: input.prepareToolInput } : {}),
     ...(input.retryToolName !== undefined ? { retryToolName: input.retryToolName } : {}),
@@ -739,9 +757,8 @@ function createHostedProjectRemoteToolSourceFromConfig(
             profileToolName: accessProfileToolName,
           });
           return visible.filter(({ name }) =>
-            !allowedNames || allowedNames.has(name) ||
-            allowedNames.has(platformMcpLegacyName(name)) ||
-            allowedNames.has(`veryfront__${name}`)
+            isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||
+            isAllowedName(`veryfront__${name}`)
           );
         },
       }
@@ -754,11 +771,9 @@ function createHostedProjectRemoteToolSourceFromConfig(
     id: platformSource.id,
     ...forwardDispose(platformSource),
     listTools: async (context) =>
-      (await platformSource.listTools(context)).filter(({ name }) =>
-        !allowedNames || allowedNames.has(name)
-      ),
+      (await platformSource.listTools(context)).filter(({ name }) => isAllowedName(name)),
     executeTool: (name, args, context) => {
-      if (allowedNames && !allowedNames.has(name)) {
+      if (!isAllowedName(name)) {
         throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not allowed for this run` });
       }
       return platformSource.executeTool(name, args, context);

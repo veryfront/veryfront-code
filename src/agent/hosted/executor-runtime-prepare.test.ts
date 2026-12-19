@@ -3802,3 +3802,103 @@ describe("executor runtime preparation artifact and materialization regressions"
     });
   }
 });
+
+describe("executor runtime preparation with renamed platform tools", () => {
+  beforeEach(seedServedCatalogForTests);
+  afterEach(__resetVeryfrontCloudCatalogForTests);
+  const previous = "veryfront__read_sandbox_file";
+  const current = "veryfront__get_sandbox_file";
+  const listings: ReadonlyArray<readonly [string, readonly string[]]> = [
+    ["only the current name", ["get_sandbox_file", "get_file"]],
+    ["both names", ["read_sandbox_file", "get_sandbox_file", "get_file"]],
+  ];
+  const selections: ReadonlyArray<{ authored: string; granted: string; requested?: string }> = [
+    { authored: previous, granted: previous },
+    { authored: previous, granted: current },
+    { authored: current, granted: previous },
+    { authored: current, granted: current, requested: previous },
+    { authored: previous, granted: previous, requested: current },
+  ];
+
+  for (const [label, listed] of listings) {
+    for (const { authored, granted, requested } of selections) {
+      it(
+        `serves a tool authored as ${authored}, granted as ${granted}${
+          requested ? ` and requested as ${requested}` : ""
+        } when the API lists ${label}`,
+        async () => {
+          const visible: string[][] = [];
+          const executions: string[] = [];
+          const f = fixture({
+            config: { tools: { [authored]: true } },
+            grant: { ...grant, allowedToolNames: [granted], remoteToolSourceIds: ["api"] },
+            facades: {
+              remoteToolSources: new Map([[
+                "api",
+                markTrustedPlatformSource<RemoteToolSource>({
+                  id: "api",
+                  listTools: () => Promise.resolve(listed.map(syntheticRemoteTool)),
+                  executeTool: (name) => {
+                    executions.push(name);
+                    return Promise.resolve({ ok: true });
+                  },
+                }),
+              ]]),
+              resolveModelRuntime: () => ({
+                ...model,
+                doStream: (options) => {
+                  visible.push(
+                    (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+                  );
+                  return finishStream(visible.length === 1 ? visible[0]![0] : undefined);
+                },
+              }),
+            },
+          });
+          try {
+            const events = await Array.fromAsync(
+              await preparedStream(f, {
+                agentId: "coder",
+                ...(requested ? { allowedToolNames: [requested] } : {}),
+              }),
+            );
+            assertCleanCompletion(events);
+          } finally {
+            await f.owner.close();
+          }
+          assertEquals(visible[0], [current]);
+          assertEquals(executions, ["get_sandbox_file"]);
+        },
+      );
+    }
+  }
+
+  it("still refuses a granted tool that no catalog lists", async () => {
+    const f = fixture({
+      config: { tools: { veryfront__read_tool_source: true } },
+      grant: {
+        ...grant,
+        allowedToolNames: ["veryfront__read_tool_source"],
+        remoteToolSourceIds: ["api"],
+      },
+      facades: {
+        remoteToolSources: new Map([[
+          "api",
+          markTrustedPlatformSource<RemoteToolSource>({
+            id: "api",
+            listTools: () => Promise.resolve([syntheticRemoteTool("get_sandbox_file")]),
+            executeTool: () => Promise.resolve({ ok: true }),
+          }),
+        ]]),
+      },
+    });
+    try {
+      assertEquals(await prepare(f.owner), {
+        ok: false,
+        code: "EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE",
+      });
+    } finally {
+      await f.owner.close();
+    }
+  });
+});

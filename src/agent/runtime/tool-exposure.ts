@@ -1,4 +1,8 @@
 import {
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   encodePrivateText,
   privateTextCharCodeAt,
   PrivateTextEncoder,
@@ -11,6 +15,7 @@ import {
 import {
   everyPrivateArray,
   filterPrivateArray,
+  forEachPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
@@ -1547,7 +1552,13 @@ export function loadToolExposureNames(input: {
   const notFound: string[] = [];
   for (let index = 0; index < names.length; index++) {
     const name = names[index]!;
-    const exact = findExactNameMatches(name, candidates);
+    let exact = findExactNameMatches(name, candidates);
+    if (exact.length === 0) {
+      // A request under either name of a renamed platform tool finds the tool
+      // the catalog lists under the other name.
+      const renamed = renamedPlatformToolNameCounterpart(privateTextToLowerCase(name));
+      if (renamed !== undefined) exact = findExactNameMatches(renamed, candidates);
+    }
     if (exact.length === 0) {
       pushPrivateArray(notFound, name);
       continue;
@@ -1705,10 +1716,19 @@ export function restoreToolExposureState(
       (tool) => tool.name,
     ),
   );
-  const loadedToolNames = filterPrivateArray(
-    checkpoint.loadedToolNames,
-    (name) => authorizedNames.has(name),
-  );
+  // A name saved under either name of a renamed platform tool restores the
+  // tool that is authorized under the other name.
+  const restoredNames = createPrivateSet<string>();
+  const loadedToolNames: string[] = [];
+  forEachPrivateArray(checkpoint.loadedToolNames as readonly string[], (savedName) => {
+    const name = resolveRenamedPlatformToolName(
+      savedName,
+      (candidate) => authorizedNames.has(candidate),
+    );
+    if (!authorizedNames.has(name) || restoredNames.has(name)) return;
+    restoredNames.add(name);
+    pushPrivateArray(loadedToolNames, name);
+  });
   if (checkpoint.version === 1) sortSearchItems(loadedToolNames, compareAscii);
   return createToolExposureState(loadedToolNames);
 }

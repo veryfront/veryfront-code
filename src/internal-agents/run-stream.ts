@@ -65,6 +65,10 @@ import {
   markTrustedHostToolSet,
 } from "#veryfront/tool/host-tool-provenance.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  renamedPlatformToolNameCounterpart,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
@@ -264,11 +268,12 @@ export function getExplicitlyDeniedToolNames(agent: Agent): ReadonlySet<string> 
     return new _Set<string>();
   }
 
-  return new _Set(
+  // A denial of either name of a renamed platform tool denies that tool under both.
+  return new _Set(withRenamedPlatformToolNames(
     Object.entries(configuredTools)
       .filter(([, entry]) => entry === false)
       .map(([toolName]) => toolName),
-  );
+  ));
 }
 
 function hasTrustedAgentToolDeclaration(agent: Agent, toolName: string): boolean {
@@ -681,6 +686,7 @@ export function buildMergedTools(
       // Registry lookups are owner-aware: another agent's owned tool behaves
       // as if it does not exist for this agent.
       const visibleRegistryTool = resolveVisibleRegistryTool(toolName, agent.id);
+      const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
       const serverResolvedProjectTool = serverResolvedProjectToolNames.has(toolName)
         ? visibleRegistryTool
         : undefined;
@@ -696,6 +702,17 @@ export function buildMergedTools(
       } else if (sourceAllowedRemoteToolNames.includes(`veryfront__${toolName}`)) {
         // Platform discovery publishes canonical names for legacy boolean selectors.
         merged[`veryfront__${toolName}`] = true;
+      } else if (
+        renamedToolName !== undefined && sourceAllowedRemoteToolNames.includes(renamedToolName)
+      ) {
+        // A selector stored under either name of a renamed platform tool
+        // selects the tool that platform discovery lists under the other name.
+        merged[renamedToolName] = true;
+      } else if (
+        renamedToolName !== undefined &&
+        sourceAllowedRemoteToolNames.includes(`veryfront__${renamedToolName}`)
+      ) {
+        merged[`veryfront__${renamedToolName}`] = true;
       } else if (declaresExternalMcpServer) {
         // No local, forwarded or platform tool serves this name, but the agent's
         // own external MCP server may: the runtime lists it per step. Keep the
@@ -1539,17 +1556,18 @@ export async function createRuntimeAgentStreamResponse(
         forwardedAllowedRemoteToolNames,
       );
     const requestedToolAllowlist = getRuntimeToolAllowlist(input.forwardedProps);
+    // An allowlist entry for either name of a renamed platform tool covers that tool.
     const runtimeToolAllowlist = requestedToolAllowlist === null
       ? null
-      : new Set(requestedToolAllowlist);
+      : new Set(withRenamedPlatformToolNames([...requestedToolAllowlist]));
     if (runtimeToolAllowlist && agent.config.tools && agent.config.tools !== true) {
       for (const [name, entry] of Object.entries(agent.config.tools)) {
-        const canonical = `veryfront__${name}`;
-        if (
-          entry === true && runtimeToolAllowlist.has(name) &&
-          sourceAllowedRemoteToolNames.includes(canonical)
-        ) {
-          runtimeToolAllowlist.add(canonical);
+        if (entry !== true || !runtimeToolAllowlist.has(name)) continue;
+        for (const selected of withRenamedPlatformToolNames([name])) {
+          const canonical = `veryfront__${selected}`;
+          if (sourceAllowedRemoteToolNames.includes(canonical)) {
+            runtimeToolAllowlist.add(canonical);
+          }
         }
       }
     }

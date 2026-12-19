@@ -1,3 +1,7 @@
+import {
+  renamedPlatformToolNameCounterpart,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import type {
   AgentConfig,
   AgentMcpServerConfig,
@@ -74,6 +78,28 @@ function toToolNameLookup(names: readonly string[]): ToolNameLookup {
   return lookup;
 }
 
+/**
+ * A Veryfront API server policy entry for either name of a renamed platform
+ * tool covers that one tool. Other servers match their policy names exactly.
+ */
+function toServerToolNameLookup(
+  server: AgentMcpServerConfig,
+  names: readonly string[],
+): ToolNameLookup {
+  return toToolNameLookup(
+    "kind" in server && server.kind === "veryfront-api"
+      ? withRenamedPlatformToolNames(names)
+      : names,
+  );
+}
+
+/** A boolean reference stored under either name of a renamed platform tool selects that tool. */
+function isAllowedBooleanReference(allowedTools: ToolNameLookup, toolName: string): boolean {
+  if (allowedTools[toolName] === true) return true;
+  const renamed = renamedPlatformToolNameCounterpart(toolName);
+  return renamed !== undefined && allowedTools[renamed] === true;
+}
+
 function filterAllowedNames(
   names: readonly string[],
   allowedTools: ToolNameLookup,
@@ -100,8 +126,12 @@ function restrictConfiguredMcpServers(
     const server = servers[serverIndex];
     if (server === undefined) continue;
     const policy: AgentMcpToolPolicy = { ...(server.toolPolicy ?? {}) };
-    const allowedByServer = policy.allow === undefined ? undefined : toToolNameLookup(policy.allow);
-    const deniedByServer = policy.deny === undefined ? undefined : toToolNameLookup(policy.deny);
+    const allowedByServer = policy.allow === undefined
+      ? undefined
+      : toServerToolNameLookup(server, policy.allow);
+    const deniedByServer = policy.deny === undefined
+      ? undefined
+      : toServerToolNameLookup(server, policy.deny);
     const allow: string[] = [];
     for (let toolIndex = 0; toolIndex < allowedToolNames.length; toolIndex++) {
       const toolName = allowedToolNames[toolIndex];
@@ -134,10 +164,10 @@ function getConfiguredMcpToolNames(
     // retained policy below, including policy-free first-party sources.
     const allowedByServer = server.toolPolicy?.allow === undefined
       ? undefined
-      : toToolNameLookup(server.toolPolicy.allow);
+      : toServerToolNameLookup(server, server.toolPolicy.allow);
     const deniedByServer = server.toolPolicy?.deny === undefined
       ? undefined
-      : toToolNameLookup(server.toolPolicy.deny);
+      : toServerToolNameLookup(server, server.toolPolicy.deny);
     for (let toolIndex = 0; toolIndex < allowedToolNames.length; toolIndex++) {
       const toolName = allowedToolNames[toolIndex];
       if (
@@ -276,6 +306,7 @@ function restrictConfiguredTools(
     if (
       configuredTool !== undefined &&
       (allowedTools[toolName] === true ||
+        (configuredTool === true && isAllowedBooleanReference(allowedTools, toolName)) ||
         (canonicalRemoteName !== undefined && allowedTools[canonicalRemoteName] === true))
     ) {
       intersected[toolName] = configuredTool;

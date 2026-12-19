@@ -62,6 +62,7 @@ import {
   type RemoteToolSource,
   type ToolDefinition,
 } from "#veryfront/tool";
+import { withRenamedPlatformToolNames } from "#veryfront/tool/platform-tool-renames.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
 import { type RuntimeAgentDiscoveryDeps } from "#veryfront/channels/control-plane.ts";
@@ -543,7 +544,13 @@ function getVeryfrontApiMcpPolicy(agent: Agent): {
     }
   }
 
-  return { allowAll, requestedToolNames: [...requestedToolNames], deniedToolNames };
+  // A policy entry for either name of a renamed platform tool covers that tool
+  // under both names, for denials as well as selections.
+  return {
+    allowAll,
+    requestedToolNames: withRenamedPlatformToolNames([...requestedToolNames]),
+    deniedToolNames: new Set(withRenamedPlatformToolNames([...deniedToolNames])),
+  };
 }
 
 function hasVeryfrontPlatformRemoteToolSource(
@@ -683,11 +690,13 @@ function isPlatformToolDeniedByAgent(
 ): boolean {
   const configuredTools = agent.config.tools;
   if (!isRecord(configuredTools)) return false;
-  const legacyName = platformMcpLegacyName(toolName);
-  const canonicalName = legacyName.includes("__") ? legacyName : `veryfront__${legacyName}`;
-  if (configuredTools[canonicalName] === false) return true;
-  const projectTool = resolveVisibleRegistryTool(legacyName, agent.id);
-  return !projectTool && configuredTools[legacyName] === false;
+  // A `false` entry for either name of a renamed platform tool denies that tool.
+  return withRenamedPlatformToolNames([platformMcpLegacyName(toolName)]).some((legacyName) => {
+    const canonicalName = legacyName.includes("__") ? legacyName : `veryfront__${legacyName}`;
+    if (configuredTools[canonicalName] === false) return true;
+    const projectTool = resolveVisibleRegistryTool(legacyName, agent.id);
+    return !projectTool && configuredTools[legacyName] === false;
+  });
 }
 
 /** The control plane's finalize credential, validated like the other signed run credentials. */
@@ -795,7 +804,7 @@ export async function withVeryfrontPlatformRemoteTools(input: {
       availableToolNames: input.availableToolNames,
     })
     : [];
-  const requestedToolNames = implicitlyRequestedToolNames.concat(
+  const requestedToolNames = withRenamedPlatformToolNames(implicitlyRequestedToolNames).concat(
     veryfrontApiMcpPolicy.requestedToolNames,
   );
   const programmaticNames = requestedProgrammaticPlatformNames(input);

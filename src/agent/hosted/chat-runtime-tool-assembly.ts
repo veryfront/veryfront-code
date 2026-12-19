@@ -1,4 +1,9 @@
 import {
+  currentPlatformToolName,
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   canonicalPlatformHostTools,
   retainTrustedSkillLoaderAliases,
 } from "../platform-host-tools.ts";
@@ -877,6 +882,37 @@ function assertNoLocalFrameworkKnowledgeToolShadow(input: {
   });
 }
 
+function currentHostedAllowedToolNames(
+  toolNames: HostedChatRuntimeAllowedToolNames | undefined,
+  projectToolNames: ReadonlySet<string>,
+): HostedChatRuntimeAllowedToolNames | undefined {
+  const names = normalizeHostedRuntimeAllowedToolNames(toolNames);
+  if (names === null) return toolNames;
+  const current = createPrivateSet<string>();
+  for (const name of names) {
+    current.add(projectToolNames.has(name) ? name : currentPlatformToolName(name));
+  }
+  return current;
+}
+
+function withRenamedDeniedToolNames(
+  toolNames: readonly string[] | undefined,
+  projectToolNames: ReadonlySet<string>,
+): readonly string[] | undefined {
+  if (toolNames === undefined) return undefined;
+  const denied = createPrivateSet<string>();
+  for (let index = 0; index < toolNames.length; index++) {
+    const name = toolNames[index];
+    if (name === undefined) continue;
+    denied.add(name);
+    const renamed = projectToolNames.has(name)
+      ? undefined
+      : renamedPlatformToolNameCounterpart(name);
+    if (renamed !== undefined) denied.add(renamed);
+  }
+  return [...denied];
+}
+
 async function prepareHostedChatRuntimeToolAssemblyInternal<
   TTraceAttributes extends HostToolTraceAttributes = HostToolTraceAttributes,
 >(
@@ -905,6 +941,13 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       ) projectToolNames.add(shortName);
     }
   }
+  // Both names of a renamed platform tool select or deny that one tool. A
+  // project tool that owns the stored name keeps it.
+  const requestedAllowedToolNames = currentHostedAllowedToolNames(
+    input.allowedToolNames,
+    projectToolNames,
+  );
+  const deniedToolNames = withRenamedDeniedToolNames(input.deniedToolNames, projectToolNames);
   let knowledgeSource: RemoteToolSource | undefined;
   if ("remoteToolSources" in input) {
     const brokerKnowledgeContext = input.hostedKnowledgeContext;
@@ -917,15 +960,17 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       apiUrl: input.apiUrl,
     }));
   }
-  const explicitAllowedToolNames = normalizeHostedRuntimeAllowedToolNames(input.allowedToolNames);
+  const explicitAllowedToolNames = normalizeHostedRuntimeAllowedToolNames(
+    requestedAllowedToolNames,
+  );
   const authorizedLocalTools = withoutDeniedHostTools(
-    applyHostedHostToolPolicy(input.localTools, input.hostToolPolicy, input.deniedToolNames),
-    input.deniedToolNames,
+    applyHostedHostToolPolicy(input.localTools, input.hostToolPolicy, deniedToolNames),
+    deniedToolNames,
     projectToolNames,
     explicitAllowedToolNames,
   );
   const ownerScopedAllowedToolNames = resolveOwnerScopedToolNames({
-    toolNames: input.allowedToolNames,
+    toolNames: requestedAllowedToolNames,
     agentId: input.taskContext.agentId,
     localTools: authorizedLocalTools,
   });
@@ -1000,7 +1045,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
             source,
             allowedToolNames === null ? undefined : { allow: [...allowedToolNames] },
           ),
-          input.deniedToolNames,
+          deniedToolNames,
           projectToolNames,
           undefined,
           false,
@@ -1034,7 +1079,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       createRemoteToolSource: (config, server) =>
         withoutDeniedRemoteTool(
           createRemoteToolSource!(config, server),
-          input.deniedToolNames,
+          deniedToolNames,
           projectToolNames,
           server?.kind === "veryfront-api",
           true,
@@ -1056,7 +1101,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     });
   const filteredConfiguredRemoteToolSources = withoutDeniedRemoteTools(
     configuredRemoteToolSources,
-    input.deniedToolNames,
+    deniedToolNames,
     projectToolNames,
     explicitAllowedToolNames,
   );
@@ -1080,7 +1125,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
         }),
       ),
     ],
-    input.deniedToolNames,
+    deniedToolNames,
     projectToolNames,
     explicitAllowedToolNames,
   );
@@ -1148,7 +1193,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // Explicit denials also bind provider-native tools: a denied name must not
   // reach the model through the provider channel after the host and remote
   // paths filtered it out.
-  const deniedProviderToolNames = createPrivateSet(input.deniedToolNames ?? []);
+  const deniedProviderToolNames = createPrivateSet(deniedToolNames ?? []);
   const selectedProviderToolNames = filterValues(
     providerNativeToolNames,
     (toolName) =>
@@ -1209,10 +1254,16 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // Deferred mode sends only bootstrap/search plus explicitly loaded schemas to
   // the model, so the provider schema limit must not truncate its searchable or
   // executable authorization catalog. Eager mode still needs an up-front cap.
-  const configuredBootstrapNames = snapshotConfiguredToolBootstrapNames(input.bootstrapTools);
-  const configuredOptionalBootstrapNames = snapshotConfiguredToolBootstrapNames(
-    input.optionalBootstrapTools,
-    "optionalBootstrapTools",
+  // A startup name stored under either name of a renamed platform tool selects
+  // the tool the authorized catalog lists under the other name.
+  const isAuthorizedToolName = (name: string) => includesValue(authorizedToolNames, name);
+  const configuredBootstrapNames = mapValues(
+    snapshotConfiguredToolBootstrapNames(input.bootstrapTools),
+    (name) => resolveRenamedPlatformToolName(name, isAuthorizedToolName),
+  );
+  const configuredOptionalBootstrapNames = mapValues(
+    snapshotConfiguredToolBootstrapNames(input.optionalBootstrapTools, "optionalBootstrapTools"),
+    (name) => resolveRenamedPlatformToolName(name, isAuthorizedToolName),
   );
   // An agent with a knowledge scope answers from that knowledge, so deferred
   // mode shows its knowledge search from the first step instead of behind

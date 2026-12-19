@@ -1,0 +1,137 @@
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  currentPlatformToolName,
+  RENAMED_PLATFORM_TOOL_NAMES,
+  renamedPlatformToolNameCounterpart,
+  resolveCalledPlatformToolName,
+  resolveRenamedPlatformToolName,
+  withRenamedPlatformToolNames,
+} from "./platform-tool-renames.ts";
+
+const EXPECTED_PAIRS = [
+  ["read_eval_source", "get_eval_source"],
+  ["read_external_file_content", "get_external_file_content"],
+  ["read_project_resource_source", "get_project_resource_source"],
+  ["read_prompt_source", "get_prompt_source"],
+  ["read_sandbox_file", "get_sandbox_file"],
+  ["read_skill_source", "get_skill_source"],
+  ["read_task_source", "get_task_source"],
+  ["read_tool_source", "get_tool_source"],
+  ["read_workflow_source", "get_workflow_source"],
+  ["write_cache_entry", "upsert_cache_entry"],
+  ["write_environment_variable", "upsert_environment_variable"],
+  ["write_sandbox_files", "upsert_sandbox_files"],
+] as const;
+
+describe("renamed platform tool names", () => {
+  it("pins the renamed pairs", () => {
+    assertEquals(RENAMED_PLATFORM_TOOL_NAMES, EXPECTED_PAIRS);
+  });
+
+  for (const [previous, current] of EXPECTED_PAIRS) {
+    it(`resolves ${previous} to ${current} in both spellings`, () => {
+      assertEquals(currentPlatformToolName(previous), current);
+      assertEquals(currentPlatformToolName(`veryfront__${previous}`), `veryfront__${current}`);
+      assertEquals(currentPlatformToolName(current), current);
+      assertEquals(currentPlatformToolName(`veryfront__${current}`), `veryfront__${current}`);
+      assertEquals(renamedPlatformToolNameCounterpart(previous), current);
+      assertEquals(renamedPlatformToolNameCounterpart(current), previous);
+      assertEquals(
+        renamedPlatformToolNameCounterpart(`veryfront__${current}`),
+        `veryfront__${previous}`,
+      );
+    });
+  }
+
+  it("leaves every other name unchanged", () => {
+    for (
+      const name of [
+        "get_file",
+        "veryfront__get_file",
+        "read_sandbox_files",
+        "READ_SANDBOX_FILE",
+        "crm__read_sandbox_file",
+        "veryfront__crm__read_sandbox_file",
+        "veryfront__",
+        "",
+        "toString",
+        "__proto__",
+      ]
+    ) {
+      assertEquals(currentPlatformToolName(name), name);
+      assertEquals(renamedPlatformToolNameCounterpart(name), undefined);
+    }
+  });
+
+  it("adds only the other name of a pair to a list", () => {
+    assertEquals(
+      withRenamedPlatformToolNames(["read_sandbox_file", "get_file", "veryfront__get_tool_source"]),
+      [
+        "read_sandbox_file",
+        "get_sandbox_file",
+        "get_file",
+        "veryfront__get_tool_source",
+        "veryfront__read_tool_source",
+      ],
+    );
+    assertEquals(withRenamedPlatformToolNames(["get_sandbox_file", "read_sandbox_file"]), [
+      "get_sandbox_file",
+      "read_sandbox_file",
+    ]);
+    assertEquals(withRenamedPlatformToolNames([]), []);
+  });
+
+  it("resolves a stored name against the names that exist", () => {
+    const exists = (names: string[]) => (name: string) => names.includes(name);
+    assertEquals(
+      resolveRenamedPlatformToolName("read_sandbox_file", exists(["get_sandbox_file"])),
+      "get_sandbox_file",
+    );
+    assertEquals(
+      resolveRenamedPlatformToolName(
+        "read_sandbox_file",
+        exists(["read_sandbox_file", "get_sandbox_file"]),
+      ),
+      "read_sandbox_file",
+    );
+    assertEquals(
+      resolveRenamedPlatformToolName("read_sandbox_file", exists(["get_file"])),
+      "read_sandbox_file",
+    );
+    assertEquals(resolveRenamedPlatformToolName("get_file", exists(["read_file"])), "get_file");
+  });
+
+  it("redirects a call only on a trusted catalog that lists the current name alone", async () => {
+    const list = (names: string[]) => () => Promise.resolve(names.map((name) => ({ name })));
+    assertEquals(
+      await resolveCalledPlatformToolName("read_sandbox_file", true, list(["get_sandbox_file"])),
+      "get_sandbox_file",
+    );
+    assertEquals(
+      await resolveCalledPlatformToolName("read_sandbox_file", false, list(["get_sandbox_file"])),
+      "read_sandbox_file",
+    );
+    assertEquals(
+      await resolveCalledPlatformToolName(
+        "read_sandbox_file",
+        true,
+        list(["read_sandbox_file", "get_sandbox_file"]),
+      ),
+      "read_sandbox_file",
+    );
+    assertEquals(
+      await resolveCalledPlatformToolName("read_sandbox_file", true, list(["get_file"])),
+      "read_sandbox_file",
+    );
+    let listings = 0;
+    assertEquals(
+      await resolveCalledPlatformToolName("get_file", true, () => {
+        listings++;
+        return Promise.resolve([]);
+      }),
+      "get_file",
+    );
+    assertEquals(listings, 0);
+  });
+});
