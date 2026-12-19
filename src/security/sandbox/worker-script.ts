@@ -3885,13 +3885,8 @@ function wakeRouteStream(state: RouteRequestState): void {
 
 function cancelRouteBody(state: RouteRequestState): void {
   if (!state.reader) return;
-  let cancellation: unknown;
-  try {
-    cancellation = apply(readableStreamReaderCancel, state.reader, ["Request cancelled"]);
-  } catch {
-    // The body has already ended or failed; there is nothing left to stop.
-    return;
-  }
+  // Cancelling a body that already ended or failed rejects; nothing is left to stop.
+  const cancellation = apply(readableStreamReaderCancel, state.reader, ["Request cancelled"]);
   apply(promiseThen, cancellation, [undefined, () => {}]);
 }
 

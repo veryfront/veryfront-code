@@ -279,10 +279,11 @@ testSuite("streamed route responses of a project worker", () => {
     assertStringIncludes(String(failure?.message), "timed out after 80ms");
     assertEquals(slowHead.status, "terminated");
 
-    const longBody = createWorker({}, 80);
+    // The head has two seconds, so a slow start cannot fail it; the body takes longer.
+    const longBody = createWorker({}, 2_000);
     const response = await openStream(longBody, [
       { do: "head" },
-      { do: "drip", count: 8, everyMs: 40 },
+      { do: "drip", count: 8, everyMs: 300 },
       { do: "end" },
     ]);
     assertEquals(await readText(response), "........", "a body may outlast the head deadline");
