@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { registerModelProvider } from "#veryfront/provider/model-registry.ts";
 import {
   __resetHostApplicationInferenceAdmissionForTests,
   admitApplicationInferenceRuntime,
@@ -18,6 +19,9 @@ const CLOUD_MODEL = "veryfront-cloud/openai/gpt-test";
 /** A provider no gateway serves and no key is configured for. */
 const OWN_PROVIDER_MODEL = "test/no-credentials";
 const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
+/** A provider the application registers its own runtime for. */
+const OWN_RUNTIME_PROVIDER = "own-runtime";
+const OWN_RUNTIME_MODEL = `${OWN_RUNTIME_PROVIDER}/synthetic-model`;
 
 interface HostAdmitterCall {
   agentId: string;
@@ -80,6 +84,20 @@ describe("application inference admission through a host admitter", () => {
       assertEquals(mayRequireApplicationInferenceRuntime(undefined), true);
     });
 
+    it("is false for a model this realm reaches itself, though only the host can admit", () => {
+      enableRecordingAdmitter();
+      const unregister = registerModelProvider(OWN_RUNTIME_PROVIDER, () => {
+        throw new Error("not used");
+      });
+      try {
+        assertEquals(mayRequireApplicationInferenceRuntime("local/synthetic-model"), false);
+        assertEquals(mayRequireApplicationInferenceRuntime(OWN_RUNTIME_MODEL), false);
+        assertEquals(mayRequireApplicationInferenceRuntime("openai/gpt-test"), true);
+      } finally {
+        unregister();
+      }
+    });
+
     it("follows the scope of this realm when one is active", async () => {
       enableRecordingAdmitter();
 
@@ -119,6 +137,35 @@ describe("application inference admission through a host admitter", () => {
         [{ agentId: AGENT_ID, model: OWN_PROVIDER_MODEL, signal }],
         "the host is asked once with the agent, the model and the signal",
       );
+    });
+
+    it("does not ask the host admitter for a model this realm reaches itself", async () => {
+      const asked = enableRecordingAdmitter(
+        createApplicationInferenceRuntimeAdmission(true, { runId: RUN_ID } as never),
+      );
+      const unregister = registerModelProvider(OWN_RUNTIME_PROVIDER, () => {
+        throw new Error("not used");
+      });
+      try {
+        for (const model of ["local/synthetic-model", OWN_RUNTIME_MODEL]) {
+          assertEquals(
+            await admitApplicationInferenceRuntime(AGENT_ID, model),
+            { required: false },
+            `${model} runs without an admitted runtime`,
+          );
+        }
+        assertEquals(asked, [], "the host admitter must not be asked");
+
+        await admitApplicationInferenceRuntime(AGENT_ID, "openai/gpt-test");
+        await admitApplicationInferenceRuntime(AGENT_ID, undefined);
+        assertEquals(
+          asked.map((call) => call.model),
+          ["openai/gpt-test", undefined],
+          "every other model still goes to the host admitter",
+        );
+      } finally {
+        unregister();
+      }
     });
 
     it("admits through the scope of this realm, not the host admitter", async () => {

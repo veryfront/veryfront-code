@@ -1,4 +1,4 @@
-import { resolveRuntimeModel } from "./model-resolution.ts";
+import { resolveRuntimeModel, routesDirectWithoutCatalog } from "./model-resolution.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
@@ -403,12 +403,21 @@ export function __resetHostApplicationInferenceAdmissionForTests(): void {
 }
 
 /**
+ * A model this realm reaches itself is never admitted by the host, which
+ * cannot see it: a local model, a provider the application registered its own
+ * runtime for, or one it holds a key for.
+ */
+function resolvesInThisRealm(model: string | undefined): boolean {
+  return model?.startsWith("local/") === true || routesDirectWithoutCatalog(model);
+}
+
+/**
  * Whether {@link admitApplicationInferenceRuntime} can require an admitted
  * runtime for `model`. Synchronous, so a caller that needs none adds no async
  * step before it starts the run.
  */
 export function mayRequireApplicationInferenceRuntime(model: string | undefined): boolean {
-  if (hostAdmitter && !hasApplicationInferenceAdmission()) return true;
+  if (hostAdmitter && !hasApplicationInferenceAdmission()) return !resolvesInThisRealm(model);
   return shouldUseApplicationInferenceRuntime(model);
 }
 
@@ -424,6 +433,7 @@ export async function admitApplicationInferenceRuntime(
   signal?: AbortSignal,
 ): Promise<ApplicationInferenceRuntimeAdmission> {
   if (hostAdmitter && !hasApplicationInferenceAdmission()) {
+    if (resolvesInThisRealm(model)) return createApplicationInferenceRuntimeAdmission(false);
     return await hostAdmitter(agentId, model, signal);
   }
   if (!shouldUseApplicationInferenceRuntime(model)) {

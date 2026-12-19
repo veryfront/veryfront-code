@@ -15,6 +15,7 @@ import {
   type VeryfrontCloudCatalogScopeKey,
   withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
+import { registerReceivedCatalogScopeForModel } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
@@ -71,6 +72,18 @@ export type HostAgentModelCall =
   | { op: "stream-close"; streamId: string };
 
 type CallHost = (call: HostAgentModelCall) => Promise<unknown>;
+
+/**
+ * Host calls one request may have in flight for model work. The rest of the
+ * per-request host call budget stays free for the calls that end work:
+ * cancelling an operation, closing a stream and finishing a run.
+ */
+export const MAX_HOST_AGENT_MODEL_WORK_CALLS = 12;
+
+/** Whether `call` ends work on the host instead of starting or continuing it. */
+export function isHostAgentModelControlCall(call: HostAgentModelCall): boolean {
+  return call.op === "cancel" || call.op === "stream-close" || call.op === "finish";
+}
 
 function readRecord(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -149,6 +162,14 @@ function createHostCallChannel(
     const opened = readRecord(await callHost({ op: "stream-open", modelId, input, ...admitted }));
     const streamId = readString(opened, "streamId");
     let ended = false;
+    // The abort may arrive while no read is waiting, so the host is told from
+    // a listener that lives as long as the stream is open.
+    const close = () => {
+      if (ended) return;
+      ended = true;
+      void callHost({ op: "stream-close", streamId }).catch(() => {});
+    };
+    signal.addEventListener("abort", close, { once: true });
     try {
       while (true) {
         signal.throwIfAborted();
@@ -162,7 +183,8 @@ function createHostCallChannel(
         yield frame.value as JsonValue;
       }
     } finally {
-      if (!ended) void callHost({ op: "stream-close", streamId }).catch(() => {});
+      signal.removeEventListener("abort", close);
+      close();
     }
   }
 
@@ -234,6 +256,9 @@ async function routeModel(
   } catch {
     catalogKey = undefined;
   }
+  // Budget checks during the turn read the served limits from the model.
+  const runtime = managed(modelId);
+  if (runtime && catalogKey) registerReceivedCatalogScopeForModel(runtime, catalogKey);
   return { modelId, managed, catalogKey };
 }
 

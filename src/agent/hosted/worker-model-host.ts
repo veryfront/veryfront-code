@@ -207,6 +207,18 @@ export function createHostAgentModelService(
     admission.finish(status);
   }
 
+  // An operation of an admitted run also ends when that run's admission does.
+  const operationSignal = (
+    requestSignal: AbortSignal,
+    controller: AbortController,
+    admissionId: string | undefined,
+  ): AbortSignal =>
+    AbortSignal.any([
+      requestSignal,
+      controller.signal,
+      ...(admissionId === undefined ? [] : [admissionOf(admissionId).signal]),
+    ]);
+
   async function request(
     call: {
       ref: string;
@@ -225,7 +237,7 @@ export function createHostAgentModelService(
     const controller = new AbortController();
     requests.set(call.ref, controller);
     try {
-      const context = contextOf(AbortSignal.any([requestSignal, controller.signal]));
+      const context = contextOf(operationSignal(requestSignal, controller, call.admissionId));
       return { value: await operation.handle(call.input, context) };
     } finally {
       requests.delete(call.ref);
@@ -246,7 +258,7 @@ export function createHostAgentModelService(
       throw new TypeError("Too many managed model streams for one request");
     }
     const controller = new AbortController();
-    const context = contextOf(AbortSignal.any([requestSignal, controller.signal]));
+    const context = contextOf(operationSignal(requestSignal, controller, call.admissionId));
     const streamId = randomUUID();
     streams.set(streamId, {
       iterator: operation.handle(call.input, context)[Symbol.asyncIterator](),

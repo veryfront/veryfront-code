@@ -494,6 +494,7 @@ import { resolveAdditiveReasoningOutputTokens } from "#veryfront/runtime/model-c
 import {
   currentVeryfrontCloudCatalogScopeKey,
   isVeryfrontCloudCatalogLoadedForScope,
+  readReceivedCatalogScopeForModel,
   readServedVeryfrontCloudCatalogModel,
   readVeryfrontCloudModelFacts,
   type VeryfrontCloudSurfaceId,
@@ -2586,6 +2587,15 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
  * declares them. A model built here names its own catalog; a managed hosted
  * proxy registers no facts, so it reads the catalog its run scope carries.
  */
+/** Catalog scope of a model this process did not build: one it received, else the ambient one. */
+function readUnbuiltModelCatalogScopeKey(languageModel: ModelRuntime) {
+  const received = readReceivedCatalogScopeForModel(languageModel);
+  if (received !== undefined) return received;
+  return languageModel.provider === "veryfront-cloud"
+    ? currentVeryfrontCloudCatalogScopeKey()
+    : undefined;
+}
+
 function readServedModelLimit(
   languageModel: ModelRuntime,
   model: string,
@@ -2593,9 +2603,7 @@ function readServedModelLimit(
   const facts = readVeryfrontCloudModelFacts(languageModel);
   const catalogScopeKey = facts
     ? facts.catalogScopeKey
-    : languageModel.provider === "veryfront-cloud"
-    ? currentVeryfrontCloudCatalogScopeKey()
-    : undefined;
+    : readUnbuiltModelCatalogScopeKey(languageModel);
   if (catalogScopeKey === undefined) return facts?.servedLimit;
   // A settled model keeps the limit it was built with, so a bounded catalog
   // cache evicting its scope cannot turn the budget check off.
@@ -2617,7 +2625,9 @@ function requiresServedModelAdmission(languageModel: ModelRuntime, model: string
   const facts = readVeryfrontCloudModelFacts(languageModel);
   if (!facts && languageModel.provider !== "veryfront-cloud") return false;
   if (readServedModelLimit(languageModel, model) !== undefined) return true;
-  const catalogScopeKey = facts ? facts.catalogScopeKey : currentVeryfrontCloudCatalogScopeKey();
+  const catalogScopeKey = facts
+    ? facts.catalogScopeKey
+    : readUnbuiltModelCatalogScopeKey(languageModel);
   return catalogScopeKey !== undefined && !isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey);
 }
 

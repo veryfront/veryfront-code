@@ -56,6 +56,8 @@ interface Host {
   finalized: ApplicationInferenceFinalizeStatus[];
   /** Authorization headers of the model calls that reached the gateway. */
   gatewayCalls: string[];
+  /** Abort signals of the model calls that reached the gateway. */
+  gatewaySignals: AbortSignal[];
   /** The model the request's own access resolves. */
   ambient: ScriptedModel;
 }
@@ -68,6 +70,10 @@ interface HostOptions {
   /** Runs before the admission scope answers. */
   beforeAdmit?: () => void | Promise<void>;
   scopeSignal?: AbortSignal;
+  /** How long the admission stays valid. */
+  expiresInMs?: number;
+  /** Leave every model call unanswered until its own signal aborts. */
+  holdModelCalls?: true;
 }
 
 const disposers: Array<() => void> = [];
@@ -99,7 +105,10 @@ function gatewayResponse(): Response {
  * the host builds it for a request.
  */
 async function withHost(options: HostOptions, body: (host: Host) => Promise<void>): Promise<void> {
-  const ambient = scriptedModel([{ text: "answer from the ambient model" }], {
+  const ambientTurn = options.holdModelCalls
+    ? { hangUntilAbort: true as const }
+    : { text: "answer from the ambient model" };
+  const ambient = scriptedModel([ambientTurn], {
     provider: "veryfront-cloud",
     modelId: "gpt-test",
     repeatLastTurn: true,
@@ -108,6 +117,7 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
   const admitted: string[] = [];
   const finalized: ApplicationInferenceFinalizeStatus[] = [];
   const gatewayCalls: string[] = [];
+  const gatewaySignals: AbortSignal[] = [];
   const request = new AbortController();
   const calls: HostAgentModelCall[] = [];
   const answers: unknown[] = [];
@@ -130,6 +140,7 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
       admitted,
       finalized,
       gatewayCalls,
+      gatewaySignals,
       ambient,
     });
   };
@@ -141,7 +152,7 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
         return {
           runId: RUN_ID,
           inferenceToken: INFERENCE_TOKEN,
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresAt: new Date(Date.now() + (options.expiresInMs ?? 60_000)).toISOString(),
           finalize: (status) => {
             finalized.push(status);
           },
@@ -160,7 +171,15 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
       return Promise.resolve(Response.json(servedCatalogPayload()));
     }
     gatewayCalls.push(gatewayRequest.headers.get("authorization") ?? "");
-    return Promise.resolve(gatewayResponse());
+    gatewaySignals.push(gatewayRequest.signal);
+    if (!options.holdModelCalls) return Promise.resolve(gatewayResponse());
+    return new Promise<Response>((_resolve, reject) => {
+      gatewayRequest.signal.addEventListener(
+        "abort",
+        () => reject(new DOMException("Aborted", "AbortError")),
+        { once: true },
+      );
+    });
   }) as typeof globalThis.fetch;
   const transport: OutboundFetchTransport = {
     fetch,
@@ -567,6 +586,49 @@ describe("application inference admission for a project worker", () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
         assertEquals(host.finalized, [], "the caller selects the final status");
+      });
+    });
+
+    it("ends the operations of an admitted run when its admission ends, and no others", async () => {
+      await withHost({ expiresInMs: 500, holdModelCalls: true }, async (host) => {
+        await admit(host);
+        const admissionId = admissionIdOf(host);
+        const input = { modelId: ROUTED_MODEL, options: { prompt } };
+        // Sent as raw calls: the worker side stays silent, so only the host
+        // can end these operations.
+        await host.send({ op: "route", model: CONFIGURED_MODEL, admissionId });
+        await host.send({ op: "route", model: CONFIGURED_MODEL });
+        const generate = { op: "request", modelId: ROUTED_MODEL, operation: "model.generate" };
+        const admittedUnary = host.send({ ...generate, ref: "ref-1", input, admissionId });
+        const { streamId } = await host.send({
+          op: "stream-open",
+          modelId: ROUTED_MODEL,
+          input,
+          admissionId,
+        }) as { streamId: string };
+        const admittedStream = host.send({ op: "stream-read", streamId });
+        const ownUnary = host.send({ ...generate, ref: "ref-2", input });
+        const settled = Promise.allSettled([admittedUnary, admittedStream, ownUnary]);
+        await until(
+          () => host.gatewaySignals.length === 2 && host.ambient.callCount === 1,
+          "the three model calls must be in flight",
+        );
+        const ownSignal = host.ambient.calls[0]?.abortSignal;
+        assert(ownSignal, "the request's own call carries a signal");
+        assertEquals(host.gatewaySignals.map((signal) => signal.aborted), [false, false]);
+
+        // The admission expires; the worker side never says a word.
+        await until(() => host.finalized.length > 0, "the admission must expire");
+
+        await until(
+          () => host.gatewaySignals.every((signal) => signal.aborted),
+          "the admitted run's unary call and stream must be aborted",
+        );
+        assertEquals(host.finalized, ["cancelled"], "the expired run is cancelled");
+        assertEquals(ownSignal.aborted, false, "the request's own call keeps running");
+
+        host.request.abort(new Error("request ended"));
+        await settled;
       });
     });
 

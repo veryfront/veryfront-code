@@ -8,11 +8,40 @@ import {
   seedServedCatalogForTests,
   SERVED_DEFAULT_MODEL_ID,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
-import { __resetVeryfrontCloudCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
+import {
+  __resetVeryfrontCloudCatalogForTests,
+  __setVeryfrontCloudCatalogForScopeForTests,
+  veryfrontCloudCatalogScopeKey,
+} from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import type { HostManagedModel } from "../runtime/host-model-resolver.ts";
+import {
+  isVeryfrontCloudCatalogLoadedForScope,
+  readReceivedCatalogScopeForModel,
+  readServedVeryfrontCloudCatalogModel,
+  registerVeryfrontCloudModelFacts,
+} from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
+import { getVeryfrontCloudBootstrap } from "#veryfront/platform/cloud/resolver.ts";
+import {
+  callWorkerHost,
+  installWorkerHostCallSender,
+  runWithWorkerHostCalls,
+  settleWorkerHostCall,
+} from "#veryfront/security/sandbox/worker-host-call.ts";
+import type { WorkerHostCall } from "#veryfront/security/sandbox/worker-types.ts";
+import { createEphemeralAgent } from "../factory.ts";
+import {
+  __resetHostModelProviderForTests,
+  enableHostModelProvider,
+  type HostManagedModel,
+} from "../runtime/host-model-resolver.ts";
+import { scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
 import { revokeModelRuntimeResolver } from "../runtime/model-transport.ts";
-import { createWorkerHostModelProvider, type HostAgentModelCall } from "./worker-model-bridge.ts";
+import {
+  createWorkerHostModelProvider,
+  type HostAgentModelCall,
+  isHostAgentModelControlCall,
+  MAX_HOST_AGENT_MODEL_WORK_CALLS,
+} from "./worker-model-bridge.ts";
 import { createHostAgentModelService } from "./worker-model-host.ts";
 
 const CONFIGURED_MODEL = "openai/synthetic-model";
@@ -420,6 +449,34 @@ describe("host-managed models for a project worker", () => {
       assertEquals(state.signal?.aborted, true, "the host model's signal must abort");
     });
 
+    it("closes the host stream at once when the call is aborted between two reads", async () => {
+      const { model, state } = heldStreamModel([{ type: "text-delta", delta: "one" }]);
+      const host = connect(model);
+      const { proxy } = await routed(host);
+      const caller = new AbortController();
+      const closes = () => host.calls.filter((call) => call.op === "stream-close").length;
+
+      const { stream } = await proxy.doStream({ prompt, abortSignal: caller.signal });
+      const reader = stream.getReader();
+      await reader.read();
+      const reads = host.calls.filter((call) => call.op === "stream-read").length;
+      caller.abort(new Error("caller stopped"));
+
+      // No read is waiting: only the abort itself can tell the host.
+      await until(() => state.cancelled, "the host model's stream must be cancelled");
+      assertEquals(state.signal?.aborted, true, "the host model's signal must abort");
+      assertEquals(
+        host.calls.filter((call) => call.op === "stream-read").length,
+        reads,
+        "no further read was needed to close the stream",
+      );
+      assertEquals(closes(), 1, "the host is told once");
+
+      await reader.cancel().catch(() => {});
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      assertEquals(closes(), 1, "a later cancel does not close the stream again");
+    });
+
     it("ends open streams when the request ends", async () => {
       const { model, state } = heldStreamModel([{ type: "text-delta", delta: "one" }]);
       const host = connect(model);
@@ -525,6 +582,176 @@ describe("host-managed models for a project worker", () => {
 
       await host.send({ op: "stream-close", streamId });
       await assertRejects(() => waiting, Error, undefined, "the read in flight ends on close");
+    });
+  });
+
+  describe("served model limits", () => {
+    const LIMITED_MODEL = "openai/limited-model";
+    const ROUTED_LIMITED_MODEL = "veryfront-cloud/openai/limited-model";
+    const SERVED_LIMIT = { context: 60_000, output: 1_234 };
+
+    /**
+     * A host whose served catalog declares limits for one model, loaded only
+     * for the request's own credentials, as a catalog fetched by the host is.
+     */
+    function connectLimitedHost() {
+      __resetVeryfrontCloudCatalogForTests();
+      const scope = runWithVeryfrontCloudContext(CLOUD_CONTEXT, () => {
+        const { apiBaseUrl, apiToken, projectSlug } = getVeryfrontCloudBootstrap();
+        assert(apiToken && projectSlug, "the request holds Veryfront Cloud access");
+        return { apiBaseUrl, apiToken, projectSlug };
+      });
+      __setVeryfrontCloudCatalogForScopeForTests(scope, {
+        models: [{
+          id: "limited-model",
+          modelId: LIMITED_MODEL,
+          provider: "openai",
+          surface: "openai",
+          aliases: [],
+          capabilities: { limit: SERVED_LIMIT },
+        }],
+      });
+      const model = scriptedModel([{ text: "Synthetic answer" }], {
+        provider: "veryfront-cloud",
+        modelId: "limited-model",
+        repeatLastTurn: true,
+      });
+      // A model the host builds names the catalog it was built from.
+      registerVeryfrontCloudModelFacts(
+        model,
+        () => ({ catalogScopeKey: veryfrontCloudCatalogScopeKey(scope) }) as never,
+      );
+      return { host: connect(model), model };
+    }
+
+    it("names the received catalog on the routed model, under the ID the host routed", async () => {
+      const { host } = connectLimitedHost();
+
+      const { proxy, modelId } = await routed(host, { model: LIMITED_MODEL });
+
+      const key = readReceivedCatalogScopeForModel(proxy);
+      assert(key, "the routed model must name its received catalog");
+      assertEquals(modelId, ROUTED_LIMITED_MODEL, "the host routes the configured model");
+      assertEquals(isVeryfrontCloudCatalogLoadedForScope(key), true, "the catalog is loaded");
+      assertEquals(
+        readServedVeryfrontCloudCatalogModel(key, modelId)?.limit,
+        SERVED_LIMIT,
+        "the routed model ID finds the served row and its limits",
+      );
+      assertEquals(key.includes(PLATFORM_TOKEN), false, "the key carries no credential");
+    });
+
+    it("applies the served output limit to a turn that runs on the worker side", async () => {
+      const { host, model } = connectLimitedHost();
+      enableHostModelProvider(host.provider);
+      disposers.push(__resetHostModelProviderForTests);
+      const routeAgent = createEphemeralAgent({
+        id: "limited-agent",
+        system: "Answer briefly.",
+        model: LIMITED_MODEL,
+        skills: false,
+      });
+
+      const response = await routeAgent.generate({ input: "hello" });
+
+      assertEquals(response.text, "Synthetic answer", "the host model answers");
+      assertEquals(
+        model.calls.map((call) => call.maxOutputTokens),
+        [SERVED_LIMIT.output],
+        "the turn asks for no more output than the served limit",
+      );
+    });
+
+    it("rejects a history the served context limit cannot hold, without calling the host model", async () => {
+      const { host, model } = connectLimitedHost();
+      enableHostModelProvider(host.provider);
+      disposers.push(__resetHostModelProviderForTests);
+      const routeAgent = createEphemeralAgent({
+        id: "limited-agent",
+        system: "Answer briefly.",
+        model: LIMITED_MODEL,
+        skills: false,
+      });
+
+      const error = await assertRejects(
+        () => routeAgent.generate({ input: "word ".repeat(80_000) }),
+        Error,
+        "exceeds the served context window 60000",
+        "the turn is refused on the worker side, as on the host",
+      ) as Error & { slug?: string };
+
+      assertEquals(error.slug, "agent-context-window-exceeded", "the served limit refuses it");
+      assertEquals(model.callCount, 0, "the host model must not be called");
+    });
+  });
+
+  describe("host call budget", () => {
+    /** Send model calls the way the worker script does, and record what was sent. */
+    function workerHostCalls() {
+      const sent: WorkerHostCall[] = [];
+      installWorkerHostCallSender((message) => {
+        sent.push(message);
+      });
+      disposers.push(() => installWorkerHostCallSender(() => {}));
+      const callHost = (call: HostAgentModelCall) =>
+        callWorkerHost(
+          "agent-model",
+          call,
+          isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
+        );
+      return { sent, callHost };
+    }
+
+    it("refuses model work beyond its share and still sends the calls that end work", async () => {
+      const { sent, callHost } = workerHostCalls();
+      const work: Promise<unknown>[] = [];
+      let refused: Promise<unknown> | undefined;
+      const control: Promise<unknown>[] = [];
+
+      runWithWorkerHostCalls("request-1", () => {
+        for (let index = 0; index < MAX_HOST_AGENT_MODEL_WORK_CALLS; index++) {
+          work.push(callHost({ op: "stream-read", streamId: `stream-${index}` }));
+        }
+        refused = callHost({ op: "stream-read", streamId: "one-too-many" });
+        control.push(
+          callHost({ op: "cancel", ref: "ref-1" }),
+          callHost({ op: "stream-close", streamId: "stream-0" }),
+          callHost({ op: "finish", admissionId: "admission-1", status: "cancelled" }),
+        );
+      });
+
+      assertEquals(MAX_HOST_AGENT_MODEL_WORK_CALLS, 12, "model work may hold 12 calls");
+      assertEquals(
+        sent.map((message) => (message.payload as HostAgentModelCall).op),
+        [
+          ...Array<string>(MAX_HOST_AGENT_MODEL_WORK_CALLS).fill("stream-read"),
+          "cancel",
+          "stream-close",
+          "finish",
+        ],
+        "the refused work call is not sent; the calls that end work are",
+      );
+      await assertRejects(() => refused!, Error, "Too many concurrent host service calls");
+      for (const message of sent) settleWorkerHostCall(message.callId, true, null);
+      await Promise.all([...work, ...control]);
+    });
+
+    it("counts only the calls that end work as control calls", () => {
+      const calls: Record<HostAgentModelCall["op"], HostAgentModelCall> = {
+        route: { op: "route" },
+        admit: { op: "admit", agentId: "agent" },
+        request: { op: "request", ref: "r", modelId: "m", operation: "model.generate", input: {} },
+        "stream-open": { op: "stream-open", modelId: "m", input: {} },
+        "stream-read": { op: "stream-read", streamId: "s" },
+        cancel: { op: "cancel", ref: "r" },
+        "stream-close": { op: "stream-close", streamId: "s" },
+        finish: { op: "finish", admissionId: "a", status: "completed" },
+      };
+
+      assertEquals(
+        Object.values(calls).filter(isHostAgentModelControlCall).map((call) => call.op),
+        ["cancel", "stream-close", "finish"],
+      );
     });
   });
 

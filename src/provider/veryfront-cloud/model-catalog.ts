@@ -673,6 +673,26 @@ export function registerVeryfrontCloudModelFacts(
   builtModelFacts.set(model, read);
 }
 
+const receivedCatalogScopes = createPrivateWeakStore<ModelRuntime, VeryfrontCloudCatalogScopeKey>();
+
+/**
+ * @internal Name the received catalog a model built elsewhere reads its served
+ * limits from. The model holds no facts of its own in this process.
+ */
+export function registerReceivedCatalogScopeForModel(
+  model: ModelRuntime,
+  catalogScopeKey: VeryfrontCloudCatalogScopeKey,
+): void {
+  receivedCatalogScopes.set(model, catalogScopeKey);
+}
+
+/** @internal The received catalog registered for `model`, if any. */
+export function readReceivedCatalogScopeForModel(
+  model: ModelRuntime,
+): VeryfrontCloudCatalogScopeKey | undefined {
+  return receivedCatalogScopes.get(model);
+}
+
 /** @internal Preserve trusted facts when this package wraps a known model object. */
 export function forwardVeryfrontCloudModelFacts(
   source: ModelRuntime,

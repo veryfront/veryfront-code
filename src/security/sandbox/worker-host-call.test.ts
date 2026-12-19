@@ -99,7 +99,86 @@ async function hostResultOf(
   return (response as unknown as { response: { hostResult: unknown } }).response.hostResult;
 }
 
+/**
+ * A worker that makes as many host calls at once as one request may have in
+ * flight, and answers with how many of them the host accepted.
+ */
+const FULL_BUDGET_WORKER = `
+  // @ts-nocheck
+  const accepted = new Map();
+  self.onmessage = (event) => {
+    const message = event.data;
+    if (message.type === "ping") {
+      self.postMessage({ type: "pong", id: message.id });
+      return;
+    }
+    if (message.type === "host-call-result") {
+      const state = accepted.get(message.id);
+      state.settled++;
+      if (message.ok) state.ok++;
+      if (state.settled === state.sent) {
+        self.postMessage({ type: "result", id: message.id, response: { hostResult: state.ok } });
+      }
+      return;
+    }
+    const sent = Number(message.method);
+    accepted.set(message.id, { sent, settled: 0, ok: 0 });
+    for (let index = 0; index < sent; index++) {
+      self.postMessage({
+        type: "host-call",
+        id: message.id,
+        callId: "call-" + index,
+        service: "hold",
+        payload: index,
+      });
+    }
+  };
+`;
+
 describe("host service calls from a project worker", () => {
+  workerIt("accepts every call of a request that uses its whole budget at once", async () => {
+    const worker = new ProjectWorker({
+      projectId: "host-call-budget-test",
+      permissions: {
+        read: false,
+        write: false,
+        net: false,
+        env: false,
+        run: false,
+        ffi: false,
+        sys: false,
+        import: false,
+      },
+      requestTimeoutMs: 5_000,
+      allowInternalEgress: false,
+      workerScriptUrl: `data:application/typescript,${encodeURIComponent(FULL_BUDGET_WORKER)}`,
+    });
+    worker.start();
+    try {
+      // Every call is held until the whole budget is in flight on the host.
+      const inFlight: Array<() => void> = [];
+      const accepted = await hostResultOf(
+        worker,
+        "full-budget",
+        String(MAX_WORKER_HOST_CALLS_PER_REQUEST),
+        {
+          hold: () =>
+            new Promise<null>((resolve) => {
+              inFlight.push(() => resolve(null));
+              if (inFlight.length === MAX_WORKER_HOST_CALLS_PER_REQUEST) {
+                for (const release of inFlight) release();
+              }
+            }),
+        },
+      );
+
+      assertEquals(inFlight.length, MAX_WORKER_HOST_CALLS_PER_REQUEST);
+      assertEquals(accepted, MAX_WORKER_HOST_CALLS_PER_REQUEST);
+    } finally {
+      worker.terminate();
+    }
+  });
+
   workerIt("runs the request's own service and returns its value", async () => {
     const worker = createHostCallWorker();
     worker.start();
@@ -244,6 +323,42 @@ describe("worker-side host calls", () => {
     for (const call of calls) {
       await assertRejects(() => call, Error, "Request finished before the host service call");
     }
+  });
+
+  bddIt("lets a caller keep part of the request's budget free for other calls", async () => {
+    const sent = captureCalls();
+    const reserved = 4;
+    const share = MAX_WORKER_HOST_CALLS_PER_REQUEST - reserved;
+    const calls: Promise<unknown>[] = [];
+    const refused: Promise<unknown>[] = [];
+    runWithWorkerHostCalls("request-5", () => {
+      for (let index = 0; index < share; index++) {
+        calls.push(callWorkerHost("echo", index, share));
+      }
+      refused.push(callWorkerHost("echo", "beyond the share", share));
+      for (let index = 0; index < reserved; index++) {
+        calls.push(callWorkerHost("echo", `reserved-${index}`));
+      }
+      refused.push(callWorkerHost("echo", "beyond the request's budget"));
+      // A larger limit never raises the request's own.
+      refused.push(callWorkerHost("echo", "raised", MAX_WORKER_HOST_CALLS_PER_REQUEST + 1));
+    });
+
+    assertEquals(sent.length, MAX_WORKER_HOST_CALLS_PER_REQUEST);
+    assertEquals(sent.some((message) => message.payload === "beyond the share"), false);
+    for (const call of refused) {
+      await assertRejects(() => call, Error, "Too many concurrent host service calls");
+    }
+
+    // A settled call frees its place for a call within the share.
+    settleWorkerHostCall(sent[0]!.callId, true, null);
+    settleWorkerHostCall(sent[1]!.callId, true, null);
+    await Promise.all(calls.slice(0, 2));
+    runWithWorkerHostCalls("request-5", () => {
+      calls.push(callWorkerHost("echo", "another request scope", share));
+    });
+    abandonWorkerHostCalls("request-5");
+    await Promise.allSettled(calls);
   });
 
   bddIt("rejects a payload that cannot be sent", async () => {

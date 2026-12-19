@@ -117,6 +117,9 @@ import {
   createWorkerHostApplicationInferenceAdmitter,
   createWorkerHostModelProvider,
   HOST_AGENT_MODEL_SERVICE,
+  type HostAgentModelCall,
+  isHostAgentModelControlCall,
+  MAX_HOST_AGENT_MODEL_WORK_CALLS,
 } from "#veryfront/agent/hosted/worker-model-bridge.ts";
 import {
   applyWorkerSkillCatalog,
@@ -4388,13 +4391,15 @@ function handleWorkerBootstrapMessage(
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
   // An agent that runs here has its model routed and called by the host.
-  enableHostModelProvider(
-    createWorkerHostModelProvider((call) => callWorkerHost(HOST_AGENT_MODEL_SERVICE, call)),
-  );
+  const callHostAgentModel = (call: HostAgentModelCall) =>
+    callWorkerHost(
+      HOST_AGENT_MODEL_SERVICE,
+      call,
+      isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
+    );
+  enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
   enableHostApplicationInferenceAdmission(
-    createWorkerHostApplicationInferenceAdmitter((call) =>
-      callWorkerHost(HOST_AGENT_MODEL_SERVICE, call)
-    ),
+    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel),
   );
   egressInitialized = true;
 }

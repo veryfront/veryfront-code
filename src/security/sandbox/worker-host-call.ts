@@ -53,8 +53,16 @@ export function runWithWorkerHostCalls<T>(requestId: string, fn: () => T): T {
   return requestScope.run({ requestId, active: 0 }, fn);
 }
 
-/** Ask the host to run `service` for the request this code is running in. */
-export function callWorkerHost(service: string, payload: unknown): Promise<unknown> {
+/**
+ * Ask the host to run `service` for the request this code is running in.
+ * `maxActive` lowers the in-flight limit for this call, so a caller can keep
+ * part of the request's budget free for the calls that end its work.
+ */
+export function callWorkerHost(
+  service: string,
+  payload: unknown,
+  maxActive: number = MAX_WORKER_HOST_CALLS_PER_REQUEST,
+): Promise<unknown> {
   return new NativePromise<unknown>((resolve, reject) => {
     const scope = requestScope.getStore();
     const send = sendHostCall;
@@ -62,7 +70,7 @@ export function callWorkerHost(service: string, payload: unknown): Promise<unkno
       reject(new NativeError("Host services are only available while a request runs"));
       return;
     }
-    if (scope.active >= MAX_WORKER_HOST_CALLS_PER_REQUEST) {
+    if (scope.active >= Math.min(maxActive, MAX_WORKER_HOST_CALLS_PER_REQUEST)) {
       reject(new NativeError("Too many concurrent host service calls for one request"));
       return;
     }
