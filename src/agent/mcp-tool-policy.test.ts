@@ -3,7 +3,6 @@ import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import type { AgentMcpToolPolicy } from "./types.ts";
-import { role, type ToolApprovalDecision, type ToolApprovalRequest } from "#veryfront/tool";
 import { withPlatformMcpPolicyAliases } from "./platform-mcp-tool-source.ts";
 import {
   createMcpToolPolicyGate,
@@ -11,11 +10,14 @@ import {
   wrapHostToolSetWithMcpPolicy,
   wrapRemoteToolSourceWithMcpPolicy,
 } from "./mcp-tool-policy.ts";
-import type {
-  HostToolSet,
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
+import {
+  type HostToolSet,
+  type RemoteToolSource,
+  role,
+  type ToolApprovalDecision,
+  type ToolApprovalRequest,
+  type ToolDefinition,
+  type ToolExecutionContext,
 } from "#veryfront/tool";
 
 const emptyParameters = { type: "object" as const, properties: {} };
@@ -501,7 +503,7 @@ describe("agent/mcp-tool-policy approval", () => {
     const tools = await wrapped.listTools();
     assertEquals(tools.map((tool) => tool.name), ["search_contacts", "delete_contact"]);
     assertEquals(tools[0], remoteTool("search_contacts"));
-    const branches = (tools[1]?.outputSchema as { anyOf?: unknown[] }).anyOf;
+    const branches = (tools[1]?.outputSchema as { anyOf?: unknown[] } | undefined)?.anyOf;
     assertEquals(branches?.length, 2);
     assertEquals(branches?.[0], { type: "object", properties: { deleted: { type: "boolean" } } });
   });

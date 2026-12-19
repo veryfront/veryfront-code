@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { CONFIG_INVALID, CONFIG_PARSE_ERROR, CONFIG_VALIDATION_FAILED } from "#veryfront/errors";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { agent } from "../factory.ts";
-import type { Agent } from "../types.ts";
+import type { Agent, AgentVeryfrontMcpServerConfig } from "../types.ts";
 import type { ProjectAgentRuntimeDiscovery } from "#veryfront/agent/project/agent-runtime.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "../runtime/agent-markdown-adapter.ts";
 import { createExecutorDiscovery, type ExecutorDiscoveryBackend } from "./executor-discovery.ts";
@@ -112,7 +112,7 @@ describe("executor discovery operations", () => {
   });
 
   it("accepts MCP tool approval settings at the strict executor definition boundary", () => {
-    const mcpServers = [
+    const mcpServers: AgentVeryfrontMcpServerConfig[] = [
       {
         kind: "veryfront-api",
         toolPolicy: {
