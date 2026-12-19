@@ -131,6 +131,7 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
           ]),
         ).max(100).optional(),
         stepUpSeconds: v.number().int().positive().optional(),
+        quorum: v.number().int().min(1).max(10).optional(),
         expiresInSeconds: v.number().int().positive().optional(),
       }).strict(),
     ).min(1).max(50).optional(),

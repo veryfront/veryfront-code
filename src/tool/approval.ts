@@ -41,6 +41,12 @@ export interface ToolApprovalPolicy {
   approvers?: readonly ApproverTarget[];
   /** Require a checker who signed in within this many seconds. */
   stepUpSeconds?: number;
+  /**
+   * How many different approvers must approve before the call runs, from 1 to 10; default 1. A single
+   * denial refuses the call at once. Needs `approvers`, and at least this many of them must be able to
+   * approve, or the call is refused when it asks.
+   */
+  quorum?: number;
   /** How long the call waits for a decision. The platform default is 30 minutes. */
   expiresInSeconds?: number;
   /**
@@ -390,7 +396,7 @@ export function snapshotToolApprovalPolicy(
     const key = keys[index];
     if (
       key !== "stepUpSeconds" && key !== "expiresInSeconds" && key !== "summary" &&
-      key !== "approvers"
+      key !== "approvers" && key !== "quorum"
     ) {
       throw INVALID_ARGUMENT.create({
         detail: `Tool "${toolId}" approval has unknown key "${key}"`,
@@ -412,12 +418,38 @@ export function snapshotToolApprovalPolicy(
   const expiresInSeconds = seconds("expiresInSeconds", MAX_EXPIRY_SECONDS);
   const summary = snapshotToolApprovalSummary(record.summary, toolId, inputSchemaJson);
   const approvers = snapshotApprovers(record.approvers, toolId);
+  const quorum = snapshotQuorum(record.quorum, approvers, toolId);
   return objectFreeze({
     ...(approvers === undefined ? {} : { approvers }),
+    ...(quorum === undefined ? {} : { quorum }),
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
     ...(summary === undefined ? {} : { summary }),
   });
+}
+
+/** The most different approvers a call may require (`quorum`). */
+const MAX_QUORUM = 10;
+
+/** A quorum above 1, stored; 1 is the default and left out. It counts the approvers the code names. */
+function snapshotQuorum(
+  value: unknown,
+  approvers: readonly ApproverTarget[] | undefined,
+  toolId: string,
+): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !isInteger(value) || value < 1 || value > MAX_QUORUM) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Tool "${toolId}" approval.quorum must be a whole number from 1 to ${MAX_QUORUM}`,
+    });
+  }
+  if (value === 1) return undefined;
+  if (approvers === undefined) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Tool "${toolId}" approval.quorum needs approvers: name who may approve`,
+    });
+  }
+  return value;
 }
 
 /** The policy a tool built with an approval function exposes: gated, its approvers chosen per call. */
@@ -619,6 +651,8 @@ type ToolCallReceiver = { readonly id?: unknown };
 interface GrantedToolCall {
   toolName: string;
   stepUpSeconds: number | undefined;
+  /** How many different approvers approved it; 1 unless the grant's policy asked for more. */
+  quorum: number;
   /** The approvers the grant was asked of, by key; undefined when the tool named none. */
   approvers: readonly string[] | undefined;
   input: string;
@@ -637,6 +671,7 @@ const grantedToolCalls = createPrivateWeakStore<ToolCallReceiver, GrantedToolCal
  */
 function grantCovers(granted: GrantedToolCall, policy: ToolApprovalPolicy): boolean {
   return stepUpCovers(granted.stepUpSeconds, policy) &&
+    granted.quorum >= (policy.quorum ?? 1) &&
     approversCover(granted.approvers, policy.approvers);
 }
 
@@ -675,6 +710,12 @@ function approverKeys(approvers: readonly ApproverTarget[]): string[] {
   return keys;
 }
 
+function maxDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return a > b ? a : b;
+}
+
 function minDefined(a: number | undefined, b: number | undefined): number | undefined {
   if (a === undefined) return b;
   if (b === undefined) return a;
@@ -693,10 +734,12 @@ export function combineToolApprovalPolicies(
 ): ToolApprovalPolicy {
   const stepUpSeconds = minDefined(outer.stepUpSeconds, inner.stepUpSeconds);
   const expiresInSeconds = minDefined(outer.expiresInSeconds, inner.expiresInSeconds);
+  const quorum = maxDefined(outer.quorum, inner.quorum);
   const summary = outer.summary ?? inner.summary;
   const approvers = intersectApprovers(outer.approvers, inner.approvers);
   return objectFreeze({
     ...(approvers === undefined ? {} : { approvers }),
+    ...(quorum === undefined ? {} : { quorum }),
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
     ...(summary === undefined ? {} : { summary }),
@@ -717,6 +760,7 @@ export function grantToolCallApproval(
   grantedToolCalls.set(receiver, {
     toolName,
     stepUpSeconds: policy.stepUpSeconds,
+    quorum: policy.quorum ?? 1,
     approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
     input: privateJsonStringify(input)!,
   });
@@ -737,6 +781,7 @@ export function coverToolApprovalGate(
   let granted: GrantedToolCall | undefined = {
     toolName,
     stepUpSeconds: policy.stepUpSeconds,
+    quorum: policy.quorum ?? 1,
     approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
     input: privateJsonStringify(input)!,
   };

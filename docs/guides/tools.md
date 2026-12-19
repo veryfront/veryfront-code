@@ -431,7 +431,17 @@ export default tool({
 - When nobody named may approve (for example nobody holds the role), the platform opens no request and the model gets a refusal with the reason.
 - Only the platform's approval channel enforces the named approvers. A host that supplies its own `requestToolApproval` gets them in `request.policy.approvers` and must check them itself.
 
-When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
+#### Require several approvers
+
+Set `quorum` to require that many different named approvers, from 2 to 10, before the call runs. A single denial refuses the call at once, whatever was approved before. Each person approves at most once, and someone who leaves the account no longer counts.
+
+```ts
+approval: { approvers: [role("admin")], quorum: 2 }
+```
+
+`quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.
+
+When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
 
 ### Decide per call
 
@@ -461,7 +471,7 @@ export default tool({
 `toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host
 tools, and MCP and other remote tools, including tools that ask for no approval themselves. Each rule matches
 calls by tool name, where `*` matches any run of characters, or by `destructive: true`, and can name approvers,
-`stepUpSeconds` and `expiresInSeconds`:
+`stepUpSeconds`, `quorum` and `expiresInSeconds`:
 
 ```ts
 import { agent } from "veryfront/agent";

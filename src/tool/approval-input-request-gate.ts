@@ -42,6 +42,8 @@ interface ResponderRules {
   required_capability?: string;
   step_up_seconds?: number;
   approvers?: WireApprover[];
+  /** How many different approvers must approve; sent only above 1. */
+  quorum?: number;
 }
 
 /**
@@ -444,6 +446,10 @@ export function createInputRequestApprovalGate(
         ? { approvers: wireApprovers(approvers) }
         : { required_capability: "project.approvals.decide" }),
       ...(request.policy.stepUpSeconds ? { step_up_seconds: request.policy.stepUpSeconds } : {}),
+      // Several approvers must approve; the API settles the request once they have, or on any denial.
+      ...(approvers && request.policy.quorum && request.policy.quorum > 1
+        ? { quorum: request.policy.quorum }
+        : {}),
     };
     // Keyed by tool name as well: a host that runs a second tool under the same call id (a create
     // falling back to an update, say) asks for that tool's own approval. The canonical arguments are
@@ -735,7 +741,8 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
-    (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null);
+    (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null) &&
+    (stored?.quorum ?? 1) === (wanted.quorum ?? 1);
 }
 
 /**

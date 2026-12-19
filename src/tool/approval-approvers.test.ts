@@ -315,3 +315,83 @@ describe("createInputRequestApprovalGate with named approvers", () => {
     }
   }
 });
+
+describe("quorum", () => {
+  it("keeps a quorum above 1 and drops the default", () => {
+    assertEquals(
+      snapshotToolApprovalPolicy({ approvers: [role("admin")], quorum: 2 }, "t")!.quorum,
+      2,
+    );
+    assertEquals(
+      snapshotToolApprovalPolicy({ approvers: [role("admin")], quorum: 1 }, "t")!.quorum,
+      undefined,
+    );
+  });
+
+  it("refuses a quorum without approvers or out of range", () => {
+    assertThrows(() => snapshotToolApprovalPolicy({ quorum: 2 }, "t"), Error, "needs approvers");
+    for (const quorum of [0, 11, 1.5, "2"]) {
+      assertThrows(
+        () => snapshotToolApprovalPolicy({ approvers: [role("admin")], quorum }, "t"),
+        Error,
+        "1 to 10",
+      );
+    }
+  });
+
+  it("combines to the larger quorum", () => {
+    const combined = combineToolApprovalPolicies(
+      { approvers: [role("admin")], quorum: 2 },
+      { approvers: [role("admin")], quorum: 3 },
+    );
+    assertEquals(combined.quorum, 3);
+    assertEquals(combineToolApprovalPolicies({}, { approvers: [role("admin")] }).quorum, undefined);
+  });
+
+  it("posts the quorum with the approvers and recovers only a request asked under it", async () => {
+    const { gate, sent } = recordingGate([
+      { body: { input_request_id: "ir-1", status: "expired" } },
+    ]);
+    await gate({
+      toolName: "transfer",
+      toolCallId: "call-1",
+      input: {},
+      policy: { approvers: [role("admin")], quorum: 2 },
+    });
+    assertEquals(sent[0]!.body!.responder_rules, {
+      exclude_run_starters: true,
+      approvers: [{ type: "role", role: "admin" }],
+      quorum: 2,
+    });
+
+    const stored = {
+      input_request_id: "ir-1",
+      tool_call_id: "call-1",
+      tool_call: { name: "transfer", arguments: {} },
+      responder_rules: {
+        exclude_run_starters: true,
+        approvers: [{ type: "role", role: "admin" }],
+        approvers_from: "code",
+      },
+      ...ASKED_WINDOW,
+      status: "submitted",
+      response: { values: { decision: "approve" } },
+    };
+    const { gate: again } = recordingGate([
+      { body: { detail: "conflict" }, status: 409 },
+      { body: { data: [stored] } },
+    ]);
+    // A request one approver could settle never stands in for one that needs two.
+    await again({
+      toolName: "transfer",
+      toolCallId: "call-1",
+      input: {},
+      policy: { approvers: [role("admin")], quorum: 2 },
+    }).then(
+      () => {
+        throw new Error("expected the single-approver request not to count");
+      },
+      (error: Error) => assertEquals(error.message.includes("HTTP 409"), true),
+    );
+  });
+});

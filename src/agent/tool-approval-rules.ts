@@ -30,6 +30,8 @@ export interface AgentToolApprovalRule {
   approvers?: readonly ApproverTarget[];
   /** Require a checker who signed in within this many seconds. */
   stepUpSeconds?: number;
+  /** How many different approvers must approve a matching call; needs `approvers`. */
+  quorum?: number;
   /** How long a matching call waits for a decision. */
   expiresInSeconds?: number;
 }
@@ -95,7 +97,10 @@ function snapshotRule(
   for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
     const key = keys[keyIndex]!;
     if (key === "tools" || key === "destructive") continue;
-    if (key !== "approvers" && key !== "stepUpSeconds" && key !== "expiresInSeconds") {
+    if (
+      key !== "approvers" && key !== "stepUpSeconds" && key !== "expiresInSeconds" &&
+      key !== "quorum"
+    ) {
       invalid(agentId, `${at} has unknown key "${key}"`);
     }
     policy[key] = record[key];
@@ -211,6 +216,7 @@ export interface DescribedAgentToolApprovalRule {
   destructive?: true;
   approvers?: ApproverTarget[];
   stepUpSeconds?: number;
+  quorum?: number;
   expiresInSeconds?: number;
 }
 
@@ -231,6 +237,7 @@ export function describeAgentToolApprovalRules(
         ? {}
         : { approvers: [...policy.approvers].map((target) => ({ ...target })) }),
       ...(policy.stepUpSeconds === undefined ? {} : { stepUpSeconds: policy.stepUpSeconds }),
+      ...(policy.quorum === undefined ? {} : { quorum: policy.quorum }),
       ...(policy.expiresInSeconds === undefined
         ? {}
         : { expiresInSeconds: policy.expiresInSeconds }),
