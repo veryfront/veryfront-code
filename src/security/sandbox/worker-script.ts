@@ -111,6 +111,11 @@ import {
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
+import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
+import {
+  createWorkerHostModelProvider,
+  HOST_AGENT_MODEL_SERVICE,
+} from "#veryfront/agent/hosted/worker-model-bridge.ts";
 import {
   applyWorkerSkillCatalog,
   WORKER_SKILL_CATALOG_MAX_ENTRIES,
@@ -4380,6 +4385,10 @@ function handleWorkerBootstrapMessage(
   // The local RAG store writes files; the host runs it for this worker.
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
+  // An agent that runs here has its model routed and called by the host.
+  enableHostModelProvider(
+    createWorkerHostModelProvider((call) => callWorkerHost(HOST_AGENT_MODEL_SERVICE, call)),
+  );
   egressInitialized = true;
 }
 

@@ -444,6 +444,7 @@ import {
   revokeModelRuntimeResolver,
 } from "./model-transport.ts";
 import { createProjectRunInferenceModelResolver } from "./project-run-inference-credential.ts";
+import { resolveHostManagedModel } from "./host-model-resolver.ts";
 import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from "./trace-usage.ts";
 import {
   pickDefinedUsageFields,
@@ -4068,9 +4069,14 @@ export class AgentRuntime {
     const projectRunResolver = resolverState.status === "absent"
       ? createProjectRunInferenceModelResolver()
       : undefined;
+    // Inside a project worker the host routes the model and makes its calls.
+    // The resolver it returns is drawn per call and revoked like the others.
+    const hostModel = resolverState.status === "absent" && !projectRunResolver
+      ? await resolveHostManagedModel(this.config, modelOverride)
+      : undefined;
     const resolveModelRuntime = resolverState.status === "available"
       ? resolverState.resolver
-      : projectRunResolver;
+      : projectRunResolver ?? hostModel?.resolver;
     if (resolverState.status === "available") {
       this.#modelResolverState = { status: "consumed" };
     }
@@ -4080,7 +4086,7 @@ export class AgentRuntime {
           agentId: this.id,
           config: this.config,
           context,
-          modelOverride,
+          modelOverride: hostModel?.modelId ?? modelOverride,
           mode,
           resolveModelRuntime,
           modelCallThinking: this.#modelCallThinking,

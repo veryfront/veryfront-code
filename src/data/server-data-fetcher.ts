@@ -9,6 +9,7 @@ import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-
 import { getWorkerPool, isDataIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runInRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
+import { withHostAgentModelService } from "#veryfront/agent/hosted/worker-model-host.ts";
 import {
   type DataFunctionKind,
   type DataFunctionSelection,
@@ -423,7 +424,9 @@ export class ServerDataFetcher {
         {
           signal,
           projectKey: options.workerScope === "" ? undefined : options.workerScope,
-          hostServices: createProjectHostServices(projectDir, options.isLocalProject),
+          hostServices: withHostAgentModelService(
+            createProjectHostServices(projectDir, options.isLocalProject),
+          ),
         },
       );
 

@@ -47,6 +47,7 @@ import {
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
+import { withHostAgentModelService } from "#veryfront/agent/hosted/worker-model-host.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import {
   snapshotWorkerSkillCatalog,
@@ -1232,7 +1233,12 @@ function executeAppRouteIsolated(
             ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
             applicationIdentity: workerApplicationIdentity,
           },
-          { projectKey, hostServices: createProjectHostServices(projectDir, isLocalProject) },
+          {
+            projectKey,
+            hostServices: withHostAgentModelService(
+              createProjectHostServices(projectDir, isLocalProject),
+            ),
+          },
         );
 
         if (
@@ -1326,7 +1332,12 @@ function executePagesRouteIsolated(
             ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
             applicationIdentity: workerApplicationIdentity,
           },
-          { projectKey, hostServices: createProjectHostServices(projectDir, isLocalProject) },
+          {
+            projectKey,
+            hostServices: withHostAgentModelService(
+              createProjectHostServices(projectDir, isLocalProject),
+            ),
+          },
         );
 
         if (
