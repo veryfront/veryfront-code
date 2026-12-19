@@ -111,6 +111,50 @@ describe("executor discovery operations", () => {
     assertEquals(definition.mcpServers, [{ kind: "veryfront-studio", required: false }]);
   });
 
+  it("accepts MCP tool approval settings at the strict executor definition boundary", () => {
+    const mcpServers = [
+      {
+        kind: "veryfront-api",
+        toolPolicy: {
+          deny: ["promote"],
+          approval: { tools: ["delete_file"] },
+          approvalPolicy: { approvers: [{ kind: "list", name: "release-managers" }] },
+        },
+      },
+      { kind: "veryfront-studio", toolPolicy: { approval: "always" } },
+      { kind: "veryfront-studio", id: "studio-b", toolPolicy: { approval: "never" } },
+    ];
+    const definition = parseDiscoveryData(getExecutorAgentDefinitionSchema(), {
+      id: "approval-agent",
+      name: "Approval agent",
+      description: "Use available tools",
+      instructions: "Use available tools",
+      mcpServers,
+    }, true);
+    assertEquals(definition.mcpServers, mcpServers);
+  });
+
+  it("rejects invalid MCP tool approval settings at the strict executor definition boundary", () => {
+    for (
+      const toolPolicy of [
+        { approval: "sometimes" },
+        { approval: { tools: ["a"], extra: true } },
+        { approval: "always", approvalPolicy: { summary: "x" } },
+        { approval: "always", approvalPolicy: { expiresInSeconds: 8 * 86_400 } },
+      ]
+    ) {
+      assertThrows(() =>
+        parseDiscoveryData(getExecutorAgentDefinitionSchema(), {
+          id: "approval-agent",
+          name: "Approval agent",
+          description: "Use available tools",
+          instructions: "Use available tools",
+          mcpServers: [{ kind: "veryfront-api", toolPolicy }],
+        }, true)
+      );
+    }
+  });
+
   it("rejects required on API MCP at the strict executor definition boundary", () => {
     assertThrows(
       () =>

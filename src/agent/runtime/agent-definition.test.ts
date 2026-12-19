@@ -352,6 +352,70 @@ Read project evidence.
   }]);
 });
 
+it("parseRuntimeAgentMarkdownDefinition parses MCP tool approval settings", () => {
+  const result = parseRuntimeAgentMarkdownDefinition({
+    id: "project-editor",
+    content: `---
+name: Project editor
+mcp-servers:
+  - kind: veryfront-api
+    toolPolicy:
+      approval:
+        tools: [delete_file]
+      approvalPolicy:
+        approvers:
+          - kind: role
+            role: admin
+        stepUpSeconds: 300
+        expiresInSeconds: 3600
+  - kind: veryfront-studio
+    toolPolicy:
+      approval: always
+---
+Edit project files.
+`,
+  });
+
+  assertEquals(result.mcpServers, [{
+    kind: "veryfront-api",
+    toolPolicy: {
+      approval: { tools: ["delete_file"] },
+      approvalPolicy: {
+        approvers: [{ kind: "role", role: "admin" }],
+        stepUpSeconds: 300,
+        expiresInSeconds: 3600,
+      },
+    },
+  }, { kind: "veryfront-studio", toolPolicy: { approval: "always" } }]);
+});
+
+it("runtime agent definitions reject invalid MCP tool approval settings", () => {
+  for (
+    const toolPolicy of [
+      { approval: "sometimes" },
+      { approval: { tools: "delete_file" } },
+      { approval: { tools: [""] } },
+      { approval: { tools: ["a"], extra: true } },
+      { approval: "always", approvalPolicy: { stepUpSeconds: 0 } },
+      { approval: "always", approvalPolicy: { approvers: [] } },
+      { approval: "always", approvalPolicy: { approvers: [{ kind: "team", name: "x" }] } },
+      { approval: "always", approvalPolicy: { summary: "Delete {path}" } },
+    ]
+  ) {
+    assertEquals(
+      getRuntimeAgentMarkdownDefinitionSchema().safeParse({
+        id: "editor",
+        name: "Editor",
+        description: "",
+        instructions: "Edit.",
+        mcpServers: [{ kind: "veryfront-api", toolPolicy }],
+      }).success,
+      false,
+      JSON.stringify(toolPolicy),
+    );
+  }
+});
+
 it("parseRuntimeAgentMarkdownDefinition preserves an explicit empty delegate selector", () => {
   const result = parseRuntimeAgentMarkdownDefinition({
     id: "writer",

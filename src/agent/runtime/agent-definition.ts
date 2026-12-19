@@ -31,11 +31,50 @@ export type RuntimeAgentThinkingConfig = InferSchema<
   ReturnType<typeof getRuntimeAgentThinkingConfigSchema>
 >;
 
+/** Schema for which calls to one MCP server's tools wait for human approval. */
+export const getRuntimeAgentMcpToolApprovalSchema = defineSchema((v) =>
+  v.union([
+    v.literal("never"),
+    v.literal("always"),
+    v.object({ tools: v.array(v.string().min(1)) }).strict(),
+  ])
+);
+
+/**
+ * Schema for approver settings of gated MCP tool calls. It mirrors a local tool's `approval` policy
+ * without `summary`; the runtime re-validates it with the same rules when the server is configured.
+ */
+export const getRuntimeAgentMcpToolApprovalPolicySchema = defineSchema((v) =>
+  v.object({
+    approvers: v.array(
+      v.union([
+        v.object({
+          kind: v.literal("user"),
+          userId: v.string().regex(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+          ),
+        }).strict(),
+        v.object({
+          kind: v.literal("role"),
+          role: v.enum(["owner", "admin", "developer", "member"] as const),
+        }).strict(),
+        v.object({
+          kind: v.literal("list"),
+          name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+        }).strict(),
+      ]),
+    ).min(1).max(20).optional(),
+    stepUpSeconds: v.number().int().min(1).max(86_400).optional(),
+    expiresInSeconds: v.number().int().min(1).max(7 * 86_400).optional(),
+  }).strict()
+);
+
 const getRuntimeAgentMcpToolPolicySchema = defineSchema((v) =>
   v.object({
     allow: v.array(v.string().min(1)).optional(),
     deny: v.array(v.string().min(1)).optional(),
-    approval: v.literal("never").optional(),
+    approval: getRuntimeAgentMcpToolApprovalSchema().optional(),
+    approvalPolicy: getRuntimeAgentMcpToolApprovalPolicySchema().optional(),
   })
 );
 
