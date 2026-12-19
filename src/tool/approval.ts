@@ -481,6 +481,35 @@ export type ResolvedToolApproval =
   | { kind: "run" }
   | { kind: "refuse"; refusal: ToolApprovalRefusal };
 
+/** What an approval function sees of one call. */
+function approvalFunctionContext(
+  toolName: string,
+  input: Record<string, unknown>,
+  context: ToolExecutionContext | undefined,
+): Parameters<ToolApprovalFunction>[0] {
+  return {
+    toolName,
+    // A copy: the function cannot change the arguments the checker approves and the call runs on.
+    input: privateJsonParse(privateJsonStringify(input)!) as Record<string, unknown>,
+    ...(context?.userId === undefined ? {} : { userId: context.userId }),
+    ...(context?.agentId === undefined ? {} : { agentId: context.agentId }),
+    ...(context?.environmentName === undefined ? {} : { environmentName: context.environmentName }),
+    ...(context?.abortSignal === undefined ? {} : { abortSignal: context.abortSignal }),
+  };
+}
+
+/** A denial's reason as one bounded sentence; a generic one when the function gave none. */
+function deniedReasonSentence(reason: unknown): string {
+  if (typeof reason !== "string" || apply(stringTrim, reason, []) === "") {
+    return "its approval policy refused it.";
+  }
+  const trimmed = apply(stringTrim, reason, []) as string;
+  const bounded = trimmed.length > MAX_DENIED_REASON_LENGTH
+    ? `${apply(stringSlice, trimmed, [0, MAX_DENIED_REASON_LENGTH])}…`
+    : trimmed;
+  return apply(regExpTest, SENTENCE_END, [bounded]) ? bounded : `${bounded}.`;
+}
+
 /**
  * @internal Run a tool's approval function for one call and check its answer. Fails closed: a
  * function that throws, rejects or answers something that is not a status refuses the call.
@@ -499,17 +528,7 @@ export async function resolveToolApproval(
   });
   let status: unknown;
   try {
-    status = await decide({
-      toolName,
-      // A copy: the function cannot change the arguments the checker approves and the call runs on.
-      input: privateJsonParse(privateJsonStringify(input)!) as Record<string, unknown>,
-      ...(context?.userId === undefined ? {} : { userId: context.userId }),
-      ...(context?.agentId === undefined ? {} : { agentId: context.agentId }),
-      ...(context?.environmentName === undefined
-        ? {}
-        : { environmentName: context.environmentName }),
-      ...(context?.abortSignal === undefined ? {} : { abortSignal: context.abortSignal }),
-    });
+    status = await decide(approvalFunctionContext(toolName, input, context));
   } catch {
     return refuse("its approval policy failed.");
   }
@@ -521,15 +540,7 @@ export async function resolveToolApproval(
   const record = status as Record<string, unknown>;
   if (record.denied !== undefined) {
     if (record.denied !== true) return refuse("its approval policy gave no valid answer.");
-    const reason = record.reason;
-    if (typeof reason !== "string" || apply(stringTrim, reason, []) === "") {
-      return refuse("its approval policy refused it.");
-    }
-    const trimmed = apply(stringTrim, reason, []) as string;
-    const bounded = trimmed.length > MAX_DENIED_REASON_LENGTH
-      ? `${apply(stringSlice, trimmed, [0, MAX_DENIED_REASON_LENGTH])}…`
-      : trimmed;
-    return refuse(apply(regExpTest, SENTENCE_END, [bounded]) ? bounded : `${bounded}.`);
+    return refuse(deniedReasonSentence(record.reason));
   }
   try {
     return { kind: "ask", policy: snapshotToolApprovalPolicy(record, toolId, inputSchemaJson)! };

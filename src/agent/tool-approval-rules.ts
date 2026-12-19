@@ -52,6 +52,7 @@ const stringSplit = String.prototype.split;
 const stringStartsWith = String.prototype.startsWith;
 const stringEndsWith = String.prototype.endsWith;
 const stringIndexOf = String.prototype.indexOf;
+const arrayIncludes = Array.prototype.includes;
 
 /** A rule after validation: its matchers and its policy, frozen. */
 export interface SnapshotAgentToolApprovalRule {
@@ -82,6 +83,49 @@ export function snapshotAgentToolApprovalRules(
   return objectFreeze(rules);
 }
 
+const RULE_POLICY_KEYS: readonly string[] = [
+  "approvers",
+  "stepUpSeconds",
+  "expiresInSeconds",
+  "quorum",
+];
+
+/** The rule's approval settings, every key other than its matchers; an unknown key is refused. */
+function readRulePolicy(
+  record: Record<string, unknown>,
+  agentId: string,
+  at: string,
+): Record<string, unknown> {
+  const keys = objectKeys(record);
+  const policy: Record<string, unknown> = {};
+  for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
+    const key = keys[keyIndex]!;
+    if (key === "tools" || key === "destructive") continue;
+    if (!apply(arrayIncludes, RULE_POLICY_KEYS, [key])) {
+      invalid(agentId, `${at} has unknown key "${key}"`);
+    }
+    policy[key] = record[key];
+  }
+  return policy;
+}
+
+/** The rule's tool names or patterns, frozen; undefined when it lists none. */
+function readRuleTools(raw: unknown, agentId: string, at: string): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!isArray(raw) || raw.length === 0 || raw.length > MAX_RULE_TOOLS) {
+    invalid(agentId, `${at}.tools must list 1 to ${MAX_RULE_TOOLS} tool names or patterns`);
+  }
+  const tools: string[] = [];
+  for (let toolIndex = 0; toolIndex < raw.length; toolIndex++) {
+    const name = raw[toolIndex];
+    if (typeof name !== "string" || !apply(regExpTest, TOOL_PATTERN, [name])) {
+      invalid(agentId, `${at}.tools[${toolIndex}] must be a tool name or a pattern with *`);
+    }
+    tools[tools.length] = name;
+  }
+  return objectFreeze(tools);
+}
+
 function snapshotRule(
   value: unknown,
   agentId: string,
@@ -92,35 +136,8 @@ function snapshotRule(
     invalid(agentId, `${at} must be an object`);
   }
   const record = value as Record<string, unknown>;
-  const keys = objectKeys(record);
-  const policy: Record<string, unknown> = {};
-  for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
-    const key = keys[keyIndex]!;
-    if (key === "tools" || key === "destructive") continue;
-    if (
-      key !== "approvers" && key !== "stepUpSeconds" && key !== "expiresInSeconds" &&
-      key !== "quorum"
-    ) {
-      invalid(agentId, `${at} has unknown key "${key}"`);
-    }
-    policy[key] = record[key];
-  }
-  let tools: string[] | undefined;
-  if (record.tools !== undefined) {
-    const raw = record.tools;
-    if (!isArray(raw) || raw.length === 0 || raw.length > MAX_RULE_TOOLS) {
-      invalid(agentId, `${at}.tools must list 1 to ${MAX_RULE_TOOLS} tool names or patterns`);
-    }
-    tools = [];
-    for (let toolIndex = 0; toolIndex < raw.length; toolIndex++) {
-      const name = raw[toolIndex];
-      if (typeof name !== "string" || !apply(regExpTest, TOOL_PATTERN, [name])) {
-        invalid(agentId, `${at}.tools[${toolIndex}] must be a tool name or a pattern with *`);
-      }
-      tools[tools.length] = name;
-    }
-    objectFreeze(tools);
-  }
+  const policy = readRulePolicy(record, agentId, at);
+  const tools = readRuleTools(record.tools, agentId, at);
   if (record.destructive !== undefined && record.destructive !== true) {
     invalid(agentId, `${at}.destructive must be true when set`);
   }
@@ -161,7 +178,7 @@ export function toolNameMatches(pattern: string, name: string): boolean {
 export interface AgentToolApprovalTarget {
   name: string;
   /** The tool's MCP annotations, when it has any. */
-  annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } | undefined;
+  annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown };
 }
 
 /** Whether a tool may change things, as MCP reads its annotations: destructive unless marked otherwise. */
@@ -170,6 +187,19 @@ export function toolMayBeDestructive(
 ): boolean {
   if (annotations === undefined || annotations === null) return true;
   return annotations.readOnlyHint !== true && annotations.destructiveHint !== false;
+}
+
+/** Whether a rule covers the call: its tool names, when it lists any, and its destructive matcher. */
+function ruleMatches(
+  rule: SnapshotAgentToolApprovalRule,
+  target: AgentToolApprovalTarget,
+): boolean {
+  if (rule.destructive === true && !toolMayBeDestructive(target.annotations)) return false;
+  if (rule.tools === undefined) return true;
+  for (let toolIndex = 0; toolIndex < rule.tools.length; toolIndex++) {
+    if (toolNameMatches(rule.tools[toolIndex]!, target.name)) return true;
+  }
+  return false;
 }
 
 /**
@@ -184,14 +214,7 @@ export function agentToolApprovalPolicy(
   let combined: ToolApprovalPolicy | undefined;
   for (let index = 0; index < rules.length; index++) {
     const rule = rules[index]!;
-    if (rule.destructive === true && !toolMayBeDestructive(target.annotations)) continue;
-    if (rule.tools !== undefined) {
-      let matched = false;
-      for (let toolIndex = 0; toolIndex < rule.tools.length && !matched; toolIndex++) {
-        matched = toolNameMatches(rule.tools[toolIndex]!, target.name);
-      }
-      if (!matched) continue;
-    }
+    if (!ruleMatches(rule, target)) continue;
     combined = combined === undefined
       ? rule.policy
       : combineToolApprovalPolicies(combined, rule.policy);

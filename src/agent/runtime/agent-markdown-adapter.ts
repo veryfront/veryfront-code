@@ -1,6 +1,5 @@
-import type { AgentConfig } from "../types.ts";
 import { agent } from "../factory.ts";
-import type { Agent } from "../types.ts";
+import type { Agent, AgentConfig } from "../types.ts";
 import type { RuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "./agent-delegation-names.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";

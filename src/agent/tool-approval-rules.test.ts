@@ -7,7 +7,7 @@ import type { RemoteToolSource, ToolApprovalRequest, ToolExecutionContext } from
 import { list, requireToolApproval, role } from "#veryfront/tool/approval.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { executeConfiguredTool } from "./runtime/tool-helpers.ts";
-import { runtimeAgentMarkdownDefinitionSchema } from "./runtime/agent-definition.ts";
+import { getRuntimeAgentMarkdownDefinitionSchema } from "./runtime/agent-definition.ts";
 import {
   agentToolApprovalPolicy,
   describeAgentToolApprovalRules,
@@ -100,7 +100,7 @@ describe("agent tool approval rules", () => {
       { tools: ["transfer_*"], approvers: [{ kind: "list", name: "finance" }], stepUpSeconds: 300 },
       { destructive: true },
     ]);
-    const parsed = runtimeAgentMarkdownDefinitionSchema.parse({
+    const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
       id: "agent",
       name: "agent",
       description: "",
