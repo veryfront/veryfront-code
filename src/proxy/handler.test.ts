@@ -4243,7 +4243,13 @@ describe("Proxy Handler", () => {
       const req = new Request("http://protected-project.preview.veryfront.com/page", { headers });
       try {
         const ctx = await handler.processRequest(req);
-        return { ctx, req, projectAuthorizations, logEntries: recorder.entries };
+        // The same visitor calling the API passthrough the page's client code uses.
+        const api = await handler.resolveTokenForApi(
+          new Request("http://protected-project.preview.veryfront.com/_vf/api/projects", {
+            headers,
+          }),
+        );
+        return { ctx, api, req, projectAuthorizations, logEntries: recorder.entries };
       } finally {
         await handler.close();
         await server.shutdown();
@@ -4338,32 +4344,52 @@ describe("Proxy Handler", () => {
 
     it("never returns the environment access token as the API proxy credential", async () => {
       const accessToken = await signTestJwt(environmentAccessClaims());
-      const { server, port } = createMockServer((req: Request) =>
-        new URL(req.url).pathname === "/auth/token"
-          ? Response.json({ access_token: SERVICE_TOKEN, token_type: "Bearer", expires_in: 3600 })
-          : createNotFoundResponse()
-      );
-      const handler = createHandler(port);
-      try {
-        const apiRequest = (cookie?: string) =>
-          new Request("http://protected-project.preview.veryfront.com/_vf/api/projects", {
-            headers: {
-              host: "protected-project.preview.veryfront.com",
-              ...(cookie ? { cookie } : {}),
-            },
-          });
+      const { api } = await processPreview(accessToken);
 
-        const withAccessToken = await handler.getTokenForApi(
-          apiRequest(`authToken=${accessToken}`),
-        );
-        const anonymous = await handler.getTokenForApi(apiRequest());
+      assertEquals(api.denied, undefined);
+      assertEquals(api.token, SERVICE_TOKEN);
+    });
 
-        assertEquals(withAccessToken, SERVICE_TOKEN);
-        assertEquals(withAccessToken, anonymous);
-      } finally {
-        await handler.close();
-        await server.shutdown();
-      }
+    // #4389: /_vf/api forwards with the project's service token when the
+    // visitor brings none, so it must admit only a visitor the page admits.
+    it("refuses an anonymous API passthrough call on a protected preview", async () => {
+      const { ctx, api } = await processPreview(undefined);
+
+      assertEquals(ctx.error?.status, 302);
+      assertEquals(api.token, undefined);
+      assertEquals(api.denied, { status: 401, message: "Authentication required" });
+    });
+
+    it("refuses the API passthrough to a signed-in visitor who is not a project member", async () => {
+      const outsider = await signTestJwt({ userId: "user-999", sub: "user-999" });
+      const { ctx, api } = await processPreview(outsider);
+
+      assertEquals(ctx.error?.status, 403);
+      assertEquals(api.token, undefined);
+      assertEquals(api.denied, { status: 403, message: "Access denied" });
+    });
+
+    it("refuses the API passthrough for a forged environment access token", async () => {
+      const forged = await signTestJwt(environmentAccessClaims(), "HS256", "not-the-signing-key");
+      const { api } = await processPreview(forged);
+
+      assertEquals(api.token, undefined);
+      assertEquals(api.denied?.status, 401);
+    });
+
+    it("gives a member's API passthrough call their own session token", async () => {
+      const sessionToken = await signTestJwt({ userId: "user-123", sub: "user-123" });
+      const { api } = await processPreview(sessionToken);
+
+      assertEquals(api.denied, undefined);
+      assertEquals(api.token, sessionToken);
+    });
+
+    it("keeps the service token for an anonymous API passthrough call on an unprotected preview", async () => {
+      const { api } = await processPreview(undefined, { protected: false });
+
+      assertEquals(api.denied, undefined);
+      assertEquals(api.token, SERVICE_TOKEN);
     });
   });
 

@@ -269,8 +269,12 @@ describe("proxy service token project check", () => {
       mintedToken: () => serviceToken({ projectId: "old" }, "still-old"),
     });
     try {
+      // The page gate already refuses this request, so the passthrough gives its 503.
       assertEquals(await handler.resolveTokenForApi(request(SLUG_HOST)), {
-        serviceTokenUnavailable: true,
+        denied: {
+          status: 503,
+          message: "Proxy service token does not match the routed project; retry",
+        },
       });
       assertEquals(await handler.getTokenForApi(request(SLUG_HOST)), undefined);
     } finally {

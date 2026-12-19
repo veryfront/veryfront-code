@@ -185,8 +185,24 @@ describe("Token Priority Cascade", () => {
 
     it("strips the port before fetching an API token for custom domains", async () => {
       const tokenRequests: string[] = [];
+      const customDomainToken = createTestServiceToken({ projectId: "proj-123" }, "custom");
       const { server, port } = createMockServer((req: Request) => {
         const { pathname } = new URL(req.url);
+        // The passthrough admits only a host the page gate serves (#4389).
+        if (pathname.startsWith("/projects/")) {
+          return Response.json({
+            id: "proj-123",
+            slug: "fin-ops",
+            name: "Fin Ops",
+            environments: [{
+              id: "env-1",
+              name: "production",
+              domains: ["fin-ops.ai"],
+              active_release_id: "rel-1",
+              protected: false,
+            }],
+          });
+        }
         if (pathname !== "/auth/token") {
           return new Response("Not found", { status: 404 });
         }
@@ -198,7 +214,7 @@ describe("Token Priority Cascade", () => {
           });
 
         return Response.json({
-          access_token: "oauth-custom-domain-token",
+          access_token: customDomainToken,
           token_type: "Bearer",
           expires_in: 3600,
         });
@@ -213,8 +229,8 @@ describe("Token Priority Cascade", () => {
 
         const token = await handler.getTokenForApi(req);
 
-        assertEquals(token, "oauth-custom-domain-token");
-        assertEquals(tokenRequests, ["fin-ops.ai"]);
+        assertEquals(token, customDomainToken);
+        assertEquals(new Set(tokenRequests), new Set(["fin-ops.ai"]));
 
         await handler.close();
       } finally {
@@ -235,8 +251,9 @@ describe("Token Priority Cascade", () => {
       });
 
       try {
-        const req = new Request("http://example.com/api/proxy/data", {
-          headers: { host: "example.com" },
+        // A local, project-less host: the page gate admits it without a lookup.
+        const req = new Request("http://localhost:3000/_vf/api/data", {
+          headers: { host: "localhost:3000" },
         });
 
         const token = await handler.getTokenForApi(req);

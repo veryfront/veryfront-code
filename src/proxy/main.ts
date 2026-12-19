@@ -830,7 +830,14 @@ async function handleStats(): Promise<Response> {
  * Routes: /_vf/api/* -> api.veryfront.com/*
  */
 async function handleApiProxy(req: Request, url: URL): Promise<Response> {
-  const { token, serviceTokenUnavailable } = await proxyHandler.resolveTokenForApi(req, { url });
+  const { token, serviceTokenUnavailable, denied } = await proxyHandler.resolveTokenForApi(req, {
+    url,
+  });
+  if (denied) {
+    const refused = jsonErrorResponse(denied.status, { error: denied.message });
+    if (denied.status === 503) refused.headers.set("retry-after", "1");
+    return refused;
+  }
   if (serviceTokenUnavailable) {
     const unavailable = jsonErrorResponse(503, { error: "Proxy service token unavailable; retry" });
     unavailable.headers.set("retry-after", "1");
