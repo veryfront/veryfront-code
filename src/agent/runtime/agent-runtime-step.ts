@@ -619,14 +619,17 @@ export type RuntimeStepToolChoice = RuntimeNamedToolChoice | typeof RUNTIME_NO_T
  * Whether a model step is the last one a run's step budget allows, so it must
  * answer instead of calling tools. A run allowed one step only keeps its
  * tools: that step is its only chance to call one, and a caller that drives
- * the loop one step at a time continues it.
+ * the loop one step at a time continues it. Such a caller sets
+ * `lastStepOfRun` when this runtime runs the last step of its own budget.
  */
 export function isFinalAnswerStep(input: {
   runMaxSteps: number;
   step: number;
   maxSteps: number;
+  lastStepOfRun?: boolean;
 }): boolean {
-  return input.runMaxSteps > 1 && input.step + 1 >= input.maxSteps;
+  if (input.step + 1 < input.maxSteps) return false;
+  return input.runMaxSteps > 1 || input.lastStepOfRun === true;
 }
 
 function hasRuntimeTool(runtimeTools: Readonly<Record<string, unknown>>): boolean {

@@ -16,9 +16,10 @@ import {
 import type { Agent, AgentResponse } from "../types.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import {
-  getPrivateApplicationInferenceRuntimeOptions,
+  admitApplicationInferenceRuntime,
+  type ApplicationInferenceRuntimeAdmission,
+  mayRequireApplicationInferenceRuntime,
   runWithRetainedApplicationInferenceAdmission,
-  shouldUseApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool";
@@ -79,18 +80,18 @@ async function runAgentAsStreamingTool(
   const execute = async (): Promise<AgentResponse> => {
     let finalResponse: AgentResponse | undefined;
     const signal = control?.signal ?? context?.abortSignal;
-    const useApplicationRuntime = !control?.resolveModelRuntime &&
-      shouldUseApplicationInferenceRuntime(
-        getAgentExecutionConfig(agent.config).model,
-      );
+    const model = getAgentExecutionConfig(agent.config).model;
+    const admission: ApplicationInferenceRuntimeAdmission =
+      !control?.resolveModelRuntime && mayRequireApplicationInferenceRuntime(model)
+        ? await admitApplicationInferenceRuntime(agent.id, model, signal)
+        : { required: false };
+    const useApplicationRuntime = admission.required;
     // The factory also imports the registry. Defer loading it until invocation
     // so composition does not create an eager module-initialization cycle.
     const createAdmittedAgent = useApplicationRuntime || control?.resolveModelRuntime
       ? (await import("../factory.ts")).createEphemeralAgentWithRuntimeOptions
       : undefined;
-    const privateRuntime = useApplicationRuntime
-      ? await getPrivateApplicationInferenceRuntimeOptions(agent.id, signal)
-      : undefined;
+    const privateRuntime = admission.runtime;
     if (useApplicationRuntime && !privateRuntime) {
       if (signal?.aborted) {
         throw signal.reason ??

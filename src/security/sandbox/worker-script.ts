@@ -111,6 +111,16 @@ import {
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
+import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
+import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/host-application-inference-admitter.ts";
+import {
+  createWorkerHostApplicationInferenceAdmitter,
+  createWorkerHostModelProvider,
+  HOST_AGENT_MODEL_SERVICE,
+  type HostAgentModelCall,
+  isHostAgentModelControlCall,
+  MAX_HOST_AGENT_MODEL_WORK_CALLS,
+} from "#veryfront/agent/hosted/worker-model-bridge.ts";
 import {
   applyWorkerSkillCatalog,
   WORKER_SKILL_CATALOG_MAX_ENTRIES,
@@ -121,9 +131,11 @@ import {
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
+  holdWorkerRequest,
   installWorkerHostCallSender,
   runWithWorkerHostCalls,
   settleWorkerHostCall,
+  settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
 
 type InitializeEgressMessage = {
@@ -3859,7 +3871,12 @@ async function processWorkerRequest(
         : handlePagesRoute(request as ExecutePagesRouteRequest);
     const outcome = await runWithWorkerHostCalls(
       request.id,
-      () => recorder ? recorder.run(executeRoute) : executeRoute(),
+      async () => {
+        const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
+        // A recorded run flushes its events and finishes after its response closed.
+        await settleWorkerRequestHolds();
+        return routed;
+      },
     );
 
     if (outcome.kind === "handoff") {
@@ -4380,6 +4397,17 @@ function handleWorkerBootstrapMessage(
   // The local RAG store writes files; the host runs it for this worker.
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
+  // An agent that runs here has its model routed and called by the host.
+  const callHostAgentModel = (call: HostAgentModelCall) =>
+    callWorkerHost(
+      HOST_AGENT_MODEL_SERVICE,
+      call,
+      isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
+    );
+  enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
+  enableHostApplicationInferenceAdmission(
+    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel, holdWorkerRequest),
+  );
   egressInitialized = true;
 }
 
