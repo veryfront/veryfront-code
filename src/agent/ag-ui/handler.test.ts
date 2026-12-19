@@ -37,6 +37,10 @@ import {
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
+import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
+import { createAgUiChatUiChunkEncoder } from "./chat-ui-chunk-encoder.ts";
+import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 
 const encoder = new TextEncoder();
 
@@ -135,7 +139,112 @@ function createTestAgent() {
   };
 }
 
+/** A run's data stream as hosted chat and a deployed page both receive it. */
+const HOSTED_PARITY_RUN: Record<string, unknown>[] = [
+  { type: "message-start", messageId: "assistant-msg-1" },
+  { type: "reasoning-start", id: "reasoning-1" },
+  { type: "reasoning-delta", id: "reasoning-1", delta: "Search first." },
+  { type: "reasoning-end", id: "reasoning-1" },
+  { type: "reasoning-start", id: "reasoning-1" },
+  { type: "reasoning-delta", id: "reasoning-1", delta: "Search first." },
+  { type: "reasoning-end", id: "reasoning-1" },
+  { type: "tool-input-start", toolCallId: "search-1", toolName: "lookup" },
+  { type: "tool-input-delta", toolCallId: "search-1", inputTextDelta: '{"query":"pulpit"}' },
+  {
+    type: "tool-input-available",
+    toolCallId: "search-1",
+    toolName: "lookup",
+    input: { query: "pulpit" },
+  },
+  { type: "tool-output-available", toolCallId: "search-1", output: { found: true } },
+  {
+    type: "tool-input-available",
+    toolCallId: "late-1",
+    toolName: "lookup",
+    input: { query: "ladder" },
+  },
+  { type: "tool-output-available", toolCallId: "late-1", output: { found: false } },
+  { type: "text-start", id: "text-1" },
+  { type: "text-delta", id: "text-1", delta: "He climbs a side ladder." },
+  { type: "text-end", id: "text-1" },
+  { type: "message-finish" },
+];
+
+function createDataStream(events: readonly Record<string, unknown>[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const event of events) controller.enqueue(encodeDataStreamEvent(event));
+      controller.close();
+    },
+  });
+}
+
+/** Frame names and payloads, without the per-run ids and clocks that always differ. */
+function comparableFrames(
+  frames: readonly { event: string; payload: Record<string, unknown> }[],
+): { event: string; payload: Record<string, unknown> }[] {
+  const volatile = new Set(["elapsedMs", "emittedAt", "messageId", "parentMessageId", "stepId"]);
+  return frames.map(({ event, payload }) => ({
+    event,
+    payload: Object.fromEntries(Object.entries(payload).filter(([key]) => !volatile.has(key))),
+  }));
+}
+
+function parseSseFrames(body: string): { event: string; payload: Record<string, unknown> }[] {
+  return body.split("\n\n").filter((block) => block.startsWith("event: ")).map((block) => {
+    const [eventLine, dataLine] = block.split("\n");
+    return {
+      event: eventLine!.slice("event: ".length),
+      payload: JSON.parse(dataLine!.slice("data: ".length)) as Record<string, unknown>,
+    };
+  });
+}
+
 describe("agent/ag-ui-handler", () => {
+  it("streams a deployed page's run through the same chat stream as hosted chat", async () => {
+    const hostedEncoder = createAgUiChatUiChunkEncoder({ modelId: "anthropic/claude-sonnet-4-6" });
+    const hostedFrames: { event: string; payload: Record<string, unknown> }[] = [];
+    for await (
+      const chunk of createChatUiMessageStreamFromDataStream({
+        stream: createDataStream(HOSTED_PARITY_RUN),
+      })
+    ) {
+      hostedFrames.push(
+        ...hostedEncoder.encode(chunk as ChatUiMessageChunk<ChatMessageMetadata>),
+      );
+    }
+    hostedFrames.push(...hostedEncoder.finalize(null));
+    const hostedWire = parseSseFrames(
+      hostedFrames.map(({ event, payload }) =>
+        new TextDecoder().decode(formatAgUiEvent(event, payload))
+      ).join(""),
+    );
+
+    const testAgent = createTestAgent();
+    testAgent.agent.stream = async () =>
+      ({
+        toDataStreamResponse: () =>
+          new Response(createDataStream(HOSTED_PARITY_RUN), {
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      }) as Awaited<ReturnType<Agent["stream"]>>;
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: crypto.randomUUID(),
+          messages: [{ id: "msg-1", role: "user", parts: [{ type: "text", text: "hi" }] }],
+        }),
+      }),
+    );
+    const deployedFrames = parseSseFrames(await response.text()).filter(({ event }) =>
+      event !== "RunStarted" && event !== "StateSnapshot" && event !== "MessagesSnapshot"
+    );
+
+    assertEquals(comparableFrames(deployedFrames), comparableFrames(hostedWire));
+  });
+
   it("applies defaults for optional AG-UI fields", () => {
     const parsed = AgUiRequestSchema.parse({
       messages: [{
@@ -2337,6 +2446,8 @@ describe("agent/ag-ui-handler", () => {
               encodeDataStreamEvent({
                 type: "tool-input-available",
                 toolCallId: "tool-call-1",
+                toolName: "client_confirm",
+                input: { approved: true },
               }),
             );
 

@@ -32,9 +32,13 @@ import {
   createStreamTransformState,
   finalizeRunEvents,
   formatAgUiEvent,
-  mapRuntimeEventToAgUi,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
-import { streamDataStreamEvents } from "../streaming/data-stream.ts";
+import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
+import {
+  type AgUiChatUiChunkEncoder,
+  createAgUiChatUiChunkEncoder,
+} from "./chat-ui-chunk-encoder.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import {
   createToolExecutionDataEventBridgeStream,
   type ToolExecutionDataEventPublisher,
@@ -134,7 +138,6 @@ function isModelCredentialError(error: ReturnType<typeof fromError>): boolean {
   );
 }
 
-type AgUiRuntimePart = Record<string, unknown> & { type: string };
 type PreparedAgUiStreamInput = {
   effectiveRunId: string;
   messages: Message[];
@@ -293,17 +296,25 @@ function createAgUiRequestErrorResponse(error: unknown): Response {
   );
 }
 
-async function pumpAgUiRuntimeEvents(
+/**
+ * Streams the agent's data stream through the hosted chat stream and its
+ * AG-UI encoder, the same pair Studio and account chat use. A deployed page
+ * therefore gets every feature built on that stream (knowledge citations,
+ * tool-call materialization, reasoning de-duplication) without a second copy.
+ */
+async function pumpAgUiChatStreamEvents(
   upstreamBody: ReadableStream<Uint8Array>,
-  state: ReturnType<typeof createStreamTransformState>,
+  responseMessageId: string,
+  encoder: AgUiChatUiChunkEncoder,
   controller: ReadableStreamDefaultController<Uint8Array>,
   recordRunError: (event: string) => void,
   prepareToolResultIfNeeded: (event: string, payload: Record<string, unknown>) => void,
 ): Promise<boolean> {
-  for await (
-    const event of streamDataStreamEvents(upstreamBody) as AsyncIterable<AgUiRuntimePart>
-  ) {
-    for (const mapped of mapRuntimeEventToAgUi(state, event)) {
+  const chunks = createChatUiMessageStreamFromDataStream({ stream: upstreamBody }, {
+    generateMessageId: () => responseMessageId,
+  });
+  for await (const chunk of chunks) {
+    for (const mapped of encoder.encode(chunk as ChatUiMessageChunk<ChatMessageMetadata>)) {
       recordRunError(mapped.event);
       prepareToolResultIfNeeded(mapped.event, mapped.payload);
       if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
@@ -316,12 +327,11 @@ async function pumpAgUiRuntimeEvents(
 }
 
 function enqueueAgUiFinalEvents(
-  state: ReturnType<typeof createStreamTransformState>,
-  completedResponse: AgentResponse | null,
+  finalEvents: readonly { event: string; payload: Record<string, unknown> }[],
   controller: ReadableStreamDefaultController<Uint8Array>,
   recordRunError: (event: string) => void,
 ): boolean {
-  for (const event of finalizeRunEvents(state, completedResponse)) {
+  for (const event of finalEvents) {
     recordRunError(event.event);
     if (!enqueueEvent(controller, event.event, event.payload)) {
       return false;
@@ -348,7 +358,13 @@ function finalizeAgUiEmptyUpstream(
   finishRun: () => void,
 ): void {
   if (hasFinalizedAssistantOutput(completedResponse)) state.sawVisibleOutput = true;
-  if (!enqueueAgUiFinalEvents(state, completedResponse, controller, recordRunError)) return;
+  if (
+    !enqueueAgUiFinalEvents(
+      finalizeRunEvents(state, completedResponse),
+      controller,
+      recordRunError,
+    )
+  ) return;
   finishRun();
 }
 
@@ -465,6 +481,8 @@ async function createAgUiStreamResponse(
     upstreamStatus: number;
     upstreamStatusText?: string;
     getCompletedResponse?: () => AgentResponse | null;
+    /** The model the run streams with, reported on `RunFinished` as hosted chat does. */
+    modelId?: string;
     onFinish?: () => void;
     onError?: (error: unknown) => void;
     onCancel?: () => void;
@@ -487,6 +505,7 @@ async function createAgUiStreamResponse(
     upstreamStatus,
     upstreamStatusText,
     getCompletedResponse,
+    modelId: agentModelId,
     onFinish,
     onError,
     onToolCallSeen,
@@ -558,10 +577,13 @@ async function createAgUiStreamResponse(
           return;
         }
 
+        const encoder = createAgUiChatUiChunkEncoder({ modelId: agentModelId });
         if (
-          !(await pumpAgUiRuntimeEvents(
+          !(await pumpAgUiChatStreamEvents(
             upstreamBody,
-            state,
+            // The assistant message id hosted chat gives a run's answer.
+            `${runId}:assistant`,
+            encoder,
             controller,
             recordRunError,
             prepareToolResultIfNeeded,
@@ -570,8 +592,7 @@ async function createAgUiStreamResponse(
 
         if (
           !enqueueAgUiFinalEvents(
-            state,
-            getCompletedResponse?.() ?? null,
+            encoder.finalize(getCompletedResponse?.() ?? null),
             controller,
             recordRunError,
           )
@@ -833,6 +854,7 @@ async function createAgUiDirectStreamResponse(
       upstreamStatus: upstream.status,
       upstreamStatusText: upstream.statusText,
       getCompletedResponse: () => completedResponse,
+      modelId: request.model ?? getAgentExecutionConfig(agent.config).model,
       onFinish: () => {
         privateRuntime?.finish("completed");
       },
@@ -995,6 +1017,7 @@ async function createAgUiInjectedToolsStreamResponse(
       upstreamBody,
       upstreamStatus: 200,
       getCompletedResponse: () => completedResponse,
+      modelId: request.model ?? getAgentExecutionConfig(agent.config).model,
       onFinish: () => {
         sessionManager.completeRun(effectiveRunId);
         privateRuntime?.finish("completed");
