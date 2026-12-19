@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+// The worker script reads Deno.* at import, so this file runs on Deno only.
 import { snapshotWorkerRequest } from "./worker-script.ts";
 import {
   WORKER_SKILL_CATALOG_MAX_ENTRIES,
