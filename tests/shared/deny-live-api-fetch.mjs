@@ -53,7 +53,10 @@ function notFound(syscall, hostname) {
   return error;
 }
 
-/** Make fetch to a live Veryfront API fail like a network error. */
+/**
+ * Make fetch to a live Veryfront API fail like a network error.
+ * @param {{ fetch?: unknown }} [target]
+ */
 export function denyLiveApiFetch(target = globalThis) {
   const original = target.fetch;
   if (typeof original !== "function" || original.__vfDeniesLiveApi) return;
@@ -69,7 +72,11 @@ export function denyLiveApiFetch(target = globalThis) {
   target.fetch = guarded;
 }
 
-/** Make DNS answer "not found" for the live Veryfront APIs. */
+/**
+ * Make DNS answer "not found" for the live Veryfront APIs.
+ * @param {Record<string, unknown>} [callbackApi]
+ * @param {Record<string, unknown>} [promiseApi]
+ */
 export function denyLiveApiDns(callbackApi = dns, promiseApi = dns.promises) {
   for (const name of ["resolve4", "resolve6", "resolve", "lookup"]) {
     const original = promiseApi?.[name];
