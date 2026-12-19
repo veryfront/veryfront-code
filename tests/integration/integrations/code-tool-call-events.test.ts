@@ -1,36 +1,16 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
-import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { bindCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
 import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
-import { runRemoteIntegrationTool, runRemoteIntegrationToolForAgent } from "./remote-tools.ts";
+import {
+  runRemoteIntegrationTool,
+  runRemoteIntegrationToolForAgent,
+} from "#veryfront/integrations/remote-tools.ts";
 
-const ENV_KEYS = [
-  "PROXY_MODE",
-  "VERYFRONT_API_BASE_URL",
-  "VERYFRONT_API_TOKEN",
-  "VERYFRONT_PROJECT_SLUG",
-] as const;
-const originalEnv = new Map(ENV_KEYS.map((key) => [key, getEnv(key)]));
-
-function configureRemoteTools(): void {
-  for (const key of ENV_KEYS) deleteEnv(key);
-  setEnv("VERYFRONT_API_BASE_URL", "https://api.test");
-  setEnv("VERYFRONT_API_TOKEN", "environment-token");
-  refreshEnvironmentConfig();
-}
-
-afterEach(() => {
-  for (const key of ENV_KEYS) {
-    const value = originalEnv.get(key);
-    if (value === undefined) deleteEnv(key);
-    else setEnv(key, value);
-  }
-  refreshEnvironmentConfig();
-});
+/** An explicit credential, so no test reads or changes the process environment. */
+const AUTH = { authToken: "unit-integration-token" };
 
 /** A run whose code's tool calls are recorded into `recorded`. */
 function withRecordingRun<T>(
@@ -55,7 +35,6 @@ function withoutCallId(events: Record<string, unknown>[]): Record<string, unknow
 
 describe("integrations/code tool call events", () => {
   it("records a code integration call on the run with its arguments and result", async () => {
-    configureRemoteTools();
     const recorded: Record<string, unknown>[] = [];
 
     const result = await withMockFetch(
@@ -63,7 +42,8 @@ describe("integrations/code tool call events", () => {
       () =>
         withRecordingRun(
           recorded,
-          () => runRemoteIntegrationTool("slack__send_message", { channel: "C1", text: "hi" }),
+          () =>
+            runRemoteIntegrationTool("slack__send_message", { channel: "C1", text: "hi" }, AUTH),
         ),
     );
 
@@ -80,7 +60,6 @@ describe("integrations/code tool call events", () => {
   });
 
   it("records a refused call as an error result", async () => {
-    configureRemoteTools();
     const recorded: Record<string, unknown>[] = [];
 
     const result = await withMockFetch(
@@ -88,7 +67,7 @@ describe("integrations/code tool call events", () => {
       () =>
         withRecordingRun(
           recorded,
-          () => runRemoteIntegrationTool("slack__send_message", { channel: "C404" }),
+          () => runRemoteIntegrationTool("slack__send_message", { channel: "C404" }, AUTH),
         ),
     );
 
@@ -101,7 +80,6 @@ describe("integrations/code tool call events", () => {
   });
 
   it("records a call that throws as an error result and still throws", async () => {
-    configureRemoteTools();
     const recorded: Record<string, unknown>[] = [];
     const caller = new AbortController();
     caller.abort(new Error("step cancelled"));
@@ -110,7 +88,10 @@ describe("integrations/code tool call events", () => {
       recorded,
       () =>
         assertRejects(() =>
-          runRemoteIntegrationTool("slack__send_message", {}, { abortSignal: caller.signal })
+          runRemoteIntegrationTool("slack__send_message", {}, {
+            ...AUTH,
+            abortSignal: caller.signal,
+          })
         ),
     );
 
@@ -122,7 +103,6 @@ describe("integrations/code tool call events", () => {
   });
 
   it("leaves an agent's integration call to the agent's own stream", async () => {
-    configureRemoteTools();
     const recorded: Record<string, unknown>[] = [];
 
     await withMockFetch(
@@ -130,7 +110,7 @@ describe("integrations/code tool call events", () => {
       () =>
         withRecordingRun(
           recorded,
-          () => runRemoteIntegrationToolForAgent("github__list_repos", {}),
+          () => runRemoteIntegrationToolForAgent("github__list_repos", {}, AUTH),
         ),
     );
 
@@ -138,13 +118,12 @@ describe("integrations/code tool call events", () => {
   });
 
   it("returns the call's result when the run cannot record it", async () => {
-    configureRemoteTools();
     let writes = 0;
 
     const result = await withMockFetch(
       () => Promise.resolve(Response.json({ content: [], structuredContent: { ok: true } })),
       () =>
-        withRecordingRun([], () => runRemoteIntegrationTool("github__list_repos", {}), () => {
+        withRecordingRun([], () => runRemoteIntegrationTool("github__list_repos", {}, AUTH), () => {
           writes++;
           return Promise.reject(new Error("event lane closed"));
         }),
