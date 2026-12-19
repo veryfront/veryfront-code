@@ -8,6 +8,7 @@
  * 4. file:// URLs with query params (cache busting)
  */
 
+import "../shared/deny-live-api-fetch.mjs";
 import { plugin } from "bun";
 import { existsSync, readFileSync, statSync } from "fs";
 import { dirname, extname, relative, resolve, sep } from "path";
