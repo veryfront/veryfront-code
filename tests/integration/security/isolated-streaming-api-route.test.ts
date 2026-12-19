@@ -437,12 +437,15 @@ describe("streamed responses of API routes in project workers", () => {
       // How the host answers a request cancelled before its head is not at issue here.
       const hanging = request(client.signal, `${ROUTE_URL}?hang`)
         .then((response) => response.body?.cancel(), () => {});
-      // Give the handler time to start waiting.
+      // The handler has started once a second request can report that it ran.
       const started = Date.now();
-      while (activeRequests() === 0 && Date.now() - started < 4_000) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      let handlerRan = false;
+      while (!handlerRan && Date.now() - started < 15_000) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const progress = await (await request(undefined, `${ROUTE_URL}?report`)).json();
+        handlerRan = Boolean(progress.handler);
       }
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert(handlerRan, "the handler must start before the client goes away");
       client.abort();
       await hanging;
       assert(await requestsEnded(4_000), "the worker must stop the request before the grace ends");
