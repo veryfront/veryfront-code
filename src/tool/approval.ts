@@ -52,6 +52,45 @@ export interface ToolApprovalPolicy {
   summary?: string;
 }
 
+/** What a tool's approval function answers for one call. */
+export type ToolApprovalStatus =
+  /** Ask, as a tool with `approval: {}` would: the project's approvers decide. */
+  | "required"
+  /** Run the call without asking anyone. */
+  | "not-required"
+  /** Ask under this policy, validated as a static one is. */
+  | ToolApprovalPolicy
+  /** Refuse the call without asking anyone; the model reads `reason`. */
+  | { readonly denied: true; readonly reason?: string };
+
+/** What a tool's approval function reads about one call. */
+export interface ToolApprovalContext {
+  /** The name the call was made under. */
+  toolName: string;
+  /** A copy of the call's arguments, as the checker would approve them. */
+  input: Record<string, unknown>;
+  /** The person the call runs for, when the runtime knows them. */
+  userId?: string;
+  /** The agent making the call, when there is one. */
+  agentId?: string;
+  /** The environment the run reads content from, when the runtime knows it. */
+  environmentName?: string | null;
+  /** Aborted when the run is cancelled. */
+  abortSignal?: AbortSignal;
+}
+
+/**
+ * Decides per call whether it needs approval and from whom: `({ input }) => Number(input.amount) < 10_000 ?
+ * "not-required" : { approvers: [list("finance")] }`. A function that throws, rejects or answers
+ * anything else refuses the call.
+ */
+export type ToolApprovalFunction = (
+  context: ToolApprovalContext,
+) => ToolApprovalStatus | Promise<ToolApprovalStatus>;
+
+/** A tool's `approval`: a policy every call asks under, or a function that decides per call. */
+export type ToolApproval = ToolApprovalPolicy | ToolApprovalFunction;
+
 /** One gated call, as shown to the checker. */
 export interface ToolApprovalRequest {
   toolName: string;
@@ -194,6 +233,7 @@ const NativeSet = Set;
 const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
 const stringTrim = String.prototype.trim;
+const stringSlice = String.prototype.slice;
 const NativeWeakSet = WeakSet;
 const weakSetHas = WeakSet.prototype.has;
 const weakSetAdd = WeakSet.prototype.add;
@@ -378,6 +418,92 @@ export function snapshotToolApprovalPolicy(
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
     ...(summary === undefined ? {} : { summary }),
   });
+}
+
+/** The policy a tool built with an approval function exposes: gated, its approvers chosen per call. */
+const PER_CALL_POLICY: ToolApprovalPolicy = objectFreeze({});
+
+/** The most characters of a policy function's refusal reason the model reads. */
+const MAX_DENIED_REASON_LENGTH = 200;
+const SENTENCE_END = /[.!?…]$/;
+
+/**
+ * @internal A tool's `approval` at definition time: the static policy it exposes, and the function
+ * that decides each call when it was given one. A function's tool exposes an empty policy, so hosts
+ * and wrappers treat it as gated.
+ */
+export function snapshotToolApproval(
+  approval: unknown,
+  toolId: string,
+  inputSchemaJson?: JsonSchema,
+): { policy: ToolApprovalPolicy | undefined; decide?: ToolApprovalFunction } {
+  if (typeof approval === "function") {
+    return { policy: PER_CALL_POLICY, decide: approval as ToolApprovalFunction };
+  }
+  return { policy: snapshotToolApprovalPolicy(approval, toolId, inputSchemaJson) };
+}
+
+/** What a call's approval function decided, checked. */
+export type ResolvedToolApproval =
+  | { kind: "ask"; policy: ToolApprovalPolicy }
+  | { kind: "run" }
+  | { kind: "refuse"; refusal: ToolApprovalRefusal };
+
+/**
+ * @internal Run a tool's approval function for one call and check its answer. Fails closed: a
+ * function that throws, rejects or answers something that is not a status refuses the call.
+ */
+export async function resolveToolApproval(
+  decide: ToolApprovalFunction,
+  toolName: string,
+  toolId: string,
+  input: Record<string, unknown>,
+  context: ToolExecutionContext | undefined,
+  inputSchemaJson?: JsonSchema,
+): Promise<ResolvedToolApproval> {
+  const refuse = (reason: string): ResolvedToolApproval => ({
+    kind: "refuse",
+    refusal: createToolApprovalRefusal(toolName, "denied", undefined, reason),
+  });
+  let status: unknown;
+  try {
+    status = await decide({
+      toolName,
+      // A copy: the function cannot change the arguments the checker approves and the call runs on.
+      input: privateJsonParse(privateJsonStringify(input)!) as Record<string, unknown>,
+      ...(context?.userId === undefined ? {} : { userId: context.userId }),
+      ...(context?.agentId === undefined ? {} : { agentId: context.agentId }),
+      ...(context?.environmentName === undefined
+        ? {}
+        : { environmentName: context.environmentName }),
+      ...(context?.abortSignal === undefined ? {} : { abortSignal: context.abortSignal }),
+    });
+  } catch {
+    return refuse("its approval policy failed.");
+  }
+  if (status === "required") return { kind: "ask", policy: PER_CALL_POLICY };
+  if (status === "not-required") return { kind: "run" };
+  if (status === null || typeof status !== "object" || isArray(status)) {
+    return refuse("its approval policy gave no valid answer.");
+  }
+  const record = status as Record<string, unknown>;
+  if (record.denied !== undefined) {
+    if (record.denied !== true) return refuse("its approval policy gave no valid answer.");
+    const reason = record.reason;
+    if (typeof reason !== "string" || apply(stringTrim, reason, []) === "") {
+      return refuse("its approval policy refused it.");
+    }
+    const trimmed = apply(stringTrim, reason, []) as string;
+    const bounded = trimmed.length > MAX_DENIED_REASON_LENGTH
+      ? `${apply(stringSlice, trimmed, [0, MAX_DENIED_REASON_LENGTH])}…`
+      : trimmed;
+    return refuse(apply(regExpTest, SENTENCE_END, [bounded]) ? bounded : `${bounded}.`);
+  }
+  try {
+    return { kind: "ask", policy: snapshotToolApprovalPolicy(record, toolId, inputSchemaJson)! };
+  } catch {
+    return refuse("its approval policy gave no valid answer.");
+  }
 }
 
 /**

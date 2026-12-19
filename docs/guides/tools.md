@@ -433,6 +433,29 @@ export default tool({
 
 When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
 
+### Decide per call
+
+Pass a function instead of a policy to decide for each call whether it needs approval, and whom to ask. It gets a copy of the call's arguments, the tool name, and, when the runtime knows them, `userId`, `agentId`, `environmentName` and the run's `abortSignal`. It may be async.
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { list, tool } from "veryfront/tool";
+
+export default tool({
+  description: "Transfer funds",
+  approval: ({ input }) =>
+    Number(input.amount) < 10_000
+      ? "not-required"
+      : { approvers: [list("finance")], summary: "Transfer {amount} EUR" },
+  inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+  execute: async ({ amount }) => ({ sent: amount }),
+});
+```
+
+- Return `"not-required"` to run the call without asking, `"required"` to ask the project's approvers, a policy object to ask under it, or `{ denied: true, reason }` to refuse the call without asking. The model reads the reason.
+- A returned policy is checked like a static one. When the function throws, rejects or returns anything else, the call is refused and nobody is asked.
+- The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
+
 ## Writing good descriptions
 
 The `description` field is what the model reads to decide when to call your tool. Be specific, and use `.describe()` on schema fields to help the model understand what to pass:

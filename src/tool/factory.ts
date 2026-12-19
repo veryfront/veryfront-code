@@ -1,7 +1,8 @@
 import {
   askToolCallApproval,
+  resolveToolApproval,
+  snapshotToolApproval,
   snapshotToolApprovalArguments,
-  snapshotToolApprovalPolicy,
   throwIfRunCancelled,
   type ToolApprovalPolicy,
   type ToolApprovalRefusal,
@@ -306,7 +307,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     : undefined;
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
-  const approval = snapshotToolApprovalPolicy(config.approval, id, inputSchemaJson);
+  const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
   const output = approval
     ? withToolApprovalRefusalOutput(outputSchema as Schema<TOutput> | undefined, outputSchemaJson)
     : {
@@ -354,10 +355,17 @@ export function tool<TInput = unknown, TOutput = unknown>(
       const args = snapshotToolApprovalArguments(id, input);
       const validated = parse(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so the
-      // call is not asked twice.
-      const refusal = await askToolCallApproval(this, toolName, approval, args, context);
-      if (refusal) return refusal;
+      // A tool with an approval function decides per call whether to ask, and whom.
+      const resolved = decide
+        ? await resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
+        : { kind: "ask" as const, policy: approval };
+      if (resolved.kind === "refuse") return resolved.refusal;
+      if (resolved.kind === "ask") {
+        // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so
+        // the call is not asked twice.
+        const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context);
+        if (refusal) return refusal;
+      }
       throwIfRunCancelled(context);
       return await execute(validated, context);
     },
