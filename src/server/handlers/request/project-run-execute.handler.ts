@@ -60,6 +60,7 @@ import {
 } from "#veryfront/security/http/outbound-fetch.ts";
 import { createTaskChildRunner } from "./task-child.ts";
 import { readProjectExecutionParent } from "./project-run-parent.ts";
+import { bindCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
 import {
   createWorkflowAgentNodeRunner,
   workflowStepEventId,
@@ -3897,6 +3898,13 @@ async function withProjectRunRuntimeObservations<T>(
     createTimedAgentRunEventSink((event) => mirror.appendAdvisoryEvent({ ...event })),
   );
   projectRunStepEventWriters.set(sink, (event) => mirror.appendAdvisoryEvent(event));
+  // Integration calls made by workflow or task code go on the advisory lane too,
+  // bounded like an agent's tool events so an oversized result cannot be refused.
+  bindCodeToolCallEventWriter(sink, async (events) => {
+    for (const event of primordialArrayValues(normalizeConversationRunEvents(events as never))) {
+      await mirror.appendAdvisoryEvent(event);
+    }
+  });
   const createObserver = () => {
     const encoder = createAgUiEncoderState();
     return async (event: AgUiRuntimeStreamEvent) => {

@@ -41,6 +41,8 @@ import {
 } from "#veryfront/schemas/json-value.ts";
 import { logger } from "#veryfront/utils";
 import { resolveStudioOrigin } from "./studio-origin.ts";
+import { getActiveCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
+import { createCodeToolCallRecorder } from "./code-tool-call-events.ts";
 import {
   hasProjectIdentityControlCharacters,
   isCanonicalProjectSlug,
@@ -498,7 +500,7 @@ function snapshotRemoteToolArguments(
 function serializeCallRequest(
   args: Record<string, unknown>,
   context: RemoteIntegrationExecutionContext,
-): string {
+): { serialized: string; argumentsJson: string } {
   for (
     const [label, value] of [
       ["run id", context.runId],
@@ -523,8 +525,9 @@ function serializeCallRequest(
     }
   }
 
+  const snapshot = snapshotRemoteToolArguments(args);
   const body = {
-    arguments: snapshotRemoteToolArguments(args),
+    arguments: snapshot,
     ...(context.runId !== undefined ? { run_id: context.runId } : {}),
     ...(context.agentId !== undefined ? { agent_id: context.agentId } : {}),
   };
@@ -534,7 +537,7 @@ function serializeCallRequest(
       `Integration tool call request exceeds the ${MAX_INTEGRATION_CALL_REQUEST_BYTES}-byte limit`,
     );
   }
-  return serialized;
+  return { serialized, argumentsJson: JSON.stringify(snapshot) };
 }
 
 async function fetchToolListAttempt(
@@ -969,11 +972,15 @@ async function callRemoteTool(
   toolId: string,
   args: Record<string, unknown>,
   context: RemoteIntegrationExecutionContext,
+  onArguments?: (argumentsJson: string) => void,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
   try {
-    const serializedBody = serializeCallRequest(args, context);
+    const { serialized: serializedBody, argumentsJson } = serializeCallRequest(args, context);
+    // The arguments recorded on the run are the ones sent, read once from their snapshot.
+    // Recording is queued, never awaited here, so it cannot spend the request's deadline.
+    onArguments?.(argumentsJson);
     const projectSlug = resolveRequestProjectSlug(context);
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
@@ -1193,7 +1200,9 @@ export function isRemoteIntegrationTool(toolName: string): boolean {
 
 /**
  * Run a remote integration tool via the API.
- * Called by the agent runtime when a tool isn't found in the local registry.
+ * Called by workflow and task code. When that code runs inside a run that
+ * records its tool calls, the call is recorded on the run as a tool call with
+ * its arguments and result; recording never changes the call's outcome.
  * The request, response, and caller-supplied cancellation signal remain
  * bounded for the complete network and response-body lifecycle.
  */
@@ -1201,6 +1210,35 @@ export async function runRemoteIntegrationTool(
   toolName: string,
   args: Record<string, unknown>,
   context?: ToolExecutionContext,
+): Promise<unknown> {
+  const write = typeof toolName === "string" && toolName.length > 0 &&
+      toolName.length <= MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH
+    ? getActiveCodeToolCallEventWriter()
+    : undefined;
+  if (!write) return await runRemoteIntegrationToolForAgent(toolName, args, context);
+  // The recorder only queues its writes. The call starts in this same turn, so it
+  // snapshots its arguments and context before anything awaits, as it does unrecorded.
+  const recorder = createCodeToolCallRecorder(write, toolName);
+  let result: unknown;
+  try {
+    result = await runRemoteIntegrationToolForAgent(toolName, args, context, recorder.arguments);
+  } catch (error) {
+    await recorder.fail(error);
+    throw error;
+  }
+  await recorder.settle(result);
+  return result;
+}
+
+/**
+ * Run a remote integration tool via the API without recording it on the run.
+ * The agent runtime calls this: its own stream already records each tool call.
+ */
+export async function runRemoteIntegrationToolForAgent(
+  toolName: string,
+  args: Record<string, unknown>,
+  context?: ToolExecutionContext,
+  onArguments?: (argumentsJson: string) => void,
 ): Promise<unknown> {
   const requestContext = snapshotToolExecutionContext(context, true);
   requestContext.abortSignal?.throwIfAborted();
@@ -1253,6 +1291,7 @@ export async function runRemoteIntegrationTool(
     identity.toolId,
     args,
     requestContext,
+    onArguments,
   );
 }
 
