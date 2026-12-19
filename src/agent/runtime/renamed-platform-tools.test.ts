@@ -17,7 +17,10 @@ import {
 import {
   createToolExposureState,
   loadToolExposureNames,
+  readToolExposureContract,
   restoreToolExposureState,
+  searchToolExposure,
+  searchToolExposureMetadata,
 } from "./tool-exposure.ts";
 import { executeConfiguredTool, getAvailableTools } from "./tool-helpers.ts";
 
@@ -319,6 +322,48 @@ describe("renamed platform tools in tool exposure", () => {
           authorized,
         ).loadedToolNames,
       ],
+      [],
+    );
+  });
+
+  for (const [served, asked] of [[CURRENT, PREVIOUS], [PREVIOUS, CURRENT]]) {
+    const listed = [definition(`veryfront__${served}`), definition(`veryfront__${OTHER}`)];
+
+    it(`finds the tool listed as ${served} by a search for ${asked}`, () => {
+      for (const query of [`veryfront__${asked}`, asked!]) {
+        const found = searchToolExposureMetadata({ query, authorized: listed });
+        assertEquals(found.matches.map(({ name }) => name), [`veryfront__${served}`], query);
+        const loaded = searchToolExposure({
+          query,
+          authorized: listed,
+          state: createToolExposureState(),
+        });
+        assertEquals(loaded.matches.map(({ name }) => name), [`veryfront__${served}`], query);
+      }
+    });
+
+    it(`reads the schema of the tool listed as ${served} for ${asked}`, () => {
+      assertEquals(
+        readToolExposureContract({ name: `veryfront__${asked}`, authorized: listed })?.name,
+        `veryfront__${served}`,
+      );
+      // A bare name and a name no tool carries are looked up exactly.
+      assertEquals(readToolExposureContract({ name: asked!, authorized: listed }), undefined);
+      assertEquals(
+        readToolExposureContract({
+          name: `veryfront__${asked}`,
+          authorized: [definition(served!), definition(`veryfront__${OTHER}`)],
+        }),
+        undefined,
+      );
+    });
+  }
+
+  it("does not find a project tool by the reserved other name of its bare name", () => {
+    const projectCatalog = [definition(CURRENT), definition(`veryfront__${OTHER}`)];
+    assertEquals(
+      searchToolExposureMetadata({ query: `veryfront__${PREVIOUS}`, authorized: projectCatalog })
+        .matches,
       [],
     );
   });

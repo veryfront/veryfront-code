@@ -183,6 +183,8 @@ describe("renamed platform tools in request tool assembly", () => {
         [`veryfront__${CURRENT}`, PREVIOUS],
         [PREVIOUS, `veryfront__${CURRENT}`],
         [CURRENT, `veryfront__${PREVIOUS}`],
+        [`veryfront__${CURRENT}`, CURRENT],
+        [`veryfront__${PREVIOUS}`, PREVIOUS],
       ]
     ) {
       for (const [label, listed] of LISTINGS) {

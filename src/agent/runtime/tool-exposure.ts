@@ -862,7 +862,14 @@ function rankToolExposureMatches(input: {
   // tool instead of the namespace the caller actually asked for. Only the real
   // canonical name satisfies a canonical query; catalog readers can provide guidance.
   const canonical = parseCanonicalIntegrationQuery(input.query);
-  if (canonical !== null) return rankCanonicalToolMatches(canonical, candidates);
+  if (canonical !== null) {
+    const canonicalMatches = rankCanonicalToolMatches(canonical, candidates);
+    // A query for either name of a renamed platform tool finds the platform
+    // tool the catalog lists under the other name.
+    return canonicalMatches.length > 0
+      ? canonicalMatches
+      : findRenamedPlatformToolMatches(privateTextTrim(input.query), candidates);
+  }
 
   // A literal local id identifies one capability, not every tool whose schema
   // mentions it. Keep phrase searches broad while exact calls load only that schema.
@@ -878,6 +885,8 @@ function rankToolExposureMatches(input: {
     compareToolSearchMatches,
   );
   if (exactLocalMatches.length > 0) return exactLocalMatches;
+  const renamedMatches = findRenamedPlatformToolMatches(literalName, candidates);
+  if (renamedMatches.length > 0) return renamedMatches;
 
   // The query taken whole is the strongest signal for every non-canonical query.
   const wholeQueryMatches = rankWholeQueryMatches(query, candidates);
@@ -1033,6 +1042,22 @@ export function readToolExposureContract(input: {
   if (!input.name || !isUtf8LengthWithin(input.name, TOOL_SEARCH_NAME_MAX_BYTES)) {
     throw new Error("Tool schema lookup requires one exact executable tool name");
   }
+  const contract = readExactToolExposureContract(input);
+  if (contract !== undefined) return contract;
+  // A lookup under either reserved name of a renamed platform tool reads the
+  // platform tool the catalog lists under the other name.
+  const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
+    ? renamedPlatformToolNameCounterpart(input.name)
+    : undefined;
+  return renamed === undefined
+    ? undefined
+    : readExactToolExposureContract({ name: renamed, authorized: input.authorized });
+}
+
+function readExactToolExposureContract(input: {
+  name: string;
+  authorized: readonly ToolDefinition[];
+}): ToolExposureContract | undefined {
   for (let index = 0; index < input.authorized.length; index++) {
     if (!hasOwn(input.authorized, index)) continue;
     const tool = input.authorized[index]!;

@@ -145,6 +145,35 @@ describe("renamed platform tools under an allowed tools restriction", () => {
     toolRegistry.clear();
   });
 
+  it("keeps a project tool when the platform tool of the other name is switched off", () => {
+    for (
+      const [served, off] of [
+        ["read_sandbox_file", CURRENT],
+        ["read_sandbox_file", "get_sandbox_file"],
+        ["get_sandbox_file", PREVIOUS],
+        ["get_sandbox_file", "read_sandbox_file"],
+      ]
+    ) {
+      toolRegistry.clear();
+      toolRegistry.register(served!, {
+        id: served,
+        type: "function",
+        description: "Project tool",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => Promise.resolve({ ok: true }),
+      } as unknown as Tool);
+      assertEquals(
+        applyAgUiRuntimeRestrictions(
+          config({ tools: { [served!]: true, [off!]: false } }),
+          { allowedTools: [served!] },
+        ).tools,
+        { [served!]: true },
+        `${served} with ${off} switched off`,
+      );
+    }
+    toolRegistry.clear();
+  });
+
   for (const [label, listed] of LISTINGS) {
     for (const off of [CURRENT, "get_sandbox_file", "read_sandbox_file"]) {
       it(`does not enable a tool switched off as ${off} when the API lists ${label}`, async () => {

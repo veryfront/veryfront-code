@@ -235,6 +235,80 @@ describe("renamed platform tools in hosted tool assembly", () => {
     });
   }
 
+  for (const [label, listed, served] of LISTINGS) {
+    it(`holds a denial of either name against an explicit selection when the API lists ${label}`, async () => {
+      for (const allowed of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+        for (
+          const denied of [PREVIOUS, CURRENT, `veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]
+        ) {
+          const selection = { allowedToolNames: [allowed], deniedToolNames: [denied] };
+          const calls: string[] = [];
+          const assembly = await assemble(listed, selection, calls);
+          assertEquals(assembly.remoteToolNames, [], `${allowed} without ${denied}`);
+          for (const called of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+            await assertRejects(
+              async () => await assembly.remoteToolSources[0]!.executeTool(called, {}),
+            );
+          }
+          assertEquals(calls.filter((name) => name !== "get_tool_access_profile"), []);
+          const facaded = await prepareFacadedHostedChatRuntimeToolAssembly(
+            {
+              sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+              taskContext: { projectId: "project-1", model: "mistral/mistral-small-2503" },
+              instructions: "Read files.",
+              localTools: {},
+              signal: new AbortController().signal,
+              remoteToolSources: [
+                markTrustedPlatformSource(createLivePlatformMcpSource(platformApi(listed))),
+              ],
+              ...selection,
+            } as Parameters<typeof prepareFacadedHostedChatRuntimeToolAssembly>[0],
+          );
+          assertEquals(facaded.remoteToolNames, [], `${allowed} without ${denied}`);
+        }
+      }
+      // Any other platform tool keeps the rule that an explicit selection of
+      // the reserved name stands against a denial of the bare name.
+      const other = await assemble(listed, {
+        allowedToolNames: [`veryfront__${OTHER}`],
+        deniedToolNames: [OTHER],
+      });
+      assertEquals(other.remoteToolNames, [`veryfront__${OTHER}`]);
+      assertEquals(served.length > 0, true);
+    });
+  }
+
+  for (const bound of [PREVIOUS, CURRENT]) {
+    it(`serves a trusted host binding named ${bound} under the name it carries`, async () => {
+      const binding = markTrustedHostToolProvenance<HostToolDefinition>({
+        id: `veryfront__${bound}`,
+        description: "Host binding",
+        inputSchemaJson: { type: "object" },
+        execute: () => ({ ok: true }),
+      });
+      for (const [label, listed] of LISTINGS) {
+        for (const allowed of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+          const assembly = await assemble(listed, {
+            localTools: { [`veryfront__${bound}`]: binding },
+            allowedToolNames: [allowed],
+          });
+          const selected = `${allowed} when the API lists ${label}`;
+          assertEquals(assembly.localToolNames, [`veryfront__${bound}`], selected);
+          // The binding serves the tool, so the catalog does not serve it again.
+          assertEquals(assembly.availableToolNames, [`veryfront__${bound}`], selected);
+        }
+        for (const denied of [PREVIOUS, CURRENT]) {
+          const assembly = await assemble(listed, {
+            localTools: { [`veryfront__${bound}`]: binding },
+            allowedToolNames: [`veryfront__${bound}`],
+            deniedToolNames: [`veryfront__${denied}`],
+          });
+          assertEquals(assembly.availableToolNames, [], `${denied} when the API lists ${label}`);
+        }
+      }
+    });
+  }
+
   it("keeps the configuration error for a startup tool no catalog lists", async () => {
     await assertRejects(
       () =>

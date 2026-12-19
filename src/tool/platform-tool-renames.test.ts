@@ -5,7 +5,10 @@ import {
   isRenamedPlatformToolSwitchedOff,
   RENAMED_PLATFORM_TOOL_NAMES,
   renamedPlatformToolNameCounterpart,
+  reservedRenamedPlatformToolNames,
   resolveCalledPlatformToolName,
+  resolveListedPlatformToolName,
+  resolveRenamedPlatformSelector,
   resolveRenamedPlatformToolName,
   withRenamedPlatformToolNames,
 } from "./platform-tool-renames.ts";
@@ -166,5 +169,66 @@ describe("renamed platform tool names", () => {
       "get_file",
     );
     assertEquals(listings, 0);
+  });
+
+  it("lists both reserved names of a pair for either name in either spelling", () => {
+    const both = ["veryfront__read_sandbox_file", "veryfront__get_sandbox_file"];
+    for (const name of ["read_sandbox_file", "get_sandbox_file", ...both]) {
+      assertEquals(reservedRenamedPlatformToolNames(name).sort(), [...both].sort(), name);
+    }
+    assertEquals(reservedRenamedPlatformToolNames("get_file"), []);
+    assertEquals(reservedRenamedPlatformToolNames("veryfront__get_file"), []);
+  });
+
+  it("resolves a dispatched name to the name a trusted catalog lists", async () => {
+    const listedBy = (names: string[]) => (name: string) => Promise.resolve(names.includes(name));
+    const previous = "veryfront__read_sandbox_file";
+    const current = "veryfront__get_sandbox_file";
+    // Whichever name the catalog lists is the one dispatched.
+    assertEquals(await resolveListedPlatformToolName(previous, listedBy([current])), current);
+    assertEquals(await resolveListedPlatformToolName(current, listedBy([previous])), previous);
+    assertEquals(
+      await resolveListedPlatformToolName(previous, listedBy([previous, current])),
+      previous,
+    );
+    assertEquals(await resolveListedPlatformToolName(previous, listedBy([])), previous);
+    // A bare name and a name outside the pairs are never resolved or looked up.
+    let lookups = 0;
+    const counting = (name: string) => {
+      lookups++;
+      return Promise.resolve(name === "get_sandbox_file" || name === current);
+    };
+    assertEquals(
+      await resolveListedPlatformToolName("read_sandbox_file", counting),
+      "read_sandbox_file",
+    );
+    assertEquals(
+      await resolveListedPlatformToolName("veryfront__get_file", counting),
+      "veryfront__get_file",
+    );
+    assertEquals(lookups, 0);
+  });
+
+  it("resolves a selector to the name a local binding carries, else to the current name", () => {
+    const previous = "veryfront__read_sandbox_file";
+    const current = "veryfront__get_sandbox_file";
+    const none = () => false;
+    const only = (bound: string) => (name: string) => name === bound;
+    assertEquals(resolveRenamedPlatformSelector(previous, none, none), current);
+    assertEquals(resolveRenamedPlatformSelector(current, none, none), current);
+    // A tool that carries the written name keeps it.
+    assertEquals(resolveRenamedPlatformSelector(previous, only(previous), none), previous);
+    // A trusted binding under the other name is the tool served.
+    assertEquals(resolveRenamedPlatformSelector(current, none, only(previous)), previous);
+    assertEquals(resolveRenamedPlatformSelector(previous, none, only(current)), current);
+    // Bare names and names outside the pairs stay as written.
+    assertEquals(
+      resolveRenamedPlatformSelector("read_sandbox_file", none, only("get_sandbox_file")),
+      "read_sandbox_file",
+    );
+    assertEquals(
+      resolveRenamedPlatformSelector("veryfront__get_file", none, none),
+      "veryfront__get_file",
+    );
   });
 });

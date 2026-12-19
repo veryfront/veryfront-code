@@ -104,6 +104,38 @@ export function resolveRenamedPlatformToolName(
 }
 
 /**
+ * Both reserved `veryfront__` names of the renamed platform tool that a name
+ * belongs to, in either spelling, or an empty list for any other name. A
+ * denial of either name of a pair denies the platform tool under both.
+ */
+export function reservedRenamedPlatformToolNames(name: string): string[] {
+  const counterpart = renamedPlatformToolNameCounterpart(name);
+  if (counterpart === undefined) return [];
+  return [
+    `${PLATFORM_TOOL_PREFIX}${bareNameOf(name)}`,
+    `${PLATFORM_TOOL_PREFIX}${bareNameOf(counterpart)}`,
+  ];
+}
+
+/**
+ * Resolve a selector for a renamed platform tool to the one name a host
+ * compares it under. A selector whose own name a local tool carries keeps that
+ * name. Otherwise it becomes the other name of its pair when a trusted local
+ * binding carries that name, and the current name of the pair when none does.
+ * Only a name in the reserved `veryfront__` namespace is resolved.
+ */
+export function resolveRenamedPlatformSelector(
+  name: string,
+  carriesName: (name: string) => boolean,
+  hasTrustedBinding: (name: string) => boolean,
+): string {
+  if (!isReservedName(name) || carriesName(name)) return name;
+  const counterpart = renamedPlatformToolNameCounterpart(name);
+  if (counterpart === undefined) return name;
+  return hasTrustedBinding(counterpart) ? counterpart : currentPlatformToolName(name);
+}
+
+/**
  * Whether a configuration switches a renamed platform tool off: an entry of
  * `false` under either name of the pair, in the bare or the `veryfront__`
  * spelling. Always `false` for a name outside the renamed pairs.
@@ -118,6 +150,21 @@ export function isRenamedPlatformToolSwitchedOff(
   const bareCounterpart = bareNameOf(counterpart);
   return isSwitchedOff(bareName) || isSwitchedOff(`${PLATFORM_TOOL_PREFIX}${bareName}`) ||
     isSwitchedOff(bareCounterpart) || isSwitchedOff(`${PLATFORM_TOOL_PREFIX}${bareCounterpart}`);
+}
+
+/**
+ * The name trusted platform catalogs list a renamed platform tool under: the
+ * given name when it is listed, else the other name of its pair when that is
+ * listed, else the given name. Only a name in the reserved `veryfront__`
+ * namespace is resolved, and `isListed` must consult trusted catalogs only.
+ */
+export async function resolveListedPlatformToolName(
+  name: string,
+  isListed: (name: string) => Promise<boolean>,
+): Promise<string> {
+  const counterpart = isReservedName(name) ? renamedPlatformToolNameCounterpart(name) : undefined;
+  if (counterpart === undefined || await isListed(name)) return name;
+  return (await isListed(counterpart)) ? counterpart : name;
 }
 
 /**

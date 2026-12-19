@@ -27,6 +27,7 @@ import type {
   ToolDefinition,
 } from "#veryfront/tool";
 import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";
+import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { registerModelRuntimeResolverRevoker } from "#veryfront/agent/runtime/model-transport.ts";
 import { createExecutorModelAdmission } from "#veryfront/agent/hosted/executor-model-grant.ts";
@@ -3872,6 +3873,88 @@ describe("executor runtime preparation with renamed platform tools", () => {
         },
       );
     }
+  }
+
+  for (
+    const [authored, granted] of [[previous, previous], [current, current], [previous, current]]
+  ) {
+    it(`serves a trusted host binding named ${previous} when authored as ${authored} and granted as ${granted}`, async () => {
+      const visible: string[][] = [];
+      const f = fixture({
+        config: { tools: { [authored!]: true } },
+        grant: { ...grant, allowedToolNames: [granted!], hostToolFacadeIds: ["local"] },
+        facades: {
+          hostTools: new Map([[
+            "local",
+            { [previous]: markTrustedHostToolProvenance(syntheticHostTool()) },
+          ]]),
+          resolveModelRuntime: () => ({
+            ...model,
+            doStream: (options) => {
+              visible.push(
+                (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+              );
+              return finishStream();
+            },
+          }),
+        },
+      });
+      try {
+        assertCleanCompletion(await Array.fromAsync(await preparedStream(f, { agentId: "coder" })));
+      } finally {
+        await f.owner.close();
+      }
+      assertEquals(visible[0], [previous]);
+    });
+  }
+
+  for (const [label, listed] of listings) {
+    it(`holds a bare denial against a reserved selection of the other name when the API lists ${label}`, async () => {
+      for (
+        const [authored, denied] of [
+          [previous, "get_sandbox_file"],
+          [current, "read_sandbox_file"],
+          [current, "get_sandbox_file"],
+        ]
+      ) {
+        const visible: string[][] = [];
+        const f = fixture({
+          config: { tools: { [authored!]: true, veryfront__get_file: true, [denied!]: false } },
+          grant: {
+            ...grant,
+            allowedToolNames: [authored!, "veryfront__get_file"],
+            remoteToolSourceIds: ["api"],
+          },
+          facades: {
+            remoteToolSources: new Map([[
+              "api",
+              markTrustedPlatformSource<RemoteToolSource>({
+                id: "api",
+                listTools: () => Promise.resolve(listed.map(syntheticRemoteTool)),
+                executeTool: () => Promise.resolve({ ok: true }),
+              }),
+            ]]),
+            resolveModelRuntime: () => ({
+              ...model,
+              doStream: (options) => {
+                visible.push(
+                  (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+                );
+                return finishStream();
+              },
+            }),
+          },
+        });
+        try {
+          assertCleanCompletion(
+            await Array.fromAsync(await preparedStream(f, { agentId: "coder" })),
+          );
+        } finally {
+          await f.owner.close();
+        }
+        assertEquals(visible[0], ["veryfront__get_file"], `${authored} without ${denied}`);
+      }
+    });
   }
 
   it("does not dispatch a streamed call under a name the step did not offer", async () => {

@@ -11,6 +11,7 @@ import {
   currentPlatformToolName,
   isRenamedPlatformToolSwitchedOff,
   renamedPlatformToolNameCounterpart,
+  resolveListedPlatformToolName,
 } from "#veryfront/tool/platform-tool-renames.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -117,8 +118,20 @@ async function executeLocalWrapper(
         assertInvocationAuthority(name);
         const trusted = [...(sources ?? []), ...getActivePlatformDependencySources(context ?? {})]
           .filter(hasTrustedPlatformSource);
+        // The declaration and the grant are checked on the declared name. The
+        // call reaches the tool under the name the trusted catalog lists.
+        const listedName = renamedPlatformToolNameCounterpart(name) === undefined
+          ? name
+          : await resolveListedPlatformToolName(
+            name,
+            async (candidate) =>
+              await findSequential(
+                trusted,
+                (source) => sourceHasTool(source, candidate, context),
+              ) !== undefined,
+          );
         const result = await executeRemoteToolFromSources(
-          name,
+          listedName,
           arguments_,
           context,
           [...allowed],

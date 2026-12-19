@@ -111,13 +111,15 @@ function isAllowedBooleanReference(allowedTools: ToolNameLookup, toolName: strin
 /**
  * Whether the configuration switches a selected renamed platform tool off
  * under either of its names. Narrowing must not keep such a selection while
- * dropping the entry that switches the tool off.
+ * dropping the entry that switches the tool off. A reference that a project
+ * tool serves is not a platform tool, so only its own entry applies to it.
  */
 function isSwitchedOffRenamedReference(
   tools: Exclude<AgentConfig["tools"], boolean | undefined>,
   toolName: string,
+  sourceAgentId: string | undefined,
 ): boolean {
-  return tools[toolName] === true &&
+  return tools[toolName] === true && !resolveVisibleLocalTool(toolName, sourceAgentId) &&
     isRenamedPlatformToolSwitchedOff(toolName, (name) => tools[name] === false);
 }
 
@@ -325,7 +327,8 @@ function restrictConfiguredTools(
     const configuredTool = tools[toolName];
     const canonicalRemoteName = getRemoteToolProvenance(configuredTool);
     if (
-      configuredTool !== undefined && !isSwitchedOffRenamedReference(tools, toolName) &&
+      configuredTool !== undefined &&
+      !isSwitchedOffRenamedReference(tools, toolName, sourceAgentId) &&
       (allowedTools[toolName] === true ||
         // A reference that a project tool serves is matched by its exact name only.
         (configuredTool === true && !resolveVisibleLocalTool(toolName, sourceAgentId) &&

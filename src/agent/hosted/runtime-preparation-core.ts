@@ -1,5 +1,7 @@
-import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
-import { currentPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
+import {
+  reservedRenamedPlatformToolNames,
+  resolveRenamedPlatformSelector,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { inheritHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { getToolResultReaderReservedToolSlots } from "#veryfront/agent/runtime/tool-result-context.ts";
@@ -773,7 +775,8 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
       // current name. Only a name in the reserved platform namespace is read
       // this way: a bare name may be a project tool or a tool of another
       // server and stays exactly as written. A local tool that owns the stored
-      // name keeps it.
+      // name keeps it, and a trusted host binding under the other name of the
+      // pair is the tool served, so the name resolves to the one it carries.
       const normalizeGrantedToolNames = (names: readonly string[]) => [
         ...createPrivateSet(mapPrivateArray(
           [
@@ -784,9 +787,13 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
             })!,
           ],
           (name) =>
-            hasOwn(localTools, name) || !isReservedPlatformToolName(name)
-              ? name
-              : currentPlatformToolName(name),
+            resolveRenamedPlatformSelector(
+              name,
+              (candidate) => hasOwn(localTools, candidate),
+              (candidate) =>
+                hasOwn(localTools, candidate) &&
+                hasTrustedHostToolProvenance(localTools[candidate]),
+            ),
         )),
       ];
       // Project metadata may resolve selectors, never rewrite trusted authority.
@@ -803,6 +810,15 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
           const name = normalizedDenials[index];
           if (name !== undefined) deniedToolSet.add(name);
         }
+        // A denial of either name of a renamed platform tool, in either
+        // spelling, denies the platform tool under both reserved names. No
+        // bare name is added, so a project tool is denied only as written.
+        forEachPrivateArray([...deniedToolSet], (name) => {
+          forEachPrivateArray(
+            reservedRenamedPlatformToolNames(name),
+            (reservedName) => deniedToolSet.add(reservedName),
+          );
+        });
       };
       appendNormalizedDenials();
       const deniedToolNames = [...deniedToolSet];
