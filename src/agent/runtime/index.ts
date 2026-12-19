@@ -3488,6 +3488,13 @@ export type AgentRuntimeInternalOptions = {
    * of, such as the steps of one fork. Absent: a new record for the run.
    */
   permanentToolFailures?: PermanentToolFailureRecord;
+  /**
+   * Host-owned: this runtime runs the last step of a larger run's step budget,
+   * such as the last step of a fork that runs each step in its own runtime.
+   * Its last model step then lets the model call no tool, so the run ends with
+   * an answer. Never read from agent or project configuration.
+   */
+  finalAnswerStep?: boolean;
 };
 
 type AgentRuntimeGenerateArgs = [
@@ -3598,6 +3605,7 @@ export class AgentRuntime {
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
   #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
   readonly #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
+  readonly #finalAnswerStep: boolean;
   private id: string;
   private config: AgentConfig;
   private memory: Memory<Message>;
@@ -3633,6 +3641,7 @@ export class AgentRuntime {
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
     this.#shouldEndTurn = internalOptions.shouldEndTurn;
     this.#permanentToolFailures = internalOptions.permanentToolFailures;
+    this.#finalAnswerStep = internalOptions.finalAnswerStep === true;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
       : { status: "absent" };
@@ -5146,7 +5155,12 @@ export class AgentRuntime {
               ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
                 firstCallOfUserTurn: searchFirstTurn && step === 0,
                 hasNextStep: step + 1 < maxSteps,
-                finalAnswerStep: isFinalAnswerStep({ runMaxSteps, step, maxSteps }),
+                finalAnswerStep: isFinalAnswerStep({
+                  runMaxSteps,
+                  step,
+                  maxSteps,
+                  lastStepOfRun: this.#finalAnswerStep,
+                }),
               }),
               ...(this.config.parallelToolCalls === undefined
                 ? {}
@@ -6671,7 +6685,12 @@ export class AgentRuntime {
           ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
             firstCallOfUserTurn,
             hasNextStep: step + 1 < maxSteps,
-            finalAnswerStep: isFinalAnswerStep({ runMaxSteps, step, maxSteps }),
+            finalAnswerStep: isFinalAnswerStep({
+              runMaxSteps,
+              step,
+              maxSteps,
+              lastStepOfRun: this.#finalAnswerStep,
+            }),
           }),
           ...(this.config.parallelToolCalls === undefined
             ? {}
