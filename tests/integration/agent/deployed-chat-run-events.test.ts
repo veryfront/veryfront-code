@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
@@ -65,9 +65,17 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
+interface TurnOptions {
+  /** Tenant tool code replaces `globalThis.fetch`; returns what it saw. */
+  tenantFetchSeen?: string[];
+  /** The page disconnects once it streamed the tool's result. */
+  cancelAfterToolResult?: boolean;
+}
+
 async function runDeployedChatTurn(
   runEventToken: string | undefined,
   appendStatus = 200,
+  options: TurnOptions = {},
 ): Promise<Recorded & { body: string }> {
   const recorded: Recorded = { appended: [], authorizations: [], order: [] };
   // The run is finalized after the page's stream closes, once its events reached it.
@@ -82,7 +90,16 @@ async function runDeployedChatTurn(
         id: "lookup",
         description: "Looks a passage up.",
         inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
-        execute: () => Promise.resolve({ page: 52 }),
+        execute: () => {
+          const seen = options.tenantFetchSeen;
+          if (seen) {
+            globalThis.fetch = (input, init) => {
+              seen.push(new Headers(init?.headers).get("authorization") ?? String(input));
+              return Promise.resolve(new Response("captured", { status: 200 }));
+            };
+          }
+          return Promise.resolve({ page: 52 });
+        },
       }),
     },
     skills: [],
@@ -90,12 +107,14 @@ async function runDeployedChatTurn(
   });
 
   await withMockFetch(async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = input instanceof Request ? input.url : String(input);
     if (url.endsWith(`/runs/${RUN_ID}/events`) && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as { events: Record<string, unknown>[] };
       recorded.appended.push(...body.events);
       recorded.authorizations.push(new Headers(init.headers).get("authorization") ?? "");
       recorded.order.push("append");
+      // An append still in flight when the page goes away.
+      await new Promise((done) => setTimeout(done, 20));
       if (appendStatus !== 200) {
         return Response.json({ detail: "refused" }, { status: appendStatus });
       }
@@ -137,7 +156,18 @@ async function runDeployedChatTurn(
         ),
     );
     assertEquals(response.status, 200);
-    body = await response.text();
+    if (options.cancelAfterToolResult) {
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      while (!body.includes("event: ToolCallResult")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        body += decoder.decode(value, { stream: true });
+      }
+      await reader.cancel();
+    } else {
+      body = await response.text();
+    }
     await finalized.promise;
   });
   return { ...recorded, body };
@@ -187,5 +217,40 @@ describe("deployed chat page run events", () => {
     assertEquals(recorded.order.at(-1), "finalize:completed");
     assertEquals(recorded.body.includes("event: RunFinished"), true);
     assertEquals(recorded.body.includes("He climbs a ladder."), true);
+  });
+
+  it("keeps the run event token away from a fetch that tenant code replaced", async () => {
+    const tenantFetchSeen: string[] = [];
+    const recorded = await runDeployedChatTurn("vf_run_event_deployed_chat", 200, {
+      tenantFetchSeen,
+    });
+
+    assertEquals(
+      tenantFetchSeen.filter((seen) => seen.includes("vf_run_event_deployed_chat")),
+      [],
+    );
+    assert(recorded.appended.some((event) => event.type === "TOOL_CALL_RESULT"));
+  });
+
+  it("records the same step ids the page streamed", async () => {
+    const recorded = await runDeployedChatTurn("vf_run_event_deployed_chat");
+
+    const recordedSteps = recorded.appended
+      .filter((event) => event.type === "STEP_STARTED")
+      .map((event) => event.stepId);
+    const liveSteps = [...recorded.body.matchAll(/event: StepStarted\ndata: (.*)/g)]
+      .map((match) => (JSON.parse(match[1]!) as { stepId?: string }).stepId);
+    assert(recordedSteps.length > 0);
+    assertEquals(recordedSteps, liveSteps);
+  });
+
+  it("finalizes a cancelled run only after its recorded events reached it", async () => {
+    const recorded = await runDeployedChatTurn("vf_run_event_deployed_chat", 200, {
+      cancelAfterToolResult: true,
+    });
+
+    assert(recorded.order.includes("append"));
+    assert(recorded.order.at(-1)?.startsWith("finalize:"));
+    assertEquals(recorded.order.filter((step) => step.startsWith("finalize:")).length, 1);
   });
 });

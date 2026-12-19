@@ -12,6 +12,7 @@ import {
   withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import type { AgentRuntimeInternalOptions } from "./index.ts";
 import {
   type ConversationRunChunkMirror,
@@ -250,6 +251,9 @@ function createPrivateRuntime(
           runId: admission.runId,
           latestEventId: 0,
           latestExternalEventSequence: 0,
+          // The host's captured transport: tenant code that replaces
+          // `globalThis.fetch` must never receive the run event token.
+          fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
         }),
       { enumerable: true },
     );

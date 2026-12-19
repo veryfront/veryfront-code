@@ -34,6 +34,8 @@ import {
   formatAgUiEvent,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
+import { streamDataStreamEvents } from "../streaming/data-stream.ts";
+import { createMirroredStepChunk, getStepIdentity } from "../streaming/step-identity.ts";
 import {
   type AgUiChatUiChunkEncoder,
   createAgUiChatUiChunkEncoder,
@@ -312,13 +314,35 @@ async function pumpAgUiChatStreamEvents(
   recordRunError: (event: string) => void,
   prepareToolResultIfNeeded: (event: string, payload: Record<string, unknown>) => void,
 ): Promise<boolean> {
-  const chunks = createChatUiMessageStreamFromDataStream({ stream: upstreamBody }, {
+  // The chat stream keeps a finish's reason and usage but not the rest of an
+  // upstream `message-finish` (a custom stream's structured result). Read it
+  // beside the chat stream so `RunFinished` still reports it.
+  const [chatBody, finishBody] = upstreamBody.tee();
+  let upstreamFinish: Record<string, unknown> | undefined;
+  const finishRead = (async () => {
+    for await (const event of streamDataStreamEvents(finishBody)) {
+      if (event.type === "message-finish" || event.type === "finish") {
+        upstreamFinish = event as Record<string, unknown>;
+      }
+    }
+  })().catch(() => undefined);
+  const chunks = createChatUiMessageStreamFromDataStream({ stream: chatBody }, {
     generateMessageId: () => responseMessageId,
   });
   for await (const rawChunk of chunks) {
-    const chunk = rawChunk as ChatUiMessageChunk<ChatMessageMetadata>;
+    let chunk = rawChunk as ChatUiMessageChunk<ChatMessageMetadata>;
+    // One step identity for the live frames and the recorded events, as hosted chat binds it.
+    if (chunk.type === "start-step" && getStepIdentity(chunk) === undefined) {
+      chunk = createMirroredStepChunk(chunk);
+    }
     recording.record(chunk);
-    for (const mapped of encoder.encode(chunk)) {
+    let encoded = chunk;
+    if (chunk.type === "finish") {
+      // The chat stream ends after reading all of the upstream, so its finish is known.
+      await finishRead;
+      if (upstreamFinish) encoded = { ...upstreamFinish, ...chunk } as typeof chunk;
+    }
+    for (const mapped of encoder.encode(encoded)) {
       recordRunError(mapped.event);
       prepareToolResultIfNeeded(mapped.event, mapped.payload);
       if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
@@ -522,6 +546,10 @@ async function createAgUiStreamResponse(
   // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
   const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
 
+  // A run that records its events is finalized only once they reached it:
+  // the API refuses events for a run that already ended. A cancelled page
+  // waits for the same settlement.
+  let recording: AgUiRunEventRecording | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {
       const state = createStreamTransformState();
@@ -555,9 +583,6 @@ async function createAgUiStreamResponse(
       // flipped, and the error path leaves it false.
       let succeeded = false;
       let failed = false;
-      // A run that records its events is finalized only once they reached it:
-      // the API refuses events for a run that already ended.
-      let recording: AgUiRunEventRecording | undefined;
       let pendingTerminal: (() => void) | undefined;
       const settleTerminal = (terminal: () => void) => {
         if (createRunChunkMirror) pendingTerminal ??= terminal;
@@ -635,7 +660,12 @@ async function createAgUiStreamResponse(
       }
     },
     cancel() {
-      onCancel?.();
+      const pending = recording;
+      if (!pending) {
+        onCancel?.();
+        return;
+      }
+      void pending.settle().finally(() => onCancel?.());
     },
   });
 

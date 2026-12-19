@@ -245,6 +245,47 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(comparableFrames(deployedFrames), comparableFrames(hostedWire));
   });
 
+  it("reports a custom stream's finish usage and structured result on RunFinished", async () => {
+    const testAgent = createTestAgent();
+    testAgent.agent.stream = async () =>
+      ({
+        toDataStreamResponse: () =>
+          new Response(
+            createDataStream([
+              { type: "message-start", messageId: "assistant-msg-1" },
+              { type: "text-start", id: "text-1" },
+              { type: "text-delta", id: "text-1", delta: "42" },
+              { type: "text-end", id: "text-1" },
+              {
+                type: "message-finish",
+                finishReason: "stop",
+                usage: { inputTokens: 3, outputTokens: 5 },
+                object: { answer: 42 },
+              },
+            ]),
+            { headers: { "Content-Type": "text/event-stream" } },
+          ),
+      }) as Awaited<ReturnType<Agent["stream"]>>;
+
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ id: "msg-1", role: "user", parts: [{ type: "text", text: "hi" }] }],
+        }),
+      }),
+    );
+    const finished = parseSseFrames(await response.text()).find(({ event }) =>
+      event === "RunFinished"
+    );
+
+    const metadata = finished?.payload.metadata as Record<string, unknown> | undefined;
+    assertEquals(metadata?.inputTokens, 3);
+    assertEquals(metadata?.outputTokens, 5);
+    assertEquals(finished?.payload.result, { answer: 42 });
+  });
+
   it("applies defaults for optional AG-UI fields", () => {
     const parsed = AgUiRequestSchema.parse({
       messages: [{

@@ -9,8 +9,9 @@ export interface AgUiRunEventRecording {
   /** Queues one chunk. Never blocks or fails the page's stream. */
   record(chunk: ChatUiMessageChunk<ChatMessageMetadata>): void;
   /**
-   * Waits for every queued event to reach the run. A failure is logged, never
-   * thrown: the run still finishes, and its log says its events are incomplete.
+   * Waits for every queued event to reach the run, once; later calls share the
+   * first. A failure is logged, never thrown: the run still finishes, and its
+   * log says its events are incomplete.
    */
   settle(): Promise<void>;
 }
@@ -44,6 +45,7 @@ export function createAgUiRunEventRecording(
     fail(error);
   }
   let tail: Promise<void> = Promise.resolve();
+  let settled: Promise<void> | undefined;
 
   return {
     record(chunk) {
@@ -51,25 +53,28 @@ export function createAgUiRunEventRecording(
       const target = mirror;
       tail = tail.then(() => failed ? undefined : target.handleChunk(chunk)).catch(fail);
     },
-    async settle() {
-      if (!mirror) return;
-      const target = mirror;
-      mirror = undefined;
-      try {
-        await tail;
-        if (failed) return;
-        const snapshot = await target.flush({
-          abortSignal: AbortSignal.timeout(RECORDING_SETTLE_TIMEOUT_MS),
-          throwOnTimeoutRetry: true,
-        });
-        if (snapshot.disabled || snapshot.pendingEventCount > 0) {
-          fail(new Error(snapshot.disableReason ?? "events were still pending"));
+    settle() {
+      settled ??= (async () => {
+        const target = mirror;
+        if (!target) return;
+        mirror = undefined;
+        try {
+          await tail;
+          if (failed) return;
+          const snapshot = await target.flush({
+            abortSignal: AbortSignal.timeout(RECORDING_SETTLE_TIMEOUT_MS),
+            throwOnTimeoutRetry: true,
+          });
+          if (snapshot.disabled || snapshot.pendingEventCount > 0) {
+            fail(new Error(snapshot.disableReason ?? "events were still pending"));
+          }
+        } catch (error) {
+          fail(error);
+        } finally {
+          target.dispose();
         }
-      } catch (error) {
-        fail(error);
-      } finally {
-        target.dispose();
-      }
+      })();
+      return settled;
     },
   };
 }
