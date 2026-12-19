@@ -37,7 +37,12 @@ import type {
   WorkerPreparedModuleCapacityResponse,
   WorkerRequest,
   WorkerResultResponse,
+  WorkerRouteCancelled,
   WorkerRouteMethodsResponse,
+  WorkerRouteStreamEnd,
+  WorkerRouteStreamError,
+  WorkerRouteStreamFrame,
+  WorkerRouteStreamHead,
   WorkerSSRExecutionOpen,
   WorkerSSROutputLimit,
   WorkerSSRWireError,
@@ -53,6 +58,7 @@ import {
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
   MAX_WORKER_RETAINED_MODULES,
+  MAX_WORKER_ROUTE_STREAM_FRAME_BYTES,
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
@@ -98,7 +104,9 @@ import {
 } from "#veryfront/extensions/rendering/index.ts";
 import {
   isTrustedRouteResponsePromise,
+  prepareRouteResponseTransfer,
   serializeRouteResponse,
+  type StreamedRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
@@ -160,6 +168,10 @@ const objectKeys = Object.keys;
 const ownKeys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const isProxy = nodeUtilTypes.isProxy;
+const NativeAbortController = AbortController;
+const abortControllerAbort = AbortController.prototype.abort;
+const abortControllerSignalGetter = getOwnPropertyDescriptor(AbortController.prototype, "signal")!
+  .get!;
 const NativeArray = Array;
 const NativeError = Error;
 const NativeMap = Map;
@@ -2452,16 +2464,18 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
 // Serialization Helpers
 // ---------------------------------------------------------------------------
 
-function deserializeRequest(s: SerializedRequest): Request {
+function deserializeRequest(s: SerializedRequest, signal?: AbortSignal): Request {
   return new NativeRequest(s.url, {
     method: s.method,
     headers: s.headers,
     body: s.body as BodyInit | null,
+    signal,
   });
 }
 
 function deserializePagesRequest(
   s: SerializedPagesContext,
+  signal?: AbortSignal,
 ): {
   request: Request;
   params: Record<string, string | string[]>;
@@ -2471,6 +2485,7 @@ function deserializePagesRequest(
     method: s.method,
     headers: s.headers,
     body: s.body as BodyInit | null,
+    signal,
   });
   return { request, params: s.params, cookies: s.cookies };
 }
@@ -2982,9 +2997,10 @@ type SerializedAgentHandoff = Pick<
   "agentId" | "request" | "context"
 >;
 
-/** What a route invocation produced: a response, or an agent handoff. */
+/** What a route invocation produced: a response, whole or to stream, or an agent handoff. */
 type RouteOutcome =
   | { kind: "response"; response: SerializedResponse }
+  | { kind: "stream"; streamed: StreamedRouteResponse }
   | { kind: "handoff"; handoff: SerializedAgentHandoff };
 
 async function readHandoffRequestBody(
@@ -3068,10 +3084,16 @@ async function settleRouteResponse(
 ): Promise<RouteOutcome> {
   const handoff = takeHostAgentHandoff(response);
   if (handoff) return { kind: "handoff", handoff: await serializeAgentHandoff(handoff) };
-  return { kind: "response", response: await serializeResponse(response, requestMethod) };
+  const transfer = await prepareRouteResponseTransfer(response, requestMethod);
+  return transfer.streamed
+    ? { kind: "stream", streamed: transfer.streamed }
+    : { kind: "response", response: transfer.buffered };
 }
 
-async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<RouteOutcome> {
+async function handleAppRoute(
+  req: ExecuteAppRouteRequest,
+  signal: AbortSignal,
+): Promise<RouteOutcome> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
@@ -3105,7 +3127,7 @@ async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<RouteOutcome
         };
       }
 
-      const pendingResponse = handlerFn(deserializeRequest(req.request), {
+      const pendingResponse = handlerFn(deserializeRequest(req.request, signal), {
         params: req.params ?? {},
         env,
         identity: req.applicationIdentity,
@@ -3241,7 +3263,10 @@ async function handleFetchData(
   );
 }
 
-async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<RouteOutcome> {
+async function handlePagesRoute(
+  req: ExecutePagesRouteRequest,
+  signal: AbortSignal,
+): Promise<RouteOutcome> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
@@ -3267,7 +3292,7 @@ async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<RouteOut
         };
       }
 
-      const { request, params, cookies } = deserializePagesRequest(req.context);
+      const { request, params, cookies } = deserializePagesRequest(req.context, signal);
       const url = new NativeURL(request.url);
 
       // Build a minimal read-only fs adapter scoped to the project directory.
@@ -3819,6 +3844,222 @@ async function processSSRWorkerRequest(
   }
 }
 
+/** One API route request this worker is running, until its last message is sent. */
+interface RouteRequestState {
+  /** Aborts the request its handler received. */
+  readonly abort: AbortController;
+  /** The host cancelled the request; `route-cancelled` answers it. */
+  cancelled: boolean;
+  headSent: boolean;
+  /** Reader of the response body being streamed. */
+  reader: ReadableStreamDefaultReader<Uint8Array> | null;
+  /** Settles when the body's own cancel work has finished. Never rejects. */
+  cancellation: Promise<void> | null;
+  /** Stops the request from inside its own context, once the route has started. */
+  stopInRequestContext: (() => void) | null;
+  /** Sequence of the next frame, and of the end that follows the last one. */
+  sequence: number;
+  /** Latest sequence the host has granted, or -1 before the first credit. */
+  credit: number;
+  /** Resumes the body loop when a credit or a cancellation arrives. */
+  wake: (() => void) | null;
+}
+
+const activeRouteRequests = new NativeMap<string, RouteRequestState>();
+
+function openRouteRequest(id: string): RouteRequestState {
+  const state: RouteRequestState = {
+    abort: new NativeAbortController(),
+    cancelled: false,
+    headSent: false,
+    reader: null,
+    cancellation: null,
+    stopInRequestContext: null,
+    sequence: 0,
+    credit: -1,
+    wake: null,
+  };
+  apply(mapSet, activeRouteRequests, [id, state]);
+  return state;
+}
+
+function wakeRouteStream(state: RouteRequestState): void {
+  const wake = state.wake;
+  state.wake = null;
+  wake?.();
+}
+
+function cancelRouteBody(state: RouteRequestState): void {
+  if (!state.reader || state.cancellation) return;
+  // Cancelling a body that already ended or failed rejects; nothing is left to stop.
+  const cancellation = apply(readableStreamReaderCancel, state.reader, ["Request cancelled"]);
+  state.cancellation = apply(promiseThen, cancellation, [() => {}, () => {}]) as Promise<void>;
+}
+
+/**
+ * The host cancelled one request, because its client went away. The request
+ * its handler holds is aborted and its response body is no longer read. A
+ * request that has already sent its last message needs no answer.
+ */
+function cancelRouteRequest(id: string): void {
+  const state = apply(mapGet, activeRouteRequests, [id]) as RouteRequestState | undefined;
+  if (!state || state.cancelled) return;
+  state.cancelled = true;
+  if (state.stopInRequestContext) state.stopInRequestContext();
+  else stopRouteRequest(state);
+}
+
+/** Abort the request its handler holds and stop reading its response body. */
+function stopRouteRequest(state: RouteRequestState): void {
+  apply(abortControllerAbort, state.abort, []);
+  cancelRouteBody(state);
+  wakeRouteStream(state);
+}
+
+/**
+ * Arrange for a cancellation to stop the request from inside the context this
+ * is called in. An abort listener or a body's cancel hook is project code, and
+ * runs under the same request context as the route that registered it.
+ */
+function stopRouteRequestInThisContext(state: RouteRequestState): void {
+  const requested = new NativePromise<void>((resolve) => {
+    state.stopInRequestContext = resolve;
+  });
+  // A promise reaction runs in the context it was registered in.
+  apply(promiseThen, requested, [() => stopRouteRequest(state)]);
+}
+
+/** The host has room for the frame, or the end, with this sequence. */
+function acceptRouteStreamCredit(id: string, sequence: unknown): void {
+  const state = apply(mapGet, activeRouteRequests, [id]) as RouteRequestState | undefined;
+  if (!state) return;
+  if (!state.headSent || sequence !== state.sequence || state.credit === sequence) {
+    closeForSSRProtocolViolation();
+    return;
+  }
+  state.credit = sequence;
+  wakeRouteStream(state);
+}
+
+function waitForRouteStreamCredit(state: RouteRequestState): Promise<void> | undefined {
+  if (state.cancelled || state.credit === state.sequence) return undefined;
+  return new NativePromise<void>((resolve) => {
+    state.wake = resolve;
+  });
+}
+
+/** Send one chunk a route produced, as frames no larger than the frame limit. */
+async function sendRouteStreamChunk(
+  id: string,
+  state: RouteRequestState,
+  value: unknown,
+): Promise<void> {
+  let source: FixedUint8View;
+  try {
+    source = inspectFixedUint8View(value);
+  } catch {
+    throw new NativeTypeError("API response body must be a stream of Uint8Array chunks");
+  }
+  let offset = 0;
+  while (offset < source.byteLength) {
+    await waitForRouteStreamCredit(state);
+    if (state.cancelled) return;
+    const frameBytes = Math.min(MAX_WORKER_ROUTE_STREAM_FRAME_BYTES, source.byteLength - offset);
+    const frame = copyTightSSRFrame(source, offset, frameBytes);
+    const message: WorkerRouteStreamFrame = {
+      type: "route-stream-frame",
+      id,
+      sequence: state.sequence,
+      chunk: frame,
+    };
+    state.sequence += 1;
+    sendControlMessage(message, [apply(typedArrayBufferGetter!, frame, []) as ArrayBuffer]);
+    offset += frameBytes;
+  }
+}
+
+/**
+ * Send a response head, then its body in frames. Each frame, and the end of
+ * the body, waits for a credit from the host, so the route's stream is read
+ * only as fast as the client takes it.
+ */
+async function sendRouteResponseStream(
+  id: string,
+  state: RouteRequestState,
+  streamed: StreamedRouteResponse,
+): Promise<void> {
+  const reader = streamed.reader;
+  state.reader = reader;
+  let completed = false;
+  try {
+    if (state.cancelled) return;
+    const head: WorkerRouteStreamHead = { type: "route-stream-head", id, response: streamed.head };
+    sendControlMessage(head);
+    state.headSent = true;
+    // What was read while deciding to stream goes out first, in order.
+    for (let index = 0; index < streamed.chunks.length; index++) {
+      await sendRouteStreamChunk(id, state, streamed.chunks[index]);
+    }
+    let pendingRead = streamed.pendingRead;
+    while (!state.cancelled) {
+      await waitForRouteStreamCredit(state);
+      if (state.cancelled) return;
+      const { done, value } = await (pendingRead ??
+        apply(readableStreamReaderRead, reader, []) as Promise<
+          ReadableStreamReadResult<Uint8Array>
+        >);
+      pendingRead = null;
+      if (done) {
+        completed = true;
+        return;
+      }
+      await sendRouteStreamChunk(id, state, value);
+    }
+  } finally {
+    if (!completed) cancelRouteBody(state);
+    state.reader = null;
+    // The body's own cancel work belongs to the request: the request ends,
+    // and the host's grace period stops, only when that work has finished.
+    if (state.cancellation) await state.cancellation;
+    try {
+      apply(readableStreamReaderReleaseLock, reader, []);
+    } catch {
+      // The request's outcome is already decided.
+    }
+  }
+}
+
+/** The last message of a request that streamed its response or was cancelled. */
+function routeStreamTerminal(
+  id: string,
+  state: RouteRequestState,
+  traceRecords: string | undefined,
+): WorkerRouteCancelled | WorkerRouteStreamEnd {
+  if (state.cancelled) return { type: "route-cancelled", id, traceRecords };
+  return { type: "route-stream-end", id, sequence: state.sequence, traceRecords };
+}
+
+function handleRouteControlMessage(type: "route-stream-credit" | "route-cancel", message: unknown) {
+  try {
+    const record = requireRecordShape(
+      cloneStructuredValue(message),
+      type === "route-cancel" ? ["type", "id"] : ["type", "id", "sequence"],
+      [],
+      "route control message",
+    );
+    const id = requireString(
+      readDataProperty(record, "id"),
+      "id",
+      MAX_WORKER_REQUEST_ID_CHARS,
+      false,
+    );
+    if (type === "route-cancel") cancelRouteRequest(id);
+    else acceptRouteStreamCredit(id, readDataProperty(record, "sequence"));
+  } catch {
+    closeForSSRProtocolViolation();
+  }
+}
+
 async function processWorkerRequest(
   request: WorkerRequest,
   ssrExecution?: SSRExecutionContext,
@@ -3833,6 +4074,7 @@ async function processWorkerRequest(
   }
 
   let recorder: ReturnType<typeof createWorkerTraceRecorder>;
+  let route: RouteRequestState | undefined;
   try {
     if (!egressInitialized) {
       throw new NativeError("Worker egress guard is not initialized");
@@ -3865,19 +4107,46 @@ async function processWorkerRequest(
     }
 
     recorder = createWorkerTraceRecorder(request.traceparent);
-    const executeRoute = () =>
-      request.type === "execute-app-route"
-        ? handleAppRoute(request)
-        : handlePagesRoute(request as ExecutePagesRouteRequest);
+    const running = route = openRouteRequest(request.id);
+    const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
+    const executeRoute = async () => {
+      runWithWorkerSourceIntegrationPolicy(
+        request.sourceIntegrationPolicy,
+        () => stopRouteRequestInThisContext(running),
+      );
+      const routed = await (request.type === "execute-app-route"
+        ? handleAppRoute(request, signal)
+        : handlePagesRoute(request as ExecutePagesRouteRequest, signal));
+      // The body is read where the route ran, so its stream keeps the
+      // request's trace and host services.
+      // A body that does integration work as it is pulled stays under the
+      // route's own source integration policy.
+      if (routed.kind === "stream") {
+        await runWithWorkerSourceIntegrationPolicy(
+          request.sourceIntegrationPolicy,
+          () =>
+            sendRouteResponseStream(request.id, running, routed.streamed),
+        );
+      }
+      return routed;
+    };
     const outcome = await runWithWorkerHostCalls(
       request.id,
       async () => {
         const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
-        // A recorded run flushes its events and finishes after its response closed.
-        await settleWorkerRequestHolds();
+        // A recorded run flushes its events and finishes after its response
+        // closed. The host ends the runs of a cancelled request itself.
+        if (!running.cancelled) {
+          await settleWorkerRequestHolds();
+        }
         return routed;
       },
     );
+
+    if (running.cancelled || outcome.kind === "stream") {
+      sendControlMessage(routeStreamTerminal(request.id, running, recorder?.finish()));
+      return;
+    }
 
     if (outcome.kind === "handoff") {
       const handoff: WorkerAgentHandoffResponse = {
@@ -3898,6 +4167,20 @@ async function processWorkerRequest(
     };
     sendControlMessage(result);
   } catch (error) {
+    if (route?.headSent) {
+      // The head is with the host: only the stream protocol can end this request.
+      const traceRecords = recorder?.finish();
+      const failure: WorkerRouteStreamError = {
+        type: "route-stream-error",
+        id: request.id,
+        traceRecords,
+        error: serializeError(error),
+      };
+      sendControlMessage(
+        route.cancelled ? routeStreamTerminal(request.id, route, traceRecords) : failure,
+      );
+      return;
+    }
     if (error === WORKER_MODULE_CAPACITY_ERROR) {
       const capacityResponse: WorkerPreparedModuleCapacityResponse = {
         type: "prepared-module-capacity",
@@ -3922,6 +4205,8 @@ async function processWorkerRequest(
     if (preparedFailure.failed) {
       closeWorkerProcess?.();
     }
+  } finally {
+    if (route) apply(mapDelete, activeRouteRequests, [request.id]);
   }
 }
 
@@ -4150,6 +4435,11 @@ function handleControlPortMessage(event: MessageEvent<unknown>): void {
     messageType !== "render-ssr"
   ) {
     closeForSSRProtocolViolation();
+    return;
+  }
+
+  if (messageType === "route-stream-credit" || messageType === "route-cancel") {
+    handleRouteControlMessage(messageType, message);
     return;
   }
 
