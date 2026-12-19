@@ -192,7 +192,7 @@ export function createHostAgentModelService(
     if (watching) return;
     watching = true;
     const end = () => {
-      for (const streamId of [...streams.keys()]) void closeStream(streamId);
+      for (const streamId of streams.keys()) void closeStream(streamId);
       brokers.clear();
     };
     if (signal.aborted) end();

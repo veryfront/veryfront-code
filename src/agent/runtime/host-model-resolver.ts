@@ -51,7 +51,8 @@ export async function resolveHostManagedModel(
 ): Promise<HostManagedModel | undefined> {
   const provider = hostModelProvider;
   if (!provider || config.resolveModelTransport !== undefined) return undefined;
-  const model = modelOverride || config.model;
+  // An empty override means none, as it does when the transport resolves.
+  const model = modelOverride === undefined || modelOverride === "" ? config.model : modelOverride;
   if (typeof model === "string" && model.startsWith("local/")) return undefined;
   if (routesDirectWithoutCatalog(model)) return undefined;
   return await provider(model === undefined ? {} : { model });

@@ -74,7 +74,10 @@ function readString(record: Record<string, unknown>, key: string): string {
 function settleUnlessAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return pending;
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
+    const onAbort = () => {
+      const reason: unknown = signal.reason;
+      reject(reason instanceof Error ? reason : new DOMException("Aborted", "AbortError"));
+    };
     if (signal.aborted) {
       onAbort();
       return;
