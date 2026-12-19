@@ -57,15 +57,16 @@ describe("denyLiveApiFetch", () => {
   it("answers not found for the live API hosts in node:dns and passes other names through", async () => {
     const asked: string[] = [];
     const promises = {
-      resolve4: (
-        host: string,
-      ) => (asked.push(host), Promise.resolve(["192.0.2.1"])),
+      resolve4: (host: string) => {
+        asked.push(host);
+        return Promise.resolve(["192.0.2.1"]);
+      },
     };
     const callbacks = {
-      lookup: (
-        host: string,
-        cb: (e: unknown, a?: string) => void,
-      ) => (asked.push(host), cb(null, "192.0.2.1")),
+      lookup: (host: string, cb: (e: unknown, a?: string) => void) => {
+        asked.push(host);
+        cb(null, "192.0.2.1");
+      },
     };
     denyLiveApiDns(callbacks, promises);
     for (const host of LIVE_API_HOSTS) {
