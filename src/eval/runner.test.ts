@@ -705,6 +705,55 @@ describe("eval/runner", () => {
     assertEquals(checkCalls, 0);
   });
 
+  // veryfront-issue-inbox#5485: a refused judge stopped the run without saying which call was refused.
+  it("names the metric whose judge request was refused", async () => {
+    let targetCalls = 0;
+    const denial = await createGatewayCreditDenial();
+    const judge: EvalMetric = {
+      name: "Answer Correctness",
+      family: "judge",
+      severity: "soft",
+      evaluate() {
+        throw denial;
+      },
+      gate: () => judge,
+      soft: () => judge,
+      budget: () => judge,
+    };
+    const definition = evalAgent({
+      id: "eval:judge-refused",
+      target: "agent:researcher",
+      dataset: datasets.inline([{ id: "q1", input: "First" }, { id: "q2", input: "Second" }]),
+      metrics: [judge],
+    });
+
+    const error = (await assertRejects(
+      () =>
+        runEval(definition, {
+          adapters: {
+            agent: () => {
+              targetCalls += 1;
+              return Promise.resolve({ text: "answer" });
+            },
+          },
+        }),
+      VeryfrontError,
+    )) as VeryfrontError;
+
+    assertEquals(error.slug, "eval-model-access-denied");
+    assertEquals(
+      error.detail,
+      'Eval "eval:judge-refused" stopped at its first refused model request (metric "Answer Correctness"): AI credit limit exceeded: 0.25 credits required, 0 available. Purchase additional credits or upgrade your subscription plan.',
+    );
+    assertEquals(
+      (error.context as { refusedCall?: string } | undefined)?.refusedCall,
+      'metric "Answer Correctness"',
+    );
+    // The run records the error's message as its failure, so that names the call too.
+    assertEquals(error.message.includes('metric "Answer Correctness"'), true);
+    assertEquals(targetCalls, 1);
+  });
+
   it("stops at the first gateway project-required rejection", async () => {
     let adapterCalls = 0;
     const definition = evalAgent({

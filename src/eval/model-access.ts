@@ -361,18 +361,25 @@ export function classifyAgentServiceModelAccessDenial(input: {
   return undefined;
 }
 
-/** Build the fail-fast error for an eval whose model requests are refused. */
+/**
+ * Build the fail-fast error for an eval whose model requests are refused. `refusedCall` names the call that was
+ * refused when it was not the eval's target, such as `metric "Answer Correctness"` for a judge, so the run's error
+ * says which call to fix.
+ */
 export function createEvalModelAccessDeniedError(
   evalId: string,
   denial: EvalModelAccessDenial,
   cause: unknown,
+  refusedCall?: string,
 ): VeryfrontError {
   const definition = denial.kind === "inference-policy" && denial.code === "INFERENCE_POLICY_DENIED"
     ? EVAL_INFERENCE_POLICY_DENIED
     : DENIAL_ERRORS[denial.kind];
   return definition.create({
-    detail: `Eval "${evalId}" stopped at its first refused model request: ${denial.message}`,
-    context: { evalId, denialCode: denial.code },
+    detail: `Eval "${evalId}" stopped at its first refused model request${
+      refusedCall ? ` (${refusedCall})` : ""
+    }: ${denial.message}`,
+    context: { evalId, denialCode: denial.code, refusedCall: refusedCall ?? "target" },
     cause,
   });
 }

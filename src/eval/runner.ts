@@ -510,11 +510,15 @@ export async function exportEvalReport(
  * billing or entitlement reasons. Every later record would be refused the same
  * way, and grading the empty output only buries the cause.
  */
-function throwIfModelAccessDenied(definition: EvalDefinition, error: unknown): void {
+function throwIfModelAccessDenied(
+  definition: EvalDefinition,
+  error: unknown,
+  refusedCall?: string,
+): void {
   // Adapters and judges that already classified the denial pass it through.
   if (isEvalModelAccessDeniedError(error)) throw error;
   const denial = classifyEvalModelAccessDenial(error);
-  if (denial) throw createEvalModelAccessDeniedError(definition.id, denial, error);
+  if (denial) throw createEvalModelAccessDeniedError(definition.id, denial, error, refusedCall);
 }
 
 async function runRecord(
@@ -620,7 +624,8 @@ async function runRecord(
         ),
       );
     } catch (error) {
-      throwIfModelAccessDenied(definition, error);
+      // A refused judge names its metric, so the run's error says which call to fix.
+      throwIfModelAccessDenied(definition, error, `metric "${metric.name}"`);
       const failure = metricEvaluationFailure(metric, error);
       metricResults.push(failure);
       evaluationErrors.push(failure.explanation ?? `${metric.name} evaluation failed`);
@@ -641,7 +646,7 @@ async function runRecord(
         ...(signal ? { signal } : {}),
       }));
     } catch (error) {
-      throwIfModelAccessDenied(definition, error);
+      throwIfModelAccessDenied(definition, error, "check");
       // A check that throws on the output of a target that already failed is a
       // consequence of that failure, not a defect in the check. Say so, so the
       // report does not send the author to debug eval logic that is fine.
