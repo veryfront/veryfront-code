@@ -909,6 +909,25 @@ function previewEnd(text: string, limit: number): number {
   return last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
 }
 
+/**
+ * Read the contract of one executable tool as the model names it. A lookup
+ * under either reserved name of a renamed platform tool reads the platform
+ * tool the catalog lists under the other name. Any other name is exact.
+ */
+export function readListedToolExposureContract(input: {
+  name: string;
+  authorized: readonly ToolDefinition[];
+}): ToolExposureContract | undefined {
+  const contract = readToolExposureContract(input);
+  if (contract !== undefined) return contract;
+  const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
+    ? renamedPlatformToolNameCounterpart(input.name)
+    : undefined;
+  return renamed === undefined
+    ? undefined
+    : readToolExposureContract({ name: renamed, authorized: input.authorized });
+}
+
 /** Create fresh run-local tool exposure state. */
 export function createToolExposureState(
   loadedToolNames: Iterable<string> = [],
@@ -1042,22 +1061,6 @@ export function readToolExposureContract(input: {
   if (!input.name || !isUtf8LengthWithin(input.name, TOOL_SEARCH_NAME_MAX_BYTES)) {
     throw new Error("Tool schema lookup requires one exact executable tool name");
   }
-  const contract = readExactToolExposureContract(input);
-  if (contract !== undefined) return contract;
-  // A lookup under either reserved name of a renamed platform tool reads the
-  // platform tool the catalog lists under the other name.
-  const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
-    ? renamedPlatformToolNameCounterpart(input.name)
-    : undefined;
-  return renamed === undefined
-    ? undefined
-    : readExactToolExposureContract({ name: renamed, authorized: input.authorized });
-}
-
-function readExactToolExposureContract(input: {
-  name: string;
-  authorized: readonly ToolDefinition[];
-}): ToolExposureContract | undefined {
   for (let index = 0; index < input.authorized.length; index++) {
     if (!hasOwn(input.authorized, index)) continue;
     const tool = input.authorized[index]!;

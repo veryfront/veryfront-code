@@ -17,7 +17,7 @@ import {
 import {
   createToolExposureState,
   loadToolExposureNames,
-  readToolExposureContract,
+  readListedToolExposureContract,
   restoreToolExposureState,
   searchToolExposure,
   searchToolExposureMetadata,
@@ -344,13 +344,13 @@ describe("renamed platform tools in tool exposure", () => {
 
     it(`reads the schema of the tool listed as ${served} for ${asked}`, () => {
       assertEquals(
-        readToolExposureContract({ name: `veryfront__${asked}`, authorized: listed })?.name,
+        readListedToolExposureContract({ name: `veryfront__${asked}`, authorized: listed })?.name,
         `veryfront__${served}`,
       );
       // A bare name and a name no tool carries are looked up exactly.
-      assertEquals(readToolExposureContract({ name: asked!, authorized: listed }), undefined);
+      assertEquals(readListedToolExposureContract({ name: asked!, authorized: listed }), undefined);
       assertEquals(
-        readToolExposureContract({
+        readListedToolExposureContract({
           name: `veryfront__${asked}`,
           authorized: [definition(served!), definition(`veryfront__${OTHER}`)],
         }),

@@ -73,6 +73,22 @@ const DefineProperty = Object.defineProperty;
 const GetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const DeleteProperty = Reflect.deleteProperty;
 
+/** The name the trusted platform catalogs list a renamed platform tool under. */
+function resolveTrustedCatalogToolName(
+  name: string,
+  trustedSources: RemoteToolSource[],
+  context: ToolExecutionContext | undefined,
+): Promise<string> {
+  return resolveListedPlatformToolName(
+    name,
+    async (candidate) =>
+      await findSequential(
+        trustedSources,
+        (source) => sourceHasTool(source, candidate, context),
+      ) !== undefined,
+  );
+}
+
 async function executeLocalWrapper(
   toolName: string,
   localTool: Tool,
@@ -122,14 +138,7 @@ async function executeLocalWrapper(
         // call reaches the tool under the name the trusted catalog lists.
         const listedName = renamedPlatformToolNameCounterpart(name) === undefined
           ? name
-          : await resolveListedPlatformToolName(
-            name,
-            async (candidate) =>
-              await findSequential(
-                trusted,
-                (source) => sourceHasTool(source, candidate, context),
-              ) !== undefined,
-          );
+          : await resolveTrustedCatalogToolName(name, trusted, context);
         const result = await executeRemoteToolFromSources(
           listedName,
           arguments_,
