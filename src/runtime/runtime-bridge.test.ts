@@ -1538,7 +1538,7 @@ describe("runtime-bridge", () => {
     assertEquals(dispatched.length, 2);
   });
 
-  it("refuses a no-tool choice exact capture cannot record unless the caller marks it optional", async () => {
+  it("records and sends a no-tool choice under exact capture", async () => {
     const projectId = "11111111-1111-4111-8111-111111111111";
     const canonicalRunId = "22222222-2222-4222-8222-222222222222";
     const recorded: unknown[] = [];
@@ -1569,29 +1569,29 @@ describe("runtime-bridge", () => {
       },
       doStream: () => Promise.reject(new Error("unused doStream")),
     });
-    const call = (optionalToolChoice?: boolean) =>
+    const call = (toolChoice: unknown) =>
       runWithMandatoryRunEventSink(sink, () =>
         generateText({
           model,
           messages: [{ role: "user", content: "Hello" }],
           tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
-          toolChoice: "none",
-          ...(optionalToolChoice === undefined ? {} : { optionalToolChoice }),
+          toolChoice,
         }));
 
+    await call("none");
+    assertEquals(recorded, ["none"]);
+    assertEquals(dispatched, ["none"]);
+
+    // Capture records no other kind of tool choice.
     await assertRejects(
-      async () => await call(),
+      async () => await call("required"),
       DurableRunEventPersistenceError,
       "Exact model call capture does not support these provider controls: toolChoice",
     );
-    assertEquals(dispatched, []);
-
-    await call(true);
-    assertEquals(recorded, [undefined]);
-    assertEquals(dispatched, ["absent"]);
+    assertEquals(dispatched, ["none"]);
   });
 
-  it("sends an optional no-tool choice when the call is not captured", async () => {
+  it("sends a no-tool choice when the call is not captured", async () => {
     const dispatched: unknown[] = [];
     const model = {
       provider: "openai",
@@ -1609,7 +1609,6 @@ describe("runtime-bridge", () => {
       messages: [{ role: "user", content: "Hello" }],
       tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
       toolChoice: "none",
-      optionalToolChoice: true,
     });
 
     assertEquals(dispatched, ["none"]);

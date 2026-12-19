@@ -643,21 +643,17 @@ function hasRuntimeTool(runtimeTools: Readonly<Record<string, unknown>>): boolea
  * the step's required tool on the first model call of a user turn, when the
  * request still sends it and another step can answer with its result. Startup
  * skill loading before that call does not count; recovery notes and
- * tool-result continuations come after it. Exact model call capture records a
- * named choice with the request.
+ * tool-result continuations come after it. Exact model call capture records
+ * either choice with the request.
  */
 export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
   step: { firstCallOfUserTurn: boolean; hasNextStep: boolean; finalAnswerStep?: boolean },
-): { toolChoice?: RuntimeStepToolChoice; optionalToolChoice?: true } {
+): { toolChoice?: RuntimeStepToolChoice } {
   if (runtimeTools === undefined) return {};
   if (step.finalAnswerStep === true) {
-    // Exact model call capture cannot record this choice yet; a captured call
-    // is sent without it and the model may still call a tool.
-    return hasRuntimeTool(runtimeTools)
-      ? { toolChoice: RUNTIME_NO_TOOL_CHOICE, optionalToolChoice: true }
-      : {};
+    return hasRuntimeTool(runtimeTools) ? { toolChoice: RUNTIME_NO_TOOL_CHOICE } : {};
   }
   if (requiredToolName === undefined) return {};
   if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};
