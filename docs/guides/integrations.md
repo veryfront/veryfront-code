@@ -546,6 +546,10 @@ The agent source is the capability declaration. Its tool list determines which
 remote integration tools the agent can call. Removing a tool from agent source
 removes it from that agent without changing project-wide policy or credentials.
 
+Tools of an MCP server registered on the project are selected the same way, by
+their `<slug>__<tool>` name. See
+[MCP servers registered on the project](./agents.md#mcp-servers-registered-on-the-project).
+
 ## Narrow capabilities in source configuration
 
 `veryfront.config.ts` can apply an optional allowlist to every agent running
@@ -573,7 +577,8 @@ Omitting `integrations` applies no source-level restriction. An empty
 project tools unchanged. A listed integration with no `allowedTools` value
 keeps all of its tools eligible; an empty array keeps none. Integration keys
 must be canonical connector names, and tool entries are exact connector-local
-IDs. The `integration__tool` namespace is reserved for integration tools, so
+IDs. A registered MCP server's slug is not a connector name, so a restricted
+source denies the tools of registered MCP servers. The `integration__tool` namespace is reserved for integration tools, so
 restricted runs treat every name in that namespace as an integration even when
 the running framework build does not yet know its connector.
 
