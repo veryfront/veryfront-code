@@ -1604,10 +1604,15 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     };
   }
 
-  async function getTokenForApi(
+  /**
+   * The token for the API passthrough. `serviceTokenUnavailable` is set when
+   * the proxy's own service token could not be obtained for the routed
+   * project: a proxy-side failure, not a missing client credential.
+   */
+  async function resolveTokenForApi(
     req: Request,
     options: ProxyRequestOptions = {},
-  ): Promise<string | undefined> {
+  ): Promise<{ token?: string; serviceTokenUnavailable?: true }> {
     const url = options.url ?? new URL(req.url);
     const host = resolveProxyRequestHost(req, url);
     const parsedDomain = parseProjectDomain(host);
@@ -1627,7 +1632,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       signedInternalControlPlaneRequest,
       tokenFetchErrorMessage: "Token fetch failed for API",
     });
-    if (!token || tokenSource !== "service") return token;
+    if (!token || tokenSource !== "service") return { token };
 
     // This path does not otherwise resolve the project, so look it up to
     // check the cached service token against it.
@@ -1648,9 +1653,9 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         scope,
         error: error instanceof Error ? error.name : "unknown",
       });
-      return token;
+      return { token };
     }
-    if (!routedProjectId) return token;
+    if (!routedProjectId) return { token };
 
     const projectToken = await resolveServiceTokenForProject(
       token,
@@ -1659,8 +1664,18 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       projectSlug ? { projectSlug } : { customDomain: host },
       req.signal,
     );
-    if (!projectToken) deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
-    return projectToken;
+    if (!projectToken) {
+      deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
+      return { serviceTokenUnavailable: true };
+    }
+    return { token: projectToken };
+  }
+
+  async function getTokenForApi(
+    req: Request,
+    options: ProxyRequestOptions = {},
+  ): Promise<string | undefined> {
+    return (await resolveTokenForApi(req, options)).token;
   }
 
   async function getStats() {
@@ -1678,6 +1693,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
   return {
     processRequest,
     getTokenForApi,
+    resolveTokenForApi,
     getStats,
     close,
     validateConfig,

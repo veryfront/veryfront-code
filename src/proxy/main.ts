@@ -830,7 +830,12 @@ async function handleStats(): Promise<Response> {
  * Routes: /_vf/api/* -> api.veryfront.com/*
  */
 async function handleApiProxy(req: Request, url: URL): Promise<Response> {
-  const token = await proxyHandler.getTokenForApi(req, { url });
+  const { token, serviceTokenUnavailable } = await proxyHandler.resolveTokenForApi(req, { url });
+  if (serviceTokenUnavailable) {
+    const unavailable = jsonErrorResponse(503, { error: "Proxy service token unavailable; retry" });
+    unavailable.headers.set("retry-after", "1");
+    return unavailable;
+  }
   if (!token) return jsonErrorResponse(401, { error: "No authentication token" });
 
   const apiPath = url.pathname.replace(/^\/_vf\/api/, "");

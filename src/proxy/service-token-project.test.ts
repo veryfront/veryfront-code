@@ -259,6 +259,24 @@ describe("proxy service token project check", () => {
       await handler.close();
     }
   });
+
+  it("reports a passthrough service token for another project as unavailable", async () => {
+    const stale = serviceToken({ projectId: "old" });
+    const { handler } = await createHarness({
+      cacheKey: SLUG_CACHE_KEY,
+      cachedToken: stale,
+      routedProjectId: "new",
+      mintedToken: () => serviceToken({ projectId: "old" }, "still-old"),
+    });
+    try {
+      assertEquals(await handler.resolveTokenForApi(request(SLUG_HOST)), {
+        serviceTokenUnavailable: true,
+      });
+      assertEquals(await handler.getTokenForApi(request(SLUG_HOST)), undefined);
+    } finally {
+      await handler.close();
+    }
+  });
 });
 
 describe("TokenManager.replaceToken", () => {
