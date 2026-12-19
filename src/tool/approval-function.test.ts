@@ -208,6 +208,26 @@ describe("approval function", () => {
     assertEquals(ran.length, 1);
   });
 
+  it("keeps its own per-call decision when the tool itself is materialized as a host tool", async () => {
+    const ran: Array<Record<string, unknown>> = [];
+    const asked: ToolApprovalRequest[] = [];
+    const transfer = transferTool(
+      ({ input }) =>
+        (input.amount as number) < 10_000 ? "not-required" : { approvers: [list("finance")] },
+      ran,
+    );
+    const tools = createToolsFromHostDefinitions({ transfer } as unknown as HostToolSet);
+    // Still gated, by the function.
+    assertEquals(tools.transfer!.approval, {});
+    // No approval channel: a call the function lets run must not need one.
+    assertEquals(await tools.transfer!.execute({ amount: 500 }, {}), { ok: true });
+    await tools.transfer!.execute({ amount: 2_000_000 }, {
+      requestToolApproval: approvingGate(asked),
+    });
+    assertEquals(asked.map((request) => request.policy.approvers), [[list("finance")]]);
+    assertEquals(ran.length, 2);
+  });
+
   it("asks again when the approvers it names differ from the host's grant", async () => {
     const ran: Array<Record<string, unknown>> = [];
     const asked: ToolApprovalRequest[] = [];

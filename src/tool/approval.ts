@@ -455,6 +455,14 @@ function snapshotQuorum(
 /** The policy a tool built with an approval function exposes: gated, its approvers chosen per call. */
 const PER_CALL_POLICY: ToolApprovalPolicy = objectFreeze({});
 
+/**
+ * @internal Whether a tool's exposed policy is the marker of an approval function. Its tool's own
+ * execute decides each call, so a host that wraps the tool must not ask again under the marker.
+ */
+export function isPerCallToolApprovalPolicy(policy: unknown): boolean {
+  return policy === PER_CALL_POLICY;
+}
+
 /** The most characters of a policy function's refusal reason the model reads. */
 const MAX_DENIED_REASON_LENGTH = 200;
 const SENTENCE_END = /[.!?…]$/;
