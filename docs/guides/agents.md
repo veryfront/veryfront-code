@@ -525,9 +525,10 @@ serialized history does not grant skill activation. Later steps fail before infe
 if that original authenticated result becomes missing, ambiguous or changed. In Markdown agent definitions,
 use `eager-skills`.
 
-`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are deprecated
-names for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They still work.
-The agent fails to load when a field and its deprecated name hold different values.
+`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are legacy names
+for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They still work. Use the
+`eager` names in new agents. The agent fails to load when a field and its legacy
+name hold different values.
 
 ```ts
 import { agent } from "veryfront/agent";

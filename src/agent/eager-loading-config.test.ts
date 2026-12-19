@@ -46,7 +46,7 @@ describe("normalizeEagerLoadingConfig", () => {
     assertEquals(normalized.bootstrapTools, ["read"]);
   });
 
-  it("accepts a field and its deprecated alias when they agree", () => {
+  it("accepts a field and its legacy name when they agree", () => {
     assertEquals(
       normalizeEagerLoadingConfig({
         eagerSkills: ["plan"],
@@ -73,22 +73,22 @@ describe("normalizeEagerLoadingConfig", () => {
       [
         "eagerSkills that disagrees with bootstrapSkill",
         { eagerSkills: ["plan"], bootstrapSkill: "cite" },
-        "only one of eagerSkills or the deprecated bootstrapSkill",
+        "only one of eagerSkills or the legacy name bootstrapSkill",
       ],
       [
         "an empty eagerSkills beside bootstrapSkill",
         { eagerSkills: [], bootstrapSkill: "cite" },
-        "only one of eagerSkills or the deprecated bootstrapSkill",
+        "only one of eagerSkills or the legacy name bootstrapSkill",
       ],
       [
         "eagerTools that disagrees with bootstrapTools",
         { eagerTools: ["read"], bootstrapTools: ["write"] },
-        "only one of eagerTools or the deprecated bootstrapTools",
+        "only one of eagerTools or the legacy name bootstrapTools",
       ],
       [
         "optionalEagerTools that disagrees with optionalBootstrapTools",
         { optionalEagerTools: ["read"], optionalBootstrapTools: ["read", "write"] },
-        "only one of optionalEagerTools or the deprecated optionalBootstrapTools",
+        "only one of optionalEagerTools or the legacy name optionalBootstrapTools",
       ],
     ] as const
   ) {

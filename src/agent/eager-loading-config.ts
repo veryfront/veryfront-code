@@ -1,7 +1,7 @@
 import { CONFIG_INVALID } from "#veryfront/errors";
 
 /**
- * Authored eager-loading fields and the deprecated startup fields they replace.
+ * Authored eager-loading fields and the legacy startup fields they replace.
  * The runtime reads only the startup fields, so every entry point resolves the
  * authored fields through {@link normalizeEagerLoadingConfig} first.
  */
@@ -60,7 +60,7 @@ function resolveToolList(
   }
   if (legacyValue !== undefined && !sameStringList(eagerValue, legacyValue)) {
     throw CONFIG_INVALID.create({
-      detail: `Set only one of ${eagerField} or the deprecated ${legacyField}`,
+      detail: `Set only one of ${eagerField} or the legacy name ${legacyField}`,
     });
   }
   return eagerValue;
@@ -73,7 +73,7 @@ function resolveToolList(
  * The eager fields are removed so that later copies of the config cannot
  * restore a startup selection that a `tools: false` selector or an internal
  * runtime step cleared. A config that sets none of them is returned unchanged.
- * Setting a field and its deprecated alias to different values is rejected.
+ * Setting a field and its legacy name to different values is rejected.
  */
 export function normalizeEagerLoadingConfig<T extends EagerLoadingConfigFields>(config: T): T {
   if (
@@ -88,7 +88,7 @@ export function normalizeEagerLoadingConfig<T extends EagerLoadingConfigFields>(
     const eagerSkill = resolveEagerSkill(config.eagerSkills);
     if (bootstrapSkill !== undefined && bootstrapSkill !== eagerSkill) {
       throw CONFIG_INVALID.create({
-        detail: "Set only one of eagerSkills or the deprecated bootstrapSkill",
+        detail: "Set only one of eagerSkills or the legacy name bootstrapSkill",
       });
     }
     bootstrapSkill = eagerSkill;

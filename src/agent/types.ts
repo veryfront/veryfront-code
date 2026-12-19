@@ -261,7 +261,7 @@ export interface AgentConfig<TOutput = any> {
    * runtime startup defaults.
    */
   eagerTools?: string[];
-  /** @deprecated Use `eagerTools`. Setting both to different lists is rejected. */
+  /** Legacy name for `eagerTools`. Prefer `eagerTools`. Setting both to different lists is rejected. */
   bootstrapTools?: string[];
   /**
    * Best-effort initial schemas for up to 16 exact tool names. Only tools in the
@@ -270,7 +270,10 @@ export interface AgentConfig<TOutput = any> {
    * schemas when the model's tool limit is reached. Root runs only.
    */
   optionalEagerTools?: string[];
-  /** @deprecated Use `optionalEagerTools`. Setting both to different lists is rejected. */
+  /**
+   * Legacy name for `optionalEagerTools`. Prefer `optionalEagerTools`. Setting both to different
+   * lists is rejected.
+   */
   optionalBootstrapTools?: string[];
   /**
    * Return references for oversized model-facing tool results, with bounded
@@ -390,7 +393,7 @@ export interface AgentConfig<TOutput = any> {
    * Omit or pass an empty list to start without a preloaded skill.
    */
   eagerSkills?: string[];
-  /** @deprecated Use `eagerSkills`. Setting both to different skills is rejected. */
+  /** Legacy name for `eagerSkills`. Prefer `eagerSkills`. Setting both to different skills is rejected. */
   bootstrapSkill?: string;
   /**
    * Prompt starters shown on an empty chat.
