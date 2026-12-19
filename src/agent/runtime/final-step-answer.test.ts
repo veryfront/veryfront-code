@@ -5,6 +5,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import { tool } from "#veryfront/tool";
 import { agent } from "../factory.ts";
+import { isFinalAnswerStep } from "./agent-runtime-step.ts";
 
 const FINAL_ANSWER = "Answer built from the pages read so far.";
 
@@ -155,5 +156,15 @@ describe("agent final step answer", () => {
     assertEquals(toolChoices, [undefined]);
     assertEquals(counter.executions, 1);
     assertEquals(response.metadata?.warning, "Max steps (1) reached");
+  });
+
+  it("answers on the only step of a runtime that runs the last step of a larger run", () => {
+    const lastStep = { runMaxSteps: 1, step: 0, maxSteps: 1 };
+    assertEquals(isFinalAnswerStep(lastStep), false);
+    assertEquals(isFinalAnswerStep({ ...lastStep, lastStepOfRun: true }), true);
+    assertEquals(
+      isFinalAnswerStep({ runMaxSteps: 2, step: 0, maxSteps: 2, lastStepOfRun: true }),
+      false,
+    );
   });
 });

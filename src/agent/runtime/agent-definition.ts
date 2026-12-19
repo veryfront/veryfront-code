@@ -10,6 +10,10 @@ import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-to
 import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
+import {
+  type EagerLoadingConfigFields,
+  normalizeEagerLoadingConfig,
+} from "../eager-loading-config.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 
@@ -327,13 +331,20 @@ export function parseRuntimeAgentMarkdownDefinition(
     "knowledgeSearchFirst",
   );
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
-  const bootstrapTools = readOptionalAlias(attrs, "bootstrap-tools", "bootstrapTools");
-  const optionalBootstrapTools = readOptionalAlias(
-    attrs,
-    "optional-bootstrap-tools",
-    "optionalBootstrapTools",
-  );
-  const bootstrapSkill = readOptionalAlias(attrs, "bootstrap-skill", "bootstrapSkill");
+  // The serialized definition keeps the startup field names; `eager-*` keys
+  // resolve to them here, and a key set under both names must agree.
+  const { bootstrapTools, optionalBootstrapTools, bootstrapSkill } = normalizeEagerLoadingConfig({
+    eagerTools: readOptionalAlias(attrs, "eager-tools", "eagerTools"),
+    optionalEagerTools: readOptionalAlias(attrs, "optional-eager-tools", "optionalEagerTools"),
+    eagerSkills: readOptionalAlias(attrs, "eager-skills", "eagerSkills"),
+    bootstrapTools: readOptionalAlias(attrs, "bootstrap-tools", "bootstrapTools"),
+    optionalBootstrapTools: readOptionalAlias(
+      attrs,
+      "optional-bootstrap-tools",
+      "optionalBootstrapTools",
+    ),
+    bootstrapSkill: readOptionalAlias(attrs, "bootstrap-skill", "bootstrapSkill"),
+  } as EagerLoadingConfigFields);
   const toolResultContext = readOptionalAlias(attrs, "tool-result-context", "toolResultContext");
   const toolSelection = Object.hasOwn(attrs, "tools") ? parseToolSelector(attrs.tools) : undefined;
   const tools = toolSelection?.tools;

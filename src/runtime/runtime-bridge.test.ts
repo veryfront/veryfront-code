@@ -1538,7 +1538,7 @@ describe("runtime-bridge", () => {
     assertEquals(dispatched.length, 2);
   });
 
-  it("refuses a no-tool choice exact capture cannot record unless the caller marks it optional", async () => {
+  it("records and sends a no-tool choice under exact capture", async () => {
     const projectId = "11111111-1111-4111-8111-111111111111";
     const canonicalRunId = "22222222-2222-4222-8222-222222222222";
     const recorded: unknown[] = [];
@@ -1567,31 +1567,48 @@ describe("runtime-bridge", () => {
         dispatched.push(Object.hasOwn(options, "toolChoice") ? options.toolChoice : "absent");
         return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
       },
-      doStream: () => Promise.reject(new Error("unused doStream")),
+      doStream: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(Object.hasOwn(options, "toolChoice") ? options.toolChoice : "absent");
+        return Promise.resolve({
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "finish", finishReason: "stop", totalUsage: {} });
+              controller.close();
+            },
+          }),
+        });
+      },
     });
-    const call = (optionalToolChoice?: boolean) =>
-      runWithMandatoryRunEventSink(sink, () =>
-        generateText({
-          model,
-          messages: [{ role: "user", content: "Hello" }],
-          tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
-          toolChoice: "none",
-          ...(optionalToolChoice === undefined ? {} : { optionalToolChoice }),
-        }));
+    const callOptions = (toolChoice: unknown) => ({
+      model,
+      messages: [{ role: "user" as const, content: "Hello" }],
+      tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+      toolChoice,
+    });
+    const call = (toolChoice: unknown) =>
+      runWithMandatoryRunEventSink(sink, () => generateText(callOptions(toolChoice)));
 
+    await call("none");
+    assertEquals(recorded, ["none"]);
+    assertEquals(dispatched, ["none"]);
+
+    await runWithMandatoryRunEventSink(
+      sink,
+      () => collectAsync(streamText(callOptions("none")).fullStream),
+    );
+    assertEquals(recorded, ["none", "none"]);
+    assertEquals(dispatched, ["none", "none"]);
+
+    // Capture records no other kind of tool choice.
     await assertRejects(
-      async () => await call(),
+      async () => await call("required"),
       DurableRunEventPersistenceError,
       "Exact model call capture does not support these provider controls: toolChoice",
     );
-    assertEquals(dispatched, []);
-
-    await call(true);
-    assertEquals(recorded, [undefined]);
-    assertEquals(dispatched, ["absent"]);
+    assertEquals(dispatched, ["none", "none"]);
   });
 
-  it("sends an optional no-tool choice when the call is not captured", async () => {
+  it("sends a no-tool choice when the call is not captured", async () => {
     const dispatched: unknown[] = [];
     const model = {
       provider: "openai",
@@ -1609,7 +1626,6 @@ describe("runtime-bridge", () => {
       messages: [{ role: "user", content: "Hello" }],
       tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
       toolChoice: "none",
-      optionalToolChoice: true,
     });
 
     assertEquals(dispatched, ["none"]);

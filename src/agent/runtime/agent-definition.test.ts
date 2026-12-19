@@ -565,6 +565,46 @@ Help users.`,
   assertEquals(result.toolResultContext, { maxInlineBytes: 8192 });
 });
 
+it("markdown eager keys resolve to the startup fields of the definition", () => {
+  const result = parseRuntimeAgentMarkdownDefinition({
+    id: "support",
+    content: `---
+tool-loading: deferred
+eager-tools:
+  - get_run
+optionalEagerTools:
+  - create_file
+eager-skills:
+  - support
+---
+Help users.`,
+  });
+  assertEquals(result.bootstrapTools, ["get_run"]);
+  assertEquals(result.optionalBootstrapTools, ["create_file"]);
+  assertEquals(result.bootstrapSkill, "support");
+  assertEquals(Object.hasOwn(result, "eagerSkills"), false);
+});
+
+it("markdown rejects an eager key that disagrees with its deprecated key", () => {
+  for (
+    const frontmatter of [
+      "eager-skills:\n  - support\nbootstrap-skill: billing",
+      "eager-tools:\n  - get_run\nbootstrap-tools:\n  - create_file",
+      "eager-skills:\n  - support\n  - billing",
+      "eager-skills:\n  - support\neagerSkills:\n  - support",
+    ]
+  ) {
+    assertThrows(
+      () =>
+        parseRuntimeAgentMarkdownDefinition({
+          id: "support",
+          content: `---\n${frontmatter}\n---\nHelp users.`,
+        }),
+      Error,
+    );
+  }
+});
+
 it("legacy markdown boolean tool maps retain positive bindings and explicit denials", () => {
   const definition = parseRuntimeAgentMarkdownDefinition({
     id: "support",

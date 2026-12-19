@@ -619,14 +619,17 @@ export type RuntimeStepToolChoice = RuntimeNamedToolChoice | typeof RUNTIME_NO_T
  * Whether a model step is the last one a run's step budget allows, so it must
  * answer instead of calling tools. A run allowed one step only keeps its
  * tools: that step is its only chance to call one, and a caller that drives
- * the loop one step at a time continues it.
+ * the loop one step at a time continues it. Such a caller sets
+ * `lastStepOfRun` when this runtime runs the last step of its own budget.
  */
 export function isFinalAnswerStep(input: {
   runMaxSteps: number;
   step: number;
   maxSteps: number;
+  lastStepOfRun?: boolean;
 }): boolean {
-  return input.runMaxSteps > 1 && input.step + 1 >= input.maxSteps;
+  if (input.step + 1 < input.maxSteps) return false;
+  return input.runMaxSteps > 1 || input.lastStepOfRun === true;
 }
 
 function hasRuntimeTool(runtimeTools: Readonly<Record<string, unknown>>): boolean {
@@ -643,21 +646,17 @@ function hasRuntimeTool(runtimeTools: Readonly<Record<string, unknown>>): boolea
  * the step's required tool on the first model call of a user turn, when the
  * request still sends it and another step can answer with its result. Startup
  * skill loading before that call does not count; recovery notes and
- * tool-result continuations come after it. Exact model call capture records a
- * named choice with the request.
+ * tool-result continuations come after it. Exact model call capture records
+ * either choice with the request.
  */
 export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
   step: { firstCallOfUserTurn: boolean; hasNextStep: boolean; finalAnswerStep?: boolean },
-): { toolChoice?: RuntimeStepToolChoice; optionalToolChoice?: true } {
+): { toolChoice?: RuntimeStepToolChoice } {
   if (runtimeTools === undefined) return {};
   if (step.finalAnswerStep === true) {
-    // Exact model call capture cannot record this choice yet; a captured call
-    // is sent without it and the model may still call a tool.
-    return hasRuntimeTool(runtimeTools)
-      ? { toolChoice: RUNTIME_NO_TOOL_CHOICE, optionalToolChoice: true }
-      : {};
+    return hasRuntimeTool(runtimeTools) ? { toolChoice: RUNTIME_NO_TOOL_CHOICE } : {};
   }
   if (requiredToolName === undefined) return {};
   if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};

@@ -111,12 +111,31 @@ import {
   takeHostAgentHandoff,
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
+import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
+import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/host-application-inference-admitter.ts";
+import {
+  createWorkerHostApplicationInferenceAdmitter,
+  createWorkerHostModelProvider,
+  HOST_AGENT_MODEL_SERVICE,
+  type HostAgentModelCall,
+  isHostAgentModelControlCall,
+  MAX_HOST_AGENT_MODEL_WORK_CALLS,
+} from "#veryfront/agent/hosted/worker-model-bridge.ts";
+import {
+  applyWorkerSkillCatalog,
+  WORKER_SKILL_CATALOG_MAX_ENTRIES,
+  WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
+  type WorkerSkillCatalog,
+  type WorkerSkillCatalogEntry,
+} from "#veryfront/skill/worker-catalog.ts";
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
+  holdWorkerRequest,
   installWorkerHostCallSender,
   runWithWorkerHostCalls,
   settleWorkerHostCall,
+  settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
 
 type InitializeEgressMessage = {
@@ -1279,6 +1298,128 @@ function snapshotRequiredSourceIntegrationPolicy(
   return snapshotSourceIntegrationPolicy(field.value);
 }
 
+const SKILL_CATALOG_ID_MAX_CHARS = 256;
+const SKILL_CATALOG_SHORT_NAME_MAX_CHARS = 64;
+const SKILL_CATALOG_DESCRIPTION_MAX_CHARS = 1_024;
+const SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES = 100;
+const SKILL_CATALOG_ENTRY_MAX_STRINGS = 6 + SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES;
+
+function snapshotSkillCatalogString(
+  entry: DataRecord,
+  key: string,
+  maxChars: number,
+  budget: StringSnapshotBudget,
+): string {
+  const value = requireString(readDataProperty(entry, key), "skills", maxChars, false);
+  consumeStringBudget(budget, value, "skills");
+  return value;
+}
+
+function snapshotOptionalSkillCatalogString(
+  entry: DataRecord,
+  key: string,
+  maxChars: number,
+  budget: StringSnapshotBudget,
+): string | undefined {
+  if (!readOptionalDataProperty(entry, key).present) return undefined;
+  return snapshotSkillCatalogString(entry, key, maxChars, budget);
+}
+
+function snapshotSkillCatalogEntry(
+  value: unknown,
+  budget: StringSnapshotBudget,
+): WorkerSkillCatalogEntry {
+  const entry = requireRecordShape(
+    value,
+    ["id", "name", "description"],
+    ["displayName", "allowedTools", "ownerAgentId", "shortName"],
+    "skills",
+  );
+  const output: WorkerSkillCatalogEntry = {
+    id: snapshotSkillCatalogString(entry, "id", SKILL_CATALOG_ID_MAX_CHARS, budget),
+    name: snapshotSkillCatalogString(entry, "name", SKILL_CATALOG_ID_MAX_CHARS, budget),
+    description: snapshotSkillCatalogString(
+      entry,
+      "description",
+      SKILL_CATALOG_DESCRIPTION_MAX_CHARS,
+      budget,
+    ),
+  };
+  const displayName = snapshotOptionalSkillCatalogString(
+    entry,
+    "displayName",
+    SKILL_CATALOG_ID_MAX_CHARS,
+    budget,
+  );
+  if (displayName !== undefined) defineDataProperty(output, "displayName", displayName);
+  const allowedTools = readOptionalDataProperty(entry, "allowedTools");
+  if (allowedTools.present) {
+    defineDataProperty(
+      output,
+      "allowedTools",
+      freezeObject(snapshotStringArray(
+        allowedTools.value,
+        "skills",
+        SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES,
+        SKILL_CATALOG_ID_MAX_CHARS,
+        budget,
+      )),
+    );
+  }
+  const ownerAgentId = snapshotOptionalSkillCatalogString(
+    entry,
+    "ownerAgentId",
+    SKILL_CATALOG_ID_MAX_CHARS,
+    budget,
+  );
+  const shortName = snapshotOptionalSkillCatalogString(
+    entry,
+    "shortName",
+    SKILL_CATALOG_SHORT_NAME_MAX_CHARS,
+    budget,
+  );
+  if (shortName !== undefined && ownerAgentId === undefined) {
+    return invalidWorkerRequest("skills");
+  }
+  if (ownerAgentId !== undefined) defineDataProperty(output, "ownerAgentId", ownerAgentId);
+  if (shortName !== undefined) defineDataProperty(output, "shortName", shortName);
+  return freezeObject(output);
+}
+
+/**
+ * Detach and bound the project skill catalog a request carries. Entries keep
+ * the host's order, which is ascending by id with no id repeated.
+ */
+function snapshotWorkerSkillCatalog(request: DataRecord): WorkerSkillCatalog | undefined {
+  const field = readOptionalDataProperty(request, "skills");
+  if (!field.present || field.value === undefined) return undefined;
+  const rawEntries = requireDenseArray(field.value, "skills", WORKER_SKILL_CATALOG_MAX_ENTRIES);
+  const budget: StringSnapshotBudget = {
+    values: 0,
+    utf8Bytes: 0,
+    maxValues: WORKER_SKILL_CATALOG_MAX_ENTRIES * SKILL_CATALOG_ENTRY_MAX_STRINGS,
+    maxUtf8Bytes: WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
+  };
+  const catalog = new NativeArray<WorkerSkillCatalogEntry>(rawEntries.length);
+  let previousId: string | undefined;
+  for (let index = 0; index < rawEntries.length; index++) {
+    const entry = snapshotSkillCatalogEntry(arrayElement(rawEntries, index, "skills"), budget);
+    if (previousId !== undefined && compareStrings(previousId, entry.id) >= 0) {
+      return invalidWorkerRequest("skills");
+    }
+    previousId = entry.id;
+    defineDataProperty(catalog, NativeString(index), entry);
+  }
+  return freezeObject(catalog);
+}
+
+function snapshotWorkerSkillCatalogField(
+  request: DataRecord,
+): { skills?: WorkerSkillCatalog } {
+  const skills = snapshotWorkerSkillCatalog(request);
+  return skills === undefined ? {} : { skills };
+}
+
 function snapshotHeaders(value: unknown): [string, string][] {
   const rawHeaders = requireDenseArray(
     value,
@@ -1879,7 +2020,7 @@ function readRouteWorkerRequest(
         "projectDir",
         "sourceIntegrationPolicy",
       ],
-    ["projectEnv", "applicationIdentity", "traceparent"],
+    ["projectEnv", "applicationIdentity", "traceparent", "skills"],
     "payload",
   );
   const applicationIdentity = readOptionalDataProperty(
@@ -1954,6 +2095,7 @@ function snapshotAppRouteWorkerRequest(
         ? readDataProperty(request, "projectEnv")
         : undefined,
     ),
+    ...snapshotWorkerSkillCatalogField(request),
     applicationIdentity: snapshotWorkerApplicationIdentity(
       applicationIdentity.value,
     ),
@@ -1978,7 +2120,7 @@ function snapshotRouteMethodsWorkerRequest(
       "projectDir",
       "sourceIntegrationPolicy",
     ],
-    ["requestedMethod", "includeFrameworkOptions", "projectEnv"],
+    ["requestedMethod", "includeFrameworkOptions", "projectEnv", "skills"],
     "payload",
   );
   return {
@@ -2025,6 +2167,7 @@ function snapshotRouteMethodsWorkerRequest(
         ? readDataProperty(request, "projectEnv")
         : undefined,
     ),
+    ...snapshotWorkerSkillCatalogField(request),
   };
 }
 
@@ -2051,6 +2194,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
       "pageModule",
       "layoutModules",
       "pageRender",
+      "skills",
     ],
     "payload",
   );
@@ -2119,6 +2263,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     ...dependencyPinning,
     sourceIntegrationPolicy,
     ...prepared,
+    ...snapshotWorkerSkillCatalogField(request),
   };
 }
 
@@ -2231,6 +2376,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
           ? readDataProperty(request, "projectEnv")
           : undefined,
       ),
+      ...snapshotWorkerSkillCatalogField(request),
       applicationIdentity: snapshotWorkerApplicationIdentity(
         applicationIdentity.value,
       ),
@@ -2254,7 +2400,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         "context",
         "sourceIntegrationPolicy",
       ],
-      ["projectEnv", "module", "select"],
+      ["projectEnv", "module", "select", "skills"],
       "payload",
     );
     const moduleField = readOptionalDataProperty(request, "module");
@@ -2293,6 +2439,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
           ? readDataProperty(request, "projectEnv")
           : undefined,
       ),
+      ...snapshotWorkerSkillCatalogField(request),
     };
   }
 
@@ -2928,6 +3075,7 @@ async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<RouteOutcome
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const env = createRequestProjectEnv(req.projectEnv);
       const mod = await loadPreparedModule(req.module, {
         logicalModuleId: req.modulePath,
@@ -3065,6 +3213,7 @@ async function handleFetchData(
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const mod = req.module
         ? await loadPreparedModule(req.module, {
           logicalModuleId: req.modulePath,
@@ -3096,6 +3245,7 @@ async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<RouteOut
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const env = createRequestProjectEnv(req.projectEnv);
       const mod = await loadPreparedModule(req.module, {
         logicalModuleId: req.modulePath,
@@ -3189,6 +3339,7 @@ async function handleInspectApiRouteMethods(
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const mod = await loadPreparedModule(req.module, {
         logicalModuleId: req.modulePath,
         sourceIntegrationPolicy: req.sourceIntegrationPolicy,
@@ -3224,7 +3375,10 @@ async function handleRenderSSR(
 ): Promise<SSRRenderOutput> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
-    async () => await renderSSR(req, execution),
+    async () => {
+      applyWorkerSkillCatalog(req.skills);
+      return await renderSSR(req, execution);
+    },
   );
 }
 
@@ -3717,7 +3871,12 @@ async function processWorkerRequest(
         : handlePagesRoute(request as ExecutePagesRouteRequest);
     const outcome = await runWithWorkerHostCalls(
       request.id,
-      () => recorder ? recorder.run(executeRoute) : executeRoute(),
+      async () => {
+        const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
+        // A recorded run flushes its events and finishes after its response closed.
+        await settleWorkerRequestHolds();
+        return routed;
+      },
     );
 
     if (outcome.kind === "handoff") {
@@ -4238,6 +4397,17 @@ function handleWorkerBootstrapMessage(
   // The local RAG store writes files; the host runs it for this worker.
   installWorkerHostCallSender(sendControlMessage);
   enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
+  // An agent that runs here has its model routed and called by the host.
+  const callHostAgentModel = (call: HostAgentModelCall) =>
+    callWorkerHost(
+      HOST_AGENT_MODEL_SERVICE,
+      call,
+      isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
+    );
+  enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
+  enableHostApplicationInferenceAdmission(
+    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel, holdWorkerRequest),
+  );
   egressInitialized = true;
 }
 

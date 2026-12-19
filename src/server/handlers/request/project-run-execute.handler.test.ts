@@ -1,3 +1,4 @@
+import { runRemoteIntegrationTool } from "#veryfront/integrations/remote-tools.ts";
 import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
@@ -23111,6 +23112,7 @@ describe("workflow code steps on the run", () => {
   }) {
     const events: Record<string, unknown>[] = [];
     let refused = 0;
+    const integrationCalls: string[] = [];
     const definition = workflow({
       id: "publish",
       steps: input.steps(events),
@@ -23150,6 +23152,13 @@ describe("workflow code steps on the run", () => {
       { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
       () =>
         withMockFetch((url, init) => {
+          if (String(url).includes("/integration-tools/")) {
+            integrationCalls.push(String(url));
+            return Promise.resolve(Response.json({
+              content: [],
+              structuredContent: { ts: "1734300000.000100" },
+            }));
+          }
           assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
           const batch = requestJsonBody(init);
           assert(Array.isArray(batch?.events));
@@ -23171,6 +23180,8 @@ describe("workflow code steps on the run", () => {
       response: await result.response.json(),
       steps: events.filter(isStepEvent),
       refused,
+      events,
+      integrationCalls,
     };
   }
 
@@ -23183,6 +23194,41 @@ describe("workflow code steps on the run", () => {
         execute: () => Promise.resolve(execute()),
       }),
     });
+
+  it("records an integration call made by step code as a tool call inside its step", async () => {
+    const { response, events, integrationCalls } = await runCodeStepWorkflow({
+      runId: "run_workflow_code_integration_call",
+      steps: () => [
+        codeStep(
+          "post",
+          () =>
+            runRemoteIntegrationTool(
+              "slack__send_message",
+              { channel: "C1", text: "Weekly update" },
+              { authToken: "unit-integration-token" },
+            ),
+        ),
+      ],
+    });
+
+    assertEquals(response.success, true, JSON.stringify(response));
+    assertEquals(integrationCalls.length, 1);
+    const recorded = events
+      .filter((event) => isStepEvent(event) || String(event.type).startsWith("TOOL_CALL_"))
+      .map(({ toolCallId: _id, ...event }) => event);
+    assertEquals(recorded, [
+      { type: "STEP_STARTED", stepId: "post", stepName: "post" },
+      { type: "TOOL_CALL_START", toolCallName: "slack__send_message" },
+      { type: "TOOL_CALL_ARGS", delta: '{"channel":"C1","text":"Weekly update"}' },
+      { type: "TOOL_CALL_END" },
+      {
+        type: "TOOL_CALL_RESULT",
+        content: { ts: "1734300000.000100" },
+        isError: false,
+      },
+      { type: "STEP_FINISHED", stepId: "post", stepName: "post", status: "completed" },
+    ]);
+  });
 
   it("records each code step's start before it runs and its finish after", async () => {
     const seenByPost: unknown[] = [];

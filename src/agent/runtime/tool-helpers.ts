@@ -45,7 +45,7 @@ import { serverLogger } from "#veryfront/utils";
 import { createError, PERMISSION_DENIED, toError } from "#veryfront/errors";
 import {
   isRemoteIntegrationTool,
-  runRemoteIntegrationTool,
+  runRemoteIntegrationToolForAgent,
 } from "#veryfront/integrations/remote-tools.ts";
 import type { RemoteIntegrationToolDiscoveryResult } from "#veryfront/integrations/remote-tools.ts";
 import {
@@ -733,7 +733,7 @@ async function executeConfiguredToolImplementation(
     assertIntegrationToolAllowed(toolName, allowedRemoteToolNames);
     return await dispatchWithTerminalRunControl(
       context,
-      () => runRemoteIntegrationTool(toolName, input, context),
+      () => runRemoteIntegrationToolForAgent(toolName, input, context),
     );
   }
 

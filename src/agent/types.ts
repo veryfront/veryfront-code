@@ -284,14 +284,21 @@ export interface AgentConfig<TOutput = any> {
    * tools are kept when a provider's schema limit caps the catalog. This does
    * not grant tool access or replace the trusted skill loader. Applies to root
    * runs; hosted `invoke_agent` child runs do not apply it. Omit to keep the
-   * runtime bootstrap defaults.
+   * runtime startup defaults.
    */
+  eagerTools?: string[];
+  /** Legacy name for `eagerTools`. Prefer `eagerTools`. Setting both to different lists is rejected. */
   bootstrapTools?: string[];
   /**
    * Best-effort initial schemas for up to 16 exact tool names. Only tools in the
    * final authorized, provider-visible catalog are exposed; missing or denied
-   * tools are ignored. Does not grant access or displace required bootstrap
+   * tools are ignored. Does not grant access or displace required `eagerTools`
    * schemas when the model's tool limit is reached. Root runs only.
+   */
+  optionalEagerTools?: string[];
+  /**
+   * Legacy name for `optionalEagerTools`. Prefer `optionalEagerTools`. Setting both to different
+   * lists is rejected.
    */
   optionalBootstrapTools?: string[];
   /**
@@ -405,12 +412,14 @@ export interface AgentConfig<TOutput = any> {
    */
   skills?: SkillSelector;
   /**
-   * Load one authorized skill root through the framework skill loader before
-   * the first model call. Use an exact skill ID or the agent's own short name.
-   * Skill references remain deferred. Hosted children
+   * Load an authorized skill root through the framework skill loader before
+   * the first model call. Accepts at most one entry: an exact skill ID or the
+   * agent's own short name. Skill references remain deferred. Hosted children
    * load only their own configured skill, never the parent's startup skill.
-   * Omit to start without a preloaded skill.
+   * Omit or pass an empty list to start without a preloaded skill.
    */
+  eagerSkills?: string[];
+  /** Legacy name for `eagerSkills`. Prefer `eagerSkills`. Setting both to different skills is rejected. */
   bootstrapSkill?: string;
   /**
    * Prompt starters shown on an empty chat.

@@ -29,7 +29,7 @@ function coverageExcludePatterns(): RegExp[] {
 }
 
 const providerDenyNet =
-  "--deny-net=api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
+  "--deny-net=api.veryfront.com,api.veryfront.org,api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
 
 describe("coverage CI command", () => {
   it("runs coverage shards with loopback-only network permission", () => {

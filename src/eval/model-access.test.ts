@@ -788,6 +788,33 @@ describe("eval/model-access", () => {
       assertEquals(isEvalModelAccessDeniedError(explained), true);
     });
 
+    it("keeps the refused call a judge's denial named", () => {
+      const judged = createEvalModelAccessDeniedError(
+        "eval:triage",
+        {
+          kind: "project-required",
+          code: "gateway_project_required",
+          message: "refused",
+        },
+        undefined,
+        'metric "Answer Correctness"',
+      );
+
+      const explained = explainConfiguredProjectDenial(judged, "configured-project");
+
+      if (!(explained instanceof VeryfrontError)) throw new Error("expected a VeryfrontError");
+      assertEquals(
+        explained.detail,
+        'Eval "eval:triage" stopped at its first refused model request (metric "Answer Correctness"): ' +
+          "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
+          "credential has no access to it",
+      );
+      assertEquals(
+        (explained.context as { refusedCall?: string } | undefined)?.refusedCall,
+        'metric "Answer Correctness"',
+      );
+    });
+
     it("leaves the error alone without a slug or for other denials", () => {
       const original = projectRequired();
       const billing = createEvalModelAccessDeniedError("eval:triage", {
