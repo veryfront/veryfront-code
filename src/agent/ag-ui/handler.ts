@@ -32,9 +32,16 @@ import {
   createStreamTransformState,
   finalizeRunEvents,
   formatAgUiEvent,
-  mapRuntimeEventToAgUi,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
+import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
+import { createMirroredStepChunk, getStepIdentity } from "../streaming/step-identity.ts";
+import {
+  type AgUiChatUiChunkEncoder,
+  createAgUiChatUiChunkEncoder,
+} from "./chat-ui-chunk-encoder.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
+import { type AgUiRunEventRecording, createAgUiRunEventRecording } from "./run-event-recording.ts";
 import {
   createToolExecutionDataEventBridgeStream,
   type ToolExecutionDataEventPublisher,
@@ -134,7 +141,6 @@ function isModelCredentialError(error: ReturnType<typeof fromError>): boolean {
   );
 }
 
-type AgUiRuntimePart = Record<string, unknown> & { type: string };
 type PreparedAgUiStreamInput = {
   effectiveRunId: string;
   messages: Message[];
@@ -293,35 +299,79 @@ function createAgUiRequestErrorResponse(error: unknown): Response {
   );
 }
 
-async function pumpAgUiRuntimeEvents(
+/**
+ * Streams the agent's data stream through the hosted chat stream and its
+ * AG-UI encoder, the same pair Studio and account chat use. A deployed page
+ * therefore gets every feature built on that stream (knowledge citations,
+ * tool-call materialization, reasoning de-duplication) without a second copy.
+ */
+async function pumpAgUiChatStreamEvents(
   upstreamBody: ReadableStream<Uint8Array>,
-  state: ReturnType<typeof createStreamTransformState>,
+  responseMessageId: string,
+  encoder: AgUiChatUiChunkEncoder,
+  recording: AgUiRunEventRecording,
   controller: ReadableStreamDefaultController<Uint8Array>,
   recordRunError: (event: string) => void,
   prepareToolResultIfNeeded: (event: string, payload: Record<string, unknown>) => void,
 ): Promise<boolean> {
-  for await (
-    const event of streamDataStreamEvents(upstreamBody) as AsyncIterable<AgUiRuntimePart>
-  ) {
-    for (const mapped of mapRuntimeEventToAgUi(state, event)) {
-      recordRunError(mapped.event);
-      prepareToolResultIfNeeded(mapped.event, mapped.payload);
-      if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
-        return false;
+  // The chat stream keeps a finish's reason and usage but not the rest of an
+  // upstream `message-finish` (a custom stream's structured result). Read it
+  // beside the chat stream so `RunFinished` still reports it.
+  const [chatBody, finishBody] = upstreamBody.tee();
+  // The source is cancelled only once both branches are. Stopping early aborts
+  // both pipes, so the agent's stream stops when the page goes away.
+  const stopReading = new AbortController();
+  const abortable = (branch: ReadableStream<Uint8Array>) =>
+    branch.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), {
+      signal: stopReading.signal,
+    });
+  let upstreamFinish: Record<string, unknown> | undefined;
+  const finishRead = (async () => {
+    for await (const event of streamDataStreamEvents(abortable(finishBody))) {
+      if (event.type === "message-finish" || event.type === "finish") {
+        upstreamFinish = event as Record<string, unknown>;
       }
     }
+  })().catch(() => undefined);
+  const chunks = createChatUiMessageStreamFromDataStream({ stream: abortable(chatBody) }, {
+    generateMessageId: () => responseMessageId,
+  });
+  try {
+    for await (const rawChunk of chunks) {
+      let chunk = rawChunk as ChatUiMessageChunk<ChatMessageMetadata>;
+      // One step identity for the live frames and the recorded events, as hosted chat binds it.
+      if (chunk.type === "start-step" && getStepIdentity(chunk) === undefined) {
+        chunk = createMirroredStepChunk(chunk);
+      }
+      recording.record(chunk);
+      let encoded = chunk;
+      if (chunk.type === "finish") {
+        // The chat stream ends after reading all of the upstream, so its finish is known.
+        await finishRead;
+        if (upstreamFinish) encoded = { ...upstreamFinish, ...chunk } as typeof chunk;
+      }
+      for (const mapped of encoder.encode(encoded)) {
+        recordRunError(mapped.event);
+        prepareToolResultIfNeeded(mapped.event, mapped.payload);
+        if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
+          return false;
+        }
+      }
+    }
+  } finally {
+    stopReading.abort();
+    await finishRead;
   }
 
   return true;
 }
 
 function enqueueAgUiFinalEvents(
-  state: ReturnType<typeof createStreamTransformState>,
-  completedResponse: AgentResponse | null,
+  finalEvents: readonly { event: string; payload: Record<string, unknown> }[],
   controller: ReadableStreamDefaultController<Uint8Array>,
   recordRunError: (event: string) => void,
 ): boolean {
-  for (const event of finalizeRunEvents(state, completedResponse)) {
+  for (const event of finalEvents) {
     recordRunError(event.event);
     if (!enqueueEvent(controller, event.event, event.payload)) {
       return false;
@@ -348,7 +398,13 @@ function finalizeAgUiEmptyUpstream(
   finishRun: () => void,
 ): void {
   if (hasFinalizedAssistantOutput(completedResponse)) state.sawVisibleOutput = true;
-  if (!enqueueAgUiFinalEvents(state, completedResponse, controller, recordRunError)) return;
+  if (
+    !enqueueAgUiFinalEvents(
+      finalizeRunEvents(state, completedResponse),
+      controller,
+      recordRunError,
+    )
+  ) return;
   finishRun();
 }
 
@@ -465,6 +521,10 @@ async function createAgUiStreamResponse(
     upstreamStatus: number;
     upstreamStatusText?: string;
     getCompletedResponse?: () => AgentResponse | null;
+    /** The model the run streams with, reported on `RunFinished` as hosted chat does. */
+    modelId?: string;
+    /** Mirrors the stream to the run's events; absent when the run has no event token. */
+    createRunChunkMirror?: PrivateApplicationInferenceRuntime["createRunChunkMirror"];
     onFinish?: () => void;
     onError?: (error: unknown) => void;
     onCancel?: () => void;
@@ -487,6 +547,8 @@ async function createAgUiStreamResponse(
     upstreamStatus,
     upstreamStatusText,
     getCompletedResponse,
+    modelId: agentModelId,
+    createRunChunkMirror,
     onFinish,
     onError,
     onToolCallSeen,
@@ -496,6 +558,10 @@ async function createAgUiStreamResponse(
   // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
   const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
 
+  // A run that records its events is finalized only once they reached it:
+  // the API refuses events for a run that already ended. A cancelled page
+  // waits for the same settlement.
+  let recording: AgUiRunEventRecording | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {
       const state = createStreamTransformState();
@@ -529,21 +595,26 @@ async function createAgUiStreamResponse(
       // flipped, and the error path leaves it false.
       let succeeded = false;
       let failed = false;
+      let pendingTerminal: (() => void) | undefined;
+      const settleTerminal = (terminal: () => void) => {
+        if (createRunChunkMirror) pendingTerminal ??= terminal;
+        else terminal();
+      };
       const recordRunError = (event: string) => {
         if (event !== "RunError" || failed) return;
         failed = true;
-        onError?.(new Error("Agent run failed"));
+        settleTerminal(() => onError?.(new Error("Agent run failed")));
       };
       const finishRun = () => {
         if (!failed) {
-          onFinish?.();
+          settleTerminal(() => onFinish?.());
           succeeded = true;
         }
       };
       const recordFailure = (error: unknown) => {
         if (!failed) {
           failed = true;
-          onError?.(error);
+          settleTerminal(() => onError?.(error));
         }
       };
       try {
@@ -558,10 +629,15 @@ async function createAgUiStreamResponse(
           return;
         }
 
+        const encoder = createAgUiChatUiChunkEncoder({ modelId: agentModelId });
+        recording = createAgUiRunEventRecording(runId, createRunChunkMirror);
         if (
-          !(await pumpAgUiRuntimeEvents(
+          !(await pumpAgUiChatStreamEvents(
             upstreamBody,
-            state,
+            // The assistant message id hosted chat gives a run's answer.
+            `${runId}:assistant`,
+            encoder,
+            recording,
             controller,
             recordRunError,
             prepareToolResultIfNeeded,
@@ -570,8 +646,7 @@ async function createAgUiStreamResponse(
 
         if (
           !enqueueAgUiFinalEvents(
-            state,
-            getCompletedResponse?.() ?? null,
+            encoder.finalize(getCompletedResponse?.() ?? null),
             controller,
             recordRunError,
           )
@@ -584,6 +659,8 @@ async function createAgUiStreamResponse(
         });
       } finally {
         closeController(controller);
+        await recording?.settle();
+        pendingTerminal?.();
         // Persist AFTER the stream is closed: a finalized response is required,
         // and a throwing callback is contained (logged, never rethrown).
         if (succeeded && onComplete) {
@@ -595,7 +672,12 @@ async function createAgUiStreamResponse(
       }
     },
     cancel() {
-      onCancel?.();
+      const pending = recording;
+      if (!pending) {
+        onCancel?.();
+        return;
+      }
+      void pending.settle().finally(() => onCancel?.());
     },
   });
 
@@ -833,6 +915,8 @@ async function createAgUiDirectStreamResponse(
       upstreamStatus: upstream.status,
       upstreamStatusText: upstream.statusText,
       getCompletedResponse: () => completedResponse,
+      modelId: request.model ?? getAgentExecutionConfig(agent.config).model,
+      createRunChunkMirror: privateRuntime?.createRunChunkMirror,
       onFinish: () => {
         privateRuntime?.finish("completed");
       },
@@ -995,6 +1079,8 @@ async function createAgUiInjectedToolsStreamResponse(
       upstreamBody,
       upstreamStatus: 200,
       getCompletedResponse: () => completedResponse,
+      modelId: request.model ?? getAgentExecutionConfig(agent.config).model,
+      createRunChunkMirror: privateRuntime?.createRunChunkMirror,
       onFinish: () => {
         sessionManager.completeRun(effectiveRunId);
         privateRuntime?.finish("completed");

@@ -293,10 +293,12 @@ function readOwnEnumerableDataDescriptor(
 }
 
 /**
- * The neutral `{ type: "tool", toolName }` choice that names one tool, as an
- * owned copy, or undefined for any other tool choice.
+ * The neutral tool choice exact capture records: `"none"`, or the
+ * `{ type: "tool", toolName }` choice that names one tool as an owned copy.
+ * Undefined for any other tool choice.
  */
 export function readModelCallToolChoice(value: unknown): ModelCallToolChoice | undefined {
+  if (value === "none") return "none";
   if (value === null || typeof value !== "object" || ArrayIsArray(value)) return undefined;
   let keys: PropertyKey[];
   try {
@@ -1381,7 +1383,7 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
   const responseFormat = snapshotResponseFormat(options.responseFormat);
   const hasResponseFormat = options.responseFormat !== undefined;
   const protocol = resolveModelCallProtocol(model);
-  const namedToolChoice = readModelCallToolChoice(options.toolChoice);
+  const recordedToolChoice = readModelCallToolChoice(options.toolChoice);
   const neutralOptions = {
     ...options,
     prompt: snapshotModelCallInput("prompt", options.prompt),
@@ -1396,7 +1398,7 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
       ? {}
       : { reasoning: snapshotNeutralReasoning(options.reasoning) }),
     // The recorded and the dispatched choice must be the same owned copy.
-    ...(namedToolChoice === undefined ? {} : { toolChoice: namedToolChoice }),
+    ...(recordedToolChoice === undefined ? {} : { toolChoice: recordedToolChoice }),
   };
   if (exactCapture && options.providerOptions !== undefined) {
     return {
@@ -1469,7 +1471,7 @@ export function buildModelCallContextRequest(
   if (options.providerOptions === undefined && toolChoice === undefined) return request;
   return {
     ...request,
-    ...(toolChoice ? { toolChoice } : {}),
+    ...(toolChoice === undefined ? {} : { toolChoice }),
     ...(options.providerOptions === undefined
       ? {}
       : { providerOptions: options.providerOptions as ModelCallRequestProviderOptions }),

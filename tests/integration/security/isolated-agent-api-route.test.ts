@@ -236,7 +236,9 @@ async function answerOf(response: Response | null): Promise<{
     status: response?.status,
     contentType: response?.headers.get("content-type"),
     // Event timing differs between any two runs.
-    body: body?.replace(/"(emittedAt|elapsedMs)":\d+/g, '"$1":0'),
+    // Clocks and the step's minted id differ on every run.
+    body: body?.replace(/"(emittedAt|elapsedMs)":\d+/g, '"$1":0')
+      .replace(/"stepId":"[0-9a-f-]{36}"/g, '"stepId":"<step>"'),
   };
 }
 

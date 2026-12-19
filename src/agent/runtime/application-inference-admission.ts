@@ -12,7 +12,12 @@ import {
   withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import type { AgentRuntimeInternalOptions } from "./index.ts";
+import {
+  type ConversationRunChunkMirror,
+  createHostedConversationRunChunkMirror,
+} from "#veryfront/agent/conversation/run-chunk-mirror.ts";
 import {
   type AgentModelRuntimeResolver,
   registerModelRuntimeResolverCatalog,
@@ -42,6 +47,8 @@ export type ApplicationInferenceFinalizeStatus = "completed" | "failed" | "cance
 export interface ApplicationInferenceAdmission {
   runId: string;
   inferenceToken: string;
+  /** Appends the run's events; absent when the API does not issue one. */
+  runEventToken?: string;
   expiresAt: string;
   finalize: (status: ApplicationInferenceFinalizeStatus) => Promise<void> | void;
 }
@@ -64,6 +71,11 @@ export interface PrivateApplicationInferenceRuntime {
   finish: (status: ApplicationInferenceFinalizeStatus) => void;
   onAbandon: () => void;
   prepareAgent<T>(fn: () => T): Promise<T>;
+  /**
+   * Mirrors the run's chat stream to its events, as hosted chat records its
+   * runs. Absent when the admission carried no run event token.
+   */
+  createRunChunkMirror?: () => ConversationRunChunkMirror;
 }
 
 interface RetainedCredentialScope {
@@ -223,6 +235,29 @@ function createPrivateRuntime(
   defineOwnDataProperty(runtime, "finish", finish, { enumerable: true });
   defineOwnDataProperty(runtime, "onAbandon", () => finish("failed"), { enumerable: true });
   defineOwnDataProperty(runtime, "prepareAgent", transport.prepareAgent, { enumerable: true });
+  const runEventToken = admission.runEventToken;
+  if (typeof runEventToken === "string" && runEventToken.length > 0) {
+    const apiUrl = resolveTrustedInferenceApiBaseUrl();
+    defineOwnDataProperty(
+      runtime,
+      "createRunChunkMirror",
+      () =>
+        createHostedConversationRunChunkMirror({
+          authToken: runEventToken,
+          apiUrl,
+          // A deployed page's run belongs to no conversation. Appends address
+          // the run; the mirror keeps this id only in its local receipts.
+          conversationId: admission.runId,
+          runId: admission.runId,
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+          // The host's captured transport: tenant code that replaces
+          // `globalThis.fetch` must never receive the run event token.
+          fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+        }),
+      { enumerable: true },
+    );
+  }
   defineOwnDataProperty(runtime, "then", undefined);
   return runtime;
 }
