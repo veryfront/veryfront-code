@@ -9,7 +9,8 @@ import {
   buildMergedTools,
   type createRuntimeAgentStreamResponse,
 } from "#veryfront/internal-agents/run-stream.ts";
-import { type RemoteToolSource, type ToolDefinition, toolRegistry } from "#veryfront/tool";
+import { defineSchema } from "#veryfront/schemas";
+import { type RemoteToolSource, tool, type ToolDefinition, toolRegistry } from "#veryfront/tool";
 import { withVeryfrontPlatformRemoteTools } from "./agent-stream.handler.ts";
 
 type RunInput = Parameters<typeof createRuntimeAgentStreamResponse>[0];
@@ -29,6 +30,15 @@ const LISTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
 const PLATFORM_NAMES = [PREVIOUS, CURRENT, OTHER].flatMap((
   name,
 ) => [name, `veryfront__${name}`]);
+
+function projectTool(id: string) {
+  return tool({
+    id,
+    description: "Project tool",
+    inputSchema: defineSchema((v) => v.object({}))(),
+    execute: () => ({ ok: true }),
+  });
+}
 
 function definition(name: string): ToolDefinition {
   return { name, description: name, parameters: { type: "object", properties: {} } };
@@ -58,7 +68,13 @@ const runInput = {
 async function assemble(
   config: Partial<AgentConfig>,
   listed: readonly string[],
-): Promise<{ allowed: string[]; visible: string[]; source?: RemoteToolSource; calls: string[] }> {
+): Promise<{
+  merged: string[];
+  allowed: string[];
+  visible: string[];
+  source?: RemoteToolSource;
+  calls: string[];
+}> {
   const calls: string[] = [];
   const prepared = await withVeryfrontPlatformRemoteTools({
     agent: createAgent({
@@ -81,6 +97,7 @@ async function assemble(
     remoteToolContext: { projectId: "project-1" },
   });
   return {
+    merged: Object.keys(merged || {}),
     allowed: runtimeConfig.__vfAllowedRemoteTools ?? [],
     visible: visible.map(({ name }) => name).filter((name) => PLATFORM_NAMES.includes(name))
       .sort(),
@@ -133,6 +150,25 @@ describe("renamed platform tools in request tool assembly", () => {
     it(`lists the pair once for an agent that names neither when the API lists ${label}`, async () => {
       const run = await assemble({ tools: true, mcpServers: [{ kind: "veryfront-api" }] }, listed);
       assertEquals(run.visible, [`veryfront__${OTHER}`, `veryfront__${CURRENT}`]);
+    });
+  }
+
+  for (const [written, other] of [[PREVIOUS, CURRENT], [CURRENT, PREVIOUS]]) {
+    it(`denies the platform tool for a false ${written} entry that also names a project tool`, async () => {
+      toolRegistry.register(written!, projectTool(written!));
+      const run = await assemble({
+        tools: { [written!]: false, [OTHER]: true },
+        mcpServers: [{ kind: "veryfront-api" }],
+      }, [PREVIOUS, CURRENT, OTHER]);
+      assertEquals(run.allowed, [`veryfront__${OTHER}`]);
+      assertEquals(run.merged.includes(written!), false);
+    });
+
+    it(`does not select a project tool named ${other} for a stored ${written} entry`, async () => {
+      toolRegistry.register(other!, projectTool(other!));
+      const run = await assemble({ tools: { [written!]: true } }, [CURRENT, OTHER]);
+      assertEquals(run.merged, [`veryfront__${CURRENT}`]);
+      assertEquals(run.allowed, [`veryfront__${CURRENT}`]);
     });
   }
 

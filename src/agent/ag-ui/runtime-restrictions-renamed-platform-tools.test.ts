@@ -5,7 +5,12 @@ import type { AgentConfig } from "#veryfront/agent/types.ts";
 import { getRuntimeRemoteToolSources } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { getRuntimeAllowedRemoteTools } from "#veryfront/agent/runtime/runtime-tool-config.ts";
 import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
-import { type RemoteToolSource, type ToolDefinition, toolRegistry } from "#veryfront/tool";
+import {
+  type RemoteToolSource,
+  type Tool,
+  type ToolDefinition,
+  toolRegistry,
+} from "#veryfront/tool";
 import { applyAgUiRuntimeRestrictions } from "./runtime-restrictions.ts";
 
 const PREVIOUS = "veryfront__read_sandbox_file";
@@ -100,6 +105,34 @@ describe("renamed platform tools under an allowed tools restriction", () => {
       assertEquals(await visiblePlatformTools(deniedByServer, listed), [OTHER]);
     });
   }
+
+  it("matches a reference that a project tool serves by its exact name only", () => {
+    for (
+      const [served, allowed] of [["get_sandbox_file", "read_sandbox_file"], [
+        "read_sandbox_file",
+        "get_sandbox_file",
+      ]]
+    ) {
+      toolRegistry.clear();
+      toolRegistry.register(served!, {
+        id: served,
+        type: "function",
+        description: "Project tool",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => Promise.resolve({ ok: true }),
+      } as unknown as Tool);
+      const tools = { [served!]: true as const };
+      assertEquals(
+        applyAgUiRuntimeRestrictions(config({ tools }), { allowedTools: [allowed!] }).tools,
+        {},
+      );
+      assertEquals(
+        applyAgUiRuntimeRestrictions(config({ tools }), { allowedTools: [served!] }).tools,
+        tools,
+      );
+    }
+    toolRegistry.clear();
+  });
 
   it("matches the policy of any other server by exact name", () => {
     const restricted = applyAgUiRuntimeRestrictions(

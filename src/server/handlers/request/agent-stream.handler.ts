@@ -62,7 +62,10 @@ import {
   type RemoteToolSource,
   type ToolDefinition,
 } from "#veryfront/tool";
-import { withRenamedPlatformToolNames } from "#veryfront/tool/platform-tool-renames.ts";
+import {
+  renamedPlatformToolNameCounterpart,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
 import { type RuntimeAgentDiscoveryDeps } from "#veryfront/channels/control-plane.ts";
@@ -690,13 +693,19 @@ function isPlatformToolDeniedByAgent(
 ): boolean {
   const configuredTools = agent.config.tools;
   if (!isRecord(configuredTools)) return false;
-  // A `false` entry for either name of a renamed platform tool denies that tool.
-  return withRenamedPlatformToolNames([platformMcpLegacyName(toolName)]).some((legacyName) => {
-    const canonicalName = legacyName.includes("__") ? legacyName : `veryfront__${legacyName}`;
-    if (configuredTools[canonicalName] === false) return true;
-    const projectTool = resolveVisibleRegistryTool(legacyName, agent.id);
-    return !projectTool && configuredTools[legacyName] === false;
-  });
+  const legacyName = platformMcpLegacyName(toolName);
+  const canonicalName = legacyName.includes("__") ? legacyName : `veryfront__${legacyName}`;
+  if (configuredTools[canonicalName] === false) return true;
+  const projectTool = resolveVisibleRegistryTool(legacyName, agent.id);
+  if (!projectTool && configuredTools[legacyName] === false) return true;
+  // A `false` entry for either name of a renamed platform tool denies the
+  // platform tool under both names. A project tool that carries the written
+  // name is denied by that entry as well, so the entry never leaves the
+  // platform tool enabled.
+  const renamedName = renamedPlatformToolNameCounterpart(legacyName);
+  return renamedName !== undefined &&
+    (configuredTools[legacyName] === false || configuredTools[renamedName] === false ||
+      configuredTools[`veryfront__${renamedName}`] === false);
 }
 
 /** The control plane's finalize credential, validated like the other signed run credentials. */

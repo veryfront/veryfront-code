@@ -3873,6 +3873,48 @@ describe("executor runtime preparation with renamed platform tools", () => {
     }
   }
 
+  it("does not dispatch a streamed call under a name the step did not offer", async () => {
+    // Only the current name is offered, so a streamed call under the previous
+    // name is dropped like a call to any other name that was not offered.
+    const visible: string[][] = [];
+    const executions: string[] = [];
+    const f = fixture({
+      config: { tools: { [previous]: true } },
+      grant: { ...grant, allowedToolNames: [previous], remoteToolSourceIds: ["api"] },
+      facades: {
+        remoteToolSources: new Map([[
+          "api",
+          markTrustedPlatformSource<RemoteToolSource>({
+            id: "api",
+            listTools: () => Promise.resolve([syntheticRemoteTool("get_sandbox_file")]),
+            executeTool: (name) => {
+              executions.push(name);
+              return Promise.resolve({ ok: true });
+            },
+          }),
+        ]]),
+        resolveModelRuntime: () => ({
+          ...model,
+          doStream: (options) => {
+            visible.push(
+              (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+            );
+            return finishStream(visible.length === 1 ? previous : undefined);
+          },
+        }),
+      },
+    });
+    try {
+      assertCleanCompletion(
+        await Array.fromAsync(await preparedStream(f, { agentId: "coder" })),
+      );
+    } finally {
+      await f.owner.close();
+    }
+    assertEquals(visible[0], [current]);
+    assertEquals(executions, []);
+  });
+
   it("still refuses a granted tool that no catalog lists", async () => {
     const f = fixture({
       config: { tools: { veryfront__read_tool_source: true } },

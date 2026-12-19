@@ -189,6 +189,20 @@ describe("renamed platform tools in child tool selection", () => {
     }
   });
 
+  it("does not admit a project tool named like the other name of an allowed tool", () => {
+    for (const [allowed, served] of [[PREVIOUS, CURRENT], [CURRENT, PREVIOUS]]) {
+      const selected = selectDefaultHostedChildForkRuntimeTools({
+        provider: "openai",
+        forkModel: "gpt-4.1",
+        forkTools: { [served!]: hostTool(served!, false) },
+        effectivePrompt: "Read the file.",
+        requestedTools: [served!],
+        allowedTools: [allowed!],
+      });
+      assertEquals(selected.ok ? Object.keys(selected.forkTools) : [], []);
+    }
+  });
+
   it("keeps the unavailable error for other names and untrusted bindings", () => {
     const missing = selectHostedChildForkRuntimeTools({
       ...selection,

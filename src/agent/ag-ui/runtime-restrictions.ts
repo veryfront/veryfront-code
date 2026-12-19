@@ -306,7 +306,9 @@ function restrictConfiguredTools(
     if (
       configuredTool !== undefined &&
       (allowedTools[toolName] === true ||
-        (configuredTool === true && isAllowedBooleanReference(allowedTools, toolName)) ||
+        // A reference that a project tool serves is matched by its exact name only.
+        (configuredTool === true && !resolveVisibleLocalTool(toolName, sourceAgentId) &&
+          isAllowedBooleanReference(allowedTools, toolName)) ||
         (canonicalRemoteName !== undefined && allowedTools[canonicalRemoteName] === true))
     ) {
       intersected[toolName] = configuredTool;
