@@ -3855,6 +3855,8 @@ interface RouteRequestState {
   reader: ReadableStreamDefaultReader<Uint8Array> | null;
   /** Settles when the body's own cancel work has finished. Never rejects. */
   cancellation: Promise<void> | null;
+  /** Stops the request from inside its own context, once the route has started. */
+  stopInRequestContext: (() => void) | null;
   /** Sequence of the next frame, and of the end that follows the last one. */
   sequence: number;
   /** Latest sequence the host has granted, or -1 before the first credit. */
@@ -3872,6 +3874,7 @@ function openRouteRequest(id: string): RouteRequestState {
     headSent: false,
     reader: null,
     cancellation: null,
+    stopInRequestContext: null,
     sequence: 0,
     credit: -1,
     wake: null,
@@ -3902,9 +3905,28 @@ function cancelRouteRequest(id: string): void {
   const state = apply(mapGet, activeRouteRequests, [id]) as RouteRequestState | undefined;
   if (!state || state.cancelled) return;
   state.cancelled = true;
+  if (state.stopInRequestContext) state.stopInRequestContext();
+  else stopRouteRequest(state);
+}
+
+/** Abort the request its handler holds and stop reading its response body. */
+function stopRouteRequest(state: RouteRequestState): void {
   apply(abortControllerAbort, state.abort, []);
   cancelRouteBody(state);
   wakeRouteStream(state);
+}
+
+/**
+ * Arrange for a cancellation to stop the request from inside the context this
+ * is called in. An abort listener or a body's cancel hook is project code, and
+ * runs under the same request context as the route that registered it.
+ */
+function stopRouteRequestInThisContext(state: RouteRequestState): void {
+  const requested = new NativePromise<void>((resolve) => {
+    state.stopInRequestContext = resolve;
+  });
+  // A promise reaction runs in the context it was registered in.
+  apply(promiseThen, requested, [() => stopRouteRequest(state)]);
 }
 
 /** The host has room for the frame, or the end, with this sequence. */
@@ -4088,6 +4110,10 @@ async function processWorkerRequest(
     const running = route = openRouteRequest(request.id);
     const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
     const executeRoute = async () => {
+      runWithWorkerSourceIntegrationPolicy(
+        request.sourceIntegrationPolicy,
+        () => stopRouteRequestInThisContext(running),
+      );
       const routed = await (request.type === "execute-app-route"
         ? handleAppRoute(request, signal)
         : handlePagesRoute(request as ExecutePagesRouteRequest, signal));

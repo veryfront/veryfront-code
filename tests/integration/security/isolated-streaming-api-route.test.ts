@@ -184,11 +184,50 @@ function slowCancelRouteSource(cancelMs: number | null): string {
   ].join("\n");
 }
 
-async function getRoute(
-  workerSource: string,
-  signal?: AbortSignal,
-  routeFile = APP_ROUTE_FILE,
-): Promise<Response> {
+/**
+ * A route that records the source integration policy active in its handler,
+ * in the abort listener of its request and in the cancel hook of its body.
+ * With `?hang` it answers only once its request is aborted; with `?report`
+ * it answers what earlier requests to the same worker recorded.
+ */
+function cancelPolicyRouteSource(): string {
+  return [
+    `import { getActiveSourceIntegrationPolicy } from ${
+      JSON.stringify(POLICY_CONTEXT_MODULE_URL)
+    };`,
+    // The worker's global outlives a module that is loaded again.
+    `const seen = globalThis.__cancelPolicySeen ??= {};`,
+    `const activePolicy = () => getActiveSourceIntegrationPolicy() ?? null;`,
+    `export async function GET(arg) {`,
+    `  const request = arg.request ?? arg;`,
+    `  const query = new URL(request.url).searchParams;`,
+    `  if (query.has("report")) return Response.json(seen);`,
+    `  seen.handler = activePolicy();`,
+    `  const aborted = new Promise((resolve) => {`,
+    `    request.signal.addEventListener("abort", () => {`,
+    `      seen.abort = activePolicy();`,
+    `      resolve();`,
+    `    });`,
+    `  });`,
+    `  if (query.has("hang")) await aborted;`,
+    `  const body = new ReadableStream({`,
+    `    async pull(controller) {`,
+    `      await new Promise((resolve) => setTimeout(resolve, 20));`,
+    `      controller.enqueue(new TextEncoder().encode("data: tick\\n\\n"));`,
+    `    },`,
+    `    cancel() {`,
+    `      seen.cancel = activePolicy();`,
+    `    },`,
+    `  });`,
+    `  return new Response(body, { headers: { "content-type": "text/event-stream" } });`,
+    `}`,
+  ].join("\n");
+}
+
+type RouteClient = (signal?: AbortSignal, url?: string) => Promise<Response>;
+
+/** Serve one route source; every request made with the result reaches the same route. */
+async function openRoute(workerSource: string, routeFile = APP_ROUTE_FILE): Promise<RouteClient> {
   const adapter = createMockAdapter();
   adapter.fs.files.set(`${PROJECT_DIR}/${routeFile}`, "export const GET = 1;");
   const prepared = await prepareSource(workerSource);
@@ -205,16 +244,27 @@ async function getRoute(
     securityConfig: null,
     isLocalProject: false,
   };
-  const response = await runWithCacheKeyContext(
-    { projectId: PROJECT_ID, mode: "preview" as const, versionId: "main" },
-    () =>
-      runWithExactSourceIntegrationPolicy(
-        normalizeSourceIntegrationPolicy({ allow: {} }),
-        () => handler.handle(new Request(ROUTE_URL, { signal }), ctx),
-      ),
-  );
-  assert(response, "the route must answer");
-  return response;
+  return async (signal, url = ROUTE_URL) => {
+    const response = await runWithCacheKeyContext(
+      { projectId: PROJECT_ID, mode: "preview" as const, versionId: "main" },
+      () =>
+        runWithExactSourceIntegrationPolicy(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+          () => handler.handle(new Request(url, { signal }), ctx),
+        ),
+    );
+    assert(response, "the route must answer");
+    return response;
+  };
+}
+
+async function getRoute(
+  workerSource: string,
+  signal?: AbortSignal,
+  routeFile = APP_ROUTE_FILE,
+): Promise<Response> {
+  const request = await openRoute(workerSource, routeFile);
+  return await request(signal);
 }
 
 /** Read one chunk, failing instead of hanging when none arrives in time. */
@@ -356,6 +406,52 @@ describe("streamed responses of API routes in project workers", () => {
       for (const policy of policies) {
         assertEquals(policy, policies[0], `the policy stays active for the whole body: ${body}`);
       }
+    });
+  }
+
+  for (const routeFile of [APP_ROUTE_FILE, PAGES_ROUTE_FILE]) {
+    it(`stops a cancelled ${routeFile} body under its request's source integration policy`, async () => {
+      const request = await openRoute(cancelPolicyRouteSource(), routeFile);
+      const client = new AbortController();
+      const response = await request(client.signal);
+      assertEquals(response.status, 200);
+      // Nothing is read, so the worker is waiting for room when the client goes away.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      client.abort();
+      assert(await requestsEnded(4_000), "the worker must stop the request before the grace ends");
+
+      const report = await request(undefined, `${ROUTE_URL}?report`);
+      const seen = await report.json();
+      assert(seen.handler, `the handler runs under a policy: ${JSON.stringify(seen)}`);
+      assertEquals(
+        { abortListener: seen.abort, cancelHook: seen.cancel },
+        { abortListener: seen.handler, cancelHook: seen.handler },
+        "the abort listener and the body's cancel hook run under the policy",
+      );
+      assertEquals(workersStarted, 1, "the worker is kept");
+    });
+
+    it(`stops a cancelled ${routeFile} handler before its head under the same policy`, async () => {
+      const request = await openRoute(cancelPolicyRouteSource(), routeFile);
+      const client = new AbortController();
+      // How the host answers a request cancelled before its head is not at issue here.
+      const hanging = request(client.signal, `${ROUTE_URL}?hang`)
+        .then((response) => response.body?.cancel(), () => {});
+      // Give the handler time to start waiting.
+      const started = Date.now();
+      while (activeRequests() === 0 && Date.now() - started < 4_000) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      client.abort();
+      await hanging;
+      assert(await requestsEnded(4_000), "the worker must stop the request before the grace ends");
+
+      const report = await request(undefined, `${ROUTE_URL}?report`);
+      const seen = await report.json();
+      assert(seen.handler, `the handler runs under a policy: ${JSON.stringify(seen)}`);
+      assertEquals(seen.abort, seen.handler, "the abort listener runs under the policy");
+      assertEquals(workersStarted, 1, "the worker is kept");
     });
   }
 
