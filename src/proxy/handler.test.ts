@@ -7,12 +7,17 @@ import {
 } from "#veryfront/testing/assert";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import { createMockServer } from "../../tests/_helpers/utils.ts";
+import { createTestServiceToken } from "./_test-service-token.ts";
 import { createProxyHandler, injectContextHeaders, type ProxyContext } from "./handler.ts";
 import { extractRequestHeaders } from "#veryfront/server/runtime-handler/project-resolution.ts";
 import { parseRuntimeAgentRunInvocation } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import { register, reset } from "../extensions/contracts.ts";
 import type { AuthProvider, TokenHeader, TokenPayload } from "../extensions/auth/index.ts";
 
+const TEST_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "test");
+const STALE_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "stale");
+const FRESH_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "fresh");
+const PREVIEW_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "preview");
 const TEST_JWT_SECRET = "test-jwt-secret-for-proxy-handler-tests";
 
 // Set JWT_SECRET so extractUserIdFromToken can verify tokens
@@ -242,7 +247,7 @@ function createMockAuthProvider(options: MockAuthOptions = {}): AuthProvider {
 
 function createTokenResponse(): Response {
   return Response.json({
-    access_token: "test-token",
+    access_token: TEST_SERVICE_TOKEN,
     token_type: "Bearer",
     expires_in: 3600,
   });
@@ -433,7 +438,7 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.error, undefined);
-        assertEquals(ctx.token, "test-token");
+        assertEquals(ctx.token, TEST_SERVICE_TOKEN);
 
         await handler.close();
       } finally {
@@ -1127,10 +1132,19 @@ describe("Proxy Handler", () => {
 
     it("invalidates routing metadata only for the targeted project", async () => {
       const routingLookups = new Map<string, number>();
-      const { server, port } = createMockServer((req: Request) => {
+      const { server, port } = createMockServer(async (req: Request) => {
         const { pathname } = new URL(req.url);
 
-        if (pathname === "/auth/token") return createTokenResponse();
+        if (pathname === "/auth/token") {
+          const { custom_domain: tokenDomain } = await req.json();
+          return Response.json({
+            access_token: createTestServiceToken({
+              projectId: tokenDomain === "alpha.example.com" ? "proj-alpha" : "proj-beta",
+            }),
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        }
 
         const routingPrefix = "/projects/-/proxy-routing/";
         const accessPrefix = "/projects/-/proxy-access/";
@@ -1370,7 +1384,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1379,7 +1393,7 @@ describe("Proxy Handler", () => {
         if (pathname.startsWith("/projects/-/proxy-routing/")) {
           routingLookups++;
           authorizationHeaders.push(req.headers.get("authorization") ?? "");
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1399,7 +1413,7 @@ describe("Proxy Handler", () => {
         if (pathname.startsWith("/projects/-/proxy-access/")) {
           accessLookups++;
           authorizationHeaders.push(req.headers.get("authorization") ?? "");
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1418,7 +1432,7 @@ describe("Proxy Handler", () => {
         if (pathname.startsWith("/projects/")) {
           fullProjectLookups++;
           authorizationHeaders.push(req.headers.get("authorization") ?? "");
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1461,15 +1475,15 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.releaseId, "rel-123");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
         assertEquals(accessLookups, 1);
         assertEquals(fullProjectLookups, 0);
         assertEquals(authorizationHeaders, [
-          "Bearer stale-token",
-          "Bearer fresh-token",
-          "Bearer fresh-token",
+          `Bearer ${STALE_SERVICE_TOKEN}`,
+          `Bearer ${FRESH_SERVICE_TOKEN}`,
+          `Bearer ${FRESH_SERVICE_TOKEN}`,
         ]);
         assertEquals(
           entries.some((entry) =>
@@ -1495,7 +1509,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1518,7 +1532,7 @@ describe("Proxy Handler", () => {
 
         if (pathname.startsWith("/projects/-/proxy-access/")) {
           accessLookups++;
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1550,7 +1564,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.releaseId, "rel-123");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
         assertEquals(accessLookups, 2);
@@ -1571,7 +1585,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1584,7 +1598,7 @@ describe("Proxy Handler", () => {
 
         if (pathname.startsWith("/projects/")) {
           fullProjectLookups++;
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1618,7 +1632,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.releaseId, "rel-123");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
         assertEquals(fullProjectLookups, 2);
@@ -1638,7 +1652,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1664,7 +1678,7 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 502);
         assertEquals(ctx.error?.message, "Proxy API token rejected by API");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
       } finally {
@@ -2173,7 +2187,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: "preview-service-token",
+            access_token: PREVIEW_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -2236,8 +2250,8 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.token, "user-cookie-token");
         assertEquals(tokenRequests, 1);
         assertEquals(metadataAuthorizationHeaders, [
-          "Bearer preview-service-token",
-          "Bearer preview-service-token",
+          `Bearer ${PREVIEW_SERVICE_TOKEN}`,
+          `Bearer ${PREVIEW_SERVICE_TOKEN}`,
         ]);
       } finally {
         await handler?.close();
@@ -3775,7 +3789,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.status, 404);
         assertEquals(ctx.error?.message, "Project not found");
         assertEquals(ctx.error?.slug, "project-not-found");
-        assertEquals(ctx.token, "test-token");
+        assertEquals(ctx.token, TEST_SERVICE_TOKEN);
 
         await handler.close();
       } finally {
@@ -4170,7 +4184,7 @@ describe("Proxy Handler", () => {
   // proxy must read the project with its service token while the gate still
   // verifies the cookie.
   describe("preview environment access tokens", () => {
-    const SERVICE_TOKEN = "preview-service-token";
+    const SERVICE_TOKEN = PREVIEW_SERVICE_TOKEN;
 
     function environmentAccessClaims(overrides: Record<string, unknown> = {}) {
       return {

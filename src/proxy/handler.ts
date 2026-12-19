@@ -1,4 +1,5 @@
 import { TokenManager, type TokenScope } from "./token-manager.ts";
+import { readServiceTokenProjectId } from "./service-token-project.ts";
 import { routingRefreshDelayRange, RoutingRefreshScheduler } from "./routing-refresh-scheduler.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
 import {
@@ -362,6 +363,57 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       ? !!config.previewApiClientId && !!config.previewApiClientSecret
       : !!config.apiClientId && !!config.apiClientSecret;
   }
+
+  /**
+   * Return a service token that belongs to the routed project.
+   *
+   * The token cache is keyed by slug or custom domain, and either can come to
+   * route to a different project while a cached token is still valid. A token
+   * for another project is replaced once; `undefined` means no token for the
+   * routed project could be obtained and nothing may be forwarded with it.
+   */
+  async function resolveServiceTokenForProject(
+    serviceToken: string,
+    expectedProjectId: string,
+    scope: TokenScope,
+    identity: { projectSlug?: string; customDomain?: string },
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    if (readServiceTokenProjectId(serviceToken) === expectedProjectId) return serviceToken;
+
+    const logContext = { scope, ...identity, projectId: expectedProjectId };
+    logger?.warn("Cached proxy service token is not for the routed project; replacing it", {
+      ...logContext,
+      tokenProjectId: readServiceTokenProjectId(serviceToken),
+    });
+
+    let replacement: string;
+    try {
+      replacement = await tokenManager.replaceToken(
+        scope,
+        identity.projectSlug,
+        identity.customDomain,
+        serviceToken,
+        { signal },
+      );
+    } catch (error) {
+      if (signal.aborted) throw requestAbortReason(signal);
+      logger?.error("Failed to replace proxy service token for the routed project", error, {
+        ...logContext,
+      });
+      return undefined;
+    }
+
+    const replacementProjectId = readServiceTokenProjectId(replacement);
+    if (replacementProjectId === expectedProjectId) return replacement;
+
+    logger?.error("Proxy service token is not for the routed project", undefined, {
+      ...logContext,
+      tokenProjectId: replacementProjectId,
+    });
+    return undefined;
+  }
+
   const routingLookupCache = new Map<string, ProjectRoutingCacheEntry>();
   const routingLookupInflight = new Map<string, ProjectRoutingInflightEntry>();
   const projectInvalidationGenerations = new Map<string, number>();
@@ -1158,6 +1210,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           );
           if (tokenSource !== "user" && tokenSource !== "signed-internal") {
             token = metadataToken;
+            tokenSource = "service";
           }
         } catch (refreshError) {
           if (req.signal.aborted) throw requestAbortReason(req.signal);
@@ -1212,6 +1265,12 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         }
       }
     }
+
+    // The identity the service token is cached under. A custom domain keeps
+    // its domain identity after the lookup has resolved the project slug.
+    const serviceTokenIdentity: { projectSlug?: string; customDomain?: string } = projectSlug
+      ? { projectSlug }
+      : { customDomain: host };
 
     if (isLocalProject) {
       logger?.debug("Local project, skipping token fetch", { localPath });
@@ -1437,6 +1496,31 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           });
         }
       }
+
+      // User, signed control-plane and static tokens are not issued per
+      // project by the token cache, so only the service token is checked.
+      if (projectId && token && tokenSource === "service") {
+        const projectToken = await resolveServiceTokenForProject(
+          token,
+          projectId,
+          scope,
+          serviceTokenIdentity,
+          req.signal,
+        );
+        if (!projectToken) {
+          // Either side may be the stale one; resolve routing again next time.
+          deleteCachedRoutingLookup(
+            normalizeProjectLookupKey(
+              serviceTokenIdentity.projectSlug ?? serviceTokenIdentity.customDomain ?? host,
+            ),
+          );
+          return createProxyErrorContext({ ...base, projectId }, {
+            status: 503,
+            message: "Proxy service token does not match the routed project; retry",
+          });
+        }
+        token = projectToken;
+      }
     }
 
     // Errors past this point still belong to the resolved project's traces.
@@ -1531,7 +1615,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     const projectSlug = parsedDomain.slug ?? undefined;
     const signedInternalControlPlaneRequest = projectSlug !== undefined &&
       await isVerifiedInternalControlPlaneRequest(req, url, { audience: projectSlug }, logger);
-    const { token } = await resolveProxyRequestToken({
+    const { token, tokenSource } = await resolveProxyRequestToken({
       req,
       url,
       scope,
@@ -1543,7 +1627,40 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       signedInternalControlPlaneRequest,
       tokenFetchErrorMessage: "Token fetch failed for API",
     });
-    return token;
+    if (!token || tokenSource !== "service") return token;
+
+    // This path does not otherwise resolve the project, so look it up to
+    // check the cached service token against it.
+    const lookupKey = projectSlug ?? host;
+    let routedProjectId: string | undefined;
+    try {
+      routedProjectId = (await resolveProjectRoutingLookup(
+        lookupKey,
+        token,
+        options.timing,
+        req.signal,
+      ))?.id;
+    } catch (error) {
+      if (req.signal.aborted) throw requestAbortReason(req.signal);
+      // No project was resolved to compare with; the API verifies the token.
+      logger?.warn("Proxy routing lookup failed while checking the API service token", {
+        lookupKey,
+        scope,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      return token;
+    }
+    if (!routedProjectId) return token;
+
+    const projectToken = await resolveServiceTokenForProject(
+      token,
+      routedProjectId,
+      scope,
+      projectSlug ? { projectSlug } : { customDomain: host },
+      req.signal,
+    );
+    if (!projectToken) deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
+    return projectToken;
   }
 
   async function getStats() {

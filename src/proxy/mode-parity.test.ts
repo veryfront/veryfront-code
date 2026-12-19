@@ -15,6 +15,7 @@ import {
   type ProxyContext,
 } from "./handler.ts";
 import { createMockServer } from "../../tests/_helpers/utils.ts";
+import { createTestServiceToken } from "./_test-service-token.ts";
 import {
   decodeIdentityHeaderValue,
   encodeIdentityHeaderValue,
@@ -37,6 +38,8 @@ function extractProxyHeaders(req: Request): Record<string, string | null> {
     "x-default-branch-name": req.headers.get("x-default-branch-name"),
   };
 }
+
+const SHARED_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "shared");
 
 describe("Proxy-Renderer Mode Parity", () => {
   describe("injectContextHeaders produces correct headers", () => {
@@ -500,7 +503,7 @@ describe("Proxy-Renderer Mode Parity", () => {
         const { pathname } = new URL(req.url);
         if (pathname === "/auth/token") {
           return Response.json({
-            access_token: "shared-token",
+            access_token: SHARED_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -544,7 +547,7 @@ describe("Proxy-Renderer Mode Parity", () => {
         assertEquals(headers["x-environment"], "preview");
         assertEquals(
           headers["x-token"],
-          "shared-token",
+          SHARED_SERVICE_TOKEN,
           "the end-to-end path must forward the token minted by /auth/token",
         );
         assertEquals(
