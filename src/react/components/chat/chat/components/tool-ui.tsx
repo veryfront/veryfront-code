@@ -36,7 +36,7 @@ import {
 import { isProduction } from "#veryfront/platform/environment.ts";
 import { Reasoning } from "./reasoning.tsx";
 import { useMessageContextOptional } from "../contexts/message-context.tsx";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { readChatContextInBranch, useChatRowContext } from "../contexts/chat-context.tsx";
 import {
   getInvokeAgentStreamEvents,
   getInvokeAgentStreamIdentity,
@@ -530,7 +530,7 @@ function InvokeAgentToolCall(
 ): React.ReactElement {
   const { tool, isExpanded, toggle } = useToolCall();
   const messageContext = useMessageContextOptional();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const childStream = useInvokeAgentStreamView(tool.toolCallId);
   const input = jsonRecord(tool.input);
   const rawOutput = jsonRecord(tool.output);
@@ -743,12 +743,10 @@ function messageHasToolCall(message: ChatMessage, toolCallId: string): boolean {
  */
 function isInLatestMessage(
   messages: readonly ChatMessage[] | undefined,
-  messageId: string | undefined,
   toolCallId: string,
 ): boolean {
   const latest = messages?.at(-1);
   if (!latest) return true;
-  if (messageId !== undefined) return latest.id === messageId;
   return messageHasToolCall(latest, toolCallId);
 }
 
@@ -812,11 +810,14 @@ function ToolCallRoot(
   { tool, className, icon, variant, defaultExpanded, onToggle, children, ref }: ToolCallProps,
 ): React.ReactElement {
   // Try again reruns the turn the way the message's Regenerate action does.
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const messageContext = useMessageContextOptional();
-  const retry = isInLatestMessage(chat?.messages, messageContext?.message.id, tool.toolCallId)
-    ? messageContext?.onRegenerate ?? chat?.onReload
-    : undefined;
+  // In a message, the row context knows the latest id, so the row doesn't
+  // re-render per token. A standalone ToolCall has to look in the messages.
+  const inLatestMessage = messageContext
+    ? chat?.latestMessageId === undefined || chat.latestMessageId === messageContext.message.id
+    : isInLatestMessage(readChatContextInBranch()?.messages, tool.toolCallId);
+  const retry = inLatestMessage ? messageContext?.onRegenerate ?? chat?.onReload : undefined;
   const hasOutput = hasVisibleToolOutput(tool.output);
   const hasError = Boolean(tool.errorText);
   const usesDefaultInvokeRenderer = variant === undefined && children === undefined &&

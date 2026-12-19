@@ -21,7 +21,7 @@ import { PendingMessage } from "./pending-message.tsx";
 import { getWorkingStatus, WorkingStatus } from "../components/working-status.tsx";
 import { Message } from "./message.tsx";
 import { ErrorBanner } from "./error-banner.tsx";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { useChatRowContext } from "../contexts/chat-context.tsx";
 
 /** Props accepted by chat message list. */
 export interface ChatMessageListProps {
@@ -110,7 +110,7 @@ function ChatMessageListContent({
     error,
     onRetry,
   } = useChatMessageList();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const working = isLoading ? getWorkingStatus(messages) : null;
 
   const setContentRef = React.useCallback((node: HTMLDivElement | null) => {
@@ -135,7 +135,7 @@ function ChatMessageListContent({
               ? Boolean(isLoading && msg === lastMessage && msg.role === "assistant")
               : undefined;
             return (
-              <Message
+              <MessageRow
                 key={msg.id}
                 message={msg}
                 isStreaming={isStreaming}
@@ -157,6 +157,14 @@ function ChatMessageListContent({
   );
 }
 ChatMessageListContent.displayName = "ChatMessageList.Content";
+
+/**
+ * One transcript row. Memoized: while the last message streams, the list
+ * re-renders on every token, and a finished row's props are unchanged, so it
+ * skips. Rows read the chat through the row context, which also holds still
+ * between turns.
+ */
+const MessageRow = React.memo(Message);
 
 /** Render chat message list. */
 function ChatMessageListBase(

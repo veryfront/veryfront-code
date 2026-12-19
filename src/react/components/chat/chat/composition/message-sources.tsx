@@ -9,7 +9,7 @@ import * as React from "react";
 import { Sources as SourcesImpl } from "../components/sources.tsx";
 import type { Source } from "../components/sources.tsx";
 import { useMessageContext } from "../contexts/message-context.tsx";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { useChatRowContext } from "../contexts/chat-context.tsx";
 import { extractSourcesFromParts } from "../utils/message-parts.ts";
 
 /** Props for `Message.Sources`. */
@@ -36,7 +36,7 @@ export function MessageSources(
   { onSourceClick, className, children, renderItem }: MessageSourcesProps,
 ): React.ReactElement | null {
   const { message } = useMessageContext();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   const sources = extractSourcesFromParts(message.parts);
   if (sources.length === 0) return null;
   // A function-child maps each source — normalize it to the collection's
