@@ -1720,15 +1720,73 @@ describe("routing/api/route-executor", () => {
   });
 
   describe("worker pool limit responses", () => {
-    it("returns 503 with the pool's retry delay", () => {
+    const ERRORS_GUIDE = "https://veryfront.com/docs/code/guides/errors";
+
+    it("returns 504 without a retry delay to the request that overran its wall-time budget", async () => {
       const response = createAPIRouteErrorResponse(
-        new WorkerPoolLimitError("wall_time_budget", "Request exceeded its wall-time budget"),
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          "Request exceeded its 30000ms wall-time budget; the worker was replaced",
+          "overran",
+        ),
+        "/api/example",
+        false,
+      );
+      assertEquals(response.status, 504);
+      assertEquals(response.headers.get("retry-after"), null);
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      const problem = await response.json();
+      assertEquals(problem.type, `${ERRORS_GUIDE}#project-execution-limit-exceeded`);
+      assertEquals(problem.title, "Project code exceeded its execution limit");
+      assertEquals(problem.status, 504);
+    });
+
+    it("returns a retryable 503 to a request whose worker was replaced under it", async () => {
+      const response = createAPIRouteErrorResponse(
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          "Another request of this project exceeded its 30000ms wall-time budget; the worker was replaced",
+        ),
         "/api/example",
         false,
       );
       assertEquals(response.status, 503);
       assertEquals(response.headers.get("retry-after"), "5");
       assertEquals(response.headers.get("cache-control"), "no-store");
+      const problem = await response.json();
+      assertEquals(problem.type, `${ERRORS_GUIDE}#project-worker-restarted`);
+      assertEquals(
+        problem.title,
+        "Project worker restarted after project code exceeded its execution limit",
+      );
+    });
+
+    for (const reason of ["cpu_budget", "memory_budget"] as const) {
+      it(`returns the worker-restarted 503 for a ${reason} breach`, async () => {
+        const response = createAPIRouteErrorResponse(
+          new WorkerPoolLimitError(reason, "Worker exceeded its budget; the worker was replaced"),
+          "/api/example",
+          false,
+        );
+        assertEquals(response.status, 503);
+        assertEquals(response.headers.get("retry-after"), "5");
+        const problem = await response.json();
+        assertEquals(problem.type, `${ERRORS_GUIDE}#project-worker-restarted`);
+      });
+    }
+
+    it("keeps Service overloaded for an admission refusal", async () => {
+      const response = createAPIRouteErrorResponse(
+        new WorkerPoolLimitError("project_queue_full", "project queue is full"),
+        "/api/example",
+        false,
+      );
+      assertEquals(response.status, 503);
+      assertEquals(response.headers.get("retry-after"), "1");
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      const problem = await response.json();
+      assertEquals(problem.type, `${ERRORS_GUIDE}#service-overloaded`);
+      assertEquals(problem.title, "Service overloaded");
     });
 
     it("does not add a retry delay to other errors", () => {

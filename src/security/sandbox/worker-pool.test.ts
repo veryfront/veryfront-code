@@ -2203,7 +2203,15 @@ testSuite("WorkerPool - per-project limits", () => {
 
     const error = await limitRejection(runaway);
     assertEquals(error.reason, "wall_time_budget");
-    assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(error.slug, "project-execution-limit-exceeded");
+    assertEquals(error.status, 504);
+    assertEquals(error.title, "Project code exceeded its execution limit");
+    assertEquals(error.budgetOutcome, "overran");
+    assertEquals(error.retryAfterSeconds, undefined);
+    assertEquals(
+      error.detail,
+      "Request exceeded its 30ms wall-time budget; the worker was replaced",
+    );
     assertEquals(workerA.terminateCalls, 1);
     assertEquals(workerB.terminateCalls, 0);
 
@@ -2211,6 +2219,66 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(controlled.workers.get("project-a")?.length, 2);
     latestWorker(controlled.workers, "project-a").complete("a-2");
     assertEquals((await next).type, "result");
+  });
+
+  it("answers a request that shared the overrunning request's worker with a retryable restart", async () => {
+    const controlled = createControlledPool({
+      requestWallTimeMs: 60,
+      maxConcurrentRequestsPerWorker: 2,
+    });
+    pool = controlled.pool;
+
+    const runaway = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    runaway.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Admitted later on the same worker, so its own budget has time left.
+    const colocated = pool.execute("project-a", ["/tmp"], makeRequest("a-2"));
+    colocated.catch(() => {});
+    assertEquals(controlled.workers.get("project-a")?.length, 1);
+
+    const overran = await limitRejection(runaway);
+    assertEquals(overran.slug, "project-execution-limit-exceeded");
+    assertEquals(overran.status, 504);
+    assertEquals(overran.retryAfterSeconds, undefined);
+
+    const restarted = await limitRejection(colocated);
+    assertEquals(restarted.reason, "wall_time_budget");
+    assertEquals(restarted.slug, "project-worker-restarted");
+    assertEquals(restarted.status, 503);
+    assertEquals(
+      restarted.title,
+      "Project worker restarted after project code exceeded its execution limit",
+    );
+    assertEquals(restarted.budgetOutcome, "worker-restarted");
+    assertEquals(restarted.retryAfterSeconds, 5);
+    assertEquals(
+      restarted.detail,
+      "Another request of this project exceeded its 60ms wall-time budget; the worker was replaced",
+    );
+    assertEquals(latestWorker(controlled.workers, "project-a").terminateCalls, 1);
+  });
+
+  it("keeps admission refusals as service-overloaded", () => {
+    const refusals = [
+      "worker_busy",
+      "project_worker_limit",
+      "project_concurrency_limit",
+      "project_thread_limit",
+      "pool_capacity",
+      "project_queue_full",
+      "pool_queue_full",
+      "queue_timeout",
+      "shutting_down",
+    ] as const;
+    for (const reason of refusals) {
+      // The outcome argument applies to budget breaches only.
+      const error = new WorkerPoolLimitError(reason, "refused", "overran");
+      assertEquals(error.slug, "service-overloaded", reason);
+      assertEquals(error.status, 503, reason);
+      assertEquals(error.title, "Service overloaded", reason);
+      assertEquals(error.budgetOutcome, undefined, reason);
+      assert(error.retryAfterSeconds !== undefined, reason);
+    }
   });
 
   it("charges growth in the first sampling interval against a startup baseline", async () => {
@@ -2256,6 +2324,13 @@ testSuite("WorkerPool - per-project limits", () => {
 
     const error = await limitRejection(over);
     assertEquals(error.reason, "memory_budget");
+    assertEquals(error.slug, "project-worker-restarted");
+    assertEquals(error.status, 503);
+    assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(
+      error.detail,
+      "Worker exceeded its 64 MiB memory budget; the worker was replaced",
+    );
     assertEquals(workerA.terminateCalls, 1);
     assertEquals(workerB.terminateCalls, 0);
     workerB.complete("b-1");
@@ -2305,7 +2380,18 @@ testSuite("WorkerPool - per-project limits", () => {
 
     const error = await limitRejection(over);
     assertEquals(error.reason, "cpu_budget");
+    assertEquals(error.slug, "project-worker-restarted");
+    assertEquals(error.status, 503);
+    assertEquals(
+      error.title,
+      "Project worker restarted after project code exceeded its execution limit",
+    );
+    assertEquals(error.budgetOutcome, "worker-restarted");
     assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(
+      error.detail,
+      "Worker used more than 100 ms of CPU time within 60000 ms; the worker was replaced",
+    );
     assertEquals(workerA.terminateCalls, 1);
     assertEquals(workerB.terminateCalls, 0);
     workerB.complete("b-1");
@@ -2503,7 +2589,9 @@ testSuite("WorkerPool - per-project limits", () => {
     const stream = pool.executeStream("project-a", ["/tmp"], makeSSRRequest("stream-a"));
     const error = await limitRejection(new Response(stream).arrayBuffer());
     assertEquals(error.reason, "wall_time_budget");
-    assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(error.slug, "project-execution-limit-exceeded");
+    assertEquals(error.status, 504);
+    assertEquals(error.retryAfterSeconds, undefined);
     const worker = latestWorker(controlled.workers, "project-a");
     assertEquals(worker.terminateCalls, 1);
     for (const timer of worker.streamTimers) clearTimeout(timer);

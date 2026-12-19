@@ -422,7 +422,10 @@ function handleAPIError(
   const response = errorToRFC9457Response(detached, ctx, req);
   // The pool's limit errors are host-created; their retry delay is trusted.
   if (error instanceof WorkerPoolLimitError) {
-    response.headers.set("retry-after", String(error.retryAfterSeconds));
+    // A request stopped for its own wall-time overrun carries no retry delay.
+    if (error.retryAfterSeconds !== undefined) {
+      response.headers.set("retry-after", String(error.retryAfterSeconds));
+    }
     response.headers.set("cache-control", "no-store");
   }
   return response;

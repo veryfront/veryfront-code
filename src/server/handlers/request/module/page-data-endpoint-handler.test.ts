@@ -22,6 +22,7 @@ import {
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { FILE_NOT_FOUND, RENDER_ERROR } from "#veryfront/errors";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   clearReactVersionCache,
@@ -1059,6 +1060,70 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
 
     assertEquals(calls, 2);
     assertEquals(first.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+  });
+
+  it("answers 504 when the page's data function overran its wall-time budget", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(
+          new WorkerPoolLimitError(
+            "wall_time_budget",
+            "Request exceeded its wall-time budget",
+            "overran",
+          ),
+        )
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 504);
+    assertEquals(response.headers.get("retry-after"), null);
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals(await response.json(), {
+      error: "Project code exceeded its execution limit",
+      status: 504,
+    });
+  });
+
+  it("answers a retryable 503 when a budget breach replaced the project's worker", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(new WorkerPoolLimitError("cpu_budget", "the worker was replaced"))
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("retry-after"), "5");
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals(await response.json(), {
+      error: "Project worker restarted after project code exceeded its execution limit",
+      status: 503,
+    });
+  });
+
+  it("keeps its generic answer for a worker pool admission refusal", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(new WorkerPoolLimitError("project_queue_full", "project queue is full"))
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 500);
+    assertEquals(response.headers.get("retry-after"), null);
   });
 
   it("aborts underlying page-data work when the request deadline expires", async () => {

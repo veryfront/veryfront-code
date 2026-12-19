@@ -107,6 +107,20 @@ describe("server/utils/error-html", () => {
       assertIncludes(html, "Not Yet Deployed");
     });
 
+    it("should generate projectExecutionLimitExceeded page", () => {
+      const html = ErrorPages.projectExecutionLimitExceeded();
+      assertIncludes(html, "504");
+      assertIncludes(html, "Execution Limit Exceeded");
+      assertIncludes(html, "code exceeded its execution limit");
+    });
+
+    it("should generate projectWorkerRestarted page", () => {
+      const html = ErrorPages.projectWorkerRestarted();
+      assertIncludes(html, "503");
+      assertIncludes(html, "Project Worker Restarted");
+      assertIncludes(html, "Try again.");
+    });
+
     it("should generate memoryPressure page", () => {
       const html = ErrorPages.memoryPressure();
 
