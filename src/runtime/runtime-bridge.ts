@@ -135,6 +135,11 @@ type GenerateTextOptions = {
   topK?: number;
   stopSequences?: string[];
   toolChoice?: unknown;
+  /**
+   * The tool choice only narrows the call: when exact model call capture cannot
+   * record it, the call is sent without it instead of failing.
+   */
+  optionalToolChoice?: boolean;
   parallelToolCalls?: boolean;
   seed?: number;
   presencePenalty?: number;
@@ -158,6 +163,11 @@ type StreamTextOptions = {
   topK?: number;
   stopSequences?: string[];
   toolChoice?: unknown;
+  /**
+   * The tool choice only narrows the call: when exact model call capture cannot
+   * record it, the call is sent without it instead of failing.
+   */
+  optionalToolChoice?: boolean;
   parallelToolCalls?: boolean;
   seed?: number;
   presencePenalty?: number;
@@ -1689,14 +1699,31 @@ async function* textDeltasFromStream(stream: ReadableStream<unknown>): AsyncIter
   }
 }
 
+/**
+ * Exact capture records only a tool choice that names one tool. An optional
+ * choice it cannot record is left out, so the provider receives the request
+ * the capture records.
+ */
+function withoutUncapturedToolChoice(options: DirectModelOptions): DirectModelOptions {
+  if (options.toolChoice === undefined) return options;
+  if (readModelCallToolChoice(options.toolChoice) !== undefined) return options;
+  const { toolChoice: _uncaptured, ...captured } = options;
+  return captured;
+}
+
 function snapshotDirectModelOptions(
   model: ModelRuntime,
   options: DirectModelOptions,
+  optionalToolChoice = false,
 ): DirectModelOptions {
   try {
     const binding = getRuntimeObservationWriterBinding(getActiveRunEventSinks().mandatory);
     const exactCapture = binding !== undefined && readVeryfrontCloudModelFacts(model) !== undefined;
-    return snapshotModelCallProviderOptions(model, options, exactCapture);
+    return snapshotModelCallProviderOptions(
+      model,
+      exactCapture && optionalToolChoice ? withoutUncapturedToolChoice(options) : options,
+      exactCapture,
+    );
   } catch (error) {
     if (!getActiveRunEventSinks().mandatory) throw error;
     recordErrorCount({ slug: "model-call-context-clone-failed", failure_class: "unknown" });
@@ -1716,6 +1743,7 @@ export function generateText(options: GenerateTextOptions): PromiseLike<RuntimeG
     const directOptions = snapshotDirectModelOptions(
       model,
       buildDirectModelOptions(options, tools),
+      options.optionalToolChoice === true,
     );
     const generateViaStream = shouldGenerateViaStream(model);
     const dispatchMethod = generateViaStream ? model.doStream : model.doGenerate;
@@ -1754,6 +1782,7 @@ function streamTextInternal(
     const directOptions = snapshotDirectModelOptions(
       model,
       buildDirectModelOptions(options, tools),
+      options.optionalToolChoice === true,
     );
     const dispatchMethod = model.doStream;
     const dispatch = () =>
