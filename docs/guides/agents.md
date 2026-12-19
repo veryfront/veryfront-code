@@ -167,7 +167,10 @@ for models that reject generic sampling parameters or require mode-specific
 values.
 
 `maxSteps` limits how many tool-call iterations the agent can perform per
-request. See [Tools](./tools.md) for how to define `getWeather`.
+request. When `maxSteps` is greater than 1, the last step may call no tool: the
+model answers from the tool results it already has, so a run that keeps calling
+tools still ends with an answer. With `maxSteps: 1` the only step keeps its
+tools. See [Tools](./tools.md) for how to define `getWeather`.
 
 Set `parallelToolCalls: false` to request one tool call at a time from providers
 that support this control. Markdown agents accept `parallel-tool-calls: false`

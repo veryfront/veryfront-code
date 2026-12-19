@@ -292,6 +292,9 @@ function readOwnEnumerableDataDescriptor(
     : undefined;
 }
 
+/** The provider-neutral tool choice that lets the model call no tool. */
+export const MODEL_CALL_NO_TOOL_CHOICE = "none";
+
 /**
  * The neutral `{ type: "tool", toolName }` choice that names one tool, as an
  * owned copy, or undefined for any other tool choice.
@@ -1382,8 +1385,15 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
   const hasResponseFormat = options.responseFormat !== undefined;
   const protocol = resolveModelCallProtocol(model);
   const namedToolChoice = readModelCallToolChoice(options.toolChoice);
+  // Exact capture cannot record the choice that lets the model call no tool
+  // yet, so a captured call is sent without it: the provider then receives the
+  // request the capture records, and the model may still call a tool.
+  const { toolChoice: _uncapturedNoToolChoice, ...uncapturedOptions } = options;
+  const sentOptions = exactCapture && options.toolChoice === MODEL_CALL_NO_TOOL_CHOICE
+    ? uncapturedOptions as TOptions
+    : options;
   const neutralOptions = {
-    ...options,
+    ...sentOptions,
     prompt: snapshotModelCallInput("prompt", options.prompt),
     ...(options.tools === undefined && !ObjectHasOwn(options, "tools")
       ? {}

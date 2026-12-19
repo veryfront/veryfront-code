@@ -607,18 +607,55 @@ function requiredToolNameField(name: string | undefined): { requiredToolName?: s
 export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
 
 /**
- * The tool choice a model call carries: the step's required tool on the first
- * model call of a user turn, when the request still sends it and another step
- * can answer with its result. Startup skill loading before that call does not
- * count; recovery notes and tool-result continuations come after it. Exact
- * model call capture records this choice with the request.
+ * Provider-neutral tool choice that lets the model call no tool; each provider
+ * adapter maps it.
+ */
+export const RUNTIME_NO_TOOL_CHOICE = "none";
+
+/** The tool choice a runtime model call can carry. */
+export type RuntimeStepToolChoice = RuntimeNamedToolChoice | typeof RUNTIME_NO_TOOL_CHOICE;
+
+/**
+ * Whether a model step is the last one a run's step budget allows, so it must
+ * answer instead of calling tools. A run allowed one step only keeps its
+ * tools: that step is its only chance to call one, and a caller that drives
+ * the loop one step at a time continues it.
+ */
+export function isFinalAnswerStep(input: {
+  runMaxSteps: number;
+  step: number;
+  maxSteps: number;
+}): boolean {
+  return input.runMaxSteps > 1 && input.step + 1 >= input.maxSteps;
+}
+
+function hasRuntimeTool(runtimeTools: Readonly<Record<string, unknown>>): boolean {
+  for (const name in runtimeTools) {
+    if (ObjectHasOwn(runtimeTools, name)) return true;
+  }
+  return false;
+}
+
+/**
+ * The tool choice a model call carries. On the last step the run's budget
+ * allows, the model may call no tool, so the run ends with an answer built from
+ * what it gathered instead of a tool call nothing will read. Otherwise it is
+ * the step's required tool on the first model call of a user turn, when the
+ * request still sends it and another step can answer with its result. Startup
+ * skill loading before that call does not count; recovery notes and
+ * tool-result continuations come after it. Exact model call capture records a
+ * named choice with the request.
  */
 export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
-  step: { firstCallOfUserTurn: boolean; hasNextStep: boolean },
-): { toolChoice?: RuntimeNamedToolChoice } {
-  if (requiredToolName === undefined || runtimeTools === undefined) return {};
+  step: { firstCallOfUserTurn: boolean; hasNextStep: boolean; finalAnswerStep?: boolean },
+): { toolChoice?: RuntimeStepToolChoice } {
+  if (runtimeTools === undefined) return {};
+  if (step.finalAnswerStep === true) {
+    return hasRuntimeTool(runtimeTools) ? { toolChoice: RUNTIME_NO_TOOL_CHOICE } : {};
+  }
+  if (requiredToolName === undefined) return {};
   if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};
   if (!ObjectHasOwn(runtimeTools, requiredToolName)) return {};
   return { toolChoice: { type: "tool", toolName: requiredToolName } };

@@ -2678,3 +2678,43 @@ it("accepts 16KiB UTF-8 provider option keys and rejects larger keys", () => {
     TypeError,
   );
 });
+
+describe("model call no-tool choice", () => {
+  const anthropicModel = { provider: "anthropic", modelId: "claude-synthetic" };
+
+  it("sends the choice that lets the model call no tool when the call is not captured", () => {
+    const options = snapshotModelCallProviderOptions(anthropicModel, {
+      prompt,
+      tools,
+      toolChoice: "none",
+    });
+    const body = buildAnthropicMessagesRequest(
+      "claude-synthetic",
+      "anthropic",
+      options,
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(options.toolChoice, "none");
+    assertEquals(body.tool_choice, { type: "none" });
+  });
+
+  it("leaves the no-tool choice out of an exactly captured call, so the sent request is the recorded one", () => {
+    const options = snapshotModelCallProviderOptions(
+      anthropicModel,
+      { prompt, tools, toolChoice: "none" },
+      true,
+    );
+    const projected = buildModelCallContextRequest(anthropicModel, options, true);
+    const body = buildAnthropicMessagesRequest(
+      "claude-synthetic",
+      "anthropic",
+      options,
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(Object.hasOwn(options, "toolChoice"), false);
+    assertEquals(projected?.toolChoice, undefined);
+    assertEquals(body.tool_choice, undefined);
+  });
+});

@@ -319,6 +319,7 @@ import {
 } from "#veryfront/integrations/source-policy.ts";
 import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrations/remote-tools.ts";
 import {
+  isFinalAnswerStep,
   prepareAgentRuntimeStep,
   resolveStepToolChoice,
   startsUserTurn,
@@ -5145,6 +5146,7 @@ export class AgentRuntime {
               ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
                 firstCallOfUserTurn: searchFirstTurn && step === 0,
                 hasNextStep: step + 1 < maxSteps,
+                finalAnswerStep: isFinalAnswerStep({ runMaxSteps, step, maxSteps }),
               }),
               ...(this.config.parallelToolCalls === undefined
                 ? {}
@@ -6669,6 +6671,7 @@ export class AgentRuntime {
           ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
             firstCallOfUserTurn,
             hasNextStep: step + 1 < maxSteps,
+            finalAnswerStep: isFinalAnswerStep({ runMaxSteps, step, maxSteps }),
           }),
           ...(this.config.parallelToolCalls === undefined
             ? {}
