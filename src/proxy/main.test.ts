@@ -295,6 +295,20 @@ describe("proxy client abort propagation", () => {
     );
     assertStringIncludes(forward, "signal: req.signal,");
   });
+
+  it("answers an unavailable proxy service token with 503 before the missing-token 401", async () => {
+    const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+    const forward = source.slice(
+      source.indexOf("async function handleApiProxy"),
+      source.indexOf("// Create server"),
+    );
+    const unavailable = forward.indexOf("if (serviceTokenUnavailable)");
+    assertEquals(unavailable > 0, true);
+    assertStringIncludes(
+      forward.slice(unavailable, forward.indexOf("if (!token)")),
+      "jsonErrorResponse(503,",
+    );
+  });
 });
 
 describe("proxy cancellation responses", () => {

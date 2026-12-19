@@ -9,6 +9,10 @@ import { assertEquals } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { createProxyHandler, injectContextHeaders } from "./handler.ts";
 import { createMockServer } from "../../tests/_helpers/utils.ts";
+import { createTestServiceToken } from "./_test-service-token.ts";
+
+const OAUTH_PREVIEW_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "preview");
+const OAUTH_PROD_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "prod");
 
 function createHandler(port: number) {
   return createProxyHandler({
@@ -59,7 +63,7 @@ describe("Token Priority Cascade", () => {
 
         if (pathname === "/auth/token") {
           return Response.json({
-            access_token: "oauth-preview-token",
+            access_token: OAUTH_PREVIEW_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -99,7 +103,7 @@ describe("Token Priority Cascade", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(projectLookupAuthHeaders.length, 2);
         assertEquals(
-          projectLookupAuthHeaders.every((header) => header === "Bearer oauth-preview-token"),
+          projectLookupAuthHeaders.every((header) => header === `Bearer ${OAUTH_PREVIEW_TOKEN}`),
           true,
         );
 
@@ -134,7 +138,7 @@ describe("Token Priority Cascade", () => {
     });
 
     it("falls back to OAuth when no user cookie in preview", async () => {
-      const { server, port } = createTokenServer("oauth-preview-token");
+      const { server, port } = createTokenServer(OAUTH_PREVIEW_TOKEN);
 
       try {
         const handler = createHandler(port);
@@ -145,7 +149,7 @@ describe("Token Priority Cascade", () => {
 
         const ctx = await handler.processRequest(req);
 
-        assertEquals(ctx.token, "oauth-preview-token");
+        assertEquals(ctx.token, OAUTH_PREVIEW_TOKEN);
         assertEquals(ctx.error, undefined);
 
         await handler.close();
@@ -157,7 +161,7 @@ describe("Token Priority Cascade", () => {
 
   describe("API proxy token selection", () => {
     it("prefers user auth cookie for preview API requests", async () => {
-      const { server, port } = createTokenServer("oauth-preview-token");
+      const { server, port } = createTokenServer(OAUTH_PREVIEW_TOKEN);
 
       try {
         const handler = createHandler(port);
@@ -251,7 +255,7 @@ describe("Token Priority Cascade", () => {
 
         if (pathname === "/auth/token") {
           return Response.json({
-            access_token: "oauth-prod-token",
+            access_token: OAUTH_PROD_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -289,7 +293,7 @@ describe("Token Priority Cascade", () => {
 
         const ctx = await handler.processRequest(req);
 
-        assertEquals(ctx.token, "oauth-prod-token");
+        assertEquals(ctx.token, OAUTH_PROD_TOKEN);
         assertEquals(ctx.error, undefined);
 
         await handler.close();
