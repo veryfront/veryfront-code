@@ -6,9 +6,11 @@ import { ProjectWorker } from "./project-worker.ts";
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
+  holdWorkerRequest,
   installWorkerHostCallSender,
   runWithWorkerHostCalls,
   settleWorkerHostCall,
+  settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
 import {
   MAX_WORKER_HOST_CALLS_PER_REQUEST,
@@ -323,6 +325,39 @@ describe("worker-side host calls", () => {
     for (const call of calls) {
       await assertRejects(() => call, Error, "Request finished before the host service call");
     }
+  });
+
+  bddIt("keeps a request open for the work it holds, and no other request", async () => {
+    const releases: Array<() => void> = [];
+    const hold = () =>
+      holdWorkerRequest(
+        new Promise<void>((resolve, reject) => {
+          releases.push(releases.length === 0 ? resolve : () => reject(new Error("held work")));
+        }),
+      );
+    let settled = false;
+    const open = runWithWorkerHostCalls("request-6", async () => {
+      hold();
+      await settleWorkerRequestHolds();
+      settled = true;
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    assertEquals(settled, false, "the request waits for the work it holds");
+    await runWithWorkerHostCalls("request-7", () => settleWorkerRequestHolds());
+
+    releases[0]!();
+    await open;
+    assertEquals(settled, true, "the request ends once its work settled");
+
+    // Work that fails ends the wait as well; outside a request nothing is held.
+    const failing = runWithWorkerHostCalls("request-8", async () => {
+      hold();
+      await settleWorkerRequestHolds();
+    });
+    releases[1]!();
+    await failing;
+    holdWorkerRequest(Promise.resolve());
+    await settleWorkerRequestHolds();
   });
 
   bddIt("lets a caller keep part of the request's budget free for other calls", async () => {

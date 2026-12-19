@@ -131,9 +131,11 @@ import {
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
+  holdWorkerRequest,
   installWorkerHostCallSender,
   runWithWorkerHostCalls,
   settleWorkerHostCall,
+  settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
 
 type InitializeEgressMessage = {
@@ -3869,7 +3871,12 @@ async function processWorkerRequest(
         : handlePagesRoute(request as ExecutePagesRouteRequest);
     const outcome = await runWithWorkerHostCalls(
       request.id,
-      () => recorder ? recorder.run(executeRoute) : executeRoute(),
+      async () => {
+        const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
+        // A recorded run flushes its events and finishes after its response closed.
+        await settleWorkerRequestHolds();
+        return routed;
+      },
     );
 
     if (outcome.kind === "handoff") {
@@ -4399,7 +4406,7 @@ function handleWorkerBootstrapMessage(
     );
   enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
   enableHostApplicationInferenceAdmission(
-    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel),
+    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel, holdWorkerRequest),
   );
   egressInitialized = true;
 }

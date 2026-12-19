@@ -62,6 +62,8 @@ const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
 const PLATFORM_TOKEN = "synthetic-platform-token";
 /** The admitted run's credential. Only the host may hold it. */
 const INFERENCE_TOKEN = "synthetic-admitted-inference-token";
+/** Appends the admitted run's events. Only the host may hold it. */
+const RUN_EVENT_TOKEN = "synthetic-run-event-token";
 const CLOUD_CONTEXT = { apiToken: PLATFORM_TOKEN, projectSlug: "demo", serviceLayer: "cloud" };
 const AMBIENT_REPLY = "hello from the request's own model";
 const ADMITTED_REPLY = "hello from the admitted run";
@@ -164,6 +166,12 @@ interface HostRecord {
   finalized: ApplicationInferenceFinalizeStatus[];
   /** Authorization headers of the model calls that reached the gateway. */
   gatewayCalls: string[];
+  /** Events appended to the run, in the order they arrived. */
+  appended: Record<string, unknown>[];
+  /** Authorization headers of the appends. */
+  appendAuthorizations: string[];
+  /** Each append and the run's finalization, in the order they happened. */
+  order: string[];
   /** The model the request's own access resolves. Lives in this realm. */
   ambient: ScriptedModel;
 }
@@ -201,11 +209,30 @@ function serveHost(gateway: Gateway = gatewayStream): HostRecord {
   });
   disposers.push(registerModelProvider("veryfront-cloud", () => ambient));
   const gatewayCalls: string[] = [];
+  const appended: Record<string, unknown>[] = [];
+  const appendAuthorizations: string[] = [];
+  const order: string[] = [];
+  const append = async (request: Request): Promise<Response> => {
+    const { events } = await request.json() as { events: Record<string, unknown>[] };
+    appendAuthorizations.push(request.headers.get("authorization") ?? "");
+    appended.push(...events);
+    order.push("append");
+    const first = appended.length - events.length + 1;
+    return Response.json({
+      run_id: RUN_ID,
+      latest_event_id: appended.length,
+      latest_external_event_sequence: appended.length,
+      appended_count: events.length,
+      acknowledged_event_ids: events.map((_, index) => first + index),
+    });
+  };
   const fetch = ((input: URL | Request | string, init?: RequestInit) => {
     const request = new Request(input, init);
-    if (new URL(request.url).pathname === "/ai/models") {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/ai/models") {
       return Promise.resolve(Response.json(servedCatalogPayload()));
     }
+    if (pathname.endsWith(`/runs/${RUN_ID}/events`)) return append(request);
     gatewayCalls.push(request.headers.get("authorization") ?? "");
     return Promise.resolve(gateway(request));
   }) as typeof globalThis.fetch;
@@ -214,7 +241,15 @@ function serveHost(gateway: Gateway = gatewayStream): HostRecord {
     pinnedFetch: (url, _addresses, init) => fetch(url, init),
     resolveHost: () => Promise.resolve([STUB_PINNED_ADDRESS]),
   }, { allowedResolvedAddresses: [STUB_PINNED_ADDRESS] }));
-  return { admitted: [], finalized: [], gatewayCalls, ambient };
+  return {
+    admitted: [],
+    finalized: [],
+    gatewayCalls,
+    appended,
+    appendAuthorizations,
+    order,
+    ambient,
+  };
 }
 
 /**
@@ -225,6 +260,7 @@ async function postRoute(
   host: HostRecord,
   workerSource: string,
   request: Request,
+  runEventToken?: string,
 ): Promise<Response | null> {
   const { handler, ctx } = await createRouteHandler(workerSource);
   const handle = () =>
@@ -245,8 +281,10 @@ async function postRoute(
           return Promise.resolve({
             runId: RUN_ID,
             inferenceToken: INFERENCE_TOKEN,
+            ...(runEventToken === undefined ? {} : { runEventToken }),
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
             finalize: (status) => {
+              host.order.push(`finalize:${status}`);
               host.finalized.push(status);
             },
           });
@@ -342,6 +380,38 @@ describe("admitted agents in API routes of project workers", () => {
     await until(() => host.finalized.length > 0, "the host must finalize the admission");
     assertEquals(host.finalized, ["completed"], "the run completes once");
     for (const credential of [INFERENCE_TOKEN, PLATFORM_TOKEN]) {
+      assertEquals(body.includes(credential), false, "no credential reaches the response");
+    }
+  });
+
+  it("records an admitted AG-UI run's events on the run before finishing it", async () => {
+    const host = serveHost();
+
+    const response = await postRoute(host, agUiRouteSource(), agUiRequest(), RUN_EVENT_TOKEN);
+
+    assert(response, "the route must answer");
+    const body = await response.text();
+    assertEquals(response.status, 200, body);
+    assertStringIncludes(body, ADMITTED_REPLY, "the admitted model's text is streamed");
+    await until(() => host.finalized.length > 0, "the host must finalize the admission");
+    assertEquals(host.finalized, ["completed"], "the run completes once");
+    const text = host.appended
+      .map((event) => typeof event.delta === "string" ? event.delta : "")
+      .join("");
+    assertEquals(text, ADMITTED_REPLY, "the run's answer is recorded on the run");
+    assertEquals(
+      host.appended.map((event) => String(event.type)).filter((type) => type.startsWith("TEXT_")),
+      ["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END"],
+      "the whole message is recorded, in order",
+    );
+    assertEquals(
+      [...new Set(host.appendAuthorizations)],
+      [`Bearer ${RUN_EVENT_TOKEN}`],
+      "the host appends with the run's event credential",
+    );
+    assertEquals(host.order.at(-1), "finalize:completed", "the run is finished after its events");
+    assertEquals(host.gatewayCalls, [`Bearer ${INFERENCE_TOKEN}`], "appends are no model calls");
+    for (const credential of [RUN_EVENT_TOKEN, INFERENCE_TOKEN, PLATFORM_TOKEN]) {
       assertEquals(body.includes(credential), false, "no credential reaches the response");
     }
   });

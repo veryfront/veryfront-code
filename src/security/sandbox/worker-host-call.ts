@@ -24,6 +24,7 @@ const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const mapDelete = Map.prototype.delete;
 const mapForEach = Map.prototype.forEach;
+const promiseThen = Promise.prototype.then;
 const randomUUID = crypto.randomUUID.bind(crypto);
 
 interface PendingHostCall {
@@ -35,6 +36,8 @@ interface PendingHostCall {
 interface HostCallScope {
   requestId: string;
   active: number;
+  /** Work the request stays open for after its response is complete. */
+  readonly holds: Promise<void>[];
 }
 
 type SendHostCall = (message: WorkerHostCall) => void;
@@ -50,7 +53,26 @@ export function installWorkerHostCallSender(send: SendHostCall): void {
 
 /** Run one request so framework code inside it can call host services. */
 export function runWithWorkerHostCalls<T>(requestId: string, fn: () => T): T {
-  return requestScope.run({ requestId, active: 0 }, fn);
+  return requestScope.run({ requestId, active: 0, holds: [] }, fn);
+}
+
+/**
+ * Keep the running request open until `work` settles. A request ends with its
+ * response, and its host calls end with it; work that calls the host after
+ * the response is complete holds the request open for that long.
+ */
+export function holdWorkerRequest(work: Promise<unknown>): void {
+  const scope = requestScope.getStore();
+  if (!scope) return;
+  const settle = (): void => {};
+  scope.holds[scope.holds.length] = apply(promiseThen, work, [settle, settle]) as Promise<void>;
+}
+
+/** Wait for the work the running request holds, including work held meanwhile. */
+export async function settleWorkerRequestHolds(): Promise<void> {
+  const holds = requestScope.getStore()?.holds;
+  if (!holds) return;
+  for (let index = 0; index < holds.length; index++) await holds[index];
 }
 
 /**

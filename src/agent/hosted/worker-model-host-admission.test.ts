@@ -21,6 +21,9 @@ import {
 } from "../runtime/application-inference-admission.ts";
 import { type ScriptedModel, scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
 import { routeModelRuntimeResolver } from "../runtime/model-transport.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import { createAgUiRunEventRecording } from "../ag-ui/run-event-recording.ts";
 import {
   createWorkerHostApplicationInferenceAdmitter,
   type HostAgentModelCall,
@@ -35,6 +38,8 @@ const RUN_ID = "550e8400-e29b-41d4-a716-446655440000";
 const AMBIENT_TOKEN = "synthetic-ambient-platform-token";
 /** The admitted run's credential. Only the host may hold it. */
 const INFERENCE_TOKEN = "synthetic-admitted-inference-token";
+/** Appends the admitted run's events. Only the host may hold it. */
+const RUN_EVENT_TOKEN = "synthetic-run-event-token";
 const CLOUD_CONTEXT = { apiToken: AMBIENT_TOKEN, projectSlug: "demo", serviceLayer: "cloud" };
 const STUB_PINNED_ADDRESS = "192.0.2.1";
 const ADMITTED_REPLY = "answer from the admitted run";
@@ -58,6 +63,10 @@ interface Host {
   gatewayCalls: string[];
   /** Abort signals of the model calls that reached the gateway. */
   gatewaySignals: AbortSignal[];
+  /** Events appended to the run, in the order they arrived. */
+  appended: Record<string, unknown>[];
+  /** Authorization headers of the appends. */
+  appendAuthorizations: string[];
   /** The model the request's own access resolves. */
   ambient: ScriptedModel;
 }
@@ -74,6 +83,10 @@ interface HostOptions {
   expiresInMs?: number;
   /** Leave every model call unanswered until its own signal aborts. */
   holdModelCalls?: true;
+  /** The admission lets the run record its events. */
+  records?: true;
+  /** The status the run answers an append with. */
+  appendStatus?: number;
 }
 
 const disposers: Array<() => void> = [];
@@ -118,6 +131,8 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
   const finalized: ApplicationInferenceFinalizeStatus[] = [];
   const gatewayCalls: string[] = [];
   const gatewaySignals: AbortSignal[] = [];
+  const appended: Record<string, unknown>[] = [];
+  const appendAuthorizations: string[] = [];
   const request = new AbortController();
   const calls: HostAgentModelCall[] = [];
   const answers: unknown[] = [];
@@ -141,6 +156,8 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
       finalized,
       gatewayCalls,
       gatewaySignals,
+      appended,
+      appendAuthorizations,
       ambient,
     });
   };
@@ -152,6 +169,7 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
         return {
           runId: RUN_ID,
           inferenceToken: INFERENCE_TOKEN,
+          ...(options.records ? { runEventToken: RUN_EVENT_TOKEN } : {}),
           expiresAt: new Date(Date.now() + (options.expiresInMs ?? 60_000)).toISOString(),
           finalize: (status) => {
             finalized.push(status);
@@ -165,11 +183,29 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
     ? inScope
     : () => runWithVeryfrontCloudContext(CLOUD_CONTEXT, inScope);
 
+  const append = async (appendRequest: Request): Promise<Response> => {
+    const { events } = await appendRequest.json() as { events: Record<string, unknown>[] };
+    appendAuthorizations.push(appendRequest.headers.get("authorization") ?? "");
+    if (options.appendStatus !== undefined) {
+      return Response.json({ detail: "refused" }, { status: options.appendStatus });
+    }
+    appended.push(...events);
+    const first = appended.length - events.length + 1;
+    return Response.json({
+      run_id: RUN_ID,
+      latest_event_id: appended.length,
+      latest_external_event_sequence: appended.length,
+      appended_count: events.length,
+      acknowledged_event_ids: events.map((_, index) => first + index),
+    });
+  };
   const fetch = ((input: URL | Request | string, init?: RequestInit) => {
     const gatewayRequest = new Request(input, init);
-    if (new URL(gatewayRequest.url).pathname === "/ai/models") {
+    const { pathname } = new URL(gatewayRequest.url);
+    if (pathname === "/ai/models") {
       return Promise.resolve(Response.json(servedCatalogPayload()));
     }
+    if (pathname.endsWith(`/runs/${RUN_ID}/events`)) return append(gatewayRequest);
     gatewayCalls.push(gatewayRequest.headers.get("authorization") ?? "");
     gatewaySignals.push(gatewayRequest.signal);
     if (!options.holdModelCalls) return Promise.resolve(gatewayResponse());
@@ -241,6 +277,50 @@ async function textOf(stream: ReadableStream<unknown>): Promise<string> {
   }
   return text;
 }
+
+/** `count` stream chunks, each with its own text. */
+function textChunks(count: number): ChatUiMessageChunk<ChatMessageMetadata>[] {
+  return Array.from(
+    { length: count },
+    (_, index) => ({ type: "text-delta", id: "message-1", delta: `word-${index} ` }) as const,
+  );
+}
+
+/** The text the run's appended events carry, in order. */
+function appendedText(host: Host): string {
+  return host.appended.map((event) => typeof event.delta === "string" ? event.delta : "").join("");
+}
+
+const textOfChunks = (chunks: readonly unknown[]): string =>
+  chunks.map((chunk) => (chunk as { delta: string }).delta).join("");
+
+/** Run `body` and return the error records logged meanwhile. */
+async function loggedErrors(body: () => Promise<void>): Promise<string[]> {
+  const errors: string[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+    if (entry.level === "error") errors.push(entry.message);
+  });
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await body();
+  } finally {
+    console.error = originalError;
+    unsubscribe();
+  }
+  return errors;
+}
+
+/** A worker-side admitter whose `record` calls fail once `fails()` is true. */
+function admitterWithFailingRecord(host: Host, fails: () => boolean) {
+  return createWorkerHostApplicationInferenceAdmitter(async (call) => {
+    if (call.op === "record" && fails()) throw new Error("Host service call failed");
+    host.calls.push(call);
+    return structuredClone(await host.send(structuredClone(call)));
+  });
+}
+
+const INCOMPLETE_LOG = "AG-UI run could not record its events; its event log is incomplete";
 
 describe("application inference admission for a project worker", () => {
   beforeEach(() => {
@@ -669,6 +749,292 @@ describe("application inference admission for a project worker", () => {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
         assertEquals(host.finalized, ["completed"], "the completed status stands");
+      });
+    });
+  });
+
+  describe("run event recording", () => {
+    it("appends a worker-side run's events to the run through the host, in order", async () => {
+      await withHost({ records: true }, async (host) => {
+        const runtime = await admit(host);
+        const chunks = textChunks(5);
+
+        const errors = await loggedErrors(async () => {
+          const recording = createAgUiRunEventRecording(RUN_ID, runtime.createRunChunkMirror);
+          for (const chunk of chunks) recording.record(chunk);
+          await recording.settle();
+        });
+
+        assertEquals(errors, [], "the recording settles without a failure");
+        assertEquals(appendedText(host), textOfChunks(chunks), "every event reaches the run");
+        assert(host.appendAuthorizations.length > 0, "the host appends the events");
+        assertEquals(
+          new Set(host.appendAuthorizations),
+          new Set([`Bearer ${RUN_EVENT_TOKEN}`]),
+          "the host appends with the run's event credential",
+        );
+        assertEquals(
+          JSON.stringify(host.answers).includes(RUN_EVENT_TOKEN),
+          false,
+          "the run's event credential must stay on the host",
+        );
+        assertEquals(
+          host.calls.at(-1),
+          { op: "record-flush", admissionId: admissionIdOf(host) },
+          "the recording settles on the host's flush",
+        );
+      });
+    });
+
+    it("settles a recording that recorded nothing", async () => {
+      await withHost({ records: true }, async (host) => {
+        const runtime = await admit(host);
+
+        const errors = await loggedErrors(() =>
+          createAgUiRunEventRecording(RUN_ID, runtime.createRunChunkMirror).settle()
+        );
+
+        assertEquals(errors, [], "nothing failed");
+        assertEquals(host.appended, [], "nothing is appended");
+      });
+    });
+
+    it("gives a run without an event credential no recording", async () => {
+      await withHost({}, async (host) => {
+        const runtime = await admit(host);
+        const admissionId = admissionIdOf(host);
+
+        assertEquals(
+          (host.answers[0] as { records?: unknown }).records,
+          false,
+          "the host says the run records nothing",
+        );
+        assertEquals(runtime.createRunChunkMirror, undefined, "the runtime has no mirror");
+        await assertRejects(
+          () => host.send({ op: "record", admissionId, chunks: textChunks(1) }),
+          TypeError,
+          "Application inference run records no events",
+        );
+        assertEquals(
+          await host.send({ op: "record-flush", admissionId }),
+          { disabled: false, pendingEventCount: 0 },
+          "there is nothing to flush",
+        );
+        assertEquals(host.appendAuthorizations, [], "nothing is appended");
+      });
+    });
+
+    it("sends chunks queued at once in order, at most 64 a call", async () => {
+      await withHost({ records: true }, async (host) => {
+        const runtime = await admit(host);
+        const mirror = runtime.createRunChunkMirror?.();
+        assert(mirror, "the run records its events");
+        const chunks = textChunks(150);
+
+        for (const chunk of chunks) void mirror.handleChunk(chunk);
+        const snapshot = await mirror.flush();
+
+        const batches = host.calls.flatMap((call) => call.op === "record" ? [call.chunks] : []);
+        assertEquals(batches.map((batch) => batch.length), [1, 64, 64, 21], "batches are bounded");
+        assertEquals(textOfChunks(batches.flat()), textOfChunks(chunks), "the order is kept");
+        assertEquals(appendedText(host), textOfChunks(chunks), "the run receives them in order");
+        assertEquals(snapshot.disabled, false, "the recording is complete");
+        assertEquals(snapshot.pendingEventCount, 0, "nothing is left to append");
+        mirror.dispose();
+      });
+    });
+
+    it("fails the flush when a record call failed, and logs the recording incomplete", async () => {
+      await withHost({ records: true }, async (host) => {
+        let sent = 0;
+        const admitter = admitterWithFailingRecord(host, () => ++sent > 1);
+        const runtime = (await admitter(AGENT_ID, CONFIGURED_MODEL, undefined)).runtime;
+        assert(runtime, "the host must admit the run");
+        disposers.push(() => runtime.finish("cancelled"));
+        const mirror = runtime.createRunChunkMirror?.();
+        assert(mirror, "the run records its events");
+
+        for (const chunk of textChunks(70)) void mirror.handleChunk(chunk);
+        await assertRejects(() => mirror.flush(), Error, "Host service call failed");
+        await assertRejects(
+          () => mirror.handleChunk(textChunks(1)[0]!),
+          Error,
+          "Host service call failed",
+        );
+        assertEquals(mirror.getSnapshot().disabled, true, "the mirror reports the failure");
+        assertEquals(
+          host.calls.some((call) => call.op === "record-flush"),
+          false,
+          "a failed recording is not flushed as complete",
+        );
+
+        let fails = false;
+        const second = (await admitterWithFailingRecord(host, () => fails)(
+          AGENT_ID,
+          CONFIGURED_MODEL,
+          undefined,
+        )).runtime;
+        assert(second, "the host must admit the run");
+        disposers.push(() => second.finish("cancelled"));
+        const errors = await loggedErrors(async () => {
+          const recording = createAgUiRunEventRecording(RUN_ID, second.createRunChunkMirror);
+          recording.record(textChunks(1)[0]!);
+          fails = true;
+          recording.record(textChunks(2)[1]!);
+          await recording.settle();
+        });
+        assertEquals(errors, [INCOMPLETE_LOG], "the run's log says its events are incomplete");
+      });
+    });
+
+    it("logs the recording incomplete when the run refuses its events", async () => {
+      await withHost({ records: true, appendStatus: 403 }, async (host) => {
+        const runtime = await admit(host);
+
+        const errors = await loggedErrors(async () => {
+          const recording = createAgUiRunEventRecording(RUN_ID, runtime.createRunChunkMirror);
+          recording.record(textChunks(1)[0]!);
+          await recording.settle();
+        });
+
+        assertEquals(errors.includes(INCOMPLETE_LOG), true, "the failure is not silent");
+        assertEquals(host.appended, [], "nothing reached the run");
+      });
+    });
+
+    it("refuses to record for an unknown or a finished admission", async () => {
+      await withHost({ records: true }, async (host) => {
+        const runtime = await admit(host);
+        const admissionId = admissionIdOf(host);
+        const chunks = textChunks(1);
+        await host.send({ op: "record", admissionId, chunks });
+        runtime.finish("completed");
+        await until(() => host.finalized.length > 0, "the host must finalize the admission");
+
+        for (const id of ["no-such-admission", admissionId]) {
+          await assertRejects(
+            () => host.send({ op: "record", admissionId: id, chunks }),
+            TypeError,
+            "Application inference run is not admitted",
+          );
+          await assertRejects(
+            () => host.send({ op: "record-flush", admissionId: id }),
+            TypeError,
+            "Application inference run is not admitted",
+          );
+        }
+      });
+    });
+
+    it("feeds the chunks of overlapping record calls in the order the calls arrived", async () => {
+      await withHost({ records: true }, async (host) => {
+        await admit(host);
+        const admissionId = admissionIdOf(host);
+        const chunks = textChunks(60);
+
+        await Promise.all(
+          [0, 20, 40].map((start) =>
+            host.send({ op: "record", admissionId, chunks: chunks.slice(start, start + 20) })
+          ),
+        );
+        await host.send({ op: "record-flush", admissionId });
+
+        assertEquals(appendedText(host), textOfChunks(chunks), "the order is kept");
+      });
+    });
+
+    it("keeps the request open for a recorded run until the host heard it finish", async () => {
+      await withHost({ records: true }, async (host) => {
+        const held: Promise<unknown>[] = [];
+        const admitter = createWorkerHostApplicationInferenceAdmitter(
+          async (call) => structuredClone(await host.send(structuredClone(call))),
+          (work) => held.push(work),
+        );
+        const runtime = (await admitter(AGENT_ID, CONFIGURED_MODEL, undefined)).runtime;
+        assert(runtime, "the host must admit the run");
+        assertEquals(held.length, 0, "a run that records nothing holds nothing");
+
+        const mirror = runtime.createRunChunkMirror?.();
+        assert(mirror, "the run records its events");
+        assertEquals(held.length, 1, "the recording holds the request");
+        let released = false;
+        void held[0]!.then(() => {
+          released = true;
+        });
+        await mirror.handleChunk(textChunks(1)[0]!);
+        await mirror.flush();
+        assertEquals(released, false, "the request stays open after the flush");
+
+        runtime.finish("completed");
+        await held[0];
+        assertEquals(host.finalized, ["completed"], "the host finished the run first");
+      });
+    });
+
+    it("drops what a run did not flush when it finishes", async () => {
+      await withHost({ records: true }, async (host) => {
+        await admit(host);
+        const admissionId = admissionIdOf(host);
+        await host.send({ op: "record", admissionId, chunks: textChunks(1) });
+        assertEquals(host.appended, [], "one event waits for the mirror's next append");
+
+        await host.send({ op: "finish", admissionId, status: "completed" });
+        await new Promise<void>((resolve) => setTimeout(resolve, 150));
+
+        assertEquals(host.finalized, ["completed"], "the run is finished");
+        assertEquals(host.appendAuthorizations, [], "a finished run appends nothing more");
+      });
+    });
+
+    it("drops what a run did not flush when the request ends", async () => {
+      await withHost({ records: true }, async (host) => {
+        await admit(host);
+        const admissionId = admissionIdOf(host);
+        await host.send({ op: "record", admissionId, chunks: textChunks(1) });
+
+        host.request.abort(new Error("request ended"));
+        await new Promise<void>((resolve) => setTimeout(resolve, 150));
+
+        assertEquals(host.finalized, ["cancelled"], "the run is cancelled");
+        assertEquals(host.appendAuthorizations, [], "an ended request appends nothing more");
+        await assertRejects(
+          () => host.send({ op: "record", admissionId, chunks: textChunks(1) }),
+          Error,
+          "request ended",
+        );
+      });
+    });
+
+    for (const count of [0, 65]) {
+      it(`rejects a record call with ${count} chunks`, async () => {
+        await withHost({ records: true }, async (host) => {
+          await admit(host);
+          const admissionId = admissionIdOf(host);
+
+          await assertRejects(
+            () => host.send({ op: "record", admissionId, chunks: textChunks(count) }),
+            TypeError,
+            "Invalid managed model data",
+          );
+          assertEquals(
+            await host.send({ op: "record", admissionId, chunks: textChunks(64) }),
+            null,
+            "a full batch is accepted",
+          );
+        });
+      });
+    }
+
+    it("rejects a record call with an unknown key", async () => {
+      await withHost({ records: true }, async (host) => {
+        await admit(host);
+        const admissionId = admissionIdOf(host);
+
+        await assertRejects(
+          () => host.send({ op: "record-flush", admissionId, chunks: textChunks(1) }),
+          TypeError,
+          "Invalid managed model data",
+        );
       });
     });
   });

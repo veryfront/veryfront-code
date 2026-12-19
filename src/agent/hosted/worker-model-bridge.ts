@@ -17,6 +17,8 @@ import {
   withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
+import type { ConversationRunChunkMirror } from "../conversation/run-chunk-mirror.ts";
+import type { ConversationRunMirrorSnapshot } from "../conversation/run-mirror.ts";
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type {
@@ -69,7 +71,9 @@ export type HostAgentModelCall =
   | { op: "admit"; agentId: string; model?: string }
   | { op: "finish"; admissionId: string; status: ApplicationInferenceFinalizeStatus }
   | { op: "stream-read"; streamId: string }
-  | { op: "stream-close"; streamId: string };
+  | { op: "stream-close"; streamId: string }
+  | { op: "record"; admissionId: string; chunks: JsonValue[] }
+  | { op: "record-flush"; admissionId: string };
 
 type CallHost = (call: HostAgentModelCall) => Promise<unknown>;
 
@@ -80,9 +84,13 @@ type CallHost = (call: HostAgentModelCall) => Promise<unknown>;
  */
 export const MAX_HOST_AGENT_MODEL_WORK_CALLS = 12;
 
+/** Chunks of a run's stream one `record` call may carry. */
+export const MAX_HOST_AGENT_MODEL_RECORD_CHUNKS = 64;
+
 /** Whether `call` ends work on the host instead of starting or continuing it. */
 export function isHostAgentModelControlCall(call: HostAgentModelCall): boolean {
-  return call.op === "cancel" || call.op === "stream-close" || call.op === "finish";
+  return call.op === "cancel" || call.op === "stream-close" || call.op === "finish" ||
+    call.op === "record-flush";
 }
 
 function readRecord(value: unknown): Record<string, unknown> {
@@ -294,8 +302,86 @@ export function createWorkerHostModelProvider(
  * run needs an admitted runtime and admits it; the runtime returned here
  * routes its model through that admission and reports the final status back.
  */
+/**
+ * The worker's end of a run's event recording. Chunks are sent to the host in
+ * order and in batches; the host holds the run's credential and writes them.
+ */
+function createHostRunChunkMirror(
+  callHost: CallHost,
+  admissionId: string,
+): ConversationRunChunkMirror {
+  const queue: JsonValue[] = [];
+  let pump: Promise<void> | undefined;
+  let failure: { error: Error } | undefined;
+  let disposed = false;
+  const snapshot = (
+    pendingEventCount: number,
+    disabled: boolean,
+  ): ConversationRunMirrorSnapshot => ({
+    latestEventId: 0,
+    latestExternalEventSequence: 0,
+    pendingEventCount,
+    consecutiveFailures: 0,
+    disabled,
+    hasFlushTimer: false,
+    hasRetryTimer: false,
+    inFlight: pump !== undefined,
+  });
+  const drain = async (): Promise<void> => {
+    try {
+      while (queue.length > 0 && !disposed) {
+        const chunks = queue.splice(0, MAX_HOST_AGENT_MODEL_RECORD_CHUNKS);
+        await callHost({ op: "record", admissionId, chunks });
+      }
+    } catch (error) {
+      failure = { error: error instanceof Error ? error : new Error("Recording failed") };
+      queue.length = 0;
+    } finally {
+      pump = undefined;
+    }
+  };
+  return {
+    handleChunk(chunk) {
+      if (failure) return Promise.reject(failure.error);
+      if (disposed) return Promise.resolve();
+      // Only data crosses to the host.
+      queue.push(JSON.parse(JSON.stringify(chunk)) as JsonValue);
+      pump ??= drain();
+      return Promise.resolve();
+    },
+    appendEvents() {
+      return Promise.reject(new TypeError("A project worker records stream chunks only"));
+    },
+    async flush(options) {
+      while (pump) await pump;
+      if (failure) throw failure.error;
+      options?.abortSignal?.throwIfAborted();
+      const answer = readRecord(
+        await settleUnlessAborted(
+          callHost({ op: "record-flush", admissionId }),
+          options?.abortSignal,
+        ),
+      );
+      const flushed = snapshot(Number(answer.pendingEventCount) || 0, answer.disabled === true);
+      if (typeof answer.disableReason === "string") {
+        flushed.disableReason = answer.disableReason as ConversationRunMirrorSnapshot[
+          "disableReason"
+        ];
+      }
+      return flushed;
+    },
+    getSnapshot: () => snapshot(queue.length, failure !== undefined),
+    dispose() {
+      disposed = true;
+      queue.length = 0;
+    },
+  };
+}
+
 export function createWorkerHostApplicationInferenceAdmitter(
   callHost: (call: HostAgentModelCall) => Promise<unknown>,
+  /** Keeps the request open until the given work settles. */
+  holdRequest?: (work: Promise<unknown>) => void,
 ): HostApplicationInferenceAdmitter {
   return async (agentId, model, signal) => {
     signal?.throwIfAborted();
@@ -311,6 +397,10 @@ export function createWorkerHostApplicationInferenceAdmitter(
     const routedModels = new Map<string, RoutedModel>();
     let current: RoutedModel | undefined;
     let finished = false;
+    let reportFinished = (): void => {};
+    const finishedOnHost = new Promise<void>((resolve) => {
+      reportFinished = resolve;
+    });
     const finish = (status: ApplicationInferenceFinalizeStatus): void => {
       if (finished) return;
       finished = true;
@@ -319,7 +409,7 @@ export function createWorkerHostApplicationInferenceAdmitter(
       for (const routed of routedModels.values()) releaseRoutedModel(routed);
       routedModels.clear();
       current = undefined;
-      void callHost({ op: "finish", admissionId, status }).catch(() => {});
+      void callHost({ op: "finish", admissionId, status }).catch(() => {}).then(reportFinished);
     };
     const cancel = () => finish("cancelled");
     if (signal?.aborted) cancel();
@@ -360,6 +450,14 @@ export function createWorkerHostApplicationInferenceAdmitter(
       onAbandon: () => finish("failed"),
       prepareAgent: <T>(fn: () => T) => Promise.resolve().then(() => readCatalog(fn)),
     };
+    if (answer.records === true) {
+      fields.createRunChunkMirror = () => {
+        // The events are flushed and the run finished after the response's
+        // stream closed; the request stays open until the host heard both.
+        holdRequest?.(finishedOnHost);
+        return createHostRunChunkMirror(callHost, admissionId);
+      };
+    }
     // The same shape the host builds: callers await and return the runtime.
     const runtime = Object.assign(
       Object.create(null) as PrivateApplicationInferenceRuntime,

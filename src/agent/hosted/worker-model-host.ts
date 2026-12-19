@@ -20,6 +20,8 @@ import type {
   WorkerHostServiceContext,
   WorkerHostServices,
 } from "#veryfront/security/sandbox/worker-types.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
+import type { ConversationRunChunkMirror } from "../conversation/run-chunk-mirror.ts";
 import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
 import {
   type ApplicationInferenceFinalizeStatus,
@@ -34,6 +36,7 @@ import {
   HOST_AGENT_MODEL_SERVICE,
   HOST_AGENT_MODEL_STREAM_OPERATION,
   HOST_AGENT_MODEL_UNARY_OPERATIONS,
+  MAX_HOST_AGENT_MODEL_RECORD_CHUNKS,
 } from "./worker-model-bridge.ts";
 
 /** Distinct models one request may route. */
@@ -83,8 +86,23 @@ const getHostAgentModelCallSchema = defineSchema((v) => {
     }).strict(),
     v.object({ op: v.literal("stream-read"), streamId: id }).strict(),
     v.object({ op: v.literal("stream-close"), streamId: id }).strict(),
+    v.object({
+      op: v.literal("record"),
+      admissionId: id,
+      chunks: v.array(getJsonValueSchema()).min(1).max(MAX_HOST_AGENT_MODEL_RECORD_CHUNKS),
+    }).strict(),
+    v.object({ op: v.literal("record-flush"), admissionId: id }).strict(),
   ]);
 });
+
+/** Upper bound of the final flush of one run's recorded events. */
+const RECORD_FLUSH_TIMEOUT_MS = 10_000;
+
+interface RunRecording {
+  mirror: ConversationRunChunkMirror;
+  /** Chunks reach the mirror in the order the worker sent them. */
+  tail: Promise<void>;
+}
 
 interface OpenStream {
   iterator: AsyncIterator<JsonValue>;
@@ -110,6 +128,7 @@ export function createHostAgentModelService(
   const brokers = new Map<string, ReadonlyMap<string, ExecutorOperation>>();
   const requests = new Map<string, AbortController>();
   const streams = new Map<string, OpenStream>();
+  const recordings = new Map<string, RunRecording>();
 
   const admissions = new Map<string, PrivateApplicationInferenceRuntime>();
 
@@ -194,17 +213,67 @@ export function createHostAgentModelService(
     if (!admission) return { required: true, admitted: false };
     const admissionId = randomUUID();
     admissions.set(admissionId, admission);
-    return { required: true, admitted: true, admissionId, runId: admission.runId };
+    return {
+      required: true,
+      admitted: true,
+      admissionId,
+      runId: admission.runId,
+      records: admission.createRunChunkMirror !== undefined,
+    };
   }
 
   function finish(admissionId: string, status: ApplicationInferenceFinalizeStatus): void {
     const admission = admissions.get(admissionId);
     if (!admission) return;
     admissions.delete(admissionId);
+    recordings.get(admissionId)?.mirror.dispose();
+    recordings.delete(admissionId);
     for (const key of brokers.keys()) {
       if (key.startsWith(`${admissionId} `)) brokers.delete(key);
     }
     admission.finish(status);
+  }
+
+  // The run's events are recorded here: the worker holds no credential for it.
+  function recordingOf(admissionId: string): RunRecording {
+    const existing = recordings.get(admissionId);
+    if (existing) return existing;
+    const mirror = admissionOf(admissionId).createRunChunkMirror?.();
+    if (!mirror) throw new TypeError("Application inference run records no events");
+    const recording = { mirror, tail: Promise.resolve() };
+    recordings.set(admissionId, recording);
+    return recording;
+  }
+
+  function record(admissionId: string, chunks: readonly JsonValue[]): Promise<void> {
+    const recording = recordingOf(admissionId);
+    const { mirror } = recording;
+    const done = recording.tail.then(async () => {
+      for (const chunk of chunks) {
+        await mirror.handleChunk(chunk as ChatUiMessageChunk<ChatMessageMetadata>);
+      }
+    });
+    recording.tail = done.catch(() => {});
+    return done;
+  }
+
+  async function flushRecording(
+    admissionId: string,
+    requestSignal: AbortSignal,
+  ): Promise<JsonValue> {
+    admissionOf(admissionId);
+    const recording = recordings.get(admissionId);
+    if (!recording) return { disabled: false, pendingEventCount: 0 };
+    await recording.tail;
+    const snapshot = await recording.mirror.flush({
+      abortSignal: AbortSignal.any([requestSignal, AbortSignal.timeout(RECORD_FLUSH_TIMEOUT_MS)]),
+      throwOnTimeoutRetry: true,
+    });
+    return {
+      disabled: snapshot.disabled,
+      pendingEventCount: snapshot.pendingEventCount,
+      ...(snapshot.disableReason === undefined ? {} : { disableReason: snapshot.disableReason }),
+    };
   }
 
   // An operation of an admitted run also ends when that run's admission does.
@@ -334,6 +403,11 @@ export function createHostAgentModelService(
         case "stream-close":
           await closeStream(call.streamId);
           return null;
+        case "record":
+          await record(call.admissionId, call.chunks);
+          return null;
+        case "record-flush":
+          return await flushRecording(call.admissionId, signal);
       }
     });
   };
