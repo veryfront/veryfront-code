@@ -1,6 +1,10 @@
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { denyLiveApiFetch, LIVE_API_HOSTS } from "../../tests/shared/deny-live-api-fetch.mjs";
+import {
+  denyLiveApiDns,
+  denyLiveApiFetch,
+  LIVE_API_HOSTS,
+} from "../../tests/shared/deny-live-api-fetch.mjs";
 import { PROVIDER_EGRESS_HOSTS } from "./suites.ts";
 
 function fakeTarget() {
@@ -19,9 +23,19 @@ describe("denyLiveApiFetch", () => {
   it("fails every Veryfront live API request like a network error", async () => {
     const { target, calls } = fakeTarget();
     for (const host of LIVE_API_HOSTS) {
-      await assertRejects(() => target.fetch(`https://${host}/ai/models`), TypeError, host);
-      await assertRejects(() => target.fetch(new URL(`https://${host.toUpperCase()}/x`)), TypeError);
-      await assertRejects(() => target.fetch(new Request(`https://${host}/x`)), TypeError);
+      await assertRejects(
+        () => target.fetch(`https://${host}/ai/models`),
+        TypeError,
+        host,
+      );
+      await assertRejects(
+        () => target.fetch(new URL(`https://${host.toUpperCase()}/x`)),
+        TypeError,
+      );
+      await assertRejects(
+        () => target.fetch(new Request(`https://${host}/x`)),
+        TypeError,
+      );
     }
     assertEquals(calls, []);
   });
@@ -40,7 +54,38 @@ describe("denyLiveApiFetch", () => {
     assertEquals(target.fetch, guarded);
   });
 
+  it("answers not found for the live API hosts in node:dns and passes other names through", async () => {
+    const asked: string[] = [];
+    const promises = {
+      resolve4: (
+        host: string,
+      ) => (asked.push(host), Promise.resolve(["192.0.2.1"])),
+    };
+    const callbacks = {
+      lookup: (
+        host: string,
+        cb: (e: unknown, a?: string) => void,
+      ) => (asked.push(host), cb(null, "192.0.2.1")),
+    };
+    denyLiveApiDns(callbacks, promises);
+    for (const host of LIVE_API_HOSTS) {
+      const error = await promises.resolve4(`${host.toUpperCase()}.`).then(
+        () => null,
+        (e) => e,
+      );
+      assertEquals(error?.code, "ENOTFOUND");
+      const callbackError = await new Promise((done) =>
+        callbacks.lookup(host, (e) => done(e))
+      );
+      assertEquals((callbackError as { code?: string })?.code, "ENOTFOUND");
+    }
+    assertEquals(await promises.resolve4("example.test"), ["192.0.2.1"]);
+    assertEquals(asked, ["example.test"]);
+  });
+
   it("denies the same Veryfront hosts as the Deno lanes", () => {
-    for (const host of LIVE_API_HOSTS) assertEquals(PROVIDER_EGRESS_HOSTS.includes(host), true, host);
+    for (const host of LIVE_API_HOSTS) {
+      assertEquals(PROVIDER_EGRESS_HOSTS.includes(host), true, host);
+    }
   });
 });
