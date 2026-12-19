@@ -650,10 +650,14 @@ export function resolveStepToolChoice(
   requiredToolName: string | undefined,
   runtimeTools: Readonly<Record<string, unknown>> | undefined,
   step: { firstCallOfUserTurn: boolean; hasNextStep: boolean; finalAnswerStep?: boolean },
-): { toolChoice?: RuntimeStepToolChoice } {
+): { toolChoice?: RuntimeStepToolChoice; optionalToolChoice?: true } {
   if (runtimeTools === undefined) return {};
   if (step.finalAnswerStep === true) {
-    return hasRuntimeTool(runtimeTools) ? { toolChoice: RUNTIME_NO_TOOL_CHOICE } : {};
+    // Exact model call capture cannot record this choice yet; a captured call
+    // is sent without it and the model may still call a tool.
+    return hasRuntimeTool(runtimeTools)
+      ? { toolChoice: RUNTIME_NO_TOOL_CHOICE, optionalToolChoice: true }
+      : {};
   }
   if (requiredToolName === undefined) return {};
   if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};

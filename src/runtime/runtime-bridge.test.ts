@@ -1538,6 +1538,83 @@ describe("runtime-bridge", () => {
     assertEquals(dispatched.length, 2);
   });
 
+  it("refuses a no-tool choice exact capture cannot record unless the caller marks it optional", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const recorded: unknown[] = [];
+    const dispatched: unknown[] = [];
+    const sink: AgentRunEventSink = (event) => {
+      assertModelCallContextEvent(event);
+      recorded.push(event.request?.toolChoice);
+      return {
+        eventId: "9007199254740993",
+        projectId,
+        runId: canonicalRunId,
+        modelCallId: event.modelCallId ?? "33333333-3333-4333-8333-333333333333",
+      };
+    };
+    bindTestRuntimeObservationWriter({
+      sink,
+      runId: "33333333-3333-4333-8333-333333333333",
+      canonicalRunId,
+      projectId,
+    });
+    const model = registerVeryfrontCloudTestModel({
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+      specificationVersion: "v3",
+      doGenerate: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(Object.hasOwn(options, "toolChoice") ? options.toolChoice : "absent");
+        return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
+      },
+      doStream: () => Promise.reject(new Error("unused doStream")),
+    });
+    const call = (optionalToolChoice?: boolean) =>
+      runWithMandatoryRunEventSink(sink, () =>
+        generateText({
+          model,
+          messages: [{ role: "user", content: "Hello" }],
+          tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+          toolChoice: "none",
+          ...(optionalToolChoice === undefined ? {} : { optionalToolChoice }),
+        }));
+
+    await assertRejects(
+      async () => await call(),
+      DurableRunEventPersistenceError,
+      "Exact model call capture does not support these provider controls: toolChoice",
+    );
+    assertEquals(dispatched, []);
+
+    await call(true);
+    assertEquals(recorded, [undefined]);
+    assertEquals(dispatched, ["absent"]);
+  });
+
+  it("sends an optional no-tool choice when the call is not captured", async () => {
+    const dispatched: unknown[] = [];
+    const model = {
+      provider: "openai",
+      modelId: "gpt-test",
+      specificationVersion: "v3",
+      doGenerate: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(options.toolChoice);
+        return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
+      },
+      doStream: () => Promise.reject(new Error("unused doStream")),
+    } as unknown as Parameters<typeof generateText>[0]["model"];
+
+    await generateText({
+      model,
+      messages: [{ role: "user", content: "Hello" }],
+      tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+      toolChoice: "none",
+      optionalToolChoice: true,
+    });
+
+    assertEquals(dispatched, ["none"]);
+  });
+
   it("refuses exact capture when system provider options are not represented", async () => {
     const projectId = "11111111-1111-4111-8111-111111111111";
     const canonicalRunId = "22222222-2222-4222-8222-222222222222";

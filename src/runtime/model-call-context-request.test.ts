@@ -2698,23 +2698,4 @@ describe("model call no-tool choice", () => {
     assertEquals(options.toolChoice, "none");
     assertEquals(body.tool_choice, { type: "none" });
   });
-
-  it("leaves the no-tool choice out of an exactly captured call, so the sent request is the recorded one", () => {
-    const options = snapshotModelCallProviderOptions(
-      anthropicModel,
-      { prompt, tools, toolChoice: "none" },
-      true,
-    );
-    const projected = buildModelCallContextRequest(anthropicModel, options, true);
-    const body = buildAnthropicMessagesRequest(
-      "claude-synthetic",
-      "anthropic",
-      options,
-      false,
-      createWarningCollector(),
-    );
-    assertEquals(Object.hasOwn(options, "toolChoice"), false);
-    assertEquals(projected?.toolChoice, undefined);
-    assertEquals(body.tool_choice, undefined);
-  });
 });
