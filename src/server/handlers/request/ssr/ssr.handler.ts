@@ -85,9 +85,11 @@ const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
  */
 
 /**
- * A page refused by the shared worker pool's per-project limits is a 503 the
- * client may retry. The pool creates the error on the host, so its retry delay
- * is trusted, and the refusal must not be cached.
+ * A page refused by the shared worker pool's per-project limits, or stopped
+ * because its project's worker was replaced, is a 503 the client may retry.
+ * The pool creates the error on the host, so its retry delay is trusted. A
+ * page stopped for its own wall-time overrun is a 504 with no retry delay.
+ * None of these answers may be cached.
  */
 function withWorkerPoolRetryHint(
   result: HandlerResult,
@@ -98,7 +100,9 @@ function withWorkerPoolRetryHint(
     return result;
   }
   if (!result.response) return result;
-  result.response.headers.set("retry-after", String(failure.error.retryAfterSeconds));
+  if (failure.error.retryAfterSeconds !== undefined) {
+    result.response.headers.set("retry-after", String(failure.error.retryAfterSeconds));
+  }
   result.response.headers.set("cache-control", "no-store");
   return result;
 }

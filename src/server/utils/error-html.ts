@@ -256,4 +256,23 @@ export const ErrorPages = {
       message: "The server is experiencing high load. Please try again.",
     });
   },
+
+  /** The page's own project code ran past its execution limit. */
+  projectExecutionLimitExceeded(): string {
+    return generateErrorHtml({
+      statusCode: 504,
+      title: "Execution Limit Exceeded",
+      message: "This project's code exceeded its execution limit for this page.",
+    });
+  },
+
+  /** The project's worker was restarted while it served this page. */
+  projectWorkerRestarted(): string {
+    return generateErrorHtml({
+      statusCode: 503,
+      title: "Project Worker Restarted",
+      message:
+        "This project's worker was restarted after its code exceeded an execution limit. Try again.",
+    });
+  },
 };

@@ -9,6 +9,7 @@ import type { RendererAdapter } from "../../shared/renderer-factory.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors/index.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   attachDataResponseMetadata,
@@ -1510,6 +1511,45 @@ describe("server/services/rendering/ssr.service", () => {
         assertEquals(typeof result.html, "string");
         assertEquals(result.html?.includes("503"), true);
         assertEquals(result.html?.includes("Service Temporarily Unavailable"), true);
+      });
+
+      it("names the project's code when a render overran its wall-time budget", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () => {
+            throw new WorkerPoolLimitError(
+              "wall_time_budget",
+              "Request exceeded its wall-time budget",
+              "overran",
+            );
+          },
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(makeCtx(), makeRenderOptions());
+        assertEquals(result.status, 504);
+        assertEquals(result.failure?.kind, "overloaded");
+        assertEquals(result.cacheStrategy, "no-cache");
+        assertEquals(result.html?.includes("Execution Limit Exceeded"), true);
+        assertEquals(result.html?.includes("Service Temporarily Unavailable"), false);
+      });
+
+      it("says the project worker was restarted when a budget breach replaced it", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () => {
+            throw new WorkerPoolLimitError("memory_budget", "the worker was replaced");
+          },
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(makeCtx(), makeRenderOptions());
+        assertEquals(result.status, 503);
+        assertEquals(result.failure?.kind, "overloaded");
+        assertEquals(result.html?.includes("Project Worker Restarted"), true);
+        assertEquals(result.html?.includes("Service Temporarily Unavailable"), false);
       });
 
       it("logs why it refused a render with 503, without project data", async () => {

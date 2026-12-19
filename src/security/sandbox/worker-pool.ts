@@ -10,8 +10,8 @@
  * slots (busy or warm), have at most `maxActiveRequestsPerProject` requests in
  * flight per kind of work, and queue at most `maxQueuedRequestsPerProject`
  * requests. Excess
- * requests are rejected at once with `WorkerPoolLimitError` (503 +
- * Retry-After). When capacity frees, waiters from the project with the fewest
+ * requests are rejected at once with `WorkerPoolLimitError`
+ * (`service-overloaded`, 503 + Retry-After). When capacity frees, waiters from the project with the fewest
  * requests in flight are served first (then the project holding the fewest
  * slots, then arrival order), so admissions rotate across projects and one
  * project's backlog cannot delay another project's first request. An idle
@@ -34,8 +34,11 @@
  *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
- * request with `WorkerPoolLimitError`, and the next admission starts a fresh
- * worker. Other workers are not touched.
+ * request with `WorkerPoolLimitError` (`project-execution-limit-exceeded`,
+ * 504), and the next admission starts a fresh worker. The project's other
+ * requests on that worker, and every request on a worker replaced for its
+ * memory or CPU budget, are rejected with `project-worker-restarted` (503 +
+ * Retry-After). Other workers are not touched.
  *
  * Memory: Deno web Workers (the only worker type that accepts scoped
  * `deno.permissions`) take no per-worker heap limit, and a worker that reaches
@@ -66,7 +69,13 @@ import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { SECURITY_VIOLATION, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import {
+  PROJECT_EXECUTION_LIMIT_EXCEEDED,
+  PROJECT_WORKER_RESTARTED,
+  SECURITY_VIOLATION,
+  SERVICE_OVERLOADED,
+  VeryfrontError,
+} from "#veryfront/errors";
 import { basename, dirname, resolve as resolvePath } from "#veryfront/compat/path";
 import { fromFileUrl, toFileUrl } from "#veryfront/compat/path";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
@@ -275,26 +284,62 @@ const RETRY_AFTER_SECONDS: Readonly<Record<WorkerPoolLimitReason, number>> = Obj
   shutting_down: 5,
 });
 
+/** Limits a worker is replaced for: the project's own code went past them. */
+const BUDGET_LIMIT_REASONS: ReadonlySet<WorkerPoolLimitReason> = new Set([
+  "wall_time_budget",
+  "memory_budget",
+  "cpu_budget",
+]);
+
 /**
- * A request refused or stopped by the pool's per-project limits. Maps to a
- * 503 with `Retry-After: retryAfterSeconds`, like `ProjectBuildLimitError`.
+ * How a budget breach reached the request: `overran` when the request itself
+ * ran past its wall-time budget, `worker-restarted` when its worker was
+ * replaced under it. Admission refusals have no outcome.
+ */
+export type WorkerPoolBudgetOutcome = "overran" | "worker-restarted";
+
+/**
+ * A request refused or stopped by the pool's per-project limits.
+ *
+ * An admission refusal is `service-overloaded`: a 503 with
+ * `Retry-After: retryAfterSeconds`, like `ProjectBuildLimitError`. A budget
+ * breach names the project's code instead. The request that ran past its own
+ * wall-time budget gets `project-execution-limit-exceeded` (504, no retry
+ * delay). Every other request on the replaced worker gets
+ * `project-worker-restarted` (503 with `Retry-After`).
  */
 export class WorkerPoolLimitError extends VeryfrontError {
   readonly reason: WorkerPoolLimitReason;
-  readonly retryAfterSeconds: number;
+  /** Seconds to send as `Retry-After`, or undefined when a retry is not advised. */
+  readonly retryAfterSeconds: number | undefined;
+  /** Set for budget breaches only. */
+  readonly budgetOutcome: WorkerPoolBudgetOutcome | undefined;
 
-  constructor(reason: WorkerPoolLimitReason, detail: string) {
+  constructor(
+    reason: WorkerPoolLimitReason,
+    detail: string,
+    budgetOutcome: WorkerPoolBudgetOutcome = "worker-restarted",
+  ) {
+    const outcome = BUDGET_LIMIT_REASONS.has(reason) ? budgetOutcome : undefined;
+    const definition = outcome === undefined
+      ? SERVICE_OVERLOADED
+      : outcome === "overran"
+      ? PROJECT_EXECUTION_LIMIT_EXCEEDED
+      : PROJECT_WORKER_RESTARTED;
     super(detail, {
-      slug: SERVICE_OVERLOADED.slug,
-      category: SERVICE_OVERLOADED.category,
-      status: SERVICE_OVERLOADED.status,
-      title: SERVICE_OVERLOADED.title,
-      suggestion: "Retry later; the project exceeded its share of the shared worker pool",
+      slug: definition.slug,
+      category: definition.category,
+      status: definition.status,
+      title: definition.title,
+      suggestion: outcome === undefined
+        ? "Retry later; the project exceeded its share of the shared worker pool"
+        : definition.suggestion,
       detail,
     });
     this.name = "WorkerPoolLimitError";
     this.reason = reason;
-    this.retryAfterSeconds = RETRY_AFTER_SECONDS[reason];
+    this.budgetOutcome = outcome;
+    this.retryAfterSeconds = outcome === "overran" ? undefined : RETRY_AFTER_SECONDS[reason];
   }
 }
 
@@ -1218,8 +1263,11 @@ export class WorkerPool {
 
     // Armed before the worker starts its own stream timeout, so with equal
     // durations the pool's budget fires first and the caller gets the typed
-    // error with retry metadata.
-    const wallTimeBudget = this.startWallTimeBudget(projectId, entry);
+    // error.
+    let overrun: WorkerPoolLimitError | undefined;
+    const wallTimeBudget = this.startWallTimeBudget(projectId, entry, (error) => {
+      overrun = error;
+    });
 
     let source: ReadableStream<Uint8Array>;
     let reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -1290,7 +1338,7 @@ export class WorkerPool {
           } catch (error) {
             releaseAdmission();
             releaseReader();
-            controller.error(entry.limitBreach ?? error);
+            controller.error(overrun ?? entry.limitBreach ?? error);
           }
         },
         cancel: async (reason) => {
@@ -2202,20 +2250,35 @@ export class WorkerPool {
     this.tryFinalizeRetirement(projectId, entry);
   }
 
+  /**
+   * Start one request's wall-time budget. `onOverrun` runs when this request
+   * is the one whose budget replaced the worker; the worker's other requests
+   * observe `entry.limitBreach`.
+   */
   private startWallTimeBudget(
     projectId: string,
     entry: PoolEntry,
+    onOverrun: (error: WorkerPoolLimitError) => void,
   ): ReturnType<typeof setTimeout> {
+    const budgetMs = this.config.requestWallTimeMs;
     return setTimeout(() => {
+      if (entry.limitBreach) return;
+      onOverrun(
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          `Request exceeded its ${budgetMs}ms wall-time budget; the worker was replaced`,
+          "overran",
+        ),
+      );
       this.breachWorker(
         projectId,
         entry,
         new WorkerPoolLimitError(
           "wall_time_budget",
-          `Request exceeded its ${this.config.requestWallTimeMs}ms wall-time budget; the worker was replaced`,
+          `Another request of this project exceeded its ${budgetMs}ms wall-time budget; the worker was replaced`,
         ),
       );
-    }, this.config.requestWallTimeMs);
+    }, budgetMs);
   }
 
   /**
@@ -2228,7 +2291,10 @@ export class WorkerPool {
     work: () => Promise<T>,
     released?: Promise<never>,
   ): Promise<T> {
-    const timer = this.startWallTimeBudget(projectId, entry);
+    let overrun: WorkerPoolLimitError | undefined;
+    const timer = this.startWallTimeBudget(projectId, entry, (error) => {
+      overrun = error;
+    });
     let pending: Promise<T> | undefined;
     let callerReleased = false;
     try {
@@ -2241,7 +2307,7 @@ export class WorkerPool {
       });
       return await Promise.race([pending, entry.breached.promise, release]);
     } catch (error) {
-      throw entry.limitBreach ?? error;
+      throw overrun ?? entry.limitBreach ?? error;
     } finally {
       // A released caller leaves its request running on the worker; the
       // wall-time budget keeps bounding it until the worker settles it.

@@ -7,6 +7,7 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { markRequestProfilePhase } from "#veryfront/observability";
 import { HTTP_GATEWAY_TIMEOUT } from "#veryfront/utils/constants/http.ts";
 import { serverLogger } from "#veryfront/utils";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
 import {
@@ -273,6 +274,30 @@ export function handlePageDataEndpoint(
               },
             ),
           );
+        }
+
+        // The project's own code went past an execution limit: answer with
+        // that error's status and title instead of a generic 500.
+        if (e instanceof WorkerPoolLimitError && e.budgetOutcome !== undefined) {
+          serverLogger.warn("[page-data] Project code exceeded an execution limit", {
+            pathname,
+            reason: e.reason,
+            status: e.status,
+          });
+          const limited = ResponseBuilder.json(
+            { error: e.title, status: e.status },
+            req,
+            {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+              status: e.status,
+            },
+          );
+          if (e.retryAfterSeconds !== undefined) {
+            limited.headers.set("retry-after", String(e.retryAfterSeconds));
+          }
+          limited.headers.set("cache-control", "no-store");
+          return respondPageData(limited);
         }
 
         // The full-page render path turns a control outcome into a 302 or a 404

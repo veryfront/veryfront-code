@@ -1340,6 +1340,56 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(result.response?.headers.get("cache-control"), "no-store");
     });
 
+    it("answers a page that overran its wall-time budget with 504 and no retry hint", async () => {
+      const overran = new WorkerPoolLimitError(
+        "wall_time_budget",
+        "Request exceeded its wall-time budget",
+        "overran",
+      );
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 504,
+            html: "<html>limit</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: { kind: "overloaded", status: 504, error: overran } as const,
+            slug: "slow",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/slow"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 504);
+      assertEquals(result.response?.headers.get("retry-after"), null);
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+    });
+
+    it("tells the client when to retry a page whose project worker was replaced", async () => {
+      const restarted = new WorkerPoolLimitError("cpu_budget", "the worker was replaced");
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 503,
+            html: "<html>restarted</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: { kind: "overloaded", status: 503, error: restarted } as const,
+            slug: "busy",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/busy"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 503);
+      assertEquals(result.response?.headers.get("retry-after"), "5");
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+    });
+
     it("sends no pool retry hint for other overloads", async () => {
       const mockService = createMockSSRService({
         renderPage: () =>

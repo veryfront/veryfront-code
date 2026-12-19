@@ -459,6 +459,20 @@ Service overloaded.
 - **HTTP status:** 503
 - **What to do:** Reduce load or scale up resources
 
+### project-execution-limit-exceeded
+
+Project code exceeded its execution limit.
+
+- **HTTP status:** 504
+- **What to do:** Reduce the time, memory, or CPU that the project code uses for this request, then retry
+
+### project-worker-restarted
+
+Project worker restarted after project code exceeded its execution limit.
+
+- **HTTP status:** 503
+- **What to do:** Retry the request. If it recurs, reduce the time, memory, or CPU that the project code uses
+
 ### project-execution-unavailable
 
 Project execution unavailable.

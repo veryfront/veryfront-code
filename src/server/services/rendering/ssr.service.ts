@@ -15,7 +15,7 @@ import {
   isMissingProjectSourceError,
   resolveSSRFailure,
 } from "#veryfront/rendering/ssr-outcome.ts";
-import { REDIRECT_DESTINATION_NOT_ALLOWED } from "#veryfront/errors/index.ts";
+import { REDIRECT_DESTINATION_NOT_ALLOWED, VeryfrontError } from "#veryfront/errors/index.ts";
 import {
   isRedirectDestinationAllowed,
   type RedirectPolicy,
@@ -192,6 +192,20 @@ function buildRedirectResult(
     ...(redirect.headers ? { headers: redirect.headers } : {}),
     ...(redirect.cookies ? { cookies: redirect.cookies } : {}),
   };
+}
+
+/**
+ * The page for a refused render. A refusal caused by the project's own code
+ * says so; every other refusal is a capacity answer.
+ */
+function refusalPageHtml(error: Error): string {
+  if (error instanceof VeryfrontError) {
+    if (error.slug === "project-execution-limit-exceeded") {
+      return ErrorPages.projectExecutionLimitExceeded();
+    }
+    if (error.slug === "project-worker-restarted") return ErrorPages.projectWorkerRestarted();
+  }
+  return ErrorPages.memoryPressure();
 }
 
 /**
@@ -565,7 +579,7 @@ export class SSRService implements SSRServiceLike {
         });
         return {
           status: outcome.status,
-          html: ErrorPages.memoryPressure(),
+          html: refusalPageHtml(outcome.error),
           htmlProvenance: "framework",
           isStreaming: false,
           cacheStrategy: "no-cache",
