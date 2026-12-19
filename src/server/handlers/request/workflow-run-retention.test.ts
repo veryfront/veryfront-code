@@ -3,8 +3,14 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { MemoryBackend } from "#veryfront/workflow";
 import type { WorkflowRun, WorkflowStatus } from "#veryfront/workflow/types.ts";
+import { register, unregister } from "#veryfront/extensions/contracts.ts";
+import { RedisRuntimeProviderName } from "#veryfront/extensions/distributed";
+import { createRedisRuntimeProvider } from "../../../../extensions/ext-redis/src/redis-runtime-provider.ts";
 import {
+  hostedWorkflowRetentionRedisUrl,
+  PROJECT_WORKFLOW_STORE_PREFIX,
   reapExpiredWorkflowRuns,
+  startWorkflowRetentionTimer,
   sweepExpiredWorkflowRuns,
   sweepExpiredWorkflowRunsWhenDue,
   WORKFLOW_RETENTION_SWEEP_INTERVAL_MS,
@@ -220,5 +226,137 @@ describe("workflowRetentionSweepKey", () => {
       key,
       workflowRetentionSweepKey(redisUrl(`other:${crypto.randomUUID()}`, "one.example"), scope),
     );
+  });
+});
+
+describe("startWorkflowRetentionTimer", () => {
+  function countingStores(): WorkflowRetentionStores & { sweeps: number } {
+    const stores = {
+      sweeps: 0,
+      listPrefixes: () => {
+        stores.sweeps++;
+        return Promise.resolve([]);
+      },
+      open: () => new MemoryBackend(),
+    };
+    return stores;
+  }
+
+  function manualTimer() {
+    const timer = {
+      tick: undefined as (() => void) | undefined,
+      cancelled: false,
+      schedule: (tick: () => void) => {
+        timer.tick = tick;
+        return () => {
+          timer.cancelled = true;
+        };
+      },
+    };
+    return timer;
+  }
+
+  const hostRedis = () => `redis://${crypto.randomUUID()}.example:6379/0`;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("sweeps at start and again once the interval has passed, with no workflow run", async () => {
+    const stores = countingStores();
+    const timer = manualTimer();
+    let now = NOW;
+
+    const retention = startWorkflowRetentionTimer(hostRedis(), {
+      stores,
+      now: () => now,
+      schedule: timer.schedule,
+    });
+    await settle();
+    assertEquals(stores.sweeps, 1);
+
+    now += WORKFLOW_RETENTION_SWEEP_INTERVAL_MS - 1;
+    timer.tick!();
+    await settle();
+    assertEquals(stores.sweeps, 1);
+
+    now += 1;
+    timer.tick!();
+    await settle();
+    assertEquals(stores.sweeps, 2);
+
+    retention.stop();
+  });
+
+  it("shares the hourly schedule with sweeps started by workflow runs", async () => {
+    const url = hostRedis();
+    const stores = countingStores();
+    await sweepExpiredWorkflowRunsWhenDue(
+      workflowRetentionSweepKey(url, PROJECT_WORKFLOW_STORE_PREFIX),
+      stores,
+      NOW,
+    );
+
+    const retention = startWorkflowRetentionTimer(url, {
+      stores,
+      now: () => NOW + 1,
+      schedule: manualTimer().schedule,
+    });
+    await settle();
+
+    assertEquals(stores.sweeps, 1);
+    retention.stop();
+  });
+
+  it("stops ticking without waiting for a sweep that is still running", async () => {
+    const stores = {
+      sweeps: 0,
+      listPrefixes: () => {
+        stores.sweeps++;
+        return new Promise<string[]>(() => {});
+      },
+      open: () => new MemoryBackend(),
+    };
+    const timer = manualTimer();
+    let now = NOW;
+    const retention = startWorkflowRetentionTimer(hostRedis(), {
+      stores,
+      now: () => now,
+      schedule: timer.schedule,
+    });
+
+    retention.stop();
+    now += 2 * WORKFLOW_RETENTION_SWEEP_INTERVAL_MS;
+    timer.tick!();
+    await settle();
+
+    assertEquals([timer.cancelled, stores.sweeps], [true, 1]);
+  });
+});
+
+describe("hostedWorkflowRetentionRedisUrl", () => {
+  const url = "redis://host.example:6379/1";
+  const hostEnv = (name: string) => name === "REDIS_URL" ? ` ${url} ` : undefined;
+
+  async function withRedisRuntime(fn: () => void | Promise<void>) {
+    const provider = createRedisRuntimeProvider();
+    register(RedisRuntimeProviderName, provider);
+    try {
+      await fn();
+    } finally {
+      unregister(RedisRuntimeProviderName);
+      await provider.close();
+    }
+  }
+
+  it("returns the host Redis for a hosted server with the Redis runtime loaded", async () => {
+    await withRedisRuntime(() => assertEquals(hostedWorkflowRetentionRedisUrl(true, hostEnv), url));
+  });
+
+  it("returns nothing outside proxy mode", async () => {
+    await withRedisRuntime(() =>
+      assertEquals(hostedWorkflowRetentionRedisUrl(false, hostEnv), undefined)
+    );
+  });
+
+  it("returns nothing when the Redis runtime is not loaded", () => {
+    assertEquals(hostedWorkflowRetentionRedisUrl(true, hostEnv), undefined);
   });
 });
