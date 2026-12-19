@@ -1,0 +1,152 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import type { AgentConfig } from "#veryfront/agent/types.ts";
+import { getRuntimeRemoteToolSources } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
+import { getRuntimeAllowedRemoteTools } from "#veryfront/agent/runtime/runtime-tool-config.ts";
+import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
+import {
+  type RemoteToolSource,
+  type Tool,
+  type ToolDefinition,
+  toolRegistry,
+} from "#veryfront/tool";
+import { applyAgUiRuntimeRestrictions } from "./runtime-restrictions.ts";
+
+const PREVIOUS = "veryfront__read_sandbox_file";
+const CURRENT = "veryfront__get_sandbox_file";
+const OTHER = "veryfront__get_file";
+const LISTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["only the current name", ["get_sandbox_file", "get_file"]],
+  ["both names", ["read_sandbox_file", "get_sandbox_file", "get_file"]],
+];
+
+function definition(name: string): ToolDefinition {
+  return { name, description: name, parameters: { type: "object", properties: {} } };
+}
+
+function config(overrides: Partial<AgentConfig>): AgentConfig {
+  return {
+    id: "reader",
+    system: "Read files.",
+    model: "anthropic/claude-sonnet-4-6",
+    skills: false,
+    mcpServers: [{ kind: "veryfront-api" }],
+    ...overrides,
+  };
+}
+
+/** List the platform tools a restricted configuration exposes to the model. */
+async function visiblePlatformTools(
+  restricted: AgentConfig,
+  listed: readonly string[],
+): Promise<string[]> {
+  const api: RemoteToolSource = {
+    id: "veryfront-api",
+    listTools: () => Promise.resolve(listed.map(definition)),
+    executeTool: (name) => Promise.resolve({ ran: name }),
+  };
+  const sources = getRuntimeRemoteToolSources(restricted, {
+    getVeryfrontBootstrap: () => ({
+      apiBaseUrl: "https://api.example/",
+      apiToken: "synthetic-token",
+      projectSlug: "project",
+      hasRequestContext: false,
+      usesVeryfrontFs: false,
+    }),
+    createRemoteToolSource: () => api,
+  });
+  const tools = await getAvailableTools(restricted.tools, {
+    includeIntegrationTools: false,
+    allowedRemoteToolNames: getRuntimeAllowedRemoteTools(restricted),
+    remoteToolSources: sources,
+  });
+  return tools.map(({ name }) => name).filter((name) => [PREVIOUS, CURRENT, OTHER].includes(name))
+    .sort();
+}
+
+describe("renamed platform tools under an allowed tools restriction", () => {
+  beforeEach(() => toolRegistry.clear());
+
+  for (const [label, listed] of LISTINGS) {
+    for (
+      const [stored, allowed] of [
+        [PREVIOUS, PREVIOUS],
+        [PREVIOUS, CURRENT],
+        [CURRENT, PREVIOUS],
+      ]
+    ) {
+      it(`keeps a stored ${stored} entry for an allowed ${allowed} when the API lists ${label}`, async () => {
+        const restricted = applyAgUiRuntimeRestrictions(
+          config({ tools: { [stored!]: true, [OTHER]: true } }),
+          { allowedTools: [allowed!] },
+        );
+        assertEquals(restricted.tools, { [stored!]: true });
+        assertEquals(await visiblePlatformTools(restricted, listed), [CURRENT]);
+      });
+    }
+
+    it(`keeps a server policy that names the previous name when the API lists ${label}`, async () => {
+      const allowedByServer = applyAgUiRuntimeRestrictions(
+        config({
+          tools: { [CURRENT]: true, [OTHER]: true },
+          mcpServers: [{ kind: "veryfront-api", toolPolicy: { allow: [PREVIOUS, OTHER] } }],
+        }),
+        { allowedTools: [CURRENT] },
+      );
+      assertEquals(await visiblePlatformTools(allowedByServer, listed), [CURRENT]);
+      const deniedByServer = applyAgUiRuntimeRestrictions(
+        config({
+          tools: { [CURRENT]: true, [OTHER]: true },
+          mcpServers: [{ kind: "veryfront-api", toolPolicy: { deny: [PREVIOUS] } }],
+        }),
+        { allowedTools: [CURRENT, OTHER] },
+      );
+      assertEquals(await visiblePlatformTools(deniedByServer, listed), [OTHER]);
+    });
+  }
+
+  it("matches a reference that a project tool serves by its exact name only", () => {
+    for (
+      const [served, allowed] of [["get_sandbox_file", "read_sandbox_file"], [
+        "read_sandbox_file",
+        "get_sandbox_file",
+      ]]
+    ) {
+      toolRegistry.clear();
+      toolRegistry.register(served!, {
+        id: served,
+        type: "function",
+        description: "Project tool",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => Promise.resolve({ ok: true }),
+      } as unknown as Tool);
+      const tools = { [served!]: true as const };
+      assertEquals(
+        applyAgUiRuntimeRestrictions(config({ tools }), { allowedTools: [allowed!] }).tools,
+        {},
+      );
+      assertEquals(
+        applyAgUiRuntimeRestrictions(config({ tools }), { allowedTools: [served!] }).tools,
+        tools,
+      );
+    }
+    toolRegistry.clear();
+  });
+
+  it("matches the policy of any other server by exact name", () => {
+    const restricted = applyAgUiRuntimeRestrictions(
+      config({
+        tools: true,
+        mcpServers: [{
+          id: "docs",
+          transport: { type: "http", url: "https://docs.example.test/mcp" },
+          toolPolicy: { allow: ["get_sandbox_file"] },
+        }],
+      }),
+      { allowedTools: ["read_sandbox_file"] },
+    );
+    assertEquals(restricted.mcpServers, []);
+    assertEquals(getRuntimeAllowedRemoteTools(restricted), []);
+  });
+});

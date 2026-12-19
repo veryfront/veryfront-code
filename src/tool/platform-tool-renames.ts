@@ -1,0 +1,111 @@
+import { forEachPrivateArray, pushPrivateArray } from "#veryfront/security/private-array.ts";
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { privateTextSlice, privateTextStartsWith } from "#veryfront/security/private-text.ts";
+
+const PLATFORM_TOOL_PREFIX = "veryfront__";
+
+/**
+ * Platform tools that changed name, as `[previous, current]` bare names.
+ * Inputs and outputs are the same under both names.
+ */
+export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string]> = [
+  ["read_eval_source", "get_eval_source"],
+  ["read_external_file_content", "get_external_file_content"],
+  ["read_project_resource_source", "get_project_resource_source"],
+  ["read_prompt_source", "get_prompt_source"],
+  ["read_sandbox_file", "get_sandbox_file"],
+  ["read_skill_source", "get_skill_source"],
+  ["read_task_source", "get_task_source"],
+  ["read_tool_source", "get_tool_source"],
+  ["read_workflow_source", "get_workflow_source"],
+  ["write_cache_entry", "upsert_cache_entry"],
+  ["write_environment_variable", "upsert_environment_variable"],
+  ["write_sandbox_files", "upsert_sandbox_files"],
+];
+
+// Selection, policy and dispatch read these translations, so they use captured
+// collections and string methods that project code cannot replace.
+const currentByPrevious = createPrivateMap<string, string>();
+const previousByCurrent = createPrivateMap<string, string>();
+for (let index = 0; index < RENAMED_PLATFORM_TOOL_NAMES.length; index++) {
+  const pair = RENAMED_PLATFORM_TOOL_NAMES[index]!;
+  currentByPrevious.set(pair[0], pair[1]);
+  previousByCurrent.set(pair[1], pair[0]);
+}
+
+function translate(name: string, names: Map<string, string>): string | undefined {
+  if (typeof name !== "string") return undefined;
+  if (!privateTextStartsWith(name, PLATFORM_TOOL_PREFIX)) return names.get(name);
+  const translated = names.get(privateTextSlice(name, PLATFORM_TOOL_PREFIX.length));
+  return translated === undefined ? undefined : `${PLATFORM_TOOL_PREFIX}${translated}`;
+}
+
+/**
+ * Return the current name of a renamed platform tool in the spelling it was
+ * given in (bare or `veryfront__`), or the name unchanged for any other tool.
+ */
+export function currentPlatformToolName(name: string): string {
+  return translate(name, currentByPrevious) ?? name;
+}
+
+/**
+ * Return the other name of a renamed platform tool pair in the same spelling,
+ * or `undefined` when the name belongs to no pair.
+ */
+export function renamedPlatformToolNameCounterpart(name: string): string | undefined {
+  return translate(name, currentByPrevious) ?? translate(name, previousByCurrent);
+}
+
+/**
+ * Add the other name of each renamed platform tool pair, so a list that names
+ * either name of a pair covers that one tool under both. Other names are kept
+ * as they are and nothing else is added.
+ */
+export function withRenamedPlatformToolNames(names: readonly string[]): string[] {
+  const expanded = createPrivateSet<string>();
+  const result: string[] = [];
+  const add = (name: string): void => {
+    if (expanded.has(name)) return;
+    expanded.add(name);
+    pushPrivateArray(result, name);
+  };
+  forEachPrivateArray(names, (name) => {
+    add(name);
+    const counterpart = renamedPlatformToolNameCounterpart(name);
+    if (counterpart !== undefined) add(counterpart);
+  });
+  return result;
+}
+
+/**
+ * Resolve a stored tool name against the names that exist: the name itself
+ * when it exists, else the other name of its renamed pair when that exists,
+ * else the name unchanged.
+ */
+export function resolveRenamedPlatformToolName(
+  name: string,
+  exists: (name: string) => boolean,
+): string {
+  if (exists(name)) return name;
+  const counterpart = renamedPlatformToolNameCounterpart(name);
+  return counterpart !== undefined && exists(counterpart) ? counterpart : name;
+}
+
+/**
+ * Resolve the tool a call reaches on a trusted platform catalog: a call under
+ * the previous name of a renamed tool reaches the listed current name when the
+ * catalog does not list the called name. Any other call keeps its name, so the
+ * caller's own checks decide it.
+ */
+export async function resolveCalledPlatformToolName(
+  toolName: string,
+  trustedPlatform: boolean,
+  listTools: () => Promise<readonly { name: string }[]>,
+): Promise<string> {
+  const currentName = currentPlatformToolName(toolName);
+  if (currentName === toolName || !trustedPlatform) return toolName;
+  const listed = createPrivateSet<string>();
+  forEachPrivateArray(await listTools(), (definition) => listed.add(definition.name));
+  return !listed.has(toolName) && listed.has(currentName) ? currentName : toolName;
+}

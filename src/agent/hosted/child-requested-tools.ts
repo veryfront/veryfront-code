@@ -1,3 +1,4 @@
+import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import type { HostToolSet } from "#veryfront/tool";
 
@@ -28,17 +29,28 @@ function resolveHostedChildToolSelectors(
   names: readonly string[] | undefined,
   tools: HostToolSet,
 ): string[] | undefined {
+  const isTrustedBinding = (name: string): boolean => {
+    const descriptor = objectGetOwnPropertyDescriptor(tools, name);
+    return descriptor !== undefined && objectHasOwn(descriptor, "value") &&
+      hasTrustedHostToolProvenance(descriptor.value);
+  };
+  const resolveSelector = (name: string): string => {
+    if (
+      name.includes("__") || objectGetOwnPropertyDescriptor(tools, name) !== undefined
+    ) return name;
+    const canonicalName = `veryfront__${name}`;
+    return isTrustedBinding(canonicalName) ? canonicalName : name;
+  };
   return names === undefined ? undefined : [
     ...new Set(names.map((name) => {
-      if (
-        name.includes("__") || objectGetOwnPropertyDescriptor(tools, name) !== undefined
-      ) return name;
-      const canonicalName = `veryfront__${name}`;
-      const descriptor = objectGetOwnPropertyDescriptor(tools, canonicalName);
-      return descriptor !== undefined && objectHasOwn(descriptor, "value") &&
-          hasTrustedHostToolProvenance(descriptor.value)
-        ? canonicalName
-        : name;
+      const resolved = resolveSelector(name);
+      if (objectGetOwnPropertyDescriptor(tools, resolved) !== undefined) return resolved;
+      // A selector under either name of a renamed platform tool selects the
+      // trusted binding that exists under the other name.
+      const renamed = renamedPlatformToolNameCounterpart(name);
+      if (renamed === undefined) return resolved;
+      const resolvedRenamed = resolveSelector(renamed);
+      return isTrustedBinding(resolvedRenamed) ? resolvedRenamed : resolved;
     })),
   ];
 }

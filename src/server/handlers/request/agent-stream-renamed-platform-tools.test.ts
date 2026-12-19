@@ -1,0 +1,190 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { agent as createAgent } from "#veryfront/agent";
+import type { AgentConfig } from "#veryfront/agent/types.ts";
+import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
+import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
+import {
+  buildMergedTools,
+  type createRuntimeAgentStreamResponse,
+} from "#veryfront/internal-agents/run-stream.ts";
+import { defineSchema } from "#veryfront/schemas";
+import { type RemoteToolSource, tool, type ToolDefinition, toolRegistry } from "#veryfront/tool";
+import { withVeryfrontPlatformRemoteTools } from "./agent-stream.handler.ts";
+
+type RunInput = Parameters<typeof createRuntimeAgentStreamResponse>[0];
+type RuntimeConfig = AgentConfig & {
+  __vfAllowedRemoteTools?: string[];
+  __vfRemoteToolSources?: RemoteToolSource[];
+};
+
+const PREVIOUS = "read_sandbox_file";
+const CURRENT = "get_sandbox_file";
+const OTHER = "get_file";
+const LISTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ["only the current name", [CURRENT, OTHER]],
+  ["both names", [PREVIOUS, CURRENT, OTHER]],
+];
+
+const PLATFORM_NAMES = [PREVIOUS, CURRENT, OTHER].flatMap((
+  name,
+) => [name, `veryfront__${name}`]);
+
+function projectTool(id: string) {
+  return tool({
+    id,
+    description: "Project tool",
+    inputSchema: defineSchema((v) => v.object({}))(),
+    execute: () => ({ ok: true }),
+  });
+}
+
+function definition(name: string): ToolDefinition {
+  return { name, description: name, parameters: { type: "object", properties: {} } };
+}
+
+function platformApi(names: readonly string[], calls: string[]): RemoteToolSource {
+  return {
+    id: "veryfront-api",
+    listTools: () => Promise.resolve(names.map(definition)),
+    executeTool: (name) => {
+      calls.push(name);
+      return Promise.resolve({ ran: name });
+    },
+  };
+}
+
+const runInput = {
+  agentId: "reader",
+  threadId: "thread-1",
+  runId: "run-1",
+  messages: [{ id: "user-1", role: "user", content: "Read the file." }],
+  tools: [],
+  context: [],
+} as unknown as RunInput;
+
+/** Assemble the platform tools of a run the way a request does and list what the model sees. */
+async function assemble(
+  config: Partial<AgentConfig>,
+  listed: readonly string[],
+): Promise<{
+  merged: string[];
+  allowed: string[];
+  visible: string[];
+  source?: RemoteToolSource;
+  calls: string[];
+}> {
+  const calls: string[] = [];
+  const prepared = await withVeryfrontPlatformRemoteTools({
+    agent: createAgent({
+      id: "reader",
+      model: "hosted/renamed-tools-model",
+      system: "Read files.",
+      skills: false,
+      ...config,
+    }),
+    token: "synthetic-token",
+    projectId: "project-1",
+    ownRemoteToolSource: () => platformApi(listed, calls),
+  });
+  const runtimeConfig = prepared.config as RuntimeConfig;
+  const merged = buildMergedTools(prepared, runInput, new AgentRunSessionManager());
+  const visible = await getAvailableTools(merged, {
+    includeIntegrationTools: false,
+    allowedRemoteToolNames: runtimeConfig.__vfAllowedRemoteTools,
+    remoteToolSources: runtimeConfig.__vfRemoteToolSources,
+    remoteToolContext: { projectId: "project-1" },
+  });
+  return {
+    merged: Object.keys(merged || {}),
+    allowed: runtimeConfig.__vfAllowedRemoteTools ?? [],
+    visible: visible.map(({ name }) => name).filter((name) => PLATFORM_NAMES.includes(name))
+      .sort(),
+    source: runtimeConfig.__vfRemoteToolSources?.[0],
+    calls,
+  };
+}
+
+describe("renamed platform tools in request tool assembly", () => {
+  beforeEach(() => toolRegistry.clear());
+
+  for (const [label, listed] of LISTINGS) {
+    for (const stored of [PREVIOUS, `veryfront__${PREVIOUS}`]) {
+      it(`selects the current tool for a stored ${stored} entry when the API lists ${label}`, async () => {
+        const run = await assemble({ tools: { [stored]: true } }, listed);
+        assertEquals(run.allowed, [`veryfront__${CURRENT}`]);
+        assertEquals(run.visible, [`veryfront__${CURRENT}`]);
+        assertEquals(
+          await run.source!.executeTool(`veryfront__${PREVIOUS}`, {}, { projectId: "project-1" }),
+          { ran: CURRENT },
+        );
+        assertEquals(run.calls, [CURRENT]);
+      });
+
+      it(`selects the current tool for a ${stored} server allow entry when the API lists ${label}`, async () => {
+        const run = await assemble({
+          tools: true,
+          mcpServers: [{ kind: "veryfront-api", toolPolicy: { allow: [stored] } }],
+        }, listed);
+        assertEquals(run.allowed, [`veryfront__${CURRENT}`]);
+        assertEquals(run.visible, [`veryfront__${CURRENT}`]);
+      });
+
+      it(`denies the current tool for a ${stored} denial when the API lists ${label}`, async () => {
+        const byPolicy = await assemble({
+          tools: true,
+          mcpServers: [{ kind: "veryfront-api", toolPolicy: { deny: [stored] } }],
+        }, listed);
+        assertEquals(byPolicy.allowed, [`veryfront__${OTHER}`]);
+        assertEquals(byPolicy.visible, [`veryfront__${OTHER}`]);
+        const byEntry = await assemble({
+          tools: { [stored]: false, [OTHER]: true },
+          mcpServers: [{ kind: "veryfront-api" }],
+        }, listed);
+        assertEquals(byEntry.allowed, [`veryfront__${OTHER}`]);
+        assertEquals(byEntry.visible, [`veryfront__${OTHER}`]);
+      });
+    }
+
+    it(`lists the pair once for an agent that names neither when the API lists ${label}`, async () => {
+      const run = await assemble({ tools: true, mcpServers: [{ kind: "veryfront-api" }] }, listed);
+      assertEquals(run.visible, [`veryfront__${OTHER}`, `veryfront__${CURRENT}`]);
+    });
+  }
+
+  for (const [written, other] of [[PREVIOUS, CURRENT], [CURRENT, PREVIOUS]]) {
+    it(`denies the platform tool for a false ${written} entry that also names a project tool`, async () => {
+      toolRegistry.register(written!, projectTool(written!));
+      const run = await assemble({
+        tools: { [written!]: false, [OTHER]: true },
+        mcpServers: [{ kind: "veryfront-api" }],
+      }, [PREVIOUS, CURRENT, OTHER]);
+      assertEquals(run.allowed, [`veryfront__${OTHER}`]);
+      assertEquals(run.merged.includes(written!), false);
+    });
+
+    it(`does not select a project tool named ${other} for a stored ${written} entry`, async () => {
+      toolRegistry.register(other!, projectTool(other!));
+      const run = await assemble({ tools: { [written!]: true } }, [CURRENT, OTHER]);
+      assertEquals(run.merged, [`veryfront__${CURRENT}`]);
+      assertEquals(run.allowed, [`veryfront__${CURRENT}`]);
+    });
+  }
+
+  it("keeps a stored selection for an external MCP server and resolves the platform one", () => {
+    const prepared = createAgent({
+      id: "reader",
+      model: "hosted/renamed-tools-model",
+      system: "Read files.",
+      skills: false,
+      tools: { [PREVIOUS]: true, read_tool_source: true },
+      mcpServers: [{ id: "external", transport: { type: "http", url: "https://mcp.example" } }],
+    });
+    (prepared.config as RuntimeConfig).__vfAllowedRemoteTools = [`veryfront__${CURRENT}`];
+    assertEquals(buildMergedTools(prepared, runInput, new AgentRunSessionManager()), {
+      [`veryfront__${CURRENT}`]: true,
+      read_tool_source: true,
+    });
+  });
+});

@@ -65,6 +65,7 @@ import {
   markTrustedHostToolSet,
 } from "#veryfront/tool/host-tool-provenance.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
@@ -269,6 +270,62 @@ export function getExplicitlyDeniedToolNames(agent: Agent): ReadonlySet<string> 
       .filter(([, entry]) => entry === false)
       .map(([toolName]) => toolName),
   );
+}
+
+const PLATFORM_TOOL_NAME_PREFIX = "veryfront__";
+
+/**
+ * The reserved platform name of the other name of a renamed platform tool, or
+ * `undefined` for a name outside the renamed pairs.
+ */
+function reservedRenamedPlatformToolName(toolName: string): string | undefined {
+  const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
+  if (renamedToolName === undefined) return undefined;
+  return isReservedPlatformToolName(renamedToolName)
+    ? renamedToolName
+    : `${PLATFORM_TOOL_NAME_PREFIX}${renamedToolName}`;
+}
+
+/**
+ * Resolve the run tool allowlist against the agent's boolean selectors: an
+ * allowlisted selector also admits the reserved platform name that serves it.
+ * An entry for either name of a renamed platform tool admits that platform
+ * tool under its reserved name only, so it never admits a project tool that
+ * carries the other name.
+ */
+export function resolveRuntimeToolAllowlist(
+  requestedToolAllowlist: ReadonlySet<string> | null,
+  configuredTools: Agent["config"]["tools"],
+  sourceAllowedRemoteToolNames: readonly string[],
+): Set<string> | null {
+  if (requestedToolAllowlist === null) return null;
+  const allowlist = new Set(requestedToolAllowlist);
+  for (const name of requestedToolAllowlist) {
+    if (!isReservedPlatformToolName(name)) continue;
+    const renamedPlatformToolName = reservedRenamedPlatformToolName(name);
+    if (
+      renamedPlatformToolName !== undefined &&
+      sourceAllowedRemoteToolNames.includes(renamedPlatformToolName)
+    ) {
+      allowlist.add(renamedPlatformToolName);
+    }
+  }
+  if (!configuredTools || configuredTools === true) return allowlist;
+  for (const [name, entry] of Object.entries(configuredTools)) {
+    if (entry !== true) continue;
+    const renamedToolName = renamedPlatformToolNameCounterpart(name);
+    const selectedNames = requestedToolAllowlist.has(name)
+      ? [name, renamedToolName]
+      : renamedToolName !== undefined && requestedToolAllowlist.has(renamedToolName)
+      ? [renamedToolName, name]
+      : [];
+    for (const selected of selectedNames) {
+      if (selected === undefined) continue;
+      const canonical = `${PLATFORM_TOOL_NAME_PREFIX}${selected}`;
+      if (sourceAllowedRemoteToolNames.includes(canonical)) allowlist.add(canonical);
+    }
+  }
+  return allowlist;
 }
 
 function hasTrustedAgentToolDeclaration(agent: Agent, toolName: string): boolean {
@@ -550,6 +607,21 @@ function isExplicitlyDeniedToolName(
   localTools?: Record<string, Tool | boolean>,
 ): boolean {
   if (deniedToolNames.has(toolName)) return true;
+  // A `false` entry for either name of a renamed platform tool, in either
+  // spelling, denies the platform tool under both names. Only a reserved
+  // platform name is matched this way, so a project tool is denied by the
+  // exact name written and by nothing else.
+  if (isReservedPlatformToolName(toolName)) {
+    const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
+    if (
+      renamedToolName !== undefined &&
+      (deniedToolNames.has(toolName.slice(PLATFORM_TOOL_NAME_PREFIX.length)) ||
+        deniedToolNames.has(renamedToolName) ||
+        deniedToolNames.has(renamedToolName.slice(PLATFORM_TOOL_NAME_PREFIX.length)))
+    ) {
+      return true;
+    }
+  }
   for (const name of controlPlaneNames) {
     if (toolName !== name && toolName !== `veryfront__${name}`) continue;
     const projectTool = localTools?.[name] ?? resolveVisibleRegistryTool(name, agent.id);
@@ -681,6 +753,7 @@ export function buildMergedTools(
       // Registry lookups are owner-aware: another agent's owned tool behaves
       // as if it does not exist for this agent.
       const visibleRegistryTool = resolveVisibleRegistryTool(toolName, agent.id);
+      const renamedPlatformToolName = reservedRenamedPlatformToolName(toolName);
       const serverResolvedProjectTool = serverResolvedProjectToolNames.has(toolName)
         ? visibleRegistryTool
         : undefined;
@@ -696,6 +769,15 @@ export function buildMergedTools(
       } else if (sourceAllowedRemoteToolNames.includes(`veryfront__${toolName}`)) {
         // Platform discovery publishes canonical names for legacy boolean selectors.
         merged[`veryfront__${toolName}`] = true;
+      } else if (
+        renamedPlatformToolName !== undefined &&
+        sourceAllowedRemoteToolNames.includes(renamedPlatformToolName)
+      ) {
+        // A selector stored under either name of a renamed platform tool
+        // selects the tool that platform discovery lists under the other name.
+        // Only the reserved platform name is selected, never a project tool
+        // that carries the other name.
+        merged[renamedPlatformToolName] = true;
       } else if (declaresExternalMcpServer) {
         // No local, forwarded or platform tool serves this name, but the agent's
         // own external MCP server may: the runtime lists it per step. Keep the
@@ -1539,20 +1621,11 @@ export async function createRuntimeAgentStreamResponse(
         forwardedAllowedRemoteToolNames,
       );
     const requestedToolAllowlist = getRuntimeToolAllowlist(input.forwardedProps);
-    const runtimeToolAllowlist = requestedToolAllowlist === null
-      ? null
-      : new Set(requestedToolAllowlist);
-    if (runtimeToolAllowlist && agent.config.tools && agent.config.tools !== true) {
-      for (const [name, entry] of Object.entries(agent.config.tools)) {
-        const canonical = `veryfront__${name}`;
-        if (
-          entry === true && runtimeToolAllowlist.has(name) &&
-          sourceAllowedRemoteToolNames.includes(canonical)
-        ) {
-          runtimeToolAllowlist.add(canonical);
-        }
-      }
-    }
+    const runtimeToolAllowlist = resolveRuntimeToolAllowlist(
+      requestedToolAllowlist,
+      agent.config.tools,
+      sourceAllowedRemoteToolNames,
+    );
     if (runtimeToolAllowlist === null && forwardedAllowedRemoteToolNames !== undefined) {
       logger.debug(
         "runtimeOverrides.allowedTools is additive on internal runs; use runtimeOverrides.toolAllowlist to restrict the run tool surface",

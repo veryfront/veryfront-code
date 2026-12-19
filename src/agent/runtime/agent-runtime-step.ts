@@ -1,3 +1,4 @@
+import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import {
   concatPrivateArrays,
@@ -474,14 +475,16 @@ export async function prepareAgentRuntimeStep(
       toolNames: input.authorizedProviderToolNames ?? input.providerToolNames ?? [],
     });
     const executableCatalog = concatPrivateArrays(startupAuthorizedTools, authorizedNativeTools);
+    const isExecutable = (name: string) =>
+      somePrivateArray(
+        executableCatalog,
+        (tool) => tool.name === name && !isRuntimeProviderSchemaHiddenTool(tool),
+      );
     for (let index = 0; index < configuredBootstrapNames.length; index++) {
-      const name = configuredBootstrapNames[index]!;
-      if (
-        !somePrivateArray(
-          executableCatalog,
-          (tool) => tool.name === name && !isRuntimeProviderSchemaHiddenTool(tool),
-        )
-      ) {
+      // A name stored under either name of a renamed platform tool selects the
+      // tool the catalog lists under the other name.
+      const name = resolveRenamedPlatformToolName(configuredBootstrapNames[index]!, isExecutable);
+      if (!isExecutable(name)) {
         throw CONFIG_INVALID.create({
           detail: "bootstrapTools contains a tool outside the authorized executable catalog",
         });
@@ -510,16 +513,20 @@ export async function prepareAgentRuntimeStep(
     : optionalBootstrapNames;
   if (startupOptionalBootstrapNames.length > 0) {
     const candidates = [...bootstrapToolNames];
+    const isVisible = (name: string) =>
+      setHas(existingToolNames, name) &&
+      somePrivateArray(
+        tools,
+        (tool) => tool.name === name && !isRuntimeProviderSchemaHiddenTool(tool),
+      );
     for (let index = 0; index < startupOptionalBootstrapNames.length; index++) {
-      const name = startupOptionalBootstrapNames[index]!;
-      if (
-        setHas(existingToolNames, name) &&
-        somePrivateArray(
-          tools,
-          (tool) => tool.name === name && !isRuntimeProviderSchemaHiddenTool(tool),
-        ) &&
-        !setHas(bootstrapToolNames, name)
-      ) candidates[candidates.length] = name;
+      const name = resolveRenamedPlatformToolName(
+        startupOptionalBootstrapNames[index]!,
+        isVisible,
+      );
+      if (isVisible(name) && !setHas(bootstrapToolNames, name)) {
+        candidates[candidates.length] = name;
+      }
     }
     const selected = selectProviderCompatibleToolNames(candidates, {
       model: input.toolSchemaModel ?? input.effectiveModel ?? input.config.model,
