@@ -26,6 +26,8 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { fromFileUrl } from "#veryfront/compat/path";
+import { exists } from "#veryfront/platform/compat/fs.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -38,6 +40,14 @@ const PROJECT_ID = "project-a";
 const ROUTE_URL = "http://localhost/api/answer";
 /** The deadline for a response head in these tests. */
 const HEAD_DEADLINE_MS = 5_000;
+const POLICY_CONTEXT_MODULE_URL =
+  new URL("../../../src/integrations/source-policy-context.ts", import.meta.url).href;
+const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+/** A route that imports framework source must be able to read it. */
+const FRAMEWORK_READ_ROOT_CANDIDATES = ["src", "extensions", "node_modules", "npm/node_modules"]
+  .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
+const APP_ROUTE_FILE = "app/api/answer/route.ts";
+const PAGES_ROUTE_FILE = "pages/api/answer.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -48,6 +58,35 @@ const answers: string[] = [];
 /** How many project workers the pool has started. */
 let workersStarted = 0;
 let pool: WorkerPool | undefined;
+let frameworkReadRoots: string[] = [];
+
+/** Serve the tests' routes from a new pool with these limits. */
+function usePool(config: ConstructorParameters<typeof WorkerPool>[0] = {}): void {
+  pool = new WorkerPool({ requestTimeoutMs: HEAD_DEADLINE_MS, ...config }, {
+    createWorker: (options) => {
+      workersStarted++;
+      const read = Array.isArray(options.permissions.read) ? options.permissions.read : [];
+      return new RecordingWorker({
+        ...options,
+        permissions: { ...options.permissions, read: [...read, ...frameworkReadRoots] },
+      });
+    },
+  });
+  __setWorkerPoolForTests(pool);
+}
+
+function activeRequests(): number {
+  return Object.values(pool!.getStats().workers).reduce((sum, w) => sum + w.activeRequests, 0);
+}
+
+/** Wait, for at most `ms`, until the pool runs no request. Returns whether it got there. */
+async function requestsEnded(ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (activeRequests() !== 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return activeRequests() === 0;
+}
 
 class RecordingWorker extends ProjectWorker {
   override async execute(
@@ -95,9 +134,63 @@ async function prepareSource(source: string): Promise<{ source: string; sha256: 
   return { source, sha256 };
 }
 
-async function getRoute(workerSource: string, signal?: AbortSignal): Promise<Response> {
+/**
+ * A route whose body reports, in each event, whether the source integration
+ * policy of its request is active where the event is produced. The first
+ * event is produced at once; the later ones after the handler has returned.
+ */
+function policyRouteSource(): string {
+  return [
+    `import { getActiveSourceIntegrationPolicy } from ${
+      JSON.stringify(POLICY_CONTEXT_MODULE_URL)
+    };`,
+    `export function GET() {`,
+    `  let sent = 0;`,
+    `  const body = new ReadableStream({`,
+    `    async pull(controller) {`,
+    `      if (sent > 0) await new Promise((resolve) => setTimeout(resolve, 50));`,
+    `      if (sent === 6) return controller.close();`,
+    `      const policy = getActiveSourceIntegrationPolicy() ?? null;`,
+    `      controller.enqueue(new TextEncoder().encode(JSON.stringify(policy) + "\\n"));`,
+    `      sent++;`,
+    `    },`,
+    `  });`,
+    `  return new Response(body, { headers: { "content-type": "application/x-ndjson" } });`,
+    `}`,
+  ].join("\n");
+}
+
+/**
+ * A route with an endless body whose own cancel work takes `cancelMs`, or
+ * never finishes when that is null.
+ */
+function slowCancelRouteSource(cancelMs: number | null): string {
+  return [
+    `export function GET() {`,
+    `  const body = new ReadableStream({`,
+    `    async pull(controller) {`,
+    `      await new Promise((resolve) => setTimeout(resolve, 20));`,
+    `      controller.enqueue(new TextEncoder().encode("data: tick\\n\\n"));`,
+    `    },`,
+    `    cancel() {`,
+    `      const cancelMs = ${JSON.stringify(cancelMs)};`,
+    `      return new Promise((resolve) => {`,
+    `        if (cancelMs !== null) setTimeout(resolve, cancelMs);`,
+    `      });`,
+    `    },`,
+    `  });`,
+    `  return new Response(body, { headers: { "content-type": "text/event-stream" } });`,
+    `}`,
+  ].join("\n");
+}
+
+async function getRoute(
+  workerSource: string,
+  signal?: AbortSignal,
+  routeFile = APP_ROUTE_FILE,
+): Promise<Response> {
   const adapter = createMockAdapter();
-  adapter.fs.files.set(`${PROJECT_DIR}/app/api/answer/route.ts`, "export const GET = 1;");
+  adapter.fs.files.set(`${PROJECT_DIR}/${routeFile}`, "export const GET = 1;");
   const prepared = await prepareSource(workerSource);
   __injectDepsForTests({
     loadHandlerModule: () => Promise.reject(new Error("the route must run in a project worker")),
@@ -151,13 +244,9 @@ describe("streamed responses of API routes in project workers", () => {
     setEnv("WORKER_ISOLATION_ENABLED", "1");
     setEnv("WORKER_ISOLATION_API", "1");
     await __resetPoolForTests();
-    pool = new WorkerPool({ requestTimeoutMs: HEAD_DEADLINE_MS }, {
-      createWorker: (options) => {
-        workersStarted++;
-        return new RecordingWorker(options);
-      },
-    });
-    __setWorkerPoolForTests(pool);
+    const present = await Promise.all(FRAMEWORK_READ_ROOT_CANDIDATES.map((root) => exists(root)));
+    frameworkReadRoots = FRAMEWORK_READ_ROOT_CANDIDATES.filter((_, index) => present[index]);
+    usePool();
   });
 
   afterEach(async () => {
@@ -247,14 +336,64 @@ describe("streamed responses of API routes in project workers", () => {
     assert(failure !== undefined, "the client's body must fail");
     assertEquals(String(failure).includes("no chunk arrived"), false, String(failure));
 
-    const activeRequests = () =>
-      Object.values(pool!.getStats().workers).reduce((sum, w) => sum + w.activeRequests, 0);
-    const deadline = Date.now() + 4_000;
-    while (activeRequests() !== 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    assertEquals(activeRequests(), 0, "the worker must stop the request before the grace ends");
+    assert(await requestsEnded(4_000), "the worker must stop the request before the grace ends");
     assertEquals(workersStarted, 1, "the worker is kept");
+  });
+
+  for (const routeFile of [APP_ROUTE_FILE, PAGES_ROUTE_FILE]) {
+    it(`keeps the request's source integration policy while ${routeFile} streams`, async () => {
+      const response = await getRoute(policyRouteSource(), undefined, routeFile);
+      // A client that is slow to read lets the route's stream fill up and
+      // stop, so its later events are produced only when the worker reads on.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const body = await response.text();
+      assertEquals(response.status, 200, body);
+      assertEquals(answers, ["route-stream"]);
+
+      const policies = body.trim().split("\n").map((line) => JSON.parse(line));
+      assertEquals(policies.length, 6, body);
+      assert(policies[0] !== null, "the policy is active while the handler runs");
+      for (const policy of policies) {
+        assertEquals(policy, policies[0], `the policy stays active for the whole body: ${body}`);
+      }
+    });
+  }
+
+  it("ends a cancelled request only when its body's own cancel work has finished", async () => {
+    const cancelMs = 400;
+    const client = new AbortController();
+    const response = await getRoute(slowCancelRouteSource(cancelMs), client.signal);
+    const reader = response.body!.getReader();
+    assertEquals((await readChunk(reader)).done, false);
+
+    const cancelledAt = Date.now();
+    client.abort();
+    await readChunk(reader).catch(() => {});
+    assert(await requestsEnded(4_000), "the worker must stop the request before the grace ends");
+    const took = Date.now() - cancelledAt;
+    // Some slack for a timer that fires a little early.
+    assert(took >= cancelMs - 50, `the request ended ${took}ms after its cancel, before its body`);
+    assertEquals(workersStarted, 1, "the worker is kept");
+  });
+
+  it("replaces a worker whose cancelled body never finishes its cancel work", async () => {
+    await __resetPoolForTests();
+    usePool({ streamCancelGraceMs: 300 });
+    const client = new AbortController();
+    const response = await getRoute(slowCancelRouteSource(null), client.signal);
+    const reader = response.body!.getReader();
+    assertEquals((await readChunk(reader)).done, false);
+
+    const cancelledAt = Date.now();
+    client.abort();
+    await readChunk(reader).catch(() => {});
+    assert(await requestsEnded(4_000), "the grace must end the request");
+    const took = Date.now() - cancelledAt;
+    assert(took >= 250, `the request ended ${took}ms after its cancel, before the grace`);
+
+    const next = await getRoute(`export const GET = () => new Response("still serving");`);
+    assertEquals(await next.text(), "still serving");
+    assertEquals(workersStarted, 2, "the worker was replaced");
   });
 
   it("fails the client's body when the route's stream fails part way", async () => {

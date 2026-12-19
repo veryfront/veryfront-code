@@ -3853,6 +3853,8 @@ interface RouteRequestState {
   headSent: boolean;
   /** Reader of the response body being streamed. */
   reader: ReadableStreamDefaultReader<Uint8Array> | null;
+  /** Settles when the body's own cancel work has finished. Never rejects. */
+  cancellation: Promise<void> | null;
   /** Sequence of the next frame, and of the end that follows the last one. */
   sequence: number;
   /** Latest sequence the host has granted, or -1 before the first credit. */
@@ -3869,6 +3871,7 @@ function openRouteRequest(id: string): RouteRequestState {
     cancelled: false,
     headSent: false,
     reader: null,
+    cancellation: null,
     sequence: 0,
     credit: -1,
     wake: null,
@@ -3884,10 +3887,10 @@ function wakeRouteStream(state: RouteRequestState): void {
 }
 
 function cancelRouteBody(state: RouteRequestState): void {
-  if (!state.reader) return;
+  if (!state.reader || state.cancellation) return;
   // Cancelling a body that already ended or failed rejects; nothing is left to stop.
   const cancellation = apply(readableStreamReaderCancel, state.reader, ["Request cancelled"]);
-  apply(promiseThen, cancellation, [undefined, () => {}]);
+  state.cancellation = apply(promiseThen, cancellation, [() => {}, () => {}]) as Promise<void>;
 }
 
 /**
@@ -3993,6 +3996,9 @@ async function sendRouteResponseStream(
   } finally {
     if (!completed) cancelRouteBody(state);
     state.reader = null;
+    // The body's own cancel work belongs to the request: the request ends,
+    // and the host's grace period stops, only when that work has finished.
+    if (state.cancellation) await state.cancellation;
     try {
       apply(readableStreamReaderReleaseLock, reader, []);
     } catch {
@@ -4087,8 +4093,14 @@ async function processWorkerRequest(
         : handlePagesRoute(request as ExecutePagesRouteRequest, signal));
       // The body is read where the route ran, so its stream keeps the
       // request's trace and host services.
+      // A body that does integration work as it is pulled stays under the
+      // route's own source integration policy.
       if (routed.kind === "stream") {
-        await sendRouteResponseStream(request.id, running, routed.streamed);
+        await runWithWorkerSourceIntegrationPolicy(
+          request.sourceIntegrationPolicy,
+          () =>
+            sendRouteResponseStream(request.id, running, routed.streamed),
+        );
       }
       return routed;
     };
