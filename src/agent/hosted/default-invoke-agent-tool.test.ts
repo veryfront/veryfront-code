@@ -1843,6 +1843,44 @@ it("child denials and selectors treat both names of a renamed platform tool as o
   );
 });
 
+it("child denials and selectors cover a renamed platform tool bound under its previous name", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  for (const denied of ["get_sandbox_file", "veryfront__get_sandbox_file"]) {
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: { veryfront__read_sandbox_file: platform, veryfront__get_file: platform },
+    }, [denied]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file"]);
+  }
+
+  const input = {
+    description: "read a file",
+    prompt: "Read the file.",
+    context: {},
+    agent_id: "reader",
+    tools: ["veryfront__read_sandbox_file", "veryfront__get_file"],
+  };
+  for (const selector of ["get_sandbox_file", "veryfront__get_sandbox_file"]) {
+    assertEquals(
+      defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+        system: "Read files.",
+        toolNames: [selector],
+        mcpServers: [],
+      }).tools,
+      ["veryfront__read_sandbox_file"],
+    );
+  }
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      deniedToolNames: ["veryfront__get_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_file"],
+  );
+});
+
 it("child denials of a renamed platform tool leave a project tool with the other name alone", () => {
   const platform = markTrustedHostToolProvenance({ description: "Platform" });
   const project = { description: "Project" };

@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { HostToolDefinition, RemoteToolSource, ToolDefinition } from "#veryfront/tool";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { defineSchema } from "#veryfront/schemas";
+import { createLivePlatformMcpSource } from "#veryfront/agent/platform-mcp-tool-source.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   prepareFacadedHostedChatRuntimeToolAssembly,
@@ -18,9 +19,11 @@ import { createHostedProjectRemoteToolSources } from "./project-remote-tool-sour
 const PREVIOUS = "read_sandbox_file";
 const CURRENT = "get_sandbox_file";
 const OTHER = "get_file";
-const LISTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["only the current name", [CURRENT, OTHER]],
-  ["both names", [PREVIOUS, CURRENT, OTHER]],
+/** What the API lists, and the name the pair is served under for that listing. */
+const LISTINGS: ReadonlyArray<readonly [string, readonly string[], string]> = [
+  ["only the current name", [CURRENT, OTHER], CURRENT],
+  ["both names", [PREVIOUS, CURRENT, OTHER], CURRENT],
+  ["only the previous name", [PREVIOUS, OTHER], PREVIOUS],
 ];
 
 function definition(name: string): ToolDefinition {
@@ -72,62 +75,96 @@ function assemble(
 }
 
 describe("renamed platform tools in hosted tool assembly", () => {
-  for (const [label, listed] of LISTINGS) {
-    it(`admits only the current tool for an allowed previous name when the API lists ${label}`, async () => {
-      const calls: string[] = [];
-      const assembly = await assemble(
-        listed,
-        { allowedToolNames: [`veryfront__${PREVIOUS}`] },
-        calls,
-      );
-      assertEquals(assembly.availableToolNames, [`veryfront__${CURRENT}`]);
-      assertEquals(assembly.compatibleRemoteToolNames, [`veryfront__${CURRENT}`]);
-      // The model calls the tool it is shown, and a call under the stored name still works.
-      for (const called of [`veryfront__${CURRENT}`, `veryfront__${PREVIOUS}`]) {
-        assertEquals(await assembly.remoteToolSources[0]!.executeTool(called, {}), {
-          ran: CURRENT,
-        });
-      }
-      assertEquals(calls.filter((name) => name !== "get_tool_access_profile"), [
-        CURRENT,
-        CURRENT,
-      ]);
-      await assertRejects(
-        async () => await assembly.remoteToolSources[0]!.executeTool(`veryfront__${OTHER}`, {}),
-      );
-    });
-
-    it(`denies the current tool for a denied previous name when the API lists ${label}`, async () => {
-      for (const denied of [PREVIOUS, `veryfront__${PREVIOUS}`]) {
-        const assembly = await assemble(listed, { deniedToolNames: [denied] });
-        assertEquals(assembly.remoteToolNames, [`veryfront__${OTHER}`]);
-        await assertRejects(
-          async () => await assembly.remoteToolSources[0]!.executeTool(`veryfront__${CURRENT}`, {}),
+  for (const [label, listed, served] of LISTINGS) {
+    for (const stored of [PREVIOUS, CURRENT]) {
+      it(`admits only the listed tool for an allowed ${stored} when the API lists ${label}`, async () => {
+        const calls: string[] = [];
+        const assembly = await assemble(
+          listed,
+          { allowedToolNames: [`veryfront__${stored}`] },
+          calls,
         );
-      }
-      const byPolicy = await assemble(listed, {
-        mcpServers: [{ kind: "veryfront-api", toolPolicy: { deny: [PREVIOUS] } }],
+        assertEquals(assembly.availableToolNames, [`veryfront__${served}`]);
+        assertEquals(assembly.compatibleRemoteToolNames, [`veryfront__${served}`]);
+        // The model calls the tool it is shown, and a call under the previous name still works.
+        for (const called of [`veryfront__${served}`, `veryfront__${PREVIOUS}`]) {
+          assertEquals(await assembly.remoteToolSources[0]!.executeTool(called, {}), {
+            ran: served,
+          });
+        }
+        assertEquals(calls.filter((name) => name !== "get_tool_access_profile"), [
+          served,
+          served,
+        ]);
+        await assertRejects(
+          async () => await assembly.remoteToolSources[0]!.executeTool(`veryfront__${OTHER}`, {}),
+        );
       });
-      assertEquals(byPolicy.remoteToolNames, [`veryfront__${OTHER}`]);
-    });
 
-    it(`accepts startup tools stored under the previous name when the API lists ${label}`, async () => {
-      const required = await assemble(listed, {
-        toolLoading: "deferred",
-        bootstrapTools: [`veryfront__${PREVIOUS}`],
+      it(`denies the listed tool for a denied ${stored} when the API lists ${label}`, async () => {
+        for (const denied of [stored, `veryfront__${stored}`]) {
+          const assembly = await assemble(listed, { deniedToolNames: [denied] });
+          assertEquals(assembly.remoteToolNames, [`veryfront__${OTHER}`]);
+          await assertRejects(
+            async () =>
+              await assembly.remoteToolSources[0]!.executeTool(`veryfront__${served}`, {}),
+          );
+        }
+        const byPolicy = await assemble(listed, {
+          mcpServers: [{ kind: "veryfront-api", toolPolicy: { deny: [stored] } }],
+        });
+        assertEquals(byPolicy.remoteToolNames, [`veryfront__${OTHER}`]);
+        // A denial of either name wins over an allow of the other.
+        const allowedAndDenied = await assemble(listed, {
+          allowedToolNames: [`veryfront__${stored === PREVIOUS ? CURRENT : PREVIOUS}`],
+          deniedToolNames: [`veryfront__${stored}`],
+        });
+        assertEquals(allowedAndDenied.remoteToolNames, []);
       });
-      assertEquals(required.modelVisibleToolNames, [
-        `veryfront__${CURRENT}`,
-        "veryfront__tool_search",
-      ]);
-      const optional = await assemble(listed, {
-        toolLoading: "deferred",
-        optionalBootstrapTools: [`veryfront__${PREVIOUS}`, "veryfront__read_missing"],
+
+      it(`accepts startup tools stored as ${stored} when the API lists ${label}`, async () => {
+        const required = await assemble(listed, {
+          toolLoading: "deferred",
+          bootstrapTools: [`veryfront__${stored}`],
+        });
+        assertEquals(required.modelVisibleToolNames, [
+          `veryfront__${served}`,
+          "veryfront__tool_search",
+        ]);
+        const optional = await assemble(listed, {
+          toolLoading: "deferred",
+          optionalBootstrapTools: [`veryfront__${stored}`, "veryfront__read_missing"],
+        });
+        assertEquals(optional.modelVisibleToolNames, [
+          `veryfront__${served}`,
+          "veryfront__tool_search",
+        ]);
       });
-      assertEquals(optional.modelVisibleToolNames, [
-        `veryfront__${CURRENT}`,
-        "veryfront__tool_search",
-      ]);
+    }
+
+    it(`returns selectors the listed catalog covers when the API lists ${label}`, async () => {
+      for (const stored of [PREVIOUS, CURRENT]) {
+        const assembly = await prepareFacadedHostedChatRuntimeToolAssembly(
+          {
+            sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+            taskContext: { projectId: "project-1", model: "mistral/mistral-small-2503" },
+            instructions: "Read files.",
+            localTools: {},
+            signal: new AbortController().signal,
+            allowedToolNames: [`veryfront__${stored}`, PREVIOUS, CURRENT],
+            remoteToolSources: [
+              markTrustedPlatformSource(createLivePlatformMcpSource(platformApi(listed))),
+            ],
+          } as Parameters<typeof prepareFacadedHostedChatRuntimeToolAssembly>[0],
+        );
+        // Bare selectors stay exactly as written.
+        assertEquals([...assembly.normalizedAllowedToolNames!].sort(), [
+          CURRENT,
+          PREVIOUS,
+          `veryfront__${served}`,
+        ]);
+        assertEquals(assembly.authorizedToolNames, [`veryfront__${served}`]);
+      }
     });
   }
 
@@ -179,6 +216,25 @@ describe("renamed platform tools in hosted tool assembly", () => {
     });
   }
 
+  for (const allowed of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+    it(`keeps the tool an API lists only under the previous name when ${allowed} is allowed`, async () => {
+      const calls: string[] = [];
+      const viaFactory = await assemble([PREVIOUS, OTHER], { allowedToolNames: [allowed] }, calls);
+      assertEquals(viaFactory.availableToolNames, [`veryfront__${PREVIOUS}`]);
+      const viaSources = await assemble([], {
+        allowedToolNames: [allowed],
+        createRemoteToolSource: undefined,
+        mcpServers: undefined,
+        remoteToolSources: [
+          markTrustedPlatformSource(
+            platformApi([`veryfront__${PREVIOUS}`, `veryfront__${OTHER}`], calls),
+          ),
+        ],
+      } as Partial<AssemblyInput>);
+      assertEquals(viaSources.availableToolNames, [`veryfront__${PREVIOUS}`]);
+    });
+  }
+
   it("keeps the configuration error for a startup tool no catalog lists", async () => {
     await assertRejects(
       () =>
@@ -191,20 +247,26 @@ describe("renamed platform tools in hosted tool assembly", () => {
     );
   });
 
-  it("admits the current tool through directly created hosted sources", async () => {
-    const calls: string[] = [];
-    const [source] = createHostedProjectRemoteToolSources({
-      authToken: "token",
-      apiMcpUrl: "https://api.example.com/mcp",
-      mcpServers: [{ kind: "veryfront-api" }],
-      getProjectId: () => "project-1",
-      allowedToolNames: new Set([`veryfront__${PREVIOUS}`]),
-      createRemoteToolSource: () => platformApi([CURRENT, OTHER], calls),
+  for (const [label, listed, served] of LISTINGS) {
+    it(`admits the listed tool through directly created hosted sources when the API lists ${label}`, async () => {
+      for (const allowed of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+        const calls: string[] = [];
+        const [source] = createHostedProjectRemoteToolSources({
+          authToken: "token",
+          apiMcpUrl: "https://api.example.com/mcp",
+          mcpServers: [{ kind: "veryfront-api" }],
+          getProjectId: () => "project-1",
+          allowedToolNames: new Set([allowed]),
+          createRemoteToolSource: () => platformApi(listed, calls),
+        });
+        assertEquals((await source!.listTools()).map(({ name }) => name), [
+          `veryfront__${served}`,
+        ]);
+        assertEquals(await source!.executeTool(`veryfront__${PREVIOUS}`, {}), { ran: served });
+        await assertRejects(async () => await source!.executeTool(`veryfront__${OTHER}`, {}));
+      }
     });
-    assertEquals((await source!.listTools()).map(({ name }) => name), [`veryfront__${CURRENT}`]);
-    assertEquals(await source!.executeTool(`veryfront__${PREVIOUS}`, {}), { ran: CURRENT });
-    await assertRejects(async () => await source!.executeTool(`veryfront__${OTHER}`, {}));
-  });
+  }
 });
 
 describe("renamed platform tools in child tool selection", () => {
@@ -217,38 +279,47 @@ describe("renamed platform tools in child tool selection", () => {
     };
     return trusted ? markTrustedHostToolProvenance(tool) : tool;
   }
-  const forkTools = {
-    [`veryfront__${CURRENT}`]: hostTool(`veryfront__${CURRENT}`, true),
-    [`veryfront__${OTHER}`]: hostTool(`veryfront__${OTHER}`, true),
-  };
-  const selection = { provider: "openai", forkModel: "gpt-4.1", forkTools };
+  // The platform tool is bound under whichever name the API lists.
+  const bindings = (served: string) => ({
+    provider: "openai",
+    forkModel: "gpt-4.1",
+    forkTools: {
+      [`veryfront__${served}`]: hostTool(`veryfront__${served}`, true),
+      [`veryfront__${OTHER}`]: hostTool(`veryfront__${OTHER}`, true),
+    },
+  });
+  const selection = bindings(CURRENT);
 
-  for (const requested of [PREVIOUS, `veryfront__${PREVIOUS}`]) {
-    it(`selects the current tool for a requested ${requested}`, () => {
-      const selected = selectHostedChildForkRuntimeTools({
-        ...selection,
-        requestedTools: [requested],
+  for (const served of [CURRENT, PREVIOUS]) {
+    for (
+      const requested of [PREVIOUS, `veryfront__${PREVIOUS}`, CURRENT, `veryfront__${CURRENT}`]
+    ) {
+      it(`selects the tool bound as ${served} for a requested ${requested}`, () => {
+        const selected = selectHostedChildForkRuntimeTools({
+          ...bindings(served),
+          requestedTools: [requested],
+        });
+        assertEquals(selected.ok && Object.keys(selected.forkTools), [`veryfront__${served}`]);
       });
-      assertEquals(selected.ok && Object.keys(selected.forkTools), [`veryfront__${CURRENT}`]);
+    }
+
+    it(`intersects a parent request and a child selector that use different names when the tool is bound as ${served}`, () => {
+      for (
+        const [requested, allowed] of [
+          [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`],
+          [`veryfront__${CURRENT}`, `veryfront__${PREVIOUS}`],
+        ]
+      ) {
+        const selected = selectDefaultHostedChildForkRuntimeTools({
+          ...bindings(served),
+          effectivePrompt: "Read the file.",
+          requestedTools: [requested!],
+          allowedTools: [allowed!],
+        });
+        assertEquals(selected.ok && Object.keys(selected.forkTools), [`veryfront__${served}`]);
+      }
     });
   }
-
-  it("intersects a parent request and a child selector that use different names", () => {
-    for (
-      const [requested, allowed] of [
-        [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`],
-        [`veryfront__${CURRENT}`, `veryfront__${PREVIOUS}`],
-      ]
-    ) {
-      const selected = selectDefaultHostedChildForkRuntimeTools({
-        ...selection,
-        effectivePrompt: "Read the file.",
-        requestedTools: [requested!],
-        allowedTools: [allowed!],
-      });
-      assertEquals(selected.ok && Object.keys(selected.forkTools), [`veryfront__${CURRENT}`]);
-    }
-  });
 
   it("does not admit a project tool named like the other name of an allowed tool", () => {
     for (const [allowed, served] of [[PREVIOUS, CURRENT], [CURRENT, PREVIOUS]]) {

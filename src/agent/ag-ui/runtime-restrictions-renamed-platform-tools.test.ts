@@ -16,9 +16,11 @@ import { applyAgUiRuntimeRestrictions } from "./runtime-restrictions.ts";
 const PREVIOUS = "veryfront__read_sandbox_file";
 const CURRENT = "veryfront__get_sandbox_file";
 const OTHER = "veryfront__get_file";
-const LISTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["only the current name", ["get_sandbox_file", "get_file"]],
-  ["both names", ["read_sandbox_file", "get_sandbox_file", "get_file"]],
+/** What the API lists, and the name the pair is served under for that listing. */
+const LISTINGS: ReadonlyArray<readonly [string, readonly string[], string]> = [
+  ["only the current name", ["get_sandbox_file", "get_file"], CURRENT],
+  ["both names", ["read_sandbox_file", "get_sandbox_file", "get_file"], CURRENT],
+  ["only the previous name", ["read_sandbox_file", "get_file"], PREVIOUS],
 ];
 
 function definition(name: string): ToolDefinition {
@@ -68,12 +70,13 @@ async function visiblePlatformTools(
 describe("renamed platform tools under an allowed tools restriction", () => {
   beforeEach(() => toolRegistry.clear());
 
-  for (const [label, listed] of LISTINGS) {
+  for (const [label, listed, served] of LISTINGS) {
     for (
       const [stored, allowed] of [
         [PREVIOUS, PREVIOUS],
         [PREVIOUS, CURRENT],
         [CURRENT, PREVIOUS],
+        [CURRENT, CURRENT],
       ]
     ) {
       it(`keeps a stored ${stored} entry for an allowed ${allowed} when the API lists ${label}`, async () => {
@@ -82,7 +85,7 @@ describe("renamed platform tools under an allowed tools restriction", () => {
           { allowedTools: [allowed!] },
         );
         assertEquals(restricted.tools, { [stored!]: true });
-        assertEquals(await visiblePlatformTools(restricted, listed), [CURRENT]);
+        assertEquals(await visiblePlatformTools(restricted, listed), [served]);
       });
     }
 
@@ -94,7 +97,15 @@ describe("renamed platform tools under an allowed tools restriction", () => {
         }),
         { allowedTools: [CURRENT] },
       );
-      assertEquals(await visiblePlatformTools(allowedByServer, listed), [CURRENT]);
+      assertEquals(await visiblePlatformTools(allowedByServer, listed), [served]);
+      const allowedByCurrent = applyAgUiRuntimeRestrictions(
+        config({
+          tools: { [PREVIOUS]: true, [OTHER]: true },
+          mcpServers: [{ kind: "veryfront-api", toolPolicy: { allow: [CURRENT, OTHER] } }],
+        }),
+        { allowedTools: [PREVIOUS] },
+      );
+      assertEquals(await visiblePlatformTools(allowedByCurrent, listed), [served]);
       const deniedByServer = applyAgUiRuntimeRestrictions(
         config({
           tools: { [CURRENT]: true, [OTHER]: true },
@@ -142,6 +153,17 @@ describe("renamed platform tools under an allowed tools restriction", () => {
         const restricted = applyAgUiRuntimeRestrictions(
           config({ tools: { [PREVIOUS]: true, [off]: false, [OTHER]: true } }),
           { allowedTools: [PREVIOUS] },
+        );
+        assertEquals(restricted.tools, {});
+        assertEquals(await visiblePlatformTools(restricted, listed), []);
+      });
+    }
+
+    for (const off of [PREVIOUS, "get_sandbox_file", "read_sandbox_file"]) {
+      it(`does not enable a current name switched off as ${off} when the API lists ${label}`, async () => {
+        const restricted = applyAgUiRuntimeRestrictions(
+          config({ tools: { [CURRENT]: true, [off]: false, [OTHER]: true } }),
+          { allowedTools: [CURRENT] },
         );
         assertEquals(restricted.tools, {});
         assertEquals(await visiblePlatformTools(restricted, listed), []);

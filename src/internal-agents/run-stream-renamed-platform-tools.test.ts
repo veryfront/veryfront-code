@@ -85,31 +85,48 @@ describe("renamed platform tools in run tool assembly", () => {
       );
     });
 
-    it(`does not admit a project tool named ${listed} for an allowlisted ${stored}`, async () => {
-      for (const allowed of [stored!, `veryfront__${stored}`]) {
-        const agent = agentWith({
-          tools: { [listed!]: projectTool(listed!) },
-          __vfAllowedRemoteTools: [`veryfront__${CURRENT}`],
-        });
-        // The reserved spelling still admits the platform tool it names, and
-        // neither spelling admits the project tool.
-        assertEquals(await assembleWithAllowlist(agent, [allowed]), {
-          merged: [],
-          remote: allowed === stored ? [] : [`veryfront__${CURRENT}`],
-        });
-      }
-    });
+    // The platform tool is served under whichever name the API lists.
+    for (const served of [`veryfront__${CURRENT}`, `veryfront__${PREVIOUS}`]) {
+      it(`does not admit a project tool named ${listed} for an allowlisted ${stored} when ${served} is served`, async () => {
+        for (const allowed of [stored!, `veryfront__${stored}`]) {
+          const agent = agentWith({
+            tools: { [listed!]: projectTool(listed!) },
+            __vfAllowedRemoteTools: [served],
+          });
+          // The reserved spelling still admits the platform tool it names, and
+          // neither spelling admits the project tool.
+          assertEquals(await assembleWithAllowlist(agent, [allowed]), {
+            merged: [],
+            remote: allowed === stored ? [] : [served],
+          });
+        }
+      });
 
-    it(`admits the platform tool for an allowlisted ${stored} and a stored ${listed}`, async () => {
-      const agent = agentWith({
-        tools: { [listed!]: true },
-        __vfAllowedRemoteTools: [`veryfront__${CURRENT}`],
+      it(`admits the platform tool for an allowlisted ${stored} and a stored ${listed} when ${served} is served`, async () => {
+        const agent = agentWith({
+          tools: { [listed!]: true },
+          __vfAllowedRemoteTools: [served],
+        });
+        assertEquals(await assembleWithAllowlist(agent, [stored!]), {
+          merged: [served],
+          remote: [served],
+        });
       });
-      assertEquals(await assembleWithAllowlist(agent, [stored!]), {
-        merged: [`veryfront__${CURRENT}`],
-        remote: [`veryfront__${CURRENT}`],
+
+      it(`admits nothing for an allowlisted ${stored} when ${served} is served and ${listed} is switched off`, async () => {
+        for (const off of [listed!, `veryfront__${listed}`]) {
+          const agent = agentWith({
+            tools: { [`veryfront__${stored}`]: true, [off]: false },
+            __vfAllowedRemoteTools: [served],
+          });
+          assertEquals(
+            (await assembleWithAllowlist(agent, [`veryfront__${stored}`])).merged,
+            [],
+            off,
+          );
+        }
       });
-    });
+    }
 
     it(`denies the platform tool but not a caller tool named ${listed} for a false ${stored}`, () => {
       for (const denied of [stored!, `veryfront__${stored}`]) {

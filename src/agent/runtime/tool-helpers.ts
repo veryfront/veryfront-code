@@ -1105,20 +1105,26 @@ export async function getAvailableTools(
   // A reference stored under either name of a renamed platform tool selects the
   // remote tool listed under the other name. A tool that exists under the stored
   // name, local or remote, always wins.
+  // An entry that switches a renamed platform tool off under either name, in
+  // either spelling, applies to the tool under both names.
+  const isSwitchedOffRenamedTool = (name: string): boolean =>
+    isRenamedPlatformToolSwitchedOff(
+      name,
+      (candidate) => typeof toolsConfig === "object" && toolsConfig[candidate] === false,
+    );
   const resolveConfiguredReferenceName = (name: string): string => {
     const renamed = renamedPlatformToolNameCounterpart(name);
     return renamed === undefined || strictConfiguredToolsOnly || remoteToolNames.has(name) ||
-        !trustedPlatformRemoteToolNames.has(renamed) ||
-        // An entry that switches the tool off under either name, in either
-        // spelling, still applies.
-        isRenamedPlatformToolSwitchedOff(
-          name,
-          (candidate) => typeof toolsConfig === "object" && toolsConfig[candidate] === false,
-        ) ||
+        !trustedPlatformRemoteToolNames.has(renamed) || isSwitchedOffRenamedTool(name) ||
         resolveVisibleRegistryTool(name, options?.callerAgentId)
       ? name
       : renamed;
   };
+  // A reference to a platform tool that the configuration switches off under
+  // the other name of its pair selects nothing.
+  const isSwitchedOffPlatformReference = (name: string): boolean =>
+    !strictConfiguredToolsOnly && trustedPlatformRemoteToolNames.has(name) &&
+    isSwitchedOffRenamedTool(name) && !resolveVisibleRegistryTool(name, options?.callerAgentId);
   // Returns true when the reference falls through to the unconnected
   // integration catalog lookup, the only awaited step of entry processing.
   const addConfiguredRegistryReference = (name: string): boolean => {
@@ -1213,7 +1219,7 @@ export async function getAvailableTools(
     }
 
     if (entry === true) {
-      return addConfiguredRegistryReference(name);
+      return !isSwitchedOffPlatformReference(name) && addConfiguredRegistryReference(name);
     }
 
     if (entry && typeof entry === "object") {

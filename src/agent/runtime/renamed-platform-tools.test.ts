@@ -174,6 +174,13 @@ describe("renamed platform tools in agent tool selection", () => {
       { includeIntegrationTools: false, remoteToolSources: [source] },
     );
     assertEquals(tools.filter(({ name }) => name.endsWith(CURRENT)), []);
+    for (const off of [PREVIOUS, `veryfront__${PREVIOUS}`]) {
+      const listedName = await getAvailableTools(
+        { [`veryfront__${CURRENT}`]: true, [off]: false },
+        { includeIntegrationTools: false, remoteToolSources: [source] },
+      );
+      assertEquals(listedName.filter(({ name }) => name.endsWith(CURRENT)), [], off);
+    }
   });
 
   for (
@@ -420,10 +427,116 @@ describe("renamed platform tools in startup tool selection", () => {
     assertEquals(names(prepared.tools), ["veryfront__tool_search"]);
   });
 
+  it("accepts startup tools stored under either name when only the previous name is listed", async () => {
+    const input = (config: Partial<AgentConfig>) => ({
+      ...stepInput(config),
+      getAvailableTools: () =>
+        Promise.resolve([definition(`veryfront__${PREVIOUS}`), definition(`veryfront__${OTHER}`)]),
+    });
+    for (const stored of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+      const required = await prepareAgentRuntimeStep(input({ bootstrapTools: [stored] }));
+      assertEquals(names(required.tools), [`veryfront__${PREVIOUS}`, "veryfront__tool_search"]);
+      const optional = await prepareAgentRuntimeStep(input({ optionalBootstrapTools: [stored] }));
+      assertEquals(names(optional.tools), [`veryfront__${PREVIOUS}`, "veryfront__tool_search"]);
+    }
+  });
+
   it("shows an optional bootstrap tool stored under the previous name", async () => {
     const prepared = await prepareAgentRuntimeStep(
       stepInput({ optionalBootstrapTools: [`veryfront__${PREVIOUS}`, "veryfront__read_missing"] }),
     );
     assertEquals(names(prepared.tools), [`veryfront__${CURRENT}`, "veryfront__tool_search"]);
   });
+});
+
+describe("renamed platform tools an API lists only under the previous name", () => {
+  const listed = [PREVIOUS, OTHER];
+  const served = `veryfront__${PREVIOUS}`;
+
+  for (const stored of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+    it(`selects the listed tool for a stored ${stored}`, async () => {
+      const calls: string[] = [];
+      const source = createLivePlatformMcpSource(platformApi(listed, calls));
+      const tools = { [stored]: true };
+      assertEquals(
+        names(
+          await getAvailableTools(tools, {
+            includeIntegrationTools: false,
+            remoteToolSources: [source],
+          }),
+        ),
+        [served],
+      );
+      assertEquals(
+        await executeConfiguredTool(served, {}, tools, undefined, undefined, [source]),
+        { ran: PREVIOUS },
+      );
+      assertEquals(calls, [PREVIOUS]);
+    });
+
+    it(`keeps a ceiling that names ${stored} to the listed tool`, async () => {
+      const source = createLivePlatformMcpSource(platformApi(listed));
+      const ceiling = [stored];
+      assertEquals(
+        names(
+          await getAvailableTools(true, {
+            includeIntegrationTools: false,
+            allowedRemoteToolNames: ceiling,
+            remoteToolSources: [source],
+          }),
+        ).filter((name) => name.startsWith("veryfront__")),
+        [served],
+      );
+      assertEquals(
+        await executeConfiguredTool(served, {}, true, undefined, ceiling, [source]),
+        { ran: PREVIOUS },
+      );
+      await assertRejects(
+        () => executeConfiguredTool(`veryfront__${OTHER}`, {}, true, undefined, ceiling, [source]),
+        Error,
+        `Tool "veryfront__${OTHER}" is not allowed for this run`,
+      );
+      const constrained = constrainRuntimeRemoteToolSources([source], ceiling)!;
+      assertEquals(names(await constrained[0]!.listTools()), [served]);
+      await assertRejects(
+        async () => await constrained[0]!.executeTool(`veryfront__${OTHER}`, {}),
+      );
+    });
+
+    it(`loads and restores the listed tool for ${stored}`, () => {
+      const authorized = [definition(served), definition(`veryfront__${OTHER}`)];
+      assertEquals(
+        [
+          ...restoreToolExposureState({ version: 2, loadedToolNames: [stored] }, authorized)
+            .loadedToolNames,
+        ],
+        [served],
+      );
+      const state = createToolExposureState();
+      const result = loadToolExposureNames({ names: [stored], authorized, state });
+      assertEquals(result.matches.map((match) => [match.name, match.status]), [[
+        served,
+        "loaded",
+      ]]);
+      assertEquals(result.notFound, []);
+    });
+
+    it(`does not select the listed tool when ${stored} is switched off`, async () => {
+      const source = createLivePlatformMcpSource(platformApi(listed));
+      const other = stored === served ? `veryfront__${CURRENT}` : served;
+      for (const off of [stored, stored.slice("veryfront__".length)]) {
+        const tools = { [other]: true, [off]: false };
+        assertEquals(
+          names(
+            await getAvailableTools(tools, {
+              includeIntegrationTools: false,
+              remoteToolSources: [source],
+            }),
+          ),
+          [],
+          off,
+        );
+      }
+    });
+  }
 });

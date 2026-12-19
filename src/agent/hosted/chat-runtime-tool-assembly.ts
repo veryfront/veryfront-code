@@ -414,6 +414,15 @@ export function augmentVeryfrontApiMcpServerPolicy(
   });
 }
 
+/**
+ * The denials a platform tool is held to as written. A denial of either name
+ * of a renamed platform tool reads as a denial of both names in the same
+ * spelling, so an allow entry for the other name does not lift it.
+ */
+function writtenPlatformDeniedToolNames(deniedToolNames: readonly string[]): ReadonlySet<string> {
+  return createPrivateSet(withRenamedPlatformToolNames(deniedToolNames));
+}
+
 function withoutDeniedHostTools(
   tools: HostToolSet,
   deniedToolNames: readonly string[] | undefined,
@@ -424,12 +433,13 @@ function withoutDeniedHostTools(
     return tools;
   }
   const denied = createPrivateSet(deniedToolNames);
+  const writtenDenied = writtenPlatformDeniedToolNames(deniedToolNames);
   const platformDenied = createPrivateSet(
     filterValues(
       withPlatformMcpPolicyAliases({
         deny: platformDeniedToolNameCandidates(deniedToolNames, projectToolNames),
       })?.deny ?? [],
-      (name) => denied.has(name) || !explicitAllowedToolNames?.has(name),
+      (name) => writtenDenied.has(name) || !explicitAllowedToolNames?.has(name),
     ),
   );
   return recordFromEntries(
@@ -460,7 +470,7 @@ function withoutDeniedRemoteTool(
     return source;
   }
   const exactDeny = mapValues(deniedToolNames, (name) => name);
-  const exactDenied = createPrivateSet(exactDeny);
+  const exactDenied = writtenPlatformDeniedToolNames(exactDeny);
   const platformDeny = filterValues(
     withPlatformMcpPolicyAliases({
       deny: platformDeniedToolNameCandidates(exactDeny, projectToolNames),
@@ -902,6 +912,33 @@ function currentHostedAllowedToolNames(
     current.add(isReservedPlatformToolName(name) ? currentPlatformToolName(name) : name);
   }
   return current;
+}
+
+/**
+ * The selectors as the trusted platform catalog serves them. A selector for
+ * the current name of a renamed platform tool becomes the previous name when
+ * the trusted platform catalog lists the tool only under that name. Every
+ * other selector is kept exactly as written.
+ */
+function catalogListedAllowedToolNames(
+  allowedToolNames: ReadonlySet<string> | null,
+  authorizedToolNames: readonly string[],
+  trustedPlatformRemoteToolNames: readonly string[],
+): ReadonlySet<string> | null {
+  if (allowedToolNames === null) return null;
+  const listed = createPrivateSet<string>();
+  for (const name of allowedToolNames) {
+    listed.add(
+      resolveRenamedPlatformToolName(
+        name,
+        (candidate) =>
+          candidate === name
+            ? includesValue(authorizedToolNames, candidate)
+            : includesValue(trustedPlatformRemoteToolNames, candidate),
+      ),
+    );
+  }
+  return listed;
 }
 
 /**
@@ -1439,7 +1476,11 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     : preparedInstructions;
 
   const result: FacadedHostedChatRuntimeToolAssemblyResult = {
-    normalizedAllowedToolNames,
+    normalizedAllowedToolNames: catalogListedAllowedToolNames(
+      normalizedAllowedToolNames,
+      authorizedToolNames,
+      trustedPlatformRemoteToolNames,
+    ),
     authorizedToolNames,
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
     runtimeTools: compatibleLocalRuntimeTools,

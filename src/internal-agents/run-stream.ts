@@ -805,6 +805,16 @@ export function buildMergedTools(
     }
   }
 
+  // A `false` entry for either name of a renamed platform tool also drops a
+  // selection of that platform tool stored under the other name or spelling.
+  for (const toolName of Object.keys(merged)) {
+    if (
+      merged[toolName] === true && isReservedPlatformToolName(toolName) &&
+      renamedPlatformToolNameCounterpart(toolName) !== undefined &&
+      isExplicitlyDeniedToolName(agent, explicitlyDeniedToolNames, toolName, availableLocalTools)
+    ) delete merged[toolName];
+  }
+
   const filtered = { ...merged, ...injectedTools };
   return Object.keys(filtered).length > 0 ? filtered : undefined;
 }

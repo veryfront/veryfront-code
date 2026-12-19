@@ -3808,9 +3808,10 @@ describe("executor runtime preparation with renamed platform tools", () => {
   afterEach(__resetVeryfrontCloudCatalogForTests);
   const previous = "veryfront__read_sandbox_file";
   const current = "veryfront__get_sandbox_file";
-  const listings: ReadonlyArray<readonly [string, readonly string[]]> = [
+  const listings: ReadonlyArray<readonly [string, readonly string[], string?]> = [
     ["only the current name", ["get_sandbox_file", "get_file"]],
     ["both names", ["read_sandbox_file", "get_sandbox_file", "get_file"]],
+    ["only the previous name", ["read_sandbox_file", "get_file"], previous],
   ];
   const selections: ReadonlyArray<{ authored: string; granted: string; requested?: string }> = [
     { authored: previous, granted: previous },
@@ -3820,7 +3821,7 @@ describe("executor runtime preparation with renamed platform tools", () => {
     { authored: previous, granted: previous, requested: current },
   ];
 
-  for (const [label, listed] of listings) {
+  for (const [label, listed, served = current] of listings) {
     for (const { authored, granted, requested } of selections) {
       it(
         `serves a tool authored as ${authored}, granted as ${granted}${
@@ -3866,8 +3867,8 @@ describe("executor runtime preparation with renamed platform tools", () => {
           } finally {
             await f.owner.close();
           }
-          assertEquals(visible[0], [current]);
-          assertEquals(executions, ["get_sandbox_file"]);
+          assertEquals(visible[0], [served]);
+          assertEquals(executions, [served.slice("veryfront__".length)]);
         },
       );
     }

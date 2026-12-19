@@ -22,9 +22,11 @@ type RuntimeConfig = AgentConfig & {
 const PREVIOUS = "read_sandbox_file";
 const CURRENT = "get_sandbox_file";
 const OTHER = "get_file";
-const LISTINGS: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["only the current name", [CURRENT, OTHER]],
-  ["both names", [PREVIOUS, CURRENT, OTHER]],
+/** What the API lists, and the name the pair is served under for that listing. */
+const LISTINGS: ReadonlyArray<readonly [string, readonly string[], string]> = [
+  ["only the current name", [CURRENT, OTHER], CURRENT],
+  ["both names", [PREVIOUS, CURRENT, OTHER], CURRENT],
+  ["only the previous name", [PREVIOUS, OTHER], PREVIOUS],
 ];
 
 const PLATFORM_NAMES = [PREVIOUS, CURRENT, OTHER].flatMap((
@@ -109,29 +111,31 @@ async function assemble(
 describe("renamed platform tools in request tool assembly", () => {
   beforeEach(() => toolRegistry.clear());
 
-  for (const [label, listed] of LISTINGS) {
-    for (const stored of [PREVIOUS, `veryfront__${PREVIOUS}`]) {
-      it(`selects the current tool for a stored ${stored} entry when the API lists ${label}`, async () => {
+  for (const [label, listed, served] of LISTINGS) {
+    for (
+      const stored of [PREVIOUS, `veryfront__${PREVIOUS}`, CURRENT, `veryfront__${CURRENT}`]
+    ) {
+      it(`selects the listed tool for a stored ${stored} entry when the API lists ${label}`, async () => {
         const run = await assemble({ tools: { [stored]: true } }, listed);
-        assertEquals(run.allowed, [`veryfront__${CURRENT}`]);
-        assertEquals(run.visible, [`veryfront__${CURRENT}`]);
+        assertEquals(run.allowed, [`veryfront__${served}`]);
+        assertEquals(run.visible, [`veryfront__${served}`]);
         assertEquals(
           await run.source!.executeTool(`veryfront__${PREVIOUS}`, {}, { projectId: "project-1" }),
-          { ran: CURRENT },
+          { ran: served },
         );
-        assertEquals(run.calls, [CURRENT]);
+        assertEquals(run.calls, [served]);
       });
 
-      it(`selects the current tool for a ${stored} server allow entry when the API lists ${label}`, async () => {
+      it(`selects the listed tool for a ${stored} server allow entry when the API lists ${label}`, async () => {
         const run = await assemble({
           tools: true,
           mcpServers: [{ kind: "veryfront-api", toolPolicy: { allow: [stored] } }],
         }, listed);
-        assertEquals(run.allowed, [`veryfront__${CURRENT}`]);
-        assertEquals(run.visible, [`veryfront__${CURRENT}`]);
+        assertEquals(run.allowed, [`veryfront__${served}`]);
+        assertEquals(run.visible, [`veryfront__${served}`]);
       });
 
-      it(`denies the current tool for a ${stored} denial when the API lists ${label}`, async () => {
+      it(`denies the listed tool for a ${stored} denial when the API lists ${label}`, async () => {
         const byPolicy = await assemble({
           tools: true,
           mcpServers: [{ kind: "veryfront-api", toolPolicy: { deny: [stored] } }],
@@ -149,7 +153,7 @@ describe("renamed platform tools in request tool assembly", () => {
 
     it(`lists the pair once for an agent that names neither when the API lists ${label}`, async () => {
       const run = await assemble({ tools: true, mcpServers: [{ kind: "veryfront-api" }] }, listed);
-      assertEquals(run.visible, [`veryfront__${OTHER}`, `veryfront__${CURRENT}`]);
+      assertEquals(run.visible, [`veryfront__${OTHER}`, `veryfront__${served}`]);
     });
   }
 
@@ -181,12 +185,14 @@ describe("renamed platform tools in request tool assembly", () => {
         [CURRENT, `veryfront__${PREVIOUS}`],
       ]
     ) {
-      const run = await assemble(
-        { tools: { [selected!]: true, [off!]: false, [OTHER]: true } },
-        [CURRENT, OTHER],
-      );
-      assertEquals(run.allowed, [`veryfront__${OTHER}`]);
-      assertEquals(run.visible, [`veryfront__${OTHER}`]);
+      for (const [label, listed] of LISTINGS) {
+        const run = await assemble(
+          { tools: { [selected!]: true, [off!]: false, [OTHER]: true } },
+          listed,
+        );
+        assertEquals(run.allowed, [`veryfront__${OTHER}`], label);
+        assertEquals(run.visible, [`veryfront__${OTHER}`], label);
+      }
     }
   });
 
