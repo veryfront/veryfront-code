@@ -29,6 +29,7 @@ const encodeBasic = globalThis.btoa.bind(globalThis);
 const apply = Reflect.apply;
 const bodyGetter = getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
 const okGetter = getOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
+const statusGetter = getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 
 const hostApplicationInferenceEncryptionKeyPair = generateApplicationInferenceEncryptionKeyPair();
 
@@ -41,7 +42,7 @@ async function discard(response: Response): Promise<void> {
   if (body) await cancelPrivateStream(body);
 }
 
-function encodePayload(fields: Record<string, string>): string {
+function encodePayload(fields: Record<string, string | boolean>): string {
   const payload = createObject(null);
   for (const key of keys(fields)) {
     defineProperty(payload, key, { value: fields[key], enumerable: true });
@@ -49,23 +50,28 @@ function encodePayload(fields: Record<string, string>): string {
   return stringifyJson(payload);
 }
 
-const admissionSchema = lazySchema(defineSchema((v) =>
-  v.object({
-    runId: v.string().uuid(),
-    expiresAt: v.string().datetime(),
-    encryptedInferenceToken: v.object({
+const admissionSchema = lazySchema(defineSchema((v) => {
+  const sealed = () =>
+    v.object({
       ephemeralPublicKey: v.string().min(1).max(MAX_ENCRYPTED_INFERENCE_TOKEN_FIELD_BYTES),
       iv: v.string().min(1).max(MAX_ENCRYPTED_INFERENCE_TOKEN_FIELD_BYTES),
       tag: v.string().min(1).max(MAX_ENCRYPTED_INFERENCE_TOKEN_FIELD_BYTES),
       ciphertext: v.string().min(1).max(MAX_ENCRYPTED_INFERENCE_TOKEN_FIELD_BYTES),
-    }).strict(),
-  }).strict()
-));
+    }).strict();
+  return v.object({
+    runId: v.string().uuid(),
+    expiresAt: v.string().datetime(),
+    encryptedInferenceToken: sealed(),
+    encryptedRunEventToken: sealed().optional(),
+  }).strict();
+}));
 
 export type ApplicationInferenceStatus = "completed" | "failed" | "cancelled";
 export type ApplicationInferenceAdmission = {
   readonly runId: string;
   readonly inferenceToken: string;
+  /** Appends the run's events; absent when the API does not issue one. */
+  readonly runEventToken?: string;
   readonly expiresAt: string;
   finalize(status: ApplicationInferenceStatus): Promise<void>;
 };
@@ -136,18 +142,28 @@ export function createHostApplicationInferenceAdmission(
   const headers = objectFreeze({ authorization, "content-type": "application/json" });
   return async (agentId) => {
     const keyPair = hostApplicationInferenceEncryptionKeyPair;
-    const response = await transport(`${origin}/internal/application-agui-inference/admissions`, {
-      method: "POST",
-      headers,
-      body: encodePayload({
-        ...source,
-        requestId: randomUUID(),
-        agentId,
-        inferencePublicKey: keyPair.publicKey,
-      }),
-      redirect: "error",
-      signal,
-    });
+    const admit = (runEventToken: boolean) =>
+      transport(`${origin}/internal/application-agui-inference/admissions`, {
+        method: "POST",
+        headers,
+        body: encodePayload({
+          ...source,
+          requestId: randomUUID(),
+          agentId,
+          inferencePublicKey: keyPair.publicKey,
+          // Asks for a token to append the run's events (its tool calls and citations).
+          ...(runEventToken ? { runEventToken: true } : {}),
+        }),
+        redirect: "error",
+        signal,
+      });
+    let response = await admit(true);
+    if (apply(statusGetter, response, []) === 400) {
+      // An API that predates run event tokens refuses the field before admitting
+      // anything, so asking again without it admits the run exactly once.
+      await discard(response);
+      response = await admit(false);
+    }
     if (!apply(okGetter, response, [])) {
       await discard(response);
       throw new Error("Application inference admission failed");
@@ -169,9 +185,20 @@ export function createHostApplicationInferenceAdmission(
       expiresAt: admitted.expiresAt,
       encryptedInferenceToken: admitted.encryptedInferenceToken as EncryptedInferenceToken,
     });
+    const encryptedRunEventToken = admitted.encryptedRunEventToken;
+    const runEventToken = encryptedRunEventToken
+      ? decryptApplicationInferenceToken({
+        privateKey: keyPair.privateKey,
+        runId: admitted.runId,
+        expiresAt: admitted.expiresAt,
+        encryptedInferenceToken: encryptedRunEventToken as EncryptedInferenceToken,
+        use: "run_event",
+      })
+      : undefined;
     const admission: ApplicationInferenceAdmission = {
       runId: admitted.runId,
       inferenceToken,
+      ...(runEventToken ? { runEventToken } : {}),
       expiresAt: admitted.expiresAt,
       async finalize(status) {
         const finalized = await transport(

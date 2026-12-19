@@ -1788,22 +1788,30 @@
           "type": "boolean"
         },
         "toolChoice": {
-          "type": "object",
-          "properties": {
-            "type": {
-              "const": "tool"
+          "oneOf": [
+            {
+              "const": "none",
+              "description": "Forbids tool calls: the model must answer in text."
             },
-            "toolName": {
-              "type": "string",
-              "minLength": 1
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "tool"
+                },
+                "toolName": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "type",
+                "toolName"
+              ],
+              "additionalProperties": false,
+              "description": "Forces the model to call this one named tool."
             }
-          },
-          "required": [
-            "type",
-            "toolName"
-          ],
-          "additionalProperties": false,
-          "description": "Forces the model to call this one named tool."
+          ]
         }
       },
       "additionalProperties": false

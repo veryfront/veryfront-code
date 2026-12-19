@@ -12,6 +12,7 @@
 - `asciiRanges` records the API source whose descriptions write ranges in ASCII ("10 to 15", "1 to 500"). Contract copy contains no en or em dash, as a character or a JSON escape; `tests/integration/contracts/runs-target-types.test.ts` enforces this for every file in this directory.
 - `toolResultContentOnly` records [API #8402](https://github.com/veryfront/veryfront-api/pull/8402), after which a tool call result carries its output in `content` only. `ToolCallResultPayload` no longer declares `result`, and run event type catalog entries no longer declare `legacy_types`.
 - `namedToolChoiceCapture` records [API #8433](https://github.com/veryfront/veryfront-api/pull/8433), in which an exact model call request may record `toolChoice` `{ type: "tool", toolName }`, the one tool the call forced, plus the matching canonical control resource hash.
+- `noToolChoiceCapture` records [API #8755](https://github.com/veryfront/veryfront-api/pull/8755), in which an exact model call request may also record `toolChoice` `"none"`: the call let the model call no tool. The canonical control resource matches.
 
 Each revision records its exact source commit and OpenAPI hash. The newer released base remains intact.
 
