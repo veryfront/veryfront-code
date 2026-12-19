@@ -18,6 +18,7 @@ import type { HandlerContext } from "../../types.ts";
 import { ensurePreviewSourceSnapshotFresh } from "../source-snapshot-freshness.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { evictWorkerScopeIfPresent } from "#veryfront/security/sandbox/worker-pool.ts";
+import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 
 const logger = serverLogger.component("reset-api-handler");
 
@@ -409,14 +410,15 @@ export async function withApiHandler<T>(
   const { promise, cached } = getApiHandlerPromise(ctx, options);
   const release = retainHandler(promise);
 
-  try {
+  // The lease also covers a response body that is still streaming.
+  return await withResponseBodyScope(async () => {
     const handler = await promise;
     holdSharedApiWorkerScope(handler);
     return await use(handler);
-  } finally {
+  }, async () => {
     if (!cached) await destroyHandler(promise);
     await release();
-  }
+  });
 }
 
 export async function resetApiHandler(projectDir?: string): Promise<void> {
