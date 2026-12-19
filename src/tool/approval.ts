@@ -722,6 +722,37 @@ export function grantToolCallApproval(
   });
 }
 
+/**
+ * @internal A gate that answers, once and without asking, the first request for this exact call (same name and
+ * arguments) under a policy `policy` covers, because that call was already approved under `policy`. Every other
+ * request goes to `gate`. It lets an approval given where the agent loop runs cover the tool's own ask when the
+ * tool runs elsewhere, such as in a project sandbox.
+ */
+export function coverToolApprovalGate(
+  gate: ToolApprovalGate,
+  toolName: string,
+  policy: ToolApprovalPolicy,
+  input: Record<string, unknown>,
+): ToolApprovalGate {
+  let granted: GrantedToolCall | undefined = {
+    toolName,
+    stepUpSeconds: policy.stepUpSeconds,
+    approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
+    input: privateJsonStringify(input)!,
+  };
+  return (request, signal) => {
+    const grant = granted;
+    granted = undefined;
+    if (
+      grant !== undefined && request.toolName === grant.toolName &&
+      grantCovers(grant, request.policy) && privateJsonStringify(request.input) === grant.input
+    ) {
+      return Promise.resolve({ approved: true, outcome: "approved" as const });
+    }
+    return gate(request, signal);
+  };
+}
+
 /** @internal Withdraw an approval recorded with `grantToolCallApproval`. */
 export function revokeToolCallApproval(receiver: ToolCallReceiver): void {
   grantedToolCalls.set(receiver, undefined);

@@ -456,6 +456,35 @@ export default tool({
 - A returned policy is checked like a static one. When the function throws, rejects or returns anything else, the call is refused and nobody is asked.
 - The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
 
+### Approval rules for a whole agent
+
+`toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host
+tools, and MCP and other remote tools, including tools that ask for no approval themselves. Each rule matches
+calls by tool name, where `*` matches any run of characters, or by `destructive: true`, and can name approvers,
+`stepUpSeconds` and `expiresInSeconds`:
+
+```ts
+import { agent } from "veryfront/agent";
+import { list } from "veryfront/tool";
+
+export default agent({
+  id: "treasury",
+  toolApproval: [
+    { tools: ["transfer_*", "payments__*"], approvers: [list("finance")] },
+    { destructive: true },
+  ],
+});
+```
+
+`destructive: true` matches every tool except one annotated `readOnlyHint: true` or `destructiveHint: false`; as
+in MCP, a tool without annotations counts as destructive.
+
+Rules only tighten. When several rules match a call, and when the tool has its own `approval`, they combine:
+the shortest step-up and wait apply, and only approvers every one of them names may approve. A call matched by
+two rules that share no approver is refused. The call still asks once. Rules are plain data, so they apply the
+same way when the agent runs on Veryfront. To decide per call from the input, give the tool its own approval
+function.
+
 ## Writing good descriptions
 
 The `description` field is what the model reads to decide when to call your tool. Be specific, and use `.describe()` on schema fields to help the model understand what to pass:

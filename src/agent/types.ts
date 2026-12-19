@@ -4,6 +4,7 @@
 
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool";
+import type { AgentToolApprovalRule } from "./tool-approval-rules.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { getTextFromMemoryParts, type Memory } from "#veryfront/agent/memory/memory-interface.ts";
@@ -314,6 +315,13 @@ export interface AgentConfig<TOutput = any> {
   providerTools?: string[];
   /** Remote MCP servers available to this agent. */
   mcpServers?: AgentMcpServerConfig[];
+  /**
+   * Approval rules for every tool call this agent makes: its own tools, host and project tools, and MCP and other
+   * remote tools. A matching call asks for approval even when the tool does not; every matching rule and the tool's
+   * own policy combine, each strictness winning, and the call asks once.
+   * `[{ tools: ["transfer_*"], approvers: [list("finance")] }, { destructive: true }]`.
+   */
+  toolApproval?: readonly AgentToolApprovalRule[];
   maxSteps?: number;
   /**
    * Constrain every response to a schema, produced via `defineSchema((v) => …)`

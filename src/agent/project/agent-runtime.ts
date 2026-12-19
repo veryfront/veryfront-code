@@ -1,3 +1,4 @@
+import { describeAgentToolApprovalRules } from "../tool-approval-rules.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { isKnowledgeEnabled } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { DiscoveryResult } from "#veryfront/discovery/types.ts";
@@ -370,6 +371,9 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.knowledgeSearchFirst === undefined
       ? {}
       : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
+    ...(config.toolApproval === undefined
+      ? {}
+      : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),

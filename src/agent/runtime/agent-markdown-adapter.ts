@@ -1,3 +1,4 @@
+import type { AgentConfig } from "../types.ts";
 import { agent } from "../factory.ts";
 import type { Agent } from "../types.ts";
 import type { RuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
@@ -90,6 +91,9 @@ export function createRuntimeAgentFromMarkdownDefinition(
     ...(definition.knowledgeSearchFirst === undefined
       ? {}
       : { knowledgeSearchFirst: definition.knowledgeSearchFirst }),
+    ...(definition.toolApproval === undefined
+      ? {}
+      : { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }),
   });
 
   markdownDefinitionByAgent.set(runtimeAgent, definition);

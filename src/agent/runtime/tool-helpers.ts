@@ -42,6 +42,21 @@ import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.
 import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { serverLogger } from "#veryfront/utils";
+import {
+  combineToolApprovalPolicies,
+  coverToolApprovalGate,
+  grantToolCallApproval,
+  requireToolApproval,
+  revokeToolCallApproval,
+  snapshotToolApprovalArguments,
+  throwIfRunCancelled,
+  type ToolApprovalPolicy,
+} from "#veryfront/tool/approval.ts";
+import {
+  agentToolApprovalPolicy,
+  agentToolApprovalReadsDestructive,
+  type SnapshotAgentToolApprovalRule,
+} from "../tool-approval-rules.ts";
 import { createError, PERMISSION_DENIED, toError } from "#veryfront/errors";
 import {
   isRemoteIntegrationTool,
@@ -74,7 +89,21 @@ async function executeLocalWrapper(
   context: ToolExecutionContext | undefined,
   sources: RemoteToolSource[] | undefined,
   sourcePolicy: SourceIntegrationPolicyManifest,
+  rulePolicy?: ToolApprovalPolicy,
 ): Promise<unknown> {
+  // The agent's rules require approval for this call: ask once, under the rules and the tool's own
+  // policy combined, and grant the call so the tool's own gate does not ask again.
+  let approved: { policy: ToolApprovalPolicy; input: Record<string, unknown> } | undefined;
+  if (rulePolicy !== undefined) {
+    const args = snapshotToolApprovalArguments(toolName, input);
+    const own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
+    const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
+    const refusal = await requireToolApproval(toolName, policy, args, context);
+    if (refusal) return refusal;
+    throwIfRunCancelled(context);
+    approved = { policy, input: args };
+    input = args;
+  }
   const mapping = context ? getActivePlatformToolDependencies(context) : undefined;
   const abortSignal = context?.abortSignal;
   const declared = createPrivateSet(localTool.delegatedPlatformTools ?? []);
@@ -137,13 +166,18 @@ async function executeLocalWrapper(
         });
         // A gated tool asks under the name it is configured as, which its execute reads from `this.id`;
         // every other tool keeps its own receiver.
-        const receiver = intrinsicHasOwn(localTool, "approval")
+        const receiver = intrinsicHasOwn(localTool, "approval") || approved !== undefined
           ? intrinsicObjectCreate(localTool, { id: { value: toolName, enumerable: true } })
           : localTool;
-        return await dispatchWithTerminalRunControl(
-          context,
-          () => intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]),
-        );
+        if (approved) grantToolCallApproval(receiver, toolName, approved.policy, approved.input);
+        try {
+          return await dispatchWithTerminalRunControl(
+            context,
+            () => intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]),
+          );
+        } finally {
+          if (approved) revokeToolCallApproval(receiver);
+        }
       } finally {
         active = false;
         if (priorCallback) {
@@ -152,6 +186,37 @@ async function executeLocalWrapper(
       }
     },
   ]);
+}
+
+type RuleApproval = { refusal: unknown } | {
+  input: Record<string, unknown>;
+  policy: ToolApprovalPolicy;
+};
+
+/** Run `run` with the context's gate covering the call `policy` approved, then restore the gate. */
+async function withCoveredApproval<T>(
+  context: ToolExecutionContext,
+  toolName: string,
+  policy: ToolApprovalPolicy,
+  input: Record<string, unknown>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const prior = GetOwnPropertyDescriptor(context, "requestToolApproval");
+  const gate = prior?.value;
+  // A gate the host fixed in place stays: the tool may then ask again, which is stricter, never looser.
+  if (typeof gate !== "function" || prior!.configurable !== true) return await run();
+  // Keep the context's identity: private host associations are keyed on it.
+  DefineProperty(context, "requestToolApproval", {
+    value: coverToolApprovalGate(gate, toolName, policy, input),
+    enumerable: prior!.enumerable,
+    configurable: true,
+    writable: prior!.writable,
+  });
+  try {
+    return await run();
+  } finally {
+    DefineProperty(context, "requestToolApproval", prior!);
+  }
 }
 
 function isAllowedBySourcePolicy(
@@ -522,6 +587,8 @@ async function executeRemoteToolFromSources(
     selectedSource?: RemoteToolSource;
     assertAuthority?: () => void;
     catalogRefresh?: CatalogRefreshState;
+    /** Asks under the agent's tool approval rules once the source is chosen: the refusal, or the call approved. */
+    approve?: (source: RemoteToolSource) => Promise<RuleApproval | undefined>;
   },
 ): Promise<{ handled: boolean; result?: unknown }> {
   const selectedSource = dispatch?.selectedSource;
@@ -544,11 +611,23 @@ async function executeRemoteToolFromSources(
     ) {
       throw new Error(`Tool "${toolName}" is not allowed by the source integration policy`);
     }
+    const approval = await dispatch?.approve?.(source);
+    if (approval && "refusal" in approval) return { handled: true, result: approval.refusal };
+    if (approval) input = approval.input;
     const execute = (args: Record<string, unknown> = input) => {
       // Discovery and terminal admission can both suspend. The owner may have
       // settled during either await, so check at the actual effect boundary.
       dispatch?.assertAuthority?.();
-      return source.executeTool(toolName, args, context);
+      if (!approval || !context) return source.executeTool(toolName, args, context);
+      // The source may run a tool that asks under its own policy, as a project tool in a sandbox does: the
+      // approval just given covers that ask when it is at least as strict, so the call asks once.
+      return withCoveredApproval(
+        context,
+        toolName,
+        approval.policy,
+        approval.input,
+        () => source.executeTool(toolName, args, context),
+      );
     };
     return {
       handled: true,
@@ -628,6 +707,8 @@ async function executeConfiguredToolImplementation(
   options?: {
     strictConfiguredToolsOnly?: boolean;
     frameworkLocalTools?: Record<string, Tool>;
+    /** The agent's tool approval rules (`AgentConfig.toolApproval`). */
+    toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
   },
 ): Promise<unknown> {
   const ownershipCheck = assertExecutionOwnership();
@@ -667,6 +748,34 @@ async function executeConfiguredToolImplementation(
 
   assertConfiguredRemoteToolAllowed(configuredRemoteToolName, allowedRemoteToolNames);
 
+  // The agent's tool approval rules, applied once on whichever path runs the call.
+  const rules = options?.toolApprovalRules;
+  const rulePolicyFor = (
+    annotations: { readOnlyHint?: unknown; destructiveHint?: unknown } | undefined,
+  ) => agentToolApprovalPolicy(rules, { name: toolName, annotations });
+  const localRulePolicy = (tool: Tool) => rulePolicyFor(tool.mcp?.annotations);
+  const askRemoteRules = rules === undefined ? undefined : async (
+    source: RemoteToolSource | undefined,
+  ): Promise<RuleApproval | undefined> => {
+    let annotations: ToolDefinition["annotations"] | undefined;
+    if (source && agentToolApprovalReadsDestructive(rules)) {
+      const definitions = await source.listTools(context);
+      for (let index = 0; index < definitions.length; index++) {
+        if (definitions[index]?.name === toolName) {
+          annotations = definitions[index]!.annotations;
+          break;
+        }
+      }
+    }
+    const policy = rulePolicyFor(annotations);
+    if (policy === undefined) return undefined;
+    const args = snapshotToolApprovalArguments(toolName, input);
+    const refusal = await requireToolApproval(toolName, policy, args, context);
+    if (refusal) return { refusal };
+    throwIfRunCancelled(context);
+    return { input: args, policy };
+  };
+
   if (shouldProbeFrameworkRemoteSource(options, toolName, toolsConfig, configuredEntry)) {
     const remoteSourceResult = await executeRemoteToolFromSources(
       toolName,
@@ -675,7 +784,7 @@ async function executeConfiguredToolImplementation(
       allowedRemoteToolNames,
       remoteToolSources,
       sourceIntegrationPolicy,
-      { selectedSource, catalogRefresh },
+      { selectedSource, catalogRefresh, approve: askRemoteRules },
     );
     if (remoteSourceResult.handled) {
       return remoteSourceResult.result;
@@ -693,6 +802,7 @@ async function executeConfiguredToolImplementation(
       context,
       remoteToolSources,
       sourceIntegrationPolicy,
+      localRulePolicy(configuredTool),
     );
   }
 
@@ -712,6 +822,7 @@ async function executeConfiguredToolImplementation(
       context,
       remoteToolSources,
       sourceIntegrationPolicy,
+      localRulePolicy(registryTool),
     );
   }
 
@@ -722,7 +833,7 @@ async function executeConfiguredToolImplementation(
     allowedRemoteToolNames,
     remoteToolSources,
     sourceIntegrationPolicy,
-    { selectedSource, catalogRefresh },
+    { selectedSource, catalogRefresh, approve: askRemoteRules },
   );
   if (remoteSourceResult.handled) {
     return remoteSourceResult.result;
@@ -731,9 +842,12 @@ async function executeConfiguredToolImplementation(
   // Route canonical integration tools to the project-scoped API executor.
   if (isRemoteIntegrationTool(toolName)) {
     assertIntegrationToolAllowed(toolName, allowedRemoteToolNames);
+    const approval = await askRemoteRules?.(undefined);
+    if (approval && "refusal" in approval) return approval.refusal;
+    const integrationInput = approval ? approval.input : input;
     return await dispatchWithTerminalRunControl(
       context,
-      () => runRemoteIntegrationToolForAgent(toolName, input, context),
+      () => runRemoteIntegrationToolForAgent(toolName, integrationInput, context),
     );
   }
 
