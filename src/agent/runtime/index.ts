@@ -443,8 +443,11 @@ import {
   resolveAgentModelTransport,
   type ResolvedModelTransport,
   revokeModelRuntimeResolver,
+  routeModelRuntimeResolver,
 } from "./model-transport.ts";
+import { readReceivedCatalogScopeForModel } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { createProjectRunInferenceModelResolver } from "./project-run-inference-credential.ts";
+import { resolveHostManagedModel } from "./host-model-resolver.ts";
 import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from "./trace-usage.ts";
 import {
   pickDefinedUsageFields,
@@ -2585,6 +2588,15 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
  * declares them. A model built here names its own catalog; a managed hosted
  * proxy registers no facts, so it reads the catalog its run scope carries.
  */
+/** Catalog scope of a model this process did not build: one it received, else the ambient one. */
+function readUnbuiltModelCatalogScopeKey(languageModel: ModelRuntime) {
+  const received = readReceivedCatalogScopeForModel(languageModel);
+  if (received !== undefined) return received;
+  return languageModel.provider === "veryfront-cloud"
+    ? currentVeryfrontCloudCatalogScopeKey()
+    : undefined;
+}
+
 function readServedModelLimit(
   languageModel: ModelRuntime,
   model: string,
@@ -2592,9 +2604,7 @@ function readServedModelLimit(
   const facts = readVeryfrontCloudModelFacts(languageModel);
   const catalogScopeKey = facts
     ? facts.catalogScopeKey
-    : languageModel.provider === "veryfront-cloud"
-    ? currentVeryfrontCloudCatalogScopeKey()
-    : undefined;
+    : readUnbuiltModelCatalogScopeKey(languageModel);
   if (catalogScopeKey === undefined) return facts?.servedLimit;
   // A settled model keeps the limit it was built with, so a bounded catalog
   // cache evicting its scope cannot turn the budget check off.
@@ -2616,7 +2626,9 @@ function requiresServedModelAdmission(languageModel: ModelRuntime, model: string
   const facts = readVeryfrontCloudModelFacts(languageModel);
   if (!facts && languageModel.provider !== "veryfront-cloud") return false;
   if (readServedModelLimit(languageModel, model) !== undefined) return true;
-  const catalogScopeKey = facts ? facts.catalogScopeKey : currentVeryfrontCloudCatalogScopeKey();
+  const catalogScopeKey = facts
+    ? facts.catalogScopeKey
+    : readUnbuiltModelCatalogScopeKey(languageModel);
   return catalogScopeKey !== undefined && !isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey);
 }
 
@@ -4079,19 +4091,29 @@ export class AgentRuntime {
     const projectRunResolver = resolverState.status === "absent"
       ? createProjectRunInferenceModelResolver()
       : undefined;
+    // Inside a project worker the host routes the model and makes its calls.
+    // The resolver it returns is drawn per call and revoked like the others.
+    const hostModel = resolverState.status === "absent" && !projectRunResolver
+      ? await resolveHostManagedModel(this.config, modelOverride)
+      : undefined;
     const resolveModelRuntime = resolverState.status === "available"
       ? resolverState.resolver
-      : projectRunResolver;
+      : projectRunResolver ?? hostModel?.resolver;
     if (resolverState.status === "available") {
       this.#modelResolverState = { status: "consumed" };
     }
     try {
+      // A resolver whose models another process builds names the runtime model.
+      const routedModel = await routeModelRuntimeResolver(
+        resolveModelRuntime,
+        modelOverride === undefined || modelOverride === "" ? this.config.model : modelOverride,
+      );
       return {
         transport: await resolveAgentModelTransport({
           agentId: this.id,
           config: this.config,
           context,
-          modelOverride,
+          modelOverride: routedModel ?? hostModel?.modelId ?? modelOverride,
           mode,
           resolveModelRuntime,
           modelCallThinking: this.#modelCallThinking,
