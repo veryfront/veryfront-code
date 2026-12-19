@@ -64,11 +64,16 @@ export function hasDenoPermissionFlag(args: readonly string[]): boolean {
 }
 
 /**
- * Live inference providers no test process may reach. Lanes that record
- * against live services on purpose (test:record, test:tool-search-live,
- * test:local-inference) do not run through the suite runner and stay exempt.
+ * Live inference providers and Veryfront APIs no test process may reach. Lanes
+ * that record against live services on purpose (test:record,
+ * test:tool-search-live, test:local-inference) do not run through the suite
+ * runner and stay exempt. Without a base URL the framework falls back to
+ * production's API, so a test with a fixture token (vf_test) would otherwise
+ * call it and leave failed API key audits there.
  */
 export const PROVIDER_EGRESS_HOSTS: readonly string[] = Object.freeze([
+  "api.veryfront.com",
+  "api.veryfront.org",
   "api.openai.com",
   "api.anthropic.com",
   "generativelanguage.googleapis.com",

@@ -255,7 +255,7 @@ describe("cicd coverage workflow", () => {
 
   it("keeps every Deno unit coverage path loopback-only", async () => {
     const providerDenyNet =
-      "--deny-net=api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
+      "--deny-net=api.veryfront.com,api.veryfront.org,api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
     const loopbackAllowNet = "--allow-net=127.0.0.1,localhost,0.0.0.0,[::1],[::]";
 
     // Integration lanes retain the provider deny-list. Unit coverage imports
