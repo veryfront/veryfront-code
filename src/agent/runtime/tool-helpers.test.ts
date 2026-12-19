@@ -30,6 +30,10 @@ import {
   hasTrustedPlatformPolicyToolDefinition,
 } from "./skill-policy-enforcement.ts";
 import { SKILL_TOOL_IDS } from "#veryfront/skill/types.ts";
+import { createEphemeralAgent } from "../factory.ts";
+import { createRuntimeAgentFromMarkdownDefinition } from "./agent-markdown-adapter.ts";
+import { parseRuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
 import {
   isRuntimeProviderSchemaHiddenTool,
   markRuntimeProviderSchemaHiddenTool,
@@ -2029,6 +2033,342 @@ for (
           { trusted: true },
         );
       }
+    }
+  });
+}
+
+describe("registered MCP server tools (#4640)", () => {
+  const SERVER_TOOL = "acme-crm__searchContacts";
+  const contactSchema: ToolDefinition["parameters"] = {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+  };
+
+  /** A tool result the API answers when the gateway refuses or fails a call. */
+  function apiRefusal(slug: string, status: number, message: string) {
+    return {
+      content: [{ type: "text", text: message }],
+      _meta: {
+        condition: { error: slug, slug, status, detail: message, retryable: false },
+      },
+      isError: true,
+    };
+  }
+
+  /**
+   * A fake Veryfront API: `GET /integration-tools` lists `listed`, and
+   * `POST /integration-tools/<name>/run` answers with `run(name, body)`.
+   */
+  async function withFakeVeryfrontApi<T>(
+    options: {
+      listed: string[];
+      run?: (toolName: string, body: unknown) => unknown;
+      credentials?: boolean;
+    },
+    callback: (requests: Array<{ method: string; path: string; body?: unknown }>) => Promise<T>,
+  ): Promise<T> {
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const fakeApi = async (
+      input: Parameters<typeof globalThis.fetch>[0],
+      init?: Parameters<typeof globalThis.fetch>[1],
+    ) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      if (request.method === "GET" && path === "/integration-tools") {
+        requests.push({ method: "GET", path });
+        return Response.json({
+          tools: options.listed.map((name) => ({
+            name,
+            description: `${name} description`,
+            inputSchema: contactSchema,
+          })),
+        });
+      }
+      const run = /^\/integration-tools\/(.+)\/run$/.exec(path);
+      if (request.method === "POST" && run && options.run) {
+        const body = await request.json();
+        requests.push({ method: "POST", path, body });
+        return Response.json(options.run(run[1]!, body));
+      }
+      throw new Error(`Unexpected request from a unit test: ${request.method} ${path}`);
+    };
+
+    try {
+      toolRegistryInternal.clearAll();
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      if (options.credentials === false) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", "token");
+      return await withMockFetch(fakeApi, () => callback(requests));
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+      if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+      toolRegistryInternal.clearAll();
+    }
+  }
+
+  it("resolves a lowercase registered-server tool with the generic integration path", async () => {
+    // Names the canonical integration grammar already accepted resolved before
+    // #4640: selection only needs the API to list them.
+    const defs = await withFakeVeryfrontApi(
+      { listed: ["acme__search_contacts"] },
+      () => getAvailableTools({ acme__search_contacts: true }),
+    );
+    assertEquals(defs.map((def) => def.name), ["acme__search_contacts"]);
+    assertEquals(defs[0]?.parameters, contactSchema);
+  });
+
+  it("resolves a selected tool the server spells in mixed case or with `__`", async () => {
+    const defs = await withFakeVeryfrontApi(
+      { listed: ["github__list_issues", SERVER_TOOL, "acme-crm__get__record"] },
+      () => getAvailableTools({ [SERVER_TOOL]: true, "acme-crm__get__record": true }),
+    );
+    assertEquals(defs.map((def) => def.name).toSorted(), [
+      "acme-crm__get__record",
+      SERVER_TOOL,
+    ]);
+  });
+
+  it("resolves the tools for a hosted run from the run's own credential", async () => {
+    let authorization: string | null = null;
+    let projectSlug: string | null = null;
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    try {
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      const defs = await withMockFetch((input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        authorization = request.headers.get("Authorization");
+        projectSlug = request.headers.get("x-veryfront-project-slug");
+        return Promise.resolve(Response.json({
+          tools: [{ name: SERVER_TOOL, description: "Search", inputSchema: contactSchema }],
+        }));
+      }, () =>
+        getAvailableTools({ [SERVER_TOOL]: true }, {
+          remoteToolContext: { authToken: "run-token", projectSlug: "acme-project" },
+          allowedRemoteToolNames: [SERVER_TOOL],
+        }));
+      assertEquals(defs.map((def) => def.name), [SERVER_TOOL]);
+      assertEquals(authorization, "Bearer run-token");
+      assertEquals(projectSlug, "acme-project");
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+    }
+  });
+
+  it("resolves a tool a Veryfront API MCP source lists under its served name", async () => {
+    const source: RemoteToolSource = {
+      id: "veryfront-api",
+      listTools: () =>
+        Promise.resolve([{ name: SERVER_TOOL, description: "Search", parameters: contactSchema }]),
+      executeTool: () => Promise.resolve({ ok: true }),
+    };
+    const defs = await getAvailableTools({ [SERVER_TOOL]: true }, {
+      includeIntegrationTools: false,
+      remoteToolSources: [source],
+    });
+    assertEquals(defs.map((def) => def.name), [SERVER_TOOL]);
+  });
+
+  it("calls the tool through the API and returns the server's result", async () => {
+    const { result, requests } = await withFakeVeryfrontApi(
+      {
+        listed: [SERVER_TOOL],
+        run: () => ({
+          content: [{ type: "text", text: '{"contacts":["Ada"]}' }],
+          structuredContent: { contacts: ["Ada"] },
+          isError: false,
+        }),
+      },
+      async (requests) => ({
+        result: await executeConfiguredTool(SERVER_TOOL, { query: "Ada" }, { [SERVER_TOOL]: true }),
+        requests,
+      }),
+    );
+    assertEquals(result, { contacts: ["Ada"] });
+    assertEquals(requests.at(-1), {
+      method: "POST",
+      path: `/integration-tools/${SERVER_TOOL}/run`,
+      body: { arguments: { query: "Ada" } },
+    });
+  });
+
+  const refusals = [
+    {
+      reason: "a disabled server",
+      answer: apiRefusal(
+        "state-conflict",
+        409,
+        "The MCP server acme-crm is disabled on this project. A project admin can enable it.",
+      ),
+      expected: "is disabled on this project",
+    },
+    {
+      reason: "a tool outside the server's allowed tools",
+      answer: apiRefusal(
+        "tool-not-allowed",
+        403,
+        `${SERVER_TOOL} is not in the allowed tools of the MCP server acme-crm.`,
+      ),
+      expected: "is not in the allowed tools",
+    },
+    {
+      reason: "a tool the server no longer lists",
+      answer: apiRefusal(
+        "resource-not-found",
+        404,
+        'The MCP server acme-crm did not list a tool "searchContacts" when it was last tested.',
+      ),
+      expected: "did not list a tool",
+    },
+    {
+      reason: "a tool the server removed after its last test",
+      answer: { content: [{ type: "text", text: "Unknown tool: searchContacts" }], isError: true },
+      expected: "Unknown tool: searchContacts",
+    },
+  ];
+  for (const refusal of refusals) {
+    it(`returns the API's answer for ${refusal.reason} as the tool result`, async () => {
+      const result = await withFakeVeryfrontApi(
+        { listed: [SERVER_TOOL], run: () => refusal.answer },
+        () => executeConfiguredTool(SERVER_TOOL, { query: "Ada" }, { [SERVER_TOOL]: true }),
+      );
+      assertEquals(JSON.stringify(result).includes(refusal.expected), true);
+    });
+  }
+
+  it("lets the API answer a selected tool the project lists other tools of the server for", async () => {
+    const { defs, result } = await withFakeVeryfrontApi(
+      {
+        listed: ["acme-crm__getContact"],
+        run: () =>
+          apiRefusal(
+            "tool-not-allowed",
+            403,
+            `${SERVER_TOOL} is not in the allowed tools of the MCP server acme-crm.`,
+          ),
+      },
+      async () => ({
+        defs: await getAvailableTools({ [SERVER_TOOL]: true }),
+        result: await executeConfiguredTool(SERVER_TOOL, { query: "Ada" }, {
+          [SERVER_TOOL]: true,
+        }),
+      }),
+    );
+    assertEquals(defs.map((def) => def.name), [SERVER_TOOL]);
+    assertEquals(JSON.stringify(result).includes("is not in the allowed tools"), true);
+  });
+
+  it("names a tool whose slug is neither an integration nor a listed server", async () => {
+    await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: ["github__list_issues"] },
+          () => getAvailableTools({ "nosuch__searchContacts": true }),
+        ),
+      Error,
+      "Unknown tool reference: nosuch__searchContacts. Tool names must exactly match " +
+        'tool({ id: "..." }). Available tools: github__list_issues. nosuch__searchContacts names ' +
+        "neither a Veryfront integration tool nor a tool that an active MCP server registered on " +
+        "this project lists.",
+    );
+  });
+
+  it("keeps the unknown integration tool error for a catalog integration name", async () => {
+    const error = await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: [] },
+          () => getAvailableTools({ "github__listIssues": true }),
+        ),
+      Error,
+      "Unknown tool reference: github__listIssues.",
+    );
+    assertEquals((error as Error).message.includes("MCP server"), false);
+  });
+
+  it("says registered-server tools need a connected project when there are no credentials", async () => {
+    await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: [], credentials: false },
+          () => getAvailableTools({ [SERVER_TOOL]: true }),
+        ),
+      Error,
+      "Tools of an MCP server registered on a Veryfront project need a connected Veryfront project",
+    );
+  });
+});
+
+// #4640: an agent selects a tool of an MCP server registered on its project by
+// its served name, `<slug>__<tool>`, in TypeScript and in markdown alike, and
+// the call goes through the Veryfront API with no other agent configuration.
+for (const format of ["typescript", "markdown"] as const) {
+  it(`${format} agent calls a registered MCP server tool through the Veryfront API`, async () => {
+    const serverTool = "acme-crm__searchContacts";
+    const model = scriptedModel([
+      { toolCalls: [{ id: "call-1", name: serverTool, input: { query: "Ada" } }] },
+      { text: "Found Ada." },
+    ], { modelId: `hosted/registered-mcp-${format}`, only: "generate" });
+    const config = format === "typescript"
+      ? { id: "crm", system: "Find contacts.", tools: { [serverTool]: true } }
+      : createRuntimeAgentFromMarkdownDefinition(parseRuntimeAgentMarkdownDefinition({
+        id: "crm",
+        content: `---\ntools:\n  - ${serverTool}\n---\nFind contacts.\n`,
+      })).config;
+    const runtimeAgent = createEphemeralAgent(
+      {
+        ...config,
+        model: `hosted/registered-mcp-${format}`,
+        maxSteps: 2,
+        resolveModelTransport: async () => ({ model }),
+        __vfToolLoadingMode: "eager",
+      } as unknown as Parameters<typeof createEphemeralAgent>[0],
+    );
+
+    const runs: Array<{ path: string; body: unknown }> = [];
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+    try {
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      Deno.env.set("VERYFRONT_API_TOKEN", "token");
+      const response = await withMockFetch(async (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = decodeURIComponent(new URL(request.url).pathname);
+        if (request.method === "GET" && path === "/integration-tools") {
+          return Response.json({
+            tools: [{
+              name: serverTool,
+              description: "Search CRM contacts",
+              inputSchema: { type: "object", properties: { query: { type: "string" } } },
+            }],
+          });
+        }
+        if (request.method === "POST" && path === `/integration-tools/${serverTool}/run`) {
+          runs.push({ path, body: await request.json() });
+          return Response.json({
+            content: [{ type: "text", text: '{"contacts":["Ada"]}' }],
+            structuredContent: { contacts: ["Ada"] },
+          });
+        }
+        throw new Error(`Unexpected request from a unit test: ${request.method} ${path}`);
+      }, () => runtimeAgent.generate({ input: "Find Ada" }));
+
+      assertEquals(model.toolNames(0).includes(serverTool), true);
+      assertEquals(response.toolCalls[0]?.status, "completed");
+      assertEquals(response.toolCalls[0]?.result, { contacts: ["Ada"] });
+      assertEquals(runs.length, 1);
+      assertEquals((runs[0]?.body as { arguments: unknown }).arguments, { query: "Ada" });
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+      if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+      toolRegistryInternal.clearAll();
     }
   });
 }
