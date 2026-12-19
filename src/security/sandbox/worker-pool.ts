@@ -298,6 +298,13 @@ const BUDGET_LIMIT_REASONS: ReadonlySet<WorkerPoolLimitReason> = new Set([
  */
 export type WorkerPoolBudgetOutcome = "overran" | "worker-restarted";
 
+/** The registry definition a limit error answers with. */
+function limitErrorDefinition(outcome: WorkerPoolBudgetOutcome | undefined) {
+  if (outcome === undefined) return SERVICE_OVERLOADED;
+  if (outcome === "overran") return PROJECT_EXECUTION_LIMIT_EXCEEDED;
+  return PROJECT_WORKER_RESTARTED;
+}
+
 /**
  * A request refused or stopped by the pool's per-project limits.
  *
@@ -321,11 +328,7 @@ export class WorkerPoolLimitError extends VeryfrontError {
     budgetOutcome: WorkerPoolBudgetOutcome = "worker-restarted",
   ) {
     const outcome = BUDGET_LIMIT_REASONS.has(reason) ? budgetOutcome : undefined;
-    const definition = outcome === undefined
-      ? SERVICE_OVERLOADED
-      : outcome === "overran"
-      ? PROJECT_EXECUTION_LIMIT_EXCEEDED
-      : PROJECT_WORKER_RESTARTED;
+    const definition = limitErrorDefinition(outcome);
     super(detail, {
       slug: definition.slug,
       category: definition.category,
