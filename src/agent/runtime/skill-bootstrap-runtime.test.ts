@@ -2,10 +2,11 @@ import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import { traceHostTools } from "#veryfront/tool/tracing.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/skill/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { defineSchema } from "#veryfront/schemas";
 import { tool } from "#veryfront/tool";
 import { agent } from "../index.ts";
+import { AgentRuntime } from "./index.ts";
 import { scriptedModel, toolNamesOf } from "./model-runtime.test-helpers.ts";
 import { createRuntimeLoadSkillTool } from "./load-skill-tool.ts";
 import { createAgentKnowledgeTool } from "./knowledge-tools.ts";
@@ -51,6 +52,90 @@ describe("startup skill and tool bootstrap", () => {
     } finally {
       skillRegistryInternal.clearAll();
     }
+  });
+
+  it("eagerSkills loads the skill before the first model call and resolves to the startup field", async () => {
+    clearMCPRegistry();
+    skillRegistryInternal.clearAll();
+    registerSkill("code-plan", {
+      id: "code-plan",
+      rootPath: "/skills/code-plan",
+      metadata: { name: "code-plan", description: "Plan guidance" },
+      fsAdapter: createSkillTestAdapter({
+        "/skills/code-plan/SKILL.md": "# Code planning guidance",
+      }),
+    });
+    const model = scriptedModel([(options) => {
+      assertStringIncludes(JSON.stringify(options.prompt), "Code planning guidance");
+      return { text: "Ready" };
+    }], { only: "generate" });
+    const assistant = agent({
+      id: "eager-skill-loader",
+      system: "Help with the task.",
+      model: model.modelId,
+      eagerSkills: ["code-plan"],
+      skills: ["code-plan"],
+      tools: { load_skill: createLoadSkillTool() },
+      maxSteps: 1,
+      resolveModelTransport: () => ({ model }),
+    });
+    try {
+      assertEquals(assistant.config.bootstrapSkill, "code-plan");
+      assertEquals(Object.hasOwn(assistant.config, "eagerSkills"), false);
+      const response = await assistant.generate({ input: "Plan the task" });
+      assertEquals(response.toolCalls?.[0]?.args, { skillId: "code-plan" });
+      assertEquals(model.callCount, 1);
+    } finally {
+      skillRegistryInternal.clearAll();
+    }
+  });
+
+  it("a directly constructed runtime resolves eager fields and tools: false clears them", () => {
+    // `config` is private; the runtime reads its startup selection from it.
+    const configOf = (runtime: AgentRuntime) =>
+      (runtime as unknown as { config: Record<string, unknown> }).config;
+    const open = new AgentRuntime("eager-direct", {
+      system: "Help.",
+      eagerSkills: ["plan"],
+      eagerTools: ["read"],
+      optionalEagerTools: ["write"],
+    });
+    assertEquals(configOf(open).bootstrapSkill, "plan");
+    assertEquals(configOf(open).bootstrapTools, ["read"]);
+    assertEquals(configOf(open).optionalBootstrapTools, ["write"]);
+
+    const closed = new AgentRuntime("eager-direct-closed", {
+      system: "Help.",
+      tools: false,
+      eagerSkills: ["plan"],
+      eagerTools: ["read"],
+      optionalEagerTools: ["write"],
+    });
+    for (
+      const field of [
+        "bootstrapSkill",
+        "bootstrapTools",
+        "optionalBootstrapTools",
+        "eagerSkills",
+        "eagerTools",
+        "optionalEagerTools",
+      ] as const
+    ) {
+      assertEquals(configOf(closed)[field], undefined);
+    }
+  });
+
+  it("agent() rejects an eager field that disagrees with its deprecated alias", () => {
+    assertThrows(
+      () =>
+        agent({
+          id: "eager-conflict",
+          system: "Help.",
+          eagerSkills: ["plan"],
+          bootstrapSkill: "cite",
+        }),
+      VeryfrontError,
+    );
   });
 
   it("startup resolves an agent-owned skill short name to its canonical ID", async () => {

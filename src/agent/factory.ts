@@ -76,6 +76,7 @@ import {
 } from "./runtime/agent-delegation.ts";
 import { normalizeAgentDelegateIds } from "./runtime/agent-delegation-names.ts";
 import { readEvalEnvironmentContext } from "./runtime/eval-environment-context-scope.ts";
+import { normalizeEagerLoadingConfig } from "./eager-loading-config.ts";
 import {
   buildAgentCallContext,
   type BuildAgentCallContextInput,
@@ -576,9 +577,12 @@ export function createEphemeralAgentWithRuntimeOptions<TOutput = never>(
 }
 
 function createAgent<TOutput = never>(
-  config: AgentConfig<TOutput>,
+  authoredConfig: AgentConfig<TOutput>,
   options: { register: boolean; runtimeOptions?: AgentRuntimeInternalOptions },
 ): Agent<TOutput> {
+  // The runtime reads only the startup fields, so resolve eagerSkills,
+  // eagerTools and optionalEagerTools before anything else reads the config.
+  const config = normalizeEagerLoadingConfig(authoredConfig);
   if (
     typeof config.id === "string" &&
     IntrinsicReflectApply(IntrinsicStringTrim, config.id, []).length === 0
