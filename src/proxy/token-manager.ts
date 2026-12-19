@@ -90,7 +90,7 @@ export class TokenManager {
   private maxConcurrentResolutions: number;
   private activeResolutions = 0;
   private invalidations = new Map<string, Promise<void>>();
-  private replacements = new Map<string, Promise<string>>();
+  private readonly replacements = new Map<string, Promise<string>>();
   private keyGenerations = new Map<string, number>();
   private nextKeyGeneration = 1;
   private globalGeneration = 0;
