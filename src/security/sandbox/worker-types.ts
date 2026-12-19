@@ -375,6 +375,7 @@ export interface WorkerSSRWireError {
 
 export type WorkerResponse =
   | WorkerResultResponse
+  | WorkerRouteStreamResponse
   | WorkerAgentHandoffResponse
   | WorkerRouteMethodsResponse
   | WorkerDataResultResponse
@@ -396,6 +397,111 @@ export interface WorkerResultResponse {
   id: string;
   response: SerializedResponse;
 }
+
+// ---------------------------------------------------------------------------
+// Streamed Route Responses
+// ---------------------------------------------------------------------------
+
+/** Status line and headers of a route response whose body is streamed. */
+export interface SerializedResponseHead {
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+}
+
+/**
+ * Host-side result of a route whose response body is streamed. The worker
+ * pool hands it to its caller once the head has arrived; it is built on the
+ * host and never crosses the worker boundary.
+ */
+export interface WorkerRouteStreamResponse {
+  type: "route-stream";
+  id: string;
+  response: SerializedResponseHead & { body: ReadableStream<Uint8Array> };
+  /** Settles once the body has ended, failed or been cancelled. Never rejects. */
+  completion: Promise<WorkerRouteStreamCompletion>;
+}
+
+/** What the worker reported when a streamed response finished. */
+export interface WorkerRouteStreamCompletion {
+  traceRecords?: string;
+}
+
+/** @internal Worker starts a streamed response. Body frames follow under credit. */
+export interface WorkerRouteStreamHead {
+  type: "route-stream-head";
+  id: string;
+  response: SerializedResponseHead;
+}
+
+/** @internal Host allows the worker to send the frame or end with `sequence`. */
+export interface WorkerRouteStreamCredit {
+  type: "route-stream-credit";
+  id: string;
+  sequence: number;
+}
+
+/** @internal One body frame of at most `MAX_WORKER_ROUTE_STREAM_FRAME_BYTES`. */
+export interface WorkerRouteStreamFrame {
+  type: "route-stream-frame";
+  id: string;
+  sequence: number;
+  chunk: Uint8Array;
+}
+
+/** @internal The body ended. Sent under the credit of `sequence`. */
+export interface WorkerRouteStreamEnd {
+  traceRecords?: string;
+  type: "route-stream-end";
+  id: string;
+  sequence: number;
+}
+
+/** @internal The body failed after the head was sent. */
+export interface WorkerRouteStreamError {
+  traceRecords?: string;
+  type: "route-stream-error";
+  id: string;
+  error: SerializedError;
+}
+
+/** @internal Host asks the worker to stop one route request. */
+export interface WorkerRouteCancel {
+  type: "route-cancel";
+  id: string;
+}
+
+/** @internal Worker stopped a route request the host cancelled. */
+export interface WorkerRouteCancelled {
+  traceRecords?: string;
+  type: "route-cancelled";
+  id: string;
+}
+
+/** Maximum bytes in one frame of a streamed route response (64 KiB). */
+export const MAX_WORKER_ROUTE_STREAM_FRAME_BYTES = 64 * 1024;
+
+/** Limits of one streamed route response, enforced on the host. */
+export interface RouteStreamLimits {
+  /** Longest wait for a frame the host has asked for (default: 60_000). */
+  streamIdleTimeoutMs: number;
+  /** Longest a response body may take from its head to its end (default: 900_000). */
+  streamTotalTimeoutMs: number;
+  /** Most body bytes one streamed response may carry (default: 64 MiB). */
+  maxStreamedResponseBytes: number;
+  /** Longest a cancelled request may take to stop before its worker is replaced (default: 5_000). */
+  streamCancelGraceMs: number;
+}
+
+export const DEFAULT_ROUTE_STREAM_LIMITS: Readonly<RouteStreamLimits> = Object.freeze({
+  streamIdleTimeoutMs: 60_000,
+  streamTotalTimeoutMs: 15 * 60 * 1000,
+  maxStreamedResponseBytes: 64 * 1024 * 1024,
+  streamCancelGraceMs: 5_000,
+});
+
+/** Which limit of a streamed response, or of its cancellation, was passed. */
+export type RouteStreamBreach = "idle" | "total" | "bytes" | "cancel";
 
 /**
  * A route returned the AG-UI handler's response for an agent id the worker
@@ -509,8 +615,10 @@ export interface WorkerPoolConfig {
   /** Idle timeout before evicting a worker (default: 300_000 = 5 minutes) */
   idleTimeoutMs: number;
   /**
-   * Absolute wall-clock request deadline, including stream backpressure
-   * (default: 30_000).
+   * Absolute wall-clock request deadline, including page stream backpressure
+   * (default: 30_000). A route whose response body is streamed must send its
+   * response head within it; the body is then bounded by
+   * {@link RouteStreamLimits}.
    */
   requestTimeoutMs: number;
   /** Health check interval (default: 30_000) */
