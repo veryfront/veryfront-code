@@ -15,6 +15,10 @@ import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platf
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import type { AgentRuntimeInternalOptions } from "./index.ts";
 import {
+  createApplicationInferenceRuntimeAdmission,
+  getHostApplicationInferenceAdmitter,
+} from "./host-application-inference-admitter.ts";
+import {
   type ConversationRunChunkMirror,
   createHostedConversationRunChunkMirror,
 } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
@@ -408,34 +412,11 @@ export type HostApplicationInferenceAdmitter = (
   signal: AbortSignal | undefined,
 ) => Promise<ApplicationInferenceRuntimeAdmission>;
 
-/**
- * @internal Build an admission answer. Like the runtime it carries, it is
- * never a thenable, so an `await` or an async `return` hands it on unchanged.
- */
-export function createApplicationInferenceRuntimeAdmission(
-  required: boolean,
-  runtime?: PrivateApplicationInferenceRuntime,
-): ApplicationInferenceRuntimeAdmission {
-  const admission = ObjectCreate(null) as ApplicationInferenceRuntimeAdmission;
-  defineOwnDataProperty(admission, "required", required, { enumerable: true });
-  if (runtime) defineOwnDataProperty(admission, "runtime", runtime, { enumerable: true });
-  defineOwnDataProperty(admission, "then", undefined);
-  return admission;
-}
-
-let hostAdmitter: HostApplicationInferenceAdmitter | null = null;
-
-/** Admit runs through the host from now on. The project worker script calls this once. */
-export function enableHostApplicationInferenceAdmission(
-  admitter: HostApplicationInferenceAdmitter,
-): void {
-  hostAdmitter = admitter;
-}
-
-/** @internal Clear the host admitter between tests. */
-export function __resetHostApplicationInferenceAdmissionForTests(): void {
-  hostAdmitter = null;
-}
+export {
+  __resetHostApplicationInferenceAdmissionForTests,
+  createApplicationInferenceRuntimeAdmission,
+  enableHostApplicationInferenceAdmission,
+} from "./host-application-inference-admitter.ts";
 
 /**
  * A model this realm reaches itself is never admitted by the host, which
@@ -452,7 +433,9 @@ function resolvesInThisRealm(model: string | undefined): boolean {
  * step before it starts the run.
  */
 export function mayRequireApplicationInferenceRuntime(model: string | undefined): boolean {
-  if (hostAdmitter && !hasApplicationInferenceAdmission()) return !resolvesInThisRealm(model);
+  if (getHostApplicationInferenceAdmitter() && !hasApplicationInferenceAdmission()) {
+    return !resolvesInThisRealm(model);
+  }
   return shouldUseApplicationInferenceRuntime(model);
 }
 
@@ -467,6 +450,7 @@ export async function admitApplicationInferenceRuntime(
   model: string | undefined,
   signal?: AbortSignal,
 ): Promise<ApplicationInferenceRuntimeAdmission> {
+  const hostAdmitter = getHostApplicationInferenceAdmitter();
   if (hostAdmitter && !hasApplicationInferenceAdmission()) {
     if (resolvesInThisRealm(model)) return createApplicationInferenceRuntimeAdmission(false);
     return await hostAdmitter(agentId, model, signal);

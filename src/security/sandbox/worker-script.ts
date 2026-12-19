@@ -112,7 +112,7 @@ import {
 } from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
 import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
 import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
-import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/application-inference-admission.ts";
+import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/host-application-inference-admitter.ts";
 import {
   createWorkerHostApplicationInferenceAdmitter,
   createWorkerHostModelProvider,

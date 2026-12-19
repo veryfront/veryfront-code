@@ -19,12 +19,12 @@ import {
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
-import {
-  type ApplicationInferenceFinalizeStatus,
-  createApplicationInferenceRuntimeAdmission,
-  type HostApplicationInferenceAdmitter,
-  type PrivateApplicationInferenceRuntime,
+import type {
+  ApplicationInferenceFinalizeStatus,
+  HostApplicationInferenceAdmitter,
+  PrivateApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
+import { createApplicationInferenceRuntimeAdmission } from "../runtime/host-application-inference-admitter.ts";
 import type { HostManagedModel, HostModelProvider } from "../runtime/host-model-resolver.ts";
 import {
   type AgentModelRuntimeResolver,

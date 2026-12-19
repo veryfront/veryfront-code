@@ -225,7 +225,9 @@ function admissionIdOf(host: Host): string {
 }
 
 async function until(condition: () => boolean, message: string): Promise<void> {
-  for (let turn = 0; turn < 200 && !condition(); turn++) {
+  // Bounded by time, not by turns: one wait below spans a real expiry.
+  const deadline = Date.now() + 5_000;
+  while (!condition() && Date.now() < deadline) {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
   assert(condition(), message);
