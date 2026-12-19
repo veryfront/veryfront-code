@@ -26,6 +26,12 @@ export class FileListIndex {
   private indexBuiltAt = 0;
   private indexFresh = false;
   private readyPromise: Promise<void> | null = null;
+  /**
+   * Per path, when the last backend read that returned exactly the indexed
+   * content started, on the monotonic clock. Held per index object, so the
+   * confirmations of an index go with it when it is cleared or rebuilt.
+   */
+  private readonly contentConfirmedAt = new WeakMap<Map<string, string>, Map<string, number>>();
 
   constructor(
     private readonly getFileListCache?: (
@@ -36,6 +42,12 @@ export class FileListIndex {
     private readonly isSourceInvalidated?: (
       contentContext?: ResolvedContentContext | null,
     ) => boolean,
+    /**
+     * Monotonic elapsed time, for the content confirmation window only. That
+     * window is a security bound, and a wall clock stepped backward must not
+     * widen it.
+     */
+    readonly elapsedNow: () => number = () => performance.now(),
   ) {}
 
   setReadyPromise(promise: Promise<void>): void {
@@ -125,18 +137,14 @@ export class FileListIndex {
   }
 
   /**
-   * Whether the index already built for this scope says the path is absent.
+   * Whether the index already built for this scope can answer from memory.
    *
-   * Reads only what an earlier `match` left in memory: it never waits for the
+   * Reads only what an earlier `match` left behind: it never waits for the
    * file list and never refreshes it. Anything short of a fresh index for the
    * same scope and source snapshot answers `false`, so the caller falls back
    * to its normal lookups.
    */
-  isKnownMissing(
-    normalizedPath: string,
-    cacheKey?: string,
-    contentContext?: ResolvedContentContext | null,
-  ): boolean {
+  isFreshFor(cacheKey?: string, contentContext?: ResolvedContentContext | null): boolean {
     if (!this.index || !this.pathSet || !this.indexFresh) return false;
     if (this.indexScopeKey !== (cacheKey ?? null)) return false;
     if (Date.now() - this.indexBuiltAt >= INDEX_STALENESS_LIMIT_MS) return false;
@@ -144,8 +152,86 @@ export class FileListIndex {
       this.indexSnapshotVersion === undefined ||
       this.indexSnapshotVersion !== this.getSnapshotVersion?.()
     ) return false;
-    if (this.isSourceInvalidated?.(contentContext)) return false;
-    return !this.pathSet.has(normalizedPath);
+    return !this.isSourceInvalidated?.(contentContext);
+  }
+
+  /** Whether an index built for a different scope is still within its staleness limit. */
+  servesAnotherScope(cacheKey?: string): boolean {
+    return this.index !== null && this.indexScopeKey !== (cacheKey ?? null) &&
+      Date.now() - this.indexBuiltAt < INDEX_STALENESS_LIMIT_MS;
+  }
+
+  /** Read the file list and build the index for this scope. */
+  async build(cacheKey?: string, contentContext?: ResolvedContentContext | null): Promise<void> {
+    await this.ensureReady();
+    await this.getOrBuild(cacheKey, contentContext);
+  }
+
+  isKnownMissing(
+    normalizedPath: string,
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): boolean {
+    return this.isFreshFor(cacheKey, contentContext) && !this.pathSet!.has(normalizedPath);
+  }
+
+  /**
+   * Record a backend read that returned `content` for the path.
+   *
+   * Only a read that returned exactly what the index holds confirms it. When
+   * the backend holds other bytes, the listing is behind it, and the path is
+   * not answered from memory again until a later read agrees.
+   *
+   * `startedAt` is when that read began on `elapsedNow`, not when it answered:
+   * a revocation or a publish can land while it is in flight, so the window is
+   * measured from the earlier moment, as the immutable L1 measures its entries.
+   */
+  confirmContent(
+    normalizedPath: string,
+    content: string,
+    startedAt: number,
+    cacheKey?: string,
+  ): void {
+    const index = this.index;
+    if (!index || this.indexScopeKey !== (cacheKey ?? null)) return;
+    const indexed = index.get(normalizedPath);
+    if (indexed === undefined) return;
+
+    let confirmedAt = this.contentConfirmedAt.get(index);
+    if (indexed !== content) {
+      confirmedAt?.delete(normalizedPath);
+      return;
+    }
+    if (!confirmedAt) {
+      confirmedAt = new Map();
+      this.contentConfirmedAt.set(index, confirmedAt);
+    }
+    confirmedAt.set(normalizedPath, startedAt);
+  }
+
+  /**
+   * Inline content the fresh index built for this scope holds for the path.
+   *
+   * A hit here is served with no backend call, so no server-side
+   * authorization happens and a publish seen by another pod stays invisible.
+   * Those are the two windows the immutable L1 TTL bounds
+   * (`cache/immutable-l1.ts`), and this path shares that bound: `maxAgeMs` is
+   * the L1 lifetime in force, and a path is answered only while the last
+   * backend read that returned the same content for it, under the same scope,
+   * is younger than that. With no such read, or a `maxAgeMs` of zero, the
+   * answer is `undefined` and the caller reads through the backend.
+   */
+  getKnownContent(
+    normalizedPath: string,
+    maxAgeMs: number,
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): string | undefined {
+    if (!this.index || !this.isFreshFor(cacheKey, contentContext)) return undefined;
+    const startedAt = this.contentConfirmedAt.get(this.index)?.get(normalizedPath);
+    if (startedAt === undefined || Number.isNaN(maxAgeMs)) return undefined;
+    if (this.elapsedNow() - startedAt >= maxAgeMs) return undefined;
+    return this.index.get(normalizedPath);
   }
 
   async findFirstWithContent(

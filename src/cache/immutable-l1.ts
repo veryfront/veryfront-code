@@ -50,6 +50,18 @@ const logger = baseLogger.component("immutable-l1");
  *     also the upper bound on cross-pod publish-invalidation lag: raising it
  *     delays how long a publish takes to become visible on pods that did not
  *     handle the poke.
+ *
+ * One other path serves release file content from process memory without the
+ * backend, and it shares this bound instead of keeping one of its own: the
+ * release file list index (`platform/adapters/fs/veryfront/file-list-index.ts`,
+ * `getKnownContent`). It covers the pinned-release keys this tier refuses, such
+ * as `file:env:`, and answers a file only while the last persistent cache read
+ * that reached the backend for the same request authority, and returned the
+ * same content for that file, is younger than the lifetime
+ * `FileCache.getImmutableL1Ttl` reports, on a monotonic clock. Disabling this
+ * tier, or shortening it, does the same to that path. It holds no second copy of the
+ * content, so the byte ceilings below do not apply to it: it reads the strings
+ * of the one release listing its adapter already retains.
  */
 export const IMMUTABLE_L1_DEFAULT_TTL_MS = 5_000;
 

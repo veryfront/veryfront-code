@@ -2,6 +2,8 @@ import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import { FileCache } from "../cache/file-cache.ts";
+import { isImmutableReleaseFileCacheKey } from "#veryfront/cache/immutable-l1.ts";
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
 import { namesInvalidatedFile } from "./invalidation-state.ts";
@@ -45,6 +47,8 @@ const logger = baseLogger.component("read-operations");
 const IN_FLIGHT_REQUEST_TIMEOUT_MS = 15_000;
 const MAX_IN_FLIGHT_REQUESTS = 100;
 const IN_FLIGHT_CLEANUP_INTERVAL_MS = 1_000;
+/** How long a file list that could not renew the index is left alone. */
+const FILE_LIST_INDEX_RENEWAL_RETRY_MS = 30_000;
 const MAX_EXTENSION_RESOLUTION_ENTRIES = 1_024;
 interface ReadSignalOptions {
   readonly signal?: AbortSignal;
@@ -60,6 +64,8 @@ export class ReadOperations {
   /** Caches extensionless base paths → resolved full paths to avoid repeated API resolution calls */
   private readonly extensionResolutionCache = new Map<string, string>();
   private requestBranchScope: string | null | undefined;
+  private fileListIndexRenewal: Promise<void> | null = null;
+  private fileListIndexRenewalRetryAt = 0;
 
   constructor(
     private readonly client: VeryfrontApiClient,
@@ -72,6 +78,7 @@ export class ReadOperations {
       contentContext?: ResolvedContentContext | null,
     ) => Promise<Array<{ path: string; content?: string }> | undefined>,
     private readonly getSourceSnapshotVersion?: () => number,
+    elapsedNow?: () => number,
   ) {
     this.fileListIndex = new FileListIndex(
       this.getFileListCache,
@@ -84,6 +91,7 @@ export class ReadOperations {
           ) ?? false
           : false;
       },
+      elapsedNow,
     );
   }
 
@@ -392,6 +400,36 @@ export class ReadOperations {
     }
 
     return match;
+  }
+
+  /**
+   * Build the file list index in the background when it cannot answer for
+   * this scope, so the reads after a persistent cache hit are answered from
+   * memory.
+   *
+   * Never awaited by a read: a slow or failing file list must not delay
+   * content the persistent cache already returned. One renewal runs at a time,
+   * a renewal that leaves the index unusable is not repeated for
+   * `FILE_LIST_INDEX_RENEWAL_RETRY_MS`, and an index that is serving another
+   * scope is left alone, so alternating scopes do not rebuild it on each read.
+   */
+  private renewFileListIndex(
+    fileListCacheKey: string | undefined,
+    contentContext: ResolvedContentContext | null,
+  ): void {
+    if (this.fileListIndexRenewal !== null) return;
+    if (Date.now() < this.fileListIndexRenewalRetryAt) return;
+    if (this.fileListIndex.isFreshFor(fileListCacheKey, contentContext)) return;
+    if (this.fileListIndex.servesAnotherScope(fileListCacheKey)) return;
+
+    const settle = () => {
+      this.fileListIndexRenewal = null;
+      if (!this.fileListIndex.isFreshFor(fileListCacheKey, contentContext)) {
+        this.fileListIndexRenewalRetryAt = Date.now() + FILE_LIST_INDEX_RENEWAL_RETRY_MS;
+      }
+    };
+    this.fileListIndexRenewal = this.fileListIndex.build(fileListCacheKey, contentContext)
+      .then(settle, settle);
   }
 
   private setupInFlightFetch(
@@ -774,9 +812,17 @@ export class ReadOperations {
     const requestCached = this.getRequestScopedHit(normalizedPath, cacheKey, ctx);
     if (requestCached !== null) return requestCached;
 
-    // A release's files never change, so once its file list is indexed, a
-    // name the list cannot satisfy is absent for good. Answer that from memory
-    // instead of asking the persistent cache, which is a remote round trip.
+    // A release's files never change, so its indexed file list answers from
+    // memory what the persistent cache, a remote round trip, would answer: the
+    // content of a file it holds inline, and the absence of a name it cannot
+    // satisfy.
+    //
+    // Content served this way skips the backend's authorization, so it obeys
+    // the immutable L1 TTL (`cache/immutable-l1.ts`): a file is answered only
+    // inside that lifetime of the last persistent cache read that reached the
+    // backend for this request authority and returned the same content. Keys
+    // the L1 admits are left to the L1: a hit on them may itself be an L1
+    // answer, which confirms nothing.
     //
     // The cache can hold content under a name the list lacks, because a read
     // that fell back to a sibling extension stores what it found under the
@@ -784,10 +830,34 @@ export class ReadOperations {
     // name such a fallback could have served it from is absent too: the
     // extension candidates of a name without a source extension, and the
     // sibling extensions of a name with one.
-    if (
+    const releaseListAnswers = Boolean(
       isProduction && isPublished && currentReleaseId && !skipPersistentCaches &&
-      apiPath === normalizedPath
-    ) {
+        apiPath === normalizedPath,
+    );
+    const indexContentMaxAgeMs = releaseListAnswers && !isImmutableReleaseFileCacheKey(cacheKey)
+      ? this.cache.getImmutableL1Ttl()
+      : 0;
+    if (releaseListAnswers) {
+      const indexed = this.fileListIndex.getKnownContent(
+        normalizedPath,
+        indexContentMaxAgeMs,
+        fileListCacheKey,
+        effectiveContentContext,
+      );
+      if (
+        indexed !== undefined &&
+        !isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath)
+      ) {
+        logContentMetric("FILE_LIST_HIT", {
+          path: normalizedPath,
+          mode: effectiveContentContext?.sourceType ?? "unknown",
+          cacheKey,
+          isPreviewMode,
+        });
+        setRequestScopedFile(cacheKey, indexed);
+        return indexed;
+      }
+
       const candidates = [normalizedPath];
       if (!optional) {
         const split = hasKnownExt && !requiresExactPublishedPath(apiPath)
@@ -805,6 +875,15 @@ export class ReadOperations {
       if (knownMissing) throw createNotFoundLikeError(normalizedPath);
     }
 
+    // This request's own optimistic write can answer the read below without
+    // the backend: one already made, one that lands while the read is in
+    // flight, or a read that started before now. None of them confirms
+    // anything, which is the rule the immutable L1 applies at admission.
+    const requestCache = getRequestCacheContext();
+    const requestMutationVersion = requestCache?.mutationVersions.get(cacheKey);
+    const requestHoldsKey = (requestCache?.cache.has(cacheKey) ?? false) ||
+      (requestCache?.pending.has(cacheKey) ?? false);
+    const persistentReadStartedAt = this.fileListIndex.elapsedNow();
     const persistentCached = await this.getProductionPersistentCacheHit(
       normalizedPath,
       cacheKeyPrefix,
@@ -815,7 +894,24 @@ export class ReadOperations {
       isPrefixInvalidated,
       ctx,
     );
-    if (persistentCached !== null) return persistentCached;
+    if (persistentCached !== null) {
+      // This return skips the file list read below, the only place the index
+      // is built. Without a renewal every later read comes back here.
+      if (releaseListAnswers) {
+        const answeredByBackend = !requestHoldsKey &&
+          requestCache?.mutationVersions.get(cacheKey) === requestMutationVersion;
+        if (indexContentMaxAgeMs > 0 && answeredByBackend) {
+          this.fileListIndex.confirmContent(
+            normalizedPath,
+            persistentCached,
+            persistentReadStartedAt,
+            fileListCacheKey,
+          );
+        }
+        this.renewFileListIndex(fileListCacheKey, effectiveContentContext);
+      }
+      return persistentCached;
+    }
 
     const fileListMatch = await this.getFileListCacheHit(
       normalizedPath,

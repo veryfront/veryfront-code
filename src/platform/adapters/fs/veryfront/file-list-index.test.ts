@@ -64,6 +64,82 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
       assertEquals(index.isKnownMissing("deno.json", "scope-a"), false);
     });
 
+    it("answers inline content only from a fresh index for the same scope and snapshot", async () => {
+      let version = 1;
+      let invalidated = false;
+      let listReads = 0;
+      let elapsed = 0;
+      const index = new FileListIndex(
+        () => {
+          listReads += 1;
+          return Promise.resolve([{ path: "app/page.tsx", content: "page" }, { path: "big.bin" }]);
+        },
+        () => version,
+        () => invalidated,
+        () => elapsed,
+      );
+
+      const known = (path: string, scope: string, maxAgeMs = 5_000) =>
+        index.getKnownContent(path, maxAgeMs, scope);
+
+      // Nothing to confirm before an index exists.
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+
+      await index.match("app/page.tsx", "scope-a");
+      const readsAfterBuild = listReads;
+      assertEquals(index.isFreshFor("scope-a"), true);
+
+      // A built index alone answers no content: a backend read must confirm it,
+      // for that path, under that scope, with the same content.
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-b");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("app/page.tsx", "other bytes", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("big.bin", "bytes", elapsed, "scope-a");
+      assertEquals(known("big.bin", "scope-a"), undefined);
+
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
+      assertEquals(known("deno.json", "scope-a"), undefined);
+      assertEquals(known("app/page.tsx", "scope-b"), undefined);
+      assertEquals(known("app/page.tsx", "scope-a", 0), undefined);
+      assertEquals(listReads, readsAfterBuild);
+
+      // The window is measured from the start of the confirming read, on the
+      // monotonic clock.
+      elapsed += 4_999;
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
+      elapsed += 1;
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      assertEquals(index.isFreshFor("scope-a"), true);
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
+
+      invalidated = true;
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      invalidated = false;
+
+      version = 2;
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      version = 1;
+      assertEquals(known("app/page.tsx", "scope-a"), "page");
+
+      // A backend read that disagrees withdraws the confirmation.
+      index.confirmContent("app/page.tsx", "other bytes", elapsed, "scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+      index.confirmContent("app/page.tsx", "page", elapsed, "scope-a");
+
+      assertEquals(index.servesAnotherScope("scope-a"), false);
+      assertEquals(index.servesAnotherScope("scope-b"), true);
+
+      // Clearing drops the confirmations with the index.
+      index.clear();
+      assertEquals(index.servesAnotherScope("scope-b"), false);
+      await index.build("scope-a");
+      assertEquals(known("app/page.tsx", "scope-a"), undefined);
+    });
+
     it("does not trust an index kept after its file list expired", async () => {
       let available = true;
       const index = new FileListIndex(
