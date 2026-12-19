@@ -11,6 +11,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import type { ErrorCategory } from "#veryfront/errors";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import type { WorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
 
 /**
  * Serialized request data that can cross the Worker boundary via postMessage.
@@ -142,6 +143,8 @@ export interface ExecuteAppRouteRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable per-request project env snapshot exposed through the handler context. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
   /** Required per-request application identity snapshot admitted by the host boundary. */
   applicationIdentity: ApplicationIdentity | null;
 }
@@ -160,6 +163,8 @@ export interface ExecutePagesRouteRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable per-request project env snapshot exposed through the handler context. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
   /** Required per-request application identity snapshot admitted by the host boundary. */
   applicationIdentity: ApplicationIdentity | null;
 }
@@ -179,6 +184,8 @@ export interface InspectApiRouteMethodsRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable per-request project env snapshot used in module semantics. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
 }
 
 /**
@@ -217,6 +224,8 @@ export interface FetchDataRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable project env snapshot included in worker generation semantics. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
 }
 
 export interface RenderSSRRequest {
@@ -254,6 +263,8 @@ export interface RenderSSRRequest {
   /** Prepared layouts, in `layoutModulePaths` order. */
   layoutModules?: PreparedWorkerModule[];
   pageRender?: IsolatedPageRenderContext;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
 }
 
 /** Request values the framework providers expose to a worker-rendered page. */

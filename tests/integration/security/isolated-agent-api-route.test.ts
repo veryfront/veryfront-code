@@ -25,6 +25,8 @@ import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { agentRegistry, registerAgent } from "#veryfront/agent/composition/index.ts";
 import { createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
+import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
+import type { Skill } from "#veryfront/skill/types.ts";
 import {
   type ApplicationInferenceAdmission,
   runWithApplicationInferenceAdmission,
@@ -263,6 +265,7 @@ afterEach(async () => {
   while (handlers.length) handlers.pop()?.destroy();
   __injectDepsForTests(null);
   agentRegistry.clearAll();
+  skillRegistryInternal.clearAll();
   await disableApiIsolation();
 });
 
@@ -506,6 +509,118 @@ describe("agent-backed API routes in project workers", () => {
       assertEquals(fake.contexts.length, 0, "the agent must not start after the client aborted");
     });
   }
+});
+
+describe("agent skill selectors in project workers", () => {
+  const UNAVAILABLE_SKILLS = "configured skills are not available";
+
+  function projectSkill(id: string, owner?: { agentId: string; shortName: string }): Skill {
+    return {
+      id,
+      metadata: { name: owner?.shortName ?? id, description: `Skill ${id}` },
+      rootPath: `${PROJECT_DIR}/skills/${id}`,
+      ...(owner ? { ownerAgentId: owner.agentId, shortName: owner.shortName } : {}),
+    };
+  }
+
+  function registerSkillIn(projectId: string, skill: Skill): void {
+    runWithCacheKeyContext(
+      projectScope(projectId),
+      () => skillRegistryInternal.register(skill.id, skill),
+    );
+  }
+
+  /** A route whose module constructs an agent while it loads and exports only GET. */
+  function skillRouteSource(skills: readonly string[]): string {
+    return [
+      `import { agent } from ${JSON.stringify(AGENT_MODULE_URL)};`,
+      `const routeAgent = agent({ id: "route-agent", system: "Answer briefly.", ` +
+      `skills: ${JSON.stringify(skills)} });`,
+      `export function GET() { return new Response(routeAgent.id); }`,
+    ].join("\n");
+  }
+
+  async function requestSkillRoute(
+    projectId: string,
+    skills: readonly string[],
+    method = "GET",
+  ): Promise<{ status: number | undefined; body: string }> {
+    const { handler, ctx } = await createRouteHandler({
+      projectId,
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/skills/route.ts",
+      workerSource: skillRouteSource(skills),
+      hostModule: {},
+    });
+    const response = await handleIn(
+      projectId,
+      handler,
+      ctx,
+      new Request("http://localhost/api/skills", { method }),
+    );
+    return { status: response?.status, body: await response?.text() ?? "" };
+  }
+
+  function assertUnavailable(answer: { status: number | undefined; body: string }): void {
+    assertEquals(answer.status, 400);
+    assertStringIncludes(answer.body, UNAVAILABLE_SKILLS);
+  }
+
+  it("loads a route whose agent selects a project skill, for every method", async () => {
+    registerSkillIn("project-a", projectSkill("known"));
+    await enableApiIsolation();
+
+    const served = await requestSkillRoute("project-a", ["known"]);
+    assertEquals(served, { status: 200, body: "route-agent" });
+    assertEquals((await requestSkillRoute("project-a", ["known"], "POST")).status, 405);
+  });
+
+  it("resolves the agent's own skill by short name", async () => {
+    registerSkillIn(
+      "project-a",
+      projectSkill("route-agent--cite", { agentId: "route-agent", shortName: "cite" }),
+    );
+    await enableApiIsolation();
+
+    assertEquals((await requestSkillRoute("project-a", ["cite"])).status, 200);
+  });
+
+  it("rejects a skill the project does not have", async () => {
+    registerSkillIn("project-a", projectSkill("unrelated"));
+    await enableApiIsolation();
+
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+  });
+
+  it("rejects a skill owned by another agent", async () => {
+    registerSkillIn(
+      "project-a",
+      projectSkill("known", { agentId: "other-agent", shortName: "known" }),
+    );
+    await enableApiIsolation();
+
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+  });
+
+  it("keeps the skills of two projects separate", async () => {
+    registerSkillIn("project-a", projectSkill("known"));
+    await enableApiIsolation();
+
+    assertEquals((await requestSkillRoute("project-a", ["known"])).status, 200);
+    assertUnavailable(await requestSkillRoute("project-b", ["known"]));
+    assertEquals((await requestSkillRoute("project-a", ["known"])).status, 200);
+  });
+
+  it("follows skills added to and removed from a project", async () => {
+    await enableApiIsolation();
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+
+    registerSkillIn("project-a", projectSkill("known"));
+    assertEquals((await requestSkillRoute("project-a", ["known"])).status, 200);
+
+    runWithCacheKeyContext(projectScope("project-a"), () => skillRegistryInternal.delete("known"));
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+  });
 });
 
 describe("agent handoff from a project worker", () => {
