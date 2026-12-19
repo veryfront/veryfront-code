@@ -1,4 +1,3 @@
-import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   currentPlatformToolName,
   renamedPlatformToolNameCounterpart,
@@ -17,7 +16,10 @@ import {
   withPlatformMcpPolicyAliases,
 } from "../platform-mcp-tool-source.ts";
 import { applySourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
-import { isToolAllowedBySourcePolicy } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  isReservedPlatformToolName,
+  isToolAllowedBySourcePolicy,
+} from "#veryfront/tool/platform-tool-policy.ts";
 import { observePrivatePromise } from "#veryfront/security/private-promise.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
