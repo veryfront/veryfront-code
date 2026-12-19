@@ -509,6 +509,38 @@ describe("integrations/remote-tools", () => {
     assertEquals(tools[1] !== undefined && "discovery" in tools[1], false);
   });
 
+  it("discovers registered MCP server tools beside catalog tools (#4640)", async () => {
+    setRemoteToolEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+    const schema = { type: "object", properties: { query: { type: "string" } } };
+    let requestedPath: string | undefined;
+    const result = await withMockFetch(
+      (input) => {
+        requestedPath = new URL(input instanceof Request ? input.url : String(input)).pathname;
+        return Promise.resolve(Response.json({
+          tools: [
+            { name: "github__list_issues", description: "List issues", inputSchema: schema },
+            // The API serves a registered server's tools as `<slug>__<tool>`, with the
+            // tool name as the server lists it: mixed case and `__` included.
+            { name: "acme-crm__searchContacts", description: "Search", inputSchema: schema },
+            { name: "acme-crm__get__record", description: "Get", inputSchema: schema },
+          ],
+        }));
+      },
+      () => getRemoteIntegrationToolDiscovery(),
+    );
+
+    assertEquals(requestedPath, "/integration-tools");
+    assertEquals(result.status, "ok");
+    assertEquals(result.status === "ok" ? result.tools.map((tool) => tool.name) : [], [
+      "github__list_issues",
+      "acme-crm__searchContacts",
+      "acme-crm__get__record",
+    ]);
+  });
+
   it("shares one retry sequence across concurrent discovery callers", async () => {
     setRemoteToolEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
@@ -1794,7 +1826,10 @@ describe("integrations/remote-tools", () => {
     assertStrictEquals(isRemoteIntegrationTool("list_repos"), false);
     assertStrictEquals(isRemoteIntegrationTool("__start"), false);
     assertStrictEquals(isRemoteIntegrationTool("end__"), false);
-    assertStrictEquals(isRemoteIntegrationTool("middle__middle__name"), false);
+    assertStrictEquals(isRemoteIntegrationTool("github__list__repos"), false);
+    // A registered MCP server's tool keeps the server's own spelling after the first `__`.
+    assertStrictEquals(isRemoteIntegrationTool("middle__middle__name"), true);
+    assertStrictEquals(isRemoteIntegrationTool("acme-crm__searchContacts"), true);
     assertStrictEquals(isRemoteIntegrationTool(`github__${"a".repeat(121)}`), false);
   });
 

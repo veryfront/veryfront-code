@@ -8,6 +8,7 @@ import {
   isSourceIntegrationPolicyManifest,
   normalizeSourceIntegrationPolicy,
   parseIntegrationToolIdentity,
+  parseRegisteredMcpServerToolName,
   parseSourceIntegrationPolicyManifest,
   resolveSourceIntegrationPolicyManifest,
 } from "./source-policy.ts";
@@ -97,6 +98,46 @@ describe("source integration policy", () => {
     assertEquals(parseIntegrationToolIdentity("github__"), null);
     assertEquals(parseIntegrationToolIdentity("GitHub__list_repos"), null);
     assertEquals(parseIntegrationToolIdentity("github__list repos"), null);
+  });
+
+  it("recognizes registered MCP server tool names outside the catalog namespace (#4640)", () => {
+    assertEquals(parseIntegrationToolIdentity("acme-crm__searchContacts"), {
+      integration: "acme-crm",
+      toolId: "searchContacts",
+    });
+    assertEquals(parseRegisteredMcpServerToolName("acme-crm__get__record"), {
+      slug: "acme-crm",
+      tool: "get__record",
+    });
+    // A catalog name or the platform namespace is never a registered server's slug.
+    assertEquals(parseRegisteredMcpServerToolName("github__listRepos"), null);
+    assertEquals(parseRegisteredMcpServerToolName("veryfront__listProjects"), null);
+    assertEquals(parseIntegrationToolIdentity("github__listRepos"), null);
+    // Slugs follow `^[a-z][a-z0-9-]{1,39}$`; tools `^[A-Za-z0-9_-]+$`.
+    assertEquals(parseRegisteredMcpServerToolName("a__search"), null);
+    assertEquals(parseRegisteredMcpServerToolName("Acme__search"), null);
+    assertEquals(parseRegisteredMcpServerToolName("acme_crm__search"), null);
+    assertEquals(parseRegisteredMcpServerToolName(`${"a".repeat(41)}__search`), null);
+    assertEquals(parseRegisteredMcpServerToolName("acme__search.contacts"), null);
+    assertEquals(parseRegisteredMcpServerToolName("acme__"), null);
+    assertEquals(parseRegisteredMcpServerToolName(`acme__${"a".repeat(123)}`), null);
+    assertEquals(parseRegisteredMcpServerToolName(`acme__${"a".repeat(122)}`), {
+      slug: "acme",
+      tool: "a".repeat(122),
+    });
+  });
+
+  it("narrows registered MCP server tools by their slug like integrations", () => {
+    const policy = normalizeSourceIntegrationPolicy({ allow: { github: {} } });
+    assertEquals(isIntegrationToolAllowedBySourcePolicy("acme-crm__searchContacts", policy), false);
+    assertEquals(
+      isIntegrationToolAllowedBySourcePolicy("acme-crm__searchContacts", {
+        schemaVersion: 1,
+        mode: "allowlist",
+        integrations: { "acme-crm": { allowedToolIds: null } },
+      }),
+      true,
+    );
   });
 
   it("reserves the double-underscore namespace for fail-closed integration tools", () => {

@@ -51,6 +51,7 @@ import type { RemoteIntegrationToolDiscoveryResult } from "#veryfront/integratio
 import {
   isIntegrationToolAllowedBySourcePolicy,
   parseIntegrationToolIdentity,
+  parseRegisteredMcpServerToolName,
   type SourceIntegrationPolicyManifest,
 } from "#veryfront/integrations/source-policy.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
@@ -362,10 +363,27 @@ function formatAvailableToolNames(names: Iterable<string>): string {
   return sorted.length > 0 ? sorted.join(", ") : "(none)";
 }
 
+/** What integration discovery established, for explaining an unresolved registered-server tool. */
+type RegisteredMcpServerToolCatalog =
+  | "discovered"
+  | "no_credentials"
+  | "unavailable"
+  | "not_listed";
+
+function classifyRegisteredMcpServerToolCatalog(
+  integrationDiscovery: RemoteIntegrationToolDiscoveryResult | undefined,
+  integrationCatalogDiscovered: boolean,
+): RegisteredMcpServerToolCatalog {
+  if (integrationDiscovery === undefined) return "not_listed";
+  if (integrationDiscovery.status !== "ok") return "unavailable";
+  return integrationCatalogDiscovered ? "discovered" : "no_credentials";
+}
+
 function throwUnknownConfiguredToolsError(
   unknownToolNames: string[],
   availableLocalToolNames: Iterable<string>,
   availableRemoteToolNames: Iterable<string>,
+  registeredMcpServerToolCatalog: RegisteredMcpServerToolCatalog,
 ): never {
   const unknownList = unknownToolNames.toSorted(compareStrings).join(", ");
   const availableNames = formatAvailableToolNames([
@@ -378,9 +396,64 @@ function throwUnknownConfiguredToolsError(
       type: "agent",
       message:
         `Unknown tool reference${unknownToolNames.length === 1 ? "" : "s"}: ${unknownList}. ` +
-        `Tool names must exactly match tool({ id: "..." }). Available tools: ${availableNames}`,
+        `Tool names must exactly match tool({ id: "..." }). Available tools: ${availableNames}` +
+        describeUnresolvedRegisteredMcpServerTools(
+          unknownToolNames,
+          registeredMcpServerToolCatalog,
+        ),
     }),
   );
+}
+
+/**
+ * Why a `<slug>__<tool>` name whose slug is no catalog integration did not
+ * resolve. Only the API knows which servers a project registers, so the
+ * runtime names what it could not find rather than guessing.
+ */
+function describeUnresolvedRegisteredMcpServerTools(
+  unknownToolNames: readonly string[],
+  catalog: RegisteredMcpServerToolCatalog,
+): string {
+  if (catalog === "not_listed") return "";
+  const names = unknownToolNames.filter((name) => parseRegisteredMcpServerToolName(name) !== null)
+    .toSorted(compareStrings);
+  if (names.length === 0) return "";
+  const list = names.join(", ");
+  const one = names.length === 1;
+  if (catalog === "no_credentials") {
+    const notIntegration = one
+      ? "is not a Veryfront integration tool"
+      : "are not Veryfront integration tools";
+    return `. ${list} ${notIntegration}. ` +
+      "Tools of an MCP server registered on a Veryfront project need a connected Veryfront project, " +
+      "and this runtime has no Veryfront API credentials. Set VERYFRONT_API_KEY or run " +
+      "`veryfront login`, then link the project with `veryfront link <slug>`.";
+  }
+  if (catalog === "unavailable") {
+    return `. The project's integration and MCP server tools could not be listed, ` +
+      `so ${list} could not be resolved.`;
+  }
+  return `. ${list} ${one ? "names" : "name"} neither a Veryfront integration tool ` +
+    "nor a tool that an active MCP server registered on this project lists. " +
+    "A disabled server lists no tools.";
+}
+
+/**
+ * The definition of a selected tool of a registered MCP server that the API
+ * did not list although it listed other tools of that server: the server's
+ * allowed tools leave it out, or the server no longer offers it. The call goes
+ * to the API, which answers with the reason as a tool error.
+ */
+function registeredMcpServerToolPlaceholder(
+  toolName: string,
+  server: { slug: string; tool: string },
+): ToolDefinition {
+  return {
+    name: toolName,
+    description: `Tool ${server.tool} of the MCP server ${server.slug}, registered on this ` +
+      "project. The project does not list it now; a call returns the reason.",
+    parameters: { type: "object", properties: {} },
+  };
 }
 
 async function getUnconnectedIntegrationToolDefinition(
@@ -398,9 +471,22 @@ async function getUnconnectedIntegrationToolDefinition(
   }
   const integration = parseIntegrationToolIdentity(toolName)?.integration;
   if (integration === undefined) return undefined;
+  let integrationDiscovered = false;
   for (const discovered of discoveredToolNames) {
-    if (parseIntegrationToolIdentity(discovered)?.integration === integration) return undefined;
+    if (parseIntegrationToolIdentity(discovered)?.integration === integration) {
+      integrationDiscovered = true;
+      break;
+    }
   }
+  // A registered server's slug is never a catalog name. When the API listed
+  // other tools of the server, let the API answer why it left this one out.
+  const registeredServerTool = parseRegisteredMcpServerToolName(toolName);
+  if (registeredServerTool !== null) {
+    return integrationDiscovered
+      ? registeredMcpServerToolPlaceholder(toolName, registeredServerTool)
+      : undefined;
+  }
+  if (integrationDiscovered) return undefined;
   return getCatalogToolDefinition(toolName);
 }
 
@@ -1208,6 +1294,7 @@ export async function getAvailableTools(
       unresolvedConfiguredToolNames,
       visibleLocalToolNames,
       remoteToolNames,
+      classifyRegisteredMcpServerToolCatalog(integrationDiscovery, integrationCatalogDiscovered),
     );
   }
 

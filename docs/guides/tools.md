@@ -57,8 +57,11 @@ export default agent({
 ```
 
 Use canonical platform selectors such as `veryfront__get_file`.
-Integration tools retain names such as `github__list_repos`. Project tool IDs
-cannot use the reserved double-underscore namespace. Platform tools retain their project scope and policy restrictions.
+Integration tools retain names such as `github__list_repos`. Tools of an MCP
+server registered on the project use `<slug>__<tool>`, such as
+`acme-crm__searchContacts`; see
+[MCP servers registered on the project](./agents.md#mcp-servers-registered-on-the-project).
+Project tool IDs cannot use the reserved double-underscore namespace. Platform tools retain their project scope and policy restrictions.
 
 Connector allowlists do not remove trusted platform capabilities. That exception
 requires host-owned provenance; a remote source cannot claim it with a tool name

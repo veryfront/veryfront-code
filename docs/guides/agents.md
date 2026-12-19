@@ -455,6 +455,42 @@ export default agent({
 });
 ```
 
+### MCP servers registered on the project
+
+A project can register its own or a third-party MCP server in Veryfront. The
+Veryfront API stores the server's credentials and serves each of its tools as
+`<slug>__<tool>`, where `<slug>` is the slug the server was registered with.
+To use such a tool, name it in `tools`. You do not add an `mcpServers` entry:
+
+```ts
+export default agent({
+  id: "crm",
+  system: "Look up contacts in the CRM.",
+  tools: { "acme-crm__searchContacts": true },
+});
+```
+
+Markdown agents list the same name under `tools:`. The tool part keeps the
+spelling the server uses, including capital letters and underscores. The
+runtime lists and calls these tools through the Veryfront API, in the same way
+as integration tools. The model and the runtime never receive the server's
+credentials.
+
+The agent needs a connected Veryfront project. In Veryfront Cloud, the run
+provides it. To run locally, set `VERYFRONT_API_KEY` or run `veryfront login`,
+then link the project with `veryfront link <slug>`. Without credentials, the
+agent does not start, and the error names each unresolved tool.
+
+The API decides which tools are available:
+
+- A tool that the server's allowed tools leave out, or that the server stopped
+  listing, returns the API's reason to the model as a tool error, if the API
+  lists other tools of the same server.
+- A disabled server lists no tools. A name whose slug is neither an integration
+  nor a server that lists tools stops the agent with `Unknown tool reference`.
+- A server that is disabled during a run returns the API's reason as a tool
+  error.
+
 ### MCP servers on a private network
 
 Veryfront blocks requests to hosts that resolve to loopback or private
