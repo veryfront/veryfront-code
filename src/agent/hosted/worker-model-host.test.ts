@@ -746,11 +746,13 @@ describe("host-managed models for a project worker", () => {
         cancel: { op: "cancel", ref: "r" },
         "stream-close": { op: "stream-close", streamId: "s" },
         finish: { op: "finish", admissionId: "a", status: "completed" },
+        record: { op: "record", admissionId: "a", chunks: [{}] },
+        "record-flush": { op: "record-flush", admissionId: "a" },
       };
 
       assertEquals(
         Object.values(calls).filter(isHostAgentModelControlCall).map((call) => call.op),
-        ["cancel", "stream-close", "finish"],
+        ["cancel", "stream-close", "finish", "record-flush"],
       );
     });
   });
