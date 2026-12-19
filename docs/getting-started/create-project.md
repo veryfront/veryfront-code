@@ -223,6 +223,7 @@ test-app/
       ag-ui/
         route.ts    # AG-UI streaming chat endpoint
   public/
+    avatar.svg      # The agent's avatar
     favicon.svg
   globals.css
   globals.d.ts

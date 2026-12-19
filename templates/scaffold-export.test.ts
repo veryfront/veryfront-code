@@ -29,14 +29,16 @@ const EXPORT_SOURCE = "./templates/scaffold.ts";
 
 /**
  * The behaviour a consumer outside this repository calls. `materializeScaffold`
- * is the reason the subpath exists; the other three are what a caller needs to
- * accept a template name from a user before calling it.
+ * is the reason the subpath exists; the next three are what a caller needs to
+ * accept a template name from a user before calling it, and `generateRandomSlug`
+ * names a project as `veryfront init` does.
  */
 const REQUIRED_EXPORTS = [
   "materializeScaffold",
   "listScaffoldTemplates",
   "resolveScaffoldTemplate",
   "SCAFFOLD_TEMPLATE_ALIASES",
+  "generateRandomSlug",
 ] as const;
 
 async function readDenoExports(): Promise<Record<string, string>> {

@@ -1845,7 +1845,7 @@ async function checkStarterDevServer(
       server.log(),
     );
   }
-  if (!/<title[^>]*>Assistant<\/title>/.test(page.body)) {
+  if (!/<title[^>]*>Your Agent<\/title>/.test(page.body)) {
     fail(
       `packed ai-agent starter response did not contain its title\n${
         page.body.slice(0, 2_000)
