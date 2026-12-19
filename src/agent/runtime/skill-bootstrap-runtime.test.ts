@@ -2,7 +2,12 @@ import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import { traceHostTools } from "#veryfront/tool/tracing.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/skill/_test-setup.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { defineSchema } from "#veryfront/schemas";
 import { tool } from "#veryfront/tool";
 import { agent } from "../index.ts";
@@ -11,7 +16,6 @@ import { scriptedModel, toolNamesOf } from "./model-runtime.test-helpers.ts";
 import { createRuntimeLoadSkillTool } from "./load-skill-tool.ts";
 import { createAgentKnowledgeTool } from "./knowledge-tools.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
-import { assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { clearMCPRegistry } from "#veryfront/mcp/registry.ts";
 import { createLoadSkillTool } from "#veryfront/skill/tools.ts";
 import { registerSkill, skillRegistryInternal } from "#veryfront/skill/registry.ts";
