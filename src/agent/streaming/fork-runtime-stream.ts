@@ -341,6 +341,11 @@ export type RunAgentRuntimeForkStepInput = {
   reasoning?: RuntimeReasoningOption;
   /** @internal The fork's permanent tool failure record, shared by all of its steps. */
   permanentToolFailures?: PermanentToolFailureRecord;
+  /**
+   * @internal The last step the fork's step budget allows: the model may call
+   * no tool, so the fork ends with an answer.
+   */
+  finalAnswerStep?: boolean;
 };
 
 /** Input payload for run framework fork step. */
@@ -468,13 +473,15 @@ export async function runAgentRuntimeForkStep(input: RunAgentRuntimeForkStepInpu
     const runtime = new AgentRuntime(
       dependencyContext?.agentId ?? "invoke-agent-child-runtime",
       runtimeConfig,
-      resolveModelRuntime || modelStreamTimeouts || input.permanentToolFailures
+      resolveModelRuntime || modelStreamTimeouts || input.permanentToolFailures ||
+        input.finalAnswerStep === true
         ? {
           ...(resolveModelRuntime ? { resolveModelRuntime } : {}),
           ...(modelStreamTimeouts ? { modelStreamTimeouts } : {}),
           ...(input.permanentToolFailures
             ? { permanentToolFailures: input.permanentToolFailures }
             : {}),
+          ...(input.finalAnswerStep === true ? { finalAnswerStep: true } : {}),
         }
         : undefined,
     );
@@ -701,7 +708,17 @@ function createForkRuntimeStepInput(
     ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(input.reasoning ? { reasoning: input.reasoning } : {}),
     permanentToolFailures,
+    ...(isLastForkRuntimeStep(input, stepCount) ? { finalAnswerStep: true } : {}),
   }, input);
+}
+
+/**
+ * Whether the step at `stepCount` is the last one the fork's budget allows. A
+ * fork allowed one step keeps its tools, as a run allowed one step does.
+ */
+function isLastForkRuntimeStep(input: StartAgentRuntimeForkInput, stepCount: number): boolean {
+  const maxStepCount = getMaxForkRuntimeStepCount(input);
+  return maxStepCount > 1 && stepCount + 1 >= maxStepCount;
 }
 
 function assertForkRuntimePrompt(input: StartAgentRuntimeForkInput): void {
