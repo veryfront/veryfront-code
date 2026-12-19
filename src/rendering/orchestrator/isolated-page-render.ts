@@ -321,6 +321,7 @@ export function renderPageInProjectWorker(
       pageModule: prepared.module,
       layoutModules: [],
       pageRender: pageRenderContext(input),
+      ...(admission.skills ? { skills: admission.skills } : {}),
     });
 
     // What is left of the deadline bounds the render itself. Past it, or when

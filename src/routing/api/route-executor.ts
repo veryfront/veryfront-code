@@ -49,6 +49,11 @@ import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.t
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import {
+  snapshotWorkerSkillCatalog,
+  type WorkerSkillCatalog,
+  workerSkillCatalogIdentity,
+} from "#veryfront/skill/worker-catalog.ts";
+import {
   normalizeRouteMethod,
   resolveRouteHandlerExport,
   STANDARD_ROUTE_METHODS,
@@ -369,6 +374,8 @@ async function digestSemanticMaterial(material: string): Promise<string> {
 interface WorkerSemanticContext {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  /** Skills discovered for the project, registered by the worker before a module loads. */
+  readonly skills?: WorkerSkillCatalog;
   readonly generation: string;
 }
 
@@ -386,10 +393,17 @@ async function snapshotWorkerSemanticContext(): Promise<WorkerSemanticContext> {
     }
   }
   appendSourcePolicyMaterial(parts, sourceIntegrationPolicy);
+  // A worker keeps the modules it evaluated, so one worker serves one catalog.
+  const skills = snapshotWorkerSkillCatalog();
+  if (skills) {
+    appendFramed(parts, "skills");
+    appendFramed(parts, workerSkillCatalogIdentity(skills));
+  }
 
   return {
     projectEnv,
     sourceIntegrationPolicy,
+    ...(skills ? { skills } : {}),
     generation: await digestSemanticMaterial(apply(arrayJoin, parts, ["|"]) as string),
   };
 }
@@ -1215,6 +1229,7 @@ function executeAppRouteIsolated(
             projectDir,
             sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
             projectEnv: semanticContext.projectEnv,
+            ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
             applicationIdentity: workerApplicationIdentity,
           },
           { projectKey, hostServices: createProjectHostServices(projectDir, isLocalProject) },
@@ -1308,6 +1323,7 @@ function executePagesRouteIsolated(
             projectDir,
             sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
             projectEnv: semanticContext.projectEnv,
+            ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
             applicationIdentity: workerApplicationIdentity,
           },
           { projectKey, hostServices: createProjectHostServices(projectDir, isLocalProject) },
@@ -1460,6 +1476,7 @@ export async function resolvePreparedRouteMethods(
           projectDir: options.projectDir,
           sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
           projectEnv: semanticContext.projectEnv,
+          ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
         },
         { projectKey: options.projectKey },
       );

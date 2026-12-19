@@ -20,6 +20,11 @@ import {
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import {
+  snapshotWorkerSkillCatalog,
+  type WorkerSkillCatalog,
+  workerSkillCatalogIdentity,
+} from "#veryfront/skill/worker-catalog.ts";
+import {
   digestWorkerGenerationMaterial,
   resolveWorkerGeneration,
   snapshotWorkerGenerationIdentity,
@@ -77,6 +82,8 @@ export interface IsolatedModuleDataResult {
 export interface DataWorkerAdmission {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  /** Skills discovered for the project, registered by the worker before a module loads. */
+  readonly skills?: WorkerSkillCatalog;
   readonly workerId: string;
   readonly reusable: boolean;
 }
@@ -96,6 +103,7 @@ export async function resolveDataWorkerAdmission(
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const projectEnv = getTrustedProjectEnvSnapshot();
+  const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;
   if (hasScope !== hasGeneration) {
@@ -109,6 +117,7 @@ export async function resolveDataWorkerAdmission(
     return {
       projectEnv,
       sourceIntegrationPolicy,
+      ...(skills ? { skills } : {}),
       workerId: generation.workerId,
       reusable: false,
     };
@@ -124,6 +133,11 @@ export async function resolveDataWorkerAdmission(
       appendIdentityPart(semanticParts, projectEnv[key]!);
     }
   }
+  // A worker keeps the modules it evaluated, so one worker serves one catalog.
+  if (skills) {
+    appendIdentityPart(semanticParts, "skills");
+    appendIdentityPart(semanticParts, workerSkillCatalogIdentity(skills));
+  }
 
   const identity = snapshotWorkerGenerationIdentity(
     options.workerScope!,
@@ -134,6 +148,7 @@ export async function resolveDataWorkerAdmission(
   return {
     projectEnv,
     sourceIntegrationPolicy,
+    ...(skills ? { skills } : {}),
     workerId: generation.workerId,
     reusable: generation.reusable,
   };
@@ -401,6 +416,7 @@ export class ServerDataFetcher {
           },
           sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
           projectEnv: admission.projectEnv,
+          ...(admission.skills ? { skills: admission.skills } : {}),
         },
         // The host-owned worker scope names the project; a hosted runtime's
         // shared base directory does not.
