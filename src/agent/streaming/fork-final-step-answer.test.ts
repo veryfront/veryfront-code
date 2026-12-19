@@ -111,7 +111,8 @@ describe("fork final step answer", () => {
 
   it("keeps tools on a last step the host asked for", async () => {
     // Step 1 calls a tool, step 2 answers, the host asks for one more step,
-    // and that step, the last of the budget, may still call a tool.
+    // and that step, the last of the budget, may still call a tool. The fork
+    // then ends on that tool call: the host gave up the guaranteed answer.
     const { toolChoices, executions, steps } = await runFork(2, {
       maxContinuationSteps: 1,
       answerOnCalls: [2],
@@ -120,6 +121,9 @@ describe("fork final step answer", () => {
     assertEquals(toolChoices, [undefined, undefined, undefined]);
     assertEquals(executions, 2);
     assertEquals(steps.length, 3);
+    assertEquals(extractFinalStepText(steps[1]), FINAL_ANSWER);
+    assertEquals(extractFinalStepFinishReason(steps[2]), "tool-calls");
+    assertEquals(extractFinalStepText(steps[2]), "");
   });
 
   it("keeps tools on the only step of a fork allowed one step", async () => {

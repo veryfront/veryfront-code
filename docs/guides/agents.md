@@ -170,9 +170,10 @@ values.
 request. When `maxSteps` is greater than 1, the last step may call no tool: the
 model answers from the tool results it already has, so a run that keeps calling
 tools still ends with an answer. With `maxSteps: 1` the only step keeps its
-tools. Forks and child agents follow the same rule for their own step budget, so
-a fork allowed two steps makes at most one round of tool calls; a continuation
-step the host asks for keeps its tools. See [Tools](./tools.md) for how to
+tools. Forks and child agents follow the same rule for the last step of their
+own budget (`maxSteps` plus any continuation steps). A continuation step the host
+asks for keeps its tools even at the end of that budget; if it calls a tool, the
+fork ends on that call without a final answer. See [Tools](./tools.md) for how to
 define `getWeather`.
 
 Set `parallelToolCalls: false` to request one tool call at a time from providers

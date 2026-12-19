@@ -163,7 +163,8 @@ export type StartAgentRuntimeForkInput = {
   prompt?: string;
   /**
    * Further steps `onBeforeStop` may ask for. A step it asks for keeps its
-   * tools, even as the last step of the budget.
+   * tools, even as the last step of the budget: if that step calls a tool,
+   * the fork ends on the tool call without a final answer.
    */
   maxContinuationSteps?: number;
   abortSignal?: AbortSignal;
