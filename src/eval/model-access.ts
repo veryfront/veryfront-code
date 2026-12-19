@@ -421,15 +421,23 @@ export function explainConfiguredProjectDenial(
   if (!projectSlug?.trim() || getEvalModelAccessDenialKind(error) !== "project-required") {
     return error;
   }
-  const evalId = readProperty(readProperty(error, "context"), "evalId");
+  const context = readProperty(error, "context");
+  const evalId = readProperty(context, "evalId");
   if (typeof evalId !== "string") return error;
-  return createEvalModelAccessDeniedError(evalId, {
-    kind: "project-required",
-    code: GATEWAY_PROJECT_REQUIRED_CODE,
-    message:
-      "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
-      "credential has no access to it",
-  }, error);
+  // Keep the refused call the original error named (a metric's judge, the check).
+  const refusedCall = readProperty(context, "refusedCall");
+  return createEvalModelAccessDeniedError(
+    evalId,
+    {
+      kind: "project-required",
+      code: GATEWAY_PROJECT_REQUIRED_CODE,
+      message:
+        "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
+        "credential has no access to it",
+    },
+    error,
+    typeof refusedCall === "string" && refusedCall !== "target" ? refusedCall : undefined,
+  );
 }
 
 export function isEvalModelAccessDeniedError(error: unknown): error is VeryfrontError {
