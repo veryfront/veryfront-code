@@ -84,7 +84,6 @@ export type ModelCallRequestProviderOptions = Readonly<
   }>
 >;
 
-/** Generation controls that materially affect one model call. */
 /** Provider-neutral tool choice that names one tool. */
 export interface ModelCallNamedToolChoice {
   type: "tool";
@@ -97,6 +96,7 @@ export interface ModelCallNamedToolChoice {
  */
 export type ModelCallToolChoice = "none" | ModelCallNamedToolChoice;
 
+/** Generation controls that materially affect one model call. */
 export interface ModelCallRequest {
   /** Exact native JSON options, including buckets not selected by the provider. */
   providerOptions?: ModelCallRequestProviderOptions;
