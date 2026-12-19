@@ -1491,6 +1491,23 @@ export function parseToolSearchNames(value: unknown): string[] {
  * the platform tool, and a bare name that resolves to the platform tool reports
  * the prefixed name, never the bare spelling.
  */
+/** Find the reserved platform tool listed under the other name of a renamed pair. */
+function findRenamedPlatformToolMatches(
+  name: string,
+  candidates: readonly SearchableTool[],
+): ToolSearchMatch[] {
+  const renamed = renamedPlatformToolNameCounterpart(privateTextToLowerCase(name));
+  if (renamed === undefined) return [];
+  const reservedPrefix = `${PLATFORM_TOOL_NAMESPACE}__`;
+  const reservedName = privateTextIndexOf(renamed, reservedPrefix) === 0
+    ? renamed
+    : `${reservedPrefix}${renamed}`;
+  return filterPrivateArray(
+    findExactNameMatches(reservedName, candidates),
+    (match) => privateTextToLowerCase(match.name) === reservedName,
+  );
+}
+
 function findExactNameMatches(
   name: string,
   candidates: readonly SearchableTool[],
@@ -1554,10 +1571,9 @@ export function loadToolExposureNames(input: {
     const name = names[index]!;
     let exact = findExactNameMatches(name, candidates);
     if (exact.length === 0) {
-      // A request under either name of a renamed platform tool finds the tool
-      // the catalog lists under the other name.
-      const renamed = renamedPlatformToolNameCounterpart(privateTextToLowerCase(name));
-      if (renamed !== undefined) exact = findExactNameMatches(renamed, candidates);
+      // A request under either name of a renamed platform tool finds the
+      // platform tool the catalog lists under the other name.
+      exact = findRenamedPlatformToolMatches(name, candidates);
     }
     if (exact.length === 0) {
       pushPrivateArray(notFound, name);

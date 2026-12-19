@@ -2,6 +2,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   currentPlatformToolName,
+  isRenamedPlatformToolSwitchedOff,
   RENAMED_PLATFORM_TOOL_NAMES,
   renamedPlatformToolNameCounterpart,
   resolveCalledPlatformToolName,
@@ -85,21 +86,53 @@ describe("renamed platform tool names", () => {
   it("resolves a stored name against the names that exist", () => {
     const exists = (names: string[]) => (name: string) => names.includes(name);
     assertEquals(
-      resolveRenamedPlatformToolName("read_sandbox_file", exists(["get_sandbox_file"])),
-      "get_sandbox_file",
+      resolveRenamedPlatformToolName(
+        "veryfront__read_sandbox_file",
+        exists(["veryfront__get_sandbox_file"]),
+      ),
+      "veryfront__get_sandbox_file",
     );
     assertEquals(
       resolveRenamedPlatformToolName(
-        "read_sandbox_file",
-        exists(["read_sandbox_file", "get_sandbox_file"]),
+        "veryfront__read_sandbox_file",
+        exists(["veryfront__read_sandbox_file", "veryfront__get_sandbox_file"]),
       ),
-      "read_sandbox_file",
+      "veryfront__read_sandbox_file",
     );
     assertEquals(
-      resolveRenamedPlatformToolName("read_sandbox_file", exists(["get_file"])),
-      "read_sandbox_file",
+      resolveRenamedPlatformToolName("veryfront__read_sandbox_file", exists(["get_file"])),
+      "veryfront__read_sandbox_file",
     );
     assertEquals(resolveRenamedPlatformToolName("get_file", exists(["read_file"])), "get_file");
+  });
+
+  it("resolves only a name in the reserved platform namespace to its other name", () => {
+    // A bare name may belong to a project tool or to another server.
+    for (
+      const [stored, other] of [["read_sandbox_file", "get_sandbox_file"], [
+        "get_sandbox_file",
+        "read_sandbox_file",
+      ]]
+    ) {
+      assertEquals(resolveRenamedPlatformToolName(stored!, (name) => name === other), stored);
+    }
+  });
+
+  it("reports a renamed tool as switched off under either name in either spelling", () => {
+    const names = ["read_sandbox_file", "get_sandbox_file"].flatMap((
+      name,
+    ) => [name, `veryfront__${name}`]);
+    for (const selected of names) {
+      for (const off of names) {
+        assertEquals(isRenamedPlatformToolSwitchedOff(selected, (name) => name === off), true);
+      }
+      assertEquals(isRenamedPlatformToolSwitchedOff(selected, () => false), false);
+      assertEquals(
+        isRenamedPlatformToolSwitchedOff(selected, (name) => name === "read_tool_source"),
+        false,
+      );
+    }
+    assertEquals(isRenamedPlatformToolSwitchedOff("get_file", () => true), false);
   });
 
   it("redirects a call only on a trusted catalog that lists the current name alone", async () => {

@@ -172,6 +172,24 @@ describe("renamed platform tools in request tool assembly", () => {
     });
   }
 
+  it("denies a tool selected under one name and switched off under the other in any spelling", async () => {
+    for (
+      const [selected, off] of [
+        [`veryfront__${PREVIOUS}`, CURRENT],
+        [`veryfront__${CURRENT}`, PREVIOUS],
+        [PREVIOUS, `veryfront__${CURRENT}`],
+        [CURRENT, `veryfront__${PREVIOUS}`],
+      ]
+    ) {
+      const run = await assemble(
+        { tools: { [selected!]: true, [off!]: false, [OTHER]: true } },
+        [CURRENT, OTHER],
+      );
+      assertEquals(run.allowed, [`veryfront__${OTHER}`]);
+      assertEquals(run.visible, [`veryfront__${OTHER}`]);
+    }
+  });
+
   it("keeps a stored selection for an external MCP server and resolves the platform one", () => {
     const prepared = createAgent({
       id: "reader",

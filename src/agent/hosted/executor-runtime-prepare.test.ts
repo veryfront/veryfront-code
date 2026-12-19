@@ -3915,6 +3915,41 @@ describe("executor runtime preparation with renamed platform tools", () => {
     assertEquals(executions, []);
   });
 
+  for (const bare of ["read_sandbox_file", "get_sandbox_file"]) {
+    it(`serves another server's tool named ${bare} under that exact name`, async () => {
+      // A bare selector may name a tool of a server that is not the platform.
+      const visible: string[][] = [];
+      const f = fixture({
+        config: { tools: { [bare]: true } },
+        grant: { ...grant, allowedToolNames: [bare], remoteToolSourceIds: ["external"] },
+        facades: {
+          remoteToolSources: new Map([["external", {
+            id: "external",
+            listTools: () => Promise.resolve([syntheticRemoteTool(bare)]),
+            executeTool: () => Promise.resolve({ ok: true }),
+          }]]),
+          resolveModelRuntime: () => ({
+            ...model,
+            doStream: (options) => {
+              visible.push(
+                (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+              );
+              return finishStream();
+            },
+          }),
+        },
+      });
+      try {
+        assertCleanCompletion(
+          await Array.fromAsync(await preparedStream(f, { agentId: "coder" })),
+        );
+      } finally {
+        await f.owner.close();
+      }
+      assertEquals(visible[0], [bare]);
+    });
+  }
+
   it("still refuses a granted tool that no catalog lists", async () => {
     const f = fixture({
       config: { tools: { veryfront__read_tool_source: true } },

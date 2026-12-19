@@ -774,7 +774,13 @@ export function buildMergedTools(
         merged[`veryfront__${toolName}`] = true;
       } else if (
         renamedPlatformToolName !== undefined &&
-        sourceAllowedRemoteToolNames.includes(renamedPlatformToolName)
+        sourceAllowedRemoteToolNames.includes(renamedPlatformToolName) &&
+        !isExplicitlyDeniedToolName(
+          agent,
+          explicitlyDeniedToolNames,
+          renamedPlatformToolName,
+          availableLocalTools,
+        )
       ) {
         // A selector stored under either name of a renamed platform tool
         // selects the tool that platform discovery lists under the other name.

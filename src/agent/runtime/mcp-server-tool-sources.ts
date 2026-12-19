@@ -373,13 +373,28 @@ function intersectRemoteToolCeilings(
   if (current === undefined) {
     return filterPrivateArray(next, () => true);
   }
-  // The platform's bare and `veryfront__` spellings name one tool, as do both
-  // names of a renamed platform tool, and the ceiling is applied with all of
-  // them, so compare them as one name.
-  const ceilingName = (name: string) => currentPlatformToolName(platformMcpLegacyName(name));
+  // The platform's bare and `veryfront__` spellings name one tool, and the
+  // ceiling is applied with both spellings, so compare them as one name.
   const allowed = createPrivateSet<string>();
-  forEachPrivateArray(current, (name) => allowed.add(ceilingName(name)));
-  return filterPrivateArray(next, (name) => allowed.has(ceilingName(name)));
+  forEachPrivateArray(current, (name) => allowed.add(platformMcpLegacyName(name)));
+  // Both names of a renamed platform tool name one tool as well. Ceilings
+  // that agree only through the rename keep the entry in the reserved platform
+  // spelling, which no project tool or other server can carry.
+  const renamedAllowed = createPrivateSet<string>();
+  forEachPrivateArray(
+    current,
+    (name) => renamedAllowed.add(currentPlatformToolName(platformMcpLegacyName(name))),
+  );
+  const intersected: string[] = [];
+  forEachPrivateArray(next, (name) => {
+    const legacyName = platformMcpLegacyName(name);
+    if (allowed.has(legacyName)) {
+      pushPrivateArray(intersected, name);
+    } else if (renamedAllowed.has(currentPlatformToolName(legacyName))) {
+      pushPrivateArray(intersected, `veryfront__${legacyName}`);
+    }
+  });
+  return intersected;
 }
 
 function intersectOptionalRemoteToolCeilings(

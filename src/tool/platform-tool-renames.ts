@@ -34,6 +34,14 @@ for (let index = 0; index < RENAMED_PLATFORM_TOOL_NAMES.length; index++) {
   previousByCurrent.set(pair[1], pair[0]);
 }
 
+function isReservedName(name: string): boolean {
+  return typeof name === "string" && privateTextStartsWith(name, PLATFORM_TOOL_PREFIX);
+}
+
+function bareNameOf(name: string): string {
+  return isReservedName(name) ? privateTextSlice(name, PLATFORM_TOOL_PREFIX.length) : name;
+}
+
 function translate(name: string, names: Map<string, string>): string | undefined {
   if (typeof name !== "string") return undefined;
   if (!privateTextStartsWith(name, PLATFORM_TOOL_PREFIX)) return names.get(name);
@@ -81,15 +89,35 @@ export function withRenamedPlatformToolNames(names: readonly string[]): string[]
 /**
  * Resolve a stored tool name against the names that exist: the name itself
  * when it exists, else the other name of its renamed pair when that exists,
- * else the name unchanged.
+ * else the name unchanged. Only a name in the reserved `veryfront__` namespace
+ * is resolved to its other name, because only that namespace is known to hold
+ * platform tools: a bare name may belong to a project tool or to another
+ * server, so it is matched exactly.
  */
 export function resolveRenamedPlatformToolName(
   name: string,
   exists: (name: string) => boolean,
 ): string {
-  if (exists(name)) return name;
+  if (exists(name) || !isReservedName(name)) return name;
   const counterpart = renamedPlatformToolNameCounterpart(name);
   return counterpart !== undefined && exists(counterpart) ? counterpart : name;
+}
+
+/**
+ * Whether a configuration switches a renamed platform tool off: an entry of
+ * `false` under either name of the pair, in the bare or the `veryfront__`
+ * spelling. Always `false` for a name outside the renamed pairs.
+ */
+export function isRenamedPlatformToolSwitchedOff(
+  name: string,
+  isSwitchedOff: (name: string) => boolean,
+): boolean {
+  const counterpart = renamedPlatformToolNameCounterpart(name);
+  if (counterpart === undefined) return false;
+  const bareName = bareNameOf(name);
+  const bareCounterpart = bareNameOf(counterpart);
+  return isSwitchedOff(bareName) || isSwitchedOff(`${PLATFORM_TOOL_PREFIX}${bareName}`) ||
+    isSwitchedOff(bareCounterpart) || isSwitchedOff(`${PLATFORM_TOOL_PREFIX}${bareCounterpart}`);
 }
 
 /**

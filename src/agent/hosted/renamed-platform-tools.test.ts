@@ -3,7 +3,12 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { HostToolDefinition, RemoteToolSource, ToolDefinition } from "#veryfront/tool";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
-import { prepareHostedChatRuntimeToolAssembly } from "./chat-runtime-tool-assembly.ts";
+import { defineSchema } from "#veryfront/schemas";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import {
+  prepareFacadedHostedChatRuntimeToolAssembly,
+  prepareHostedChatRuntimeToolAssembly,
+} from "./chat-runtime-tool-assembly.ts";
 import {
   selectDefaultHostedChildForkRuntimeTools,
   selectHostedChildForkRuntimeTools,
@@ -30,6 +35,14 @@ function platformApi(names: readonly string[], calls: string[] = []): RemoteTool
       calls.push(name);
       return Promise.resolve({ ran: name });
     },
+  };
+}
+
+function projectTool() {
+  return {
+    description: "Project tool",
+    inputSchema: defineSchema((v) => v.object({}))(),
+    execute: () => ({ ok: true }),
   };
 }
 
@@ -115,6 +128,54 @@ describe("renamed platform tools in hosted tool assembly", () => {
         `veryfront__${CURRENT}`,
         "veryfront__tool_search",
       ]);
+    });
+  }
+
+  for (const [denied, other] of [[PREVIOUS, CURRENT], [CURRENT, PREVIOUS]]) {
+    it(`keeps a project tool named ${other} when ${denied} is denied`, async () => {
+      const assembly = await assemble([PREVIOUS, CURRENT, OTHER], {
+        localTools: { [other!]: projectTool() },
+        deniedToolNames: [denied!],
+      });
+      // The denial removes the platform tool under both names and nothing else.
+      assertEquals(Object.keys(assembly.runtimeTools).includes(other!), true);
+      assertEquals(assembly.remoteToolNames, [`veryfront__${OTHER}`]);
+    });
+
+    it(`denies the platform tool when ${denied} is denied and also names a project tool`, async () => {
+      const assembly = await assemble([PREVIOUS, CURRENT, OTHER], {
+        localTools: { [denied!]: projectTool() },
+        deniedToolNames: [denied!],
+      });
+      assertEquals(Object.keys(assembly.runtimeTools).includes(denied!), false);
+      assertEquals(assembly.remoteToolNames, [`veryfront__${OTHER}`]);
+    });
+
+    it(`holds another server to the exact names when ${denied} is denied or allowed`, async () => {
+      const facaded = (selection: Partial<AssemblyInput>) =>
+        prepareFacadedHostedChatRuntimeToolAssembly(
+          {
+            signal: new AbortController().signal,
+            taskContext: { projectId: "project-1", model: "veryfront-cloud/openai/gpt-5.4" },
+            instructions: "Read files.",
+            localTools: {},
+            sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+            remoteToolSources: [
+              { ...platformApi([PREVIOUS, CURRENT]), id: "external" },
+              markTrustedPlatformSource(
+                platformApi([`veryfront__${CURRENT}`, `veryfront__${OTHER}`]),
+              ),
+            ],
+            ...selection,
+          } as Parameters<typeof prepareFacadedHostedChatRuntimeToolAssembly>[0],
+        );
+      // A denial removes the exact name there and the platform tool under both names.
+      assertEquals((await facaded({ deniedToolNames: [denied!] })).remoteToolNames, [
+        other!,
+        `veryfront__${OTHER}`,
+      ]);
+      // A bare selector admits the exact name there and no tool of the other name.
+      assertEquals((await facaded({ allowedToolNames: [denied!] })).remoteToolNames, [denied!]);
     });
   }
 

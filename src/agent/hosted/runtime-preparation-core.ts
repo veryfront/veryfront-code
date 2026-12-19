@@ -1,3 +1,4 @@
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import { currentPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
 import { inheritHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
@@ -769,7 +770,10 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
       const localTools = assembleLocalTools();
       // Grants, authored selectors, request selectors and denials all pass
       // through here, so both names of a renamed platform tool compare as its
-      // current name. A local tool that owns the stored name keeps it.
+      // current name. Only a name in the reserved platform namespace is read
+      // this way: a bare name may be a project tool or a tool of another
+      // server and stays exactly as written. A local tool that owns the stored
+      // name keeps it.
       const normalizeGrantedToolNames = (names: readonly string[]) => [
         ...createPrivateSet(mapPrivateArray(
           [
@@ -779,7 +783,10 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
               localTools,
             })!,
           ],
-          (name) => hasOwn(localTools, name) ? name : currentPlatformToolName(name),
+          (name) =>
+            hasOwn(localTools, name) || !isReservedPlatformToolName(name)
+              ? name
+              : currentPlatformToolName(name),
         )),
       ];
       // Project metadata may resolve selectors, never rewrite trusted authority.

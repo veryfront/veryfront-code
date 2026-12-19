@@ -176,6 +176,31 @@ describe("renamed platform tools in agent tool selection", () => {
     assertEquals(tools.filter(({ name }) => name.endsWith(CURRENT)), []);
   });
 
+  for (
+    const [selected, off] of [
+      [`veryfront__${PREVIOUS}`, CURRENT],
+      [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`],
+      [`veryfront__${PREVIOUS}`, PREVIOUS],
+    ]
+  ) {
+    it(`does not select or call a tool selected as ${selected} and switched off as ${off}`, async () => {
+      const calls: string[] = [];
+      const source = createLivePlatformMcpSource(platformApi([CURRENT], calls));
+      const tools = await getAvailableTools({ [selected!]: true, [off!]: false }, {
+        includeIntegrationTools: false,
+        remoteToolSources: [source],
+      });
+      assertEquals(tools.filter(({ name }) => name.endsWith(CURRENT)), []);
+      await assertRejects(
+        () =>
+          executeConfiguredTool(selected!, {}, { [selected!]: true, [off!]: false }, undefined, [
+            `veryfront__${CURRENT}`,
+          ], [source]),
+      );
+      assertEquals(calls, []);
+    });
+  }
+
   it("keeps the unknown tool error for a name no listed tool serves", async () => {
     const source = createLivePlatformMcpSource(platformApi([CURRENT]));
     for (const stored of ["read_missing", "read_tool_source"]) {
@@ -291,6 +316,29 @@ describe("renamed platform tools in tool exposure", () => {
     );
   });
 
+  it("matches a bare name outside the platform namespace exactly", () => {
+    // A tool that only carries the other name is not a platform tool.
+    const projectCatalog = [definition(CURRENT), definition(`veryfront__${OTHER}`)];
+    assertEquals(
+      [
+        ...restoreToolExposureState(
+          { version: 2, loadedToolNames: [PREVIOUS] },
+          projectCatalog,
+        ).loadedToolNames,
+      ],
+      [],
+    );
+    const state = createToolExposureState();
+    const result = loadToolExposureNames({
+      names: [PREVIOUS, `veryfront__${PREVIOUS}`],
+      authorized: projectCatalog,
+      state,
+    });
+    assertEquals(result.matches, []);
+    assertEquals(result.notFound, [PREVIOUS, `veryfront__${PREVIOUS}`]);
+    assertEquals([...state.loadedToolNames], []);
+  });
+
   for (const requested of [PREVIOUS, `veryfront__${PREVIOUS}`]) {
     it(`loads the current tool when the model asks for ${requested}`, () => {
       const state = createToolExposureState();
@@ -353,6 +401,23 @@ describe("renamed platform tools in startup tool selection", () => {
       Error,
       "bootstrapTools contains a tool outside the authorized executable catalog",
     );
+  });
+
+  it("matches a bare startup name outside the platform namespace exactly", async () => {
+    // `write_state` style tools are not platform tools, so a bare startup name
+    // is never read as the other name of a renamed pair.
+    const input = (config: Partial<AgentConfig>) => ({
+      ...stepInput(config),
+      getAvailableTools: () =>
+        Promise.resolve([definition(CURRENT), definition(`veryfront__${OTHER}`)]),
+    });
+    await assertRejects(
+      () => prepareAgentRuntimeStep(input({ bootstrapTools: [PREVIOUS] })),
+      Error,
+      "bootstrapTools contains a tool outside the authorized executable catalog",
+    );
+    const prepared = await prepareAgentRuntimeStep(input({ optionalBootstrapTools: [PREVIOUS] }));
+    assertEquals(names(prepared.tools), ["veryfront__tool_search"]);
   });
 
   it("shows an optional bootstrap tool stored under the previous name", async () => {

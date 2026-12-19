@@ -134,6 +134,31 @@ describe("renamed platform tools under an allowed tools restriction", () => {
     toolRegistry.clear();
   });
 
+  for (const [label, listed] of LISTINGS) {
+    for (const off of [CURRENT, "get_sandbox_file", "read_sandbox_file"]) {
+      it(`does not enable a tool switched off as ${off} when the API lists ${label}`, async () => {
+        // Narrowing to the selected name must not lose the entry that
+        // switches the same tool off under another name or spelling.
+        const restricted = applyAgUiRuntimeRestrictions(
+          config({ tools: { [PREVIOUS]: true, [off]: false, [OTHER]: true } }),
+          { allowedTools: [PREVIOUS] },
+        );
+        assertEquals(restricted.tools, {});
+        assertEquals(await visiblePlatformTools(restricted, listed), []);
+      });
+    }
+  }
+
+  it("matches a bare reference by its exact name only", () => {
+    // A bare reference may be served by a project tool or by another server.
+    const tools = { get_sandbox_file: true as const };
+    assertEquals(
+      applyAgUiRuntimeRestrictions(config({ tools }), { allowedTools: ["read_sandbox_file"] })
+        .tools,
+      {},
+    );
+  });
+
   it("matches the policy of any other server by exact name", () => {
     const restricted = applyAgUiRuntimeRestrictions(
       config({

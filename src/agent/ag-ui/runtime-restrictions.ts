@@ -1,7 +1,9 @@
 import {
+  isRenamedPlatformToolSwitchedOff,
   renamedPlatformToolNameCounterpart,
   withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import type {
   AgentConfig,
   AgentMcpServerConfig,
@@ -93,11 +95,30 @@ function toServerToolNameLookup(
   );
 }
 
-/** A boolean reference stored under either name of a renamed platform tool selects that tool. */
+/**
+ * A boolean reference stored under either name of a renamed platform tool
+ * selects that tool. Only a reference in the reserved platform namespace is
+ * matched by its other name: a bare reference may be served by a project tool
+ * or by another server, so it is matched exactly.
+ */
 function isAllowedBooleanReference(allowedTools: ToolNameLookup, toolName: string): boolean {
   if (allowedTools[toolName] === true) return true;
+  if (!isReservedPlatformToolName(toolName)) return false;
   const renamed = renamedPlatformToolNameCounterpart(toolName);
   return renamed !== undefined && allowedTools[renamed] === true;
+}
+
+/**
+ * Whether the configuration switches a selected renamed platform tool off
+ * under either of its names. Narrowing must not keep such a selection while
+ * dropping the entry that switches the tool off.
+ */
+function isSwitchedOffRenamedReference(
+  tools: Exclude<AgentConfig["tools"], boolean | undefined>,
+  toolName: string,
+): boolean {
+  return tools[toolName] === true &&
+    isRenamedPlatformToolSwitchedOff(toolName, (name) => tools[name] === false);
 }
 
 function filterAllowedNames(
@@ -304,7 +325,7 @@ function restrictConfiguredTools(
     const configuredTool = tools[toolName];
     const canonicalRemoteName = getRemoteToolProvenance(configuredTool);
     if (
-      configuredTool !== undefined &&
+      configuredTool !== undefined && !isSwitchedOffRenamedReference(tools, toolName) &&
       (allowedTools[toolName] === true ||
         // A reference that a project tool serves is matched by its exact name only.
         (configuredTool === true && !resolveVisibleLocalTool(toolName, sourceAgentId) &&

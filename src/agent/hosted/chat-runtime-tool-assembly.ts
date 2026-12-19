@@ -1,7 +1,9 @@
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   currentPlatformToolName,
   renamedPlatformToolNameCounterpart,
   resolveRenamedPlatformToolName,
+  withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
 import {
   canonicalPlatformHostTools,
@@ -423,7 +425,7 @@ function withoutDeniedHostTools(
   const platformDenied = createPrivateSet(
     filterValues(
       withPlatformMcpPolicyAliases({
-        deny: filterValues(deniedToolNames, (name) => !projectToolNames.has(name)),
+        deny: platformDeniedToolNameCandidates(deniedToolNames, projectToolNames),
       })?.deny ?? [],
       (name) => denied.has(name) || !explicitAllowedToolNames?.has(name),
     ),
@@ -459,7 +461,7 @@ function withoutDeniedRemoteTool(
   const exactDenied = createPrivateSet(exactDeny);
   const platformDeny = filterValues(
     withPlatformMcpPolicyAliases({
-      deny: filterValues(exactDeny, (name) => !projectToolNames?.has(name)),
+      deny: platformDeniedToolNameCandidates(exactDeny, projectToolNames),
     })?.deny ?? [],
     (name) => {
       const canonicalName = `veryfront__${platformMcpLegacyName(name)}`;
@@ -882,35 +884,59 @@ function assertNoLocalFrameworkKnowledgeToolShadow(input: {
   });
 }
 
+/**
+ * Selectors in the reserved platform namespace name a platform tool, so a
+ * selector for the previous name of a renamed tool reads as its current name.
+ * A bare selector may name a project tool or a tool of another server and is
+ * kept exactly as written.
+ */
 function currentHostedAllowedToolNames(
   toolNames: HostedChatRuntimeAllowedToolNames | undefined,
-  projectToolNames: ReadonlySet<string>,
 ): HostedChatRuntimeAllowedToolNames | undefined {
   const names = normalizeHostedRuntimeAllowedToolNames(toolNames);
   if (names === null) return toolNames;
   const current = createPrivateSet<string>();
   for (const name of names) {
-    current.add(projectToolNames.has(name) ? name : currentPlatformToolName(name));
+    current.add(isReservedPlatformToolName(name) ? currentPlatformToolName(name) : name);
   }
   return current;
 }
 
-function withRenamedDeniedToolNames(
-  toolNames: readonly string[] | undefined,
-  projectToolNames: ReadonlySet<string>,
-): readonly string[] | undefined {
-  if (toolNames === undefined) return undefined;
-  const denied = createPrivateSet<string>();
-  for (let index = 0; index < toolNames.length; index++) {
-    const name = toolNames[index];
+/**
+ * The selectors one remote source is held to. On the trusted platform source a
+ * selector for either name of a renamed tool admits that tool. Every other
+ * source is held to the exact names.
+ */
+function allowedToolNamesForSource(
+  source: RemoteToolSource,
+  allowedToolNames: ReadonlySet<string> | null,
+): ReadonlySet<string> | null {
+  if (allowedToolNames === null || !hasTrustedPlatformSource(source)) return allowedToolNames;
+  return createPrivateSet(withRenamedPlatformToolNames([...allowedToolNames]));
+}
+
+/**
+ * Denied names that may apply to a platform tool. A denial that names a
+ * project tool applies to that tool, not to a platform tool of the same name.
+ * The other name of a renamed platform tool is always a platform name, so it
+ * is kept: a denial of either name denies the platform tool under both.
+ */
+function platformDeniedToolNameCandidates(
+  deniedToolNames: readonly string[],
+  projectToolNames: ReadonlySet<string> | undefined,
+): string[] {
+  const candidates: string[] = [];
+  for (let index = 0; index < deniedToolNames.length; index++) {
+    const name = deniedToolNames[index];
     if (name === undefined) continue;
-    denied.add(name);
-    const renamed = projectToolNames.has(name)
-      ? undefined
-      : renamedPlatformToolNameCounterpart(name);
-    if (renamed !== undefined) denied.add(renamed);
+    if (!projectToolNames?.has(name)) {
+      candidates[candidates.length] = name;
+      continue;
+    }
+    const renamed = renamedPlatformToolNameCounterpart(name);
+    if (renamed !== undefined) candidates[candidates.length] = renamed;
   }
-  return [...denied];
+  return candidates;
 }
 
 async function prepareHostedChatRuntimeToolAssemblyInternal<
@@ -941,13 +967,10 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       ) projectToolNames.add(shortName);
     }
   }
-  // Both names of a renamed platform tool select or deny that one tool. A
-  // project tool that owns the stored name keeps it.
-  const requestedAllowedToolNames = currentHostedAllowedToolNames(
-    input.allowedToolNames,
-    projectToolNames,
-  );
-  const deniedToolNames = withRenamedDeniedToolNames(input.deniedToolNames, projectToolNames);
+  // Denials stay exactly as written: the platform filters below apply a
+  // denial of either name of a renamed platform tool to the platform tool only.
+  const requestedAllowedToolNames = currentHostedAllowedToolNames(input.allowedToolNames);
+  const deniedToolNames = input.deniedToolNames;
   let knowledgeSource: RemoteToolSource | undefined;
   if ("remoteToolSources" in input) {
     const brokerKnowledgeContext = input.hostedKnowledgeContext;
@@ -1039,11 +1062,12 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
 
   const configuredRemoteToolSources = "remoteToolSources" in input
     ? mapValues(input.remoteToolSources, (source) => {
+      const sourceAllowedToolNames = allowedToolNamesForSource(source, allowedToolNames);
       const sourceOptions: Parameters<typeof createHostedProjectRemoteToolSource>[0] = {
         source: withoutDeniedRemoteTool(
           wrapRemoteToolSourceWithMcpPolicy(
             source,
-            allowedToolNames === null ? undefined : { allow: [...allowedToolNames] },
+            sourceAllowedToolNames === null ? undefined : { allow: [...sourceAllowedToolNames] },
           ),
           deniedToolNames,
           projectToolNames,
@@ -1053,7 +1077,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
         ),
         defaultProjectId: () => activeProjectId(input.taskContext),
         getActiveBranchId: () => activeBranchId(input.taskContext),
-        allowedToolNames,
+        allowedToolNames: sourceAllowedToolNames,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
         prepareToolInput: input.prepareRemoteToolInput,
         shouldRetryWithTool: input.shouldRetryWithRemoteTool,

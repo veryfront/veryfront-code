@@ -9,6 +9,7 @@ import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-proven
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   currentPlatformToolName,
+  isRenamedPlatformToolSwitchedOff,
   renamedPlatformToolNameCounterpart,
 } from "#veryfront/tool/platform-tool-renames.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -650,10 +651,10 @@ async function resolveRenamedPlatformCallName(
   const currentName = currentPlatformToolName(toolName);
   if (currentName === toolName) return toolName;
   const configured = typeof toolsConfig === "object" ? toolsConfig : undefined;
-  const configuredEntry = configured?.[toolName];
   if (
-    typeof configuredEntry === "object" || configuredEntry === false ||
-    configured?.[currentName] === false ||
+    typeof configured?.[toolName] === "object" ||
+    // A `false` entry under either name, in either spelling, still applies.
+    isRenamedPlatformToolSwitchedOff(toolName, (name) => configured?.[name] === false) ||
     resolveVisibleRegistryTool(toolName, context?.agentId)
   ) return toolName;
   const listedBy = (name: string) =>
@@ -1108,8 +1109,12 @@ export async function getAvailableTools(
     const renamed = renamedPlatformToolNameCounterpart(name);
     return renamed === undefined || strictConfiguredToolsOnly || remoteToolNames.has(name) ||
         !trustedPlatformRemoteToolNames.has(renamed) ||
-        // An entry that switches the tool off under its other name still applies.
-        (typeof toolsConfig === "object" && toolsConfig[renamed] === false) ||
+        // An entry that switches the tool off under either name, in either
+        // spelling, still applies.
+        isRenamedPlatformToolSwitchedOff(
+          name,
+          (candidate) => typeof toolsConfig === "object" && toolsConfig[candidate] === false,
+        ) ||
         resolveVisibleRegistryTool(name, options?.callerAgentId)
       ? name
       : renamed;
