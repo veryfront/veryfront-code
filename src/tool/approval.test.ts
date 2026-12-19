@@ -599,6 +599,31 @@ describe("createInputRequestApprovalGate", () => {
     ]);
   });
 
+  it("names the MCP server in the default title of a call to an agent's MCP server", async () => {
+    const titles: string[] = [];
+    const gate = createInputRequestApprovalGate({
+      apiUrl: "http://api.test/",
+      authToken: "maker-token",
+      runId: "run-1",
+      pollIntervalMs: 1,
+      fetch: (_input, init) => {
+        const body = (init as SentInit)?.body;
+        if (body) titles.push(String((JSON.parse(String(body)) as { title?: string }).title));
+        return Promise.resolve(
+          new Response(JSON.stringify({
+            input_request_id: "ir-1",
+            status: "submitted",
+            response: { values: { decision: "approve" }, actor: { type: "user", id: "carol" } },
+          })),
+        );
+      },
+    });
+    for (const mcpServerId of ["crm", "x".repeat(65)]) {
+      await gate({ toolName: "delete_contact", input: {}, policy: {}, mcpServerId });
+    }
+    assertEquals(titles, ["Approve delete_contact on crm", "Approve delete_contact"]);
+  });
+
   describe("a held status check (Prefer: wait)", () => {
     const settled = {
       input_request_id: "ir-1",

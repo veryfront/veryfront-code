@@ -2127,3 +2127,166 @@ it("names only the missing Veryfront API MCP identity value", () => {
     assertEquals(error.message.includes("<TOKEN>"), false, `${label}: never echoes the token`);
   }
 });
+
+function approvingContext(
+  outcome: "approved" | "denied",
+  asked: string[],
+): ToolExecutionContext {
+  return {
+    toolCallId: "call-1",
+    requestToolApproval: (request) => {
+      asked.push(`${request.mcpServerId}:${request.toolName}:${JSON.stringify(request.input)}`);
+      return Promise.resolve({ approved: outcome === "approved", outcome });
+    },
+  };
+}
+
+function toolCallBodies(calls: FetchCall[]): unknown[] {
+  return calls
+    .map((call) =>
+      JSON.parse(String(call.init.body ?? "{}")) as { method?: string; params?: unknown }
+    )
+    .filter((body) => body.method === "tools/call")
+    .map((body) => {
+      const { name, arguments: args } = body.params as { name: string; arguments: unknown };
+      return { name, arguments: args };
+    });
+}
+
+Deno.test("getRuntimeRemoteToolSources gates approval-required HTTP MCP tools before the remote call", async () => {
+  const config = {
+    system: "Use docs.",
+    mcpServers: [{
+      id: "docs",
+      transport: { type: "http" as const, url: "https://93.184.216.34/mcp" },
+      toolPolicy: { approval: { tools: ["delete_docs"] } },
+    }],
+  };
+
+  // Approved: the remote server receives exactly one call with the approved arguments.
+  const approvedCalls: FetchCall[] = [];
+  const asked: string[] = [];
+  const approvedSource = getRuntimeRemoteToolSources(config)![0]!;
+  await withMockFetch(createMcpFetch(approvedCalls), async () => {
+    await approvedSource.executeTool(
+      "search_docs",
+      { q: "x" },
+      approvingContext("approved", asked),
+    );
+    await approvedSource.executeTool(
+      "delete_docs",
+      { path: "a.md" },
+      approvingContext("approved", asked),
+    );
+  });
+  assertEquals(asked, ['docs:delete_docs:{"path":"a.md"}']);
+  assertEquals(toolCallBodies(approvedCalls), [
+    { name: "search_docs", arguments: { q: "x" } },
+    { name: "delete_docs", arguments: { path: "a.md" } },
+  ]);
+
+  // Denied: no tools/call reaches the server.
+  const deniedCalls: FetchCall[] = [];
+  const deniedSource = getRuntimeRemoteToolSources(config)![0]!;
+  const refusal = await withMockFetch(
+    createMcpFetch(deniedCalls),
+    () => deniedSource.executeTool("delete_docs", { path: "a.md" }, approvingContext("denied", [])),
+  );
+  assertEquals((refusal as { status: string }).status, "not_approved");
+  assertEquals(toolCallBodies(deniedCalls), []);
+
+  // No approval channel: refused, and no tools/call reaches the server.
+  const ungatedCalls: FetchCall[] = [];
+  const ungatedSource = getRuntimeRemoteToolSources(config)![0]!;
+  await withMockFetch(createMcpFetch(ungatedCalls), async () => {
+    await assertRejects(
+      () => ungatedSource.executeTool("delete_docs", { path: "a.md" }, {}),
+      VeryfrontError,
+      "requires approval, but this runtime has no approval channel",
+    );
+  });
+  assertEquals(toolCallBodies(ungatedCalls), []);
+});
+
+Deno.test("getRuntimeRemoteToolSources gates the veryfront-api preset", async () => {
+  const executed: string[] = [];
+  const rawSource: RemoteToolSource = {
+    id: "veryfront-api",
+    listTools: () =>
+      Promise.resolve<ToolDefinition[]>([{
+        name: "veryfront__delete_file",
+        description: "Delete a project file",
+        parameters: { type: "object", properties: {} },
+      }]),
+    executeTool(toolName) {
+      executed.push(toolName);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const sources = getRuntimeRemoteToolSources(
+    {
+      system: "Use project files.",
+      mcpServers: [{ kind: "veryfront-api", toolPolicy: { approval: { tools: ["delete_file"] } } }],
+    },
+    {
+      getVeryfrontBootstrap: () => ({
+        apiBaseUrl: "https://api.example/",
+        apiToken: "server-token",
+        projectSlug: "server-project",
+        hasRequestContext: false,
+        usesVeryfrontFs: false,
+      }),
+      createRemoteToolSource: () => rawSource,
+    },
+  );
+
+  await assertRejects(
+    () => sources![0]!.executeTool("veryfront__delete_file", { path: "a.md" }, {}),
+    VeryfrontError,
+    "no approval channel",
+  );
+  assertEquals(executed, []);
+
+  const asked: string[] = [];
+  await sources![0]!.executeTool(
+    "veryfront__delete_file",
+    { path: "a.md" },
+    approvingContext("approved", asked),
+  );
+  assertEquals(asked.length, 1);
+  assertEquals(asked, ['veryfront-api:veryfront__delete_file:{"path":"a.md"}']);
+  assertEquals(executed, ["veryfront__delete_file"]);
+});
+
+Deno.test("getRuntimeRemoteToolSources gates an injected veryfront-studio source", async () => {
+  const executed: string[] = [];
+  const injectedStudioSource: RemoteToolSource = {
+    id: VERYFRONT_STUDIO_MCP_SOURCE_ID,
+    listTools: () => Promise.resolve([]),
+    executeTool: (toolName) => {
+      executed.push(toolName);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const sources = getRuntimeRemoteToolSources(
+    {
+      system: "Use Studio tools.",
+      mcpServers: [{ kind: "veryfront-studio", toolPolicy: { approval: "always" } }],
+      __vfRemoteToolSources: [injectedStudioSource],
+    } as Parameters<typeof getRuntimeRemoteToolSources>[0],
+  );
+
+  await assertRejects(
+    () => sources![0]!.executeTool("open_page", {}, {}),
+    VeryfrontError,
+    "no approval channel",
+  );
+  const refusal = await sources![0]!.executeTool("open_page", {}, approvingContext("denied", []));
+  assertEquals((refusal as { status: string }).status, "not_approved");
+  assertEquals(executed, []);
+
+  const asked: string[] = [];
+  await sources![0]!.executeTool("open_page", {}, approvingContext("approved", asked));
+  assertEquals(asked, [`${VERYFRONT_STUDIO_MCP_SOURCE_ID}:open_page:{}`]);
+  assertEquals(executed, ["open_page"]);
+});

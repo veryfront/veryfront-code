@@ -158,6 +158,17 @@ const DECISION_FIELDS = [
   { name: "comment", type: "textarea", label: "Comment", required: false },
 ];
 
+/** The longest MCP server id the default title names; a longer one leaves it out. */
+const MAX_TITLE_SERVER_ID_LENGTH = 64;
+
+/** `Approve <tool>`, or `Approve <tool> on <server>` for a call to an agent's MCP server. */
+function defaultApprovalTitle(toolName: string, mcpServerId: string | undefined): string {
+  return typeof mcpServerId === "string" && mcpServerId.length > 0 &&
+      mcpServerId.length <= MAX_TITLE_SERVER_ID_LENGTH
+    ? `Approve ${toolName} on ${mcpServerId}`
+    : `Approve ${toolName}`;
+}
+
 /** Create an approval channel that asks a checker through the run's input requests. */
 export function createInputRequestApprovalGate(
   options: InputRequestApprovalGateOptions,
@@ -468,7 +479,7 @@ export function createInputRequestApprovalGate(
         { toolName: request.toolName },
       );
     }
-    const title = summary ?? `Approve ${request.toolName}`;
+    const title = summary ?? defaultApprovalTitle(request.toolName, request.mcpServerId);
     const publish = request.publishDataEvent;
     /**
      * Tells the asking call's stream about the request, as the form tool does for its forms, so the
