@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { bindCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
@@ -132,5 +132,80 @@ describe("integrations/code tool call events", () => {
     assertEquals(result, { ok: true });
     // The first lost write stops recording for the call.
     assertEquals(writes, 1);
+  });
+
+  it("sends the arguments as they were when the call started", async () => {
+    const bodies: string[] = [];
+    const args = { channel: "A" };
+
+    await withMockFetch(
+      (_url, init) => {
+        bodies.push(String(init?.body));
+        return Promise.resolve(Response.json({ content: [], structuredContent: { ok: true } }));
+      },
+      () =>
+        withRecordingRun([], () => {
+          const call = runRemoteIntegrationTool("slack__send_message", args, AUTH);
+          args.channel = "B";
+          return call;
+        }),
+    );
+
+    assertEquals(JSON.parse(bodies[0] ?? "{}").arguments, { channel: "A" });
+  });
+
+  it("dispatches the request without waiting for the run to record the call", async () => {
+    const recorded: Record<string, unknown>[] = [];
+    const release = Promise.withResolvers<void>();
+    let dispatched = false;
+
+    const call = withMockFetch(
+      () => {
+        dispatched = true;
+        release.resolve();
+        return Promise.resolve(Response.json({ content: [], structuredContent: { ok: true } }));
+      },
+      () =>
+        withRecordingRun(
+          recorded,
+          () => runRemoteIntegrationTool("github__list_repos", {}, AUTH),
+          async (events) => {
+            // Event persistence is slow: it waits until the request has gone out.
+            await release.promise;
+            recorded.push(...events);
+          },
+        ),
+    );
+
+    assertEquals(await call, { ok: true });
+    assertEquals(dispatched, true);
+    // Settling still waited for every write, so the run has the whole call.
+    assertEquals(
+      recorded.map((event) => event.type),
+      ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"],
+    );
+  });
+
+  it("rethrows an abort reason that cannot be described", async () => {
+    const recorded: Record<string, unknown>[] = [];
+    const reason = Object.create(null);
+    const caller = new AbortController();
+    caller.abort(reason);
+
+    let thrown: unknown;
+    await withRecordingRun(recorded, async () => {
+      try {
+        await runRemoteIntegrationTool("slack__send_message", {}, {
+          ...AUTH,
+          abortSignal: caller.signal,
+        });
+      } catch (error) {
+        thrown = error;
+      }
+    });
+
+    assertStrictEquals(thrown, reason);
+    assertEquals(recorded.at(-1)?.content, { error: "Integration tool call failed" });
+    assertEquals(recorded.at(-1)?.isError, true);
   });
 });

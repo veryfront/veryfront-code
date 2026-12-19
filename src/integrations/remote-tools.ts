@@ -972,14 +972,15 @@ async function callRemoteTool(
   toolId: string,
   args: Record<string, unknown>,
   context: RemoteIntegrationExecutionContext,
-  onArguments?: (argumentsJson: string) => Promise<void>,
+  onArguments?: (argumentsJson: string) => void,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
   try {
     const { serialized: serializedBody, argumentsJson } = serializeCallRequest(args, context);
     // The arguments recorded on the run are the ones sent, read once from their snapshot.
-    await onArguments?.(argumentsJson);
+    // Recording is queued, never awaited here, so it cannot spend the request's deadline.
+    onArguments?.(argumentsJson);
     const projectSlug = resolveRequestProjectSlug(context);
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
@@ -1215,8 +1216,9 @@ export async function runRemoteIntegrationTool(
     ? getActiveCodeToolCallEventWriter()
     : undefined;
   if (!write) return await runRemoteIntegrationToolForAgent(toolName, args, context);
+  // The recorder only queues its writes. The call starts in this same turn, so it
+  // snapshots its arguments and context before anything awaits, as it does unrecorded.
   const recorder = createCodeToolCallRecorder(write, toolName);
-  await recorder.start();
   let result: unknown;
   try {
     result = await runRemoteIntegrationToolForAgent(toolName, args, context, recorder.arguments);
@@ -1236,7 +1238,7 @@ export async function runRemoteIntegrationToolForAgent(
   toolName: string,
   args: Record<string, unknown>,
   context?: ToolExecutionContext,
-  onArguments?: (argumentsJson: string) => Promise<void>,
+  onArguments?: (argumentsJson: string) => void,
 ): Promise<unknown> {
   const requestContext = snapshotToolExecutionContext(context, true);
   requestContext.abortSignal?.throwIfAborted();
