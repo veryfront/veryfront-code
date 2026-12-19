@@ -669,7 +669,7 @@ async function resolveRenamedPlatformCallName(
 }
 
 async function executeConfiguredToolImplementation(
-  calledToolName: string,
+  toolName: string,
   input: Record<string, unknown>,
   toolsConfig: ConfiguredTools,
   context?: ToolExecutionContext,
@@ -687,16 +687,18 @@ async function executeConfiguredToolImplementation(
   const ownershipCheck = assertExecutionOwnership();
   if (ownershipCheck) await ownershipCheck;
   if (toolsConfig === false) {
-    throw PERMISSION_DENIED.create({
-      detail: `Tool "${calledToolName}" is disabled for this agent`,
-    });
+    throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is disabled for this agent` });
   }
   // Only a call under a previous name is resolved, so every other call
   // dispatches without an added asynchronous step.
-  const toolName = options?.strictConfiguredToolsOnly ||
-      currentPlatformToolName(calledToolName) === calledToolName
-    ? calledToolName
-    : await resolveRenamedPlatformCallName(calledToolName, toolsConfig, context, remoteToolSources);
+  if (!options?.strictConfiguredToolsOnly && currentPlatformToolName(toolName) !== toolName) {
+    toolName = await resolveRenamedPlatformCallName(
+      toolName,
+      toolsConfig,
+      context,
+      remoteToolSources,
+    );
+  }
   const configuredEntry = toolsConfig === true ? undefined : toolsConfig?.[toolName];
   const configuredRemoteToolName = getConfiguredRemoteToolName(configuredEntry);
   const authorizationToolName = getConfiguredToolAuthorizationName(toolName, configuredEntry);

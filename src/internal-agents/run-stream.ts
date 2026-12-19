@@ -300,32 +300,35 @@ export function resolveRuntimeToolAllowlist(
 ): Set<string> | null {
   if (requestedToolAllowlist === null) return null;
   const allowlist = new Set(requestedToolAllowlist);
-  for (const name of requestedToolAllowlist) {
-    if (!isReservedPlatformToolName(name)) continue;
-    const renamedPlatformToolName = reservedRenamedPlatformToolName(name);
-    if (
-      renamedPlatformToolName !== undefined &&
-      sourceAllowedRemoteToolNames.includes(renamedPlatformToolName)
-    ) {
-      allowlist.add(renamedPlatformToolName);
+  const admit = (reservedName: string | undefined) => {
+    if (reservedName !== undefined && sourceAllowedRemoteToolNames.includes(reservedName)) {
+      allowlist.add(reservedName);
     }
+  };
+  for (const name of requestedToolAllowlist) {
+    if (isReservedPlatformToolName(name)) admit(reservedRenamedPlatformToolName(name));
   }
   if (!configuredTools || configuredTools === true) return allowlist;
   for (const [name, entry] of Object.entries(configuredTools)) {
     if (entry !== true) continue;
-    const renamedToolName = renamedPlatformToolNameCounterpart(name);
-    const selectedNames = requestedToolAllowlist.has(name)
-      ? [name, renamedToolName]
-      : renamedToolName !== undefined && requestedToolAllowlist.has(renamedToolName)
-      ? [renamedToolName, name]
-      : [];
-    for (const selected of selectedNames) {
-      if (selected === undefined) continue;
-      const canonical = `${PLATFORM_TOOL_NAME_PREFIX}${selected}`;
-      if (sourceAllowedRemoteToolNames.includes(canonical)) allowlist.add(canonical);
+    for (const selected of allowlistedSelectorNames(name, requestedToolAllowlist)) {
+      admit(`${PLATFORM_TOOL_NAME_PREFIX}${selected}`);
     }
   }
   return allowlist;
+}
+
+/**
+ * The names a boolean selector is allowlisted under: its own name and the
+ * other name of its pair, when the allowlist holds either of them.
+ */
+function allowlistedSelectorNames(
+  name: string,
+  requestedToolAllowlist: ReadonlySet<string>,
+): string[] {
+  const renamed = renamedPlatformToolNameCounterpart(name);
+  const names = renamed === undefined ? [name] : [name, renamed];
+  return names.some((candidate) => requestedToolAllowlist.has(candidate)) ? names : [];
 }
 
 function hasTrustedAgentToolDeclaration(agent: Agent, toolName: string): boolean {

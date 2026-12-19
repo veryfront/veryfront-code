@@ -510,14 +510,15 @@ function createRunCachedHostedProjectRemoteToolSource(
     id: input.source.id,
     ...forwardDispose(catalogSource),
     listTools: (context) => toolCatalog.listTools(context),
-    async executeTool(calledToolName, args, context) {
-      const toolName = currentPlatformToolName(calledToolName) === calledToolName
-        ? calledToolName
-        : await resolveCalledPlatformToolName(
-          calledToolName,
+    async executeTool(toolName, args, context) {
+      if (currentPlatformToolName(toolName) !== toolName) {
+        // A call under the previous name of a renamed platform tool.
+        toolName = await resolveCalledPlatformToolName(
+          toolName,
           hasTrustedPlatformSource(input.source),
           () => toolCatalog.listTools(context),
         );
+      }
       const normalizedToolInput = (input.prepareToolInput
         ? await input.prepareToolInput({
           toolName: hasTrustedPlatformSource(input.source)
