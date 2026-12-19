@@ -444,6 +444,7 @@ import {
   revokeModelRuntimeResolver,
   routeModelRuntimeResolver,
 } from "./model-transport.ts";
+import { readReceivedCatalogScopeForModel } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { createProjectRunInferenceModelResolver } from "./project-run-inference-credential.ts";
 import { resolveHostManagedModel } from "./host-model-resolver.ts";
 import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from "./trace-usage.ts";
@@ -494,7 +495,6 @@ import { resolveAdditiveReasoningOutputTokens } from "#veryfront/runtime/model-c
 import {
   currentVeryfrontCloudCatalogScopeKey,
   isVeryfrontCloudCatalogLoadedForScope,
-  readReceivedCatalogScopeForModel,
   readServedVeryfrontCloudCatalogModel,
   readVeryfrontCloudModelFacts,
   type VeryfrontCloudSurfaceId,

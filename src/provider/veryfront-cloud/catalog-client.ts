@@ -22,6 +22,8 @@
 import { createNativeRequestInit } from "#veryfront/platform/compat/http/native-request-init.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { logger } from "#veryfront/utils/logger/logger.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import type { ModelRuntime } from "#veryfront/provider/types.ts";
 
 const ObjectCreate = Object.create;
 const apply = Reflect.apply;
@@ -749,4 +751,24 @@ export function __resetVeryfrontCloudCatalogForTests(): void {
 /** @internal Replace the clock the cache reads. */
 export function __setVeryfrontCloudCatalogClockForTests(clock: () => number): void {
   now = clock;
+}
+
+const receivedCatalogScopes = createPrivateWeakStore<ModelRuntime, VeryfrontCloudCatalogScopeKey>();
+
+/**
+ * @internal Name the received catalog a model built elsewhere reads its served
+ * limits from. The model holds no facts of its own in this process.
+ */
+export function registerReceivedCatalogScopeForModel(
+  model: ModelRuntime,
+  catalogScopeKey: VeryfrontCloudCatalogScopeKey,
+): void {
+  receivedCatalogScopes.set(model, catalogScopeKey);
+}
+
+/** @internal The received catalog registered for `model`, if any. */
+export function readReceivedCatalogScopeForModel(
+  model: ModelRuntime,
+): VeryfrontCloudCatalogScopeKey | undefined {
+  return receivedCatalogScopes.get(model);
 }

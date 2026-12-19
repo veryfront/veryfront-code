@@ -11,12 +11,12 @@ import {
 import {
   __resetVeryfrontCloudCatalogForTests,
   __setVeryfrontCloudCatalogForScopeForTests,
+  readReceivedCatalogScopeForModel,
   veryfrontCloudCatalogScopeKey,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import {
   isVeryfrontCloudCatalogLoadedForScope,
-  readReceivedCatalogScopeForModel,
   readServedVeryfrontCloudCatalogModel,
   registerVeryfrontCloudModelFacts,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";

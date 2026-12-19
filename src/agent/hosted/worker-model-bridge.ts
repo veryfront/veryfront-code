@@ -12,10 +12,10 @@
 
 import {
   forgetReceivedVeryfrontCloudCatalog,
+  registerReceivedCatalogScopeForModel,
   type VeryfrontCloudCatalogScopeKey,
   withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
-import { registerReceivedCatalogScopeForModel } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
