@@ -392,19 +392,20 @@ it("private model request validates parallel tool control strictly", () => {
   );
 });
 
-it("private model request accepts only a named tool choice", () => {
+it("private model request accepts only a no-tool or a named tool choice", () => {
   const event = { type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED", messages: [] };
-  assertEquals(
-    isPrivateConversationRunEvent({
-      ...event,
-      request: { toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" } },
-    }),
-    true,
-  );
+  for (const value of ["none", { type: "tool", toolName: "veryfront__search_knowledge" }]) {
+    assertEquals(
+      isPrivateConversationRunEvent({ ...event, request: { toolChoice: value } }),
+      true,
+    );
+  }
   for (
     const value of [
       "required",
       "auto",
+      "NONE",
+      { type: "none" },
       null,
       {},
       { type: "tool" },

@@ -869,7 +869,7 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
-                toolChoice?: {
+                toolChoice?: "none" | {
                     toolName: string;
                     /** @enum {string} */
                     type: "tool";
@@ -999,7 +999,7 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
-                toolChoice?: {
+                toolChoice?: "none" | {
                     toolName: string;
                     /** @enum {string} */
                     type: "tool";
@@ -1120,7 +1120,7 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
-                toolChoice?: {
+                toolChoice?: "none" | {
                     toolName: string;
                     /** @enum {string} */
                     type: "tool";
@@ -1242,7 +1242,7 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
-                toolChoice?: {
+                toolChoice?: "none" | {
                     toolName: string;
                     /** @enum {string} */
                     type: "tool";
