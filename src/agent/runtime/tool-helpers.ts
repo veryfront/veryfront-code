@@ -370,6 +370,15 @@ type RegisteredMcpServerToolCatalog =
   | "unavailable"
   | "not_listed";
 
+function classifyRegisteredMcpServerToolCatalog(
+  integrationDiscovery: RemoteIntegrationToolDiscoveryResult | undefined,
+  integrationCatalogDiscovered: boolean,
+): RegisteredMcpServerToolCatalog {
+  if (integrationDiscovery === undefined) return "not_listed";
+  if (integrationDiscovery.status !== "ok") return "unavailable";
+  return integrationCatalogDiscovered ? "discovered" : "no_credentials";
+}
+
 function throwUnknownConfiguredToolsError(
   unknownToolNames: string[],
   availableLocalToolNames: Iterable<string>,
@@ -1285,13 +1294,7 @@ export async function getAvailableTools(
       unresolvedConfiguredToolNames,
       visibleLocalToolNames,
       remoteToolNames,
-      integrationDiscovery === undefined
-        ? "not_listed"
-        : integrationDiscovery.status !== "ok"
-        ? "unavailable"
-        : integrationCatalogDiscovered
-        ? "discovered"
-        : "no_credentials",
+      classifyRegisteredMcpServerToolCatalog(integrationDiscovery, integrationCatalogDiscovered),
     );
   }
 

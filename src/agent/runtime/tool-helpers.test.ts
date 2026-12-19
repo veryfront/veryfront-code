@@ -2362,7 +2362,9 @@ for (const format of ["typescript", "markdown"] as const) {
       assertEquals(response.toolCalls[0]?.status, "completed");
       assertEquals(response.toolCalls[0]?.result, { contacts: ["Ada"] });
       assertEquals(runs.length, 1);
-      assertEquals((runs[0]?.body as { arguments: unknown }).arguments, { query: "Ada" });
+      assertEquals((runs[0]?.body as { arguments: unknown } | undefined)?.arguments, {
+        query: "Ada",
+      });
     } finally {
       if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
       else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
