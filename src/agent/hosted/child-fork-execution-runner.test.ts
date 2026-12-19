@@ -190,6 +190,121 @@ Deno.test("executeHostedChildForkWithPreparedTools executes a prepared child for
   assertEquals(closeRuntimeCalls, 1);
 });
 
+Deno.test("executeHostedChildForkWithPreparedTools marks only the last budgeted step as the answer step", async () => {
+  const finalAnswerSteps: unknown[] = [];
+  const toolStepResponse = (step: number): AgentResponse => ({
+    text: "",
+    messages: [{
+      id: `assistant-${step}`,
+      role: "assistant",
+      timestamp: step,
+      parts: [{ type: "text", text: "Reading." }],
+    }],
+    toolCalls: [{
+      id: `call-${step}`,
+      name: "noop",
+      args: {},
+      status: "completed",
+      result: "ok",
+    }],
+    status: "completed",
+    metadata: { finishReason: "tool-calls" },
+  } as AgentResponse);
+
+  const result = await executeHostedChildForkWithPreparedTools({
+    authToken: "token",
+    apiUrl: "https://api.example.com",
+    description: "Check the app",
+    kind: "invoke_agent",
+    provider: "anthropic",
+    forkModel: "anthropic/claude-sonnet-4",
+    maxSteps: 3,
+    effectivePrompt: "Do the work.",
+    toolAssembly: {
+      ok: true,
+      forkTools: {
+        noop: { description: "No-op tool", inputSchema: {}, execute: () => "ok" },
+      },
+      availableToolNames: ["noop"],
+    },
+    runStep: (input) => {
+      finalAnswerSteps.push(input.finalAnswerStep);
+      const answers = input.finalAnswerStep === true;
+      return Promise.resolve({
+        stream: createRuntimeEventStream(
+          answers ? [{ type: "text-delta", delta: "Done." }] : [],
+        ),
+        responsePromise: Promise.resolve(
+          answers ? createResponse() : toolStepResponse(finalAnswerSteps.length),
+        ),
+      });
+    },
+  });
+
+  assertEquals(finalAnswerSteps, [undefined, undefined, true]);
+  assertEquals(result.success, true);
+  if (result.success) {
+    assertEquals(result.summary.text, "Done.");
+  }
+});
+
+Deno.test("executeHostedChildForkWithPreparedTools keeps tools on a last step the host asked for", async () => {
+  const finalAnswerSteps: unknown[] = [];
+  const continuationPrompts: number[] = [];
+  const toolStepResponse: AgentResponse = {
+    text: "",
+    messages: [{
+      id: "assistant-tool",
+      role: "assistant",
+      timestamp: 1,
+      parts: [{ type: "text", text: "Reading." }],
+    }],
+    toolCalls: [{ id: "call-1", name: "noop", args: {}, status: "completed", result: "ok" }],
+    status: "completed",
+    metadata: { finishReason: "tool-calls" },
+  } as AgentResponse;
+
+  const result = await executeHostedChildForkWithPreparedTools({
+    authToken: "token",
+    apiUrl: "https://api.example.com",
+    description: "Check the app",
+    kind: "invoke_agent",
+    provider: "anthropic",
+    forkModel: "anthropic/claude-sonnet-4",
+    maxSteps: 2,
+    maxContinuationSteps: 1,
+    onBeforeStop: ({ stepIndex }) => {
+      continuationPrompts.push(stepIndex);
+      return "Also check the changelog.";
+    },
+    effectivePrompt: "Do the work.",
+    toolAssembly: {
+      ok: true,
+      forkTools: {
+        noop: { description: "No-op tool", inputSchema: {}, execute: () => "ok" },
+      },
+      availableToolNames: ["noop"],
+    },
+    runStep: (input) => {
+      finalAnswerSteps.push(input.finalAnswerStep);
+      // Step 1 calls a tool; steps 2 and 3 answer.
+      const callsTool = finalAnswerSteps.length === 1;
+      return Promise.resolve({
+        stream: createRuntimeEventStream(
+          callsTool ? [] : [{ type: "text-delta", delta: "Done." }],
+        ),
+        responsePromise: Promise.resolve(callsTool ? toolStepResponse : createResponse()),
+      });
+    },
+  });
+
+  // The host asks once, after step 2; step 3 is the last of the budget and
+  // still keeps its tools.
+  assertEquals(continuationPrompts, [1]);
+  assertEquals(finalAnswerSteps, [undefined, undefined, undefined]);
+  assertEquals(result.success, true);
+});
+
 Deno.test("executeHostedChildForkWithPreparedTools allows injecting the runtime starter", async () => {
   let startRuntimeCalls = 0;
   const sourceIntegrationPolicy = {

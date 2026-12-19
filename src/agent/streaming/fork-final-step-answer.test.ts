@@ -14,9 +14,10 @@ const FINAL_ANSWER = "Answer built from the pages read so far.";
 
 /**
  * A model that calls a tool whenever it may, as a fork reading page after page
- * does, and answers only when the request lets it call no tool.
+ * does, and answers only when the request lets it call no tool. `answerOnCalls`
+ * lists the 1-based calls on which it answers anyway.
  */
-function createToolHungryModel(): {
+function createToolHungryModel(answerOnCalls: readonly number[] = []): {
   model: ModelRuntime<ModelRuntimeCallOptions>;
   toolChoices: unknown[];
 } {
@@ -33,7 +34,7 @@ function createToolHungryModel(): {
     doStream(options) {
       call++;
       toolChoices.push(options.toolChoice);
-      const parts: unknown[] = options.toolChoice === "none"
+      const parts: unknown[] = options.toolChoice === "none" || answerOnCalls.includes(call)
         ? [
           { type: "text-delta", text: FINAL_ANSWER },
           { type: "finish", finishReason: "stop", totalUsage: usage },
@@ -55,8 +56,11 @@ function createToolHungryModel(): {
   return { model, toolChoices };
 }
 
-async function runFork(maxSteps: number) {
-  const { model, toolChoices } = createToolHungryModel();
+async function runFork(
+  maxSteps: number,
+  continuation?: { maxContinuationSteps: number; answerOnCalls: readonly number[] },
+) {
+  const { model, toolChoices } = createToolHungryModel(continuation?.answerOnCalls);
   const counter = { executions: 0 };
   const fetchPage = tool({
     id: "fetch_page",
@@ -78,6 +82,12 @@ async function runFork(maxSteps: number) {
     forkToolNames: ["fetch_page"],
     runtimeTools: { fetch_page: fetchPage },
     buildInstructions: () => "You read pages and answer.",
+    ...(continuation
+      ? {
+        maxContinuationSteps: continuation.maxContinuationSteps,
+        onBeforeStop: () => "Also read the changelog page.",
+      }
+      : {}),
   });
   for await (const _part of fork.fullStream) {
     // Drain the fork so every step runs.
@@ -97,6 +107,23 @@ describe("fork final step answer", () => {
     const lastStep = steps[steps.length - 1];
     assertEquals(extractFinalStepFinishReason(lastStep), "stop");
     assertEquals(extractFinalStepText(lastStep), FINAL_ANSWER);
+  });
+
+  it("keeps tools on a last step the host asked for", async () => {
+    // Step 1 calls a tool, step 2 answers, the host asks for one more step,
+    // and that step, the last of the budget, may still call a tool. The fork
+    // then ends on that tool call: the host gave up the guaranteed answer.
+    const { toolChoices, executions, steps } = await runFork(2, {
+      maxContinuationSteps: 1,
+      answerOnCalls: [2],
+    });
+
+    assertEquals(toolChoices, [undefined, undefined, undefined]);
+    assertEquals(executions, 2);
+    assertEquals(steps.length, 3);
+    assertEquals(extractFinalStepText(steps[1]), FINAL_ANSWER);
+    assertEquals(extractFinalStepFinishReason(steps[2]), "tool-calls");
+    assertEquals(extractFinalStepText(steps[2]), "");
   });
 
   it("keeps tools on the only step of a fork allowed one step", async () => {

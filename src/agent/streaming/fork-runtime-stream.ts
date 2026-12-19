@@ -154,8 +154,18 @@ export type StartAgentRuntimeForkInput = {
   parallelToolCalls?: boolean;
   /** Canonical startup skill configured by the target agent. */
   bootstrapSkill?: string;
+  /**
+   * Steps the fork may take. When the budget (with `maxContinuationSteps`) is
+   * greater than 1, its last step may call no tool, so a fork that keeps
+   * calling tools still ends with an answer.
+   */
   maxSteps: number;
   prompt?: string;
+  /**
+   * Further steps `onBeforeStop` may ask for. A step it asks for keeps its
+   * tools, even as the last step of the budget: if that step calls a tool,
+   * the fork ends on the tool call without a final answer.
+   */
   maxContinuationSteps?: number;
   abortSignal?: AbortSignal;
   forkToolNames: string[];
@@ -170,6 +180,10 @@ export type StartAgentRuntimeForkInput = {
   responseTimeoutMs?: number;
   logger?: ForkRuntimeStreamLogger;
   prepareStep?: ForkRuntimeStepPreparer;
+  /**
+   * Runs one step. A runner that builds its own step input must forward
+   * `finalAnswerStep`, or the fork's last step keeps its tools.
+   */
   runStep?: AgentRuntimeForkStepRunner;
   /**
    * @internal The fork's permanent tool failure record. Absent: a new record
@@ -681,6 +695,7 @@ function createForkRuntimeStepInput(
   stepCount: number,
   effectiveForkToolNames: string[],
   permanentToolFailures: PermanentToolFailureRecord,
+  hostRequestedStep: boolean,
 ): RunAgentRuntimeForkStepInput {
   return inheritForkExecutionAuthority({
     apiUrl: input.apiUrl,
@@ -708,13 +723,16 @@ function createForkRuntimeStepInput(
     ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(input.reasoning ? { reasoning: input.reasoning } : {}),
     permanentToolFailures,
-    ...(isLastForkRuntimeStep(input, stepCount) ? { finalAnswerStep: true } : {}),
+    ...(!hostRequestedStep && isLastForkRuntimeStep(input, stepCount)
+      ? { finalAnswerStep: true }
+      : {}),
   }, input);
 }
 
 /**
  * Whether the step at `stepCount` is the last one the fork's budget allows. A
- * fork allowed one step keeps its tools, as a run allowed one step does.
+ * fork allowed one step keeps its tools, as a run allowed one step does, and
+ * so does a step `onBeforeStop` asked for.
  */
 function isLastForkRuntimeStep(input: StartAgentRuntimeForkInput, stepCount: number): boolean {
   const maxStepCount = getMaxForkRuntimeStepCount(input);
@@ -767,6 +785,8 @@ export function startAgentRuntimeFork(input: StartAgentRuntimeForkInput): ForkRu
         prompt: input.prompt,
       }));
       let continuationStepsRemaining = input.maxContinuationSteps ?? 0;
+      // The step onBeforeStop asked for keeps its tools: the host asked for it.
+      let hostRequestedStep = false;
       let startupSkillState: ForkStartupSkillState | undefined;
 
       try {
@@ -799,8 +819,10 @@ export function startAgentRuntimeFork(input: StartAgentRuntimeForkInput): ForkRu
               progress.steps.length,
               effectiveForkToolNames,
               permanentToolFailures,
+              hostRequestedStep,
             ),
           );
+          hostRequestedStep = false;
 
           for await (const event of streamDataStreamEvents(stream)) {
             const parts = mapAgUiRuntimeEventToForkParts(event, state);
@@ -834,6 +856,7 @@ export function startAgentRuntimeFork(input: StartAgentRuntimeForkInput): ForkRu
             if (followUpState) {
               continuationStepsRemaining = followUpState.continuationStepsRemaining;
               progress.currentMessages = followUpState.currentMessages;
+              hostRequestedStep = true;
               continue;
             }
             break;
