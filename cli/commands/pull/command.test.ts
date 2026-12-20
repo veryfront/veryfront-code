@@ -222,7 +222,17 @@ describe("resolvePullSource", () => {
 
   it("should return release source when release is specified", () => {
     const options: PullOptions = { release: "v1.2.0" };
-    assertEquals(resolvePullSource(options), { type: "release", version: "v1.2.0" });
+    assertEquals(resolvePullSource(options), { type: "release", version: "1.2.0" });
+  });
+
+  it("should resolve --release with and without a leading v to the same version", () => {
+    for (const release of ["v0.0.1", "V0.0.1", "0.0.1"]) {
+      assertEquals(resolvePullSource({ release }), { type: "release", version: "0.0.1" });
+    }
+  });
+
+  it("should leave a release name that only starts with v untouched", () => {
+    assertEquals(resolvePullSource({ release: "vnext" }), { type: "release", version: "vnext" });
   });
 
   it("should prioritize env over release", () => {
@@ -237,7 +247,7 @@ describe("resolvePullSource", () => {
 
   it("should prioritize release over branch", () => {
     const options: PullOptions = { release: "v1.2.0", branch: "feature-x" };
-    assertEquals(resolvePullSource(options), { type: "release", version: "v1.2.0" });
+    assertEquals(resolvePullSource(options), { type: "release", version: "1.2.0" });
   });
 
   it("should prioritize env over release and branch", () => {
