@@ -224,7 +224,9 @@ describe("SSR distributed cache batched reads", () => {
         runWithCacheBatching(async () => {
           await redis.setInRedis("k1", "export default 1;");
           const kept = await redis.getFromRedis("k1");
-          await redis.setInRedis("k1", "export default 2;", { ttlSeconds: 0 });
+          // Another credential of the same project expires the shared entry.
+          await inProject("project-a", "token-b", () =>
+            redis.setInRedis("k1", "export default 2;", { ttlSeconds: 0 }));
           return [kept, await redis.getFromRedis("k1")];
         }));
 

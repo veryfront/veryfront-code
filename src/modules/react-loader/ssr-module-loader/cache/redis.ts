@@ -222,7 +222,11 @@ export async function setInRedis(
     const key = await getDistributedCacheKey(cacheKey);
     await gateway.setCode(key, code, ttl);
     // Later reads in this request ask the backend again, which applies the TTL.
-    scopedReads(gateway)?.reads.delete(key);
+    // Credentials of one project share the stored entry, so evict it from all.
+    const request = getRequestCacheContext();
+    for (const reads of (request && readsByRequest.get(request)?.values()) ?? []) {
+      reads.reads.delete(key);
+    }
   } catch (error) {
     logger.debug("Distributed cache set failed", { key: cacheKey, error });
   }
