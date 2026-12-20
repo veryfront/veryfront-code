@@ -93,10 +93,14 @@ async function getDistributedCacheKey(cacheKey: string): Promise<string> {
 
 type CodeCacheGateway = NonNullable<Awaited<ReturnType<typeof getDistributedCodeCache>>>;
 
-/** Reads one request made under one cache authority: what it asked for, and what is queued. */
+/** One request's reads under one cache authority and directory: found entries, and the queue. */
 interface ScopedReads {
   reads: Map<string, Promise<string | null>>;
-  queue: Array<{ key: string; resolve: (code: string | null) => void }>;
+  queue: Array<{
+    key: string;
+    read: Promise<string | null>;
+    resolve: (code: string | null) => void;
+  }>;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -104,7 +108,8 @@ const BATCH_DELAY_MS = 1;
 const readsByRequest = new WeakMap<object, Map<string, ScopedReads>>();
 
 /**
- * The reads of the current request under the authority the backend would use.
+ * The reads of the current request under the authority the backend would use,
+ * in the current cache directory (each directory has its own gateway).
  *
  * A render reaches the same module through many import paths and many loads,
  * and its siblings ask for their modules at about the same time. Sharing reads
@@ -118,7 +123,7 @@ function scopedReads(gateway: CodeCacheGateway): ScopedReads | null {
   const authority = resolveCacheRequestAuthority();
   const scope = buildImmutableL1Scope(gateway.type, authority);
   if (scope === null) return null;
-  const scopeKey = `${authority.tokenSource}\u0000${scope}`;
+  const scopeKey = `${getCacheBaseDir()}\u0000${authority.tokenSource}\u0000${scope}`;
 
   let byScope = readsByRequest.get(request);
   if (!byScope) {
@@ -145,13 +150,17 @@ async function flushReads(gateway: CodeCacheGateway, reads: ScopedReads): Promis
       ? new Map([[keys[0]!, await gateway.getCode(keys[0]!)]])
       : await gateway.getCodeBatch(keys);
   } catch (error) {
-    // A failed read is a miss, so the module is rebuilt. Forget it, so a later
-    // read in this request may try the cache again.
+    // A failed read is a miss, so the module is rebuilt.
     logger.debug("Distributed cache batch get failed", { keys: keys.length, error });
-    for (const key of keys) reads.reads.delete(key);
     results = new Map();
   }
-  for (const read of queue) read.resolve(results.get(read.key) ?? null);
+  for (const { key, read, resolve } of queue) {
+    const code = results.get(key) ?? null;
+    // Keep only hits. Backends report a failed read as a miss too, so a later
+    // read in this request must be free to try the cache again.
+    if (code === null && reads.reads.get(key) === read) reads.reads.delete(key);
+    resolve(code);
+  }
 }
 
 /**
@@ -170,11 +179,13 @@ export async function getFromRedis(cacheKey: string): Promise<string | null> {
 
     const existing = reads.reads.get(key);
     if (existing) return await existing;
-    const read = new Promise<string | null>((resolve) => {
-      reads.queue.push({ key, resolve });
-      reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
+    let resolve!: (code: string | null) => void;
+    const read = new Promise<string | null>((settle) => {
+      resolve = settle;
     });
     reads.reads.set(key, read);
+    reads.queue.push({ key, read, resolve });
+    reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
     return await read;
   } catch (error) {
     logger.debug("Distributed cache get failed", { key: cacheKey, error });

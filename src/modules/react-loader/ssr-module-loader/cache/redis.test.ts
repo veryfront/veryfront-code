@@ -91,7 +91,8 @@ describe("SSR distributed cache batched reads", () => {
     );
   }
 
-  function scopedBackend(options: { failBatch?: boolean } = {}) {
+  /** `failBatch`: how the batch endpoint fails, by rejecting or (as ApiCacheBackend does) with misses. */
+  function scopedBackend(options: { failBatch?: "reject" | "misses" } = {}) {
     const calls: Array<{ project: string | null; keys: string[] }> = [];
     const backend: CacheBackend = {
       type: "api",
@@ -103,7 +104,12 @@ describe("SSR distributed cache batched reads", () => {
       getBatch(keys) {
         const { projectRef } = resolveCacheRequestAuthority();
         calls.push({ project: projectRef, keys: [...keys] });
-        if (options.failBatch) return Promise.reject(new Error("batch endpoint down"));
+        if (options.failBatch === "reject") {
+          return Promise.reject(new Error("batch endpoint down"));
+        }
+        if (options.failBatch === "misses") {
+          return Promise.resolve(new Map(keys.map((k) => [k, null])));
+        }
         return Promise.resolve(
           new Map(keys.map((key) => [key, `code of ${key} for ${projectRef}`])),
         );
@@ -166,29 +172,31 @@ describe("SSR distributed cache batched reads", () => {
     }
   });
 
-  it("treats a failed batch as misses and lets a later read try again", async () => {
-    const { backend, calls } = scopedBackend({ failBatch: true });
-    const original = CacheBackends.ssrModule;
-    CacheBackends.ssrModule = () => Promise.resolve(backend);
-    try {
-      const redis = await import("./redis.ts?failed-batch-test");
-      const [failed, retried] = await inProject(
-        "project-a",
-        "token-a",
-        () =>
-          runWithCacheBatching(async () => [
-            await Promise.all([redis.getFromRedis("k1"), redis.getFromRedis("k2")]),
-            await redis.getFromRedis("k1"),
-          ]),
-      );
+  for (const failBatch of ["reject", "misses"] as const) {
+    it(`treats a failed batch (${failBatch}) as misses and lets a later read try again`, async () => {
+      const { backend, calls } = scopedBackend({ failBatch });
+      const original = CacheBackends.ssrModule;
+      CacheBackends.ssrModule = () => Promise.resolve(backend);
+      try {
+        const redis = await import(`./redis.ts?failed-batch-${failBatch}-test`);
+        const [failed, retried] = await inProject(
+          "project-a",
+          "token-a",
+          () =>
+            runWithCacheBatching(async () => [
+              await Promise.all([redis.getFromRedis("k1"), redis.getFromRedis("k2")]),
+              await redis.getFromRedis("k1"),
+            ]),
+        );
 
-      assertEquals(failed, [null, null]);
-      assertEquals(retried, "code of k1 for project-a");
-      assertEquals(calls.map((call) => call.keys), [["k1", "k2"], ["k1"]]);
-    } finally {
-      CacheBackends.ssrModule = original;
-    }
-  });
+        assertEquals(failed, [null, null]);
+        assertEquals(retried, "code of k1 for project-a");
+        assertEquals(calls.map((call) => call.keys), [["k1", "k2"], ["k1"]]);
+      } finally {
+        CacheBackends.ssrModule = original;
+      }
+    });
+  }
 });
 
 describe("SSR distributed cache availability", () => {
