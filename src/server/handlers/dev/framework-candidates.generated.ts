@@ -22530,7 +22530,6 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "ui/icon-button.tsx",
   "ui/icons/index.ts",
   "ui/index.ts",
-  "ui/input.tsx",
   "ui/list.tsx",
   "ui/pill.tsx",
   "ui/popover.tsx",
