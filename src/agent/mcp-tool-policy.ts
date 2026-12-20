@@ -1,10 +1,26 @@
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
-import { PERMISSION_DENIED } from "#veryfront/errors";
+import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
 import type { HostToolSet, RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
-import type { AgentMcpToolPolicy } from "./types.ts";
+import {
+  askToolCallApproval,
+  combineToolApprovalPolicies,
+  snapshotToolApprovalArguments,
+  snapshotToolApprovalPolicy,
+  throwIfRunCancelled,
+  type ToolApprovalPolicy,
+  withToolApprovalRefusal,
+} from "#veryfront/tool/approval.ts";
+import type {
+  AgentMcpToolApproval,
+  AgentMcpToolApprovalPolicy,
+  AgentMcpToolPolicy,
+} from "./types.ts";
 
 const ReflectApply = Reflect.apply;
 const ArrayIncludes = Array.prototype.includes;
+const isArray = Array.isArray;
+const objectHasOwn = Object.hasOwn;
+const objectKeys = Object.keys;
 
 function includesName(names: readonly string[], toolName: string): boolean {
   return ReflectApply(ArrayIncludes, names, [toolName]);
@@ -14,10 +30,164 @@ export type McpToolPolicyGate = {
   allows(toolName: string): boolean;
   filterDefinitions<T extends { name: string }>(definitions: readonly T[]): T[];
   assertAllowed(toolName: string): void;
+  /** Whether a call to this tool must wait for human approval. Unknown shapes fail closed. */
+  requiresApproval(toolName: string): boolean;
 };
 
+function isApprovalOff(approval: unknown): boolean {
+  return approval === undefined || approval === "never";
+}
+
 function isPolicyEmpty(policy: AgentMcpToolPolicy | undefined): boolean {
-  return policy?.allow === undefined && policy?.deny === undefined;
+  return policy?.allow === undefined && policy?.deny === undefined &&
+    isApprovalOff(policy?.approval) && policy?.approvalPolicy === undefined;
+}
+
+function isToolsApproval(approval: unknown): approval is { tools: string[] } {
+  return approval !== null && typeof approval === "object" && !isArray(approval) &&
+    isArray((approval as { tools?: unknown }).tools);
+}
+
+/** Whether `approval` gates `toolName`. Anything but a known shape gates every call. */
+function approvalGates(approval: unknown, toolName: string): boolean {
+  if (isApprovalOff(approval)) return false;
+  if (approval === "always") return true;
+  if (isToolsApproval(approval)) return includesName(approval.tools, toolName);
+  return true;
+}
+
+function invalidApproval(label: string, detail: string): VeryfrontError {
+  return CONFIG_INVALID.create({ detail: `MCP server "${label}" toolPolicy.${detail}` });
+}
+
+function assertValidApproval(approval: unknown, label: string): void {
+  if (isApprovalOff(approval) || approval === "always") return;
+  if (!isToolsApproval(approval)) {
+    throw invalidApproval(label, 'approval must be "never", "always" or { tools: string[] }');
+  }
+  const keys = objectKeys(approval);
+  for (let index = 0; index < keys.length; index++) {
+    if (keys[index] !== "tools") {
+      throw invalidApproval(label, `approval has unknown key "${keys[index]}"`);
+    }
+  }
+  const tools = approval.tools;
+  for (let index = 0; index < tools.length; index++) {
+    const name = tools[index];
+    if (typeof name !== "string" || name.length === 0) {
+      throw invalidApproval(label, "approval.tools must list non-empty tool names");
+    }
+  }
+}
+
+/**
+ * The approval policy a gated call asks under: validated with the same rules as a local tool's
+ * `approval`, without `summary`, which names arguments no single MCP server shares.
+ */
+function snapshotMcpApprovalPolicy(
+  policy: AgentMcpToolPolicy | undefined,
+  label: string,
+): ToolApprovalPolicy {
+  const approvalPolicy = policy?.approvalPolicy as unknown;
+  if (approvalPolicy === undefined) return {};
+  if (isApprovalOff(policy?.approval)) {
+    throw invalidApproval(label, 'approvalPolicy requires approval "always" or { tools }');
+  }
+  if (
+    approvalPolicy !== null && typeof approvalPolicy === "object" &&
+    objectHasOwn(approvalPolicy, "summary")
+  ) {
+    throw invalidApproval(label, 'approvalPolicy has unknown key "summary"');
+  }
+  try {
+    return snapshotToolApprovalPolicy(approvalPolicy, `${label}`) ?? {};
+  } catch (error) {
+    if (error instanceof VeryfrontError) {
+      throw invalidApproval(label, `approvalPolicy is invalid: ${error.detail ?? error.message}`);
+    }
+    throw error;
+  }
+}
+
+/** Validate a policy's approval settings, so a typo fails when the server is configured. */
+export function assertValidMcpToolApproval(
+  policy: AgentMcpToolPolicy | undefined,
+  label: string,
+): void {
+  assertValidApproval(policy?.approval, label);
+  snapshotMcpApprovalPolicy(policy, label);
+}
+
+/**
+ * The stricter of two layers' approval settings for one server: `"always"` wins, and two tool
+ * lists gate every tool either names.
+ */
+export function mergeMcpToolApproval(
+  outer: AgentMcpToolApproval | undefined,
+  inner: AgentMcpToolApproval | undefined,
+): AgentMcpToolApproval | undefined {
+  if (outer === undefined) return inner;
+  if (inner === undefined) return outer;
+  if (outer === "never") return inner;
+  if (inner === "never") return outer;
+  if (!isToolsApproval(outer) || !isToolsApproval(inner)) return "always";
+  const tools = [...outer.tools];
+  for (let index = 0; index < inner.tools.length; index++) {
+    const name = inner.tools[index]!;
+    if (!includesName(tools, name)) tools[tools.length] = name;
+  }
+  return { tools };
+}
+
+/** One approver policy for two layers' settings: each strictness wins. */
+export function mergeMcpToolApprovalPolicy(
+  outer: AgentMcpToolApprovalPolicy | undefined,
+  inner: AgentMcpToolApprovalPolicy | undefined,
+): AgentMcpToolApprovalPolicy | undefined {
+  if (outer === undefined) return inner;
+  if (inner === undefined) return outer;
+  return combineToolApprovalPolicies(outer, inner);
+}
+
+/**
+ * Run a gated MCP call once a checker approves it. The call runs on the approved JSON snapshot of
+ * its arguments; a refusal is returned instead, and a missing approval channel throws, so neither
+ * reaches the MCP server.
+ */
+async function runApprovedMcpToolCall(
+  receiver: unknown,
+  toolName: string,
+  args: unknown,
+  context: ToolExecutionContext | undefined,
+  policy: ToolApprovalPolicy,
+  serverId: string | undefined,
+  run: (input: Record<string, unknown>) => unknown,
+): Promise<unknown> {
+  const input = snapshotToolApprovalArguments(toolName, args ?? {});
+  const refusal = await askToolCallApproval(
+    receiver,
+    toolName,
+    policy,
+    input,
+    context,
+    serverId === undefined ? undefined : { mcpServerId: serverId },
+  );
+  if (refusal) return refusal;
+  throwIfRunCancelled(context);
+  return await run(input);
+}
+
+function withRefusalOutput<T extends { outputSchema?: unknown }>(definition: T): T {
+  const outputSchema = definition.outputSchema;
+  if (outputSchema === undefined || outputSchema === null || typeof outputSchema !== "object") {
+    return definition;
+  }
+  return {
+    ...definition,
+    outputSchema: withToolApprovalRefusal(
+      outputSchema as Parameters<typeof withToolApprovalRefusal>[0],
+    ),
+  };
 }
 
 function defaultDeniedDetail(toolName: string): string {
@@ -57,7 +227,9 @@ export function createMcpToolPolicyGate(
     throw PERMISSION_DENIED.create({ detail: deniedDetail(toolName) });
   };
 
-  return { allows, filterDefinitions, assertAllowed };
+  const requiresApproval = (toolName: string): boolean => approvalGates(policy?.approval, toolName);
+
+  return { allows, filterDefinitions, assertAllowed, requiresApproval };
 }
 
 export function wrapRemoteToolSourceWithMcpPolicy(
@@ -65,21 +237,42 @@ export function wrapRemoteToolSourceWithMcpPolicy(
   policy: AgentMcpToolPolicy | undefined,
   options?: { deniedDetail?: (toolName: string, sourceId: string) => string },
 ): RemoteToolSource {
+  const serverId = source.id;
+  assertValidMcpToolApproval(policy, serverId);
   if (isPolicyEmpty(policy)) return source;
 
   const gate = createMcpToolPolicyGate(policy, {
     deniedDetail: (toolName) =>
-      options?.deniedDetail?.(toolName, source.id) ??
+      options?.deniedDetail?.(toolName, serverId) ??
         defaultDeniedDetail(toolName),
   });
 
   return inheritTrustedPlatformSource(source, {
     ...source,
-    id: source.id,
-    listTools: async (context) => gate.filterDefinitions(await source.listTools(context)),
+    id: serverId,
+    listTools: async (context) => {
+      const definitions = gate.filterDefinitions(await source.listTools(context));
+      // A gated tool stays listed; its declared result also admits the refusal it can return.
+      for (let index = 0; index < definitions.length; index++) {
+        const definition = definitions[index]!;
+        if (gate.requiresApproval(definition.name)) {
+          definitions[index] = withRefusalOutput(definition);
+        }
+      }
+      return definitions;
+    },
     executeTool: (toolName, args, context) => {
       gate.assertAllowed(toolName);
-      return source.executeTool(toolName, args, context);
+      if (!gate.requiresApproval(toolName)) return source.executeTool(toolName, args, context);
+      return runApprovedMcpToolCall(
+        undefined,
+        toolName,
+        args,
+        context,
+        snapshotMcpApprovalPolicy(policy, serverId),
+        serverId,
+        (input) => source.executeTool(toolName, input, context),
+      );
     },
   });
 }
@@ -87,8 +280,11 @@ export function wrapRemoteToolSourceWithMcpPolicy(
 export function wrapHostToolSetWithMcpPolicy(
   tools: HostToolSet,
   policy: AgentMcpToolPolicy | undefined,
-  options?: { deniedDetail?: (toolName: string) => string },
+  options?: { deniedDetail?: (toolName: string) => string; serverId?: string },
 ): HostToolSet {
+  const serverId = options?.serverId;
+  const label = serverId ?? "host";
+  assertValidMcpToolApproval(policy, label);
   if (isPolicyEmpty(policy)) return tools;
 
   const gate = createMcpToolPolicyGate(policy, options);
@@ -105,10 +301,26 @@ export function wrapHostToolSetWithMcpPolicy(
     const execute = definition.execute;
     wrapped[toolName] = {
       ...definition,
+      ...(gate.requiresApproval(toolName) && definition.outputSchemaJson !== undefined
+        ? { outputSchemaJson: withToolApprovalRefusal(definition.outputSchemaJson) }
+        : {}),
       execute(this: unknown, toolInput: unknown, execOptions?: ToolExecutionContext) {
         gate.assertAllowed(toolName);
         // The receiver a host binds carries a gated tool's exposed name (`this.id`).
-        return ReflectApply(execute, this, [toolInput, execOptions]);
+        if (!gate.requiresApproval(toolName)) {
+          return ReflectApply(execute, this, [toolInput, execOptions]);
+        }
+        // An outer gated alias that already approved this exact call (on its receiver) is not
+        // asked again.
+        return runApprovedMcpToolCall(
+          this,
+          toolName,
+          toolInput,
+          execOptions,
+          snapshotMcpApprovalPolicy(policy, label),
+          serverId,
+          (input) => ReflectApply(execute, this, [input, execOptions]),
+        );
       },
     };
   }

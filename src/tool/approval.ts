@@ -103,6 +103,8 @@ export interface ToolApprovalRequest {
   toolCallId?: string;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
+  /** The MCP server the call goes to, when the gated tool comes from an agent's `mcpServers`. */
+  mcpServerId?: string;
   /**
    * The asking call's stream. A gate that opens a request for the call announces it there (an
    * input request lifecycle event keyed by the call id), so the chat shows that the call waits.
@@ -575,6 +577,7 @@ export async function requireToolApproval(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
+  origin?: { mcpServerId?: string },
 ): Promise<ToolApprovalRefusal | undefined> {
   const gate = context?.requestToolApproval;
   if (typeof gate !== "function") {
@@ -598,6 +601,7 @@ export async function requireToolApproval(
       toolCallId: context?.toolCallId,
       input,
       policy,
+      ...(origin?.mcpServerId ? { mcpServerId: origin.mcpServerId } : {}),
       ...(publishDataEvent ? { publishDataEvent } : {}),
     },
     context?.abortSignal,
@@ -833,6 +837,7 @@ export async function askToolCallApproval(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
+  origin?: { mcpServerId?: string },
 ): Promise<ToolApprovalRefusal | undefined> {
   if (receiver !== null && (typeof receiver === "object" || typeof receiver === "function")) {
     const granted = grantedToolCalls.get(receiver as ToolCallReceiver);
@@ -846,5 +851,5 @@ export async function askToolCallApproval(
       }
     }
   }
-  return await requireToolApproval(toolName, policy, input, context);
+  return await requireToolApproval(toolName, policy, input, context, origin);
 }

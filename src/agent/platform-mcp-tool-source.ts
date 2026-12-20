@@ -132,8 +132,21 @@ export function withPlatformMcpPolicyAliases(
     get deny() {
       return policy.deny === undefined ? undefined : withPlatformMcpToolNameAliases(policy.deny);
     },
+    get approval() {
+      const approval = policy.approval;
+      // Only a well-formed tool list is expanded; any other value passes through to validation.
+      if (
+        approval === null || typeof approval !== "object" || isArrayValue(approval) ||
+        !isArrayValue((approval as { tools?: unknown }).tools)
+      ) {
+        return approval;
+      }
+      return { ...approval, tools: withPlatformMcpToolNameAliases(approval.tools) };
+    },
   };
 }
+
+const isArrayValue = Array.isArray;
 
 /** Expand platform tool selectors to their accepted bare and canonical spellings. */
 export function withPlatformMcpToolNameAliases(names: readonly string[]): string[] {

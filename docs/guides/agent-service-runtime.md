@@ -334,6 +334,63 @@ await startNodeVeryfrontCloudAgentService({
 });
 ```
 
+### Require approval for MCP tool calls
+
+Use `toolPolicy.approval` to make calls to a server's tools wait for a person
+to approve them, the same maker-checker flow as a local tool with `approval`.
+It applies to HTTP MCP servers, `veryfrontApiMcpServer()`,
+`veryfrontStudioMcpServer()`, and generic servers in the service startup
+config.
+
+| Value              | Behavior                                                    |
+| ------------------ | ----------------------------------------------------------- |
+| omitted, `"never"` | No call waits for approval. This is the default.            |
+| `"always"`         | Every call to the server's tools waits for approval.        |
+| `{ tools: [...] }` | Calls to the named tools wait. Other tools run without one. |
+
+```ts
+import { agent } from "veryfront/agent";
+import { role } from "veryfront/tool";
+
+export default agent({
+  id: "crm-assistant",
+  system: "Help with customer records.",
+  mcpServers: [{
+    id: "crm",
+    transport: { type: "http", url: "https://crm.example.com/mcp" },
+    auth: { type: "bearer", token: "<TOKEN>" },
+    toolPolicy: {
+      deny: ["export_all_contacts"],
+      approval: { tools: ["update_contact", "delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")], stepUpSeconds: 300 },
+    },
+  }],
+});
+```
+
+`deny` and `allow` decide first: a denied tool is refused, never sent for
+approval. Approval does not change which tools the agent lists. A gated
+tool's declared result also admits the refusal it returns when a checker
+denies the call.
+
+`approvalPolicy` is optional and takes `approvers`, `stepUpSeconds`, and
+`expiresInSeconds` with the same rules as a local tool's `approval`. Build
+approvers with `user()`, `role()`, or `list()` from `veryfront/tool`, or write
+the same objects in markdown frontmatter. Without `approvers`, anyone in the
+project who may decide approvals can approve. The checker sees
+`Approve <tool> on <server>`.
+
+A gated call reaches the MCP server only after a checker approves it, and it
+runs once with the approved arguments. A denied, expired, or withdrawn call
+returns a `not_approved` result to the model and never reaches the server.
+
+The host must provide an approval channel. Veryfront Cloud runs provide one.
+A standalone runtime without one refuses every gated call with a
+`PERMISSION_DENIED` error that says the runtime has no approval channel, and
+the call never reaches the server. To run gated tools standalone, pass a
+`requestToolApproval` gate in the tool execution context, for example one
+built with `createInputRequestApprovalGate()` from `veryfront/tool`.
+
 If `mcpServers` is omitted, the Veryfront Cloud preset includes
 `veryfrontApiMcpServer()` by default. Pass `mcpServers: []` to run without
 remote MCP tools.

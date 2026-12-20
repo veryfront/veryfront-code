@@ -495,6 +495,17 @@ two rules that share no approver is refused. The call still asks once. Rules are
 same way when the agent runs on Veryfront. To decide per call from the input, give the tool its own approval
 function.
 
+### Gate MCP server tools
+
+Tools from an agent's `mcpServers` use the same approval flow. Set
+`toolPolicy.approval` on the server to `"always"` or `{ tools: [...] }`, and
+optionally `toolPolicy.approvalPolicy` with `approvers`, `stepUpSeconds`, and
+`expiresInSeconds`. The checker sees `Approve <tool> on <server>`, and the
+approval request carries the server id in `request.mcpServerId`. A denied call
+never reaches the MCP server, and a host without `requestToolApproval` refuses
+every gated call. See
+[Agent service runtime](./agent-service-runtime.md#require-approval-for-mcp-tool-calls).
+
 ## Writing good descriptions
 
 The `description` field is what the model reads to decide when to call your tool. Be specific, and use `.describe()` on schema fields to help the model understand what to pass:
