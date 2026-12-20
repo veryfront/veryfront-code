@@ -243,6 +243,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/integrations/generation-precondition.test.ts",
   // The worker pool charges process RSS growth to active requests, including allocations by peers.
   "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
+  "tests/integration/security/isolated-streaming-api-route.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);
