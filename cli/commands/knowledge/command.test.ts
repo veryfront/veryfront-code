@@ -9293,17 +9293,17 @@ it("refuses incomplete cyclic and over-budget remote path listings", async () =>
   }
 });
 
-describe("ingestResolvedSources knowledge source parts", () => {
-  /** Prose long enough to need more chunks than one atomic index request allows. */
-  function buildOversizedMarkdown(): string {
-    const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
-    const sections: string[] = ["# Moby-Dick", ""];
-    for (let page = 1; page <= 400; page++) {
-      sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
-    }
-    return sections.join("\n");
+/** Paged prose long enough to need more chunks than one atomic index request allows. */
+function buildOversizedMarkdown(): string {
+  const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
+  const sections: string[] = ["# Moby-Dick", ""];
+  for (let page = 1; page <= 400; page++) {
+    sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
   }
+  return sections.join("\n");
+}
 
+describe("ingestResolvedSources knowledge source parts", () => {
   it("publishes and indexes a source over the chunk cap as part documents", async () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-parts-" });
     try {
@@ -9409,12 +9409,7 @@ describe("ingestResolvedSources pinned slug parts", () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-slug-parts-" });
     try {
       const localPath = join(tempDir, "moby-dick.md");
-      const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
-      const sections: string[] = ["# Moby-Dick", ""];
-      for (let page = 1; page <= 400; page++) {
-        sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
-      }
-      await Deno.writeTextFile(localPath, sections.join("\n"));
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
       const writes: Array<{ path: string; expected: unknown }> = [];
       const result = await ingestResolvedSources(
         [createUploadSource("uploads/moby-dick.md", localPath)],
@@ -9451,16 +9446,6 @@ describe("ingestResolvedSources pinned slug parts", () => {
 });
 
 describe("ingestResolvedSources part output ownership", () => {
-  /** Prose long enough to need more chunks than one atomic index request allows. */
-  function buildOversizedPages(): string {
-    const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
-    const sections: string[] = ["# Moby-Dick", ""];
-    for (let page = 1; page <= 400; page++) {
-      sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
-    }
-    return sections.join("\n");
-  }
-
   /** An unrelated canonical document, keyed to a resource of its own. */
   function buildUnrelatedDocument(resource: string): string {
     return [
@@ -9504,7 +9489,7 @@ describe("ingestResolvedSources part output ownership", () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-owner-" });
     try {
       const localPath = join(tempDir, "moby-dick.md");
-      await Deno.writeTextFile(localPath, buildOversizedPages());
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
       const outputDir = join(tempDir, "output");
       await Deno.mkdir(outputDir, { recursive: true });
       // The output directory persists between runs, so an unrelated document can
@@ -9541,7 +9526,7 @@ describe("ingestResolvedSources part output ownership", () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-owner-" });
     try {
       const localPath = join(tempDir, "moby-dick.md");
-      await Deno.writeTextFile(localPath, buildOversizedPages());
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
       const outputDir = join(tempDir, "output");
       await Deno.mkdir(outputDir, { recursive: true });
       const suffix = (await computeHash(PART_2_KEY)).slice(0, 8);
