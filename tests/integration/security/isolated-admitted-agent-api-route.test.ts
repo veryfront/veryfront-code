@@ -336,6 +336,9 @@ async function enableApiIsolation(
   await __resetPoolForTests();
   __setWorkerPoolForTests(
     new WorkerPool(config, {
+      // These assertions exercise admission and model outcomes. Process-wide RSS also includes
+      // concurrent test isolates; memory-budget behavior has its own controlled pool tests.
+      readMemoryUsage: () => ({ rss: 0, hostHeapTotal: 0 }),
       createWorker: (options) =>
         new ProjectWorker({
           ...options,
