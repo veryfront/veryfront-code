@@ -51,6 +51,7 @@ import {
   revokeRuntimeObservationWriterCapability,
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { getHostedAgentPauseCreationOptions } from "./manual-pause-credential.ts";
+import { hostedProjectIdOrNull } from "./hosted-project-id.ts";
 import {
   inheritRuntimeProviderSchemaHiddenTool,
   markRuntimeLocalTool,
@@ -330,7 +331,11 @@ async function buildToolAssembly(
   const delegatedProjectSwitch = input.delegatedProjectSwitch;
   const runtimeObservationWriterCapability = input.options.runtimeObservationWriterCapability;
   attachRuntimeObservationWriterLiveness(runtimeObservationWriterCapability, () => {
-    if (input.taskContext.projectId !== input.options.projectId) {
+    // An account chat's task context says "" where its options say null.
+    if (
+      hostedProjectIdOrNull(input.taskContext.projectId) !==
+        hostedProjectIdOrNull(input.options.projectId)
+    ) {
       throw new Error("Runtime observation writer project scope is no longer active");
     }
   });

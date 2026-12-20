@@ -40,6 +40,15 @@
  * memory or CPU budget, are rejected with `project-worker-restarted` (503 +
  * Retry-After). Other workers are not touched.
  *
+ * Streamed responses: an API route that streams its body answers its caller
+ * at the response head, which must arrive within the wall-time budget. The
+ * request then stays in flight, counted against every limit above, until the
+ * body ends. The body has its own limits (`streamIdleTimeoutMs`,
+ * `streamTotalTimeoutMs`, `maxStreamedResponseBytes`); passing one replaces
+ * the worker the same way. A cancelled route request is stopped inside its
+ * worker, which is replaced only if it has not stopped within
+ * `streamCancelGraceMs`.
+ *
  * Memory: Deno web Workers (the only worker type that accepts scoped
  * `deno.permissions`) take no per-worker heap limit, and a worker that reaches
  * the V8 heap limit aborts the whole process. The pool therefore samples
@@ -103,12 +112,14 @@ import {
 } from "./isolation-capability.ts";
 import type {
   RenderSSRRequest,
+  RouteStreamBreach,
+  RouteStreamLimits,
   WorkerHostServices,
   WorkerPoolConfig,
   WorkerRequest,
   WorkerResponse,
 } from "./worker-types.ts";
-import { DEFAULT_WORKER_POOL_CONFIG } from "./worker-types.ts";
+import { DEFAULT_ROUTE_STREAM_LIMITS, DEFAULT_WORKER_POOL_CONFIG } from "./worker-types.ts";
 
 const logger = serverLogger.component("worker-pool");
 const apply = Reflect.apply;
@@ -143,7 +154,21 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "runnerCpuBudgetMs",
   "runnerCpuWindowMs",
   "runnerSpareCount",
+  "streamIdleTimeoutMs",
+  "streamTotalTimeoutMs",
+  "maxStreamedResponseBytes",
+  "streamCancelGraceMs",
 ]);
+const ROUTE_STREAM_LIMIT_KEYS = Object.keys(DEFAULT_ROUTE_STREAM_LIMITS) as Array<
+  keyof RouteStreamLimits
+>;
+/** What a request did to have its worker replaced, by stream breach. */
+const STREAM_BREACH_DETAIL: Readonly<Record<RouteStreamBreach, string>> = Object.freeze({
+  idle: "sent no response data within the stream idle limit",
+  total: "streamed its response for longer than the stream time limit",
+  bytes: "streamed a response larger than the stream size limit",
+  cancel: "did not stop in time after it was cancelled",
+});
 /** Most runner processes the pool keeps started ahead of time. */
 export const MAX_RUNNER_SPARE_COUNT = 16;
 const MIB = 1024 * 1024;
@@ -158,7 +183,7 @@ export const MIN_RUNNER_CPU_WINDOW_MS = 5 * RUNNER_USAGE_REPORT_INTERVAL_MS;
  * Per-project fairness and runaway limits. Kept beside the pool because they
  * are pool policy; `WorkerPoolConfig` carries the worker lifecycle settings.
  */
-export interface WorkerPoolLimitConfig {
+export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   /** Most worker slots one project may hold at once, busy or idle (default: 4). */
   maxWorkersPerProject: number;
   /**
@@ -243,6 +268,7 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   runnerCpuBudgetMs: 0,
   runnerCpuWindowMs: 10_000,
   runnerSpareCount: 0,
+  ...DEFAULT_ROUTE_STREAM_LIMITS,
 });
 
 /** Why the pool refused or stopped a request. */
@@ -258,6 +284,7 @@ export type WorkerPoolLimitReason =
   | "wall_time_budget"
   | "memory_budget"
   | "cpu_budget"
+  | "response_stream_limit"
   | "shutting_down";
 
 /** Admission conditions that a queued request may wait out. */
@@ -281,6 +308,7 @@ const RETRY_AFTER_SECONDS: Readonly<Record<WorkerPoolLimitReason, number>> = Obj
   wall_time_budget: 5,
   memory_budget: 5,
   cpu_budget: 5,
+  response_stream_limit: 5,
   shutting_down: 5,
 });
 
@@ -289,6 +317,7 @@ const BUDGET_LIMIT_REASONS: ReadonlySet<WorkerPoolLimitReason> = new Set([
   "wall_time_budget",
   "memory_budget",
   "cpu_budget",
+  "response_stream_limit",
 ]);
 
 /**
@@ -441,8 +470,10 @@ function abortReason(signal: AbortSignal): Error {
 export interface WorkerExecuteOptions {
   /**
    * Cancels the request. A queued request leaves the queue and is never
-   * admitted; an admitted one has its worker terminated. Either way the call
-   * rejects with the signal's reason.
+   * admitted. An admitted API route request is stopped inside its worker,
+   * also while its response body streams; any other admitted request has its
+   * worker terminated. The call rejects with the signal's reason unless it
+   * has already resolved.
    */
   signal?: AbortSignal;
   /**
@@ -806,6 +837,10 @@ function captureIsolatedSsrRendererAdmission(value: unknown): IsolatedSsrRendere
   });
 }
 
+function isRouteRequest(request: WorkerRequest): boolean {
+  return request.type === "execute-app-route" || request.type === "execute-pages-route";
+}
+
 function isPreparedApiRequest(request: WorkerRequest): boolean {
   return request.type === "execute-app-route" ||
     request.type === "execute-pages-route" ||
@@ -863,7 +898,16 @@ export class WorkerPool {
     if (input.maxWorkerThreadsPerProject === undefined) {
       cpuBudget = (dependencies.resolveCpuBudget ?? resolveCpuBudget)();
     }
+    const streamLimits = {} as RouteStreamLimits;
+    for (const key of ROUTE_STREAM_LIMIT_KEYS) {
+      streamLimits[key] = requirePositivePoolInteger(
+        key,
+        valueOrDefault(input[key], DEFAULT_ROUTE_STREAM_LIMITS[key]),
+        key === "maxStreamedResponseBytes" ? undefined : MAX_TIMER_DELAY_MS,
+      );
+    }
     this.config = {
+      ...streamLimits,
       maxWorkersPerProject,
       maxActiveRequestsPerProject: requirePositivePoolInteger(
         "maxActiveRequestsPerProject",
@@ -1078,6 +1122,7 @@ export class WorkerPool {
       projectId,
       permissions,
       requestTimeoutMs: this.config.requestTimeoutMs,
+      routeStreamLimits: this.routeStreamLimits(),
       allowInternalEgress: this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
       runner,
@@ -1395,6 +1440,12 @@ export class WorkerPool {
       if (this.pool.get(projectId) !== entry) continue;
       this.requestRetirement(projectId, entry, "scope_eviction");
     }
+  }
+
+  private routeStreamLimits(): RouteStreamLimits {
+    const limits = {} as RouteStreamLimits;
+    for (const key of ROUTE_STREAM_LIMIT_KEYS) limits[key] = this.config[key];
+    return limits;
   }
 
   /** Queued requests for evicted keys still run, on a worker retired afterwards. */
@@ -2182,11 +2233,14 @@ export class WorkerPool {
   }
 
   /**
-   * Run an admitted request for its caller and complete it. A cancelled
+   * Run an admitted request for its caller and complete it. A cancelled API
+   * route request releases its caller and is stopped inside its worker; it
+   * stays counted until the worker has stopped it. Any other cancelled
    * request alone on its worker stops that worker. One sharing the worker
    * with other requests releases only its caller: stopping the worker would
    * fail the others, and the request stays counted until the worker finishes
-   * it.
+   * it. A request whose response body is streamed stays counted until that
+   * body ends.
    */
   private async runForCaller(
     projectId: string,
@@ -2197,11 +2251,13 @@ export class WorkerPool {
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
+    const workerCancels = isRouteRequest(request);
+    let bodyEnded: Promise<unknown> | undefined;
     let workerSettled: Promise<void> | undefined;
     let released = false;
     const onAbort = () => {
       if (!signal) return;
-      if (entry.activeRequests > 1) {
+      if (workerCancels || entry.activeRequests > 1) {
         released = true;
         release.reject(abortReason(signal));
       } else {
@@ -2209,7 +2265,12 @@ export class WorkerPool {
       }
     };
     const run = () => {
-      const pending = entry.worker.execute(request, { hostServices });
+      const pending = entry.worker.execute(request, {
+        hostServices,
+        ...(workerCancels
+          ? { signal, onStreamBreach: (kind) => this.breachStream(projectId, entry, kind) }
+          : {}),
+      });
       workerSettled = settlementOf(pending);
       return pending;
     };
@@ -2220,18 +2281,42 @@ export class WorkerPool {
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
+      if (response.type === "route-stream") bodyEnded = response.completion;
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      this.completeAfter(projectId, entry, released ? workerSettled : undefined);
+      this.completeAfter(projectId, entry, bodyEnded ?? (released ? workerSettled : undefined));
     }
+  }
+
+  /**
+   * Replace a worker whose streamed response passed a limit, or whose
+   * cancelled request did not stop. Returns the error for that request; the
+   * worker's other requests observe `entry.limitBreach`.
+   */
+  private breachStream(projectId: string, entry: PoolEntry, kind: RouteStreamBreach): Error {
+    if (entry.limitBreach) return entry.limitBreach;
+    const detail = STREAM_BREACH_DETAIL[kind];
+    this.breachWorker(
+      projectId,
+      entry,
+      new WorkerPoolLimitError(
+        "response_stream_limit",
+        `Another request of this project ${detail}; the worker was replaced`,
+      ),
+    );
+    return new WorkerPoolLimitError(
+      "response_stream_limit",
+      `The request ${detail}; the worker was replaced`,
+      "overran",
+    );
   }
 
   /** Complete a request now, or once its worker settles it. */
   private completeAfter(
     projectId: string,
     entry: PoolEntry,
-    workerSettled: Promise<void> | undefined,
+    workerSettled: Promise<unknown> | undefined,
   ): void {
     if (workerSettled === undefined) {
       this.completeRequest(projectId, entry);
@@ -2802,6 +2887,10 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
     ["runnerCpuWindowMs", "WORKER_RUNNER_CPU_WINDOW_MS", MAX_TIMER_DELAY_MS],
+    ["streamIdleTimeoutMs", "WORKER_STREAM_IDLE_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
+    ["streamTotalTimeoutMs", "WORKER_STREAM_TOTAL_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
+    ["maxStreamedResponseBytes", "WORKER_STREAM_MAX_BYTES"],
+    ["streamCancelGraceMs", "WORKER_STREAM_CANCEL_GRACE_MS", MAX_TIMER_DELAY_MS],
   ];
   const spares = getHostNonNegativeInteger("WORKER_RUNNER_SPARE_COUNT");
   if (spares !== undefined) limits.runnerSpareCount = spares;

@@ -35,6 +35,7 @@ import {
 } from "./route-executor.ts";
 import { normalizeRouteMethod, resolveExecutableRouteMethods } from "./route-methods.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import {
@@ -378,6 +379,19 @@ export class APIRouteHandler {
     const { pathname } = new URL(request.url);
     this.activeRequests++;
 
+    // The request stays active while a response body it returned streams.
+    return withResponseBodyScope(
+      () => this.handleRequest(request, pathname, ctx, options),
+      () => this.completeRequest(),
+    );
+  }
+
+  private handleRequest(
+    request: Request,
+    pathname: string,
+    ctx: HandlerContext | undefined,
+    options: APIRouteHandleOptions,
+  ): Promise<Response | null> {
     return withSpan(
       "api.handle",
       async () => {
@@ -642,7 +656,7 @@ export class APIRouteHandler {
         return corsResponse ?? response;
       },
       { "http.method": request.method, "http.path": pathname },
-    ).finally(() => this.completeRequest());
+    );
   }
 
   private loadRoute(match: RouteMatch, useHostRealm: boolean): Promise<LoadAttempt> {
