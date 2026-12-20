@@ -26,6 +26,7 @@ import {
   isConfigOptionalControlPlaneRunRequest,
   isControlPlaneRuntimeCapabilitiesRequest,
 } from "#veryfront/channels/control-plane.ts";
+import { buildConfigCacheKey } from "#veryfront/cache/keys.ts";
 import { isWithinDirectory, joinPath } from "#veryfront/utils/path-utils.ts";
 import { timeAsync } from "./request-lifecycle.ts";
 import {
@@ -316,6 +317,29 @@ async function resolvePreviewConfigFreshness(
   return staticOwned ? { freshness: "strict" } : { freshness: "config-dependent" };
 }
 
+/**
+ * Cache identity for the evaluated config of one immutable release, or
+ * `undefined` when the source behind this request can still change.
+ *
+ * Only a release qualifies. A branch deploy republishes under the same branch
+ * pointer, so a cached config would outlive the source it was read from -- the
+ * reason the preview paths above re-read on every request.
+ *
+ * The evaluated result also depends on the tenant environment the declarative
+ * evaluator saw, so the prepared context's fingerprint is part of the key:
+ * editing an environment variable must not keep serving a config evaluated
+ * from the previous values. That fingerprint is a digest, never the values.
+ */
+function hostedReleaseConfigKey(
+  hosted: PreparedHostedConfigContext & { cacheKey: string },
+): string | undefined {
+  const { sourceContext } = hosted;
+  if (!sourceContext.productionMode || !sourceContext.releaseId) return undefined;
+  return `${
+    buildConfigCacheKey(hosted.cacheKey, true, sourceContext)
+  }:${hosted.preparedContext.cacheFingerprint}`;
+}
+
 async function prepareProxyConfigLoad(
   opts: AdapterResolutionOptions,
   isLocalProject: boolean,
@@ -470,9 +494,28 @@ export async function resolveAdapter(
     // is a real failure that must not be read as "no config published".
     let hostedConfigAbsent = false;
 
+    let configFromReleaseCache = false;
+
     try {
       effectiveConfig = await timeAsync("config:load-proxy-project", async () => {
         const hosted = await prepareProxyConfigLoad(opts, false);
+
+        // An immutable release's published config cannot change under its own
+        // identity, so resolving it once per release is enough. Without this,
+        // every hosted request re-read the source and re-evaluated it through
+        // the declarative worker -- getConfigInternal deliberately bypasses the
+        // trusted config flight for hosted loads -- which is what made
+        // `runtime.resolve_adapter` cost 318-1,222 ms on every request to a
+        // project that was already serving, including static files.
+        const releaseConfigKey = hostedReleaseConfigKey(hosted);
+        if (releaseConfigKey !== undefined) {
+          const cachedReleaseConfig = cache.releaseConfigs.get(releaseConfigKey);
+          if (cachedReleaseConfig !== undefined) {
+            configFromReleaseCache = true;
+            return cachedReleaseConfig;
+          }
+        }
+
         const loadCurrentConfig = async (): Promise<VeryfrontConfig> => {
           // Config controls route and primitive discovery, so it must be read
           // from the same current snapshot that those consumers will retain.
@@ -580,29 +623,42 @@ export async function resolveAdapter(
           }
         };
 
-        if (isExtendedFSAdapter(effectiveAdapter.fs) && effectiveAdapter.fs.runWithContext) {
-          return effectiveAdapter.fs.runWithContext(
-            opts.projectSlug!,
-            opts.proxyToken!,
-            loadCurrentConfig,
-            opts.projectId,
-            {
-              productionMode: hosted.sourceContext.productionMode,
-              releaseId: hosted.sourceContext.releaseId,
-              branch: hosted.sourceContext.branch,
-              // The proxy adapter cache key is environment-qualified in preview mode,
-              // so this must be the same value every later request phase passes through
-              // runInProjectFilesystemContext. The preview source context carries no
-              // environment name, and reading only it selected a second concrete adapter
-              // whose per-instance snapshot generation could never match the
-              // config-bound marker.
-              environmentName: hosted.sourceContext.environmentName ??
-                opts.environmentName ?? null,
-            },
-          );
-        }
+        const loadInSourceContext = (): Promise<VeryfrontConfig> => {
+          if (isExtendedFSAdapter(effectiveAdapter.fs) && effectiveAdapter.fs.runWithContext) {
+            return effectiveAdapter.fs.runWithContext(
+              opts.projectSlug!,
+              opts.proxyToken!,
+              loadCurrentConfig,
+              opts.projectId,
+              {
+                productionMode: hosted.sourceContext.productionMode,
+                releaseId: hosted.sourceContext.releaseId,
+                branch: hosted.sourceContext.branch,
+                // The proxy adapter cache key is environment-qualified in preview mode,
+                // so this must be the same value every later request phase passes through
+                // runInProjectFilesystemContext. The preview source context carries no
+                // environment name, and reading only it selected a second concrete adapter
+                // whose per-instance snapshot generation could never match the
+                // config-bound marker.
+                environmentName: hosted.sourceContext.environmentName ??
+                  opts.environmentName ?? null,
+              },
+            );
+          }
 
-        return loadCurrentConfig();
+          return loadCurrentConfig();
+        };
+
+        const config = await loadInSourceContext();
+
+        // Retain successful loads only. An absent config and a transport
+        // failure stay uncached deliberately: a momentary 404 would otherwise
+        // pin platform-default security headers for the whole life of the
+        // release, which is the degradation the warning below exists to catch.
+        if (releaseConfigKey !== undefined) {
+          cache.releaseConfigs.set(releaseConfigKey, config);
+        }
+        return config;
       });
 
       configOutcome = "hosted";
@@ -612,6 +668,7 @@ export async function resolveAdapter(
         hasConfig: !!effectiveConfig,
         layout: effectiveConfig?.layout,
         router: effectiveConfig?.router,
+        releaseConfigCacheHit: configFromReleaseCache,
       });
     } catch (error) {
       // Preserve the exact cancellation for the request boundary's 499 handling.
