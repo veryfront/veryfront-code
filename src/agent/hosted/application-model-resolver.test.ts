@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { revokeModelRuntimeResolver } from "../runtime/model-transport.ts";
 import { createHostedApplicationModelResolver } from "./application-model-resolver.ts";
 import {
@@ -27,6 +28,17 @@ function resolverOptions() {
 }
 
 describe("hosted application model authority", () => {
+  // Preparing a model loads the served catalog from the gateway. Without a
+  // stub that load reached the real network under Node, and the request it
+  // left open kept the test process alive for about seven minutes (#5642).
+  beforeEach(() => {
+    installMockFetch(() => Promise.reject(new TypeError("Synthetic gateway is offline")));
+  });
+  afterEach(() => {
+    restoreMockFetch();
+    __resetVeryfrontCloudCatalogForTests();
+  });
+
   it("requires an explicit HTTP gateway without credentials, query, or fragment", () => {
     for (const apiBaseUrl of ["", " https://example.com", "example.com"]) {
       assertThrows(
