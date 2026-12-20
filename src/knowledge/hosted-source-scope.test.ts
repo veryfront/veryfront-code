@@ -136,8 +136,35 @@ describe("hosted knowledge source binding", () => {
       'Agent "support" has knowledge entries that match no knowledge file',
     );
 
+    // The message reaches the model and the persisted conversation, so the
+    // guide text itself must not appear in it: name the entry by position.
     assertInstanceOf(error, Error);
-    assertStringIncludes(error.message, "House Sitter Guide: Guests are close friends");
+    assertStringIncludes(
+      error.message,
+      `entry 1 (${GUIDE_PARAGRAPH.length} characters that are not a path; value omitted)`,
+    );
+    assertEquals(error.message.includes("House Sitter Guide"), false);
+    assertEquals(error.message.includes("close friends"), false);
+  });
+
+  it("omits unmatched entry text from the structured error context", async () => {
+    const { scope } = sourceScope(true);
+    const error = await assertRejects(() =>
+      runWithHostedKnowledgeSource(
+        scope,
+        () => frameworkTool([GUIDE_PARAGRAPH, "knowledge/absent.md"]).execute({ query: "returns" }),
+      )
+    );
+
+    assertInstanceOf(error, Error);
+    const context = (error as { context?: Record<string, unknown> }).context;
+    // A path is not sensitive and stays readable; the guide text is reported by
+    // position and length only, so nothing persists its content.
+    assertEquals(context?.unmatchedKnowledgeEntries, [
+      { position: 1, length: GUIDE_PARAGRAPH.length },
+      { position: 2, pattern: "knowledge/absent.md", length: 19 },
+    ]);
+    assertEquals(JSON.stringify(context).includes("House Sitter Guide"), false);
   });
 
   it("refuses an agent knowledge glob that currently matches no knowledge file", async () => {

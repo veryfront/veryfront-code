@@ -55,6 +55,11 @@ of a path, and a path left behind by a renamed or deleted knowledge file.
 Exclusions that match nothing stay allowed, so a map can subtract a path that
 does not exist yet.
 
+The error reaches the model and the persisted conversation, so it quotes an
+unmatched entry only when the entry is built from path and glob characters. An
+entry holding prose is named by its position and length instead, because that
+text can carry customer data or a private prompt.
+
 Native hosted agent streams are the exception: their scoped search runs in
 Veryfront Cloud and returns results rather than a manifest, so the search
 endpoint validates the selector there. Do not rely on this error to detect a

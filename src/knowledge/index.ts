@@ -637,11 +637,27 @@ export function findUnmatchedProjectKnowledgeScopeIncludes(
   return objectFreeze(unmatched);
 }
 
-function describeKnowledgeScopeEntry(pattern: string): string {
-  const trimmed = pattern.length > MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS
-    ? `${sliceString(pattern, 0, MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS)}...`
-    : pattern;
-  return `"${trimmed}"`;
+/**
+ * Whether an entry is safe to quote back in an error.
+ *
+ * The mistake this rule catches is an agent writing document text into the
+ * field, and that text can carry customer data or a private prompt, so the
+ * error must not echo it. A knowledge path is not sensitive, but
+ * `validateRelativeKnowledgePath` accepts an ordinary sentence too, so it
+ * cannot tell the two apart. Quote only entries built from path and glob
+ * characters: prose always carries a space or punctuation outside that set, and
+ * a real path that does fall outside it loses its quote rather than its
+ * refusal.
+ */
+function isQuotableKnowledgeScopeEntry(pattern: string): boolean {
+  return pattern.length <= MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS &&
+    /^[A-Za-z0-9._\-/*?[\]{},]+$/.test(pattern);
+}
+
+/** Name an unmatched entry without echoing text that is not a path. */
+function describeKnowledgeScopeEntry(pattern: string, position: number): string {
+  if (isQuotableKnowledgeScopeEntry(pattern)) return `"${pattern}"`;
+  return `entry ${position} (${pattern.length} characters that are not a path; value omitted)`;
 }
 
 /**
@@ -656,6 +672,10 @@ function describeKnowledgeScopeEntry(pattern: string): string {
  * Only a lookup that reads a manifest reaches this. A native hosted agent
  * stream resolves its scope in Veryfront Cloud's search endpoint, which returns
  * results rather than a manifest, so that endpoint owns the same rule.
+ *
+ * The message reaches the model and the persisted conversation, so an entry
+ * that is not path-shaped is reported by position rather than quoted, and the
+ * structured context carries the same redaction.
  */
 function assertAgentKnowledgeScopeMatchesFiles(
   selector: ProjectKnowledgeScopeSelector | undefined,
@@ -666,8 +686,17 @@ function assertAgentKnowledgeScopeMatchesFiles(
   if (unmatched.length === 0) return;
 
   const reported: string[] = [];
+  const context: { position: number; pattern?: string; length: number }[] = [];
   for (let index = 0; index < unmatched.length; index += 1) {
-    appendArrayElement(reported, describeKnowledgeScopeEntry(unmatched[index]!));
+    const pattern = unmatched[index]!;
+    const position = index + 1;
+    appendArrayElement(reported, describeKnowledgeScopeEntry(pattern, position));
+    appendArrayElement(
+      context,
+      isQuotableKnowledgeScopeEntry(pattern)
+        ? { position, pattern, length: pattern.length }
+        : { position, length: pattern.length },
+    );
   }
 
   const subject = agentId === undefined ? "An agent" : `Agent "${agentId}"`;
@@ -675,7 +704,7 @@ function assertAgentKnowledgeScopeMatchesFiles(
     detail: `${subject} has knowledge entries that match no knowledge file: ` +
       `${reported.join(", ")}. Each entry must name a knowledge file path or a glob that ` +
       `matches one. Use true to select every knowledge file.`,
-    context: { agentId, unmatchedKnowledgeEntries: unmatched },
+    context: { agentId, unmatchedKnowledgeEntries: context },
   });
 }
 
