@@ -267,6 +267,13 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     | DeployDeployment["routingConvergence"]
     | undefined = { status: "converged", acknowledged: 1, recipients: 1 };
   deploymentReadCount = 0;
+  /** The branch fingerprint `getBranchSourceSnapshot` answers; `undefined` means none. */
+  branchSourceSnapshot: string | undefined;
+  /** The branch's push digest; `undefined` answers the digest of `releaseFiles`. */
+  branchSourceDigest: string | undefined;
+  readonly branchSourceSnapshotRequests: Array<{ projectId: string; branch: string }> = [];
+  /** Never answer `getBranchSourceSnapshot` until its signal aborts. */
+  branchSourceSnapshotHangs = false;
 
   private release: DeployRelease | null = null;
   private deployment: DeployDeployment | null = null;
@@ -275,6 +282,25 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     this.projectLookups.push(reference);
     if (this.getProjectError) throw this.getProjectError;
     return { id: PROJECT_ID, slug: PROJECT_SLUG };
+  }
+
+  async getBranchSourceSnapshot(
+    project: DeployProjectRecord,
+    branch: string,
+    signal?: AbortSignal,
+  ): Promise<{ snapshot: string | undefined; sourceDigest: string }> {
+    this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
+    if (this.branchSourceSnapshotHangs) {
+      // A control plane that never answers: only the caller's signal ends the read.
+      await new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    return {
+      snapshot: this.branchSourceSnapshot,
+      // The default release files are the source `createPushedProject` pushes.
+      sourceDigest: this.branchSourceDigest ?? await computeSourceDigest(this.releaseFiles),
+    };
   }
 
   async getEnvironment(_reference: string, name: string): Promise<DeployEnvironment | null> {

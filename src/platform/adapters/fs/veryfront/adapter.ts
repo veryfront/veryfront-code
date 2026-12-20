@@ -74,6 +74,7 @@ import { createNotFoundLikeError, isNotFoundLikeError } from "./read-operations-
 import { DEFAULT_VERYFRONT_API_SUCCESS_BODY_BYTES } from "../../veryfront-api-transport.ts";
 import { requireBoundedFileReadLimit } from "../../bounded-file-read.ts";
 import { getCurrentRequestContext } from "./request-context.ts";
+import { formatSourceSnapshotHeaderValue } from "./source-snapshot-header.ts";
 import {
   scopeFileListCacheKeyToRequestAuthority,
   scopeFileOperationToRequestAuthority,
@@ -173,7 +174,8 @@ function nextSourceSnapshotGeneration(): number {
   return sourceSnapshotGeneration;
 }
 
-interface SourceSnapshotFile {
+/** One branch file as the API lists it; the fields the source snapshot fingerprint covers. */
+export interface SourceSnapshotFile {
   path: string;
   id?: string;
   version_id?: string;
@@ -1028,6 +1030,20 @@ async function computeSourceSnapshotFingerprint(
   updateSourceSnapshotHashString(fingerprintHash, `${includedFileCount}:`);
   IntrinsicReflectApply(HashPrototypeUpdate, fingerprintHash, [accumulator]);
   return IntrinsicReflectApply(HashPrototypeDigest, fingerprintHash, ["hex"]) as string;
+}
+
+/**
+ * The `x-veryfront-source-snapshot` value for a branch file list: the complete
+ * source snapshot fingerprint the renderer serves for the same list. The
+ * renderer and `veryfront up` both call this, so the value one sends and the
+ * other expects cannot drift apart. `undefined` when the list has a missing or
+ * repeated path and so has no fingerprint.
+ */
+export async function computeSourceSnapshotHeaderValue(
+  files: readonly SourceSnapshotFile[],
+): Promise<string | undefined> {
+  const fingerprint = await computeSourceSnapshotFingerprint([...files], "complete");
+  return fingerprint === undefined ? undefined : formatSourceSnapshotHeaderValue(fingerprint);
 }
 
 /** Which lookups an operation that fails with not-found answers from the API. */

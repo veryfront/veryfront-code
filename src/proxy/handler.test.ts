@@ -4288,6 +4288,20 @@ describe("Proxy Handler", () => {
       assertEquals(projectAuthorizations.every((h) => h === `Bearer ${SERVICE_TOKEN}`), true);
     });
 
+    it("discloses the served source snapshot only past a protected preview's gate", async () => {
+      const accessToken = await signTestJwt(environmentAccessClaims());
+
+      const gated = await processPreview(accessToken);
+      const unprotected = await processPreview(accessToken, { protected: false });
+      const anonymous = await processPreview(undefined, { protected: false });
+
+      assertEquals(gated.ctx.error, undefined);
+      assertEquals(gated.ctx.discloseSourceSnapshot, true);
+      assertEquals(unprotected.ctx.error, undefined);
+      assertEquals(unprotected.ctx.discloseSourceSnapshot, undefined);
+      assertEquals(anonymous.ctx.discloseSourceSnapshot, undefined);
+    });
+
     it("sends a forged environment access token to sign-in on a protected preview", async () => {
       const forged = await signTestJwt(environmentAccessClaims(), "HS256", "not-the-signing-key");
       const { ctx } = await processPreview(forged);
