@@ -208,6 +208,9 @@ async function discoverProjectPrimitives(
     projectDir: context.projectDir,
     adapter: nodeAdapter,
     allowHostProjectCodeExecution: true,
+    // The service never reads discovered evals; eval runs find them in src/eval/discovery.ts.
+    // Importing them was most of the service's startup work.
+    discoverEvals: false,
   });
 }
 
