@@ -29,7 +29,9 @@ interface UnavailableChatProps extends
 /** The composer's fieldset only carries `disabled`: it adds no box of its own. */
 const COMPOSER_FIELDSET_STYLE: React.CSSProperties = { display: "contents" };
 
-function ignore(): void {}
+function ignore(): void {
+  // An unavailable chat takes no input: its composer handlers do nothing.
+}
 
 /**
  * App-mode chat that no agent can answer. It keeps the page's shape (an

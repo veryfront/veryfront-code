@@ -74,10 +74,12 @@ export function useChatAgent(api: string, agentId: string | undefined): UseChatA
     return () => abortController.abort();
   }, [suspected, api, agentId, key]);
 
-  const check = suspected ? (checked?.key === key ? checked.missing : "checking") : false;
+  // The check's answer for this route and agent, once it is in.
+  const answer = suspected && checked?.key === key ? checked : null;
+  const checking = suspected && answer === null;
   return {
     agent,
-    agentInitializing: Boolean(agentId) && !agent && (!error || check === "checking"),
-    unavailable: check === true ? CHAT_UNAVAILABLE_MESSAGE : undefined,
+    agentInitializing: Boolean(agentId) && !agent && (!error || checking),
+    unavailable: answer?.missing ? CHAT_UNAVAILABLE_MESSAGE : undefined,
   };
 }
