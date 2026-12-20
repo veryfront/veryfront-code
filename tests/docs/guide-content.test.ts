@@ -1347,7 +1347,12 @@ describe("guide content contracts", () => {
   });
 
   it("says what useChat() holds on the page that first hands its result to Chat", async () => {
-    const guide = await Deno.readTextFile("docs/guides/chat-ui.md");
+    // Resolved from `import.meta.url`, not the process cwd: test files share a
+    // process under `--parallel` and a sibling isolate can hold `withCwd` while
+    // this callback runs (scripts/lint/audit-cwd-relative-test-reads.ts).
+    const guide = await Deno.readTextFile(
+      new URL("../../docs/guides/chat-ui.md", import.meta.url),
+    );
 
     // `const chat = useChat()` then `<Chat chat={chat} />` only makes sense
     // once the reader knows the hook holds the thread's state. This page used
