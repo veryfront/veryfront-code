@@ -14,7 +14,11 @@ const admissionSlice = String.prototype.slice,
 export function runtimeAdmissionEndpoint(
   apiUrl: string,
   runId: string,
-  operation: "admission" | "project-admission" | "project-admission/observe",
+  operation:
+    | "admission"
+    | "selector-challenges"
+    | "project-admission"
+    | "project-admission/observe",
 ): string {
   let end = apiUrl.length;
   while (end > 0 && apiUrl[end - 1] === "/") end--;

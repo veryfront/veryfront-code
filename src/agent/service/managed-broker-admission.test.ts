@@ -7,7 +7,10 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
-import { claimManagedBrokerAdmission } from "./managed-broker-admission.ts";
+import {
+  claimManagedBrokerAdmission,
+  requestManagedSelectorChallenge,
+} from "./managed-broker-admission.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111",
   canonicalRunId = "22222222-2222-4222-8222-222222222222",
@@ -251,4 +254,111 @@ Deno.test("admission transport failures cannot expose broker headers in error ca
   assert(error instanceof BrokerIngressError);
   assertEquals(error.cause, undefined);
   assertEquals(error.message, "BROKER_UNAVAILABLE");
+});
+
+describe("managed selector challenge", () => {
+  const challenge = { version: 1, nonce: crypto.randomUUID(), binding_sha256: "a".repeat(64) };
+  const request = () => ({
+    ...input(),
+    readBrokerCredential: () => Promise.resolve("broker.synthetic.token"),
+  });
+  it("uses the paired run and workload credentials without forwarding caller claims", async () => {
+    let calls = 0;
+    const value = await requestManagedSelectorChallenge({
+      ...request(),
+      fetch: (url, init) => {
+        calls++;
+        assertEquals(
+          String(url),
+          `https://api.example.test/runs/${canonicalRunId}/runtime/selector-challenges`,
+        );
+        assertEquals(init?.method, "POST");
+        assertEquals(init?.redirect, "error");
+        const headers = new Headers(init?.headers);
+        assertEquals(headers.get("authorization"), "Bearer private-execution-token");
+        assertEquals(headers.get("x-veryfront-run-terminal-token"), terminal);
+        assertEquals(headers.get(credentialHeader), "broker.synthetic.token");
+        assertEquals(headers.get("content-type"), "application/json");
+        assertEquals(init?.body, "{}");
+        return Promise.resolve(Response.json(challenge));
+      },
+    });
+    assertEquals(value, { nonce: challenge.nonce, bindingSha256: challenge.binding_sha256 });
+    assertEquals(calls, 1);
+  });
+  it("fails closed before sending missing, malformed or substituted credentials", async () => {
+    let calls = 0;
+    for (
+      const patch of [
+        { runId: "foreign" },
+        { canonicalRunId: projectId },
+        { terminalAuthToken: "synthetic-confidential-value" },
+        { authToken: "" },
+        { readBrokerCredential: undefined as never },
+        { readBrokerCredential: () => Promise.resolve("synthetic-confidential-value") },
+        { apiUrl: "http://localhost" },
+        { signal: AbortSignal.abort(new Error("synthetic-confidential-value")) },
+        { timeoutMs: 0 },
+      ]
+    ) {
+      const error = await assertRejects(() =>
+        requestManagedSelectorChallenge({
+          ...request(),
+          ...patch,
+          fetch: () => {
+            calls++;
+            return Promise.resolve(Response.json(challenge));
+          },
+        })
+      );
+      assert(error instanceof Error);
+      assert(!error.message.includes("synthetic-confidential-value"));
+      assertEquals(error.cause, undefined);
+    }
+    assertEquals(calls, 0);
+  });
+  it("discards malformed challenges and response details without retry", async () => {
+    for (
+      const response of [
+        Response.json({ ...challenge, nonce: "synthetic-confidential-value" }),
+        Response.json({ ...challenge, version: 2 }),
+        Response.json({ ...challenge, binding_sha256: "A".repeat(64) }),
+        Response.json({ ...challenge, selector: "synthetic-confidential-value" }),
+        Response.json({ ...challenge, nonce }),
+        new Response("synthetic-confidential-value"),
+        new Response("synthetic-confidential-value", { status: 409 }),
+      ]
+    ) {
+      let calls = 0;
+      const error = await assertRejects(() =>
+        requestManagedSelectorChallenge({
+          ...request(),
+          fetch: () => {
+            calls++;
+            return Promise.resolve(response);
+          },
+        })
+      );
+      assert(error instanceof BrokerIngressError);
+      assert(!error.message.includes("synthetic-confidential-value"));
+      assertEquals(error.cause, undefined);
+      assertEquals(calls, 1);
+    }
+  });
+  it("bounds the credential read by the remaining run budget", async () => {
+    let calls = 0;
+    const error = await assertRejects(() =>
+      requestManagedSelectorChallenge({
+        ...request(),
+        timeoutMs: 5,
+        readBrokerCredential: () => new Promise<string>(() => {}),
+        fetch: () => {
+          calls++;
+          return Promise.resolve(Response.json(challenge));
+        },
+      })
+    );
+    assert(error instanceof BrokerIngressError);
+    assertEquals(calls, 0);
+  });
 });
