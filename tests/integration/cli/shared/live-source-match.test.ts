@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  APP_ROUTE_CONTENT,
   createPushedProject,
   InMemoryDeployControlPlane,
   PROJECT_ID,
@@ -32,20 +33,35 @@ async function publish(options: {
   expected: string | undefined;
   served: (attempt: number) => string | null;
   /** The source the API stores for the branch; defaults to the pushed source. */
+  packageJson?: string;
+  pinnedPackageJson?: string;
+  noPage?: boolean;
+  ensurePushed?: boolean;
   storedSource?: Array<{ path: string; content: string }>;
   /** Answer the source probe with this redirect instead of a page. */
   redirect?: string;
   /** The control plane never answers the branch read. */
   branchReadHangs?: boolean;
 }) {
-  const { projectDir } = await createPushedProject();
+  const { projectDir, files } = await createPushedProject(
+    options.packageJson === undefined
+      ? []
+      : [{ path: "package.json", content: options.packageJson }],
+  );
+  if (options.noPage) await Deno.remove(`${projectDir}/app/page.tsx`);
   const controlPlane = new InMemoryDeployControlPlane();
   controlPlane.environmentDomains = ["https://my-project.preview.veryfront.com"];
   controlPlane.environmentProtected = options.protected;
   controlPlane.environmentAccessToken = EXCHANGED_SESSION_TOKEN;
   controlPlane.branchSourceSnapshot = options.expected;
   controlPlane.branchSourceSnapshotHangs = options.branchReadHangs ?? false;
-  if (options.storedSource) controlPlane.releaseFiles = [...options.storedSource];
+  controlPlane.releaseFiles = options.storedSource ??
+    files.map((file) =>
+      file.path === "package.json" && options.pinnedPackageJson !== undefined
+        ? { ...file, content: options.pinnedPackageJson }
+        : file
+    );
+  controlPlane.dependencyPreimages = [{ react: "^19.2.4" }, { react: "19.3.1" }];
   /** Branch reads seen before the first probe, so ordering is observable. */
   let branchReadsBeforeFirstProbe: number | undefined;
   let attempts = 0;
@@ -77,7 +93,9 @@ async function publish(options: {
         environment: "preview",
         publish: "live-source",
         mode: "apply",
-        source: { kind: "already-pushed" },
+        source: options.ensurePushed
+          ? { kind: "ensure-pushed", refreshStaleSource: true }
+          : { kind: "already-pushed" },
       }));
     if (outcome.kind !== "live-source") throw new Error(`unexpected outcome ${outcome.kind}`);
     return { result: outcome.result, attempts, controlPlane, branchReadsBeforeFirstProbe };
@@ -158,30 +176,52 @@ describe("veryfront up source match", () => {
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 
-  it("confirms although the API stores source the push did not upload byte for byte", async () => {
+  it("confirms API-proven dependency pins without dropping receipt provenance", async () => {
     await withDeployEnv(async () => {
-      // Push resolves the dependency ranges in package.json to the versions it
-      // pinned, so the stored branch never equals the uploaded bytes. Only the
-      // stored source can be served, so that difference must not block a match.
       const { result } = await publish({
         protected: true,
+        ensurePushed: true,
         expected: PUSHED,
         served: () => PUSHED,
-        storedSource: [
-          { path: "app/page.tsx", content: "export default () => <p>pushed</p>;\n" },
-          { path: "package.json", content: `{ "dependencies": { "react": "19.3.1" } }\n` },
-        ],
+        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
+        pinnedPackageJson: JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n",
       });
-
-      assertEquals(result.urlVerification, "responded");
       assertEquals(result.sourceMatch, "confirmed");
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 
-  it("reads the branch before probing, so the fingerprint belongs to this push", async () => {
+  it("does not confirm another developer's source when up reuses its receipt", async () => {
     await withDeployEnv(async () => {
-      // A push that lands after this one changes the branch, so the captured
-      // fingerprint stops being served instead of confirming someone else's source.
+      const { result } = await publish({
+        protected: true,
+        ensurePushed: true,
+        expected: PREVIOUS,
+        served: () => PREVIOUS,
+        storedSource: [{ path: "app/page.tsx", content: APP_ROUTE_CONTENT + "// foreign push" }],
+      });
+      assertEquals(result.sourceMatch, "unconfirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not download the branch when there is no page to probe", async () => {
+    await withDeployEnv(async () => {
+      const { result, controlPlane, attempts } = await publish({
+        protected: true,
+        noPage: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        branchReadHangs: true,
+      });
+      assertEquals(result.sourceMatch, "unavailable");
+      assertEquals(controlPlane.branchSourceSnapshotRequests, []);
+      assertEquals(attempts, 0);
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not confirm when the served fingerprint changes after the branch read", async () => {
+    await withDeployEnv(async () => {
+      // The branch matches the receipt when captured, but Preview now names
+      // a different snapshot. The receipt must not confirm that response.
       const { result, branchReadsBeforeFirstProbe, controlPlane } = await publish({
         protected: true,
         expected: PUSHED,

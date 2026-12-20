@@ -1761,27 +1761,19 @@ export type EnvironmentReadiness =
 const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
 
 /**
- * The source snapshot Preview has to name for the push that just landed, read
- * from the branch as the API lists it once the push is applied.
- *
- * The push digest cannot stand in for this. It covers the bytes the CLI
- * uploaded, while the API stores the source it ingested: push resolves the
- * dependency ranges in `package.json` to the versions it pinned, so the stored
- * file differs from the uploaded one for every project that declares a range.
- * The fingerprint of the stored branch is therefore the only value a served
- * response can ever equal.
- *
- * Reading it here, before the environment wait, is what keeps the comparison
- * about this push: a later push by someone else changes the branch, so the
- * value captured here stops being served and the result is `unconfirmed`
- * instead of a confirmation of source this push never sent.
+ * Capture a served fingerprint only when the branch still describes this receipt.
+ * The control plane reverses only proven API dependency pin writes before
+ * comparing the upload digest. A foreign edit stays a mismatch, including when
+ * this invocation reuses an existing receipt instead of pushing.
  */
 async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
   project: DeployProjectRecord;
   branch: string;
+  sourceDigest: string;
+  projectDir: string;
   timeoutMs?: number;
-}): Promise<string | undefined> {
+}): Promise<string | null | undefined> {
   if (!input.controlPlane.getBranchSourceSnapshot) return undefined;
   const timeoutMs = finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS);
   const abort = new AbortController();
@@ -1796,10 +1788,26 @@ async function captureBranchSourceSnapshot(input: {
   });
   try {
     const branchSource = await Promise.race([
-      input.controlPlane.getBranchSourceSnapshot(input.project, input.branch, abort.signal),
+      (async () => {
+        // Only use a local manifest as the upload preimage when its complete
+        // file set still matches the receipt. Older receipts can prove this
+        // only when the upload had no preserved remote-only files.
+        const receipt = await readPushReceipt(input.projectDir);
+        const local = await capturePushSourceDigest(input.projectDir);
+        const uploadedPackageJson = local.sourceDigest ===
+            (receipt?.localSourceDigest ?? receipt?.sourceDigest)
+          ? local.files.find((file) => file.path === "package.json")?.content
+          : undefined;
+        return await input.controlPlane.getBranchSourceSnapshot!(
+          input.project,
+          input.branch,
+          abort.signal,
+          uploadedPackageJson,
+        );
+      })(),
       timedOut,
     ]);
-    return branchSource.snapshot;
+    return branchSource.sourceDigest === input.sourceDigest ? branchSource.snapshot : null;
   } catch {
     return undefined;
   } finally {
@@ -1817,7 +1825,7 @@ async function captureBranchSourceSnapshot(input: {
  * this check only decides how the result is worded.
  */
 async function confirmLiveSource(input: {
-  expectedSnapshot: string | undefined;
+  expectedSnapshot: string | null | undefined;
   readiness: EnvironmentReadiness;
   target: EnvironmentReadinessTarget;
   pollIntervalMs?: number;
@@ -1829,6 +1837,7 @@ async function confirmLiveSource(input: {
   ) {
     return "unavailable";
   }
+  if (input.expectedSnapshot === null) return "unconfirmed";
   // A budget the branch read already spent leaves no poll to answer with.
   if (input.timeoutMs !== undefined && input.timeoutMs <= 0) return "unconfirmed";
   return await waitForServedSource(input.target, input.expectedSnapshot, {
@@ -2445,20 +2454,21 @@ export function createDeployProject(options: {
       };
 
       if (liveSource) {
-        // Read the branch before waiting on the URL, so the fingerprint belongs
-        // to this push rather than to whatever the branch holds once Preview
-        // answers. Only a protected Preview discloses the header, so an
-        // unprotected one has nothing to compare and the branch stays unread.
+        // A protected Preview with a static page can expose a fingerprint.
+        // Verify the branch against the receipt before comparing that value.
+        // No probeable page means there is no reason to download the branch.
         const sourceMatchBudgetMs = finitePositiveMs(
           polling.sourceMatchTimeoutMs,
           DEFAULT_SOURCE_MATCH_TIMEOUT_MS,
         );
         const beforeBranchRead = Date.now();
-        const expectedSnapshot = environment.protected
+        const expectedSnapshot = environment.protected && readinessRoute !== null
           ? await captureBranchSourceSnapshot({
             controlPlane,
             project: project!,
             branch,
+            sourceDigest: source.sourceDigest,
+            projectDir: request.projectDir,
             timeoutMs: sourceMatchBudgetMs,
           })
           : undefined;

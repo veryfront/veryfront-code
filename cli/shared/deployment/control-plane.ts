@@ -1,3 +1,4 @@
+import { pushedBranchDigest } from "./branch-source.ts";
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
@@ -100,13 +101,15 @@ export interface DeployControlPlane {
    * `branch` as the API lists it now. `snapshot` is the
    * `x-veryfront-source-snapshot` value Preview serves once it renders that
    * list, from the renderer's own fingerprint function; `undefined` when the
-   * list has no fingerprint.
+   * list has no fingerprint. `sourceDigest` covers the same list, reversing
+   * only API-proven dependency pins against `uploadedPackageJson` when given.
    */
   getBranchSourceSnapshot?(
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-  ): Promise<{ snapshot: string | undefined }>;
+    uploadedPackageJson?: string,
+  ): Promise<{ snapshot: string | undefined; sourceDigest: string }>;
 }
 
 export interface EnvironmentAccessTarget {
@@ -280,7 +283,7 @@ export function createHttpDeployControlPlane(
       return lookupSignedInAccountWith(client, config.apiToken);
     },
 
-    async getBranchSourceSnapshot(project, branch, signal) {
+    async getBranchSourceSnapshot(project, branch, signal, uploadedPackageJson) {
       // The renderer lists a branch through this client; reading it the same
       // way keeps the expected value computed from the very records it hashes.
       const sourceClient = new VeryfrontApiClient({
@@ -295,7 +298,24 @@ export function createHttpDeployControlPlane(
         signal ? { signal } : {},
         { type: "branch", name: branch },
       );
-      return { snapshot: await computeSourceSnapshotHeaderValue(files) };
+      const sourceFiles = files.map((file) => ({
+        path: file.path,
+        content: getReleaseFileContent(file),
+      }));
+      const manifest = sourceFiles.find((file) => file.path === "package.json");
+      const history = uploadedPackageJson !== undefined && manifest &&
+          manifest.content !== uploadedPackageJson
+        ? await sourceClient.dependencies.getHistory({ branch, signal })
+        : undefined;
+      return {
+        snapshot: await computeSourceSnapshotHeaderValue(files),
+        sourceDigest: await pushedBranchDigest(
+          sourceFiles,
+          uploadedPackageJson,
+          history?.entries.filter((entry) => entry.expiresAt > Date.now())
+            .map((entry) => ({ ...entry.dependencies })),
+        ),
+      };
     },
 
     async getProject(reference) {
