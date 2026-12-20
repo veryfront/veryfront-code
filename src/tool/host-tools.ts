@@ -220,7 +220,8 @@ function normalizeExecutionContext(
  * The input check a gated host tool runs before asking: the definition's own schema parser, the
  * same one its ungated call runs, captured once so a later change to the schema cannot skip it.
  */
-function captureHostInputParser(
+/** @internal A parser for a tool's input schema that reports a failure as the tool's input validation error. */
+export function captureHostInputParser(
   schema: unknown,
 ): ((toolName: string, input: unknown) => unknown) | undefined {
   if (!isRecord(schema) || typeof schema.parse !== "function") return undefined;

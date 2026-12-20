@@ -166,6 +166,36 @@ describe("agent tool approval rules at the tool call", () => {
     assertEquals(ran, 1);
   });
 
+  it("asks nobody to approve input the tool's schema rejects", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const plain = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema,
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["transfer_*"] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    await assertRejects(() =>
+      executeConfiguredTool(
+        "transfer_money",
+        { amount: "not a number" },
+        { transfer_money: plain },
+        { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+        undefined,
+        undefined,
+        undefined,
+        { toolApprovalRules: rules },
+      )
+    );
+    assertEquals(asked.length, 0);
+    assertEquals(ran, 0);
+  });
+
   it("fails closed when a rule matches and the run has no approval channel", async () => {
     toolRegistryInternal.clearAll();
     let ran = 0;

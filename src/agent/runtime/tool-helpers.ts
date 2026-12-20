@@ -52,6 +52,7 @@ import {
   throwIfRunCancelled,
   type ToolApprovalPolicy,
 } from "#veryfront/tool/approval.ts";
+import { captureHostInputParser } from "#veryfront/tool/host-tools.ts";
 import {
   agentToolApprovalPolicy,
   agentToolApprovalReadsDestructive,
@@ -96,6 +97,9 @@ async function executeLocalWrapper(
   let approved: { policy: ToolApprovalPolicy; input: Record<string, unknown> } | undefined;
   if (rulePolicy !== undefined) {
     const args = snapshotToolApprovalArguments(toolName, input);
+    // Input the tool's schema rejects could never run, so nobody is asked to approve it. The tool still gets the input
+    // as called and parses it once itself, so a schema's transforms apply once.
+    captureHostInputParser(localTool.inputSchema)?.(toolName, args);
     const own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
     const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
     const refusal = await requireToolApproval(toolName, policy, args, context);
