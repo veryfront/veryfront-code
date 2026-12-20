@@ -25337,7 +25337,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              'Cursor from the rel="next" Link of the previous jobs page. Send it as the only argument; filters and per_page go on the first request.',
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
           "created_at": {
             "type": "string",
@@ -25354,6 +25354,7 @@ export const connectors: IntegrationConfig[] = [
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__list_candidates",
@@ -25378,7 +25379,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              'Cursor from the rel="next" Link of the previous candidates page. Send it as the only argument; filters and per_page go on the first request.',
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
           "created_at": {
             "type": "string",
@@ -25395,6 +25396,7 @@ export const connectors: IntegrationConfig[] = [
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__get_candidate",
@@ -25452,7 +25454,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              'Cursor from the rel="next" Link of the previous applications page. Send it as the only argument; filters and per_page go on the first request.',
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
           "created_at": {
             "type": "string",
@@ -25469,6 +25471,7 @@ export const connectors: IntegrationConfig[] = [
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__list_users",
@@ -25493,7 +25496,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              'Cursor from the rel="next" Link of the previous users page. Send it as the only argument; filters and per_page go on the first request.',
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
           "updated_at": {
             "type": "string",
@@ -25503,6 +25506,7 @@ export const connectors: IntegrationConfig[] = [
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__list_job_stages",
@@ -25516,8 +25520,8 @@ export const connectors: IntegrationConfig[] = [
           "jobId": {
             "type": "string",
             "in": "query",
-            "description": "The job's ID",
-            "required": true,
+            "description":
+              "Filter by job ID on the first request. Omit when continuing with cursor.",
             "pattern": "^[0-9]+$",
             "queryName": "job_ids",
           },
@@ -25526,7 +25530,14 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Number of stages per page (1-500, default 100)",
           },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
+          },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__move_application",

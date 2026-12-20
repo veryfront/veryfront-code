@@ -218,6 +218,9 @@ export const getIntegrationEndpointSchema = defineSchema((v) =>
     bodyMode: v.enum(["passthrough", "form-data", "raw"]).optional(),
     contentType: v.string().optional(),
     response: v.object({
+      // Query parameter to extract from a same-endpoint rel=next Link header.
+      // Lists with a continuation return { data, [linkCursor]: token }.
+      linkCursor: v.string().optional(),
       transform: v.string().optional(),
       // "base64": a GET endpoint returns its body bytes unchanged as
       // { encoding, content_base64, size, content_type } instead of parsed JSON.

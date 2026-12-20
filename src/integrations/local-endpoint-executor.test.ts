@@ -15,6 +15,7 @@ import type { IntegrationToolMeta } from "./schema.ts";
 import {
   executeLocalIntegrationEndpoint as executeEndpoint,
   type ExecuteLocalIntegrationEndpointOptions,
+  executeLocalIntegrationJsonRequest,
   type LocalIntegrationEndpointTransport,
   type LocalIntegrationEndpointTransportRequest,
   snapshotLocalIntegrationEndpointArguments,
@@ -70,6 +71,112 @@ function executeLocalIntegrationEndpoint(
 }
 
 describe("local integration endpoint executor", () => {
+  it("keeps response headers out of fixed-origin JSON helper results", async () => {
+    const result = await executeLocalIntegrationJsonRequest({
+      url: "https://api.example.test/token",
+      allowedOrigin: "https://api.example.test",
+      method: "POST",
+      headers: {},
+      connectorName: "example",
+      toolId: "token",
+      transport: () =>
+        Promise.resolve(Response.json({ ok: true }, {
+          headers: { Link: '<https://api.example.test/token?cursor=private>; rel="next"' },
+        })),
+    });
+    assertEquals(result, { status: 200, value: { ok: true } });
+  });
+
+  it("keeps Langfuse create_score as the REST API's single object", async () => {
+    const endpoint = connectors.find((c) => c.name === "langfuse")!.tools.find((t) =>
+      t.id === "langfuse__create_score"
+    )!.endpoint!;
+    await executeLocalIntegrationEndpoint({
+      endpoint: { ...endpoint, url: "https://cloud.langfuse.com/api/public/scores" },
+      args: { name: "accuracy", value: 1, traceId: "trace-test" },
+      authHeaders: {},
+      allowedOrigin: "https://cloud.langfuse.com",
+      transport: (request) => {
+        assertEquals(JSON.parse(request.init.body as string), {
+          name: "accuracy",
+          value: 1,
+          traceId: "trace-test",
+        });
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+  });
+
+  it("ignores undeclared, foreign, ambiguous and oversized Link cursors", async () => {
+    const url = "https://api.example.test/items";
+    for (
+      const [link, declared] of [
+        [`<${url}?cursor=next>; rel="next"`, false],
+        ['<https://other.example.test/items?cursor=next>; rel="next"', true],
+        [`<${url}/other?cursor=next>; rel="next"`, true],
+        [`<${url}?cursor=a&cursor=b>; rel="next"`, true],
+        [`<${url}?cursor=a>; rel="next", <${url}?cursor=b>; rel="next"`, true],
+        [`<${url}?cursor=a#fragment>; rel="next"`, true],
+        [`<${url}?cursor=${"x".repeat(8192)}>; rel="next"`, true],
+        [`<${url}?cursor=>; rel="next"`, true],
+        [`<${url}?cursor=prev>; rel="prev"`, true],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: { method: "GET", url, response: declared ? { linkCursor: "cursor" } : undefined },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json([{ id: 1 }], { headers: { Link: link } })),
+      });
+      assertEquals(result, [{ id: 1 }]);
+    }
+  });
+
+  it("preserves a declared Link cursor and follows it without first-page filters", async () => {
+    const endpoint = {
+      method: "GET",
+      url: "https://harvest.greenhouse.io/v3/job_interview_stages",
+      params: {
+        jobId: { type: "string", in: "query", queryName: "job_ids", description: "Job" },
+        cursor: { type: "string", in: "query", description: "Cursor" },
+      },
+      response: { linkCursor: "cursor" },
+    } satisfies IntegrationEndpoint;
+    const requests: string[] = [];
+    const transport: LocalIntegrationEndpointTransport = (request) => {
+      requests.push(request.url.href);
+      return Promise.resolve(Response.json(
+        [{ id: requests.length }],
+        requests.length === 1
+          ? {
+            headers: {
+              Link:
+                '<https://harvest.greenhouse.io/v3/job_interview_stages?cursor=a%2Bb%3D>; rel="next"',
+            },
+          }
+          : {},
+      ));
+    };
+    const first = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { jobId: "42" },
+      authHeaders: {},
+      allowedOrigin: "https://harvest.greenhouse.io",
+      transport,
+    });
+    assertEquals(first, { data: [{ id: 1 }], cursor: "a+b=" });
+    const last = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { cursor: (first as { cursor: string }).cursor },
+      authHeaders: {},
+      allowedOrigin: "https://harvest.greenhouse.io",
+      transport,
+    });
+    assertEquals(last, [{ id: 2 }]);
+    assertEquals(requests, [endpoint.url + "?job_ids=42", endpoint.url + "?cursor=a%2Bb%3D"]);
+  });
+
   it(
     "builds a bounded REST request from catalog path, query, header, and body fields",
     async () => {
