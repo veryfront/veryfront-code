@@ -112,20 +112,27 @@ describe("native filesystem watcher measurement isolation", () => {
 
 describe("API route worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
-    const route =
+    const admitted =
       "tests/integration/security/isolated-admitted-agent-api-route.test.ts";
+    const streaming =
+      "tests/integration/security/isolated-streaming-api-route.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     for (const limit of [100, null]) {
       assertEquals(
-        partitionDenoSuiteFiles([peer, route, "other.test.ts"], limit),
+        partitionDenoSuiteFiles(
+          [peer, admitted, streaming, "other.test.ts"],
+          limit,
+        ),
         [
           [peer],
-          [route],
+          [admitted],
+          [streaming],
           ["other.test.ts"],
         ],
       );
     }
-    assertEquals(shouldRunDenoBatchInParallel(true, [route]), false);
+    assertEquals(shouldRunDenoBatchInParallel(true, [admitted]), false);
+    assertEquals(shouldRunDenoBatchInParallel(true, [streaming]), false);
   });
 });
 
