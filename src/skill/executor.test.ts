@@ -138,6 +138,19 @@ function materializeSandboxFiles(
   };
 }
 
+/**
+ * Builds a token shaped like a run credential, carrying the given scope claim.
+ * Nothing verifies it: the executor only reads the scope claim to decide which
+ * credential it offers for sandbox control.
+ */
+function unsignedTokenWithScopes(scopes: string[]): string {
+  const payload = btoa(JSON.stringify({ scope: scopes }))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+  return `test-header.${payload}.test-signature`;
+}
+
 function executeSandboxCommandResponse(
   paths: ReadonlyMap<string, string>,
 ): MockResponseEntry {
@@ -601,6 +614,136 @@ describe("src/skill/executor", () => {
       assertEquals(command.includes("'-u' 'VERYFRONT_API_TOKEN'"), true);
       assertEquals(command.includes("'-u' 'VERYFRONT_API_URL'"), false);
       assertEquals(command.includes("'-u' 'VERYFRONT_PROJECT_ID'"), false);
+    });
+
+    it("creates the sandbox with the developer credential when the run credential cannot", async () => {
+      // `veryfront dev` binds a run credential whose scopes omit sandbox
+      // control, so creating the sandbox with it is denied by the API.
+      setEnv("VERYFRONT_API_TOKEN", "developer-api-key");
+      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      const runCredential = unsignedTokenWithScopes(["runs:write", "events:write"]);
+      const materializedRoot = await makeTempDir({ prefix: "vf-sandbox-command-" });
+      const sandboxPathMap = new Map<string, string>();
+      let executed: Awaited<ReturnType<typeof executeSandboxCommandBody>> | undefined;
+      mockFetch([
+        jsonResponse({
+          id: "developer-credential-sandbox",
+          endpoint: "https://sandbox.example.com",
+          status: "running",
+          workspace_storage: "ephemeral",
+        }),
+        materializeSandboxFiles(materializedRoot, sandboxPathMap),
+        commandResponse([{ type: "exit", exitCode: 0 }]),
+        materializeSandboxFiles(materializedRoot, sandboxPathMap),
+        executeSandboxCommandResponse(sandboxPathMap),
+        async (_input, init) => {
+          executed = await executeSandboxCommandBody(init, sandboxPathMap);
+          return backgroundCommandResponse("running", "", null);
+        },
+        () => backgroundCommandResponse("completed", executed?.stdout, executed?.exitCode),
+        textResponse(""),
+      ]);
+
+      const result = await runWithVerifiedSkillScriptExecutionCredential({
+        assertActive() {},
+        read: () => ({
+          apiUrl: "https://api.test.com",
+          authToken: runCredential,
+          projectId: "33333333-3333-4333-8333-333333333333",
+          runId: "run-dev",
+          agentId: "skills-demo-agent",
+        }),
+      }, () =>
+        getSkillScriptExecutor().execute({
+          scriptPath: "scripts/run.sh",
+          scriptContent:
+            `printf '%s|%s\n' "$(cat "$VERYFRONT_API_TOKEN_FILE")" "$VERYFRONT_PROJECT_ID"`,
+          timeoutMs: 60_000,
+        }));
+
+      await Deno.remove(materializedRoot, { recursive: true });
+      assertEquals(result, {
+        stdout: `${runCredential}|33333333-3333-4333-8333-333333333333\n`,
+        stderr: "",
+        exitCode: 0,
+      });
+      // The sandbox API calls carry the developer credential, which holds
+      // project.sandboxes.manage; the run credential never reaches them.
+      assertEquals(
+        new Headers(fetchCalls[0]!.init?.headers).get("authorization"),
+        "Bearer developer-api-key",
+      );
+      assertEquals(
+        fetchCalls.every((call) => {
+          const authorization = new Headers(call.init?.headers).get("authorization");
+          return authorization === null || authorization === "Bearer developer-api-key";
+        }),
+        true,
+      );
+      // The run credential still selects the project and is the only
+      // credential the script receives.
+      assertEquals(
+        JSON.parse(String(fetchCalls[0]!.init?.body)).project_reference,
+        "33333333-3333-4333-8333-333333333333",
+      );
+      const scriptCommandCall = fetchCalls.find((call, index) =>
+        index > 2 && call.url.endsWith("/commands")
+      );
+      const scriptCommandBody = JSON.parse(String(scriptCommandCall?.init?.body)) as {
+        command: string;
+        env: Record<string, string>;
+      };
+      assertEquals(typeof scriptCommandBody.env.VERYFRONT_API_TOKEN_FILE, "string");
+      assertEquals(scriptCommandBody.command.includes("developer-api-key"), false);
+      assertEquals(scriptCommandBody.command.includes(runCredential), false);
+    });
+
+    it("keeps the run credential in control when it carries the sandbox scope", async () => {
+      setEnv("VERYFRONT_API_TOKEN", "developer-api-key");
+      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      const runCredential = unsignedTokenWithScopes(["runs:write", "sandboxes:write"]);
+      const materializedRoot = await makeTempDir({ prefix: "vf-sandbox-command-" });
+      const sandboxPathMap = new Map<string, string>();
+      mockFetch([
+        jsonResponse({
+          id: "scoped-run-credential-sandbox",
+          endpoint: "https://sandbox.example.com",
+          status: "running",
+          workspace_storage: "ephemeral",
+        }),
+        materializeSandboxFiles(materializedRoot, sandboxPathMap),
+        commandResponse([{ type: "exit", exitCode: 0 }]),
+        materializeSandboxFiles(materializedRoot, sandboxPathMap),
+        executeSandboxCommandResponse(sandboxPathMap),
+        async (_input, init) => {
+          const output = await executeSandboxCommandBody(init, sandboxPathMap);
+          return backgroundCommandResponse("running", output.stdout, output.exitCode);
+        },
+        backgroundCommandResponse("completed", "scoped\n", 0),
+        textResponse(""),
+      ]);
+
+      await runWithVerifiedSkillScriptExecutionCredential({
+        assertActive() {},
+        read: () => ({
+          apiUrl: "https://api.test.com",
+          authToken: runCredential,
+          projectId: "44444444-4444-4444-8444-444444444444",
+          runId: "run-hosted",
+          agentId: "skills-demo-agent",
+        }),
+      }, () =>
+        getSkillScriptExecutor().execute({
+          scriptPath: "scripts/run.sh",
+          scriptContent: `printf 'scoped\n'`,
+          timeoutMs: 60_000,
+        }));
+
+      await Deno.remove(materializedRoot, { recursive: true });
+      assertEquals(
+        new Headers(fetchCalls[0]!.init?.headers).get("authorization"),
+        `Bearer ${runCredential}`,
+      );
     });
 
     it("keeps a verified run credential out of command history", async () => {
