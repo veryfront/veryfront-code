@@ -12,6 +12,7 @@ import {
   options,
   projectId,
   signedRequest,
+  userId,
 } from "#veryfront/agent/service/broker-ingress.test-helpers.ts";
 
 export const canonicalId = "30000000-3000-4000-8000-300000000001";
@@ -26,7 +27,32 @@ export const terminal = `header.${
   }))
 }.signature`;
 
+/** The API's signed binding for the fixture's publication run. */
+export function publicationBinding(overrides: Record<string, unknown> = {}) {
+  return {
+    version: 1,
+    accountId: "00000000-0000-4000-8000-000000000097",
+    publicationId: "00000000-0000-4000-8000-000000000096",
+    publicationAccessKey:
+      '[null,"account-audience","00000000-0000-4000-8000-000000000095","member",null]',
+    executionProjectId: projectId,
+    sourceProjectId: sourceId,
+    releaseId: "release-1",
+    agentId: "builder",
+    requestedByUserId: userId,
+    ...overrides,
+  };
+}
+
 export async function fixture(input: {
+  /** Leave the broker without its publication opt-in. */
+  publicationsOff?: boolean;
+  /** Replace or omit (`false`) the signed publication binding. */
+  binding?: false | Record<string, unknown>;
+  /** Dispatch the source project's own agent instead of a publication. */
+  sameProject?: boolean;
+  /** Sign a binding even on a same-project run. */
+  forceBinding?: boolean;
   status?: string;
   probeApproval?: boolean;
   approvalOverride?: boolean;
@@ -54,7 +80,15 @@ export async function fixture(input: {
   observeAdmission?: (signal: AbortSignal) => void;
 } = {}) {
   const base = invocation();
-  const body = invocation({
+  const sourceProject = {
+    projectId: sourceId,
+    projectSlug: "private-source",
+    runtimeTargetKind: "environment",
+    runtimeTargetEnvironmentId: "00000000-0000-4000-8000-000000000098",
+    runtimeTargetEnvironmentName: "Production",
+  };
+  const executionProjectId = input.sameProject ? sourceId : projectId;
+  const body: Record<string, unknown> = invocation({
     run: {
       ...base.run,
       ...(input.deadline === undefined ? {} : { effectiveDeadlineAt: input.deadline }),
@@ -65,15 +99,12 @@ export async function fixture(input: {
           latestExternalEventSequence: 17,
         },
       }),
-      project: { ...base.run.project, runtimeTargetBranchName: "main" },
+      project: input.sameProject ? sourceProject : {
+        ...base.run.project,
+        runtimeTargetBranchName: "main",
+      },
     },
-    sourceProject: {
-      projectId: sourceId,
-      projectSlug: "private-source",
-      runtimeTargetKind: "environment",
-      runtimeTargetEnvironmentId: "00000000-0000-4000-8000-000000000098",
-      runtimeTargetEnvironmentName: "Production",
-    },
+    ...(input.sameProject ? {} : { sourceProject }),
     agentEntrypoint: { path: "agents/selected.ts" },
     ...(input.resume
       ? { resumeToolCall: { id: "tool-1", name: "check", input: { approved: true } } }
@@ -84,6 +115,9 @@ export async function fixture(input: {
       ...(input.sourceToken === false ? {} : { sourceAuthToken: "source-read-token" }),
     },
   });
+  if (input.binding !== false && (!input.sameProject || input.forceBinding)) {
+    body.accountAgentPublication = publicationBinding(input.binding);
+  }
   if (input.projectWriter) {
     Object.assign(body, {
       projectEventPersistence: {
@@ -101,7 +135,10 @@ export async function fixture(input: {
       platformToolDependencies: [],
     });
   }
-  const signed = await signedRequest(body, { projectId: sourceId, audience: "private-source" });
+  const signed = await signedRequest(body as ReturnType<typeof invocation>, {
+    projectId: sourceId,
+    audience: "private-source",
+  });
   if (input.terminal !== false) {
     signed.request.headers.set("x-veryfront-run-terminal-token", terminal);
   }
@@ -115,6 +152,7 @@ export async function fixture(input: {
   let prepared = 0;
   let cleaned = 0;
   let started: ManagedExecutorStartInput | undefined;
+  let runScope: unknown;
   let now = input.now ?? Date.now();
   const approvalReply = (value: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(value));
@@ -140,6 +178,7 @@ export async function fixture(input: {
       : {}),
     responseMode: input.stream ? "sse" : "detached",
     resolveProvider: () => "synthetic",
+    ...(input.publicationsOff ? {} : { accountAgentPublications: true as const }),
     resolveIngressOptions: () => ({
       ...options(signed.publicKeyPem),
       projectId: sourceId,
@@ -169,7 +208,9 @@ export async function fixture(input: {
             version: 1,
             accepted: true,
             identity: {
-              project_id: input.admissionMismatch ? sourceId : projectId,
+              project_id: input.admissionMismatch
+                ? "00000000-0000-4000-8000-000000000094"
+                : executionProjectId,
               canonical_run_id: canonicalId,
               public_run_id: base.run.runId,
             },
@@ -226,8 +267,9 @@ export async function fixture(input: {
           : Response.json({ data: [], page_info: { next: null } }),
       );
     },
-    async prepareExecutor() {
+    async prepareExecutor({ runScope: scope }) {
       prepared++;
+      runScope = scope;
       const start = managedStart({ agentId: "builder" });
       start.trustedRuntime = {
         projectToolNames: [],
@@ -239,7 +281,7 @@ export async function fixture(input: {
       };
       start.installation.grant.execution = {
         kind: "canonical",
-        projectId: input.mismatch ? sourceId : projectId,
+        projectId: input.mismatch ? "00000000-0000-4000-8000-000000000094" : executionProjectId,
         conversationId: base.run.conversationId,
         runId: base.run.runId,
         messageId: base.run.messageId,
@@ -359,6 +401,7 @@ export async function fixture(input: {
       return cleaned;
     },
     started,
+    runScope,
     close: () => handler.close(),
   };
 }

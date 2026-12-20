@@ -86,7 +86,8 @@ describe("read-only captured run capability", () => {
       const response = await handler(f.request());
       assertEquals(response.status, 200);
       const document = await response.json();
-      assertEquals(document.capabilities.account_agent_publications, { version: 2 });
+      // Agent publications are advertised only by an explicitly bound broker.
+      assertEquals(document.capabilities.account_agent_publications, undefined);
       assertEquals(document.capabilities.project_run_execution.reference, reference);
       assertEquals(confirmations, 1);
       assertEquals((await canonical.handle(f.request())).status, 503);

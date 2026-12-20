@@ -40,13 +40,14 @@ const body = invocation({
  tools: [{ name: "inspect", description: "Inspect", parameters: { type: "object", properties: { query: { type: "string" } } } }],
  forwardedProps: { runtimeOverrides: { serverResolvedProjectTools: ["inspect"] } },
  projectEventPersistence: { mode: "runtime-owned-v1", canonicalRunId: canonicalId, latestEventId: 0, latestExternalEventSequence: 0 }, platformToolDependencies: [],
+ accountAgentPublication: { version: 1, accountId: "00000000-0000-4000-8000-000000000097", publicationId: "00000000-0000-4000-8000-000000000096", publicationAccessKey: "synthetic-access-key", executionProjectId: projectId, sourceProjectId: sourceId, releaseId: "release-1", agentId: "builder", requestedByUserId: userId },
 });
 if (data.branchScope) { body.run.project.runtimeTargetKind = "preview_branch"; body.run.project.runtimeTargetBranchId = branchId; }
 if (data.outputOverride) body.forwardedProps.runtimeOverrides.maxOutputTokens = 8192;
 if (data.environmentContext) body.context = [{ type: "json", title: "studio_context", data: { environmentContext: "Run-specific ledger context" } }];
 if (data.apiTools) body.tools.push({ name: "api_review", description: "Review through the API", parameters: { type: "object", properties: { query: { type: "string" } } } });
 if (data.onlyApiTool) body.forwardedProps.runtimeOverrides.allowedTools = ["api_review"];
-if (data.omitEntrypoint) delete body.agentEntrypoint;
+if (data.omitEntrypoint) { delete body.agentEntrypoint; delete body.accountAgentPublication; }
 if (data.emptyTools) body.forwardedProps.runtimeOverrides.allowedTools = [];
 const contract = await import("./src/agent/runtime/agent-invocation-contract.ts");
 const parsedBody = contract.safeParseRuntimeAgentRunInvocationValue(body);
@@ -131,7 +132,7 @@ const transport = async (value, init) => {
  return new Response(chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\\n\\n").join("") + "data: [DONE]\\n\\n", { headers: { "content-type": "text/event-stream" } });
 };
 await __runWithOutboundFetchTransportForTests({ fetch: transport, pinnedFetch: (url, _addresses, init) => transport(url, init), resolveHost: async () => ["93.184.216.34"] }, async () => {
- const service = createInstalledCanonicalAgentService({ source: { installations: [{ image, configuration: { projectId: sourceId, projectSlug: "private-source", environmentId, environmentName: "production", releaseId: "release-1", configurationId: "config-1", variables: { PRIVATE: "never-forward" } } }], expectedBrokerInstanceId: "broker-test", allocator, connectTransport }, ingress: { publicKeyPem: signed.publicKeyPem, audience: "private-source", projectId: sourceId, expectedSurface: "studio" }, auth, apiUrl: data.trailingApiBaseUrl ? apiUrl + "/" : apiUrl, inferenceApiBaseUrl, apiMcpUrl: apiUrl + "/mcp", modelLimits: { maxCalls: 10, maxConcurrentCalls: 1, maxOutputTokens: 4096, maxSteps: 10 }, toolLimits: { maxCalls: 20, maxConcurrent: 2 }, maxActive: 1, fetch: rest, resolveProvider: () => "openai", createRemoteToolSource: () => { throw new Error("Tool-free execution must not construct MCP sources"); }, onExecutionError: error => console.error("COMPOSITION_ERROR", error) });
+ const service = createInstalledCanonicalAgentService({ accountAgentPublications: true, source: { installations: [{ image, configuration: { projectId: sourceId, projectSlug: "private-source", environmentId, environmentName: "production", releaseId: "release-1", configurationId: "config-1", variables: { PRIVATE: "never-forward" } } }], expectedBrokerInstanceId: "broker-test", allocator, connectTransport }, ingress: { publicKeyPem: signed.publicKeyPem, audience: "private-source", projectId: sourceId, expectedSurface: "studio" }, auth, apiUrl: data.trailingApiBaseUrl ? apiUrl + "/" : apiUrl, inferenceApiBaseUrl, apiMcpUrl: apiUrl + "/mcp", modelLimits: { maxCalls: 10, maxConcurrentCalls: 1, maxOutputTokens: 4096, maxSteps: 10 }, toolLimits: { maxCalls: 20, maxConcurrent: 2 }, maxActive: 1, fetch: rest, resolveProvider: () => "openai", createRemoteToolSource: () => { throw new Error("Tool-free execution must not construct MCP sources"); }, onExecutionError: error => console.error("COMPOSITION_ERROR", error) });
  completeApiTool = async () => {
   apiResumes++;
   const request = sealIngressCredentials(new Request("https://broker.test/api/control-plane/runs/run-1/resume", { method: "POST", headers: { authorization: "Bearer control-token", "content-type": "application/json" }, body: JSON.stringify({ type: "tool_result", toolCallId: "api-call", result: "api-approved", isError: false }) }));

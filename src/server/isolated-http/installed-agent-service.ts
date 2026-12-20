@@ -62,6 +62,14 @@ export function createInstalledCanonicalAgentService(options: {
     "publicKeyPem" | "audience" | "projectId" | "expectedSurface" | "readTimeoutMs"
   >;
   auth: HostedServiceAuth;
+  /**
+   * Serve account-agent publication chats from this broker. Off by default:
+   * the service then neither advertises the publication protocol nor runs a
+   * publication dispatch. When on, each publication run must carry the API's
+   * signed binding to its execution home, publication access, release, agent
+   * and person.
+   */
+  accountAgentPublications?: true;
   apiUrl: string;
   inferenceApiBaseUrl: string;
   apiMcpUrl: string;
@@ -109,6 +117,7 @@ export function createInstalledCanonicalAgentService(options: {
     toolLimits.maxConcurrent > toolLimits.maxCalls
   ) throw new TypeError("Invalid installed agent execution limits");
   const ingressOptions = Object.freeze({ ...options.ingress });
+  const accountAgentPublications = options.accountAgentPublications === true;
   const apiUrl = normalizeFixedApiBaseUrl(options.apiUrl);
   const inferenceApiBaseUrl = options.inferenceApiBaseUrl;
   requireSecureInferenceApiBaseUrl(inferenceApiBaseUrl);
@@ -144,6 +153,7 @@ export function createInstalledCanonicalAgentService(options: {
     clock: options.source.clock,
     resolveProvider: options.resolveProvider,
     onExecutionError: options.onExecutionError,
+    ...(accountAgentPublications ? { accountAgentPublications: true as const } : {}),
     resolveIngressOptions: () => ({
       ...ingressOptions,
       expectedOwner: { scopeKind: "project", projectId: ingressOptions.projectId },
@@ -399,6 +409,7 @@ export function createInstalledCanonicalAgentService(options: {
     projectExecutionConfigurationVersion: options.source.projectExecutionConfigurationVersion,
     confirmProjectExecutionConfiguration: resolveSession.confirmProjectExecutionConfiguration,
     confirmProjectRunExecution: options.confirmProjectRunExecution,
+    accountAgentExecution: accountAgentPublications ? "bound-publications" : false,
     ...ingressOptions,
     signal: capabilitySignal,
   });
