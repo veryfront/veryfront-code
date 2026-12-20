@@ -211,6 +211,58 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     );
   });
 
+  it("runs one distributed lookup per module for a graph", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    let lookups = 0;
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/shared.js", contentHash: "shared" };
+    const lookup = () => {
+      lookups++;
+      return Promise.resolve(entry);
+    };
+
+    const entries = await Promise.all(
+      Array.from(
+        { length: 20 },
+        () => __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup),
+      ),
+    );
+    assertEquals(new Set(entries), new Set([entry]));
+    assertEquals(lookups, 1);
+    // A second load reads the shared cache again, because it may have changed.
+    await __ssrModuleLoaderInternals.lookupDistributedOnce(
+      createDependencyHashCache(),
+      "module-key",
+      lookup,
+    );
+    assertEquals(lookups, 2);
+  });
+
+  it("gives an importer its own distributed lookup after a shared one failed", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    const aborted = new Error("The signal of the importer that started the lookup aborted");
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/retried.js", contentHash: "retried" };
+    let lookups = 0;
+    // The first importer's lookup fails under its own signal; later ones succeed.
+    const lookup = () => ++lookups === 1 ? Promise.reject(aborted) : Promise.resolve(entry);
+
+    const leader = __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup);
+    const follower = __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup);
+    // The importer that started the failing lookup still sees its own failure.
+    assertStrictEquals(await leader.then(() => null, (error: unknown) => error), aborted);
+    // The one that joined it does not: it runs its own lookup instead.
+    assertStrictEquals(await follower, entry);
+    assertEquals(lookups, 2);
+
+    // The rejection is not kept for the rest of the load either.
+    assertStrictEquals(
+      await __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup),
+      entry,
+    );
+    assertEquals(lookups, 2);
+  });
+
   afterAll(async () => {
     await stopEsbuild();
   });

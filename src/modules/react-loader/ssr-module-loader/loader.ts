@@ -288,6 +288,12 @@ const distributedLookupsByGraph = new WeakMap<
  * before {@link claimDependencyWalk}. Importers in the same load share the
  * first lookup instead. A miss (`null`) falls through to the transform, where
  * in-progress transforms are already shared.
+ *
+ * A shared lookup runs under the first importer's observer signal, so its
+ * failure belongs to that importer alone: a rejection is never kept for the
+ * rest of the load, and an importer that joined a lookup which then failed
+ * runs its own under its own signal, the way {@link waitForInProgressTransform}
+ * keeps one observer's abort from failing another's.
  */
 function lookupDistributedOnce(
   graph: DependencyHashCache,
@@ -299,11 +305,24 @@ function lookupDistributedOnce(
     lookups = new Map();
     distributedLookupsByGraph.set(graph, lookups);
   }
-  let pending = lookups.get(moduleKey);
-  if (!pending) {
-    pending = lookup();
-    lookups.set(moduleKey, pending);
-  }
+  const pending = lookups.get(moduleKey);
+  if (!pending) return startDistributedLookup(lookups, moduleKey, lookup);
+  // The joining importer is not the one whose signal aborted, so give it its
+  // own lookup (or the one another joiner already started) instead of the
+  // shared failure.
+  return pending.catch(() => lookupDistributedOnce(graph, moduleKey, lookup));
+}
+
+function startDistributedLookup(
+  lookups: Map<string, Promise<ModuleCacheEntry | null>>,
+  moduleKey: string,
+  lookup: () => Promise<ModuleCacheEntry | null>,
+): Promise<ModuleCacheEntry | null> {
+  const pending = lookup();
+  lookups.set(moduleKey, pending);
+  pending.catch(() => {
+    if (lookups.get(moduleKey) === pending) lookups.delete(moduleKey);
+  });
   return pending;
 }
 
@@ -386,6 +405,7 @@ export const __ssrModuleLoaderInternals = {
   getMdxEsmCacheVariant,
   getGraphReactRuntimeScope,
   inProgressTransformObserverCount,
+  lookupDistributedOnce,
   publishTransformCacheIfCurrent,
   registerInProgressTransformObservers,
   retainInProgressTransformUntilSettled,
