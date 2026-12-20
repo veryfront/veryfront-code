@@ -230,6 +230,11 @@ function getInstalledVeryfrontPackageUrl(moduleUrl: string): string | null {
   return moduleUrl.slice(0, index + NODE_MODULES_VERYFRONT_SEGMENT.length - 1);
 }
 
+/** @internal Resolve from the same package scope that rewrites discovery modules. */
+export function resolveDiscoveryRuntimeImport(specifier: string): string {
+  return import.meta.resolve(specifier);
+}
+
 interface DiscoveryRewriteOptions {
   /**
    * Resolves a bare specifier against the framework instance executing this
@@ -387,8 +392,7 @@ export async function rewriteDiscoveryImports(
       transformed = rewritePackageImports(transformed, pkg, resolvedUrl);
     }
 
-    const resolveSpecifier = options.resolveSpecifier ??
-      ((specifier: string) => import.meta.resolve(specifier));
+    const resolveSpecifier = options.resolveSpecifier ?? resolveDiscoveryRuntimeImport;
 
     const resolveRuntimeSpecifierToFileUrl = (specifier: string): string | null => {
       try {

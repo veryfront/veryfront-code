@@ -1,3 +1,6 @@
+import { resolveDiscoveryRuntimeImport } from "#veryfront/discovery/import-rewriter.ts";
+import { isNodeRuntime } from "#veryfront/platform/compat/runtime.ts";
+import { verifyExecutorSdkImports } from "./executor-discovery-sdk.ts";
 import { realpath } from "node:fs/promises";
 import { clearConfigCache, getConfig } from "#veryfront/config";
 import {
@@ -36,6 +39,10 @@ export function createNodeExecutorDiscoveryBackend(
       const agentEntrypoint = input.agentEntrypoint === undefined
         ? undefined
         : await bindExecutorAgentEntrypoint(projectDir, input.agentEntrypoint, realpath);
+      if (agentEntrypoint && isNodeRuntime()) {
+        await verifyExecutorSdkImports(import.meta.url, resolveDiscoveryRuntimeImport, realpath);
+        signal.throwIfAborted();
+      }
       const config = await getConfig(projectDir, nodeAdapter, { cacheKey: input.cacheKey });
       const boundConfig = await bindExecutorDiscoveryRoots(projectDir, config, realpath);
       signal.throwIfAborted();
