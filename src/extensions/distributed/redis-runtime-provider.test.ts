@@ -7,6 +7,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { register, unregister } from "../contracts.ts";
+import { setProjectInstallTargetDetector } from "../install-target.ts";
 import { ensureRedisRuntimeProvider } from "./defaults.ts";
 import {
   captureRedisRuntimeProvider,
@@ -526,11 +527,17 @@ describe("RedisRuntimeProvider", () => {
 
   it("fails closed with an install recommendation when no provider is registered", async () => {
     unregister(RedisRuntimeProviderName);
-    await assertRejects(
-      () => ensureRedisRuntimeProvider(),
-      Error,
-      "Install it with: deno add npm:@veryfront/ext-redis",
-    );
+    // Pin the client: the suite runs on Deno, Node and Bun.
+    const previousDetector = setProjectInstallTargetDetector(() => "deno");
+    try {
+      await assertRejects(
+        () => ensureRedisRuntimeProvider(),
+        Error,
+        "Install it with: deno add npm:@veryfront/ext-redis",
+      );
+    } finally {
+      setProjectInstallTargetDetector(previousDetector);
+    }
   });
 });
 
