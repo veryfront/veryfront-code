@@ -345,11 +345,11 @@ describe("proxy cancellation responses", () => {
 });
 
 describe("proxy main refused run dispatch", () => {
-  it("answers a refused run execute dispatch as not started before the generic 502", async () => {
+  it("answers a refused run dispatch as not started before the generic 502", async () => {
     const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
     const exhausted = source.indexOf("// All retries exhausted or non-retryable error");
     const refused = source.indexOf(
-      "if (isRefusedRunExecuteDispatch(req, url.pathname, lastError))",
+      "if (isRefusedRunDispatch(req, url.pathname, attemptErrors))",
       exhausted,
     );
     const notStarted = source.indexOf(

@@ -44,7 +44,7 @@ import { acquireExtensionTokenCacheStoreFromEnv } from "./cache/extension-store.
 import {
   getReplayableRequestBodies,
   getUpstreamRetryCount,
-  isRefusedRunExecuteDispatch,
+  isRefusedRunDispatch,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
 } from "./retry.ts";
@@ -599,6 +599,8 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           }
           const upstreamBodies = getReplayableRequestBodies(req, maxRetries);
           let lastError: Error | null = null;
+          // Every attempt's failure, so a not-started answer proves no attempt was delivered.
+          const attemptErrors: unknown[] = [];
           // Strict mode pins the first assigned endpoint for this request. A
           // connection failure may retry that same endpoint, never shared code.
           let skipDedicated = false;
@@ -696,6 +698,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             } catch (error) {
               clearTimeout(timeoutId);
               lastError = error as Error;
+              attemptErrors.push(error);
               if (req.signal.aborted) throw error;
 
               if (error instanceof Error && error.name === "AbortError") {
@@ -751,10 +754,11 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
 
           // All retries exhausted or non-retryable error
           const ms = Math.round(performance.now() - startTime);
-          if (isRefusedRunExecuteDispatch(req, url.pathname, lastError)) {
-            // The runtime refused the connection (for example while its pod is
-            // being replaced), so the run never started: answer the not-started
-            // rejection the dispatcher redispatches instead of a terminal 502.
+          if (isRefusedRunDispatch(req, url.pathname, attemptErrors)) {
+            // The runtime refused every connection (for example while its pod is
+            // being replaced), so neither the run nor its resumed stream started:
+            // answer the not-started rejection the dispatcher redispatches
+            // instead of a terminal 502.
             proxyLogger.warn(
               `${UPSTREAM_NOT_STARTED_STATUS} ${req.method} ${url.pathname} (runtime refused connection)`,
               { ms, error: lastError instanceof Error ? lastError.message : String(lastError) },
