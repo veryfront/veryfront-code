@@ -124,6 +124,61 @@ authority requires the operator writer key and service identity captured at
 process startup; a custom authentication verifier cannot grant this authority.
 The declaration and callback never contain authentication tokens.
 
+## Acting for people (preview)
+
+> **Preview, not yet active.** These declarations are validated and kept with
+> the agent, but nothing uses them yet. They grant no access on their own.
+
+An agent that will act for the person using it declares which delegated
+capabilities it needs in `actsForPeople`, grouped by tier. Each tool that acts
+for the person lists the capabilities it uses in `actsForPerson`:
+
+```ts
+import { agent } from "veryfront/agent";
+import { tool } from "veryfront/tool";
+
+const pauseSchedule = tool({
+  id: "pause-schedule",
+  description: "Pause one of the person's schedules",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  actsForPerson: ["schedules.list", "schedules.pause"],
+  execute: async () => ({ paused: true }),
+});
+
+export default agent({
+  id: "ops-helper",
+  system: "You help people manage their schedules.",
+  actsForPeople: {
+    read: ["schedules.list"],
+    write: ["schedules.pause"],
+  },
+  tools: { "pause-schedule": pauseSchedule },
+});
+```
+
+The names are the Veryfront API's delegated capability ids:
+
+| Group       | Capabilities                                                                                                                                                                           |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`      | `projects.search`, `projects.open`, `runs.list`, `conversations.list`, `inbox.read`, `billing.read`, `account.members.read`, `schedules.list`, `approvals.read`, `agents.sharing.read` |
+| `write`     | `projects.create`, `schedules.activate`, `schedules.pause`                                                                                                                             |
+| `sensitive` | `agents.create`, `agents.share`, `agents.audience.update`, `agents.unshare`, `account.invitations.create`, `deployments.promote`                                                       |
+
+The definition fails when:
+
+- a capability sits in a group other than its own, or the name is unknown;
+- it names an account admin capability (`account.members.role.update`,
+  `account.api_keys.create` and the rest of the account admin set), which an
+  agent can never hold;
+- it names `input_requests.answer`, because answering the person's own cards
+  would let the agent approve its own requests;
+- a tool in the agent's `tools` map declares a capability the agent does not.
+
+A tool selected by name, or through `tools: true`, is checked against the
+agent when the agent is published. An `agent.md` file declares the same field
+in its frontmatter as `actsForPeople` (or `acts-for-people`). Like
+`delegatedPlatformTools`, a tool's list is frozen when the tool is created.
+
 ## Try a tool directly
 
 Agents usually invoke tools, but direct execution is useful for testing and for API routes that expose a specific action:

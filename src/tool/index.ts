@@ -107,6 +107,13 @@ export type {
 export { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 export type { InputRequestApprovalGateOptions } from "./approval-input-request-gate.ts";
 export type { DynamicToolConfig } from "./factory.ts";
+export type {
+  ActsForPeopleDeclaration,
+  ActsForPeopleReadCapability,
+  ActsForPeopleSensitiveCapability,
+  ActsForPeopleWriteCapability,
+  ActsForPersonCapability,
+} from "./acts-for-person.ts";
 export { createSleepTool, DEFAULT_SLEEP_TOOL_MAX_SECONDS, sleepTool } from "./sleep.ts";
 export type {
   CreateSleepToolOptions,

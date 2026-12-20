@@ -93,6 +93,9 @@ export function createRuntimeAgentFromMarkdownDefinition(
     ...(definition.toolApproval === undefined
       ? {}
       : { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }),
+    ...(definition.actsForPeople === undefined
+      ? {}
+      : { actsForPeople: definition.actsForPeople as AgentConfig["actsForPeople"] }),
   });
 
   markdownDefinitionByAgent.set(runtimeAgent, definition);

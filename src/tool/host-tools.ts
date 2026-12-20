@@ -59,6 +59,8 @@ export type HostToolDefinition = {
   shortName?: string;
   /** Source-owned canonical platform dependencies, separate from host authorization. */
   delegatedPlatformTools?: ToolConfig["delegatedPlatformTools"];
+  /** Preview, not yet active: source-owned delegated capability declarations; grant nothing. */
+  actsForPerson?: ToolConfig["actsForPerson"];
   title?: string;
   description?: string;
   inputSchema?: unknown;
@@ -335,6 +337,7 @@ export function createToolsFromHostDefinitions(
           execute,
           mcp: definition.mcp,
           delegatedPlatformTools: definition.delegatedPlatformTools,
+          actsForPerson: definition.actsForPerson,
         };
         materializedTool = dynamicTool(config);
       } else if (isSchemaLike(definition.inputSchema)) {
@@ -346,6 +349,7 @@ export function createToolsFromHostDefinitions(
           execute,
           mcp: definition.mcp,
           delegatedPlatformTools: definition.delegatedPlatformTools,
+          actsForPerson: definition.actsForPerson,
         };
         materializedTool = tool(config);
         if (definition.outputSchemaJson !== undefined) {
