@@ -334,6 +334,7 @@ export type HostedServiceAuthConfig = {
 
 /** Public API contract for hosted service auth logger. */
 export type HostedServiceAuthLogger = {
+  info?: (message: string, metadata?: Record<string, unknown>) => void;
   debug?: (message: string, metadata?: Record<string, unknown>) => void;
   error?: (message: string, metadata?: Record<string, unknown>) => void;
 };
@@ -904,9 +905,14 @@ export function createHostedServiceAuth(
   const trace = options.trace ?? defaultTrace;
 
   /** Best-effort refusal log: a throwing logger never turns a refusal into a rejection. */
-  function logRefusal(message: string, metadata: Record<string, unknown>): void {
+  function logRefusal(
+    message: string,
+    metadata: { reason: RunControlDenialReason; operation?: "cancel" | "resume" },
+  ): void {
     try {
-      options.logger?.debug?.(message, metadata);
+      const logger = options.logger;
+      if (logger?.info) logger.info(message, metadata);
+      else logger?.debug?.(message, metadata);
     } catch {
       // Logging is diagnostics only.
     }
@@ -1000,10 +1006,7 @@ export function createHostedServiceAuth(
           token,
         };
       } catch (error) {
-        logRefusal("JWT verification failed", {
-          reason: classifyJwtVerificationError(error),
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logRefusal("JWT refused", { reason: classifyJwtVerificationError(error) });
 
         const errorMessage = error instanceof Error ? error.message : String(error);
         if (errorMessage.includes("expired")) {

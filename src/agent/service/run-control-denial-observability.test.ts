@@ -55,6 +55,24 @@ function assertTokenNotLogged(logs: Logged[]) {
 }
 
 describe("run control denial observability", () => {
+  for (const verify of ["verifyRunCancellationToken", "verifyRunResumeToken"] as const) {
+    it(`logs ${verify} denials at the hosted agent's default info level`, async () => {
+      const logs: Logged[] = [];
+      const logger = {
+        info: (message: string, metadata?: Record<string, unknown>) =>
+          logs.push({ message, metadata }),
+        debug: () => {},
+      };
+      const auth = createHostedServiceAuth({
+        getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.test", OAUTH_PUBLIC_KEY: "" }),
+        logger,
+      });
+      assertEquals(await auth[verify]({ token: TOKEN, runId }), false);
+      assertEquals(deniedReasons(logs), ["config"]);
+      assertTokenNotLogged(logs);
+    });
+  }
+
   const cases: Array<[string, () => Promise<Record<string, unknown>>, string]> = [
     [
       "a bad signature",
@@ -295,6 +313,7 @@ describe("run control denial observability", () => {
   const routeCases: Array<
     [string, () => Promise<Record<string, unknown>>, string, string?]
   > = [
+    ["a provider error echoing the bearer", () => Promise.reject(new Error(TOKEN)), "verifier"],
     ["no configured public key", () => Promise.resolve(projectClaims), "config", ""],
     [
       "an expired bearer",
