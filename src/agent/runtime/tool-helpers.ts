@@ -53,6 +53,7 @@ import {
   type ToolApprovalPolicy,
 } from "#veryfront/tool/approval.ts";
 import { captureHostInputParser } from "#veryfront/tool/host-tools.ts";
+import { provideParsedToolInput, readSelfParsingExecute } from "#veryfront/tool/factory.ts";
 import {
   agentToolApprovalPolicy,
   agentToolApprovalReadsDestructive,
@@ -95,11 +96,15 @@ async function executeLocalWrapper(
   // The agent's rules require approval for this call: ask once, under the rules and the tool's own
   // policy combined, and grant the call so the tool's own gate does not ask again.
   let approved: { policy: ToolApprovalPolicy; input: Record<string, unknown> } | undefined;
+  let parsed: { value: unknown } | undefined;
   if (rulePolicy !== undefined) {
     const args = snapshotToolApprovalArguments(toolName, input);
-    // Input the tool's schema rejects could never run, so nobody is asked to approve it. The tool still gets the input
-    // as called and parses it once itself, so a schema's transforms apply once.
-    captureHostInputParser(localTool.inputSchema)?.(toolName, args);
+    // Input the tool's schema rejects could never run, so nobody is asked to approve it. A `tool()` gets this parse
+    // handed over below and does not parse again, so a schema's transforms run once; any other tool gets the input as
+    // called.
+    const ownParse = readSelfParsingExecute(localTool.execute)?.parse;
+    if (ownParse) parsed = { value: ownParse(args) };
+    else captureHostInputParser(localTool.inputSchema)?.(toolName, args);
     const own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
     const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
     const refusal = await requireToolApproval(toolName, policy, args, context);
@@ -174,6 +179,7 @@ async function executeLocalWrapper(
           ? intrinsicObjectCreate(localTool, { id: { value: toolName, enumerable: true } })
           : localTool;
         if (approved) grantToolCallApproval(receiver, toolName, approved.policy, approved.input);
+        if (parsed) provideParsedToolInput(receiver, input, parsed.value);
         try {
           return await dispatchWithTerminalRunControl(
             context,

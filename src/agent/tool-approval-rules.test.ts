@@ -196,6 +196,37 @@ describe("agent tool approval rules at the tool call", () => {
     assertEquals(ran, 0);
   });
 
+  it("parses the input once, so a stateful transform runs once under a rule", async () => {
+    toolRegistryInternal.clearAll();
+    const executed: unknown[] = [];
+    let parses = 0;
+    const counted = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema: defineSchema((v) =>
+        v.object({ amount: v.number().transform((amount) => amount + parses++) })
+      )(),
+      execute: (input) => {
+        executed.push(input.amount);
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["transfer_*"] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    await executeConfiguredTool(
+      "transfer_money",
+      { amount: 10 },
+      { transfer_money: counted },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(asked.length, 1);
+    assertEquals(executed, [10]);
+  });
+
   it("fails closed when a rule matches and the run has no approval channel", async () => {
     toolRegistryInternal.clearAll();
     let ran = 0;
