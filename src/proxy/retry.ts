@@ -72,6 +72,27 @@ function errorChainMatches(
 
 const MAX_LOGGED_CAUSE_MESSAGE_LENGTH = 300;
 
+const URL_IN_MESSAGE = /\bhttps?:\/\/[^\s()]+/g;
+
+/**
+ * A cause message fit to log: a fetch failure's message starts with the request
+ * URL, whose query string can carry tokens, so every URL keeps only its origin
+ * and path. The reason comes last, so an overlong message keeps its tail.
+ */
+function boundCauseMessage(message: string): string {
+  const redacted = message.replace(URL_IN_MESSAGE, (raw) => {
+    try {
+      const url = new URL(raw);
+      return `${url.origin}${url.pathname}`;
+    } catch {
+      return "<url>";
+    }
+  });
+  return redacted.length <= MAX_LOGGED_CAUSE_MESSAGE_LENGTH
+    ? redacted
+    : `…${redacted.slice(-(MAX_LOGGED_CAUSE_MESSAGE_LENGTH - 1))}`;
+}
+
 /**
  * Name what a failed upstream fetch failed on. A fetch failure surfaces as
  * `TypeError: fetch failed`; the socket-level reason (a refused connection, a
@@ -96,7 +117,7 @@ export function describeUpstreamErrorCause(
       causeCode = details.code;
     }
     if (typeof details.message === "string" && details.message !== "") {
-      causeMessage = details.message.slice(0, MAX_LOGGED_CAUSE_MESSAGE_LENGTH);
+      causeMessage = boundCauseMessage(details.message);
     }
     current = details.cause;
   }

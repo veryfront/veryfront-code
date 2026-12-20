@@ -576,6 +576,35 @@ describe("describeUpstreamErrorCause", () => {
     assertEquals(describeUpstreamErrorCause(null), {});
   });
 
+  it("keeps the reason of a real Deno fetch failure but never the request's query string", () => {
+    const cause = new Error(
+      "error sending request from 127.0.0.1:53122 for " +
+        "http://veryfront-server/api/control-plane/runs/run_1/execute?token=secret-value " +
+        "(veryfront-server): client error (SendRequest): connection closed before message completed",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(
+      causeMessage,
+      "error sending request from 127.0.0.1:53122 for " +
+        "http://veryfront-server/api/control-plane/runs/run_1/execute " +
+        "(veryfront-server): client error (SendRequest): connection closed before message completed",
+    );
+  });
+
+  it("keeps the trailing reason when a long URL overruns the bound", () => {
+    const cause = new Error(
+      `error sending request for http://veryfront-server/${"p".repeat(400)}?q=${"x".repeat(250)} ` +
+        "(veryfront-server): client error (SendRequest): connection closed before message completed",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals((causeMessage ?? "").length, 300);
+    assertEquals(
+      (causeMessage ?? "").endsWith("connection closed before message completed"),
+      true,
+    );
+    assertEquals((causeMessage ?? "").includes("q="), false);
+  });
+
   it("stops at a cyclic cause chain and bounds the message", () => {
     const a = new Error("x".repeat(1_000));
     const b = new Error("b", { cause: a });
