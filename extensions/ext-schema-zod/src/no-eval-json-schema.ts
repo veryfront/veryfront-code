@@ -3,6 +3,9 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import type { JsonSchema } from "veryfront/extensions/schema";
 
 type Check = (value: unknown, path: string, errors: ErrorObject[]) => void;
+const NO_ASSERTIONS: Check = () => {
+  // An unconstrained schema accepts every admitted JSON value.
+};
 const own = Object.hasOwn;
 const pointer = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 const annotations = new Set([
@@ -168,6 +171,7 @@ function primitiveCheck(schema: RawSchema, location: string): Check {
   ) {
     throw new TypeError("Invalid JSON Schema enum: duplicate values");
   }
+  if (!declared.length && !own(schema, "const") && schema.enum === undefined) return NO_ASSERTIONS;
   return (value, path, errors) => {
     if (declared.length && !declared.some((type) => matchesType(value, type))) {
       fail(errors, path, location, "type");
@@ -198,6 +202,7 @@ function stringCheck(schema: RawSchema, location: string): Check {
   }
   const pattern = typeof schema.pattern === "string" ? new RegExp(schema.pattern, "u") : undefined;
   const hasLength = typeof schema.minLength === "number" || typeof schema.maxLength === "number";
+  if (!hasLength && !pattern) return NO_ASSERTIONS;
   return (value, path, errors) => {
     if (typeof value !== "string") return;
     const length = hasLength ? codePointLength(value) : 0;
@@ -212,6 +217,11 @@ function stringCheck(schema: RawSchema, location: string): Check {
 }
 
 function numberCheck(schema: RawSchema, location: string): Check {
+  if (
+    ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"].every((key) =>
+      schema[key] === undefined
+    )
+  ) return NO_ASSERTIONS;
   return (value, path, errors) => {
     if (typeof value !== "number") return;
     for (
@@ -229,6 +239,10 @@ function numberCheck(schema: RawSchema, location: string): Check {
 
 function arrayCheck(schema: RawSchema, location: string, compile: Compile): Check {
   const items = schema.items === undefined ? undefined : compile(schema.items, `${location}/items`);
+  if (
+    schema.minItems === undefined && schema.maxItems === undefined &&
+    (!items || items === NO_ASSERTIONS)
+  ) return NO_ASSERTIONS;
   return (value, path, errors) => {
     if (!Array.isArray(value)) return;
     if (typeof schema.minItems === "number" && value.length < schema.minItems) {
@@ -237,7 +251,9 @@ function arrayCheck(schema: RawSchema, location: string, compile: Compile): Chec
     if (typeof schema.maxItems === "number" && value.length > schema.maxItems) {
       fail(errors, path, location, "maxItems");
     }
-    value.forEach((item, index) => items?.(item, `${path}/${index}`, errors));
+    if (items && items !== NO_ASSERTIONS) {
+      value.forEach((item, index) => items(item, `${path}/${index}`, errors));
+    }
   };
 }
 
@@ -265,6 +281,10 @@ function objectCheck(schema: RawSchema, location: string, compile: Compile): Che
   const additional = schema.additionalProperties === undefined
     ? undefined
     : compile(schema.additionalProperties, `${location}/additionalProperties`);
+  if (
+    !required.length && [...properties.values()].every((check) => check === NO_ASSERTIONS) &&
+    (!additional || additional === NO_ASSERTIONS)
+  ) return NO_ASSERTIONS;
   return (value, path, errors) => {
     if (!isRecord(value)) return;
     for (const key of required) {
@@ -282,6 +302,7 @@ function objectCheck(schema: RawSchema, location: string, compile: Compile): Che
     for (const [key, check] of properties) {
       if (own(value, key)) check(value[key], `${path}/${pointer(key)}`, errors);
     }
+    if (!additional || additional === NO_ASSERTIONS) return;
     for (const key of Object.keys(value)) {
       if (properties.has(key)) continue;
       if (schema.additionalProperties === false) {
@@ -322,6 +343,12 @@ function evaluateBranches(
   return { matches, errors };
 }
 
+function groupHasAssertions(keyword: string, checks: Check[]): boolean {
+  if (keyword === "allOf") return checks.some((check) => check !== NO_ASSERTIONS);
+  if (keyword === "anyOf") return !checks.includes(NO_ASSERTIONS);
+  return checks.length !== 1 || checks[0] !== NO_ASSERTIONS;
+}
+
 function groupCheck(schema: RawSchema, location: string, compile: Compile): Check {
   const groups: [string, Check[]][] = [];
   for (const key of ["anyOf", "oneOf", "allOf"]) {
@@ -330,11 +357,10 @@ function groupCheck(schema: RawSchema, location: string, compile: Compile): Chec
     if (!Array.isArray(children) || !children.length) {
       throw new TypeError(`Invalid JSON Schema ${key}`);
     }
-    groups.push([
-      key,
-      children.map((child, index) => compile(child, `${location}/${key}/${index}`)),
-    ]);
+    const checks = children.map((child, index) => compile(child, `${location}/${key}/${index}`));
+    if (groupHasAssertions(key, checks)) groups.push([key, checks]);
   }
+  if (!groups.length) return NO_ASSERTIONS;
   return (value, path, errors) => {
     for (const [keyword, checks] of groups) {
       const result = evaluateBranches(checks, value, path);
@@ -374,9 +400,8 @@ export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unkn
       throw new RangeError("JSON Schema exceeds interpreted compilation work limit");
     }
     if (typeof raw === "boolean") {
-      return (_value, path, errors) => {
-        if (!raw) fail(errors, path, location, "false schema");
-      };
+      if (raw) return NO_ASSERTIONS;
+      return (_value, path, errors) => fail(errors, path, location, "false schema");
     }
     if (!isRecord(raw)) throw new TypeError("JSON Schema must be an object or boolean");
     if (active.has(raw)) {
@@ -401,8 +426,10 @@ export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unkn
     ];
     if (raw.$ref !== undefined) checks.push(compileReference(raw.$ref));
     active.delete(raw);
+    const asserted = checks.filter((check) => check !== NO_ASSERTIONS);
+    if (!asserted.length) return NO_ASSERTIONS;
     return (value, path, errors) => {
-      for (const check of checks) check(value, path, errors);
+      for (const check of asserted) check(value, path, errors);
     };
   }
   const check = compile(root, "#");

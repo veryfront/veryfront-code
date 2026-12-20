@@ -174,6 +174,11 @@ describe("raw schemas without string code generation", () => {
     });
     assertEquals(validate("text"), false);
     assertEquals(validate.errors?.map((error) => error.keyword), ["oneOf"]);
+    assertEquals(compileNoEvalJsonSchema({ oneOf: [{}, {}] })("text"), false);
+    const mixed = compileNoEvalJsonSchema({ oneOf: [{}, { type: "string" }] });
+    assertEquals(mixed("text"), false);
+    assertEquals(mixed(12), true);
+    assertEquals(compileNoEvalJsonSchema({ allOf: [{}, false] })("text"), false);
   });
 
   it("matches Ajv reference decoding for encoded pointer segments", async () => {
@@ -191,6 +196,27 @@ describe("raw schemas without string code generation", () => {
         assertEquals(interpreted(value), (await standard(value)).success);
       }
     }
+  });
+
+  it("retains asserted array items and additional-property validation", () => {
+    const array = compileNoEvalJsonSchema({ type: "array", items: { type: "integer" } });
+    assertEquals(array([1, 2]), true);
+    assertEquals(array([1, "2"]), false);
+    const object = compileNoEvalJsonSchema({
+      type: "object",
+      additionalProperties: { type: "integer" },
+    });
+    assertEquals(object({ extra: 2 }), true);
+    assertEquals(object({ extra: "2" }), false);
+    const known = compileNoEvalJsonSchema({
+      type: "object",
+      properties: { known: { type: "integer" } },
+      additionalProperties: true,
+    });
+    assertEquals(known({ known: "2", extra: "allowed" }), false);
+    const bounded = compileNoEvalJsonSchema({ type: "array", items: true, minItems: 1 });
+    assertEquals(bounded([]), false);
+    assertEquals(bounded(["allowed"]), true);
   });
 
   it("rejects unsupported assertions during materialization", () => {
