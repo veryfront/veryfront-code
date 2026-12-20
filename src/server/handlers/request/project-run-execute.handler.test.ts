@@ -10213,7 +10213,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       if ((data as { amount?: unknown } | undefined)?.amount === "lots") {
         calls.push(["approve-refused"]);
         return Promise.reject(
-          createApprovalDataMismatch(approvalId, "amount: Expected number, received string"),
+          createApprovalDataMismatch(
+            approvalId,
+            'amount: Expected number, received "lots"',
+            "/amount: invalid_type",
+          ),
         );
       }
       return approve(runId, approvalId, approver, comment, data);
@@ -10284,8 +10288,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           kind: "workflow_approval_answer_refused",
           value: {
             node_id: "manager-review",
-            reason: 'Approval "apr_1" data does not match the wait node\'s responseSchema: ' +
-              "amount: Expected number, received string",
+            // The validator's own message can quote the answer, so it never reaches the run.
+            reason: "/amount: invalid_type",
           },
         }],
       );
@@ -10294,6 +10298,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       );
       assertExists(logged);
       assertEquals(logged.context?.nodeId, "manager-review");
+      assertEquals(logged.context?.reason, "/amount: invalid_type");
+      assertEquals(JSON.stringify([events, warnings]).includes("lots"), false);
     } finally {
       unsubscribe();
     }

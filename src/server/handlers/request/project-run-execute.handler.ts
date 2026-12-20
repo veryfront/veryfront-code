@@ -222,7 +222,7 @@ import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts
 import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
-import { isApprovalDataMismatch } from "#veryfront/workflow/runtime/approval-manager.ts";
+import { approvalDataMismatchReason } from "#veryfront/workflow/runtime/approval-manager.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
@@ -2110,16 +2110,20 @@ async function applyResumeSignal(
   try {
     await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
   } catch (error) {
-    if (!isApprovalDataMismatch(error)) throw error;
+    const reason = approvalDataMismatchReason(error);
+    if (reason === undefined) throw error;
     // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
     // approval stays open and the run reports the same wait for the approver to answer again.
-    await recordRefusedApprovalAnswer(runId, resume.node_id, (error as Error).message);
+    await recordRefusedApprovalAnswer(runId, resume.node_id, reason);
     return { released: false };
   }
   return { released: true };
 }
 
-/** Put a refused approval answer on the run with its reason. Evidence, not control: a lost write is logged. */
+/**
+ * Put a refused approval answer on the run. `reason` names field paths and issue codes only, so
+ * neither the event nor the log repeats the answer. Evidence, not control: a lost write is logged.
+ */
 async function recordRefusedApprovalAnswer(
   runId: string,
   nodeId: string,

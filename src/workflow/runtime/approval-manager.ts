@@ -6,7 +6,7 @@ import type {
   WorkflowContext,
   WorkflowRun,
 } from "../types.ts";
-import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import type { Schema, ValidationIssue } from "#veryfront/extensions/schema/index.ts";
 import { generateId, parseDuration } from "../types.ts";
 import {
   isSameWaitNodeExecution,
@@ -29,28 +29,57 @@ import {
   PERMISSION_DENIED,
   RESOURCE_NOT_FOUND,
 } from "#veryfront/errors";
+import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
+import {
+  formatSchemaValidationErrors,
+  toSchemaValidationErrors,
+} from "#veryfront/schemas/validation-errors.ts";
 
 const logger = baseLogger.component("approval-manager");
 
-const approvalDataMismatches = new WeakSet<object>();
+/** The input-free reason of each data mismatch: field paths and issue codes, never validator text. */
+const approvalDataMismatchReasons = new WeakMap<object, string>();
+
+const VALIDATION_ISSUE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * Say where an answer failed without repeating it: `/amount: invalid_type`. A validator's message
+ * can quote the submitted value, so only each issue's path and machine code are kept.
+ */
+export function describeApprovalDataIssues(issues: readonly ValidationIssue[]): string {
+  const errors = toSchemaValidationErrors(
+    issues.map((issue) => ({
+      path: issue.path,
+      message: issue.code && VALIDATION_ISSUE_CODE.test(issue.code) ? issue.code : "invalid",
+    })),
+  );
+  return sanitizeBoundedDiagnosticText(formatSchemaValidationErrors(errors) || "invalid");
+}
 
 /**
  * The error a decision gets when its `data` does not match the wait node's
  * `responseSchema`. Nothing was applied: the approval stays open for another
- * answer (veryfront-issue-inbox#5586).
+ * answer (veryfront-issue-inbox#5586). `message` goes to the caller that sent
+ * the data; `reason` is the input-free form that may be logged or recorded.
  */
-export function createApprovalDataMismatch(approvalId: string, reason: string): Error {
+export function createApprovalDataMismatch(
+  approvalId: string,
+  message: string,
+  reason: string,
+): Error {
   const error = INVALID_ARGUMENT.create({
     detail:
-      `Approval "${approvalId}" data does not match the wait node's responseSchema: ${reason}`,
+      `Approval "${approvalId}" data does not match the wait node's responseSchema: ${message}`,
   });
-  approvalDataMismatches.add(error);
+  approvalDataMismatchReasons.set(error, reason);
   return error;
 }
 
-/** Whether `error` refused a decision's data, leaving the approval open. */
-export function isApprovalDataMismatch(error: unknown): boolean {
-  return typeof error === "object" && error !== null && approvalDataMismatches.has(error);
+/** The input-free reason `error` refused a decision's data, leaving the approval open. */
+export function approvalDataMismatchReason(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null
+    ? approvalDataMismatchReasons.get(error)
+    : undefined;
 }
 
 /** Default interval for checking expired approvals */
@@ -583,14 +612,19 @@ export class ApprovalManager {
     const schema = await this.resolveResponseSchema(runId, approval);
     if (!schema) return;
 
+    let issues: readonly ValidationIssue[] = [];
+    let message: string;
     try {
-      schema.parse(decision.data);
+      const result = schema.safeParse(decision.data);
+      if (result.success) return;
+      issues = result.issues;
+      message = result.error instanceof Error
+        ? result.error.message
+        : formatSchemaValidationErrors(toSchemaValidationErrors(issues));
     } catch (error) {
-      throw createApprovalDataMismatch(
-        approval.id,
-        error instanceof Error ? error.message : String(error),
-      );
+      message = error instanceof Error ? error.message : String(error);
     }
+    throw createApprovalDataMismatch(approval.id, message, describeApprovalDataIssues(issues));
   }
 
   /** Wait for in-flight decision recovery without starting another scan. */

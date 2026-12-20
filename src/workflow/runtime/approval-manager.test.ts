@@ -2,8 +2,9 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  approvalDataMismatchReason,
   ApprovalManager,
-  isApprovalDataMismatch,
+  describeApprovalDataIssues,
   reconcileApprovalDecisionClaimsBeforeRetry,
 } from "./approval-manager.ts";
 import { MemoryBackend } from "../backends/memory.ts";
@@ -1194,8 +1195,21 @@ describe("ApprovalManager", () => {
         })
       );
       // veryfront-issue-inbox#5586: a caller can tell a bad answer from a failed decision.
-      assertEquals(isApprovalDataMismatch(error), true);
-      assertEquals(isApprovalDataMismatch(new Error("other")), false);
+      // Its reason names the field and the issue code, never the validator's message or the answer.
+      assertEquals(
+        approvalDataMismatchReason(error),
+        "/correctedName: invalid_type; /confirmed: invalid_type",
+      );
+      assertEquals(approvalDataMismatchReason(new Error("other")), undefined);
+      assertEquals(
+        describeApprovalDataIssues([
+          { path: ["card", 0], message: 'Rejected "4111 1111"', code: "custom" },
+          { path: [], message: "token=abc", code: "token=abc" },
+          { path: ["note"], message: "bad" },
+        ]),
+        "/card/0: custom; <root>: invalid; /note: invalid",
+      );
+      assertEquals(describeApprovalDataIssues([]), "invalid");
 
       const pending = await backend.getPendingApprovals(runId);
       assertEquals(pending.length, 1);
