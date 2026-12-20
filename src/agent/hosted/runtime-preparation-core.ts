@@ -1281,8 +1281,10 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
               inheritHostedToolApprovalCapability(streamOptions, input.project);
               // An account chat has no current project: its tools bind with none, which matches only
               // a tool context that names none. The hosted runtime proves the run has no current
-              // project from its credential; here the host-built, validated grant is that proof (the
-              // broker fills `projectId` from the verified run, never from the request).
+              // project from its credential; here the host-built, validated grant is that proof: the
+              // installed agent service fills `projectId` from the verified run, never from the
+              // request, and the managed executor broker (`snapshotTrustedRuntime`) refuses a grant
+              // with no project unless its owner's scope is global.
               registerHostedToolRunAuthorization(streamOptions, {
                 projectId: execution.projectId ?? undefined,
                 runId: execution.runId,
