@@ -22,6 +22,20 @@ export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string
   ["write_cache_entry", "upsert_cache_entry"],
   ["write_environment_variable", "upsert_environment_variable"],
   ["write_sandbox_files", "upsert_sandbox_files"],
+  ["list_project_file_drafts", "list_file_drafts"],
+  ["get_project_file_draft", "get_file_draft"],
+  ["update_project_file_draft", "update_file_draft"],
+  ["delete_project_file_draft", "delete_file_draft"],
+  ["publish_project_files", "commit_files"],
+  ["list_project_logs", "list_logs"],
+  ["list_project_alerts", "list_alerts"],
+  ["query_project_metrics", "query_metrics"],
+  ["list_project_traces", "list_traces"],
+  ["get_project_trace", "get_trace"],
+  ["list_project_trace_spans", "list_trace_spans"],
+  ["get_project_dependency_history", "get_dependency_history"],
+  ["resolve_project_dependencies", "resolve_dependencies"],
+  ["search_files", "search_file_chunks"],
 ];
 
 // Selection, policy and dispatch read these translations, so they use captured
