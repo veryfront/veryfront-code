@@ -2,6 +2,7 @@ import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import { createInstrumentedFetch } from "#veryfront/observability/auto-instrument/http-instrumentation.ts";
 import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { readResponseBytesPrefix } from "#veryfront/utils/response-body.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 
@@ -30,20 +31,27 @@ function runtimeAdmissionFailure(status: number): BrokerIngressError {
   return new BrokerIngressError(503, "BROKER_UNAVAILABLE");
 }
 
-/** One bounded claim. An ambiguous response never authorizes a retry or allocation. */
-export async function postRuntimeAdmission<T>(input: {
-  url: string;
-  headers: Readonly<Record<string, string>>;
-  body: string;
-  signal: AbortSignal;
-  timeoutMs?: number;
-  fetch?: typeof globalThis.fetch;
-  validate(value: unknown): T;
-}): Promise<T> {
-  requireHostPrivateApiHttps(input.url);
+/** Host-only reader. The deployment owns rotation and access to the projected token. */
+export type ReadBrokerCredential = (signal: AbortSignal) => Promise<string>;
+
+async function brokerCredential(read: ReadBrokerCredential, signal: AbortSignal) {
+  try {
+    const value = await awaitAbortable(read(signal), signal);
+    if (
+      typeof value === "string" && value.length <= 8192 &&
+      /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)
+    ) return value;
+  } catch {
+    // Reader errors can include the token or its mount path.
+  }
+  throw new BrokerIngressError(503, "BROKER_UNAVAILABLE");
+}
+
+function admissionUrl(endpoint: string, credentialed: boolean): URL {
+  requireHostPrivateApiHttps(endpoint);
   let url: URL;
   try {
-    url = new URL(input.url);
+    url = new URL(endpoint);
   } catch {
     throw new TypeError("Invalid host-owned admission endpoint");
   }
@@ -53,6 +61,25 @@ export async function postRuntimeAdmission<T>(input: {
   ) {
     throw new TypeError("Invalid host-owned admission endpoint");
   }
+  if (credentialed && url.protocol !== "https:") {
+    throw new TypeError("Broker workload credentials require HTTPS");
+  }
+  return url;
+}
+
+/** One bounded claim. An ambiguous response never authorizes a retry or allocation. */
+export async function postRuntimeAdmission<T>(input: {
+  url: string;
+  headers: Readonly<Record<string, string>>;
+  readBrokerCredential?: ReadBrokerCredential;
+  body: string;
+  signal: AbortSignal;
+  timeoutMs?: number;
+  fetch?: typeof globalThis.fetch;
+  validate(value: unknown): T;
+}): Promise<T> {
+  const read = input.readBrokerCredential;
+  const url = admissionUrl(input.url, read !== undefined);
   const timeoutMs = Math.min(input.timeoutMs ?? 5_000, 5_000);
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new TypeError("Invalid admission budget");
   if (timeoutMs === 0) throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
@@ -68,6 +95,13 @@ export async function postRuntimeAdmission<T>(input: {
   let response: Response | undefined;
   try {
     signal.throwIfAborted();
+    if (read !== undefined) {
+      headers["X-Veryfront-Managed-Executor-Broker-Credential"] = await brokerCredential(
+        read,
+        signal,
+      );
+      signal.throwIfAborted();
+    }
     const transport = input.fetch ??
       (isGlobalTracerProviderInstalled()
         ? createInstrumentedFetch(globalThis.fetch)
@@ -93,7 +127,7 @@ export async function postRuntimeAdmission<T>(input: {
     }
     if (error instanceof BrokerIngressError) throw error;
     const failure = new BrokerIngressError(503, "BROKER_UNAVAILABLE");
-    Object.defineProperty(failure, "cause", { value: error });
+    if (read === undefined) Object.defineProperty(failure, "cause", { value: error });
     throw failure;
   } finally {
     clearTimeout(timer);

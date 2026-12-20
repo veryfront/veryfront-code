@@ -191,3 +191,64 @@ describe("managed broker API admission", () => {
     });
   }
 });
+
+const credentialHeader = "X-Veryfront-Managed-Executor-Broker-Credential";
+Deno.test("managed admission reads a fresh broker credential only for the fixed API header", async () => {
+  let reads = 0;
+  const seen: (string | null)[] = [];
+  for (const enabled of [false, true, true]) {
+    await claimManagedBrokerAdmission({
+      ...input(),
+      ...(enabled
+        ? { readBrokerCredential: () => Promise.resolve("head.body.sig" + (++reads)) }
+        : {}),
+      fetch: (_url, init) => {
+        seen.push(new Headers(init?.headers).get(credentialHeader));
+        assertEquals(init?.redirect, "error");
+        assert(!String(init?.body).includes("head.body"));
+        return Promise.resolve(Response.json(receipt()));
+      },
+    });
+  }
+  assertEquals(seen, [null, "head.body.sig1", "head.body.sig2"]);
+});
+
+Deno.test("a configured broker never falls back to unverified admission", async () => {
+  let sent = 0;
+  for (
+    const readBrokerCredential of [
+      () => Promise.reject(new Error("private-path")),
+      ...["", "bad", "one.two.three\n", "a.b." + "c".repeat(8192)].map((value) => () =>
+        Promise.resolve(value)
+      ),
+      () => new Promise<string>(() => {}),
+    ]
+  ) {
+    const error = await assertRejects(() =>
+      claimManagedBrokerAdmission({
+        ...input(),
+        timeoutMs: 40,
+        readBrokerCredential,
+        fetch: () => {
+          sent++;
+          return Promise.resolve(Response.json(receipt()));
+        },
+      }), BrokerIngressError);
+    assert(error instanceof BrokerIngressError);
+    assertEquals(error.cause, undefined);
+  }
+  assertEquals(sent, 0);
+});
+
+Deno.test("admission transport failures cannot expose broker headers in error causes", async () => {
+  const error = await assertRejects(() =>
+    claimManagedBrokerAdmission({
+      ...input(),
+      readBrokerCredential: () => Promise.resolve("host.synthetic.credential"),
+      fetch: (_url, init) =>
+        Promise.reject(new Error(new Headers(init?.headers).get(credentialHeader)!)),
+    }), BrokerIngressError);
+  assert(error instanceof BrokerIngressError);
+  assertEquals(error.cause, undefined);
+  assertEquals(error.message, "BROKER_UNAVAILABLE");
+});

@@ -1,4 +1,8 @@
-import { postRuntimeAdmission, runtimeAdmissionEndpoint } from "./runtime-admission-transport.ts";
+import {
+  postRuntimeAdmission,
+  type ReadBrokerCredential,
+  runtimeAdmissionEndpoint,
+} from "./runtime-admission-transport.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { terminalRoute } from "../conversation/terminal-route.ts";
@@ -27,6 +31,7 @@ const getAdmissionReceipt = defineSchema((v) =>
 /** Consume the dispatch in the API before any deployment callback can allocate or execute. */
 export async function claimManagedBrokerAdmission(input: {
   apiUrl: string;
+  readBrokerCredential?: ReadBrokerCredential;
   authToken: string;
   terminalAuthToken: string;
   projectId: string;
@@ -52,6 +57,7 @@ export async function claimManagedBrokerAdmission(input: {
   };
   await postRuntimeAdmission({
     url: runtimeAdmissionEndpoint(input.apiUrl, expected.canonicalRunId, "admission"),
+    readBrokerCredential: input.readBrokerCredential,
     headers: {
       authorization: `Bearer ${input.authToken}`,
       "content-type": "application/json",

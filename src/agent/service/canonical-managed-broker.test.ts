@@ -95,6 +95,38 @@ describe("canonical managed broker preparation", () => {
       await result.close();
     }
   });
+  it("uses the broker credential only on admission, never on run lifecycle calls", async () => {
+    const result = await fixture({
+      stream: true,
+      readBrokerCredential: () => Promise.resolve("host.synthetic.credential"),
+    });
+    try {
+      assertEquals(result.response.status, 200);
+      const body = await result.response.text();
+      assert(!body.includes("host.synthetic.credential"));
+      assertEquals(result.finalizations, [{ status: "completed", terminalBound: true }]);
+      assertEquals(result.credentialPaths, [`/runs/${canonicalId}/runtime/admission`]);
+    } finally {
+      await result.close();
+    }
+  });
+
+  it("refuses preparation when the broker cannot read its own credential", async () => {
+    const result = await fixture({
+      stream: true,
+      readBrokerCredential: () => Promise.reject(new Error("private-path")),
+    });
+    try {
+      assertEquals(result.response.status, 503);
+      assertEquals(result.prepared, 0);
+      assertEquals(result.started, undefined);
+      assert(!result.calls.some(({ url }) => url.pathname.endsWith("/runtime/admission")));
+      assert(!(await result.response.text()).includes("private-path"));
+    } finally {
+      await result.close();
+    }
+  });
+
   it("requires atomic API admission across independent broker replicas before preparation", async () => {
     const admission = { claimed: false };
     const replicas = await Promise.all([

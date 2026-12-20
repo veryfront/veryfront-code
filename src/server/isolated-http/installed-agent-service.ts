@@ -79,6 +79,8 @@ export function createInstalledCanonicalAgentService(options: {
   maxActive: number;
   signal?: AbortSignal;
   fetch?: ServiceOptions["fetch"];
+  /** Deployment-only reader for the managed broker's projected service account token. */
+  readBrokerCredential?: ServiceOptions["readBrokerCredential"];
   resolveProvider: ServiceOptions["resolveProvider"];
   createRemoteToolSource?: Parameters<
     typeof prepareCanonicalBrokerTools
@@ -144,6 +146,7 @@ export function createInstalledCanonicalAgentService(options: {
   const broker = createTrustedManagedExecutorBroker({ maxActive: options.maxActive, signal });
   const service = createCanonicalManagedBrokerService({
     auth: options.auth,
+    readBrokerCredential: options.readBrokerCredential,
     broker,
     apiUrl,
     inferenceApiBaseUrl,

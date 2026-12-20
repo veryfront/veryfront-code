@@ -1,6 +1,7 @@
 import { getStudioRuntimeEnvironmentContext } from "../hosted/chat-request.ts";
 import { executorNodeClock } from "../hosted/executor-node-deadline.ts";
 import type { HostedExecutorSessionClock } from "../hosted/executor-session.ts";
+import type { ReadBrokerCredential } from "./runtime-admission-transport.ts";
 import { claimManagedBrokerAdmission } from "./managed-broker-admission.ts";
 import { getCanonicalRunStatus } from "../conversation/durable.ts";
 import {
@@ -43,6 +44,8 @@ export function createCanonicalManagedBrokerHandler<T>(
     clock?: Pick<HostedExecutorSessionClock, "now">;
     resolveProvider(modelId: string): string;
     fetch?: typeof globalThis.fetch;
+    /** Read the broker workload token for each admission. Never pass this reader to project code. */
+    readBrokerCredential?: ReadBrokerCredential;
     toolCallAdmissions?: true;
     runtimeObservations?: true;
     /**
@@ -72,6 +75,7 @@ export function createCanonicalManagedBrokerHandler<T>(
 ) {
   // Capture host policy and transport before accepting requests.
   const { apiUrl, fetch: transport, prepareExecutor, resolveProvider } = options;
+  const readBrokerCredential = options.readBrokerCredential;
   const clock = options.clock ?? executorNodeClock;
   const now = clock.now.bind(clock);
   const onExecutionError = options.onExecutionError?.bind(options);
@@ -145,6 +149,7 @@ export function createCanonicalManagedBrokerHandler<T>(
       assertLiveDeadline();
       try {
         await claimManagedBrokerAdmission({
+          readBrokerCredential,
           apiUrl,
           authToken: authority.apiAuthToken,
           terminalAuthToken: authority.terminalAuthToken,
