@@ -132,6 +132,11 @@ export type DiscoverProjectAgentRuntimeInput = {
   sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
   /** Explicit host-owned capability for a trusted local or dedicated runtime. */
   allowHostProjectCodeExecution?: boolean;
+  /**
+   * Whether to import the project's evals into `evals`. Defaults to true. A caller that never
+   * reads `evals` sets false: discovery imports each eval module and its test-only imports.
+   */
+  discoverEvals?: boolean;
 };
 
 /** Project discovery plus the normalized policy owned by that exact source. */
@@ -282,6 +287,7 @@ export async function discoverProjectAgentRuntime(
         allowHostProjectCodeExecution: input.allowHostProjectCodeExecution,
         agentEntrypoint,
       });
+      if (input.discoverEvals === false) discoveryOptions.evalDirs = [];
 
       const currentSourcePolicy = normalizeSourceIntegrationPolicy(config.integrations);
       return await runWithEffectiveSourceIntegrationPolicy(

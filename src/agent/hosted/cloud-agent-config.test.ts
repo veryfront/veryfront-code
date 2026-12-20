@@ -18,11 +18,53 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { hasRuntimeObservationCaptureOptIn } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import {
   createNodeVeryfrontCloudAgentServiceContext,
+  getProjectAgentRuntime,
+  initializeNodeVeryfrontCloudAgentServiceContext,
   resolveProjectDefinitionBootstrapEnabled,
   resolveProviderReplayCheckpointEmissionBootstrap,
   resolveRuntimeObservationCaptureBootstrap,
 } from "./cloud-agent-config.ts";
 import { createStdYamlSkillDocumentParserProvider } from "../../../extensions/ext-yaml/src/adapter.ts";
+import { join } from "node:path";
+import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+
+describe("cloud agent service startup discovery", () => {
+  it("starts without importing the project's evals", async () => {
+    const projectDir = Deno.makeTempDirSync();
+    try {
+      Deno.mkdirSync(join(projectDir, "agents"));
+      Deno.writeTextFileSync(
+        join(projectDir, "agents", "writer.md"),
+        "---\nname: Writer\ndescription: Writes copy\n---\n\nDraft concise copy.\n",
+      );
+      Deno.mkdirSync(join(projectDir, "evals"));
+      Deno.writeTextFileSync(
+        join(projectDir, "evals", "imported.eval.ts"),
+        'throw new Error("agent service startup imported an eval");\n',
+      );
+      const context = createNodeVeryfrontCloudAgentServiceContext({
+        serviceName: "test-agent-service",
+        createBashTool: () => Promise.resolve({ tools: {} }),
+        projectDir,
+        agentId: "writer",
+        env: {
+          VERYFRONT_API_URL: "https://api.example.test",
+          NODE_ENV: "test",
+          PORT: "3180",
+          ALLOWED_ORIGINS: "https://studio.example.test",
+        },
+      });
+
+      await initializeNodeVeryfrontCloudAgentServiceContext(context);
+
+      assertEquals(getProjectAgentRuntime(context).errors, []);
+      assertEquals(getProjectAgentRuntime(context).agents.has("writer"), true);
+    } finally {
+      await stopEsbuild();
+      Deno.removeSync(projectDir, { recursive: true });
+    }
+  });
+});
 
 describe("cloud agent provider replay bootstrap", () => {
   it("snapshots the deployment-owned gate before request-scoped environment overlays", () => {
