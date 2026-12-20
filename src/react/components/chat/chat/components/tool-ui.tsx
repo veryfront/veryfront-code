@@ -25,6 +25,7 @@ import type {
 } from "#veryfront/agent/react";
 import { type ChatJsonValue, toChatJsonValue } from "#veryfront/chat/json-value.ts";
 import { escapeHtml } from "#veryfront/utils/html-escape.ts";
+import { getToolApproval } from "../utils/tool-approval.ts";
 import { isSkillToolPart } from "../utils/message-parts.ts";
 import { CHILD_TOOL_STOPPED_STATE, getSkillToolProps, SkillTool } from "./skill-tool.tsx";
 import { ToolStep } from "./tool-step.tsx";
@@ -308,7 +309,8 @@ function stringValue(record: JsonRecord | undefined, key: string): string | unde
  * their own UI.
  */
 export function isCombinableToolCall(tool: ChatToolPart | ChatDynamicToolPart): boolean {
-  return !isInvokeAgentTool(tool) && !readIntegrationConnectAction(tool.output);
+  return !getToolApproval(tool) && !isInvokeAgentTool(tool) &&
+    !readIntegrationConnectAction(tool.output);
 }
 
 function isInvokeAgentTool(tool: ChatToolPart | ChatDynamicToolPart): boolean {
@@ -870,6 +872,54 @@ function ToolCallRoot(
           reconnect={connectAction.reconnect}
           onRetry={retry}
         />
+      </ToolCallContext.Provider>
+    );
+  }
+
+  const approval = getToolApproval(tool, messageContext?.message.parts);
+  if (approval && children === undefined) {
+    const label = approval.status === "open"
+      ? "Waiting for approval"
+      : approval.status === "cancelled"
+      ? "Cancelled"
+      : approval.status === "expired"
+      ? "Expired"
+      : approval.decision === "approved"
+      ? "Approved"
+      : approval.decision === "denied"
+      ? "Denied"
+      : "Responded";
+    return (
+      <ToolCallContext.Provider value={context}>
+        <section
+          ref={ref}
+          className={cn(
+            "not-prose min-w-0 rounded-[var(--radius-md)] border border-[var(--outline-border)] p-4",
+            className,
+          )}
+          aria-label="Tool approval"
+        >
+          <p className="text-sm font-medium" role="status">{label}</p>
+          <p className="text-sm">{approval.title}</p>
+          {approval.expiresAt && (
+            <p className="text-xs">
+              Expires: <time dateTime={approval.expiresAt}>{approval.expiresAt}</time>
+            </p>
+          )}
+          {
+            /* The arguments say what is being approved, so a reader sees them
+              even on a deployed page. The result and error stay behind the
+              reader-view guard the default line already applies: deciding the
+              call never turns a tool's internals into transcript. */
+          }
+          <ToolCallInput />
+          {!isReaderView() && (
+            <>
+              <ToolCallOutput />
+              <ToolCallError />
+            </>
+          )}
+        </section>
       </ToolCallContext.Provider>
     );
   }

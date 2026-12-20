@@ -1,3 +1,5 @@
+import { getToolApproval } from "../utils/tool-approval.ts";
+import { isToolPart } from "../utils/message-parts.ts";
 /**
  * WorkingStatus — the foot of a turn while the agent works, in words, never a
  * count. Before the first step it says "Thinking..."; once a step runs, the
@@ -96,7 +98,12 @@ export function getWorkingStatus(messages: readonly ChatMessage[]): WorkingStatu
   if (isStreamingWords(parts)) return null;
   // A call paused on the user's approval says "… needs approval" and holds
   // still: nothing works until they answer.
-  if (parts.some((part) => stateOf(part) === "approval-requested")) return null;
+  if (
+    parts.some((part) =>
+      stateOf(part) === "approval-requested" ||
+      (isToolPart(part) && getToolApproval(part, parts)?.status === "open")
+    )
+  ) return null;
 
   const turnId = turn?.id ?? `after-${last?.id ?? "none"}`;
   // Thinking until something shows: read what the transcript renders, not the
