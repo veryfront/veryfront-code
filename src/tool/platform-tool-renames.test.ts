@@ -41,6 +41,18 @@ const EXPECTED_PAIRS = [
   ["get_project_dependency_history", "get_dependency_history"],
   ["resolve_project_dependencies", "resolve_dependencies"],
   ["search_files", "search_file_chunks"],
+  ["get_project_collaboration", "get_project_seats"],
+  ["run_webhook", "test_webhook"],
+  ["check_channel", "test_channel"],
+  ["update_inference_policy_models", "update_inference_policy"],
+  ["list_knowledge_catalog", "list_knowledge_files"],
+  ["list_schedule_agent_run_summaries", "list_schedule_runs"],
+  ["create_run_input_request", "create_input_request"],
+  ["list_invitations", "list_owned_project_invitations"],
+  ["update_upload_grant", "upsert_upload_grant"],
+  ["get_account_agent_audience_people", "list_account_agent_audience_people"],
+  ["get_conversation_analytics", "get_account_conversation_analytics"],
+  ["list_connected_agents", "list_agent_runtimes"],
 ] as const;
 
 describe("renamed platform tool names", () => {
