@@ -1,3 +1,4 @@
+import type { CreditLimit } from "#veryfront/chat/provider-errors.ts";
 import { isPersistedReasoningPart } from "./streamed-assistant-message.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { isTerminalRunControlError } from "./terminal-run-control.ts";
@@ -154,6 +155,12 @@ export interface RuntimeStreamErrorEvent extends Record<string, unknown> {
   type: "error";
   error: string;
   code?: string;
+  /** Which credit limit refused the request, for INSUFFICIENT_CREDITS. */
+  limit?: CreditLimit;
+}
+
+function creditLimitField(limit: CreditLimit | undefined): { limit?: CreditLimit } {
+  return limit ? { limit: { kind: limit.kind } } : {};
 }
 
 function wrapRuntimeProviderReadableStream(
@@ -325,6 +332,7 @@ export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStream
         type: "error",
         error: knownProviderError.message,
         code: knownProviderError.code,
+        ...creditLimitField(knownProviderError.limit),
       }
       : { type: "error", error: "Provider stream failed" };
   }
@@ -348,6 +356,9 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
               lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
           ? { code: lifecycleCode }
           : {}),
+        ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR"
+          ? creditLimitField(error.lifecycleError.providerLimit)
+          : {}),
       };
     }
 
@@ -357,6 +368,7 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
         type: "error",
         error: knownProviderError.message,
         code: knownProviderError.code,
+        ...creditLimitField(knownProviderError.limit),
       };
     }
 

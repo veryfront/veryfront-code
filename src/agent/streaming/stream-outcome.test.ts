@@ -235,6 +235,32 @@ describe("resolveStreamOutcome", () => {
     assertEquals(readStreamOutcomeFailureCause(reportedProviderError), { found: false });
   });
 
+  it("keeps a gateway credit limit kind on the terminal provider failure", () => {
+    for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+      const outcome = resolveStreamOutcome({
+        snapshot: snapshot("streaming", null, false),
+        elapsedMs: 5,
+        thrownError: { slug: "insufficient-credits", limit: { kind } },
+      });
+      assertEquals(outcome.status, "failed");
+      if (outcome.status === "failed") {
+        assertEquals(outcome.error.providerCode, "INSUFFICIENT_CREDITS");
+        assertEquals(outcome.error.providerLimit, { kind });
+      }
+    }
+
+    const withoutLimit = resolveStreamOutcome({
+      snapshot: snapshot("streaming", null, false),
+      elapsedMs: 5,
+      thrownError: { slug: "insufficient-credits" },
+    });
+    assertEquals(withoutLimit.status, "failed");
+    if (withoutLimit.status === "failed") {
+      assertEquals(withoutLimit.error.providerCode, "INSUFFICIENT_CREDITS");
+      assertEquals(Object.hasOwn(withoutLimit.error, "providerLimit"), false);
+    }
+  });
+
   it("maps known provider errors to terminal codes with sanitized messages", () => {
     const outcome = resolveStreamOutcome({
       snapshot: snapshot("streaming", null, false),

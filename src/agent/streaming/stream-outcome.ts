@@ -9,7 +9,7 @@
  * of the runtime/hosted boundary with nothing keeping them in sync.
  */
 
-import { parseProviderError } from "#veryfront/chat/provider-errors.ts";
+import { type CreditLimit, parseProviderError } from "#veryfront/chat/provider-errors.ts";
 
 /** Extract a human-readable message from any value a provider stream can throw. */
 export function getStreamErrorMessage(error: unknown): string {
@@ -71,6 +71,7 @@ export function hasCompletedStepSignal(finishReason: string | null): boolean {
 export function resolveKnownProviderTerminalError(error: unknown): {
   code: string;
   message: string;
+  limit?: CreditLimit;
 } | null {
   const parsedError = parseProviderError(error);
   if (
@@ -83,6 +84,7 @@ export function resolveKnownProviderTerminalError(error: unknown): {
   return {
     code: parsedError.code,
     message: parsedError.message,
+    ...(parsedError.limit ? { limit: { kind: parsedError.limit.kind } } : {}),
   };
 }
 
@@ -215,6 +217,7 @@ function classifyThrownProviderError(error: unknown): StreamProviderError {
       publicMessage: known.message,
       retryable: false,
       terminal: true,
+      ...(known.limit ? { limit: known.limit } : {}),
     };
   }
   return {
@@ -251,6 +254,7 @@ function failedClassifiedProviderOutcome(
     source: "provider",
     retryable: providerError.retryable,
     publicMessage: providerError.publicMessage,
+    ...(providerError.limit ? { providerLimit: providerError.limit } : {}),
     ...(providerError.diagnosticId ? { diagnosticId: providerError.diagnosticId } : {}),
   });
 }
