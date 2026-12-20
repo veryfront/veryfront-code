@@ -117,6 +117,26 @@ describe("raw schemas without string code generation", () => {
     assertEquals(validate(123), false);
   });
 
+  it("preserves missing-property diagnostics for task contracts", () => {
+    const validate = compileNoEvalJsonSchema({ type: "object", required: ["ticketText"] });
+    assertEquals(validate({}), false);
+    assertEquals(validate.errors?.[0]?.params, { missingProperty: "ticketText" });
+    assert(validate.errors?.[0]?.message?.includes("ticketText"));
+  });
+
+  it("does not materialize strings without length constraints", () => {
+    const validate = compileNoEvalJsonSchema({ anyOf: Array.from({ length: 256 }, () => ({})) });
+    const original = Array.from;
+    try {
+      Array.from = (() => {
+        throw new Error("String materialization is unnecessary");
+      }) as typeof Array.from;
+      assertEquals(validate("x".repeat(1024 * 1024)), true);
+    } finally {
+      Array.from = original;
+    }
+  });
+
   it("rejects unsupported assertions during materialization", () => {
     assertThrows(
       () => compileNoEvalJsonSchema({ type: "string", format: "email" }),

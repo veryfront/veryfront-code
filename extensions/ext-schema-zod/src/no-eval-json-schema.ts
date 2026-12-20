@@ -3,7 +3,7 @@ import type { ErrorObject, ValidateFunction } from "ajv";
 import type { JsonSchema } from "veryfront/extensions/schema";
 
 type Check = (value: unknown, path: string, errors: ErrorObject[]) => void;
-const own = (value: object, key: string) => Object.hasOwn(value, key);
+const own = Object.hasOwn;
 const pointer = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 const annotations = new Set([
   "$schema",
@@ -53,6 +53,279 @@ const equal = (a: unknown, b: unknown): boolean => {
     );
 };
 
+type RawSchema = Record<string, unknown>;
+type Compile = (raw: unknown, location: string) => Check;
+
+function fail(
+  errors: ErrorObject[],
+  instancePath: string,
+  schemaPath: string,
+  keyword: string,
+  params: Record<string, unknown> = {},
+  message = `must satisfy ${keyword}`,
+): void {
+  errors.push({ instancePath, schemaPath: `${schemaPath}/${keyword}`, keyword, params, message });
+}
+
+function validateKeywords(schema: RawSchema): void {
+  for (const key of Object.keys(schema)) {
+    if (!keywords.has(key) && !annotations.has(key)) {
+      throw new Error(`JSON Schema keyword ${key} is not supported without code generation`);
+    }
+  }
+}
+
+function validateAnnotations(schema: RawSchema, location: string): void {
+  if (location !== "#" && (own(schema, "$id") || own(schema, "$schema"))) {
+    throw new Error("Nested JSON Schema resources are not supported without code generation");
+  }
+  for (const key of ["$schema", "$id", "$comment", "title", "description"]) {
+    if (schema[key] !== undefined && typeof schema[key] !== "string") {
+      throw new TypeError(`Invalid JSON Schema ${key}`);
+    }
+  }
+  for (const key of ["readOnly", "writeOnly", "deprecated"]) {
+    if (schema[key] !== undefined && typeof schema[key] !== "boolean") {
+      throw new TypeError(`Invalid JSON Schema ${key}`);
+    }
+  }
+  if (schema.examples !== undefined && !Array.isArray(schema.examples)) {
+    throw new TypeError("Invalid JSON Schema examples");
+  }
+}
+
+function declaredTypes(schema: RawSchema): unknown[] {
+  if (schema.type === undefined) return [];
+  const result = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (
+    !result.length || new Set(result).size !== result.length ||
+    result.some((type) => typeof type !== "string" || !types.has(type))
+  ) {
+    throw new TypeError("Invalid JSON Schema type");
+  }
+  return result;
+}
+
+function validateBounds(schema: RawSchema): void {
+  for (const key of ["minItems", "maxItems", "minLength", "maxLength"]) {
+    if (
+      schema[key] !== undefined &&
+      (!Number.isSafeInteger(schema[key]) || (schema[key] as number) < 0)
+    ) throw new TypeError(`Invalid JSON Schema ${key}`);
+  }
+  for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]) {
+    if (
+      schema[key] !== undefined &&
+      (typeof schema[key] !== "number" || !Number.isFinite(schema[key]))
+    ) throw new TypeError(`Invalid JSON Schema ${key}`);
+  }
+}
+
+function requiredKeys(schema: RawSchema): string[] {
+  const result = schema.required === undefined ? [] : schema.required;
+  if (
+    !Array.isArray(result) || result.some((key) => typeof key !== "string") ||
+    new Set(result).size !== result.length
+  ) throw new TypeError("Invalid JSON Schema required");
+  return result;
+}
+
+function matchesType(value: unknown, type: unknown): boolean {
+  switch (type) {
+    case "null":
+      return value === null;
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return isRecord(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    default:
+      return typeof value === type;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function primitiveCheck(schema: RawSchema, location: string): Check {
+  const declared = declaredTypes(schema);
+  if (schema.enum !== undefined && (!Array.isArray(schema.enum) || !schema.enum.length)) {
+    throw new TypeError("Invalid JSON Schema enum");
+  }
+  if (
+    Array.isArray(schema.enum) &&
+    schema.enum.some((value, index, values) =>
+      values.slice(0, index).some((other) => equal(value, other))
+    )
+  ) {
+    throw new TypeError("Invalid JSON Schema enum: duplicate values");
+  }
+  return (value, path, errors) => {
+    if (declared.length && !declared.some((type) => matchesType(value, type))) {
+      fail(errors, path, location, "type");
+    }
+    if (own(schema, "const") && !equal(value, schema.const)) fail(errors, path, location, "const");
+    if (Array.isArray(schema.enum) && !schema.enum.some((candidate) => equal(value, candidate))) {
+      fail(errors, path, location, "enum");
+    }
+  };
+}
+
+function codePointLength(value: string): number {
+  let length = 0;
+  let index = 0;
+  while (index < value.length) {
+    const first = value.charCodeAt(index);
+    const second = value.charCodeAt(index + 1);
+    const pair = first >= 0xD800 && first <= 0xDBFF && second >= 0xDC00 && second <= 0xDFFF;
+    index += pair ? 2 : 1;
+    length++;
+  }
+  return length;
+}
+
+function stringCheck(schema: RawSchema, location: string): Check {
+  if (schema.pattern !== undefined && typeof schema.pattern !== "string") {
+    throw new TypeError("Invalid JSON Schema pattern");
+  }
+  const pattern = typeof schema.pattern === "string" ? new RegExp(schema.pattern, "u") : undefined;
+  const hasLength = typeof schema.minLength === "number" || typeof schema.maxLength === "number";
+  return (value, path, errors) => {
+    if (typeof value !== "string") return;
+    const length = hasLength ? codePointLength(value) : 0;
+    if (typeof schema.minLength === "number" && length < schema.minLength) {
+      fail(errors, path, location, "minLength");
+    }
+    if (typeof schema.maxLength === "number" && length > schema.maxLength) {
+      fail(errors, path, location, "maxLength");
+    }
+    if (pattern && !pattern.test(value)) fail(errors, path, location, "pattern");
+  };
+}
+
+function numberCheck(schema: RawSchema, location: string): Check {
+  return (value, path, errors) => {
+    if (typeof value !== "number") return;
+    for (
+      const [key, valid] of [
+        ["minimum", value >= (schema.minimum as number)],
+        ["maximum", value <= (schema.maximum as number)],
+        ["exclusiveMinimum", value > (schema.exclusiveMinimum as number)],
+        ["exclusiveMaximum", value < (schema.exclusiveMaximum as number)],
+      ] as const
+    ) {
+      if (schema[key] !== undefined && !valid) fail(errors, path, location, key);
+    }
+  };
+}
+
+function arrayCheck(schema: RawSchema, location: string, compile: Compile): Check {
+  const items = schema.items === undefined ? undefined : compile(schema.items, `${location}/items`);
+  return (value, path, errors) => {
+    if (!Array.isArray(value)) return;
+    if (typeof schema.minItems === "number" && value.length < schema.minItems) {
+      fail(errors, path, location, "minItems");
+    }
+    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) {
+      fail(errors, path, location, "maxItems");
+    }
+    value.forEach((item, index) => items?.(item, `${path}/${index}`, errors));
+  };
+}
+
+function compileProperties(
+  schema: RawSchema,
+  location: string,
+  compile: Compile,
+): Map<string, Check> {
+  const properties = new Map<string, Check>();
+  for (const key of ["properties", "$defs", "definitions"]) {
+    if (schema[key] === undefined) continue;
+    const children = schema[key];
+    if (!isRecord(children)) throw new TypeError(`Invalid JSON Schema ${key}`);
+    for (const [name, child] of Object.entries(children)) {
+      const check = compile(child, `${location}/${key}/${pointer(name)}`);
+      if (key === "properties") properties.set(name, check);
+    }
+  }
+  return properties;
+}
+
+function objectCheck(schema: RawSchema, location: string, compile: Compile): Check {
+  const required = requiredKeys(schema);
+  const properties = compileProperties(schema, location, compile);
+  const additional = schema.additionalProperties === undefined
+    ? undefined
+    : compile(schema.additionalProperties, `${location}/additionalProperties`);
+  return (value, path, errors) => {
+    if (!isRecord(value)) return;
+    for (const key of required) {
+      if (!own(value, key)) {
+        fail(
+          errors,
+          path,
+          location,
+          "required",
+          { missingProperty: key },
+          `must have required property '${key}'`,
+        );
+      }
+    }
+    for (const [key, check] of properties) {
+      if (own(value, key)) check(value[key], `${path}/${pointer(key)}`, errors);
+    }
+    for (const key of Object.keys(value)) {
+      if (properties.has(key)) continue;
+      if (schema.additionalProperties === false) {
+        fail(
+          errors,
+          path,
+          location,
+          "additionalProperties",
+          { additionalProperty: key },
+          `must not have additional property '${key}'`,
+        );
+      } else {
+        additional?.(value[key], `${path}/${pointer(key)}`, errors);
+      }
+    }
+  };
+}
+
+function groupMatches(keyword: string, matches: number, total: number): boolean {
+  if (keyword === "allOf") return matches === total;
+  if (keyword === "oneOf") return matches === 1;
+  return matches > 0;
+}
+
+function groupCheck(schema: RawSchema, location: string, compile: Compile): Check {
+  const groups: [string, Check[]][] = [];
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    if (schema[key] === undefined) continue;
+    const children = schema[key];
+    if (!Array.isArray(children) || !children.length) {
+      throw new TypeError(`Invalid JSON Schema ${key}`);
+    }
+    groups.push([
+      key,
+      children.map((child, index) => compile(child, `${location}/${key}/${index}`)),
+    ]);
+  }
+  return (value, path, errors) => {
+    for (const [keyword, checks] of groups) {
+      let matches = 0;
+      for (const check of checks) {
+        const local: ErrorObject[] = [];
+        check(value, path, local);
+        if (!local.length) matches++;
+      }
+      if (!groupMatches(keyword, matches, checks.length)) fail(errors, path, location, keyword);
+    }
+  };
+}
+
 /** Unsupported keywords fail closed, never become unenforced output assertions. */
 export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unknown> {
   const active = new Set<unknown>();
@@ -67,10 +340,10 @@ export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unkn
     let target: unknown = root;
     for (const segment of decodeURIComponent(reference.slice(2)).split("/")) {
       const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
-      if (!target || typeof target !== "object" || !own(target, key)) {
+      if ((!isRecord(target) && !Array.isArray(target)) || !own(target, key)) {
         throw new Error("Unresolved JSON Schema reference");
       }
-      target = (target as Record<string, unknown>)[key];
+      target = Reflect.get(target, key);
     }
     return compile(target, reference);
   }
@@ -79,219 +352,36 @@ export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unkn
       throw new RangeError("JSON Schema exceeds interpreted compilation work limit");
     }
     if (typeof raw === "boolean") {
-      return (value, path, errors) => {
-        if (!raw) fail(errors, path, location, "false schema", value);
+      return (_value, path, errors) => {
+        if (!raw) fail(errors, path, location, "false schema");
       };
     }
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new TypeError("JSON Schema must be an object or boolean");
-    }
+    if (!isRecord(raw)) throw new TypeError("JSON Schema must be an object or boolean");
     if (active.has(raw)) {
       throw new Error("Recursive JSON Schema references are not supported without code generation");
     }
     active.add(raw);
-    const schema = raw as Record<string, unknown>;
-    if (draft7 && own(schema, "$ref")) {
-      const check = compileReference(schema.$ref);
+    if (draft7 && own(raw, "$ref")) {
+      const check = compileReference(raw.$ref);
       active.delete(raw);
       return check;
     }
-    if (location !== "#" && (own(schema, "$id") || own(schema, "$schema"))) {
-      throw new Error("Nested JSON Schema resources are not supported without code generation");
-    }
-    for (const key of Object.keys(schema)) {
-      if (!keywords.has(key) && !annotations.has(key)) {
-        throw new Error(`JSON Schema keyword ${key} is not supported without code generation`);
-      }
-    }
-    for (const key of ["$schema", "$id", "$comment", "title", "description"]) {
-      if (schema[key] !== undefined && typeof schema[key] !== "string") {
-        throw new TypeError(`Invalid JSON Schema ${key}`);
-      }
-    }
-    for (const key of ["readOnly", "writeOnly", "deprecated"]) {
-      if (schema[key] !== undefined && typeof schema[key] !== "boolean") {
-        throw new TypeError(`Invalid JSON Schema ${key}`);
-      }
-    }
-    if (schema.examples !== undefined && !Array.isArray(schema.examples)) {
-      throw new TypeError("Invalid JSON Schema examples");
-    }
-    const declaredTypes = schema.type === undefined
-      ? []
-      : Array.isArray(schema.type)
-      ? schema.type
-      : [schema.type];
-    if (
-      schema.type !== undefined &&
-      (!declaredTypes.length || new Set(declaredTypes).size !== declaredTypes.length ||
-        declaredTypes.some((type) => typeof type !== "string" || !types.has(type)))
-    ) throw new TypeError("Invalid JSON Schema type");
-    for (const key of ["minItems", "maxItems", "minLength", "maxLength"]) {
-      if (
-        schema[key] !== undefined &&
-        (!Number.isSafeInteger(schema[key]) || (schema[key] as number) < 0)
-      ) throw new TypeError(`Invalid JSON Schema ${key}`);
-    }
-    for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]) {
-      if (
-        schema[key] !== undefined &&
-        (typeof schema[key] !== "number" || !Number.isFinite(schema[key]))
-      ) throw new TypeError(`Invalid JSON Schema ${key}`);
-    }
-    if (schema.pattern !== undefined && typeof schema.pattern !== "string") {
-      throw new TypeError("Invalid JSON Schema pattern");
-    }
-    const pattern = typeof schema.pattern === "string"
-      ? new RegExp(schema.pattern, "u")
-      : undefined;
-    if (schema.enum !== undefined && (!Array.isArray(schema.enum) || !schema.enum.length)) {
-      throw new TypeError("Invalid JSON Schema enum");
-    }
-    if (
-      Array.isArray(schema.enum) &&
-      schema.enum.some((value, index, values) =>
-        values.slice(0, index).some((other) => equal(value, other))
-      )
-    ) {
-      throw new TypeError("Invalid JSON Schema enum: duplicate values");
-    }
-    const required = schema.required === undefined ? [] : schema.required;
-    if (
-      !Array.isArray(required) || required.some((key) => typeof key !== "string") ||
-      new Set(required).size !== required.length
-    ) throw new TypeError("Invalid JSON Schema required");
-    const properties: [string, Check][] = [];
-    for (const key of ["properties", "$defs", "definitions"]) {
-      if (schema[key] === undefined) continue;
-      if (!schema[key] || typeof schema[key] !== "object" || Array.isArray(schema[key])) {
-        throw new TypeError(`Invalid JSON Schema ${key}`);
-      }
-      for (const [name, child] of Object.entries(schema[key])) {
-        const check = compile(child, `${location}/${key}/${pointer(name)}`);
-        if (key === "properties") properties.push([name, check]);
-      }
-    }
-    const additional = schema.additionalProperties === undefined
-      ? undefined
-      : compile(schema.additionalProperties, `${location}/additionalProperties`);
-    const items = schema.items === undefined
-      ? undefined
-      : compile(schema.items, `${location}/items`);
-    const groups: [string, Check[]][] = [];
-    for (const key of ["anyOf", "oneOf", "allOf"]) {
-      if (schema[key] === undefined) continue;
-      const children = schema[key];
-      if (!Array.isArray(children) || !children.length) {
-        throw new TypeError(`Invalid JSON Schema ${key}`);
-      }
-      groups.push([
-        key,
-        children.map((child, index) => compile(child, `${location}/${key}/${index}`)),
-      ]);
-    }
-    const ref = schema.$ref === undefined ? undefined : compileReference(schema.$ref);
+    validateKeywords(raw);
+    validateAnnotations(raw, location);
+    validateBounds(raw);
+    const checks = [
+      primitiveCheck(raw, location),
+      stringCheck(raw, location),
+      numberCheck(raw, location),
+      arrayCheck(raw, location, compile),
+      objectCheck(raw, location, compile),
+      groupCheck(raw, location, compile),
+    ];
+    if (raw.$ref !== undefined) checks.push(compileReference(raw.$ref));
     active.delete(raw);
     return (value, path, errors) => {
-      ref?.(value, path, errors);
-      if (
-        declaredTypes.length &&
-        !declaredTypes.some((type) =>
-          type === "null"
-            ? value === null
-            : type === "array"
-            ? Array.isArray(value)
-            : type === "object"
-            ? !!value && typeof value === "object" && !Array.isArray(value)
-            : type === "integer"
-            ? typeof value === "number" && Number.isInteger(value)
-            : typeof value === type
-        )
-      ) fail(errors, path, location, "type");
-      if (own(schema, "const") && !equal(value, schema.const)) {
-        fail(errors, path, location, "const");
-      }
-      if (Array.isArray(schema.enum) && !schema.enum.some((candidate) => equal(value, candidate))) {
-        fail(errors, path, location, "enum");
-      }
-      if (typeof value === "string") {
-        const length = Array.from(value).length;
-        if (typeof schema.minLength === "number" && length < schema.minLength) {
-          fail(errors, path, location, "minLength");
-        }
-        if (typeof schema.maxLength === "number" && length > schema.maxLength) {
-          fail(errors, path, location, "maxLength");
-        }
-        if (pattern && !pattern.test(value)) fail(errors, path, location, "pattern");
-      }
-      if (typeof value === "number") {
-        for (
-          const [key, valid] of [
-            ["minimum", value >= (schema.minimum as number)],
-            ["maximum", value <= (schema.maximum as number)],
-            ["exclusiveMinimum", value > (schema.exclusiveMinimum as number)],
-            ["exclusiveMaximum", value < (schema.exclusiveMaximum as number)],
-          ] as const
-        ) {
-          if (schema[key] !== undefined && !valid) fail(errors, path, location, key);
-        }
-      }
-      if (Array.isArray(value)) {
-        if (typeof schema.minItems === "number" && value.length < schema.minItems) {
-          fail(errors, path, location, "minItems");
-        }
-        if (typeof schema.maxItems === "number" && value.length > schema.maxItems) {
-          fail(errors, path, location, "maxItems");
-        }
-        value.forEach((item, index) => items?.(item, `${path}/${index}`, errors));
-      } else if (value && typeof value === "object") {
-        for (const key of required) if (!own(value, key)) fail(errors, path, location, "required");
-        for (const [key, check] of properties) {
-          if (own(value, key)) {
-            check((value as Record<string, unknown>)[key], `${path}/${pointer(key)}`, errors);
-          }
-        }
-        for (const key of Object.keys(value)) {
-          if (!properties.some(([name]) => name === key)) {
-            additional?.(
-              (value as Record<string, unknown>)[key],
-              `${path}/${pointer(key)}`,
-              errors,
-            );
-          }
-        }
-      }
-      for (const [keyword, checks] of groups) {
-        let matches = 0;
-        for (const check of checks) {
-          const local: ErrorObject[] = [];
-          check(value, path, local);
-          if (!local.length) matches++;
-        }
-        if (
-          keyword === "allOf"
-            ? matches !== checks.length
-            : keyword === "oneOf"
-            ? matches !== 1
-            : matches === 0
-        ) fail(errors, path, location, keyword);
-      }
+      for (const check of checks) check(value, path, errors);
     };
-  }
-  function fail(
-    errors: ErrorObject[],
-    instancePath: string,
-    schemaPath: string,
-    keyword: string,
-    _value?: unknown,
-  ) {
-    errors.push({
-      instancePath,
-      schemaPath: `${schemaPath}/${keyword}`,
-      keyword,
-      params: {},
-      message: `must satisfy ${keyword}`,
-    });
   }
   const check = compile(root, "#");
   const validate = ((value: unknown) => {
