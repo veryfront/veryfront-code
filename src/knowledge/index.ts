@@ -599,6 +599,14 @@ export function normalizedProjectKnowledgeScopeGrantsAnyPath(
  * rule still counts as matched: exclusions narrow a resolved selector rather
  * than leaving it unresolved.
  */
+function toMatchableKnowledgePath(path: string): string | undefined {
+  try {
+    return validateRelativeKnowledgePath(path, "Invalid knowledge path");
+  } catch {
+    return undefined;
+  }
+}
+
 export function findUnmatchedProjectKnowledgeScopeIncludes(
   selector: ProjectKnowledgeScopeSelector | undefined,
   paths: readonly string[],
@@ -609,14 +617,9 @@ export function findUnmatchedProjectKnowledgeScopeIncludes(
 
   const normalizedPaths: string[] = [];
   for (let index = 0; index < paths.length; index += 1) {
-    try {
-      appendArrayElement(
-        normalizedPaths,
-        validateRelativeKnowledgePath(paths[index]!, "Invalid knowledge path"),
-      );
-    } catch {
-      // A manifest path the scope matcher would reject matches no entry either.
-    }
+    // A manifest path the scope matcher would reject matches no entry either.
+    const normalizedPath = toMatchableKnowledgePath(paths[index]!);
+    if (normalizedPath !== undefined) appendArrayElement(normalizedPaths, normalizedPath);
   }
 
   const unmatched: string[] = [];
@@ -662,10 +665,12 @@ function assertAgentKnowledgeScopeMatchesFiles(
     appendArrayElement(reported, describeKnowledgeScopeEntry(unmatched[index]!));
   }
 
+  const subject = agentId === undefined ? "An agent" : `Agent "${agentId}"`;
   throw CONFIG_INVALID.create({
-    detail: `${agentId === undefined ? "An agent" : `Agent "${agentId}"`} has knowledge entries ` +
-      `that match no knowledge file: ${reported.join(", ")}. Each entry must name a knowledge ` +
-      `file path or a glob that matches one. Use true to select every knowledge file.`,
+    detail: `${subject} has knowledge entries that match no knowledge file: ` +
+      `${reported.join(", ")}. Each entry must name a knowledge file path or a glob that ` +
+      `matches one. Use true to select every knowledge file.`,
+    context: { agentId, unmatchedKnowledgeEntries: unmatched },
   });
 }
 

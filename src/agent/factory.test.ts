@@ -9,6 +9,7 @@ import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertRejects,
   assertStrictEquals,
   assertStringIncludes,
   assertThrows,
@@ -279,7 +280,9 @@ describe("agent factory", () => {
       model: "hosted/late-knowledge",
       system: "Use scoped knowledge.",
       tools: true,
-      knowledge: { "knowledge/public/**": true },
+      // Dispatch is the subject here, so select every knowledge file: a path
+      // selector refuses in a checkout without a `knowledge/` directory.
+      knowledge: true,
       skills: [],
       resolveModelTransport: async () => ({
         model: {
@@ -402,7 +405,9 @@ describe("agent factory", () => {
       model: "hosted/late-stream-knowledge",
       system: "Use scoped knowledge.",
       tools: true,
-      knowledge: { "knowledge/public/**": true },
+      // Dispatch is the subject here, so select every knowledge file: a path
+      // selector refuses in a checkout without a `knowledge/` directory.
+      knowledge: true,
       skills: [],
       resolveModelTransport: async () => ({
         model: {
@@ -500,9 +505,17 @@ describe("agent factory", () => {
     assertEquals(scopedKnowledgeTool === toolRegistry.get("veryfront__search_knowledge"), false);
     const definitions = await getAvailableTools(assistant.config.tools);
     assertEquals(definitions.map((definition) => definition.name), ["veryfront__search_knowledge"]);
-    const result = await scopedKnowledgeTool.execute({ query: "policy", limit: 1 });
+    // This checkout has no `knowledge/` directory, so the map's include matches
+    // no file. Only the agent's own scoped tool refuses by name, which is what
+    // proves the unscoped registry tool never served the call.
+    const error = await assertRejects(
+      () => scopedKnowledgeTool.execute({ query: "policy", limit: 1 }),
+      Error,
+      'Agent "map-scoped-knowledge" has knowledge entries that match no knowledge file: ' +
+        '"knowledge/public/**"',
+    );
     assertEquals(unscopedCalls, 0);
-    assertEquals(JSON.stringify(result).includes("unscoped"), false);
+    assertEquals(error.message.includes("unscoped"), false);
   });
 
   it("accepts framework-owned knowledge tools when preserving a prevalidated catalog", () => {
