@@ -38,6 +38,7 @@ function partPath(part: number): string {
  */
 function createScope(documents: Map<number, string>) {
   const deleted: string[] = [];
+  const deleteGuards: Array<{ remotePath: string; versionId: string }> = [];
   const byPath = new Map<string, string>();
   for (const [part, content] of documents) byPath.set(partPath(part), content);
   const partOfResource = (resource: string): number | undefined => {
@@ -48,6 +49,7 @@ function createScope(documents: Map<number, string>) {
   };
   return {
     deleted,
+    deleteGuards,
     input: {
       rootPath: ROOT_PATH,
       resource: RESOURCE,
@@ -63,7 +65,8 @@ function createScope(documents: Map<number, string>) {
         const content = byPath.get(remotePath);
         return Promise.resolve(content === undefined ? undefined : { content });
       },
-      deleteRemoteFile: (remotePath: string) => {
+      deleteRemoteFile: (remotePath: string, expected: { versionId: string }) => {
+        deleteGuards.push({ remotePath, versionId: expected.versionId });
         if (!byPath.delete(remotePath)) return Promise.reject(new Error("not found"));
         deleted.push(remotePath);
         return Promise.resolve();
@@ -154,6 +157,13 @@ describe("retireObsoleteKnowledgeParts", () => {
     ]);
     assertEquals(reported, [4, 3, 2]);
     assertEquals(retired.map((part) => part.part), [2, 3, 4]);
+    // Every delete carries the version its identity was confirmed at, so the
+    // content API refuses it when another run has republished that part.
+    assertEquals(scope.deleteGuards, [
+      { remotePath: "knowledge/moby-dick-part-4.md", versionId: "v4" },
+      { remotePath: "knowledge/moby-dick-part-3.md", versionId: "v3" },
+      { remotePath: "knowledge/moby-dick-part-2.md", versionId: "v2" },
+    ]);
     assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), []);
   });
 
@@ -164,10 +174,10 @@ describe("retireObsoleteKnowledgeParts", () => {
         retireObsoleteKnowledgeParts({
           ...scope.input,
           partCount: 1,
-          deleteRemoteFile: (remotePath: string) =>
+          deleteRemoteFile: (remotePath: string, expected: { versionId: string }) =>
             remotePath.endsWith("-part-3.md")
               ? Promise.reject(new Error("403 Forbidden"))
-              : scope.input.deleteRemoteFile(remotePath),
+              : scope.input.deleteRemoteFile(remotePath, expected),
         }),
       Error,
       "knowledge/moby-dick-part-3.md",

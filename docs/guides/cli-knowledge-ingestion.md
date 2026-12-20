@@ -48,8 +48,10 @@ document is reported as `Retired knowledge/<name>-part-3.md (source now needs 2
 parts)`, and in `--json` output under `retired` on the source's last entry. A
 document is retired only when it carries the part's own resource and source key,
 so a file you wrote by hand that happens to be named `<name>-part-3.md` is left
-alone. A delete that fails fails that source's ingest and leaves the parts the
-run published in place; ingest the source again to retry.
+alone, and each delete carries the version the document was read at, so a part
+another ingest republished in the meantime is refused rather than removed. A
+delete that fails fails that source's ingest and leaves the parts the run
+published in place; ingest the source again to retry.
 
 An OKF bundle document and a binary asset keep the exact document they publish,
 so a bundle document over the chunk cap still fails. Split it by hand and retry.

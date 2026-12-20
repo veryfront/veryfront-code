@@ -316,6 +316,31 @@ describe("deleteRemoteFile", () => {
 
     assertEquals(capturedPath, "/projects/my-project/files/knowledge%2Fq1-report.md");
   });
+
+  it("guards a delete with the branch and the expected version", async () => {
+    const paths: string[] = [];
+    const client = createMockClient({
+      delete: (path) => {
+        paths.push(path);
+        return Promise.resolve({});
+      },
+    });
+    const version = "6f1a1d1e-0000-4000-8000-000000000001";
+
+    // The expected version is appended beside a selector and alone without one,
+    // so the content API answers 409 instead of deleting a newer write.
+    await deleteRemoteFile(client, "my-project", "knowledge/q1.md", { branch: "next" }, {
+      versionId: version,
+    });
+    await deleteRemoteFile(client, "my-project", "knowledge/q1.md", undefined, {
+      versionId: version,
+    });
+
+    assertEquals(paths, [
+      `/projects/my-project/files/knowledge%2Fq1.md?ref=branch%3Anext&expected_version_id=${version}`,
+      `/projects/my-project/files/knowledge%2Fq1.md?expected_version_id=${version}`,
+    ]);
+  });
 });
 
 describe("filesCommand", () => {

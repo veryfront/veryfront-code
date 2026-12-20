@@ -1038,11 +1038,15 @@ export async function ingestResolvedSources(
       remotePath: string,
     ) => Promise<{ content: string; versionId?: string } | undefined>;
     /**
-     * Deletes a published knowledge document, to retire a part document a
-     * source no longer needs. Writes and deletes travel the same project file
-     * API under the same credential, so retiring widens no scope.
+     * Deletes a published knowledge document at an expected version, to retire
+     * a part document a source no longer needs. Writes and deletes travel the
+     * same project file API under the same credential, so retiring widens no
+     * scope, and the expected version keeps it from deleting a newer write.
      */
-    deleteRemoteKnowledgeFile?: (remotePath: string) => Promise<void>;
+    deleteRemoteKnowledgeFile?: (
+      remotePath: string,
+      expected: { versionId: string },
+    ) => Promise<void>;
     indexKnowledgeDocument?: (
       input: IndexKnowledgeDocumentInput,
     ) => Promise<CanonicalKnowledgeIndexReceipt>;
@@ -1613,11 +1617,16 @@ export async function knowledgeCommand(
                 branch: options.branch,
               }),
             // Retiring a part writes through the same project file API, branch
-            // and credential the run published it with.
-            deleteRemoteKnowledgeFile: (remotePath) =>
-              deleteRemoteFile(client, config.projectSlug, remotePath, {
-                branch: options.branch,
-              }),
+            // and credential the run published it with, at the version the run
+            // confirmed the part's identity at.
+            deleteRemoteKnowledgeFile: (remotePath, expected) =>
+              deleteRemoteFile(
+                client,
+                config.projectSlug,
+                remotePath,
+                { branch: options.branch },
+                expected,
+              ),
             eventLogger,
             indexKnowledgeDocument: (indexInput) =>
               runWithVeryfrontCloudContextAsync({

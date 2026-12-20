@@ -130,14 +130,12 @@ export async function planObsoleteKnowledgeParts(
  * retries from. The forward order would strand every later part behind the gap
  * it opens, because the search stops at the first absent position.
  *
- * Each delete is guarded: the document is read again immediately before it, and
- * a part that no longer carries the identity and version the plan confirmed is
- * left in place and fails this source's retirement. A concurrent ingest of the
- * same source publishing a longer version would otherwise lose the part it had
- * just written. The content API deletes by path only — `required_version_id`
- * guards a write, not a delete — so the guard is enforced here, which narrows
- * the window to one request rather than closing it. Closing it needs a
- * conditional delete on the content API.
+ * Each delete carries the version the plan confirmed the part's identity at, so
+ * the content API refuses it with a conflict when the document has moved on. A
+ * concurrent ingest of the same source publishing a longer version would
+ * otherwise lose the part it had just written. The document is also read again
+ * immediately before the delete, which names that conflict precisely and passes
+ * over a part another run has already retired.
  *
  * A failed delete throws, so the caller fails this source's ingest. The parts
  * the run published stay published: the source answers from its current content
@@ -145,7 +143,7 @@ export async function planObsoleteKnowledgeParts(
  */
 export async function retireObsoleteKnowledgeParts(
   input: ObsoleteKnowledgePartsInput & {
-    deleteRemoteFile: (remotePath: string) => Promise<void>;
+    deleteRemoteFile: (remotePath: string, expected: { versionId: string }) => Promise<void>;
     onRetired?: (retired: ObsoleteKnowledgePart) => void;
   },
 ): Promise<ObsoleteKnowledgePart[]> {
@@ -165,7 +163,7 @@ export async function retireObsoleteKnowledgeParts(
     }
     input.signal?.throwIfAborted();
     try {
-      await input.deleteRemoteFile(part.remotePath);
+      await input.deleteRemoteFile(part.remotePath, { versionId: part.versionId });
     } catch (error) {
       throw new Error(
         `Failed to retire ${part.remotePath}, which this source no longer needs: ${

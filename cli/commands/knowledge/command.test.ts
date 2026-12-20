@@ -9616,9 +9616,11 @@ describe("ingestResolvedSources obsolete part retirement", () => {
   function createRemoteKnowledgeScope() {
     const byPath = new Map<string, string>();
     const deleted: string[] = [];
+    const deleteGuards: string[] = [];
     return {
       byPath,
       deleted,
+      deleteGuards,
       deps: {
         findRemoteKnowledgeSource: async (lookup: { sourceKey: string }) => {
           for (const [path, content] of byPath) {
@@ -9635,9 +9637,11 @@ describe("ingestResolvedSources obsolete part retirement", () => {
           const content = byPath.get(remotePath);
           return content === undefined ? undefined : { content };
         },
-        deleteRemoteKnowledgeFile: async (remotePath: string) => {
+        deleteRemoteKnowledgeFile: (remotePath: string, expected: { versionId: string }) => {
+          deleteGuards.push(expected.versionId);
           if (!byPath.delete(remotePath)) throw new Error(`No such document: ${remotePath}`);
           deleted.push(remotePath);
+          return Promise.resolve();
         },
         uploadKnowledgeFile: async (remotePath: string, localPath: string) => {
           byPath.set(remotePath, await Deno.readTextFile(localPath));
@@ -9710,6 +9714,9 @@ describe("ingestResolvedSources obsolete part retirement", () => {
       // only the source's last entry reports them.
       const obsolete = partPaths(longCount).slice(shortCount);
       assertEquals(scope.deleted, [...obsolete].reverse());
+      // Each delete carries the version its identity was confirmed at, so the
+      // content API refuses it when another run republished that part.
+      assertEquals(scope.deleteGuards, [...obsolete].reverse().map((path) => `v-${path}`));
       assertEquals([...scope.byPath.keys()].sort(), partPaths(shortCount).sort());
       assertEquals(
         short.ingested.at(-1)?.retired?.map((part) => part.remotePath),

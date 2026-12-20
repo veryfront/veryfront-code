@@ -5772,9 +5772,10 @@ async function executeKnowledgeIngestRun(input: {
               input.signal,
             ),
           // Retiring a part a shrunk source no longer needs writes through the
-          // same runtime client and output destination the run published it to.
-          deleteRemoteKnowledgeFile: (remotePath) =>
-            deleteRemoteFile(client, projectReference, remotePath, outputDestination),
+          // same runtime client and output destination the run published it to,
+          // at the version the run confirmed the part's identity at.
+          deleteRemoteKnowledgeFile: (remotePath, expected) =>
+            deleteRemoteFile(client, projectReference, remotePath, outputDestination, expected),
           indexKnowledgeDocument: indexSource,
           uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
             storageKind === "binary"
