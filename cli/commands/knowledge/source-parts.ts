@@ -62,22 +62,31 @@ function buildPartTitle(title: string, part: number, partCount: number): string 
 }
 
 /**
- * The body offset a part ends at.
+ * Where a part ends, and the page marker its continuation must carry.
  *
  * Extraction marks each page with `<!-- page N -->`, and a chunk records the
  * page it starts on. Cutting at the marker of that page leaves the marker with
  * the next part, so both parts keep the page of every chunk they index true.
- * Without a page, or when the last page starts before the part does, the cut
- * falls back to the chunk boundary at the cap.
+ * A page that alone needs more chunks than the cap has its marker before the
+ * part even starts: the cut falls back to the chunk boundary at the cap, and
+ * the continuation repeats the marker so its chunks keep that page.
  */
-function selectBodyCut(body: string, chunks: PagedTextChunk[], maxChunks: number): number {
+function selectBodyCut(
+  body: string,
+  chunks: PagedTextChunk[],
+  maxChunks: number,
+): { cut: number; carriedMarker?: string } {
   const boundary = chunks[maxChunks]!.startOffset;
   const page = chunks[maxChunks]!.page;
   if (page !== undefined) {
-    const marker = body.lastIndexOf(`<!-- page ${page} -->`, boundary);
-    if (marker > chunks[0]!.startOffset) return marker;
+    const marker = `<!-- page ${page} -->`;
+    const offset = body.lastIndexOf(marker, boundary);
+    // Cutting at a marker inside the first chunk would leave the part with the
+    // text before it alone, so a page this long keeps its marker repeated.
+    if (offset >= chunks[1]!.startOffset) return { cut: offset };
+    if (offset >= 0) return { cut: boundary, carriedMarker: marker };
   }
-  return boundary;
+  return { cut: boundary };
 }
 
 /** Splits a body into spans that each index within `maxChunks` chunks. */
@@ -94,12 +103,15 @@ async function splitBody(
       spans.push(remainder);
       return spans;
     }
-    const cut = selectBodyCut(remainder, chunks, maxChunks);
+    const { cut, carriedMarker } = selectBodyCut(remainder, chunks, maxChunks);
     if (cut <= 0 || cut >= remainder.length) {
       throw new Error("Knowledge source has no chunk boundary to split on.");
     }
     spans.push(remainder.slice(0, cut));
-    remainder = remainder.slice(cut);
+    const tail = remainder.slice(cut);
+    remainder = carriedMarker === undefined
+      ? tail
+      : `${carriedMarker}\n\n${tail.replace(/^\s*\n/, "")}`;
   }
   throw new Error(
     `Knowledge source needs more than ${MAX_SOURCE_PARTS} part documents. Split the source by hand and retry.`,

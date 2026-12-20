@@ -9403,3 +9403,49 @@ describe("ingestResolvedSources knowledge source parts", () => {
     }
   });
 });
+
+describe("ingestResolvedSources pinned slug parts", () => {
+  it("claims a remote path for a later part of a source ingested with --slug", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-slug-parts-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
+      const sections: string[] = ["# Moby-Dick", ""];
+      for (let page = 1; page <= 400; page++) {
+        sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
+      }
+      await Deno.writeTextFile(localPath, sections.join("\n"));
+      const writes: Array<{ path: string; expected: unknown }> = [];
+      const result = await ingestResolvedSources(
+        [createUploadSource("uploads/moby-dick.md", localPath)],
+        createKnowledgeCommandArgs({ slug: "report" }),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir: join(tempDir, "output"),
+          runParser: runKnowledgeParser,
+          findRemoteKnowledgeSource: async () => undefined,
+          listRemoteKnowledgeSuffixPaths: async () => new Set<string>(),
+          readRemoteKnowledgeFile: async () => undefined,
+          indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+          uploadKnowledgeFile: async (remotePath, _local, _metadata, _kind, expected) => {
+            writes.push({ path: remotePath, expected: expected ?? null });
+            return { path: remotePath };
+          },
+        },
+      );
+
+      assertEquals(result.failed, []);
+      assert(result.ingested.length >= 2);
+      // The pin names the source's own document; later part names are derived,
+      // so they must not overwrite an unrelated document at that path.
+      assertEquals(writes[0], { path: "knowledge/report.md", expected: null });
+      assertEquals(writes[1], {
+        path: "knowledge/report-part-2.md",
+        expected: { absent: true },
+      });
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+});

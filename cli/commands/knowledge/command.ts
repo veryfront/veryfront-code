@@ -52,6 +52,7 @@ import {
   type KnowledgeParserResult,
   runKnowledgeParser,
   validateOkfTextCompanionBytes,
+  writeExactKnowledgeOutput,
 } from "./parser.ts";
 import {
   buildKnowledgeIngestRunResult,
@@ -851,12 +852,14 @@ async function claimRemotePathFor(
   source: KnowledgeSource,
   derivedRemotePath: string,
   part: number,
+  pinnedSlug: string | undefined,
 ): Promise<string> {
   if (!createOnly) return derivedRemotePath;
-  // The create-only name comes from the source's own file name, so each part of
-  // one source must carry its position to claim a path of its own.
-  const slug = buildPartSlug(await commandHelpers.buildKnowledgeFileSlug(source), part);
-  return `${rootPath}/${slug}.md`;
+  // The create-only name depends only on the pin or the source's own file name,
+  // so concurrent runs of one source converge whatever title they parse. Each
+  // part of one source carries its position to claim a path of its own.
+  const base = pinnedSlug ?? await commandHelpers.buildKnowledgeFileSlug(source);
+  return `${rootPath}/${buildPartSlug(base, part)}.md`;
 }
 
 function isConflict(error: unknown): boolean {
@@ -895,25 +898,30 @@ async function ownsKnowledgePartOutput(
  *
  * The output directory persists between runs, so a part keeps the name its own
  * key already owns and takes a key-derived name when another document holds it.
- * Part 1 writes over the parsed source, which carries the same key.
+ * Part 1 writes over the parsed source, which carries the same key. Every write
+ * goes through the parser's claim protocol, which refuses a target that is not
+ * a regular file and never writes through a symlink.
  */
 async function writeKnowledgePartOutput(input: {
+  outputDir: string;
   /** The parsed source's own output file, which part 1 replaces. */
   sourcePath: string;
   slug: string;
   part: KnowledgeSourcePart;
+  session: KnowledgeAllocationSession;
+  signal?: AbortSignal;
 }): Promise<{ slug: string; path: string }> {
   const directory = dirname(input.sourcePath);
-  const slug = buildPartSlug(input.slug, input.part.part);
-  const path = input.part.part === 1 ? input.sourcePath : join(directory, `${slug}.md`);
-  if (await ownsKnowledgePartOutput(path, input.part.sourceKey)) {
-    await Deno.writeTextFile(path, input.part.content);
-    return { slug, path };
-  }
-  const unique = `${slug}-${(await computeHash(input.part.sourceKey)).slice(0, 8)}`;
-  const uniquePath = join(directory, `${unique}.md`);
-  await Deno.writeTextFile(uniquePath, input.part.content);
-  return { slug: unique, path: uniquePath };
+  const named = buildPartSlug(input.slug, input.part.part);
+  const owned = input.part.part === 1 ? input.sourcePath : join(directory, `${named}.md`);
+  const free = await ownsKnowledgePartOutput(owned, input.part.sourceKey);
+  const slug = free ? named : `${named}-${(await computeHash(input.part.sourceKey)).slice(0, 8)}`;
+  const path = free ? owned : join(directory, `${slug}.md`);
+  await input.session.directWrite(
+    input.outputDir,
+    () => writeExactKnowledgeOutput(input.outputDir, path, input.part.content, input.signal),
+  );
+  return { slug, path };
 }
 
 /**
@@ -928,6 +936,8 @@ async function planKnowledgeIngestDocuments(input: {
   sourceKey: string;
   knowledgePath: string;
   outputDir: string;
+  session: KnowledgeAllocationSession;
+  signal?: AbortSignal;
 }): Promise<KnowledgeIngestDocument[] | undefined> {
   const { parser } = input;
   let source: string;
@@ -953,9 +963,12 @@ async function planKnowledgeIngestDocuments(input: {
   const documents: KnowledgeIngestDocument[] = [];
   for (const part of parts) {
     const written = await writeKnowledgePartOutput({
+      outputDir: input.outputDir,
       sourcePath: parser.sandbox_output_path,
       slug: parser.slug,
       part,
+      session: input.session,
+      ...(input.signal ? { signal: input.signal } : {}),
     });
     documents.push({
       part: part.part,
@@ -1201,6 +1214,8 @@ export async function ingestResolvedSources(
             sourceKey,
             knowledgePath: options.knowledgePath,
             outputDir: deps.outputDir,
+            session: allocationSession,
+            ...(deps.signal ? { signal: deps.signal } : {}),
           });
           deps.signal?.throwIfAborted();
           if (documents) {
@@ -1226,7 +1241,10 @@ export async function ingestResolvedSources(
     try {
       const okfRelativePath = okfRelativePaths.get(source);
       // A pinned --slug and OKF bundle paths are exact; derived names must not overwrite another source.
-      const claimsPath = okfRelativePath === undefined && !options.slug;
+      // A pin names the source's own document, so only part 1 is exact: every
+      // later part's name is derived and claims its path like any generated one.
+      const claimsPath = okfRelativePath === undefined &&
+        (!options.slug || (document?.part ?? 1) > 1);
       const parserRemotePath = okfRelativePath === undefined
         ? deriveKnowledgeRemotePath(
           parser.sandbox_output_path,
@@ -1264,6 +1282,7 @@ export async function ingestResolvedSources(
         source,
         derivedRemotePath,
         document?.part ?? 1,
+        options.slug,
       );
       if (
         currentSource &&

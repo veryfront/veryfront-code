@@ -40,6 +40,11 @@ a resource of its own: the source's resource with a `#part-N` fragment. Part 1
 keeps the source's resource unchanged. Ingesting the same source again finds
 each part by its own identity and updates it in place.
 
+Ingest does not retire a part the source no longer needs. A shorter version of a
+split source updates the parts it still fills and leaves every later part in
+place, so that part keeps answering from the content of the previous version.
+Delete the obsolete `-part-N` documents after ingesting a source that shrank.
+
 An OKF bundle document and a binary asset keep the exact document they publish,
 so a bundle document over the chunk cap still fails. Split it by hand and retry.
 

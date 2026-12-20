@@ -170,6 +170,34 @@ describe("knowledge/source-parts", () => {
     assertEquals(new Set(parts.map((part) => part.resource)).size, parts.length);
   });
 
+  it("carries the active page into a part that continues one long page", async () => {
+    // One page that alone needs more chunks than the cap: its marker sits before
+    // the continuation starts, so the continuation must repeat it.
+    const paragraph = "Call me Ishmael on page 1. ".repeat(40).trim();
+    const page = ["<!-- page 1 -->", "", ...Array.from({ length: 8 }, () => `${paragraph}\n`)];
+    const source = `${buildFrontmatter("pdf")}\n${["# Moby-Dick", "", ...page].join("\n")}`;
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 2,
+    });
+    assert(parts);
+    assert(parts.length >= 2, `expected at least two parts, got ${parts.length}`);
+    for (const part of parts) {
+      const body = inspectOkfDocument(PATH, part.content).body;
+      const chunks = await planKnowledgeDocumentChunks(body, "pdf");
+      assert(chunks.length <= 2, `part ${part.part} needs ${chunks.length} chunks`);
+      // Part 1 opens with the source's heading, which precedes the first marker.
+      const paged = part.part === 1 ? chunks.slice(1) : chunks;
+      assert(paged.length > 0, `part ${part.part} indexes no page`);
+      for (const chunk of paged) {
+        assertEquals(chunk.page, 1, `part ${part.part} lost its page attribution`);
+      }
+    }
+  });
+
   it("splits a source without page markers at chunk boundaries", async () => {
     const source = buildPagedSource(12, "txt");
     const parts = await planKnowledgeSourceParts({

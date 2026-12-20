@@ -2001,7 +2001,13 @@ function knowledgeOwnerFromContent(path: string, content: string): string | unde
 }
 
 /** Exact paths share candidate reservations but deliberately permit sequential replacement. */
-async function writeExactKnowledgeOutput(
+/**
+ * Publish content at an exact output path under the shared claim protocol.
+ *
+ * It refuses a target that is not a regular file, so it never writes through a
+ * symlink, and it records the content's ownership hint for later sessions.
+ */
+export async function writeExactKnowledgeOutput(
   outputDir: string,
   path: string,
   content: string | Uint8Array<ArrayBuffer>,
