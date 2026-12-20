@@ -936,7 +936,7 @@ export function getRuntimeRemoteToolSources(
   );
   const localKnowledgeSource = policyWrappedInjectedKnowledgeSources.length > 0
     ? undefined
-    : createAgentKnowledgeSource(config);
+    : createAgentKnowledgeSource(config, agentId);
   const selectedKnowledgeSources = localKnowledgeSource === undefined
     ? policyWrappedInjectedKnowledgeSources
     : [localKnowledgeSource];

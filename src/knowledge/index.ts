@@ -27,7 +27,7 @@ import { type ContentPassage, matchContent } from "./content-passages.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
-import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
+import { CONFIG_INVALID, INPUT_VALIDATION_FAILED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
 import type {
   RagDocumentMeta,
@@ -64,6 +64,9 @@ const MAX_FRONTMATTER_FIELDS = 6;
 const MAX_FRONTMATTER_VALUE_LENGTH = 240;
 const MAX_KNOWLEDGE_SCOPE_ENTRIES = 1_024;
 const MAX_KNOWLEDGE_PATH_LENGTH = 4_096;
+// A rejected entry is quoted back to its author, so report a readable prefix of
+// a long one rather than a whole paragraph.
+const MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS = 120;
 const KNOWLEDGE_LOOKUP_CURSOR_VERSION = 2;
 // A model that writes its own cursor gets this back, so it stops paging instead of guessing again.
 const INVALID_CURSOR_DETAIL =
@@ -217,6 +220,12 @@ export interface ProjectKnowledgeLookupOutput {
 export interface CreateSearchKnowledgeToolOptions extends ProjectKnowledgeConfig {
   id?: string;
   description?: string;
+  /**
+   * @internal The agent whose `knowledge` selector produced `scope`. Only
+   * framework-owned options set this, so that a scope entry matching no
+   * knowledge file names its agent.
+   */
+  agentId?: string;
 }
 
 export type SearchKnowledgeTool = Tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>;
@@ -585,6 +594,123 @@ export function normalizedProjectKnowledgeScopeGrantsAnyPath(
   return scope.includeAll || scope.includes.length > 0;
 }
 
+/** The scope matcher's view of a manifest path, or nothing when it rejects it. */
+function toMatchableKnowledgePath(path: string): string | undefined {
+  try {
+    return validateRelativeKnowledgePath(path, "Invalid knowledge path");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Scope entries that grant paths but match none of `paths`.
+ *
+ * Only positive entries resolve to files, so `true`, `false` and exclusion
+ * rules never appear in the result. An entry whose match is excluded by another
+ * rule still counts as matched: exclusions narrow a resolved selector rather
+ * than leaving it unresolved.
+ */
+export function findUnmatchedProjectKnowledgeScopeIncludes(
+  selector: ProjectKnowledgeScopeSelector | undefined,
+  paths: readonly string[],
+): readonly string[] {
+  if (selector === undefined || typeof selector === "boolean") return objectFreeze([]);
+  const scope = normalizeProjectKnowledgeScopeSelector(selector);
+  if (scope.includes.length === 0) return objectFreeze([]);
+
+  const normalizedPaths: string[] = [];
+  for (let index = 0; index < paths.length; index += 1) {
+    // A manifest path the scope matcher would reject matches no entry either.
+    const normalizedPath = toMatchableKnowledgePath(paths[index]!);
+    if (normalizedPath !== undefined) appendArrayElement(normalizedPaths, normalizedPath);
+  }
+
+  const unmatched: string[] = [];
+  for (let index = 0; index < scope.includes.length; index += 1) {
+    const pattern = scope.includes[index]!;
+    const matchesPattern = compileGlobMatcher(pattern);
+    let matched = false;
+    for (let pathIndex = 0; !matched && pathIndex < normalizedPaths.length; pathIndex += 1) {
+      matched = matchesPattern(normalizedPaths[pathIndex]!);
+    }
+    if (!matched) appendArrayElement(unmatched, pattern);
+  }
+
+  return objectFreeze(unmatched);
+}
+
+/**
+ * Whether an entry is safe to quote back in an error.
+ *
+ * The mistake this rule catches is an agent writing document text into the
+ * field, and that text can carry customer data or a private prompt, so the
+ * error must not echo it. A knowledge path is not sensitive, but
+ * `validateRelativeKnowledgePath` accepts an ordinary sentence too, so it
+ * cannot tell the two apart. Quote only entries built from path and glob
+ * characters: prose always carries a space or punctuation outside that set, and
+ * a real path that does fall outside it loses its quote rather than its
+ * refusal.
+ */
+function isQuotableKnowledgeScopeEntry(pattern: string): boolean {
+  return pattern.length <= MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS &&
+    /^[A-Za-z0-9._\-/*?[\]{},]+$/.test(pattern);
+}
+
+/** Name an unmatched entry without echoing text that is not a path. */
+function describeKnowledgeScopeEntry(pattern: string, position: number): string {
+  if (isQuotableKnowledgeScopeEntry(pattern)) return `"${pattern}"`;
+  return `entry ${position} (${pattern.length} characters that are not a path; value omitted)`;
+}
+
+/**
+ * Refuse an agent knowledge selector whose entries match no knowledge file.
+ *
+ * An agent selects knowledge by path or glob, so an entry that matches nothing
+ * silently narrows the agent's knowledge to an empty scope. Fail the lookup
+ * instead, naming the agent and every entry that resolved to no file.
+ * `knowledge: true`, `knowledge: false` and exclusion rules select files
+ * without naming them, so they never fail here.
+ *
+ * Only a lookup that reads a manifest reaches this. A native hosted agent
+ * stream resolves its scope in Veryfront Cloud's search endpoint, which returns
+ * results rather than a manifest, so that endpoint owns the same rule.
+ *
+ * The message reaches the model and the persisted conversation, so an entry
+ * that is not path-shaped is reported by position rather than quoted, and the
+ * structured context carries the same redaction.
+ */
+function assertAgentKnowledgeScopeMatchesFiles(
+  selector: ProjectKnowledgeScopeSelector | undefined,
+  paths: readonly string[],
+  agentId: string | undefined,
+): void {
+  const unmatched = findUnmatchedProjectKnowledgeScopeIncludes(selector, paths);
+  if (unmatched.length === 0) return;
+
+  const reported: string[] = [];
+  const context: { position: number; pattern?: string; length: number }[] = [];
+  for (let index = 0; index < unmatched.length; index += 1) {
+    const pattern = unmatched[index]!;
+    const position = index + 1;
+    appendArrayElement(reported, describeKnowledgeScopeEntry(pattern, position));
+    appendArrayElement(
+      context,
+      isQuotableKnowledgeScopeEntry(pattern)
+        ? { position, pattern, length: pattern.length }
+        : { position, length: pattern.length },
+    );
+  }
+
+  const subject = agentId === undefined ? "An agent" : `Agent "${agentId}"`;
+  throw CONFIG_INVALID.create({
+    detail: `${subject} has knowledge entries that match no knowledge file: ` +
+      `${reported.join(", ")}. Each entry must name a knowledge file path or a glob that ` +
+      `matches one. Use true to select every knowledge file.`,
+    context: { agentId, unmatchedKnowledgeEntries: context },
+  });
+}
+
 function createKnowledgeScopeMatcher(
   selector: ProjectKnowledgeScopeSelector,
 ): (path: string) => boolean {
@@ -620,6 +746,14 @@ function normalizedScopeMatcher(scope: NormalizedProjectKnowledgeScopeSelector) 
     }
     return true;
   };
+}
+
+function collectManifestPaths(manifest: readonly ProjectKnowledgeManifestEntry[]): string[] {
+  const paths: string[] = [];
+  for (let index = 0; index < manifest.length; index += 1) {
+    appendArrayElement(paths, manifest[index]!.path);
+  }
+  return paths;
 }
 
 function applyKnowledgeScope(
@@ -1420,10 +1554,27 @@ export function formatKnowledgeContext(results: RagSearchResult[]): string {
  * operation: `lookup_target` names one knowledge file (a path or `{ path }`)
  * rather than a source, and `limit` defaults to 8 rather than 6.
  */
-export async function searchProjectKnowledge(
+export function searchProjectKnowledge(
   input: ProjectKnowledgeLookupInput,
   config: ProjectKnowledgeConfig = {},
   context?: ToolExecutionContext,
+): Promise<ProjectKnowledgeLookupOutput> {
+  return searchScopedProjectKnowledge(input, config, context, undefined);
+}
+
+/**
+ * The agent that authored the scope, when the framework owns the lookup.
+ *
+ * A project-authored scope has no owner, so its entries keep resolving to
+ * whatever they match today.
+ */
+type KnowledgeScopeOwner = { readonly agentId: string | undefined };
+
+async function searchScopedProjectKnowledge(
+  input: ProjectKnowledgeLookupInput,
+  config: ProjectKnowledgeConfig,
+  context: ToolExecutionContext | undefined,
+  owner: KnowledgeScopeOwner | undefined,
 ): Promise<ProjectKnowledgeLookupOutput> {
   const { projectDir, contentDir = DEFAULT_CONTENT_DIR, branch, scope: selector } = config;
   const scope = selector === undefined
@@ -1445,6 +1596,9 @@ export async function searchProjectKnowledge(
     : ["local", resolveRuntimePath(projectDir ?? "."), branch];
   const binding = await lookupBinding(input, context, [target, contentDir, scope]);
   const manifest = await getProjectKnowledgeManifest({ projectDir, contentDir }, hosted);
+  if (owner) {
+    assertAgentKnowledgeScopeMatchesFiles(selector, collectManifestPaths(manifest), owner.agentId);
+  }
   return lookupKnowledgeManifest(applyKnowledgeScope(manifest, scope), input, binding);
 }
 
@@ -1490,6 +1644,7 @@ async function searchSourceReleaseKnowledge(
   input: ProjectKnowledgeLookupInput,
   config: ProjectKnowledgeConfig,
   source: Readonly<HostedKnowledgeSourceScope>,
+  owner: KnowledgeScopeOwner | undefined,
   context?: ToolExecutionContext,
 ): Promise<ProjectKnowledgeLookupOutput> {
   const signed = normalizeProjectKnowledgeScopeSelector(source.knowledge);
@@ -1503,6 +1658,16 @@ async function searchSourceReleaseKnowledge(
   const binding = await lookupBinding(input, context, ["release", source.releaseId, signed, scope]);
   const files: readonly SourceReleaseKnowledgeFile[] = await source.listKnowledgeFiles();
   const manifest = buildHostedKnowledgeManifest(DEFAULT_CONTENT_DIR, files);
+  // Resolve the agent's entries against the release's files, before the signed
+  // source selection narrows them: the publisher's bound is not the agent
+  // author's mistake, so a path the selection withholds must not fail the call.
+  if (owner) {
+    assertAgentKnowledgeScopeMatchesFiles(
+      config.scope,
+      collectManifestPaths(manifest),
+      owner.agentId,
+    );
+  }
   return lookupKnowledgeManifest(
     applyKnowledgeScope(applyKnowledgeScope(manifest, signed), scope),
     input,
@@ -1515,8 +1680,11 @@ export function createSearchKnowledgeTool(
   options: CreateSearchKnowledgeToolOptions = {},
 ): SearchKnowledgeTool {
   const frameworkOwned = isFrameworkKnowledgeOptions(options);
-  const { id = "search_knowledge", description, ...config } = options;
+  const { id = "search_knowledge", description, agentId, ...config } = options;
   const frameworkSearch = frameworkOwned && config.scope === true;
+  // The framework owns the agent's authored selector, so it resolves its
+  // entries against the files. A project-authored scope keeps its own rules.
+  const owner: KnowledgeScopeOwner | undefined = frameworkOwned ? { agentId } : undefined;
   // Validate local semantics first, then snapshot the original selector shape.
   if (frameworkOwned && config.scope !== undefined) {
     normalizeProjectKnowledgeScopeSelector(config.scope);
@@ -1576,8 +1744,8 @@ export function createSearchKnowledgeTool(
       }
     }
     const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
-    if (source) return searchSourceReleaseKnowledge(lookup, config, source, context);
-    return searchProjectKnowledge(lookup, config, context);
+    if (source) return searchSourceReleaseKnowledge(lookup, config, source, owner, context);
+    return searchScopedProjectKnowledge(lookup, config, context, owner);
   }
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({

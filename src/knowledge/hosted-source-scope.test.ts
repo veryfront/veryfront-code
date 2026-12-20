@@ -1,5 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { AgentConfig } from "#veryfront/agent/types.ts";
@@ -127,6 +133,111 @@ describe("hosted knowledge source binding", () => {
 
     assertEquals(paths(result), []);
     assertEquals(calls.length, 0);
+  });
+
+  // The guide text an agent wrote into `knowledge` instead of a path, which
+  // every path matcher reads as a glob that matches nothing.
+  const GUIDE_PARAGRAPH =
+    "House Sitter Guide: Guests are close friends looking after the home while the owners travel.";
+
+  it("refuses an agent knowledge entry that matches no knowledge file", async () => {
+    const { scope } = sourceScope(true);
+    const error = await assertRejects(
+      () =>
+        runWithHostedKnowledgeSource(
+          scope,
+          () => frameworkTool([GUIDE_PARAGRAPH]).execute({ query: "returns" }),
+        ),
+      Error,
+      'Agent "support" has knowledge entries that match no knowledge file',
+    );
+
+    // The message reaches the model and the persisted conversation, so the
+    // guide text itself must not appear in it: name the entry by position.
+    assertInstanceOf(error, Error);
+    assertStringIncludes(
+      error.message,
+      `entry 1 (${GUIDE_PARAGRAPH.length} characters that are not a path; value omitted)`,
+    );
+    assertEquals(error.message.includes("House Sitter Guide"), false);
+    assertEquals(error.message.includes("close friends"), false);
+  });
+
+  it("omits unmatched entry text from the structured error context", async () => {
+    const { scope } = sourceScope(true);
+    const error = await assertRejects(() =>
+      runWithHostedKnowledgeSource(
+        scope,
+        () => frameworkTool([GUIDE_PARAGRAPH, "knowledge/absent.md"]).execute({ query: "returns" }),
+      )
+    );
+
+    assertInstanceOf(error, Error);
+    const context = (error as { context?: Record<string, unknown> }).context;
+    // A path is not sensitive and stays readable; the guide text is reported by
+    // position and length only, so nothing persists its content.
+    assertEquals(context?.unmatchedKnowledgeEntries, [
+      { position: 1, length: GUIDE_PARAGRAPH.length },
+      { position: 2, pattern: "knowledge/absent.md", length: 19 },
+    ]);
+    assertEquals(JSON.stringify(context).includes("House Sitter Guide"), false);
+  });
+
+  it("refuses an agent knowledge glob that currently matches no knowledge file", async () => {
+    const { scope } = sourceScope(true);
+    await assertRejects(
+      () =>
+        runWithHostedKnowledgeSource(
+          scope,
+          () => frameworkTool(["knowledge/manuals/**"]).execute({ query: "returns" }),
+        ),
+      Error,
+      'Agent "support" has knowledge entries that match no knowledge file: "knowledge/manuals/**"',
+    );
+  });
+
+  it("reports every unmatched agent knowledge entry at once", async () => {
+    const { scope } = sourceScope(true);
+    await assertRejects(
+      () =>
+        runWithHostedKnowledgeSource(
+          scope,
+          () =>
+            frameworkTool([
+              "knowledge/returns-policy.md",
+              "knowledge/absent.md",
+              "knowledge/gone/**",
+            ]).execute({ query: "returns" }),
+        ),
+      Error,
+      '"knowledge/absent.md", "knowledge/gone/**"',
+    );
+  });
+
+  it("keeps an agent knowledge exclusion that matches no knowledge file", async () => {
+    const { scope } = sourceScope(true);
+    const result = await runWithHostedKnowledgeSource(
+      scope,
+      () =>
+        frameworkTool({
+          "knowledge/returns-policy.md": true,
+          "knowledge/absent.md": false,
+        }).execute({ query: "returns" }),
+    );
+
+    assertEquals(paths(result), ["knowledge/returns-policy.md"]);
+  });
+
+  it("resolves agent knowledge entries before the signed selection narrows them", async () => {
+    // The publisher's bound is not the agent author's mistake: a path the
+    // signed selection withholds still names a file in the release.
+    const { scope } = sourceScope(["knowledge/returns-policy.md"]);
+    const result = await runWithHostedKnowledgeSource(
+      scope,
+      () => frameworkTool(["knowledge/internal-pricing.md"]).execute({ query: "returns" }),
+    );
+
+    assertEquals(paths(result), []);
   });
 
   it("marks only framework-built tool options", () => {

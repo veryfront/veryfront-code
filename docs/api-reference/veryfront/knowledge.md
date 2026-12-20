@@ -9,11 +9,11 @@ order: 17
 ```ts
 import {
   createSearchKnowledgeTool,
+  findUnmatchedProjectKnowledgeScopeIncludes,
   formatKnowledgeContext,
   inspectOkfDocument,
   normalizedProjectKnowledgeScopeGrantsAnyPath,
   normalizeKnowledgeQuery,
-  normalizeProjectKnowledgeScopeSelector,
 } from "veryfront/knowledge";
 ```
 
@@ -41,6 +41,7 @@ const result = await knowledge.retrieve("SSO login failure");
 | Name                                           | Description                                                                                                                                                                                                                                                                                               | Source                                                                                        |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `createSearchKnowledgeTool`                    | Create a project-authored knowledge tool with a configurable ID and hosted-compatible response shape.                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
+| `findUnmatchedProjectKnowledgeScopeIncludes`   | Scope entries that grant paths but match none of `paths`.                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `formatKnowledgeContext`                       | Format search results into a deterministic prompt context block.                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `inspectOkfDocument`                           | Inspect the basic OKF document contract at the pinned revision.                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/okf-document.ts) |
 | `normalizedProjectKnowledgeScopeGrantsAnyPath` |                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
