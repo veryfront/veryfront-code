@@ -27,8 +27,11 @@ import type { WorkerPermissions } from "./worker-permissions.ts";
 import { type ProjectRunnerPermissions, ProjectRunnerProcess } from "./project-runner-process.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";
 import { deserializeWorkerError } from "./worker-error-boundary.ts";
+import { isRouteStreamMessageType, RouteRequestStream } from "./route-request-stream.ts";
 import type {
   IsolatedHeadRegistration,
+  RouteStreamBreach,
+  RouteStreamLimits,
   SerializedError,
   WorkerHostCallResult,
   WorkerHostServices,
@@ -43,6 +46,7 @@ import type {
   WorkerStreamFrame,
 } from "./worker-types.ts";
 import {
+  DEFAULT_ROUTE_STREAM_LIMITS,
   MAX_ISOLATED_HEAD_PAYLOAD_CHARS,
   MAX_ISOLATED_HEAD_REGISTRATIONS,
   MAX_WORKER_HOST_CALL_NAME_CHARS,
@@ -297,6 +301,8 @@ export interface ProjectWorkerOptions {
   projectId: string;
   permissions: WorkerPermissions;
   requestTimeoutMs: number;
+  /** Limits of a streamed route response; unset limits keep their defaults. */
+  routeStreamLimits?: Partial<RouteStreamLimits>;
   workerScriptUrl?: string;
   /** Extension-owned renderer module imported only for isolated SSR requests. */
   isolatedSsrRendererModuleUrl?: string;
@@ -330,6 +336,13 @@ interface PendingRequest {
   activeHostCalls: number;
   /** Ends the host service work this request started; set by its first call. */
   hostCallAbort?: AbortController;
+  /** Streaming and cancellation state of an API route request. */
+  route?: RouteRequestStream;
+}
+
+function endPendingRequest(pending: PendingRequest | undefined): void {
+  pending?.hostCallAbort?.abort();
+  pending?.route?.dispose();
 }
 
 /**
@@ -338,12 +351,12 @@ interface PendingRequest {
  */
 class PendingRequests extends Map<string, PendingRequest> {
   override delete(id: string): boolean {
-    this.get(id)?.hostCallAbort?.abort();
+    endPendingRequest(this.get(id));
     return super.delete(id);
   }
 
   override clear(): void {
-    for (const pending of this.values()) pending.hostCallAbort?.abort();
+    for (const pending of this.values()) endPendingRequest(pending);
     super.clear();
   }
 }
@@ -351,6 +364,30 @@ class PendingRequests extends Map<string, PendingRequest> {
 /** Per-request options for {@link ProjectWorker.execute}. */
 export interface ProjectWorkerExecuteOptions {
   hostServices?: WorkerHostServices;
+  /**
+   * Cancels an API route request: the worker is told to stop that request and
+   * is replaced only if it does not answer in time. Other request kinds
+   * ignore it.
+   */
+  signal?: AbortSignal;
+  /**
+   * Called before the worker is replaced because a streamed response passed a
+   * limit or a cancelled request did not stop. May return the error the
+   * request ends with.
+   */
+  onStreamBreach?: (kind: RouteStreamBreach) => Error | undefined;
+}
+
+function isRouteRequest(request: WorkerRequest): boolean {
+  return request.type === "execute-app-route" || request.type === "execute-pages-route";
+}
+
+function createStreamBreachError(kind: RouteStreamBreach): Error {
+  return TIMEOUT_ERROR.create({
+    detail: kind === "cancel"
+      ? "Worker did not stop a cancelled request in time"
+      : `Worker response stream passed its ${kind} limit`,
+  });
 }
 
 interface StreamHandler {
@@ -567,6 +604,7 @@ export class ProjectWorker {
   private idleListeners = new Set<() => void>();
   private suppressIdleNotifications = false;
   private requestTimeoutMs: number;
+  private readonly routeStreamLimits: RouteStreamLimits;
   private readonly permissions: Readonly<WorkerPermissions>;
   private readonly assertReadScopeGenerationConfined: () => void;
   private workerScriptUrl?: string;
@@ -588,6 +626,7 @@ export class ProjectWorker {
       this.permissions.read,
     );
     this.requestTimeoutMs = requireRequestTimeoutMs(options.requestTimeoutMs);
+    this.routeStreamLimits = { ...DEFAULT_ROUTE_STREAM_LIMITS, ...options.routeStreamLimits };
     this.workerScriptUrl = options.workerScriptUrl;
     this.runner = options.runner === "process" ? "process" : "worker";
     this.runnerSpares = options.runnerSpares;
@@ -775,6 +814,10 @@ export class ProjectWorker {
 
   /**
    * Execute a request in this worker. Returns a typed response.
+   *
+   * An API route that streams its response resolves with a `route-stream`
+   * result as soon as the response head arrives. The request stays pending,
+   * with its host services, until that body ends, fails or is cancelled.
    */
   execute(
     request: WorkerRequest,
@@ -805,6 +848,11 @@ export class ProjectWorker {
             }),
           );
         }
+        const signal = isRouteRequest(request) ? options.signal : undefined;
+        if (signal?.aborted) {
+          const reason: unknown = signal.reason;
+          return Promise.reject(reason instanceof Error ? reason : new Error(String(reason)));
+        }
 
         this._requestCount++;
         this._lastActivityAt = Date.now();
@@ -821,7 +869,7 @@ export class ProjectWorker {
             reject(timeoutError);
           }, this.requestTimeoutMs);
 
-          this.pending.set(requestId, {
+          const entry: PendingRequest = {
             resolve,
             reject,
             timer,
@@ -829,7 +877,11 @@ export class ProjectWorker {
             ssr,
             hostServices: options.hostServices,
             activeHostCalls: 0,
-          });
+          };
+          if (isRouteRequest(request)) {
+            entry.route = this.openRouteRequest(requestId, entry, options);
+          }
+          this.pending.set(requestId, entry);
           try {
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
             this.postToWorker(request);
@@ -1164,6 +1216,41 @@ export class ProjectWorker {
     );
   }
 
+  /** Bind the streaming state of one route request to this worker. */
+  private openRouteRequest(
+    id: string,
+    entry: PendingRequest,
+    options: ProjectWorkerExecuteOptions,
+  ): RouteRequestStream {
+    const settleCaller = entry.reject;
+    const route: RouteRequestStream = new RouteRequestStream(id, this.routeStreamLimits, {
+      post: (message) => this.postToWorker(message),
+      copyFrame: copyTightFixedWorkerFrame,
+      resolve: (response) => {
+        clearTimeout(entry.timer);
+        // From here on a worker failure ends the body, not the settled call.
+        entry.reject = (error) => route.fail(error);
+        entry.resolve(response);
+      },
+      reject: (error) => {
+        clearTimeout(entry.timer);
+        settleCaller(error);
+      },
+      release: () => {
+        if (this.pending.get(id) !== entry) return;
+        this.pending.delete(id);
+        this.updateIdleStatus();
+      },
+      fail: (reason) => this.failWorker("crashed", reason),
+      breach: (kind) => {
+        const error = options.onStreamBreach?.(kind) ?? createStreamBreachError(kind);
+        this.terminate();
+        return error;
+      },
+    }, options.signal);
+    return route;
+  }
+
   private postToWorker(message: unknown): void {
     if (this.controlPort) {
       apply(messagePortPostMessage, this.controlPort, [message]);
@@ -1308,6 +1395,10 @@ export class ProjectWorker {
     }
     const pending = this.pending.get(id);
     if (!pending) {
+      if (isRouteStreamMessageType(type)) {
+        this.failWorker("crashed", "Worker sent a response stream message for no open request");
+        return;
+      }
       logger.warn("Received response for unknown request", {
         responseType: type,
       });
@@ -1317,6 +1408,7 @@ export class ProjectWorker {
       this.failWorker("crashed", "Worker mixed the generic and isolated SSR protocols");
       return;
     }
+    if (pending.route?.accept(type, data)) return;
     if (!apply(arrayIncludes, pending.expectedTypes, [type])) {
       this.failWorker("crashed", "Worker returned a response for the wrong request type");
       return;

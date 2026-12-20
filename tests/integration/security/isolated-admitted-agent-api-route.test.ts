@@ -116,6 +116,31 @@ function agUiRouteSource(): string {
   ].join("\n");
 }
 
+/**
+ * A route that answers with an open stream at once and hands the request to
+ * the AG-UI handler only later, so the run is admitted after the response
+ * head has left the worker.
+ */
+function lateAgUiRouteSource(): string {
+  return [
+    `import { agent, createAgUiHandler } from ${JSON.stringify(AGENT_MODULE_URL)};`,
+    `const routeAgent = agent(${JSON.stringify(AGENT_CONFIG)});`,
+    `const handler = createAgUiHandler({ agent: routeAgent });`,
+    `export function POST(request) {`,
+    `  const body = new ReadableStream({`,
+    `    async start(controller) {`,
+    `      controller.enqueue(new TextEncoder().encode(": open\\n\\n"));`,
+    `      await new Promise((resolve) => setTimeout(resolve, 300));`,
+    `      const run = await handler(request);`,
+    `      for await (const chunk of run.body) controller.enqueue(chunk);`,
+    `      controller.close();`,
+    `    },`,
+    `  });`,
+    `  return new Response(body, { headers: { "content-type": "text/event-stream" } });`,
+    `}`,
+  ].join("\n");
+}
+
 /** A route that calls an agent built in the worker inline. */
 function generateRouteSource(): string {
   return [
@@ -416,6 +441,78 @@ describe("admitted agents in API routes of project workers", () => {
     }
   });
 
+  it("streams an admitted AG-UI run while its model is still answering", async () => {
+    // The model sends its text, then finishes only when the test lets it.
+    const finish = Promise.withResolvers<void>();
+    let finishing = false;
+    const host = serveHost(() =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            const text = { choices: [{ delta: { content: ADMITTED_REPLY } }] };
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(text)}\n\n`));
+            await finish.promise;
+            const end = { choices: [{ delta: {}, finish_reason: "stop" }] };
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(end)}\n\n`));
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      )
+    );
+    const letModelFinish = () => {
+      finishing = true;
+      finish.resolve();
+    };
+    // A response that is not streamed never arrives; end the model then.
+    const giveUp = setTimeout(letModelFinish, 30_000);
+
+    try {
+      const response = await postRoute(host, agUiRouteSource(), agUiRequest());
+      assert(response?.body, "the route must answer with a body");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let body = "";
+      while (!body.includes(ADMITTED_REPLY)) {
+        const { done, value } = await reader.read();
+        assertEquals(done, false, `the body ended before the model's text: ${body}`);
+        body += decoder.decode(value, { stream: true });
+      }
+      assertEquals(finishing, false, "the text must arrive while the model is still answering");
+      assertEquals(body.includes("RunFinished"), false, "the run is still going");
+      assertEquals(host.finalized, [], "the run is not finalized while its body is open");
+
+      letModelFinish();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        body += decoder.decode(next.value, { stream: true });
+      }
+      assertStringIncludes(body, "RunFinished", "the run finishes");
+      await until(() => host.finalized.length > 0, "the host must finalize the admission");
+      assertEquals(host.finalized, ["completed"], "the run completes once");
+      assertEquals(host.gatewayCalls, [`Bearer ${INFERENCE_TOKEN}`]);
+    } finally {
+      clearTimeout(giveUp);
+      letModelFinish();
+    }
+  });
+
+  it("admits a run that starts after the response head was sent", async () => {
+    const host = serveHost();
+
+    const response = await postRoute(host, lateAgUiRouteSource(), agUiRequest());
+
+    assert(response, "the route must answer");
+    assertEquals(host.admitted, [], "the head arrives before the run is admitted");
+    const body = await response.text();
+    assertEquals(response.status, 200, body);
+    assertStringIncludes(body, ADMITTED_REPLY, "the admitted model's text is streamed");
+    assertEquals(host.admitted, [AGENT_ID], "the host admits the agent's run once");
+    assertEquals(host.gatewayCalls, [`Bearer ${INFERENCE_TOKEN}`]);
+    await until(() => host.finalized.length > 0, "the host must finalize the admission");
+    assertEquals(host.finalized, ["completed"], "the run completes once");
+  });
+
   it("fails the admitted run when its model call fails", async () => {
     const host = serveHost(() =>
       Response.json({ error: { type: "rate_limit_error", message: "synthetic" } }, { status: 429 })
@@ -439,8 +536,9 @@ describe("admitted agents in API routes of project workers", () => {
   });
 
   it("cancels the admitted run when the request ends before its model answers", async () => {
-    // The model never answers, so the request ends on its wall-time budget.
-    await enableApiIsolation({ requestWallTimeMs: 5_000 });
+    // The model never answers, so the open response body sends nothing more
+    // and the request ends on the idle limit of its body.
+    await enableApiIsolation({ requestWallTimeMs: 5_000, streamIdleTimeoutMs: 2_000 });
     const host = serveHost((request) =>
       new Promise<Response>((_resolve, reject) => {
         request.signal.addEventListener(
