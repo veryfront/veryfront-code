@@ -140,8 +140,14 @@ function matchesType(value: unknown, type: unknown): boolean {
       return isRecord(value);
     case "integer":
       return typeof value === "number" && Number.isInteger(value);
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number";
+    case "boolean":
+      return typeof value === "boolean";
     default:
-      return typeof value === type;
+      return false;
   }
 }
 

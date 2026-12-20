@@ -137,6 +137,35 @@ describe("raw schemas without string code generation", () => {
     }
   });
 
+  it("enforces primitive types and union type arrays", () => {
+    const cases: [string | string[], unknown, unknown][] = [
+      ["string", "text", 1],
+      ["number", 1.5, "1.5"],
+      ["integer", 1, 1.5],
+      ["boolean", false, "false"],
+      ["null", null, false],
+      ["array", [], {}],
+      ["object", {}, []],
+      [["string", "null"], null, 1],
+    ];
+    for (const [type, accepted, rejected] of cases) {
+      const validate = compileNoEvalJsonSchema({ type } as never);
+      assertEquals(validate(accepted), true);
+      assertEquals(validate(rejected), false);
+    }
+  });
+
+  it("resolves pointers through schema arrays and preserves conjunctions", () => {
+    const validate = compileNoEvalJsonSchema({
+      $ref: "#/allOf/0",
+      allOf: [{ type: "string", minLength: 2 }, { maxLength: 3 }],
+    });
+    assertEquals(validate("ab"), true);
+    assertEquals(validate("a"), false);
+    assertEquals(validate("abcd"), false);
+    assertEquals(validate(12), false);
+  });
+
   it("rejects unsupported assertions during materialization", () => {
     assertThrows(
       () => compileNoEvalJsonSchema({ type: "string", format: "email" }),
