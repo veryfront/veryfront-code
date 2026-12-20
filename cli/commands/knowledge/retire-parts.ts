@@ -90,8 +90,9 @@ export async function planObsoleteKnowledgeParts(
   const obsolete: ObsoleteKnowledgePart[] = [];
   for (let part = input.partCount + 1; part <= MAX_SOURCE_PARTS; part++) {
     input.signal?.throwIfAborted();
-    const resource = buildPartResource(input.resource, part);
-    const sourceKey = buildPartSourceKey(input.sourceKey, resource, part);
+    const identity = buildPartIdentity(input.resource, input.sourceKey, part);
+    if (!identity) return obsolete;
+    const { resource, sourceKey } = identity;
     const found = await input.findSource({
       rootPath: input.rootPath,
       resource,

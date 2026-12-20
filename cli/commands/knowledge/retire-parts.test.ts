@@ -106,11 +106,27 @@ describe("planObsoleteKnowledgeParts", () => {
   it("leaves a document that does not carry the part's own identity", async () => {
     // A file named like a part, found at the part's path, but keyed to a
     // resource of its own: a hand-written document ingest never published.
-    const scope = createScope(new Map([[1, buildPartDocument(1)], [
-      3,
-      buildPartDocument(3, "notes/by-hand.md"),
-    ]]));
+    const scope = createScope(
+      new Map([[1, buildPartDocument(1)], [
+        3,
+        buildPartDocument(3, "notes/by-hand.md"),
+      ]]),
+    );
     assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 2 }), []);
+  });
+
+  it("retires nothing for a source with no canonical key to derive a part from", async () => {
+    // Splitting requires a canonical key, so such a source has never published a
+    // part. Deriving one would throw and fail an ingest that only published once.
+    const scope = createScope(createParts([1, 2]));
+    assertEquals(
+      await planObsoleteKnowledgeParts({
+        ...scope.input,
+        sourceKey: "a legacy key that is not a canonical pair",
+        partCount: 1,
+      }),
+      [],
+    );
   });
 
   it("leaves a matched document that does not parse as canonical knowledge", async () => {

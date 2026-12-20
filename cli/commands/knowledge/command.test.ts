@@ -9692,7 +9692,10 @@ describe("ingestResolvedSources obsolete part retirement", () => {
       assert(longCount >= 2, `expected a split, got ${longCount} document(s)`);
       assertEquals(long.ingested.map((entry) => entry.remotePath), partPaths(longCount));
       // A source with no previous split retires nothing.
-      assertEquals(long.ingested.map((entry) => entry.retired ?? null), long.ingested.map(() => null));
+      assertEquals(
+        long.ingested.map((entry) => entry.retired ?? null),
+        long.ingested.map(() => null),
+      );
       const storedBefore = [...scope.byPath.values()].reduce((total, doc) => total + doc.length, 0);
 
       // The same source, shortened: it fills fewer parts than it published before.
@@ -9721,7 +9724,10 @@ describe("ingestResolvedSources obsolete part retirement", () => {
       // The surviving documents hold the new version: the first still opens the
       // source, and together they carry less than the longer version did.
       assertStringIncludes(
-        inspectOkfDocument("knowledge/moby-dick.md", scope.byPath.get("knowledge/moby-dick.md") ?? "")
+        inspectOkfDocument(
+          "knowledge/moby-dick.md",
+          scope.byPath.get("knowledge/moby-dick.md") ?? "",
+        )
           .body,
         "# Moby-Dick",
       );
