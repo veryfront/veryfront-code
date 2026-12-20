@@ -84,6 +84,22 @@ describe("hosted knowledge source binding", () => {
     assertEquals(paths(result), ["knowledge/internal-pricing.md"]);
   });
 
+  it("intersects signed and tool permissions when ranking linked passages", async () => {
+    const { scope } = sourceScope({ "knowledge/**": true, "knowledge/payroll.md": false });
+    const tool = frameworkTool({ "knowledge/**": true, "knowledge/budget.md": false });
+    const result = await runWithHostedKnowledgeSource({
+      ...scope,
+      listKnowledgeFiles: () =>
+        Promise.resolve([{
+          path: "knowledge/guide.md",
+          content: "Policy [wages](payroll.md) [expenses](budget.md) [travel](travel.md)",
+        }]),
+    }, () => tool.execute({ query: "policy" }));
+    assertEquals((result as { data: { passages: { text: string }[] }[] }).data[0]?.passages, [{
+      text: "Policy",
+    }]);
+  });
+
   it("reads nothing when the signed agent selects no knowledge", async () => {
     const { scope, calls } = sourceScope(false);
     const result = await runWithHostedKnowledgeSource(

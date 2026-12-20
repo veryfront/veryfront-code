@@ -88,6 +88,12 @@ persisted runtime authorization; the SDK selector only narrows the request.
 Custom vector stores still use bounded overscan and post-filtering unless they
 support filtering before ranking.
 
+Scoped local searches exclude links to files outside the selection before
+ranking documents or quoting passages. Direct reads of selected files preserve
+the original Markdown. For npm installations, use the matching version of
+`@veryfront/ext-content-mdx` to search scoped Markdown with link syntax.
+The standalone CLI includes the parser.
+
 ## Add knowledge files
 
 Create Markdown files under `knowledge/`.
