@@ -3,7 +3,7 @@ import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, withTempDir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { join } from "#veryfront/compat/path";
-import { searchProjectKnowledge } from "./index.ts";
+import { searchProjectKnowledge } from "#veryfront/knowledge/index.ts";
 
 describe("scoped search excerpts", () => {
   it("removes private links before scoring without editing the authorized document", async () => {
