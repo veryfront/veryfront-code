@@ -217,6 +217,21 @@ export function getAgentPromptSuggestionItems(
   });
 }
 
+/**
+ * True for the runtime's own answer that the project has no such agent: a 404
+ * with the `{ error: "Agent not found" }` body. A 404 from a host that does not
+ * serve `/api/agents/:id` at all (a static export, say) is not that answer.
+ */
+async function isAgentNotFoundResponse(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false;
+  try {
+    const body: unknown = await response.json();
+    return isRecord(body) && body.error === AGENT_NOT_FOUND.title;
+  } catch {
+    return false;
+  }
+}
+
 /** React hook for browser-safe source-defined agent metadata. */
 export function useAgentMetadata(agentId: string | null | undefined): UseAgentMetadataResult {
   const [agent, setAgent] = useState<AgentMetadata | null>(null);
@@ -244,8 +259,7 @@ export function useAgentMetadata(agentId: string | null | undefined): UseAgentMe
         });
 
         if (!response.ok) {
-          // A 404 is the runtime saying the project has no such agent.
-          if (response.status === 404) {
+          if (await isAgentNotFoundResponse(response)) {
             throw AGENT_NOT_FOUND.create({ detail: `Agent not found: ${resolvedAgentId}` });
           }
           throw NETWORK_ERROR.create({

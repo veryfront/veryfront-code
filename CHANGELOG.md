@@ -25,10 +25,10 @@ separately.
 `<Chat agentId="…">` rendered an empty thread with a working composer when the
 project had no agent with that id, so a visitor could type into a chat that
 could not answer. It now shows "This chat isn't available right now." above
-the composer and disables the composer. `useAgentMetadata` reports that case as
-the `agent-not-found` error (status 404) instead of the generic
-`network-error`; other metadata failures are unchanged and leave the chat
-usable.
+the composer and disables the composer. `useAgentMetadata` reports that case
+(a `404` with the runtime's `{ "error": "Agent not found" }` body) as the
+`agent-not-found` error instead of the generic `network-error`; other metadata
+failures are unchanged and leave the chat usable.
 
 ### Fixed: remote MCP tools whose annotations carry a title
 

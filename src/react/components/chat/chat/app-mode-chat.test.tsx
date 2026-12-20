@@ -174,18 +174,25 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     );
   });
 
-  it("keeps the composer usable when agent metadata fails for another reason", async () => {
-    await renderWithAgentResponse(
-      () => new Response("unavailable", { status: 503 }),
-      (rootElement) => {
+  for (
+    const [reason, response] of [
+      ["the runtime is unavailable", () => new Response("unavailable", { status: 503 })],
+      [
+        "the host does not serve agent metadata",
+        () => new Response("<h1>Not found</h1>", { status: 404 }),
+      ],
+    ] as const
+  ) {
+    it(`keeps the composer usable when ${reason}`, async () => {
+      await renderWithAgentResponse(response, (rootElement) => {
         assert(
           !rootElement.textContent?.includes("This chat isn't available right now."),
-          "a transient metadata failure is not reported as a missing agent",
+          "any other metadata failure is not reported as a missing agent",
         );
         const field = rootElement.querySelector("textarea");
         assert(field, "the composer field renders");
         assert(!field.matches(":disabled"), "the composer field stays enabled");
-      },
-    );
-  });
+      });
+    });
+  }
 });
