@@ -17,7 +17,9 @@ const inputVariants = cva(
     "focus-visible:outline-none",
     "disabled:cursor-not-allowed disabled:opacity-50",
     "bg-[var(--input-bg)] border border-[var(--background)] dark:border-transparent",
-    "data-[invalid=true]:border-[var(--status-error)]",
+    // The invalid outline is the control's only non-text error cue, so it takes
+    // the 3:1 graphic hue - still the SOFT red, distinct from `--destructive`.
+    "data-[invalid=true]:border-[var(--status-error-graphic)]",
   ],
   {
     variants: {

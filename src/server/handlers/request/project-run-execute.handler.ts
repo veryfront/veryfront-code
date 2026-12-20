@@ -6258,7 +6258,9 @@ async function executeReleaseAssetBuildRun(input: {
     const { VeryfrontApiClient } = await import(
       "#veryfront/platform/adapters/veryfront-api-client/client.ts"
     );
-    const { runReleaseAssetBuild } = await import("#veryfront/release-assets/build-executor.ts");
+    const { runHostedReleaseAssetBuild } = await import(
+      "#veryfront/release-assets/hosted-dependency-vendoring.ts"
+    );
     const { transformToESM } = await import("#veryfront/transforms/esm-transform.ts");
     const { createCompileProjectCss } = await import(
       "#veryfront/release-assets/css-compile.ts"
@@ -6292,14 +6294,15 @@ async function executeReleaseAssetBuildRun(input: {
 
     input.signal.throwIfAborted();
     input.onExecutionOwned?.();
-    const result = await runReleaseAssetBuild({
+    // Dependency mode comes from the hosted vendoring gate (default off:
+    // source mode, no vendor). See release-assets/hosted-dependency-vendoring.ts.
+    const result = await runHostedReleaseAssetBuild({
       projectReference,
       projectId: input.ctx.projectId ?? input.request.projectId,
       releaseId,
       releaseVersion,
       releaseVersionRef,
       adapter: input.ctx.adapter,
-      dependencyMode: "source",
       transform: (source, sourceFile, projectDir, adapter, options) =>
         runWhileActive(input.signal, () =>
           transformToESM(source, sourceFile, projectDir, adapter, {

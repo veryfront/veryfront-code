@@ -34,6 +34,8 @@ import {
   agentManualPauseBoundary,
   type AgentPauseCheckpoint,
   isAgentManualPauseBoundary,
+  MAX_AGENT_PAUSE_CHECKPOINT_BYTES,
+  measureAgentPauseContinuationBytes,
   parseAgentPauseCheckpoint,
 } from "./manual-pause.ts";
 import { getAgentRuntimeToolCallPart } from "./message-adapter.ts";
@@ -6076,56 +6078,57 @@ export class AgentRuntime {
       ? startsUserTurn(currentMessages)
       : checkpoint.searchFirstPending === true;
 
+    const buildRecoveryContinuation = (nextStep: number) => ({
+      version: 1,
+      nextStep,
+      messages: currentMessages,
+      toolCalls,
+      usage: totalUsage,
+      latestAssistantText,
+      completed: completedWithinStepBudget,
+      ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
+      recoveredEmptyResponse,
+      startupSkillLoaded,
+      ...(searchFirstPending ? { searchFirstPending } : {}),
+      recoveredInterruptedLocalToolBatch,
+      hasSubmittedFormInput: skillState.hasSubmittedFormInput,
+      activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
+      // Omitted when empty so checkpoints without trusted loads keep the prior shape.
+      ...(() => {
+        const ids = getTrustedSkillLoadResultIds(currentMessages);
+        if (hasAmbiguousTrustedSkillLoadResultIds(currentMessages)) {
+          return { trustedSkillLoadResultRefs: getTrustedSkillLoadResultRefs(currentMessages) };
+        }
+        return ids.length > 0 ? { trustedSkillLoadResultIds: ids } : {};
+      })(),
+      resumeToolCallExecuted,
+      agentWriteFinalResponseToolGuardEnabled,
+      interruptedLocalToolBatchRecoveryStep,
+      interruptedLocalToolBatchRecoveryText,
+      providerMetadata: mapPrivateArray(
+        filterPrivateArray(
+          currentMessages,
+          (message) => readAttachedProviderMetadata(message) !== undefined,
+        ),
+        (message) => ({
+          messageId: message.id,
+          metadata: readAttachedProviderMetadata(message)!,
+        }),
+      ),
+      runtimeGeneratedMessageIds: mapPrivateArray(
+        filterPrivateArray(currentMessages, isRuntimeGeneratedUserMessage),
+        (message) => message.id,
+      ),
+      ...(() => {
+        const permanentToolFailures = this.#permanentToolFailuresFor(currentMessages).export();
+        return permanentToolFailures ? { permanentToolFailures } : {};
+      })(),
+      toolExposureCheckpoint: pauseToolExposureAuthorized
+        ? createToolExposureCheckpoint(pauseToolExposureAuthorized, toolExposureState)
+        : initialToolExposureCheckpoint,
+    });
     const captureRecoveryContinuation = (nextStep: number): AgentPauseCheckpoint =>
-      parseAgentPauseCheckpoint({
-        version: 1,
-        nextStep,
-        messages: currentMessages,
-        toolCalls,
-        usage: totalUsage,
-        latestAssistantText,
-        completed: completedWithinStepBudget,
-        ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
-        recoveredEmptyResponse,
-        startupSkillLoaded,
-        ...(searchFirstPending ? { searchFirstPending } : {}),
-        recoveredInterruptedLocalToolBatch,
-        hasSubmittedFormInput: skillState.hasSubmittedFormInput,
-        activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
-        // Omitted when empty so checkpoints without trusted loads keep the prior shape.
-        ...(() => {
-          const ids = getTrustedSkillLoadResultIds(currentMessages);
-          if (hasAmbiguousTrustedSkillLoadResultIds(currentMessages)) {
-            return { trustedSkillLoadResultRefs: getTrustedSkillLoadResultRefs(currentMessages) };
-          }
-          return ids.length > 0 ? { trustedSkillLoadResultIds: ids } : {};
-        })(),
-        resumeToolCallExecuted,
-        agentWriteFinalResponseToolGuardEnabled,
-        interruptedLocalToolBatchRecoveryStep,
-        interruptedLocalToolBatchRecoveryText,
-        providerMetadata: mapPrivateArray(
-          filterPrivateArray(
-            currentMessages,
-            (message) => readAttachedProviderMetadata(message) !== undefined,
-          ),
-          (message) => ({
-            messageId: message.id,
-            metadata: readAttachedProviderMetadata(message)!,
-          }),
-        ),
-        runtimeGeneratedMessageIds: mapPrivateArray(
-          filterPrivateArray(currentMessages, isRuntimeGeneratedUserMessage),
-          (message) => message.id,
-        ),
-        ...(() => {
-          const permanentToolFailures = this.#permanentToolFailuresFor(currentMessages).export();
-          return permanentToolFailures ? { permanentToolFailures } : {};
-        })(),
-        toolExposureCheckpoint: pauseToolExposureAuthorized
-          ? createToolExposureCheckpoint(pauseToolExposureAuthorized, toolExposureState)
-          : initialToolExposureCheckpoint,
-      });
+      parseAgentPauseCheckpoint(buildRecoveryContinuation(nextStep));
     const pauseAtBoundary = async (nextStep: number) => {
       if (this.#persistRecoveryBoundary) {
         const runtimeContinuation = captureRecoveryContinuation(nextStep);
@@ -6143,6 +6146,28 @@ export class AgentRuntime {
       try {
         saved = captureRecoveryContinuation(nextStep);
       } catch {
+        // #2804: a continuation over the stored bound cannot pause here. Refuse the request with
+        // its size so the run continues (and stays cancellable) instead of holding unconfirmed.
+        let continuationBytes: number | undefined;
+        try {
+          continuationBytes = measureAgentPauseContinuationBytes(
+            buildRecoveryContinuation(nextStep),
+          );
+        } catch {
+          continuationBytes = undefined;
+        }
+        if (
+          continuationBytes !== undefined &&
+          continuationBytes > MAX_AGENT_PAUSE_CHECKPOINT_BYTES &&
+          this.#manualPause.refuse &&
+          (await this.#manualPause.refuse(continuationBytes))
+        ) {
+          logger.warn(
+            "Agent pause was refused because its continuation is over the stored bound; continuing",
+            { continuationBytes, maxBytes: MAX_AGENT_PAUSE_CHECKPOINT_BYTES },
+          );
+          return;
+        }
         if (this.#manualPause.release && !(await this.#manualPause.release())) return;
         logger.warn(
           "Agent is held at a safe boundary because its pause continuation cannot be saved",

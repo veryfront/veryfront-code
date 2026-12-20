@@ -520,3 +520,21 @@ Deno.test("installed service runs a bound publication dispatch only when opted i
     }
   }
 });
+
+Deno.test("installed selector checks require captured configuration and broker admission", () => {
+  const f = fixture("unused");
+  assertThrows(
+    () =>
+      createInstalledCanonicalAgentService({
+        ...f.input,
+        selectorEvidence: {
+          sdkRevision: "a".repeat(40),
+          read: () => {
+            throw new Error("no lookup at startup");
+          },
+        },
+      }),
+    TypeError,
+    "Installed selector evidence",
+  );
+});

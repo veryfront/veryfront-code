@@ -20,6 +20,26 @@ attachments are still sent inline. If you match on
 `RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
 separately.
 
+### Fixed: `up` and `deploy` name an environment URL they cannot route to
+
+Run from a sandbox, a container or a CI runner, `veryfront up` and
+`veryfront deploy` waited the full readiness timeout and then reported
+`network error: connection refused` or `host unreachable`, followed by advice
+to check the project in Studio. The usual cause is the opposite: the
+environment host resolves to a reserved address (RFC 1918, carrier-grade NAT,
+link-local or IPv6 unique-local) that the network running the CLI has no route
+to, and sandbox egress commonly blocks those ranges outright. When the probe's
+connect attempt reports such a peer address, the failure now names it. A code
+that reports no route (`EHOSTUNREACH`, `ENETUNREACH`, a connect timeout) says
+to run from a network that can reach that address instead of sending you to
+Studio; a refusal or a reset, which a host with nothing listening produces just
+as well, adds the range as a possibility after the usual advice. A public peer
+address, a loopback address and any host name are left out of the message.
+
+This reads the peer address off the connect error, which the Node runtime
+provides: an `npm`- or `npx`-installed CLI. The compiled binary runs on Deno,
+whose `fetch` exposes no peer address, and there the message is unchanged.
+
 ### Fixed: a chat whose agent does not exist says so
 
 `<Chat agentId="…">` rendered an empty thread with a working composer when no

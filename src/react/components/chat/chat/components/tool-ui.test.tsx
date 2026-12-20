@@ -1298,3 +1298,105 @@ describe("ToolCall — composability contract", () => {
     assertEquals(threw, true);
   });
 });
+
+describe("approval lifecycle cards", () => {
+  const tool: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "transfer-1",
+    toolName: "transfer_funds",
+    state: "input-available",
+    input: { amount: 25, currency: "EUR", recipient: "Alex" },
+  };
+  function lifecycle(status = "open", decision?: string) {
+    return {
+      type: "data-veryfront.input_request.lifecycle" as const,
+      data: {
+        action: status === "open" ? "created" : "updated",
+        inputRequest: {
+          id: "approval-1",
+          toolCallId: tool.toolCallId,
+          kind: "form",
+          status,
+          title: "Transfer 25 EUR to Alex",
+          expiresAt: "2026-12-21T12:00:00Z",
+          fields: [{
+            name: "decision",
+            type: "radio",
+            options: [
+              { value: "approve", label: "Approve" },
+              { value: "deny", label: "Deny" },
+            ],
+          }],
+          metadata: decision ? { decision } : null,
+        },
+      },
+    };
+  }
+  for (
+    const [status, decision, label] of [
+      ["open", undefined, "Waiting for approval"],
+      ["submitted", "approved", "Approved"],
+      ["submitted", "denied", "Denied"],
+      ["cancelled", undefined, "Cancelled"],
+      ["expired", undefined, "Expired"],
+    ] as const
+  ) {
+    it(`shows ${label} and the request details in the default message`, () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [tool, lifecycle(), ...(status === "open" ? [] : [lifecycle(status, decision)])],
+          }}
+        />,
+      );
+      assertStringIncludes(html, label);
+      assertStringIncludes(html, "Transfer 25 EUR to Alex");
+      assertStringIncludes(html, "2026-12-21T12:00:00Z");
+      assertStringIncludes(html, "recipient");
+      assertEquals(html.includes("animate-pulse"), false);
+    });
+  }
+
+  // These tests run in the reader view (NODE_ENV=production), where a tool call
+  // is one plain line and its result never reaches the page. The approval card
+  // names what is being decided, so it keeps the summary and the arguments; the
+  // result and error stay behind the same guard the plain line applies.
+  const decided: ChatDynamicToolPart = {
+    ...tool,
+    state: "output-available",
+    output: { balance: "iban-secret" },
+  };
+  it("withholds the tool result from a reader even after the call is approved", () => {
+    const html = renderToString(
+      <Message
+        message={{
+          id: "a",
+          role: "assistant",
+          parts: [decided, lifecycle("submitted", "approved")],
+        }}
+      />,
+    );
+    assertStringIncludes(html, "Approved");
+    assertStringIncludes(html, "recipient");
+    assertEquals(html.includes("iban-secret"), false);
+  });
+
+  describe("in the builder's view", () => {
+    useBuilderView();
+    it("shows the tool result next to the decision", () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [decided, lifecycle("submitted", "approved")],
+          }}
+        />,
+      );
+      assertStringIncludes(html, "Approved");
+      assertStringIncludes(html, "iban-secret");
+    });
+  });
+});

@@ -148,6 +148,17 @@ export function recordDependencyArtifactBuild(input: {
   getRecorder()?.recordDependencyArtifactBuild(input);
 }
 
+/** Record one hosted release asset build outcome. */
+export function recordReleaseAssetBuild(input: {
+  dependencyMode: "source" | "immutable";
+  outcome: "success" | "failure";
+  durationMs: number;
+  dependencyCount?: number;
+  failureCode?: string;
+}): void {
+  getRecorder()?.recordReleaseAssetBuild(input);
+}
+
 /** Record data fetch. */
 export function recordDataFetch(
   durationMs: number,

@@ -53,6 +53,14 @@
   --status-success: #6fb57c;
   --status-warning: #f5ba67;
   --status-error: #e06e7b;
+  /* The graphic-only companions: the same hues darkened past WCAG 1.4.11's
+     3:1 for bare graphics (meter fills, status dots, checks). Keep in sync with
+     `design-tokens.ts`. */
+  --status-neutral-graphic: #7b7b77;
+  --status-info-graphic: #0c80c4;
+  --status-success-graphic: #43874f;
+  --status-warning-graphic: #ae7018;
+  --status-error-graphic: #c4566a;
   --alert-warning-bg: #f1e3cd;
   --alert-warning-border: #f5ba67;
   --alert-error-bg: #ecd3d1;
@@ -114,6 +122,13 @@
   --outline-border: #434343;
   --status-error: #ff8a92;
   --destructive: var(--status-error);
+  /* Dark surfaces make the pastels the light side of the pair (4.0-10.8:1), so
+     the graphics ride the base tokens, as in `design-tokens.ts`. */
+  --status-neutral-graphic: var(--status-neutral);
+  --status-info-graphic: var(--status-info);
+  --status-success-graphic: var(--status-success);
+  --status-warning-graphic: var(--status-warning);
+  --status-error-graphic: var(--status-error);
   --edge: oklch(from var(--foreground) l c h / 0.08);
   --alert-info-bg: #333333;
   --alert-warning-bg: color-mix(in srgb, var(--alert-warning-border) 16%, var(--secondary));

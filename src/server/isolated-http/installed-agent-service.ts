@@ -1,3 +1,7 @@
+import {
+  createInstalledSelectorCheck,
+  type InstalledSelectorEvidence,
+} from "./installed-agent-selector.ts";
 import { isHostedDelegationToolAllowed } from "#veryfront/agent/runtime/delegation-tool-policy.ts";
 import { requireSecureInferenceApiBaseUrl } from "#veryfront/provider/veryfront-cloud/shared.ts";
 import { validateRemoteMcpEndpoint } from "#veryfront/tool/remote-mcp.ts";
@@ -81,6 +85,8 @@ export function createInstalledCanonicalAgentService(options: {
   fetch?: ServiceOptions["fetch"];
   /** Deployment-only reader for the managed broker's projected service account token. */
   readBrokerCredential?: ServiceOptions["readBrokerCredential"];
+  /** Require an independently observed source before any executor policy preparation. */
+  selectorEvidence?: InstalledSelectorEvidence;
   resolveProvider: ServiceOptions["resolveProvider"];
   createRemoteToolSource?: Parameters<
     typeof prepareCanonicalBrokerTools
@@ -118,6 +124,16 @@ export function createInstalledCanonicalAgentService(options: {
     toolLimits.maxConcurrent < 1 || toolLimits.maxConcurrent > 32 ||
     toolLimits.maxConcurrent > toolLimits.maxCalls
   ) throw new TypeError("Invalid installed agent execution limits");
+  const evidence = options.selectorEvidence;
+  if (
+    evidence !== undefined && (options.source.projectExecutionConfigurationVersion !== 1 ||
+      typeof options.readBrokerCredential !== "function" || !evidence)
+  ) {
+    throw new TypeError(
+      "Installed selector evidence requires broker admission and captured configuration",
+    );
+  }
+  const checkSelector = evidence === undefined ? undefined : createInstalledSelectorCheck(evidence);
   const ingressOptions = Object.freeze({ ...options.ingress });
   const accountAgentPublications = options.accountAgentPublications === true;
   const apiUrl = normalizeFixedApiBaseUrl(options.apiUrl);
@@ -208,6 +224,17 @@ export function createInstalledCanonicalAgentService(options: {
       if (session.runtimeConfiguration && !projectExecutionConfiguration) {
         throw new TypeError("Project execution configuration unavailable");
       }
+      const verifySelector = await checkSelector?.({
+        reference: session.runtimeConfiguration,
+        configuration,
+        clock: session.clock,
+        prepareDeadlineAt: session.request.prepareDeadlineAt,
+        image: session.expectedImage,
+        agentEntrypoint: ingress.executor.agentEntrypoint,
+        agentId: run.agentId,
+        runId: run.runId,
+        signal: preparationSignal,
+      });
       const source = await broker.prepareSource({
         session,
         ...(configuration ? { configuration } : {}),
@@ -266,6 +293,7 @@ export function createInstalledCanonicalAgentService(options: {
         })();
       try {
         const prepared = await source.runOwned(async () => {
+          verifySelector?.(source.definition);
           model = await prepareCanonicalBrokerModel({
             ingress,
             sourceDefinition: source.definition,

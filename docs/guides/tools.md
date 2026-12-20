@@ -464,6 +464,8 @@ or server-initiated sampling and elicitation.
 
 A tool with `approval` never runs until someone other than the person who started the run approves that exact call. The model gets a refusal instead when the call is denied, expires or is withdrawn.
 
+The default `<Chat>` view shows a waiting approval card with the filled summary, the call's arguments and its expiry. The card updates when the request is approved, denied, cancelled or expired. The checker decides through the existing approval channel; the calling chat displays the status.
+
 ### Name who approves
 
 By default, anyone in the project who may decide approvals can approve the call. Name the approvers in the tool's code to choose who decides instead. Named approvers replace the project's approvers: only they decide the call, and the account's Owners and Admins can no longer decide it unless the list names them, for example with `role("owner")` or `role("admin")`.

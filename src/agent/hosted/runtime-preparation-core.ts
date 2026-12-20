@@ -1277,10 +1277,12 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
                 }
                 : {}),
             };
-            if (execution.kind === "canonical" && execution.projectId) {
+            if (execution.kind === "canonical") {
               inheritHostedToolApprovalCapability(streamOptions, input.project);
+              // An account chat has no current project: like the hosted runtime, its tools bind with
+              // none, which matches only a tool context that names none.
               registerHostedToolRunAuthorization(streamOptions, {
-                projectId: execution.projectId,
+                projectId: execution.projectId ?? undefined,
                 runId: execution.runId,
               });
             }
