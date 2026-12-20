@@ -164,7 +164,9 @@ export class DenoFileSystemAdapter implements FileSystemAdapter {
   readonly #watchRuntime: DenoWatchRuntime | null;
 
   constructor(options: DenoFileSystemCapabilityOptions = {}) {
-    const injectedWatchRuntime = options.denoWatchRuntime;
+    const injectedWatchRuntime = hasOwn(options, "denoWatchRuntime")
+      ? options.denoWatchRuntime
+      : undefined;
     this.#watchRuntime = injectedWatchRuntime ?? null;
     const nodeCompatible = new NodeCompatibleFileSystemAdapter(undefined, {
       ...options,
