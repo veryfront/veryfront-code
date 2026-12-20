@@ -24,7 +24,7 @@ export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string
   ["write_sandbox_files", "upsert_sandbox_files"],
   ["list_project_file_drafts", "list_file_drafts"],
   ["get_project_file_draft", "get_file_draft"],
-  ["update_project_file_draft", "update_file_draft"],
+  ["update_project_file_draft", "upsert_file_draft"],
   ["delete_project_file_draft", "delete_file_draft"],
   ["publish_project_files", "commit_files"],
   ["list_project_logs", "list_logs"],
